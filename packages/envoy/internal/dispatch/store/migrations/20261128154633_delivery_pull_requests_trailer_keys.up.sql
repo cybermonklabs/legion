@@ -12,11 +12,13 @@
 -- AttributePullRequests judges a stored row by the same rule as the head row. A row stored before
 -- this migration holds null in both, and so does a row whose inputs the previous release stores
 -- while both builds run, or after an image rollback, since its writes name neither column. The
--- attribution reads null as no trailer, so until such a row is read again the batch judges it by
--- its mentions alone, while its head row, which the reconcile reads from GitHub again under rule
--- 10, is judged by its trailer: two rows of one pull request that would disagree for good. So
--- the backfill reads it again (ListUnreadAttributionPullRequests): it takes a complete row whose
--- title keys or body trailer keys are null, where it took one whose title keys are null alone.
+-- attribution reads null as no trailer, so a row read no further would be judged by its mentions
+-- alone, while its head row, which the reconcile read from GitHub again under rule 10 when this
+-- migration shipped, is judged by its trailer: two rows of one pull request that would disagree
+-- for good. So the walk of the stored rows writes nothing but its checked stamp of such a row
+-- (attributionInputsUnread), and the backfill reads it again (ListUnreadAttributionPullRequests):
+-- it takes a complete row whose title keys or body trailer keys are null, where it took one whose
+-- title keys are null alone.
 -- What the backfill stores, and which rows a failed read may mark, is below. Every write of
 -- this build stores all six inputs or none, so a row with body trailer keys has commit trailer
 -- keys too. The backfill's call budget bounds the reads, newest merge first: about 58 rows a pass

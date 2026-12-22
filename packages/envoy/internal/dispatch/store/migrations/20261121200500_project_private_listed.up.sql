@@ -5,8 +5,10 @@
 -- a person who saw it before the switch and does not after it. At such a switch every person who
 -- sees the project by its owner, its list or a group its list names sees it after as before; the
 -- people who lose it are every full member who saw it only because it was public. So the pass hid
--- every session of every such member from every viewer the list does not name, the member's own
--- browser included, for what those sessions read while the project was public to all of them.
+-- every session of every such member from every viewer that does not see the project, the
+-- member's own browser included, for what those sessions read while the project was public to all
+-- of them; the project's owner, the people its list names and the full members of the groups its
+-- list names still read them.
 --
 -- A switch to private hides what is written in the project from the switch on; it does not
 -- withdraw what sessions read while the project was public. The replacement keeps the pass for

@@ -27,7 +27,9 @@
 -- second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A second run all the same
 -- (the file applied by hand) fails at its first statement, the insert into graph_nodes, on that
 -- table's primary key (kind, id), before the file has written anything. A client that stops at
--- the first error, as `psql -v ON_ERROR_STOP=1` does, leaves the store as it was.
+-- the first error, as `psql -v ON_ERROR_STOP=1` does, leaves the store as it was; one that does
+-- not runs each later statement, so its updates and its graph_tuples inserts, which no unique key
+-- refuses at `source_event` 0, still write.
 --
 -- The way back is the image alone, and the store stays as it is. A build of the release before
 -- leaves a version schema_migrations records and it has no file of as it is (pgmigrate.Reconcile),
@@ -40,9 +42,10 @@
 --
 -- The change is stated here as rows rather than read from the file, for the reason the seed
 -- copies its text in: a migration states what the database held at one version and must not
--- change when the file does. What it leaves is what the seed would build from the file as it
--- stands at version 6, and TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the two
--- together field by field.
+-- change when the file does. What it left is what the seed would build from the file as it stood
+-- at version 6. TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the store that every
+-- migration leaves to the file as it stands now, field by field, not this file's rows to the
+-- version-6 file.
 --
 -- The runner applies a migration in one transaction, so the commit is the one moment the schema
 -- changes: a server reads the new attributes and the new version together, or neither. The

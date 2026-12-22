@@ -2,16 +2,17 @@
 --
 -- The live agent view relays a session's transcript, and a session's files and messages are read
 -- by the same rule (access.SessionContentClause), which judges the session's people by what they
--- see now. A switch of a project from public to private takes it from every full member its list
--- does not name, while the transcripts of their sessions keep what those sessions read of it while
--- it was public. So the trigger function this migration creates records, at the commit of the
--- transaction that made the switch, a (session, project) pair in session_reached_projects, which
--- the content rule reads as a project the session acted in: for every session tied to a person
--- (session_owners) who saw the project before the switch and does not after it, and for every
--- session whose stored listener list names the project (route_roster_session_projects). Migration
--- 20261121200500 replaced that function with one that records only the listed sessions and takes
--- no lock of its own. The trigger fires for the switch the server makes (access.SetVisibility)
--- and for one an SQL statement makes alone.
+-- see now. A switch of a project from public to private takes it from each full member who saw it
+-- only because it was public; its owner, a person its list names and a full member of a group its
+-- list names keep it. The transcripts of the sessions of those who lose it keep what those
+-- sessions read of it while it was public. So the trigger function this migration creates
+-- records, at the commit of the transaction that made the switch, a (session, project) pair in
+-- session_reached_projects, which the content rule reads as a project the session acted in: for
+-- every session tied to a person (session_owners) who saw the project before the switch and does
+-- not after it, and for every session whose stored listener list names the project
+-- (route_roster_session_projects). Migration 20261121200500 replaced that function with one that
+-- records only the listed sessions and takes no lock of its own. The trigger fires for the switch
+-- the server makes (access.SetVisibility) and for one an SQL statement makes alone.
 --
 -- This migration's body was access.projectMadePrivateFunctionBody as that rendered it when this
 -- migration was written. Go now renders the body of 20261121200500, and

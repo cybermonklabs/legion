@@ -11,18 +11,20 @@
 -- all. Its block re-index drops the edges the blocks hold with a delete of its own, which deletes
 -- no refs row where the text still names the target elsewhere; the four migrations after this one
 -- owe the same on a delete from each block table (20261117025907-20261117025910).
--- This build settles a source's row only once it has indexed the whole text, its blocks too, in
--- the transaction that settles it, after every delete that index made: a write's reconciliation
--- of its references settles after the block re-index the same write queued before it
+-- This build settles a source's row once it has indexed the whole text, its blocks too, in the
+-- transaction that settles it, after every delete that index made: a write's reconciliation of its
+-- references settles after the block re-index the same write queued before it
 -- (refs.Replacement.SettlingForms), an ask's parts settle after its question
 -- (refs.PlanAskParts; 20261117025910 describes a write of the parts alone), a gone source's
 -- re-index (refs.planReindex and refs.reindexPlan.queue) settles after its delete, and
 -- rebuild-refs' orphan sweep settles the sources it found gone in the sweep's own transaction
--- (refs.RebuildAll). A write that leaves the
--- source's blocks for later - rebuild-refs' re-index of each source, a document version with no
--- rendering - settles nothing of this table, and the source stays owed until this build's own
--- block index of it. So only a delete by a build that does not settle this table, or one this
--- build's whole index has not yet followed, leaves its source owed.
+-- (refs.RebuildAll). The forms drain also settles, with no index, the row of a document that is
+-- retired or holds no markdown version, which owes no text (docs' drainFormsDocument,
+-- refs.SettleOwed). A write that leaves the source's blocks for later - rebuild-refs' re-index of
+-- each source, a document version with no rendering - settles nothing of this table, and the
+-- source stays owed until this build's own block index of it. So only a delete by a build that
+-- does not settle this table, or one this build's whole index has not yet followed, leaves its
+-- source owed.
 -- A physical document removal settles this table after deleting the document's reference rows and
 -- before deleting the document's row (refs.ForgetDocument, which api's removeArtifact calls).
 --
@@ -31,10 +33,11 @@
 -- every row that statement deletes, so one insert per statement owes it once, where a row trigger
 -- would insert once per edge. A statement that deletes no row inserts nothing.
 -- The insert keeps an owed row's enqueued_at (`do nothing`): a delete re-reads no text, it only
--- says the text is owed, and each path that deletes holds the row its source's writers hold (the
--- source row, or a document's owner row), so a drain that listed the row earlier either ran after
--- this delete committed and indexes the text as it stands, or ran before it and settled the row,
--- which this insert then writes again.
+-- says the text is owed, and each path of this build that deletes holds the lock its source's
+-- writers take, the owner lock (store.LockOwner, a transaction advisory lock that replaced the
+-- owner row's `for no key update`; a drain takes no source row), so a drain that listed the row
+-- earlier either ran after this delete committed and indexes the text as it stands, or ran before
+-- it and settled the row, which this insert then writes again.
 -- Only the queue's four source kinds are owed, and only an id in the one spelling a source's
 -- `id::text` writes, the canonical lowercase uuid (refs.canonicalUUID's rule): a refs row a test
 -- writes for a synthetic source carries an id that is no uuid and owes nothing, and the filter

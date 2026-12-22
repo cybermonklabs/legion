@@ -53,7 +53,8 @@
 -- (session_id) do update … where excluded.titled_at > session_titles.titled_at`. If separate
 -- transactions have the same start microsecond, the first to commit a title keeps it, where the
 -- previous read could choose the other. A later titled event replaces either.
--- The trigger fires only on later inserts and rewrites no stored row.
+-- The trigger fires only on inserts made after this migration. Creating it rewrites no stored row,
+-- but each firing can update the session's row of session_titles.
 -- replaces: 20261117100015_events_session_titles.up.sql sha256:9a7c51bd7cecb0abd1482711aee21af1f12838c25497788885a328fa362ac75c
 -- replaces: 20261117100015_events_session_titles.up.sql sha256:b3ac2437214f3b5a90ac27eba9db97a388d0341938ea08051488d1ae4684cc8e
 create function events_session_title() returns trigger language plpgsql as $$

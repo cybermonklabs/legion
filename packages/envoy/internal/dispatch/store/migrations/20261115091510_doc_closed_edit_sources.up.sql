@@ -5,12 +5,14 @@
 -- settlement after the issue reopens (docs.clearSettlementPending, docs.settlementPendingStatement).
 --
 --   artifact_id  the document, one row at most.
---   last_actor   the actor the document's latest settlement on its closed issue named on its
---                events (docs.settlementAuthors), the jsonb of model.Actor that
---                doc_settlements_pending.last_actor stores. Never SettlementActor: a settlement
---                that names no editor writes no row, and when it deletes the pending row it
---                deletes this one too, except a closed issue's settlement that saved nothing,
---                which leaves it (docs.clearSettlementPendingRow).
+--   last_actor   the editor whom the document's latest settlement on its closed issue credited
+--                (docs.settlementAuthors), the jsonb of model.Actor that
+--                doc_settlements_pending.last_actor stores. That settlement names SettlementActor
+--                on the events of its reconciliation, and on its version too where its credit is
+--                only the editor already kept. Never SettlementActor: a settlement that credits
+--                no editor writes no row, and when it deletes the pending row it deletes this one
+--                too, except a closed issue's settlement that saved nothing, which leaves it
+--                (docs.clearSettlementPendingRow).
 --
 -- The release before this one settles no closed issue's document, so a document's
 -- doc_settlements_pending row, whose last_actor names the latest edit source, stands through the

@@ -44,14 +44,16 @@
 -- cmd/dispatch/supertag_nodes_test.go), where this file, 20261201081635 and 20261201193844 are the
 -- first three pending type migrations. It checks every block type's version after this file and
 -- after 20261201193844, then applies every later migration and holds the resulting schema to the
--- file. The runner
--- applies each file once, in one transaction, and the triggers of 20261109051232 announce the
--- change at its commit; its inserts are not repeatable, so it joins no second run (typeMigrations
--- in cmd/dispatch/supertag_nodes_test.go), and a run by hand stops at its first insert, on
--- graph_nodes' primary key (kind, id), and writes nothing. Every row it inserts carries the
--- transaction's time, the `source_event` sentinel 0, since the migration records no event, and a
--- writer of its own, so a reader of the store can tell those rows from the seed's and from the
--- earlier type migrations'. A node it updates keeps the `made_at` and `made_by` it had.
+-- file. The runner applies each file once, in one transaction, and the triggers of 20261109051232
+-- announce the change at its commit; its inserts are not repeatable, so it joins no second run
+-- (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A run by hand under
+-- `psql -v ON_ERROR_STOP=1` stops at its first insert, on graph_nodes' primary key (kind, id), and
+-- writes nothing; without ON_ERROR_STOP psql runs each later statement too, so its updates and its
+-- graph_tuples inserts, which no unique key refuses at `source_event` 0, still write. Every row it
+-- inserts carries the transaction's time, the `source_event` sentinel 0, since the migration
+-- records no event, and a writer of its own, so a reader of the store can tell those rows from the
+-- seed's and from the earlier type migrations'. A node it updates keeps the `made_at` and
+-- `made_by` it had.
 --
 -- The way back is the image alone, and the store stays as it is. A build of the release before
 -- leaves a version schema_migrations records and it has no file of as it is (pgmigrate.Reconcile),

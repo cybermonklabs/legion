@@ -30,10 +30,13 @@
 -- writes a row for it. ForgetDocument clears that row in its next statement, in the same
 -- transaction; the release before left it, and the drain settled it as a document that was gone.
 -- The insert keeps an owed row's enqueued_at (`do nothing`): a delete re-reads no text, it only
--- says the text is owed, and every path that sends it holds the row its source's writers hold (the
--- source row, or a document's owner row), so a drain that listed the row earlier either ran after
--- this delete committed and indexes the text as it stands, or ran before it and settled the row,
--- which this insert then writes again (20261117025906's reasoning).
+-- says the text is owed. A write or a drain that indexes the source deletes the row under the
+-- source's owner lock (store.LockOwner), the lock every writer of the text takes, so a drain that
+-- listed the row earlier either ran after this delete committed and indexes the text as it stands,
+-- or ran before it and settled the row, which this insert then writes again (20261117025906's
+-- reasoning). The forms drain's settle of a retired document, or of one with no markdown version,
+-- holds no lock (docs.drainFormsDocument), and the drain's pass over this queue settles the
+-- relayed row as gone.
 --
 -- Its own migration, so the transaction holds refs_forms_owed's lock alone: create trigger takes
 -- SHARE ROW EXCLUSIVE, which waits for every writer of the table and holds each one's write back

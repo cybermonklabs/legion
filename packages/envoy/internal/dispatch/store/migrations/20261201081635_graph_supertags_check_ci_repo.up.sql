@@ -50,11 +50,14 @@
 -- 20261201075933 over a backfilled store of the release before (releaseBeforePlanRole in
 -- cmd/dispatch/supertag_nodes_test.go). The runner applies the file once, in one transaction, and
 -- the triggers of 20261109051232 announce the change at its commit; its inserts are not
--- repeatable, so it joins no second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go),
--- and a run by hand stops at its first insert, on graph_nodes' primary key (kind, id), and writes
--- nothing. Every row it inserts carries the transaction's time, the `source_event` sentinel 0,
--- since the migration records no event, and a writer of its own, so a reader of the store can tell
--- those rows from the seed's and from the earlier type migrations'. A node it updates keeps the
+-- repeatable, so it joins no second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go).
+-- A run by hand fails at its first insert, on graph_nodes' primary key (kind, id): under psql's
+-- ON_ERROR_STOP or --single-transaction it writes nothing, and with neither psql runs the
+-- statements after it, appending the tuples again (no unique key covers `source_event` 0) and
+-- setting each updated node's attributes to this file's literals again. Every row it inserts
+-- carries the transaction's time, the `source_event` sentinel 0, since the migration records no
+-- event, and a writer of its own, so a reader of the store can tell those rows from the seed's and
+-- from the earlier type migrations'. A node it updates keeps the
 -- `made_at` and `made_by` it had. 20261201075933 stamps its `version` and `creatable_since` tuples
 -- with now() at its own apply, so this file's tuples, stamped with now() at a later apply, carry a
 -- later `at`. A reader at a moment (graphstore.AsOfOut, in graphstore/read.go) keeps the newest

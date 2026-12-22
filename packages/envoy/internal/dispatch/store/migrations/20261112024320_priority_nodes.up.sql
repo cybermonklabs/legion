@@ -4,11 +4,13 @@
 --
 -- INFRA-2947: a priority is a thing the whole deployment holds rather than a row of one project's
 -- board, and work in any project states that it advances one. The two tables are the shape of
--- the node and tuple store of legion/INFRA-1149, less `legacy_source_seq`, which exists there only
--- for a projection's own backfill. That store's migration, 20261109013400_graph_store, merged
--- after this one was written, and 20261116015042_graph_nodes_project has since added `project_key`
--- and `parties` to `graph_nodes`. Each column of these tables has a column of the same name and
--- definition in `graph_nodes` or `graph_tuples`, and the store's tables also hold those three.
+-- the node and tuple store of legion/INFRA-1149, less `legacy_source_seq`, which there holds the
+-- `source_seq` of the projection row a tuple's write came from (graphstore.Tuple.LegacySourceSeq)
+-- and which `graph_edges` reads as an edge's `source_seq`. That store's migration,
+-- 20261109013400_graph_store, merged after this one was written, and
+-- 20261116015042_graph_nodes_project has since added `project_key` and `parties` to `graph_nodes`.
+-- Each column of these tables has a column of the same name and definition in `graph_nodes` or
+-- `graph_tuples`, and the store's tables also hold those three.
 -- They carry names of their own rather than the store's because, when this was written, tables
 -- named `graph_nodes` and `graph_tuples` here would have collided with the store's migration on
 -- the day it merged.

@@ -35,7 +35,9 @@
 -- (20261120140007).
 --
 -- The build takes SHARE UPDATE EXCLUSIVE on events, which no ordinary read or write of events
--- waits on. It waits for each older snapshot between its two reads of the table.
+-- waits on. Before each of its two reads of the table it waits for the transactions that write
+-- events, and after the second read it waits for each transaction whose snapshot is older than its
+-- own.
 --
 -- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
 -- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL

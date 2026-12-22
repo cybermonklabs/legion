@@ -12,11 +12,12 @@
 -- that text with the grammar it knows and delete them, and this build would never re-index them.
 -- It knows nothing of this table, so what is enqueued here waits for a build that reads it.
 --
--- `scope` is the one kind that names no source: its id is a document, and draining it re-indexes
--- every source whose text belongs to that document (refs.ScopeSources). A `#id` written before
--- its question settles resolves to nothing at its own write and to the ask once the settlement
--- makes it, which is a write of another row - the ask's, or the document's next version - so the
--- text that cites it is owed its index then.
+-- `scope` is the one kind that names no source: its id is a document, and draining it reads every
+-- source whose text belongs to that document (refs.ScopeSources) and re-indexes each one whose
+-- text writes a `#id`, leaving the others alone; the document itself it owes an index instead
+-- (docs.Service.reindexScope). A `#id` written before its question settles resolves to nothing at
+-- its own write and to the ask once the settlement makes it, which is a write of another row - the
+-- ask's, or the document's next version - so the text that cites it is owed its index then.
 --
 -- Its own migration: it creates a table, an index and three functions no trigger calls yet, so it
 -- takes no existing table's lock, and the four trigger migrations after it each hold one table's

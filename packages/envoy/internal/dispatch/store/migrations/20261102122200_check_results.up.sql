@@ -20,7 +20,8 @@
 --                      (below). The pull-request body line prints a stored role as written.
 --   surface, run       where a person reaches the change and the command that proved it.
 --   observed           what the command printed.
---   commit_sha         the 40-hex commit the check ran at.
+--   commit_sha         the commit the check ran at: 40 hex digits as this migration checks it;
+--                      20261221052955 also admits a SHA-256 repository's 64 (commitid.Valid).
 --   negative_control   the deliberately broken input and the refusal seen.
 --   failed, skipped, excluded
 --                      how many cases the run failed, skipped and excluded; a pass counting any
@@ -54,8 +55,10 @@
 -- digest differ. The table's own check refuses a `pass` that counts a failed, skipped or excluded
 -- case.
 --
--- `check_results_check` serves the Verification tab's read of one check's results newest first;
--- `check_results_issue` serves an issue's own reads.
+-- `check_results_check` serves the read of one Verification document's results, by
+-- check_artifact_id and ordered by check and then newest first (api/results_rows.go
+-- loadCheckResults). `check_results_issue` is keyed on issue_key, and no read in the code selects
+-- results by issue_key or by check_issue_key.
 create table check_results (
     id uuid primary key default gen_random_uuid(),
     issue_key text not null references issues (key) on delete cascade,

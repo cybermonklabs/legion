@@ -8,9 +8,9 @@
 -- (`GET /api/v1/projects/{key}/legion/board`) and the four Legion metrics
 -- (internal/dispatch/legion/metrics) read. No recurring timer reads a daemon now: Dispatch's
 -- intake takes each daemon's state events (20261118212431) and reads its state whole only for the
--- reasons legion's ReadReason constants name (internal/dispatch/legion/client.go). This migration
--- creates the three tables that reading held: which daemon each project has, how each read went,
--- and every change a read found.
+-- reasons legion's ReadReason constants name (internal/dispatch/legion/whole_read.go). This
+-- migration creates the three tables that reading held: which daemon each project has, how each
+-- read went, and every change a read found.
 --
 -- legion_settings is one row per project, the daemon Dispatch reads it from
 -- (GET/PUT/DELETE /api/v1/projects/{key}/legion/daemon, api/settings_legion.go).

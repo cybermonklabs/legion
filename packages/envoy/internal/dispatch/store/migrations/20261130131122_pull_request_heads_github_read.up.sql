@@ -2,11 +2,11 @@
 --
 -- Which pull_request_heads rows hold GitHub's own answer to a read of the pull request.
 --
---   github_read_at  set on a row whose head_sha, state and event_at a read of GitHub wrote, with
---                   event_at GitHub's own updated_at for the pull request; null where no read of
---                   GitHub wrote what the row holds. 20261130131126 reads its value as the moment
---                   that read began. No statement in Dispatch's Go code writes or reads the
---                   column, so it is null on every row.
+--   github_read_at  meant to be set on a row whose head_sha, state and event_at a read of GitHub
+--                   wrote, with event_at GitHub's own updated_at for the pull request.
+--                   20261130131126 reads its value as the moment that read began. No statement
+--                   in Dispatch's Go code writes or reads the column, so it is null on every row,
+--                   the rows the reconcile's own reads of GitHub write included.
 --
 -- The column is added nullable with no default, so every row stored before this migration reads
 -- as one no read of GitHub wrote, and no row is rewritten. The release before this migration
@@ -16,11 +16,13 @@
 -- The trigger pull_request_heads_unread_write takes the mark away from a marked row whose update
 -- changes one of its facts and leaves github_read_at as it was, since such an update carries no
 -- read of GitHub: the row is then unmarked (github_read_at null), unchecked (checked_at null) and
--- judged by no rule (attribution_rule 0). The facts are head_sha, head_ref, base_ref, state,
--- issue_key, attribution_source, title, url and event_at. An update that changes no fact (a stamp
--- of checked_at, a write of the same answer) keeps the mark, and so does an update that writes
--- github_read_at. A foreign key's `on delete set null` of issue_key is an update that changes a
--- fact. The trigger does nothing to a row whose github_read_at is null, so it changes no row.
+-- judged by no rule (attribution_rule 0). As this migration wrote the trigger, the facts were
+-- head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url and event_at;
+-- 20261130131125 took issue_key and attribution_source out of them. An update that changes no fact
+-- (a stamp of checked_at, a write of the same answer) keeps the mark, and so does an update that
+-- writes github_read_at. As this migration wrote the trigger, a foreign key's `on delete set null`
+-- of issue_key was an update that changes a fact; since 20261130131125 it changes none. The
+-- trigger does nothing to a row whose github_read_at is null, so it changes no row.
 --
 -- The migration has no non-transactional marker, so it runs in one transaction. Its first
 -- statement adds a nullable column with no default, which writes the catalog alone in

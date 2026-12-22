@@ -12,11 +12,14 @@
 --   node_address   its `id` there: the ask's id.
 --
 -- A row whose node columns are null is a row no writer of this release stated in the store: a row
--- written before this release, or by a process of the release before it during a roll or after
--- a rollback. graph_edges' old arms over the two tables answer such a row, and the store's own arm
--- answers a row that names its node (20261125163553), so the two columns are the marker the view
--- decides each row by. The boot step's backfill (graphcensus' asks and ask_followers batches)
--- fills them for the rows written before.
+-- written before this release; a row a process of the release before wrote during a roll or after
+-- a rollback; an ask row this release wrote unmarked because an address it would name is past the
+-- store's bound (graphstore.AskPlaces.Fit, AddressFits); or a follower row whose ask has no node
+-- yet or whose session is no node the store can key (asks.queueFollow). graph_edges' old arms over
+-- the two tables answer such a row, and the store's own arm answers a row that names its node
+-- (20261125163553), so the two columns are the marker the view decides each row by. The boot
+-- step's backfill (graphcensus' asks and ask_followers batches) fills them for the rows written
+-- before.
 --
 -- Both columns are nullable and nothing fills either of them in this migration, so it rewrites
 -- no row. Each foreign key is added NOT VALID, which reads no row: a composite foreign key is

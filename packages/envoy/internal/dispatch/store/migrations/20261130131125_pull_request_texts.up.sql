@@ -27,13 +27,12 @@
 -- The guard comes first. The keys of a text are read under the collation "C"
 -- (20261130131127_attribution_reading), and a reader of pull_request_heads that compares
 -- repository names in any letter case compares them with lower() under the database's own
--- collation. The two answer alike only where the
--- database is UTF8 and its collation folds each ASCII letter as "C" does, so
--- attribution_database_refusal() answers the line that names the encoding or the collation of any
--- other database, and null for this one; attribution_database_refuse() raises that line, so a
--- refused database stores nothing of this migration, and it is dropped once it has run. It is a
--- function the migration selects and drops. A refused database fails this migration and the
--- boot applying it; there is no separate pre-deploy refusal.
+-- collation. The two answer alike only where the database is UTF8 and its collation folds each
+-- ASCII letter as "C" does, so attribution_database_refusal() answers the line that names the
+-- encoding or the collation of any other database, and null for this one; it stays after this
+-- migration. attribution_database_refuse() raises that line, so a refused database stores nothing
+-- of this migration; the migration selects it and then drops it. A refused database fails this
+-- migration and the boot applying it; there is no separate pre-deploy refusal.
 --
 -- pull_request_heads_unread_write, as 20261130131124 left it, is replaced with the same body
 -- without issue_key and attribution_source in its two tuples: an update of the issue alone neither

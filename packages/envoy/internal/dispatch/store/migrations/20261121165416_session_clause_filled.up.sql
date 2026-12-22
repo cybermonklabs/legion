@@ -1,4 +1,5 @@
--- 20261121165416_session_clause_filled.up.sql — a restricted viewer reads session_projects only once filled.
+-- 20261121165416_session_clause_filled.up.sql — while a project is private, a restricted viewer
+-- reads session_projects only once filled.
 --
 -- session_projects places every session in the projects it acted in only once the backfill a
 -- later slice adds has written session_projects_filled's row: migration

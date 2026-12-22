@@ -140,8 +140,8 @@
 -- only at its commit asks for the lock (`issues_priority_members_delete`), while a holder that
 -- recomputes that issue waits for that row, or for the issue's row under `FOR KEY SHARE`, until
 -- the delete ends, so one of the two fails with 40P01.
--- No server path deletes an issue: no statement of this module runs `delete from issues`
--- (`20261205103100_issue_resolved.up.sql`, issue_resolved_recompute).
+-- No server path deletes an issue: outside its tests, no statement of this module runs `delete from
+-- issues` (`20261205103100_issue_resolved.up.sql`, issue_resolved_recompute).
 -- `projects_made_private_reached` (`20261121173500`) inserts rows of `session_reached_projects` at
 -- the commit of a project's move to private, a write that queues no recompute, so its transaction
 -- never holds the lock exclusive: a shared request never waits for a shared hold, and one queued

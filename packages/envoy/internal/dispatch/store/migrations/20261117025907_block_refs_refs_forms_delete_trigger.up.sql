@@ -1,8 +1,9 @@
 -- 20261117025907_block_refs_refs_forms_delete_trigger.up.sql
 -- replaces: 20261117025907_block_refs_refs_forms_delete_trigger.up.sql sha256:ff66c0aee9589c0bb3d23b1c1393bea99dba36b74ca57cf62bb0dcb46295cc5f
 -- replaces: 20261117025907_block_refs_refs_forms_delete_trigger.up.sql sha256:b42d5883071226a43f57cb4bb35f68146cb3516f5d4c70364b659492a6f36865
--- Every delete from block_refs owes refs_forms_owed (20261117025900) each document whose block
--- edges it deleted, as 20261117025906 owes each source a delete from refs touches. A build that
+-- Every delete from block_refs owes refs_forms_owed (20261117025900) each document that still
+-- stands whose block edges it deleted, as 20261117025906 owes each source a delete from refs
+-- touches; a delete that cascades from the document's own delete owes nothing. A build that
 -- predates the forms that migration names re-indexes a document's blocks with the grammar it knows
 -- and deletes the block edges of those forms, and such a re-index need write no version
 -- (20261117025904) and delete no refs row (20261117025906): its block-index pass re-indexes a

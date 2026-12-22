@@ -8,10 +8,13 @@
 --   queued           whether it is in the merge queue, as the newest read of the queue answered
 --                    (delivery.WindowReconcile, readQueue); no event writes it.
 --   queue_head       the head the queue read found when it recorded queued.
---   queue_request    the number of the newest queue move (enqueued, dequeued, synchronize) no read
---                    of the queue that began after it has answered yet, from the sequence
---                    merge_window_queue_requests; null when none is waiting. A read of the queue
---                    clears every number up to the sequence's value when it began.
+--   queue_request    the number of the newest queue move (enqueued, dequeued, synchronize) or
+--                    base change (a current event or a read that finds a queued or waiting row on
+--                    another base) that no read of the queue begun after it has answered yet, from
+--                    the sequence merge_window_queue_requests; null when none is waiting. A read
+--                    of the queue that names the pull request of every entry clears every number
+--                    up to the sequence's value when the read began; a read that meets an entry
+--                    with no pull request clears only the numbers of the rows its entries name.
 --   queue_retry_at   a failed queue refresh does not retry before this time.
 --   cross_repository whether its head branch is in another repository, a fork; null until an
 --                    event or a read says.
@@ -20,13 +23,17 @@
 --                    at a head only where both match its head row.
 --   stack_number, stack_base_ref
 --                    the GitHub stack it is in and that stack's trunk; null, null: in no stack.
---   unread           each fact whose last read failed, until a read or an event carries that
---                    fact again: 'state', 'reviews', 'stack' and 'queue' at this release, and
+--   unread           each fact whose last read failed or, in a row an event created, that no
+--                    event or read has given yet, until a read or an event carries that fact
+--                    again: 'state', 'reviews', 'stack' and 'queue' at this release, and
 --                    'approval_check' too since 20261207014407.
 --   event_at         GitHub's updated_at of the newest pull_request event or read applied: an
 --                    older one, delivered late or again, writes none of the head, draft, fork and
 --                    stack facts it carries.
---   updated_at       the last write; a reconcile read that began before it writes nothing over it.
+--   updated_at       the time of the last event or reconcile read written to the row, a failed
+--                    read's unread mark included; a queue read, the approval check's unread marks
+--                    and an approval check ask leave it as it was. A reconcile read that began
+--                    before it writes nothing over it.
 --
 -- The failed checks of a head are no column here: pull_request_window_checks keeps them by head.
 --

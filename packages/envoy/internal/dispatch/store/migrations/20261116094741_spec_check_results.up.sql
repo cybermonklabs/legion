@@ -11,8 +11,9 @@
 --   repository        the run's repository, owner/name, as the token or Dispatch's read of the
 --                     run names it.
 --   check_id          the check's id as the files hold it.
---   commit_sha        the 40-hex commit of the run, from its token or Dispatch's read of it, which
---                     the result is for.
+--   commit_sha        the commit of the run, from its token or Dispatch's read of it, which the
+--                     result is for: 40 hex digits as this migration checks it; 20261221052956
+--                     also admits a SHA-256 repository's 64 (commitid.Valid).
 --   procedure_digest  the check's digest as the files at that commit hold it.
 --   job, leg          the job of the run's check run and its matrix values ('' for a job with no
 --                     matrix), read from the check run's name against the workflow file the job

@@ -11,9 +11,9 @@
 --
 -- The key and the window are 0147's, (session_id, created_at desc), so the read takes only its
 -- window's range of one session, and message_id, the one column the read returns, is carried.
--- The read's own `state in ('sent', 'queued')` (model.DeliveryTakenStatesSQL) is the predicate
--- itself, which Postgres drops from the scan since the predicate implies it, so the read is an
--- index-only scan (measured on a scratch database while this change was written: cost 5.26). That
+-- The read's own `state in ('sent', 'queued')` (model.DeliveryTakenStatesSQL) is the index's
+-- predicate itself, so the read can use this index, and with message_id and `state` carried it is
+-- an index-only scan (measured on a scratch database while this change was written: cost 5.26). That
 -- is also what makes a cached generic plan, knowing neither the session nor the window's start,
 -- choose it over message_deliveries_session (0051, session_id alone). The release before this one
 -- reads `state = 'sent'`, which implies this predicate, so it reads through this index as it read

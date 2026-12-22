@@ -3,10 +3,13 @@
 -- access.SessionContentClause is the rule of a session's content: the transcript the live agent
 -- view relays, and, through access.PartyClause, every conversation the session is a party of - a
 -- file of its conversation and that file's node, an ask or a comment on such a file, a direct
--- message and the replies under it - since what a session writes can hold whatever it read. So
--- every graph read and every read of a direct message binds it. Written into each statement as its
--- own SQL, the rule's subqueries moved the backlink count's block-ref arms off the indexes they are
--- written for and read projects by a sequential scan once per row
+-- message and the replies under it - since what a session writes can hold whatever it read.
+-- When this migration was written, graph reads and reads of a direct message bound it. Now no
+-- graph read of refs binds it, and the agent conversation read passes a direct message of no issue
+-- without it (api's agentConversationRootsCTE); access.OwnedRowClause and access.ItemOwnerClause
+-- bind it in search, in the seen-target checks and in refs' ask candidates. Written into each
+-- statement as its own SQL, the rule's subqueries moved the backlink count's block-ref arms off
+-- the indexes they are written for and read projects by a sequential scan once per row
 -- (refs.TestBacklinkCountStatementReadsEveryArmThroughAnIndex). As SessionClause does with
 -- session_clause_visible, the clause now answers the server's viewer, the viewer's own session and
 -- an open viewer of a deployment that holds no private project in its own SQL, and asks this

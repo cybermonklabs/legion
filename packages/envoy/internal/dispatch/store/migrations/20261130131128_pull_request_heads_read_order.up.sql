@@ -1,8 +1,9 @@
 -- 20261130131128_pull_request_heads_read_order.up.sql
 --
 -- Of two answers of GitHub for one pull request that carry the same updated_at second, the one
--- whose read took the later place in the order of reads is kept. The place is a value of one
--- sequence, which only rises, and no longer a clock of the process that read.
+-- whose read took the later place in the order of reads is meant to be kept. The place is meant to
+-- be a value of one sequence, which only rises, in place of a clock of the process that read. The
+-- column has no default and no statement writes it yet, so no row holds a place.
 --
 --   github_read_order  the place the read whose answer the row holds took: a value of
 --                      pull_request_reads_owed_revision_seq (20261130131123), to be taken with one
@@ -25,13 +26,15 @@
 -- earlier place than the stored row's. A row with no place is never skipped onto, since
 -- `new < null` is never true, and an update that names no github_read_order leaves the place as
 -- it was, which is never earlier than itself. Such an update of a row a read wrote clears
--- github_read_at and keeps the place (pull_request_heads_unread_write), and owes a read in the
--- same statement, so an answer of the same second whose read took an earlier place than the one
--- the row keeps is skipped there, over a row no read of GitHub wrote, while the owed read stays.
--- A read that took the later place can still be answered with the older state, where its request
--- reached GitHub first, or where its first request failed and a later try was answered, so two
--- answers of one second that differ in a fact GitHub answers owe a read whichever of the two the
--- row keeps.
+-- github_read_at, keeps the place and owes a read in the same statement
+-- (pull_request_heads_unread_write), but only when it changes the head, branch, base, state,
+-- title, URL or event_at and leaves github_read_at as it was. An answer of the same second whose
+-- read took an earlier place than the one the row keeps is then skipped there, over a row no read
+-- of GitHub wrote, while the owed read stays.
+-- A read that took the later place can still be answered with the older state. This happens where
+-- its request reached GitHub first, or where the read that took the earlier place had its first
+-- request fail and a later try answered. So two answers of one second that differ in a fact
+-- GitHub answers owe a read, whichever of the two the row keeps.
 --
 -- The migration runs in one transaction, and its first statement takes pull_request_heads' ACCESS
 -- EXCLUSIVE lock, which it holds until it commits, so every read and write of a head row waits

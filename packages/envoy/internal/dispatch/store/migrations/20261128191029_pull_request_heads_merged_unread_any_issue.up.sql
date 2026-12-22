@@ -10,9 +10,10 @@
 -- (delivery.UpsertPullRequestHead), and such a merged row is offered again so a read of the whole
 -- pull request decides its issue. Only the refresh stamps a commit list GitHub refused for good as
 -- read, keeping its issue (commitReadRefusedForGood), so such a row is not offered again.
--- 20261111060005 made the index partial on `state = 'merged' and
--- issue_key is null and checked_at is null`, so a merged row that kept an issue was in no index of
--- the arm; this one leaves it partial on `state = 'merged' and checked_at is null`.
+-- 20261111060005 made the index partial on `state = 'merged' and issue_key is null and checked_at
+-- is null`, so a merged row that kept an issue was in no index of the arm's unread term
+-- (pull_request_heads_merged_rule holds every merged row, keyed by rule); this one leaves it
+-- partial on `state = 'merged' and checked_at is null`.
 --
 -- Replacing an index leaves the release before this one working, which is what the expand-then-
 -- contract rule asks of a drop (`internal/dispatch/store/README.md`).
@@ -26,7 +27,8 @@
 -- dropped index, which conflicts with no plain read or write (`internal/pgmigrate/doc.go`).
 -- `drop index` then upgrades that to ACCESS EXCLUSIVE, so every read and write of the table,
 -- the results route's reads among them, waits through the build that follows and the commit. The
--- build reads a row per pull request Dispatch has seen an event for: thousands, not millions.
+-- build reads a row per pull request Dispatch has learned of, from a `pull_request` event or from
+-- a read of GitHub: thousands, not millions.
 --
 -- Building the new index first, under a name of its own, and then dropping and renaming would
 -- shorten that wait for reads, but it can deadlock with a head write. `create index` holds SHARE.

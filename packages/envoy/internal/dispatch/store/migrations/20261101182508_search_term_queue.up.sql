@@ -11,10 +11,11 @@
 --
 -- 20261101182522's triggers write one row here for each insert and each delete of an issue,
 -- comment, ask or message, and for each update of a column its trigger names: search, and
--- columns its search vector is built from (0057-0061). The trigger on document_search, which
--- has no delete path, writes one for each insert and each update of search. A refresh pass
--- reads the rows its own snapshot sees, applies them to search_term_stats and search_term_totals,
--- and deletes exactly those.
+-- columns its search vector is built from (0057-0061). The trigger on document_search fires on
+-- no delete: it writes one for each insert and each update of search, and the artifact removal
+-- route's delete of a document's row there (api/artifact_removal.go) writes no row here. A
+-- refresh pass reads the rows its own snapshot sees, applies them to search_term_stats and
+-- search_term_totals, and deletes exactly those.
 --
 -- No foreign key to any table: a key to an item would refuse the row a delete queues, which is
 -- the row that takes that deleted item's words back out of the counts.

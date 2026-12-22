@@ -43,7 +43,7 @@
 -- serve (projectowners.EnsureProjectOwners). The project-ownership guide gives the diagnostic
 -- query and both supported repairs. Two triggers keep the rule from here on, in place of a
 -- not-null check: a NOT VALID check would still refuse every later update of a project the fill
--- left without an owner, and every issue create moves projects.next_number and last_seq.
+-- left without an owner, and every issue create moves projects.next_number.
 --
 --   - projects_owner_from_default, before insert: a project created with no owner takes its
 --     default assignee, which is never null (20261111210103). So every insert stores an owner,

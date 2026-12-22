@@ -10,9 +10,11 @@
 -- `graph_edges` takes an `answers` arm from the reply to that comment, so a conversation can
 -- nest a reply under the comment it answers.
 --
--- `reply_to` keeps exactly the value it stored before, so every thread read, each of which reads
--- `reply_to`, keeps its result. `answers` is written on every reply that names a comment, the
--- head of its own thread included, so a reader never has to guess which rows carry it.
+-- `reply_to` keeps exactly the value it stored before, so each thread read that selects on
+-- `reply_to` alone keeps its result; the focused read of a reply (`focusedReplyChainQuery`,
+-- `api/comment_queries.go`) also follows `answers`, so it lists the replies that answer that
+-- reply. `answers` is written on every reply that names a comment, the head of its own thread
+-- included, so a reader never has to guess which rows carry it.
 --
 -- The column is a plain nullable add with no default, a catalog change that rewrites no row, and
 -- its foreign key matches `reply_to`'s (`0001_init`): `references comments(id)` with no delete

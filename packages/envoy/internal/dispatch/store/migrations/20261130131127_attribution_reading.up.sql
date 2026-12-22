@@ -30,15 +30,18 @@
 --                        commit keys are none where the messages are null, which is where a read
 --                        did not read them. The last two lists are the keys the `Dispatch:`
 --                        trailer lines of the body and of the commit messages name: a trailer line
---                        starts, after spaces and tabs, with `dispatch:` in any case and then a
---                        space or a tab, and holds the keys of what follows, as the Go
---                        reading's `(?im)^[ \t]*dispatch:[ \t]+(.*)$` (dispatchTrailer) reads
---                        one. In the body any line can be a trailer; in a commit message only a
---                        line below its subject line can, since a subject is the commit's title,
---                        so a commit titled `dispatch: …` declares no issue. Both lists are in
---                        text order, the commits' in commit order, with the first place of each
---                        entry. Every key of a trailer line is a key of the text it stands in, so
---                        each trailer list is a subset of the title keys or of the commit keys,
+--                        starts, after spaces and tabs, with `dispatch:` in any ASCII case and
+--                        then a space or a tab, and holds the keys of what follows. This is how
+--                        the Go reading's `(?im)^[ \t]*dispatch:[ \t]+(.*)$` (dispatchTrailer)
+--                        reads one, with one exception: under the collation "C" only ASCII letters
+--                        fold, but Go's (?i) also reads ſ as s, so a line that starts `diſpatch:`
+--                        is a trailer to Go and is not one here. In the body any line can be a
+--                        trailer; in a commit message only a line below its subject line can,
+--                        since a subject is the commit's title, so a commit titled `dispatch: …`
+--                        declares no issue. Both lists are in text order, the commits' in commit
+--                        order, with the first place of each entry. Every key of a trailer line is
+--                        a key of the text it stands in, so each trailer list is a subset of the
+--                        title keys or of the commit keys,
 --                        and the index pull_request_texts_keys holds every key of a row.
 --                        Each list keeps only entries of at most 1,024 bytes: a GIN entry
 --                        holds at most 2,712 bytes, and a key or a URL of random characters does

@@ -2,7 +2,8 @@
 -- replaces: 20261117025909_message_block_refs_refs_forms_delete_trigger.up.sql sha256:fed40ca833f45f1cd298d8000b18589eb281fcc1e51def614bc1945966f53734
 -- replaces: 20261117025909_message_block_refs_refs_forms_delete_trigger.up.sql sha256:59363ea10a92e6c80e981cb33945521efeb96327a9d01ba23f741c9162c89879
 -- Every delete from message_block_refs owes refs_forms_owed (20261117025900) each issue message
--- whose block edges it deleted, as 20261117025908 owes each comment, for that migration's reasons.
+-- that still stands whose block edges it deleted, as 20261117025908 owes each comment, for that
+-- migration's reasons.
 -- A direct message writes no mention: its blocks are indexed with none, so they hold no edge, and
 -- only a message with an issue is owed, the messages 20261117025903 and the seed owe. This build
 -- re-indexes an issue message's blocks only beside its references and settles the row after both

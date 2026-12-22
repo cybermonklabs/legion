@@ -7,14 +7,19 @@
 -- process, not speculative GitHub fetches.
 --
 -- RecordCommitPullAnswered (delivery/commit_pull_reads.go) writes a pair's row once a writer has
--- stored GitHub's answer, then deletes every row whose not_before has passed. endCommitPullReads
--- deletes a commit's rows in each head write at that commit. AnsweredCommitPulls reads the rows
--- that still stand, and every results read calls it before it reads any bases.
+-- stored GitHub's answer, then deletes each row whose not_before has passed that no other
+-- transaction holds (for update skip locked); a later record sweeps a row it passed over.
+-- endCommitPullReads deletes a commit's rows in each head write at that commit.
+-- AnsweredCommitPulls reads the rows that still stand; a results read that may ask GitHub (no cut
+-- and no commit named, a GitHub client configured, and a before_merge result) calls it, through
+-- readAnsweredElsewhere, before it reads any bases.
 --
 --   repo        the repository under the name its caller resolved.
 --   sha         the commit.
---   not_before  the moment until which the stored answer holds every read of the pair off
---               GitHub. A row whose moment has passed holds nothing.
+--   not_before  the moment until which the stored answer holds reads of the pair off GitHub; a
+--               held answer (one standing more than CommitPullSettledFor past the read) holds no
+--               read while GitHub names the repository otherwise (answeredElsewhereHolds). A row
+--               whose moment has passed holds nothing.
 --   answered    whether a read stored GitHub's answer about the commit. RecordCommitPullAnswered
 --               writes only true, and AnsweredCommitPulls reads only rows where it is true. The
 --               claims are held in each process's memory, not here, so no statement writes false,

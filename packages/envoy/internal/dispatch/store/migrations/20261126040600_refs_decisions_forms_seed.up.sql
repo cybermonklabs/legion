@@ -7,11 +7,11 @@
 -- No build that stored them read that page as this release does, so the issue's edge of
 -- `dispatch://CORE-45/decisions` was not written and the retired document's edge was written for
 -- `/issues/CORE-45/decisions` in its place.
--- It enqueues every row rather than the ones whose text looks like such a link: no SQL predicate
--- finds them, since a link's address may be written percent-encoded (`/issues/CORE-45/%64ecisions`
--- reads as the same page), and an edge to the retired document is not left by every build that
--- stored the text, which is why the triggers before it enqueue on what a re-index writes rather
--- than on what a text says. The drain reads each text once and writes only what moved.
+-- It enqueues every row rather than the ones whose text looks like such a link: an edge to the
+-- retired document is not left by every build that stored the text, which is why the triggers
+-- before it enqueue on what a re-index writes rather than on what a text says. (This build reads a
+-- page's tab segment as it is written, so `/issues/CORE-45/%64ecisions` does not name the
+-- Decisions page.) The drain reads each text once and writes only what moved.
 --
 -- It writes refs_decisions_forms_seed_owed, the bootstrap queue, and no other table: the live
 -- queue, refs_decisions_forms_owed, is the one the triggers of 20261126040100-20261126040500

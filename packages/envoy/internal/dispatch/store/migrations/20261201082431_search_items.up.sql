@@ -15,17 +15,18 @@
 -- whose document_search row holds its latest version with markdown; every comment and every ask;
 -- and every message on an issue. The columns are the values that change only with the item's
 -- text or never - its project, its issue (an issue's own key; none for a project document, or for
--- a comment or an ask on one), its author, the time searchRowFilters reads as the item's written
--- time, and the node refs.VisibleEnd reads for it, a document's by its ref_key - and its text,
--- its vector, and its name. The text comes from the functions that make the kind's search column
--- today (search_text, search_document_text). The vector is the one today's arm of the kind
--- matches, copied as it stands: an issue's, a comment's, an ask's and a message's is the item's
--- own search column, and a document's is its document_search vector, the whole vector of its
--- latest version's markdown, so a document's name and slug are in its text and its name and not
--- in its vector. So a match on this table is a match today's arm makes, and an item whose vector
--- would pass Postgres's 1 MB limit holds the bounded vector 0087 gave its search column. The name
--- is an issue's key and title (store.SearchNameOfIssue), or a document's name and slug, with the
--- name's extension left out of each (store.SearchNameOfDocument), in the words
+-- a comment or an ask on one), its author, its written time (the one searchRowFilters reads for a
+-- document, a comment, an ask and a message, and an issue's created_at, since a search reads an
+-- issue's updated_at live), and the node refs.VisibleEnd reads for it, a document's by its ref_key
+-- - and its text, its vector, and its name. The text comes from the functions that make the kind's
+-- search column today (search_text, search_document_text). The vector is the one today's arm of
+-- the kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is the
+-- item's own search column, and a document's is its document_search vector, the whole vector of
+-- its latest version's markdown, so a document's name and slug are in its text and its name and
+-- not in its vector. So a match on this table is a match today's arm makes, and an item whose
+-- vector would pass Postgres's 1 MB limit holds the bounded vector 0087 gave its search column.
+-- The name is an issue's key and title (store.SearchNameOfIssue), or a document's name and slug,
+-- with the name's extension left out of each (store.SearchNameOfDocument), in the words
 -- store.SearchNameWords makes of them, and empty for the other three kinds.
 --
 -- It holds no issue status, no issue updated_at, and no copy of graph_nodes' visibility or
@@ -34,8 +35,9 @@
 --
 -- No foreign key, to any table. A row here is derived from the live tables,
 -- which stay the source of truth: an item's delete must not wait for, or be refused by, the row
--- the worker deletes after it. No index but the primary key, which the worker's upsert and the
--- fill's keyset need; a later release builds its indexes on the filled table.
+-- the worker deletes after it. No index but the primary key, which the upsert that the worker and
+-- the fill write through (`on conflict (kind, id)`) needs; the fill's keyset walks each source
+-- table's own primary key. A later release builds its indexes on the filled table.
 --
 -- search_items_fill. One row, in the shape of embeddings_project_key_backfill (20261109120100)
 -- with completed_at added: the kind the fill is walking and the last id it wrote of that kind,

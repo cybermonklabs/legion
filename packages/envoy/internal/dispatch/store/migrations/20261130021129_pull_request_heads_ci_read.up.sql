@@ -1,18 +1,21 @@
 -- 20261130021129_pull_request_heads_ci_read.up.sql
 -- replaces: 20261130021129_pull_request_heads_ci_read.up.sql sha256:1dd0a3e47bcbdb3a58a7caddd4dd8fbaaf473dfeb4204d1b03cceb3f442e46d2
 --
--- Gives each pull request's head row the head commit Dispatch's CI reconcile last took up, so the
+-- Gives each pull request's head row the head commit Dispatch's CI reconcile last stamped, so the
 -- reconcile reads CI for the heads no pass has stamped at their commit, every head an event moved
 -- among them, rather than listing every open pull request of every repository it covers at every
 -- pass (cireconcile.Reconciler.Pass). It reads a stamped head again only once the head's CI record
 -- is due to leave the bucket (dueHeadsQuery) or, beside a listener that writes no mark, in turn
 -- with every open head (openHeadsQuery).
 --
---   ci_read_sha   the head_sha a pass took up: it asked the CI bucket whether the listener holds
---                 the head's record, stamped the head where it does, and read the head from GitHub
---                 and recorded it where it does not. Every write of a row's head moves head_sha and
---                 leaves this column as it was (delivery.UpsertPullRequestHead), so a head an event
---                 moved is unread for CI again with no writer having to say so. Null on every row
+--   ci_read_sha   the head_sha a pass stamped: it asked the CI bucket whether the head's records
+--                 carry it on by themselves (a webhook-marked record that holds a check run or a
+--                 holding suite, or an overflowed record), stamped the head where they do, and read
+--                 the head from GitHub and recorded it where they do not, stamping it after that
+--                 read only where the records then carry it, or where the pass gives the head up.
+--                 Every write of a row's head moves head_sha and leaves this column as it was
+--                 (delivery.UpsertPullRequestHead), so a head an event moved is unread for CI
+--                 again with no writer having to say so. Null on every row
 --                 this migration finds, so the first passes take up every open head once, at most
 --                 cireconcile.UnreadPerPass (500) a pass, and read each from GitHub: no CI record
 --                 written before this release carries the webhook mark (cistore.State.Webhook).
@@ -20,11 +23,12 @@
 -- pull_request_heads_ci_unread holds every row cireconcile's unreadHeadsQuery can return, and that
 -- query filters further (below). The index holds the open rows whose head no pass has stamped,
 -- ordered by the event that moved them. A row leaves it when a pass stamps it or its pull request
--- closes or merges. A pass stamps a head once a webhook has marked its record, or when it gives the
--- head up, so the index holds the open heads an event moved since the last pass and, for as long
--- as each stays open at that commit, every open fork head, every open head whose record no webhook
--- has marked, and every open head whose read found no check run. It holds no closed or merged pull
--- request's row.
+-- closes or merges. A pass stamps a head once its records carry it (a webhook-marked record that
+-- holds a check run or a holding suite, or an overflowed record), or when it gives the head up, so
+-- the index holds the open heads an event moved since the last pass and, for as long as each stays
+-- open at that commit, every open head whose record no webhook has marked and has not overflowed
+-- (fork heads among them), and every open head whose read found no check run. It holds no closed
+-- or merged pull request's row.
 --
 -- An added nullable column and an index: the release before this one neither reads nor writes the
 -- column and serves beside this one unchanged
@@ -37,9 +41,10 @@
 -- The partial index keys `(event_at, repo, number)` and its predicate is
 -- `state = 'open' and ci_read_sha is distinct from head_sha`. `cireconcile.unreadHeadsQuery`
 -- also filters empty SHAs, event grace and pending retries; beside an older listener a pass can
--- revisit stamped heads through `openHeadsQuery`. Stamping a head a webhook already recorded
--- requires no GitHub call. Index creation takes `SHARE`, but the transaction still holds the
--- ALTER's `ACCESS EXCLUSIVE` until commit.
+-- revisit stamped heads through `openHeadsQuery`. A head whose records already carry it is stamped
+-- with no read of the head from GitHub, except a carried head a process's first pass reads
+-- (readStart). Index creation takes `SHARE`, but the transaction still holds the ALTER's `ACCESS
+-- EXCLUSIVE` until commit.
 alter table pull_request_heads add column ci_read_sha text;
 
 create index pull_request_heads_ci_unread on pull_request_heads (event_at, repo, number)

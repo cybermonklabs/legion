@@ -13,7 +13,8 @@
 --   project_key    the project whose default repository the run is of.
 --   workflow_path  the path of the run's own workflow file, as GitHub names the run's path.
 --   event          the event the run ran on, as GitHub names it ('push', 'schedule').
---   head_sha       the 40-hex commit the run ran at.
+--   head_sha       the commit the run ran at: 40 hex digits as this migration checks it;
+--                  20261221052958 also admits a SHA-256 repository's 64 (commitid.Valid).
 --   outcome        'recorded': the read wrote the results of the run; 'refused': the run fails a
 --                  condition of the read, and it wrote none.
 --   reason_code, reason
