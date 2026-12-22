@@ -48,6 +48,11 @@
       "bun": "./src/document-reading.ts",
       "default": "./src/document-reading.ts"
     },
+    "./reference-titles": {
+      "types": "./src/reference-titles.ts",
+      "bun": "./src/reference-titles.ts",
+      "default": "./src/reference-titles.ts"
+    },
     "./raw-html": {
       "types": "./src/raw-html.ts",
       "bun": "./src/raw-html.ts",

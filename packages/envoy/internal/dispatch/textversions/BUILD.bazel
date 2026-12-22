@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The rows whose bound is on time, which run alone (exclusive) so nothing else loads their machine.
+# The rows whose bound is on time, which run alone (exclusive-if-local) so nothing else loads their machine.
 # keep
 ALONE = [
     "TestAStandbyTakesAFreeHoldWithNoNotification",
@@ -30,6 +30,7 @@ go_library(
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -87,6 +88,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pglisten",
@@ -108,6 +110,9 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
-    # Its own tags, exclusive alone; it starts the Postgres server textversions_test's services name.
-    tags = ["exclusive"],
+    # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server textversions_test's services name.
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )

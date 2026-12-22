@@ -609,6 +609,7 @@ def tree_checks_targets():
         ],
         parent_names = ["bin"],
         paths = [
+            ".github/scripts/ci-log-command",
             "docs/site/media/broker/agent/bashrc",
             "packages/envoy/scripts/airlock/credential-helper",
             "packages/envoy/scripts/scrub-github-fixture",
@@ -666,8 +667,8 @@ def tree_checks_targets():
             # run of ./cmd/dispatch-modules builds.
             "//packages/envoy:go_tree",
             # This tree and internal/dispatch's, below, every file of Dispatch's server: where a
-            # denied import or a raw NATS handle would be written, and the list of the packages
-            # golangci-lint loads, internal/dispatch/tables/lint-packages.txt.
+            # denied import or a raw NATS handle would be written, and the markers of the packages
+            # golangci-lint loads, in internal/dispatch/tables/lint-packages.
             "//packages/envoy/cmd/dispatch:tree",
             "//packages/envoy/cmd/dispatch-modules:baseline.txt",
             "//packages/envoy/internal/dispatch:tree",

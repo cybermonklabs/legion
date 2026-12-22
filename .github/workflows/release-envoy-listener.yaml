@@ -6,45 +6,6 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 on:
   push:
     branches: [main]
-    # Every file the image and the binaries build from; check-image-trigger-paths.sh fails the build
-    # when this list misses a file the image build reads.
-    # why: .github/ci-notes/release-envoy-listener.md#what-the-push-paths-list-and-why
-    paths:
-      - "packages/envoy/**"
-      - "!packages/envoy/infra/**"
-      - "packages/envoy/infra/go.mod"
-      - "packages/envoy/infra/go.sum"
-      - "packages/envoy/infra/**/*.go"
-      - "!packages/envoy/infra/**/*_test.go"
-      - "packages/contracts/**"
-      - "packages/design/**"
-      - "packages/dispatch/**"
-      - "packages/proof-editor/**"
-      - "package.json"
-      - "bun.lock"
-      - "patches/**"
-      - "packages/envoy-client/package.json"
-      - "packages/cipher-client/package.json"
-      - "packages/pi-envoy/package.json"
-      - "packages/pi-legion/package.json"
-      - "packages/pi-shared/package.json"
-      - "packages/claude-envoy/package.json"
-      - "packages/test-fixtures/package.json"
-      - "docs/site/package.json"
-      - "scripts/package.json"
-      - ".dockerignore"
-      - ".bun-version"
-      - ".github/workflows/release-envoy-listener.yaml"
-      # The image's and the binaries' third-party notices, the module the Go notices build
-      # go-licenses from, and the archives' target list.
-      - "scripts/third-party-notices.ts"
-      - "scripts/go-third-party-notices.sh"
-      - "tools/pinned/go-licenses/go.mod"
-      - "tools/pinned/go-licenses/go.sum"
-      - "scripts/assemble-third-party-notices.sh"
-      - ".github/go-release-targets.json"
-      - ".github/scripts/check-intake-receiver-image.sh"
-      - ".github/agent-secrets-client-targets.json"
   workflow_dispatch:
     inputs:
       # "Confirm the version" in release_publish sets it when its run lost its version to another
@@ -88,6 +49,15 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
+  # A release is cut only from a main commit whose tree a passing CI run tested.
+  # Off main the check skips and its output is empty, so off-main candidate builds proceed.
+  # why: .github/scripts/release-tree-check.sh
+  tree_tested:
+    uses: ./.github/workflows/release-tree-tested.yaml
+    permissions:
+      actions: read
+      checks: read
+
   # why: .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main
   ref:
     runs-on: ubuntu-24.04
@@ -340,8 +310,8 @@ jobs:
     name: docker push (${{ matrix.arch }})
     # targets and ref as well as docker: this job holds packages: write, so it runs no script to
     # derive the image, and `needs` is not transitive.
-    needs: [docker, targets, ref]
-    if: needs.ref.outputs.main == 'true'
+    needs: [docker, targets, ref, tree_tested]
+    if: needs.ref.outputs.main == 'true' && needs.tree_tested.outputs.tested == 'true'
     strategy: &push_platforms
       fail-fast: true
       matrix:
@@ -444,8 +414,8 @@ jobs:
 
   merge_window_push:
     name: merge window push (${{ matrix.arch }})
-    needs: [merge_window_docker, targets, ref]
-    if: needs.ref.outputs.main == 'true'
+    needs: [merge_window_docker, targets, ref, tree_tested]
+    if: needs.ref.outputs.main == 'true' && needs.tree_tested.outputs.tested == 'true'
     strategy: *push_platforms
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -509,8 +479,8 @@ jobs:
 
   intake_receiver_push:
     name: intake receiver push (${{ matrix.arch }})
-    needs: [intake_receiver_docker, targets, ref]
-    if: needs.ref.outputs.main == 'true'
+    needs: [intake_receiver_docker, targets, ref, tree_tested]
+    if: needs.ref.outputs.main == 'true' && needs.tree_tested.outputs.tested == 'true'
     strategy: *push_platforms
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -578,7 +548,18 @@ jobs:
             exit 1
           fi
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
-          docker buildx imagetools inspect "$IMAGE@$digest"
+          # A registry can answer "not found" for a manifest it has just written, so the read
+          # waits that out: six reads, with waits of 1, 2, 4, 8 and 16 seconds between them.
+          for wait in 1 2 4 8 16 0; do
+            if docker buildx imagetools inspect "$IMAGE@$digest"; then
+              break
+            elif [ "$wait" = 0 ]; then
+              echo "::error::buildx could not read $IMAGE@$digest, the index this step pushed (its words are above)"
+              exit 1
+            fi
+            echo "$IMAGE@$digest is not readable yet; reading it again in ${wait}s"
+            sleep "$wait"
+          done
 
   merge_window_index:
     needs: [merge_window_push, targets]
@@ -665,8 +646,8 @@ jobs:
   # write scope or secret.
   # why: .github/ci-notes/release-envoy-listener.md#what-release_build-builds-and-why-it-decides-the-version
   release_build:
-    needs: ref
-    if: needs.ref.outputs.main == 'true'
+    needs: [ref, tree_tested]
+    if: needs.ref.outputs.main == 'true' && needs.tree_tested.outputs.tested == 'true'
     runs-on: ubuntu-24.04
     # About 3 times the 277 s a run took with no go-agent-secrets entry; a warm run took 121 s.
     # why: .github/ci-notes/release-envoy-listener.md#release_builds-time-limit
@@ -865,11 +846,12 @@ jobs:
     # Only main moves `latest` or releases. targets too: this job runs no script to derive the
     # image, so it reads targets' output.
     # why: .github/ci-notes/release-envoy-listener.md#what-release_publish-needs-and-when-it-runs
-    needs: [attest, build, dispatch_grant, image_index, intake_receiver_attest, merge_window_attest, ref, release_build, release_names, targets]
+    needs: [attest, build, dispatch_grant, image_index, intake_receiver_attest, merge_window_attest, ref, release_build, release_names, targets, tree_tested]
     # On `always()`, so a skipped release_build does not skip this job; every job whose outputs
     # the `if:` or the steps below read has its result tested, targets' and ref's among them.
     if: >-
       always() && needs.ref.result == 'success' && needs.ref.outputs.main == 'true' &&
+      needs.tree_tested.result == 'success' && needs.tree_tested.outputs.tested == 'true' &&
       needs.build.result == 'success' && needs.image_index.result == 'success' &&
       needs.attest.result == 'success' && needs.merge_window_attest.result == 'success' &&
       needs.intake_receiver_attest.result == 'success' &&
@@ -985,23 +967,9 @@ jobs:
               fi
             fi
 
-            # Prefer the newest already-published descendant, even if its release_publish job was
-            # cancelled.
+            # Promote only this run's SHA and digest.
             promote_sha="$GITHUB_SHA"
             promote_digest="$OWN_DIGEST"
-            if ! candidate_shas=$(git rev-list --first-parent "$GITHUB_SHA..origin/main"); then
-              echo "::error title=Cannot establish latest provenance::Unable to enumerate newer main commits."
-              exit 1
-            fi
-            if [ -n "$candidate_shas" ]; then
-              while IFS= read -r candidate; do
-                if image_digest "$candidate"; then
-                  promote_sha="$candidate"
-                  promote_digest="$IMAGE_DIGEST"
-                  break
-                fi
-              done <<< "$candidate_shas"
-            fi
             test -n "$promote_digest"
 
             if [ "$latest_exists" = false ] ||
@@ -1213,11 +1181,20 @@ jobs:
             --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/release-envoy-listener.yaml@refs/heads/main" \
             --source-ref refs/heads/main --deny-self-hosted-runners
           docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
-          tagged=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")
-          if [ "$tagged" != "$DIGEST" ]; then
-            echo "::error::$IMAGE:$VERSION names $tagged, not $DIGEST, the index image_index pushed and attest attested"
-            exit 1
-          fi
+          # A registry can answer "not found", or the digest a tag named before, for a moment after
+          # it wrote the tag, so the read waits that out: six reads, with waits of 1, 2, 4, 8 and 16
+          # seconds between them.
+          for wait in 1 2 4 8 16 0; do
+            tagged=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION") || tagged=''
+            if [ "$tagged" = "$DIGEST" ]; then
+              break
+            elif [ "$wait" = 0 ]; then
+              echo "::error::$IMAGE:$VERSION names ${tagged:-nothing buildx could read (its words are above)}, not $DIGEST, the index image_index pushed and attest attested"
+              exit 1
+            fi
+            echo "$IMAGE:$VERSION names ${tagged:-nothing buildx could read} yet; reading it again in ${wait}s"
+            sleep "$wait"
+          done
           echo "$IMAGE:$VERSION names $DIGEST"
       # Asks ci.yaml for its release route at this release's tag, with the release before it as
       # the previous build of the two-build tests. Last, so a failure leaves the release whole.

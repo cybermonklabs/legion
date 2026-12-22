@@ -136,7 +136,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		records := &bindingAtTaskDeletion{Store: record.NewStore(), key: work, task: binding.Task}
 		admission.engine = workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
 			Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, silent(), workflowtest.Core)
-		applyOwnersCall(t, pool, admission, "replace-stopped-task", version(t, 2, "b", plan.Step{Role: "implementer"}))
+		applyOwnersCall(t, pool, admission, "replace-stopped-task", version(t, 2, "b", plan.Step{Role: "implementer"}, plan.Step{Role: "tester"}))
 		if !records.deleted {
 			t.Fatalf("the replacement did not delete task %s", binding.Task)
 		}
@@ -149,12 +149,15 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		assertBindingEndsStartHeld(t, pool, competitor)
 		assertBindingEndsStart(t, pool, work, phase.Implementing, true)
 
-		// Task b has no reviewer. Finishing its first step starts its retro on no slot. The
-		// completion comes from the claim that runs the step, the only one the step-worker fence
-		// takes (intake.StepWorkerFence).
+		// Task b has no reviewer: its tester attests its work, and its pass starts its retro on no
+		// slot. Each completion comes from the claim that runs the step, the only one the
+		// step-worker fence takes (intake.StepWorkerFence).
 		accepted(t, pool, "replacement-implemented", intake.HandoffComplete{Issue: work, Role: claim.RoleImplementer,
 			Generation: 1, Claim: roleToken(t, work, claim.RoleImplementer), Commit: "head-42",
 			Summary: "Implemented task b.", HandoffRecord: "implement-b", HandoffVersion: 1}, admission.engine, admission)
+		accepted(t, pool, "replacement-tested", intake.HandoffComplete{Issue: work, Role: claim.RoleTester,
+			Generation: 1, Claim: roleToken(t, work, claim.RoleTester), Commit: "head-42", Verdict: "pass",
+			Summary: "Tested task b.", HandoffRecord: "test-b", HandoffVersion: 1}, admission.engine, admission)
 		standsIn(t, pool, work, phase.Retro, "the replacement has no review or acceptance step")
 		assertEndedApproval(t, pool, work, "the replacement reached retro without a review")
 		assertBindingEndsStart(t, pool, work, phase.Retro, false)

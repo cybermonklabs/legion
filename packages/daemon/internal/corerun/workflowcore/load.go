@@ -37,6 +37,27 @@ import (
 // issue applied. A task that breaks the core's contract on the tasks that merge is refused, naming
 // it (mergeContract).
 //
+// An issue whose change has not merged (record.ChangeMerged) and whose plan is two or more tasks
+// with every stored needs array empty (record.SinksHold, record.NeedsUnrecorded,
+// and not one of them standing at its merge with every other done) is held for it, at merging
+// included, and its load is refused with the hold's words (corerun.HeldSubject), so the core steps
+// no event of it and starts no merger. A plan whose needs are recorded loads, whatever number of
+// its tasks no task needs: intake holds such a version to one (plan.Supported), so the loader gives
+// the core a plan of several such tasks, for any event but the delivery of an owe, only of an issue
+// whose one such task at its merge takes the issue's merge (record.StoredPlan.MergingTask), of an
+// issue in verifying or at done, or from rows no writer of a plan stores (the copy's
+// Progress.OneSink states these cases). The engine writes the hold, and the write that
+// begins it tells the architect once (Engine.HoldForSinks); the load of a completion's report, the
+// one event a caller sends, logs the refusal of that call once (Engine.RefusedForSinks), and the
+// load of any other event logs nothing.
+//
+// The one exception: the delivered of an owe (workflow.EventDelivered) of a held issue loads, plan
+// and all, since it closes the owe its effect id names and steps no work of the issue (the core's
+// step: closeOwed). The outbox sends it where a start it owed reached its claim, and where a row it
+// owed finished without one (the outbox's owedRowDropped); a refusal there would leave the owe open
+// with nothing to close it, and the core would answer a later start of that task at that place,
+// role and claim "already owed" and lose it (TestTheHoldOfAPlanOfTwoSinksLetsADeliveredOweThrough).
+//
 // State has one generation and its tasks have no generation field. The plan
 // read below must therefore contain only plan_tasks of issue.Generation:
 // task IDs are unique within a generation, not across generations.
@@ -76,6 +97,23 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	stored, err := c.store.Plan(ctx, tx, subject, issue.Generation)
 	if err != nil {
 		return workflow.State{}, err
+	}
+	if _, sinks := record.SinksHold(*issue, stored); sinks && e.Kind != workflow.EventDelivered {
+		words, held, err := c.flow.HoldForSinks(ctx, tx, *issue)
+		if err != nil {
+			return workflow.State{}, err
+		}
+		if held {
+			if e.Kind == workflow.EventReport {
+				c.flow.RefusedForSinks(ctx, *issue, stored.Version)
+			}
+			return workflow.State{}, &corerun.HeldSubject{Words: words}
+		}
+		// Its rows put it in verifying or at done, or give one task the merge, where the hold
+		// leaves it as it stands (record.SinksHold).
+		if issue, err = c.store.Issue(ctx, tx, subject); err != nil {
+			return workflow.State{}, err
+		}
 	}
 	owed, err := owedOn(ctx, tx, issue.Project, issue.Key, kept.Effects)
 	if err != nil {
@@ -290,6 +328,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
+		t.Forward = forwardOf(pr.ForwardRead)
 	}
 	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, t.State == workflow.TaskHeldForChildren); err != nil {
 		return workflow.Task{}, err
@@ -507,6 +546,9 @@ func (c Core) rows(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 	phases, err := c.store.Phases(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, err
+	}
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
+		q.phaseRows = phases
 	}
 	signOffs, err := record.SignOffsOf(ctx, tx, issue.Key)
 	if err != nil {
@@ -746,6 +788,24 @@ func mergeForwardOf(m *record.MergeForward) workflow.MergeForward {
 		read.Earlier = append(read.Earlier, workflow.LandedMergeForward{Head: landed.Head, Landed: landed.Landed})
 	}
 	return read
+}
+
+// forwardOf is Dispatch's answer, of the pull request's newest forward-merge observation, to whether
+// only merges of main lead from its From to its Head, as the core reads it (workflow.Forward): the
+// pair and whether the read found it so, where the answer decides it
+// (dispatch.ForwardMergeAnswer.Carries). It is no answer, From "", where the pull request holds no
+// observation, its read is pending, Dispatch could not read it, or the answer decides nothing (a
+// response from a Dispatch built before base_merges_only, which holds no such field): the task then
+// waits, and is neither carried nor sent back.
+func forwardOf(read *record.ForwardRead) workflow.Forward {
+	if read == nil || read.Answer == nil {
+		return workflow.Forward{}
+	}
+	carries, decided := read.Answer.Carries()
+	if !decided {
+		return workflow.Forward{}
+	}
+	return workflow.Forward{From: read.From, To: read.Head, Carries: carries}
 }
 
 // decisionOf is d as the core reads a review decision, the zero decision for none.
