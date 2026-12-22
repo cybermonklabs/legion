@@ -4212,6 +4212,7 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
 		if len(result.Started) == 0 {
 			result.Started = applied.Started
 		}
+		result.Duplicate = result.Duplicate || applied.Duplicate
 		result.Unspent = result.Unspent || applied.Unspent
 		result.TaskStopUnselected = result.TaskStopUnselected || applied.TaskStopUnselected
 	}
