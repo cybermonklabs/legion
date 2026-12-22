@@ -145,23 +145,11 @@ type treeSnapshot struct {
 
 // closeWaitHolds is whether a notice of kind is still true of issue (holds), and whether the
 // delivery judges a notice of kind on its issue at all (judged, readNoticeTree); where a judged
-// notice does not hold, the delivery finishes the row with nothing published (deliverNotice). Only
-// the two close-wait notices are judged, each queued on the issue it is about to tell the owning
-// architect of a wait in that issue's close (workflow's close_wait.go). close-wait-standing, which
-// the workflow queues from tellEachStanding, tells what the issue still waits for in verifying, so
-// it holds only while the issue is in verifying. close-wait-no-result tells that checks of the
-// issue have no result, which holds while the issue is in the workflow (record.InWorkflow), an
-// open next change included: the workflow queues it in verifying (closeNoResultAtRead,
-// tellAtOnce) and, where no role runs the checks after the merge, on an open next change too
-// (tellAtOnce, through judgeOpenChange). The delivery cannot tell those forms apart: not by the
-// project's production check setting, since a check opened under a role keeps that role after the
-// setting goes off, and not by record.OnNextChange, which stays true after a person parks the
-// issue during a next change (workflow's endTaskWithLeave writes phase done and keeps the change).
-// So that kind is judged by record.InWorkflow alone, and its verifying form is still published on
-// an open next change. close-waits is not judged: its set-back form is queued on the issue of the
-// architect whose status was set back (workflow's setBackAndJudge), so its row's issue says
-// nothing of whether it still holds. For a notice that is not judged, holds is false and nothing
-// reads it.
+// notice does not hold, the delivery finishes the row with nothing published (deliverNotice).
+// The daily close notice is only true in verifying. A missing-results notice from the end of a
+// production check can still be useful on a next change, including after a deployment turns
+// production checking off. The set-back form of close-waits is queued on the architect's issue,
+// so that issue's standing does not say whether the refusal still holds.
 func closeWaitHolds(kind record.NoticeKind, issue record.Issue) (holds, judged bool) {
 	switch kind {
 	case record.CloseWaitStandingNotice:
