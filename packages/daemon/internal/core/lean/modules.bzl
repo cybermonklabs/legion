@@ -1040,6 +1040,10 @@ MODULES = {
     "Cores.Workflow.Faults.RefusalReceipt": [
         "Cores.Workflow.Proofs",
     ],
+    "Cores.Workflow.Faults.ReleaseDuringVerifying": [
+        "Cores.Acceptance.Settle.Common",
+        "Cores.Acceptance.Workflow.SettleForgedCauses",
+    ],
     "Cores.Workflow.Faults.ReleaseForgotten": [
         "Cores.Workflow.ProgressCloseWhole",
         "Cores.Workflow.ProgressStalls",
@@ -1899,6 +1903,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.ProgressLinkedRejection",
             "Cores.Workflow.Faults.ProgressMergedGateWaits",
             "Cores.Workflow.Faults.ProgressUnreadWaits",
+            "Cores.Workflow.Faults.ReleaseDuringVerifying",
             "Cores.Workflow.Faults.ReleaseForgotten",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
             "Cores.Workflow.Faults.StaleEntryReowes",
