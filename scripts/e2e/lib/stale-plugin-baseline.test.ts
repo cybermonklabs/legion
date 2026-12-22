@@ -257,8 +257,8 @@ test("numeric fixture counts, not different stamps, determine whether contracts 
   const repo = repairedMain();
   repo.git("checkout", "-q", "-b", "feature");
   repo.git("rm", "-q", `${api}/contract_${repair}.go`, `${fixtures}/contracts/${repair}.json`);
-  repo.entry(later);
-  repo.commit("different entry id, same number of fixtures");
+  repo.entry("20261222090000_stale-plugin-drain");
+  repo.commit("the entry under a different id, same number of fixtures");
   const lines = repo.selected(repo.boundary);
   expect(lines[3]).toBe("v1:20261222090000");
 });
@@ -279,6 +279,35 @@ test("an explicit old side that already holds the stale-plugin-drain entry refus
   repo.commit("newer contract");
   repo.main();
   refused(repo, `already holds the stale-plugin-drain contract entry ${api}/contract_${repair}.go`, repo.introduction);
+});
+
+test("the stale-plugin-drain entry is found by its slug, whatever its id", () => {
+  const renumbered = "20261222102343_stale-plugin-drain";
+  const firstEntry = "20261222000001_stale-plugin-drain";
+  const repo = repository();
+  repo.write("before.txt", "main immediately before the repair\n");
+  const boundary = repo.commit("last pre-repair main commit");
+  repo.git("checkout", "-q", "-b", "first-id", boundary);
+  repo.entry(firstEntry);
+  const firstId = repo.commit("the entry under its first id");
+  repo.git("checkout", "-q", "main");
+  repo.entry(renumbered);
+  repo.write("implementation.txt", "repaired\n");
+  repo.commit("repair reaches main under a later id");
+  repo.main();
+  repo.selected(boundary);
+  refused(repo, `already holds the stale-plugin-drain contract entry ${api}/contract_${firstEntry}.go`, firstId);
+});
+
+test("a head with two stale-plugin-drain entries refuses, naming both", () => {
+  const repo = repairedMain();
+  const renumbered = "20261222102343_stale-plugin-drain";
+  repo.entry(renumbered);
+  repo.commit("the entry under a second id");
+  repo.main();
+  const both = `${api}/contract_${repair}.go, ${api}/contract_${renumbered}.go`;
+  refused(repo, `holds more than one stale-plugin-drain contract entry: ${both}`);
+  refused(repo, `holds more than one stale-plugin-drain contract entry: ${both}`, repo.boundary);
 });
 
 test("the old side's migrations are its own tree's files by name, not a later commit's", () => {
@@ -336,8 +365,18 @@ test("explicit HEAD, equal-contract and invalid inputs refuse instead of falling
   }
 });
 
-test("a head before the repair entry has no automatic fallback", () => {
+test("a head with no stale-plugin-drain entry refuses instead of falling back", () => {
   const repo = repository();
+  refused(repo, "holds no stale-plugin-drain contract entry");
+  repo.commit("another commit with no entry");
+  refused(repo, "holds no stale-plugin-drain contract entry", repo.initial);
+});
+
+test("a head whose main history has no introduction and no supported merge base has no fallback", () => {
+  const repo = repository(47);
+  repo.git("checkout", "-q", "-b", "feature");
+  repo.entry(repair);
+  repo.commit("the entry on a feature whose merge base speaks contract 47");
   refused(repo, "no pre-repair baseline");
 });
 

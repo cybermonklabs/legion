@@ -7,25 +7,61 @@
 # history held by HEAD; fall back to the first parent of that history's stale-plugin-drain
 # introduction. See docs/lib/stale-plugin-baseline.md.
 
-# The daemon API contract entry the repair adds: a tree that holds it already has the repair.
-stale_plugin_drain_entry=packages/daemon/internal/api/contract_20261222033858_stale-plugin-drain.go
+# The daemon API contract entry the repair adds, matched by its slug, so a merge that gives it a
+# new id needs no change here and selects the same old side: a tree that holds one already has the
+# repair. A Git :(glob) `*` stops at `/` and bash's does not; both match the same files because
+# ls-tree lists only api's direct children.
+stale_plugin_drain_glob='packages/daemon/internal/api/contract_[0-9]*_stale-plugin-drain.go'
 
 stale_plugin_baseline_error() {
   printf 'stale-plugin baseline: %s\n' "$*" >&2
   return 1
 }
 
-# stale_plugin_before_repair ROOT REV refuses REV, naming why, when its tree already holds the
-# repair's contract entry: the unfixed arm and the old plugin client both stand for code from
-# before the repair.
+# stale_plugin_drain_entries ROOT REV prints each stale-plugin-drain contract entry of REV's tree,
+# one path a line.
+stale_plugin_drain_entries() {
+  local listing path
+  listing=$(git -C "$1" ls-tree --name-only "$2" -- "${stale_plugin_drain_glob%/*}/") || return 1
+  while IFS= read -r path; do
+    # shellcheck disable=SC2053 # the glob is the pattern
+    if [[ "$path" == $stale_plugin_drain_glob ]]; then
+      printf '%s\n' "$path"
+    fi
+  done <<<"$listing"
+}
+
+# stale_plugin_one_drain_entry ROOT HEAD refuses, naming what it found, unless HEAD's tree, the
+# fixed side's, holds exactly one stale-plugin-drain contract entry: with none HEAD has no repair
+# to prove, and two are a new id whose merge kept the old entry, which counts the repair twice in
+# HEAD's contract.
+stale_plugin_one_drain_entry() {
+  local entries
+  entries=$(stale_plugin_drain_entries "$1" "$2") || {
+    stale_plugin_baseline_error "cannot list the daemon API contract entries of HEAD $2"
+    return 1
+  }
+  [ -n "$entries" ] || {
+    stale_plugin_baseline_error "HEAD $2 holds no stale-plugin-drain contract entry ($stale_plugin_drain_glob)"
+    return 1
+  }
+  [[ "$entries" != *$'\n'* ]] || {
+    stale_plugin_baseline_error "HEAD $2 holds more than one stale-plugin-drain contract entry: ${entries//$'\n'/, }"
+    return 1
+  }
+}
+
+# stale_plugin_before_repair ROOT REV refuses REV, naming why, when its tree already holds a
+# stale-plugin-drain contract entry: the unfixed arm and the old plugin client both stand for code
+# from before the repair.
 stale_plugin_before_repair() {
   local repair_held
-  repair_held=$(git -C "$1" ls-tree --name-only "$2" -- "$stale_plugin_drain_entry") || {
-    stale_plugin_baseline_error "cannot read whether the old side $2 holds $stale_plugin_drain_entry"
+  repair_held=$(stale_plugin_drain_entries "$1" "$2") || {
+    stale_plugin_baseline_error "cannot read whether the old side $2 holds a stale-plugin-drain contract entry"
     return 1
   }
   [ -z "$repair_held" ] || {
-    stale_plugin_baseline_error "the old side $2 already holds the stale-plugin-drain contract entry $stale_plugin_drain_entry: name a commit from before the repair"
+    stale_plugin_baseline_error "the old side $2 already holds the stale-plugin-drain contract entry ${repair_held//$'\n'/, }: name a commit from before the repair"
     return 1
   }
 }
@@ -76,7 +112,6 @@ stale_plugin_baseline() {
   local baseline_root=$1 baseline_head baseline_old baseline_head_contract baseline_old_contract
   local baseline_main baseline_merge baseline_line baseline_held='' baseline_commit baseline_status
   local baseline_added baseline_intro baseline_before='' baseline_stamp baseline_old_stamp baseline_shallow
-  local baseline_entry=$stale_plugin_drain_entry
   baseline_head=$(git -C "$baseline_root" rev-parse --verify --end-of-options 'HEAD^{commit}') || {
     stale_plugin_baseline_error 'HEAD names no commit of this repository'
     return 1
@@ -90,6 +125,7 @@ stale_plugin_baseline() {
     return 1
   fi
   baseline_head_contract=$(stale_plugin_baseline_contract "$baseline_root" "$baseline_head") || return 1
+  stale_plugin_one_drain_entry "$baseline_root" "$baseline_head" || return 1
   if [ "$#" -eq 2 ]; then
     baseline_old=$(git -C "$baseline_root" rev-parse --verify --end-of-options "$2^{commit}" 2>/dev/null) || {
       stale_plugin_baseline_error "--old-commit '$2' names no commit of this repository"
@@ -136,8 +172,8 @@ stale_plugin_baseline() {
     # A two-parent merge introduces the entry against MAIN's parent, not the branch's entry parent,
     # which may already contain the implementation. Later unrelated entries do not move this boundary.
     baseline_added=$(git -C "$baseline_root" log --first-parent --diff-merges=first-parent \
-      --diff-filter=A --reverse --format=%H "$baseline_held" -- "$baseline_entry") || {
-      stale_plugin_baseline_error "cannot read the first-parent introduction of $baseline_entry"
+      --diff-filter=A --reverse --format=%H "$baseline_held" -- ":(glob)$stale_plugin_drain_glob") || {
+      stale_plugin_baseline_error "cannot read the first-parent introduction of a stale-plugin-drain contract entry"
       return 1
     }
     baseline_intro=${baseline_added%%$'\n'*}
@@ -162,7 +198,7 @@ stale_plugin_baseline() {
     fi
     if [ -z "$baseline_old" ]; then
       [ -n "$baseline_before" ] || {
-        stale_plugin_baseline_error "no pre-repair baseline: the merge base is not a distinct supported lower-contract pre-repair commit, and main's history held by HEAD has no introduction of $baseline_entry"
+        stale_plugin_baseline_error "no pre-repair baseline: the merge base is not a distinct supported lower-contract pre-repair commit, and main's history held by HEAD has no introduction of a stale-plugin-drain contract entry"
         return 1
       }
       baseline_old=$baseline_before

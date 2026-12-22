@@ -15,12 +15,15 @@ No output variable is assigned until selection, numeric contract reads and both 
 `ROOT` must name the checkout containing `scripts/daemon-contract.sh` and `scripts/daemon-contract-order.sh`.
 An empty root, empty explicit revision or wrong argument count is refused.
 
+The repair's daemon API contract entry, the stale-plugin-drain entry, is found by its slug: a file of `packages/daemon/internal/api` named `contract_<id>_stale-plugin-drain.go`, whatever its id, so a merge that gives the entry a new id needs no change to the helper and selects the same old side.
+`HEAD`, the fixed side, must hold exactly one; the helper refuses a `HEAD` that holds none, which has no repair to prove, or several, a new id whose merge kept the old entry, naming each it found, before it selects an old side.
+
 ## Default selection
 
 The helper resolves `HEAD`, `origin/main` and their merge base.
 As `scripts/daemon-contract-order.sh` does, it finds the newest commit of main's first-parent history held by `HEAD`.
 Only that held history supplies the repair boundary: main may have advanced beyond a pull request's head.
-The boundary is the first parent of the commit that first introduces `packages/daemon/internal/api/contract_20261222033858_stale-plugin-drain.go` onto that history.
+The boundary is the first parent of the commit that first introduces a stale-plugin-drain entry, under any id, onto that history.
 For a two-parent merge, it is main's parent, not the entry commit's parent on the feature branch, which may already contain the implementation.
 Later unrelated API entries do not move this boundary.
 
@@ -49,14 +52,14 @@ The built binaries and installed plugin manifests still pass the entry script's 
 With `OLD_REV`, the helper resolves exactly that revision and never substitutes a default.
 It refuses a revision that names no commit, `HEAD` itself, a contract below 48 or the same numeric contract as `HEAD`.
 Unlike default selection, the explicit path does not require a lower numeric contract or impose the default's boundary.
-Right after the revision resolves, it refuses one whose tree already holds the stale-plugin-drain entry (`stale_plugin_before_repair`), since the unfixed tree and the old plugin client both stand for code from before the repair.
+Once the revision resolves and is not `HEAD`, it refuses one whose tree already holds a stale-plugin-drain entry, under any id (`stale_plugin_before_repair`), since the unfixed tree and the old plugin client both stand for code from before the repair.
 Both stamp reads still must succeed.
 
 ```sh
 stale_plugin_before_repair ROOT REV
 ```
 
-returns 1, writing the same prefixed reason, where `REV`'s tree holds the stale-plugin-drain entry or Git cannot read whether it does; `stale-plugin-no-install-kind.sh` refuses its own `--old-commit` with it.
+returns 1, writing the same prefixed reason and naming each entry it found, where `REV`'s tree holds a stale-plugin-drain entry under any id or Git cannot read whether it does; `stale-plugin-no-install-kind.sh` refuses its own `--old-commit` with it.
 
 Published release-pair mode calls no selector.
 It retains the release downloads, integrity checks, main-only run and published-build preflight of [`stale-plugin-background.sh`](../stale-plugin-background.md#stale-plugin-backgroundsh), and calls `stale_plugin_migrations` alone, on the commit the old release's `legion version` names.
@@ -77,5 +80,5 @@ It returns 1, naming why, where `REV`'s tree holds no store migration or the arc
 `scripts/e2e/lib/stale-plugin-baseline.test.ts` sources the real helper in scratch Git repositories and runs copies of the actual numeric-contract and stamp scripts.
 Its children use `@legion/test-fixtures`' isolated home, real Git binary and PATH of host programs, without the caller's Git configuration or live workspace environment.
 The cases assert the selected commit, its unrepaired fixture content and the actual stamps, not selector source text.
-They cover main's head, same-contract PRs, retained pre-repair merge bases, later contracts, a two-parent main introduction, numeric fixture counts, exact overrides, an explicit old side that already holds the repair, the store migrations of a commit against a later one that adds one numbered below its newest, and named failure boundaries.
+They cover main's head, same-contract PRs, retained pre-repair merge bases, later contracts, a two-parent main introduction, numeric fixture counts, exact overrides, an explicit old side that already holds the repair, `HEAD`'s entry under another id than main's or the old side's, a `HEAD` with no entry or with two, the store migrations of a commit against a later one that adds one numbered below its newest, and named failure boundaries.
 No fixture builds a daemon or starts a live proof.
