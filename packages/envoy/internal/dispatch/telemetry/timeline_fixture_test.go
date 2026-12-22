@@ -382,9 +382,10 @@ func timelineRows(t *testing.T, store *telemetrytest.Store, query string) string
 	return store.Query(t, telemetrytest.DispatchReader, query)
 }
 
-// changedView makes the timeline migration's view again with each old text replaced by its new
-// one, as the schema login; each replacement must change the text, so a control cannot pass
-// because its rule moved. restore makes the view as the migration writes it.
+// changedView makes a timeline view again, as its newest migration writes it (timelineStatement),
+// with each old text replaced by its new one, as the schema login; each replacement must change the
+// text, so a control cannot pass because its rule moved. restore makes the view as that migration
+// writes it.
 func changedView(t *testing.T, store *telemetrytest.Store, view string, replacements ...string) (restore func()) {
 	t.Helper()
 	original := timelineStatement(t, "CREATE OR REPLACE VIEW events."+view+"\n")
@@ -468,22 +469,29 @@ const (
 // on fills an issue key into one of the queries above, which hold formatDateTime's % signs.
 func on(query, issue string) string { return strings.Replace(query, "'%s'", "'"+issue+"'", 1) }
 
-// timelineStatement is the timeline migration's statement that starts with start.
+// timelineStatement is the statement that holds start in the newest migration that holds one: the
+// timeline migration's, or a later migration's that makes the view again, as the store holds it.
 func timelineStatement(t *testing.T, start string) string {
 	t.Helper()
-	text, err := telemetry.SchemaFiles.ReadFile("schema/20261222010854_issue_timeline.up.sql")
+	files, err := telemetry.SchemaFiles.ReadDir("schema")
 	if err != nil {
 		t.Fatal(err)
 	}
-	statements, err := telemetry.Statements(string(text))
-	if err != nil {
-		t.Fatal(err)
+	for _, file := range slices.Backward(files) {
+		text, err := telemetry.SchemaFiles.ReadFile("schema/" + file.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		statements, err := telemetry.Statements(string(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if index := slices.IndexFunc(statements, func(s string) bool { return strings.Contains(s, start) }); index >= 0 {
+			return statements[index]
+		}
 	}
-	index := slices.IndexFunc(statements, func(s string) bool { return strings.Contains(s, start) })
-	if index < 0 {
-		t.Fatalf("the timeline migration holds no statement %q", start)
-	}
-	return statements[index]
+	t.Fatalf("no migration holds a statement %q", start)
+	return ""
 }
 
 // changedFeed makes the timeline migration's materialized view feed (one of events.timeline_changes'
