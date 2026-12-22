@@ -24,9 +24,11 @@ const (
 )
 
 type commandWitness struct {
-	db         *store.Store
-	alice, bob http.Handler
-	server     *server
+	db          *store.Store
+	alice, bob  http.Handler
+	handler     http.Handler
+	aliceCookie *http.Cookie
+	server      *server
 }
 
 func newCommandWitness(t *testing.T) commandWitness {
@@ -42,7 +44,7 @@ func newCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool) comm
 		SigningKey: testSigningKey, Sessions: sessions,
 		Membership: &identity.Membership{People: people, Sessions: sessions},
 	}})
-	signIn := func(login string) http.Handler {
+	signIn := func(login string) (*http.Cookie, http.Handler) {
 		t.Helper()
 		if err := people.SignIn(t.Context(), login, "fixture-refresh-token", login); err != nil {
 			t.Fatal(err)
@@ -55,12 +57,14 @@ func newCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool) comm
 		if err != nil {
 			t.Fatal(err)
 		}
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		return cookie, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.AddCookie(cookie)
 			mux.ServeHTTP(w, r.WithContext(t.Context()))
 		})
 	}
-	return commandWitness{db: db, alice: signIn(commandWitnessAlice), bob: signIn(commandWitnessBob), server: served}
+	aliceCookie, alice := signIn(commandWitnessAlice)
+	_, bob := signIn(commandWitnessBob)
+	return commandWitness{db: db, alice: alice, bob: bob, handler: mux, aliceCookie: aliceCookie, server: served}
 }
 
 // Use the deployment's header identity when a witness must reach review or the

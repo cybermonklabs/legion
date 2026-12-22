@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -241,22 +242,14 @@ func miscTourSteps() []tourStep {
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
 		},
 		{
-			Method: http.MethodPut, Pattern: "/going-runs/{id}/plan-review", Status: http.StatusForbidden,
-			Name: "a personal token cannot approve a plan",
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return tourRequest{
-					Path: map[string]string{"id": tour.goingRun(t)},
-					Body: goingReviewInput{Decision: "approve", Plan: 1, Version: "tour"},
-					As:   tourBearer(tour.personToken),
-				}
-			},
+			Method: http.MethodPut, Pattern: "/going-runs/{id}/plan-review", Status: http.StatusOK,
+			SetupIsolated: commandTourRun(false),
+			Missing:       []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
 		},
 		{
-			Method: http.MethodPut, Pattern: "/going-runs/{id}/reversal", Status: http.StatusForbidden,
-			Name: "a personal token cannot undo a run",
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return tourRequest{Path: map[string]string{"id": tour.goingRun(t)}, As: tourBearer(tour.personToken)}
-			},
+			Method: http.MethodPut, Pattern: "/going-runs/{id}/reversal", Status: http.StatusOK,
+			SetupIsolated: commandTourRun(true),
+			Missing:       []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/going-runs/{id}/events", Status: http.StatusOK,
@@ -447,6 +440,92 @@ func (tour *routeTour) goingRun(t *testing.T) string {
 		t.Fatalf("create tour run: %d %s", created.Code, created.Body.String())
 	}
 	return decodeBody[struct{ ID string }](t, created).ID
+}
+
+func commandTourRun(ended bool) func(*testing.T) (*routeTour, tourRequest) {
+	return func(t *testing.T) (*routeTour, tourRequest) {
+		t.Helper()
+		w := newCommandWitness(t)
+		issue := createTestIssue(t, w.alice, commandWitnessProject, "Original tour title")
+		path, client := w.propose(t, "Rename the issue on the tour", e4Rename(t, issue, "Approved tour title"))
+		plan := w.readPlan(t, path)
+		ticked := true
+		request := tourRequest{
+			Path: map[string]string{"id": plan.Run},
+			As:   tourCaller{Cookie: w.aliceCookie},
+			Body: goingReviewInput{Decision: "approve", Plan: plan.Number, Version: plan.Version,
+				Rows: []goingplan.Tick{{Row: 0, Tick: &ticked}}},
+		}
+		if ended {
+			approved := w.review(t, path, plan, commandTick{Row: 0, Tick: true})
+			requireCommandStatus(t, "approve the tour's plan before reversal", approved, http.StatusOK)
+			applyCommandRows(t, client, plan.Run, []int{0})
+			request.Body = nil
+		}
+		return &routeTour{handler: w.handler, database: w.db, served: w.server, routes: tourRouteIndex(w.server)}, request
+	}
+}
+
+// An owned personal token shares the login's request-key namespace but cannot review or reverse
+// a command. It must neither poison an unused key nor see the signed person's saved answer.
+func testCommandSignInReplays(t *testing.T) {
+	for _, tc := range []struct {
+		name, pattern string
+		ended         bool
+	}{
+		{"plan-review", "/going-runs/{id}/plan-review", false},
+		{"reversal", "/going-runs/{id}/reversal", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, tokenFirst := range []bool{true, false} {
+				order := "signed-in-first"
+				if tokenFirst {
+					order = "token-first"
+				}
+				t.Run(order, func(t *testing.T) {
+					tour, signed := commandTourRun(tc.ended)(t)
+					route := tour.requireMounted(t, http.MethodPut, tc.pattern)
+					token := refusalCommandPersonalToken(t, tour, signed)
+					key := uuid.NewString()
+					refuseToken := func() {
+						t.Helper()
+						response := tour.send(t, route, token, key)
+						if code, _ := refusalOf(t, response); response.Code != http.StatusForbidden ||
+							code != apicode.OAuthScopeRequired.Name() || replayed(response) {
+							t.Fatalf("personal token: status=%d body=%s replayed=%v, want a fresh 403 %s",
+								response.Code, response.Body.String(), replayed(response), apicode.OAuthScopeRequired.Name())
+						}
+					}
+					if tokenFirst {
+						refuseToken()
+						var claimed bool
+						if err := tour.database.Pool.QueryRow(t.Context(), `select exists (
+							select 1 from request_keys where idempotency_key = $1
+						)`, key).Scan(&claimed); err != nil || claimed {
+							t.Fatalf("a token refusal must leave the key unclaimed: claimed=%v, err=%v", claimed, err)
+						}
+					}
+					first := tour.send(t, route, signed, key)
+					if first.Code != http.StatusOK || replayed(first) {
+						t.Fatalf("signed-in write: status=%d body=%s replayed=%v, want a fresh 200",
+							first.Code, first.Body.String(), replayed(first))
+					}
+					events := tour.eventCount(t, "", "")
+					if !tokenFirst {
+						refuseToken()
+					}
+					again := tour.send(t, route, signed, key)
+					if again.Code != first.Code || !replayed(again) || again.Body.String() != first.Body.String() {
+						t.Fatalf("signed-in replay: status=%d body=%s replayed=%v, want first 200 body %s replayed",
+							again.Code, again.Body.String(), replayed(again), first.Body.String())
+					}
+					if after := tour.eventCount(t, "", ""); after != events {
+						t.Fatalf("token refusal and signed-in replay appended %d events, want none", after-events)
+					}
+				})
+			}
+		})
+	}
 }
 
 // sessionGroup makes a Delivery session group of one session of its own, answering its id.
