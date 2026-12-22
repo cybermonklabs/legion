@@ -224,6 +224,24 @@ func TestThisBuildWritesATasksIssueIntoAPlanThatHoldsNone(t *testing.T) {
 	requireTaskAttribute(t, "version 2 of the plan", version, "issue", pmdoc.BlockAttributeIssue, map[string]string{"child": "dispatch://ACME-2"})
 }
 
+// This build creates plan_task's pull_request (pmdoc/schema/blocks.json), so under its own manifest,
+// with no other manifest swapped in, a new version of a plan whose task names no pull request puts
+// one into it, a write into a document that holds none, and the write is taken; the version it
+// wrote lists the task's pull request as the string it names.
+func TestThisBuildWritesATasksPullRequestIntoAPlanThatHoldsNone(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	issue := createPlainIssue(t, handler, "ACME")
+	const plain = ":::plan_task{#update steps=\"reviewer acceptance:owner\"}\nReview and merge the dependency update.\n:::\n"
+	plan := createIssueDocument(t, handler, issue, "plan.md", plain)
+	withPullRequest := strings.Replace(plain, "#update", `#update pull_request="acme/widgets#41"`, 1)
+	if written := issueDocumentUpload(t, handler, issue, "plan.md", withPullRequest); written.Code != http.StatusCreated {
+		t.Fatalf("this build putting pull_request into a plan that holds none: status=%d body=%s, want 201", written.Code, written.Body.String())
+	}
+	version := readVersionBlocks(t, handler, "/api/v1/artifacts/"+plan.ID+"/versions/2?blocks=true")
+	requireTaskAttribute(t, "version 2 of the plan", version, "pull_request", pmdoc.BlockAttributeString, map[string]string{"update": "acme/widgets#41"})
+}
+
 // A later unrelated schema raise must defer the writers this build stages, in stored nodes as
 // well as the file. The store here is raised one version above this build's, with plan_task's
 // issue and plan_role staged one version further, as that release's migration would leave them.
