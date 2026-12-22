@@ -10,8 +10,7 @@ not attest, unless the case says otherwise.
 
 - `moves_on`: signed off, the task moves to its retro, which is owed with the reviewer's report (the accepted step's),
   and the acceptance's run ends passed; the owner is told nothing.
-- `beneath_refuses`, `resting_refuses`, `open_child_refuses`: each of the three holds on the acceptance refuses the
-  sign-off: the `Settle` changes nothing.
+- `beneath_refuses` and `open_child_refuses`: actual included work holds the sign-off, so `Settle` changes nothing.
 - `repeat_changes_nothing`: a second `Settle` after the move changes nothing: the sign-off of place 3 is no longer read.
 - `unsigned_stays`: with no sign-off, nothing moves.
 - `lingering_stays`: in a tree that lingers, nothing moves.
@@ -52,9 +51,6 @@ theorem moves_on :
 
 /-- An issue beneath `L-7` still in the workflow refuses the sign-off: nothing changes. -/
 theorem beneath_refuses : step beneathState (NewSettle 300) = (beneathState, []) := by decide +kernel
-
-/-- A root resting on `L-7`'s approval refuses the sign-off: nothing changes. -/
-theorem resting_refuses : step restingState (NewSettle 300) = (restingState, []) := by decide +kernel
 
 /-- An open Dispatch child refuses the sign-off: nothing changes. -/
 theorem open_child_refuses : step openChildState (NewSettle 300) = (openChildState, []) := by decide +kernel
@@ -168,8 +164,6 @@ theorem attesting_moves_silently :
 #guard_msgs in #print axioms moves_on
 /-- info: 'Workflow.SignOffCases.beneath_refuses' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms beneath_refuses
-/-- info: 'Workflow.SignOffCases.resting_refuses' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms resting_refuses
 /-- info: 'Workflow.SignOffCases.open_child_refuses' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms open_child_refuses
 /-- info: 'Workflow.SignOffCases.repeat_changes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/

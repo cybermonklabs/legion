@@ -86,15 +86,15 @@ theorem rf_update {x : Stepping} {issue tree owner : String} {lingers mergerOwed
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {explicitPlan : Bool}
-    {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
+    {openChildren : List OpenChild} {beneath : List String} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
-    {runningAgents : List AgentOccupant} {treeWaits mergeCannotLand : Bool} {openStep : StepEntry} {effects : List Effect}
+    {runningAgents : List AgentOccupant} {mergeCannotLand : Bool} {openStep : StepEntry} {effects : List Effect}
     {lostWorkers : List LostWorker} {awaitingPerson : Bool} {ownState : String} {at' : Core.Time}
     (h : Rf X G x) :
     Rf X G ⟨⟨issue, tree, x.s.generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, treeWaits, mergeCannotLand, openStep, lostWorkers,
+      ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, linked, closeHeld, entries,
+      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, mergeCannotLand, openStep, lostWorkers,
       awaitingPerson, ownState⟩, effects, at'⟩ :=
   h
 
@@ -342,12 +342,6 @@ theorem Rf.rememberRunningAgent {st : Stepping} {t : Task} {step : LineStep} {cl
   rw [rememberRunningAgent_spec]
   exact h
 
-theorem Rf.rememberHeldRetroAgent {st : Stepping} {task : String} (h : Rf X G st) :
-    Rf X G (rememberHeldRetroAgent st task) := by
-  obtain ⟨ra, hr⟩ := rememberHeldRetroAgent_eq st task
-  rw [hr]
-  exact h
-
 theorem Rf.setAgentWaitFailure {st : Stepping} {episode : Core.EffectID} {failed : FailedInput} (h : Rf X G st) :
     Rf X G (setAgentWaitFailure st episode failed) := by
   obtain ⟨ws, hr⟩ := setAgentWaitFailure_eq st episode failed
@@ -410,11 +404,6 @@ theorem Rf.waitAttestation {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (
 theorem Rf.mergerCompleted {st : Stepping} {r : Report} {entry : Run} (h : Rf X G st) :
     Rf X G (mergerCompleted st r entry) := by
   ok_unfold [Workflow.mergerCompleted]
-  repeat' rf_step
-
-theorem Rf.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice} (h : Rf X G st) :
-    Rf X G (holdRetro st ti t hold n) := by
-  ok_unfold [Workflow.holdRetro]
   repeat' rf_step
 
 theorem Rf.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
@@ -601,10 +590,6 @@ theorem Rf.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Rf X G st) :
   rw [hB]
   exact ⟨List.filter_sublist.trans h.1, h.2⟩
 
-theorem Rf.releaseHeldRetro {st : Stepping} (h : Rf X G st) : Rf X G (releaseHeldRetro st) := by
-  ok_unfold [Workflow.releaseHeldRetro, Std.Legacy.Range.forIn_eq_forIn_range']
-  repeat' rf_step
-
 theorem Rf.joinCarried {st : Stepping} (h : Rf X G st) : Rf X G (joinCarried st) := by
   ok_unfold [Workflow.joinCarried, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' rf_step
@@ -764,8 +749,8 @@ theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept
   · exact runsKept_of (Rf.waitAgent (Rf.forgetRunningAgent (Rf.mootOwed h0)))
 
 theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=
-  runsKept_of (Rf.returnLacking (Rf.joinCarried (Rf.releaseHeldRetro (Rf.endOverRuns
-    (Rf.settleAttestations (Rf.releaseVerifying (rf_init s t)))))))
+  runsKept_of (Rf.returnLacking (Rf.joinCarried (Rf.endOverRuns
+    (Rf.settleAttestations (Rf.releaseVerifying (rf_init s t))))))
 
 theorem settleStart_runsKept (s : State) (t : Core.Time) (p : StartPlace) : RunsKept s (settleStart s t p) :=
   runsKept_of (Rf.endOverRuns (rf_init s t))

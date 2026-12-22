@@ -238,13 +238,6 @@ theorem opensIn_remember {issue owner : String} (st : Stepping) (t : Task) (step
   unfold rememberRunningAgent
   split <;> exact h
 
-theorem opensIn_rememberHeld {issue owner : String} (st : Stepping) (task : String) (h : OpensIn issue owner st) :
-    OpensIn issue owner (rememberHeldRetroAgent st task) := by
-  unfold rememberHeldRetroAgent
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals first | exact h | exact opensIn_remember _ _ _ _ h
-
 theorem opensIn_ite {issue owner : String} {c : Prop} [Decidable c] {a b : Stepping} (ha : OpensIn issue owner a)
     (hb : OpensIn issue owner b) : OpensIn issue owner (if c then a else b) := by
   split
@@ -265,7 +258,6 @@ macro "opens_in" : tactic =>
     | with_reducible refine opensIn_mootAgentTask _ _ _ ?_
     | with_reducible refine opensIn_waitAgent _ _ _ _ _ ?_
     | with_reducible refine opensIn_remember _ _ _ _ ?_
-    | with_reducible refine opensIn_rememberHeld _ _ ?_
     | dsimp only))
 
 theorem opensIn_takeMerge {issue owner : String} (st : Stepping) (t : Task) (step : LineStep) (claim : String)
@@ -281,26 +273,17 @@ theorem opensIn_awaitChildren {issue owner : String} (st : Stepping) (ti : Nat) 
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   opens_in
 
-theorem opensIn_holdRetro {issue owner : String} (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
-    (ended : Notice) (h : OpensIn issue owner st) : OpensIn issue owner (holdRetro st ti t hold ended) := by
-  unfold holdRetro
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
-  opens_in
-
 theorem opensIn_holdsStart {issue owner : String} (st : Stepping) (t : Task) (mb : Bool) (c : Handoff)
     (ended : Notice) {reason : String} (h : OpensIn issue owner st) :
     OpensIn issue owner (holdsStart st t mb c ended reason).2 := by
-  cases hr : (retroHoldOf st.s t).2
-  · cases hc : childrenHold st t ended.phase
-    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
-      split <;> exact h
-    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
-      exact opensIn_awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c ended h
-  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
-    split
-    · exact opensIn_holdRetro st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } _ ended h
-    · exact opensIn_awaitChildren (tellEnded st ended) (taskIndex st.s.tasks t.id).1 t mb c ended
-        (opensIn_tellEnded st ended h)
+  unfold holdsStart
+  dsimp only
+  split
+  · exact opensIn_awaitChildren (tellEnded st ended) (taskIndex st.s.tasks t.id).1 t mb c ended
+      (opensIn_tellEnded st ended h)
+  · split
+    · exact opensIn_awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c ended h
+    · exact h
 
 theorem opensIn_enterReady {issue owner : String} (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)

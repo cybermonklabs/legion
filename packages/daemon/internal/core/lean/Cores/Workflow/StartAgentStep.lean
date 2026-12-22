@@ -354,9 +354,6 @@ theorem startIdentity_none {s : State} {t : Task} (hn : ∀ y ∈ s.runningAgent
       simp only [h0, Bool.false_and, Bool.false_eq_true, not_false_eq_true]
     rw [this]
 
-theorem heldForChildren_ne_running : TaskHeldForChildren ≠ TaskRunning := by
-  unfold TaskHeldForChildren TaskRunning; decide
-
 theorem awaitingChildren_ne_running : TaskAwaitingChildren ≠ TaskRunning := by
   unfold TaskAwaitingChildren TaskRunning; decide
 
@@ -370,14 +367,6 @@ theorem startedAgents_cases (s : State) (t : Task) (step : LineStep) (claim : St
   unfold startedAgents
   split
   · exact Or.inr ⟨_, rfl, rfl⟩
-  · exact Or.inl rfl
-
-theorem heldRetroAgents_cases (s : State) (t : Task) :
-    heldRetroAgents s t = s.runningAgents ∨
-      ∃ v : AgentOccupant, v.task = t.id ∧ heldRetroAgents s t = put s.runningAgents v byTask := by
-  unfold heldRetroAgents
-  split
-  · exact startedAgents_cases _ _ _ _
   · exact Or.inl rfl
 
 /-- A move's entry keeps the loader's contract and the occupants of live starts apart, from a stepping where they hold
@@ -424,21 +413,12 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
     intro hS u _
     unfold OwedAt
     rw [hS]
-  -- the hold of a retro
-  by_cases hh : (retroHoldOf B.s T').snd = true
+  by_cases hh : terminalHold B.s T' = true
   · obtain ⟨hs, -⟩ := hHold hh
-    split at hs
-    · subst hs
-      refine entered_quiet (frame _ (by rfl) rfl rfl rfl (unchangedOwed rfl)) ?_ hsnap hap
-        (notRunning _ heldForChildren_ne_running)
-      show EntryAgents B.s.runningAgents (heldRetroAgents _ _) T'.id
-      rcases heldRetroAgents_cases _ _ with h | ⟨v, hv, h⟩
-      · rw [h]; exact Or.inl hleft
-      · rw [h]; exact Or.inr ⟨v, hv, by rw [hleft]⟩
-    · subst hs
-      exact entered_quiet (frame _ (by rfl) rfl rfl rfl (unchangedOwed rfl))
-        (Or.inl hleft) hsnap hap (notRunning _ awaitingChildren_ne_running)
-  have hh' : (retroHoldOf B.s T').snd = false := by simpa using hh
+    subst hs
+    exact entered_quiet (frame _ rfl rfl rfl rfl (unchangedOwed rfl))
+      (Or.inl hleft) hsnap hap (notRunning _ awaitingChildren_ne_running)
+  have hh' : terminalHold B.s T' = false := by simpa using hh
   -- a wait for the children
   by_cases hc : childrenHold B T' ended.phase = true
   · obtain ⟨hs, -⟩ := hChildren hh' hc
@@ -453,13 +433,13 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
     exact entered_quiet (frame _ (by rfl) rfl rfl rfl (unchangedOwed rfl)) (Or.inl (by simp only; rw [hleft])) hsnap
       hap (fun h => h.2.2.2.2.2.2 ha)
   -- the agent is busy: the task waits for it
-  let waiting : Task := if HoldPoint T' then { T' with retroHeldTold := [] } else T'
-  have hwid : waiting.id = T'.id := by simp only [waiting]; split <;> rfl
-  have hwat : waiting.«at» = T'.«at» := by simp only [waiting]; split <;> rfl
-  have hwline : waiting.line = T'.line := by simp only [waiting]; split <;> rfl
-  have hwstep : stepAt waiting waiting.«at» = stepAt T' T'.«at» := by simp only [waiting]; split <;> rfl
-  have hwor : waiting.ownersRetro = T'.ownersRetro := by simp only [waiting]; split <;> rfl
-  have hwstate : waiting.state = T'.state := by simp only [waiting]; split <;> rfl
+  let waiting := T'
+  have hwid : waiting.id = T'.id := rfl
+  have hwat : waiting.«at» = T'.«at» := rfl
+  have hwline : waiting.line = T'.line := rfl
+  have hwstep : stepAt waiting waiting.«at» = stepAt T' T'.«at» := rfl
+  have hwor : waiting.ownersRetro = T'.ownersRetro := rfl
+  have hwstate : waiting.state = T'.state := rfl
   let working : State := { B.s with tasks := B.s.tasks.set i waiting }
   by_cases hb : AgentBusy working T' (stepAt T' T'.«at»).fst (claimOf working T' T'.«at»)
   · obtain ⟨hs, -⟩ := hBusy hh' hc' ha hb

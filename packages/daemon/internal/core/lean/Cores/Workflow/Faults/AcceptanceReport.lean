@@ -144,10 +144,6 @@ def reportWith (guard : State → Task → Int64 → Row → Phase → Bool) (s 
   if !takes && r.body != "" then
     return refuse st 400 "HANDOFF_REPORT_UNEXPECTED" (reportUnexpectedWords r.role reported s.issue)
   let endsRetro := current && stands == Retro
-  if endsRetro && r.rating == 0 && r.mustRate then
-    return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
-  if !endsRetro && r.rating != 0 then
-    return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
@@ -180,7 +176,8 @@ def reportWith (guard : State → Task → Int64 → Row → Phase → Bool) (s 
   if !takes then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+                             record := row.record }
   if lateReview then
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row
@@ -249,7 +246,10 @@ def PlantC.step : State → Event → State × List Effect :=
 /-- **The scaffold with the copy's guard is the copy**: `reportWith realGuard` is the copy's `report` and `stepWith
 realGuard` its `step`, so each plant differs from the copy at the rule-10a guard alone. -/
 theorem copy_is_real_guard : reportWith realGuard = report ∧ stepWith realGuard = step := by
-  have hr : reportWith realGuard = report := rfl
+  have hr : reportWith realGuard = report := by
+    funext s at_ r
+    unfold reportWith Workflow.report realGuard
+    rfl
   refine ⟨hr, ?_⟩
   funext s e
   unfold stepWith

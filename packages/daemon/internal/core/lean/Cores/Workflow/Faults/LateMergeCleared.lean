@@ -46,7 +46,8 @@ nothing, `m` runs at its merge with no wait and no report owed (`Progress.Report
 pull request. -/
 theorem route_today :
     handleToday atRest lateMerge = (cleared atRest, []) ∧
-      closeFact step (cleared atRest) 300 [] [] = cleared atRest ∧ ¬ ReportOwed (cleared atRest) mergeTask := by
+      closeFact step (cleared atRest) 300 [] [] = cleared atRest ∧
+      ¬ ReportOwed (cleared atRest) LateCloseCleared.mergeTask := by
   refine ⟨?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- **The route under the rule**: #45 kept, merged into the issue's base, and `m`'s merge taken at its merge place. -/
