@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"syscall"
 	"testing"
@@ -40,6 +41,9 @@ type shutdownChildConfig struct {
 	GitHub     string
 	Broker     []string
 	BeforeSend []string
+	// ReleaseDir, where set, lets the hold of an issue's notices go once a file named for the
+	// issue stands in it (releaseShutdownHold); with none, the hold lasts the child's life.
+	ReleaseDir string
 }
 
 // Only the subprocess runs this named test. It mirrors the CLI's signal-to-context bridge,
@@ -70,7 +74,7 @@ func TestNoticeShutdownDaemonProcess(t *testing.T) {
 	o.outboxSweep = 100 * time.Millisecond
 	o.owedRest = testOwedPassRest
 	o.holdOutbox = func(row record.OutboxRow) bool {
-		held := row.Kind == record.OutboxKindNotice && slices.Contains(in.BeforeSend, row.Issue)
+		held := row.Kind == record.OutboxKindNotice && slices.Contains(in.BeforeSend, row.Issue) && !shutdownHoldReleased(in.ReleaseDir, row.Issue)
 		if held {
 			log.Info(shutdownHeld, "issue", row.Issue, "row", row.ID, "attempts", row.Attempts)
 		}
@@ -121,6 +125,13 @@ type shutdownProcess struct {
 
 func bootShutdownProcess(t *testing.T, cfg config.Config, socket *os.File, github string, beforeSend ...string) *shutdownProcess {
 	t.Helper()
+	return bootShutdownChild(t, socket, shutdownChildConfig{Daemon: cfg, GitHub: github, BeforeSend: beforeSend})
+}
+
+// bootShutdownChild starts the child daemon on in, with the scratch broker's daemon identity, and
+// waits until it serves.
+func bootShutdownChild(t *testing.T, socket *os.File, in shutdownChildConfig) *shutdownProcess {
+	t.Helper()
 	if os.Getenv(shutdownChildMarker) != "" {
 		t.Fatal("a notice shutdown child must not start another child")
 	}
@@ -129,7 +140,7 @@ func bootShutdownProcess(t *testing.T, cfg config.Config, socket *os.File, githu
 		t.Fatal(err)
 	}
 	cmd := exec.Command(bin, "-test.run=^TestNoticeShutdownDaemonProcess$", "-test.v")
-	cmd.Dir = cfg.StateDir
+	cmd.Dir = in.Daemon.StateDir
 	cmd.Env = append(os.Environ(), shutdownChildMarker+"=1", "LEGION_ALERT_TOPIC=")
 	cmd.ExtraFiles = []*os.File{socket}
 	stdin, err := cmd.StdinPipe()
@@ -167,9 +178,8 @@ func bootShutdownProcess(t *testing.T, cfg config.Config, socket *os.File, githu
 			t.Logf("notice daemon pid %d:\n%s", cmd.Process.Pid, p.log.String())
 		}
 	})
-	if err := p.input.Encode(shutdownChildConfig{
-		Daemon: cfg, GitHub: github, Broker: sharedScratchBroker().withDaemonIdentity(nil), BeforeSend: beforeSend,
-	}); err != nil {
+	in.Broker = sharedScratchBroker().withDaemonIdentity(nil)
+	if err := p.input.Encode(in); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the notice daemon to serve", func() bool {
@@ -181,6 +191,25 @@ func bootShutdownProcess(t *testing.T, cfg config.Config, socket *os.File, githu
 		return logLine(p.log.String(), shutdownServing) != ""
 	})
 	return p
+}
+
+// shutdownHoldReleased is whether the hold of issue's notices was let go (releaseShutdownHold):
+// never where the child was given no release directory.
+func shutdownHoldReleased(dir, issue string) bool {
+	if dir == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(dir, issue))
+	return err == nil
+}
+
+// releaseShutdownHold lets the hold of issue's notices go: the child's hold reads it at the
+// notice's next listing.
+func releaseShutdownHold(t *testing.T, dir, issue string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, issue), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (p *shutdownProcess) signal(t *testing.T, sig syscall.Signal) time.Time {
