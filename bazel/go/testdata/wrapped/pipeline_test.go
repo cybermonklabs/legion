@@ -81,16 +81,17 @@ func TestDocker(t *testing.T) {
 	}
 }
 
-// TestFullDeadline runs in full_deadline_test, whose deadline is 480 s: deadline.sh exports it as
-// TEST_TIMEOUT, from which rules_go sets the Go timeout that t.Deadline() reports and the tests'
-// waits budget from, so the tests have the whole deadline.
+// TestFullDeadline runs in full_deadline_test, whose deadline is 480 s: deadline.sh exports its
+// budget, the deadline less its 5 s lead, as TEST_TIMEOUT, from which rules_go sets the Go timeout
+// that t.Deadline() reports and the tests' waits budget from, so the tests have the whole budget and
+// go test's alarm rings 5 s before deadline.sh's TERM.
 func TestFullDeadline(t *testing.T) {
 	userEnv(t)
-	if got := os.Getenv("TEST_TIMEOUT"); got != "480" {
-		t.Fatalf("TEST_TIMEOUT = %q, want 480, the deadline deadline.sh exports", got)
+	if got := os.Getenv("TEST_TIMEOUT"); got != "475" {
+		t.Fatalf("TEST_TIMEOUT = %q, want 475, the budget deadline.sh exports for a deadline of 480 s", got)
 	}
-	if got := flag.Lookup("test.timeout").Value.String(); got != "8m0s" {
-		t.Fatalf("Go timeout = %q, want 8m0s, the whole 480 s deadline", got)
+	if got := flag.Lookup("test.timeout").Value.String(); got != "7m55s" {
+		t.Fatalf("Go timeout = %q, want 7m55s, the whole 475 s budget", got)
 	}
 }
 

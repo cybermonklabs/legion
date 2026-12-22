@@ -264,7 +264,7 @@ def wrapper_contract_tests():
         _require(str(public["srcs"][0]).endswith("//bazel/sh:deadline.sh"), name + " lost its outer deadline")
         _require(public["args"][0] == deadline, name + " lost its outer deadline")
         _require("deadline:" + deadline in public["tags"], name + " has the wrong deadline tag")
-        _require(not [arg for arg in public["args"] if arg.startswith("-test.timeout")], name + " passes its inner a Go timeout of its own, which overrides what is left of the deadline as deadline.sh and wrapper.sh give it in TEST_TIMEOUT, got %r" % (public["args"],))
+        _require(not [arg for arg in public["args"] if arg.startswith("-test.timeout")], name + " passes its inner a Go timeout of its own, which overrides what is left of deadline.sh's budget as deadline.sh and wrapper.sh give it in TEST_TIMEOUT, got %r" % (public["args"],))
         _require(list(public["args"][-len(inner["args"]):]) == list(inner["args"]), name + " must pass its inner its own args last, got %r" % (public["args"],))
         _require(inner["args"][0] == "-test.paniconexit0", name + " inner must take -test.paniconexit0 first, as go test passes it, got %r" % (inner["args"],))
         _require(public["env"].get("WRAPPER_USER_ENV") == "kept", name + " lost the user's env")
