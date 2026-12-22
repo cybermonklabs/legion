@@ -88,12 +88,14 @@ func TestJoinWaitMoveAHeldApprovalAfterTheRejoinedReviewersRequestForChanges(t *
 }
 
 func TestADismissalLeavesTheReviewDecisionWhileReturningInputs(t *testing.T) {
+	t.Parallel()
 	for _, late := range []bool{false, true} {
 		name := "dismiss the request that returned the inputs"
 		if late {
 			name = "replay a dismissed review while the inputs are away"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := rejoinedAtItsReviewer(t, "head-a", "head-c")
 			f, key := r.f, r.f.issue.Key
 			rejection := r.review(2, "head-c", "changes_requested", "Again.")

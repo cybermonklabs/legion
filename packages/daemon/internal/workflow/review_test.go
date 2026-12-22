@@ -1141,6 +1141,7 @@ func TestAReopenedPullRequestKeepsItsNewestReview(t *testing.T) {
 }
 
 func TestADismissalDeliveredBeforeItsReviewStillDismissesIt(t *testing.T) {
+	t.Parallel()
 	apply, decision, approval := dismissalRound(t, false)
 	dismissal := approval
 	dismissal.State = "dismissed"
@@ -1152,6 +1153,7 @@ func TestADismissalDeliveredBeforeItsReviewStillDismissesIt(t *testing.T) {
 }
 
 func TestADismissalDeliveredAfterItsReviewDismissesIt(t *testing.T) {
+	t.Parallel()
 	apply, decision, approval := dismissalRound(t, false)
 	dismissal := approval
 	dismissal.State = "dismissed"
@@ -1166,6 +1168,7 @@ func TestADismissalDeliveredAfterItsReviewDismissesIt(t *testing.T) {
 }
 
 func TestAReviewerCanApproveAgainAfterADismissal(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		id    int64
@@ -1175,6 +1178,7 @@ func TestAReviewerCanApproveAgainAfterADismissal(t *testing.T) {
 		{name: "same submission time with a larger id", id: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			apply, decision, approval := dismissalRound(t, false)
 			dismissal := approval
 			dismissal.State = "dismissed"
@@ -1196,6 +1200,7 @@ func TestAReviewerCanApproveAgainAfterADismissal(t *testing.T) {
 }
 
 func TestADismissalReplayCannotReassignAnOldApproval(t *testing.T) {
+	t.Parallel()
 	apply, decision, dismissed := dismissalRound(t, true)
 	dismissed.State = "dismissed"
 	if got := decision(); got != "approved" {
@@ -1210,6 +1215,7 @@ func TestADismissalReplayCannotReassignAnOldApproval(t *testing.T) {
 }
 
 func TestADismissedReviewKeepsSubmissionOrder(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		order string
 		want  int64
@@ -1221,6 +1227,7 @@ func TestADismissedReviewKeepsSubmissionOrder(t *testing.T) {
 		{"DC C", 0},
 	} {
 		t.Run(tc.order, func(t *testing.T) {
+			t.Parallel()
 			apply, base, pool := dismissalFixture(t, false, false)
 			facts := map[string]intake.PullRequestReview{}
 			for _, row := range []struct {
@@ -1255,6 +1262,7 @@ func TestADismissedReviewKeepsSubmissionOrder(t *testing.T) {
 }
 
 func TestADismissedReviewAppReviewDoesNotDecideInCommentMode(t *testing.T) {
+	t.Parallel()
 	apply, approval, pool := dismissalFixture(t, false, true)
 	app := approval
 	app.Author, app.ID, app.State = testReviewApp, approval.ID+1, "dismissed"
@@ -1274,6 +1282,7 @@ func TestADismissedReviewAppReviewDoesNotDecideInCommentMode(t *testing.T) {
 }
 
 func TestADismissalClearsTheApprovalCopiedToALinkedPullRequest(t *testing.T) {
+	t.Parallel()
 	apply, approval, pool := dismissalFixture(t, false, false)
 	linked := seedDismissalLink(t, pool, approval.Repo)
 	apply(approval)
@@ -1289,8 +1298,10 @@ func TestADismissalClearsTheApprovalCopiedToALinkedPullRequest(t *testing.T) {
 }
 
 func TestAnOlderReviewCannotReplaceANewerSharedHeadDecision(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"late submission", "dismissal before submission", "dismissal after submission"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			apply, older, pool := dismissalFixture(t, false, false)
 			linked := seedDismissalLink(t, pool, older.Repo)
 			newer := older
@@ -1328,8 +1339,10 @@ func TestAnOlderReviewCannotReplaceANewerSharedHeadDecision(t *testing.T) {
 }
 
 func TestADismissedSharedReviewStillFencesAnOlderSubmission(t *testing.T) {
+	t.Parallel()
 	for _, order := range []string{"N DN O", "DN N O", "O N DN", "N O DN", "DN O N", "O DN N"} {
 		t.Run(order, func(t *testing.T) {
+			t.Parallel()
 			apply, older, pool := dismissalFixture(t, false, false)
 			linked := seedDismissalLink(t, pool, older.Repo)
 			newer := older
