@@ -50,7 +50,7 @@ import (
 // a read-only caller's read (answeredHeadsRelation).
 func linkedPullRequestTerms() string {
 	return `subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `,
-	` + linkedPullsTerm("select url from issue_external_links where issue_key = $1",
+	` + linkedPullsTerm(storedIssueLinkURLs,
 		"join issues i on i.key = $1 "+refs.IssueRepoJoin,
 		"not "+attributionHeld("link.repo"))
 }
@@ -58,18 +58,24 @@ func linkedPullRequestTerms() string {
 func linkedPullsTerm(urls, repoJoin, otherRepo string) string {
 	return `linked_pulls as materialized (
 		select link.repo as repo, link.number, link.url
-		from (
-			select parsed.url, lower(parsed.part[1] || '/' || parsed.part[2]) as repo, parsed.part[3]::int as number
-			from (
-				select l.url, regexp_match(l.url, '` + pullRequestURLPattern + `') as part
-				from (` + urls + `) l
-			) parsed
-			where parsed.part is not null and parsed.part[2] not in ('.', '..')
-		) link
+		from (` + pullRequestLinksBegin + urls + pullRequestLinksEnd + `) link
 		` + repoJoin + `
 		where ` + otherRepo + `
 	)`
 }
+
+const storedIssueLinkURLs = `select url from issue_external_links where issue_key = $1`
+
+const pullRequestLinksQuery = pullRequestLinksBegin + storedIssueLinkURLs + pullRequestLinksEnd
+
+const pullRequestLinksBegin = `
+	select parsed.url, lower(parsed.part[1] || '/' || parsed.part[2]) as repo, parsed.part[3]::int as number
+	from (
+		select l.url, regexp_match(l.url, '` + pullRequestURLPattern + `') as part
+		from (`
+const pullRequestLinksEnd = `) l
+	) parsed
+	where parsed.part is not null and parsed.part[2] not in ('.', '..')`
 
 // pullRequestURLPattern is a pull request's own URL as a link names it (refs.PullRequestURLPattern),
 // which linkedPullRequestTerms matches in SQL and LeaveLinkedHeadsUnread in Go (pullRequestLink)

@@ -39,11 +39,11 @@ func closeCheckInputsChanged(key string) error {
 }
 
 type closeCheckHead struct {
-	repo, sha, branch, linkedRepo string
-	base, merge                   string
-	number, rank, attribution     int
-	open, mergedTimeKnown         bool
-	mergedAt                      int64
+	repo, pullRepo, sha, branch, linkedRepo string
+	base, merge                             string
+	number, rank, attribution               int
+	open, mergedTimeKnown                   bool
+	mergedAt                                int64
 }
 
 type closeCheckBasis struct {
@@ -171,7 +171,7 @@ func closeCheckBasisOf(repo *string, heads []delivery.AttributedHead) closeCheck
 	basis.heads = make([]closeCheckHead, len(heads))
 	for i, head := range heads {
 		identity := closeCheckHead{
-			repo: head.Repo, sha: head.HeadSHA, branch: head.ApplicabilityBranch(), linkedRepo: head.LinkedRepo,
+			repo: head.Repo, pullRepo: head.PullRepo, sha: head.HeadSHA, branch: head.ApplicabilityBranch(), linkedRepo: head.LinkedRepo,
 			base: head.BaseRef, merge: head.MergeCommitSHA,
 			number: head.Number, rank: head.MergeRank, attribution: head.AttributionRule, open: head.Open,
 		}
@@ -181,7 +181,7 @@ func closeCheckBasisOf(repo *string, heads []delivery.AttributedHead) closeCheck
 		basis.heads[i] = identity
 	}
 	slices.SortFunc(basis.heads, func(a, b closeCheckHead) int {
-		return cmp.Or(cmp.Compare(a.repo, b.repo), cmp.Compare(a.number, b.number))
+		return cmp.Or(cmp.Compare(a.repo, b.repo), cmp.Compare(a.number, b.number), cmp.Compare(a.pullRepo, b.pullRepo))
 	})
 	return basis
 }
