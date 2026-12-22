@@ -20,9 +20,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// Isolate the seam after the supervisor's provider-error count reaches its notice threshold.
-// The architect's per-worker notices are not controller notices and must not count as such.
-func TestAgentFailuresControllerOutageNoticeBoundary(t *testing.T) {
+// A provider outage tells the project's controller once, in one notice that names every agent whose
+// run of provider errors reached the threshold within one outbox sweep interval, and each
+// architect of its own claim's run. While the outage goes on, a run reported in a later interval
+// tells the controller nothing more; once every told run has ended in a clean turn, the next run to
+// reach the threshold is a new outage, and the controller is told of it in a new notice. Each
+// claim's run is recorded in the store before its report, as the machine's own write records it.
+func TestAProviderOutageTellsTheControllerOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -46,6 +50,7 @@ func TestAgentFailuresControllerOutageNoticeBoundary(t *testing.T) {
 	const projectKey = "LEGION"
 	const firstReason = "six turns in a row refused by the same model provider"
 	const laterReason = "six more refusals in a later interval"
+	const newReason = "six refusals after the outage ended"
 	publisher := &holderPublisher{}
 	publisher.holds(legionController, "ses-outage-controller")
 	var clock atomic.Int64
@@ -63,6 +68,12 @@ func TestAgentFailuresControllerOutageNoticeBoundary(t *testing.T) {
 		return &workflowRuntime{pool: pool, records: projected, admission: admission, engine: engine, dispatchProject: projectKey, log: log, outbox: runner}
 	}
 	w := newRuntime()
+	put := func(c supervise.Claim) {
+		t.Helper()
+		if _, err := st.PutClaim(ctx, c); err != nil {
+			t.Fatalf("record %s's run of provider errors: %v", c.Token, err)
+		}
+	}
 	var agents []supervise.Claim
 	for _, issue := range []string{"LEGION-1", "LEGION-2", "LEGION-3"} {
 		for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
@@ -72,6 +83,7 @@ func TestAgentFailuresControllerOutageNoticeBoundary(t *testing.T) {
 			}
 			c := supervise.Claim{Token: token, Project: project, Tree: issue, Issue: issue, Role: role,
 				Generation: 1, State: supervise.StateQueued, ProviderErrorRun: 6}
+			put(c)
 			w.providerErrorRunReached(c, firstReason)
 			agents = append(agents, c)
 		}
@@ -129,16 +141,37 @@ func TestAgentFailuresControllerOutageNoticeBoundary(t *testing.T) {
 	readMembership(got[0], agents)
 	firstKey := got[0].key
 
+	// The outage goes on over two more sweep intervals: two of its agents report their runs again
+	// in each, and none has had a clean turn. The controller has been told of this outage already.
 	later := agents[2:4]
-	for _, c := range later {
-		w.providerErrorRunReached(c, laterReason)
+	for interval := 1; interval <= 2; interval++ {
+		reason := fmt.Sprintf("%s %d", laterReason, interval)
+		for _, c := range later {
+			w.providerErrorRunReached(c, reason)
+		}
+		awaitArchitectRows(reason, len(later))
+		clock.Add(int64(sweep + time.Millisecond))
+		drain(w)
 	}
-	awaitArchitectRows(laterReason, len(later))
+	if got = controllerPublications(); len(got) != 1 {
+		t.Fatalf("controller outage notices across three intervals of one outage = %+v, want the first alone", got)
+	}
+
+	// Every run ends in a clean turn (ProviderErrorRun 0), which ends the outage. A run that reaches
+	// the threshold after that is a new outage.
+	for _, c := range agents {
+		c.ProviderErrorRun = 0
+		put(c)
+	}
+	again := agents[0]
+	put(again)
+	w.providerErrorRunReached(again, newReason)
+	awaitArchitectRows(newReason, 1)
 	clock.Add(int64(sweep + time.Millisecond))
 	drain(w)
 	got = controllerPublications()
 	if len(got) != 2 || firstKey == "" || got[1].key == "" || got[1].key == firstKey {
-		t.Fatalf("controller publications across two intervals = %+v, want two distinct durable keys", got)
+		t.Fatalf("controller publications after the outage ended and a new one began = %+v, want a second notice under its own key", got)
 	}
-	readMembership(got[1], later)
+	readMembership(got[1], []supervise.Claim{again})
 }
