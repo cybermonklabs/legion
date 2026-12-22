@@ -266,7 +266,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := countAskBacklinksInSlices(r.Context(), s.deps.Store.Pool, caller, askPointers, inboxCountSlice); err != nil {
+	if err := countAskBacklinksInSlices(r.Context(), s.deps.Store.Pool, caller, askPointers, 1); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
