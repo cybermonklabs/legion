@@ -8,7 +8,7 @@ import (
 
 // MyReplyRow is one thread the caller is reading in the Inbox: a Reply row - an ask's thread, a
 // comment thread by its root, or an issue message thread by its root, which somebody else has
-// written in - or an Agent row, one of the caller's one-off messages to an agent session with a
+// written in - or an Agent row, one of the caller's direct messages to an agent session with a
 // reply from that session. Ref is the SPA route of the thread's root, never the reply's; for an
 // Agent row it is the session's live view.
 type MyReplyRow struct {

@@ -218,7 +218,11 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 		m.settleOwedWrite(ctx, "AdmitClaim")
 	}
 	m.recorded(ctx, nil)
-	m.claim.TreeEpoch, m.claim.Start, m.claim.StepSuspended = bound.TreeEpoch, start.kept(), false
+	if m.claim.Tree != bound.Tree {
+		m.log.Info("supervise: the claim's issue moved to another tree", "from", m.claim.Tree, "to", bound.Tree)
+	}
+	m.claim.Tree, m.claim.TreeEpoch = bound.Tree, bound.TreeEpoch
+	m.claim.Start, m.claim.StepSuspended = start.kept(), false
 	if m.claim.Role != c.Role {
 		m.claim.Role, m.claim.RoleEntries = c.Role, c.RoleEntries
 		m.claim.SessionRun.Role = c.SessionRun.Role

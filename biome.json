@@ -38,6 +38,7 @@
       "!!packages/contracts/src/dashboard-pages.json",
       "!!packages/envoy/internal/dispatch/text/dashboard-pages.json",
       "!!packages/envoy/internal/dispatch/api/testdata/golden_delivery",
+      "!!packages/envoy/internal/dispatch/api/testdata/stored-formats",
       "!!packages/envoy/internal/dispatch/api/testdata/v1-ask-bytes",
       "!!packages/envoy/internal/dispatch/api/testdata/search_task_origins",
       "!!packages/envoy/internal/dispatch/legion/metrics/testdata",
@@ -187,9 +188,7 @@
         "!packages/envoy-client/src/__tests__/session-reply-grant.test.ts",
         "!packages/pi-envoy/extensions/envoy.test.ts",
         "!packages/pi-legion/extensions/legion-phase-stall-omp.test.ts",
-        "!packages/pi-legion/scripts/skill-scenarios/model-standin.test.ts",
-        "!scripts/e2e/lib/dispatch-thread-pages.test.ts",
-        "!scripts/sessions/__tests__/message-wait.test.ts"
+        "!packages/pi-legion/scripts/skill-scenarios/model-standin.test.ts"
       ],
       "plugins": ["./.github/biome/no-test-sleep.grit"]
     },

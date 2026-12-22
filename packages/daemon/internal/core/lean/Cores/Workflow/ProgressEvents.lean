@@ -81,12 +81,15 @@ theorem agent_ne_empty : WaitAgent ≠ "" := by decide
 /-- A running task at a step, waiting for its agent on a held start, carries what it must. -/
 theorem carried_held {s : State} {t : Task} (hr : t.state = TaskRunning) (hw : t.wait = WaitAgent)
     (hs : (stepAt t t.«at»).2 = true) (hh : ∃ i, HeldStart s t i) : Carried s t := by
-  refine ⟨Or.inl hr, Or.inr ⟨hr, Or.inl hw⟩, fun _ => Or.inl hs, ?_, ?_, ?_, ?_, ?_, fun _ _ => hh⟩
-  · rintro (hp | hp)
+  refine ⟨Or.inl hr, Or.inr (Or.inl ⟨hr, Or.inl hw⟩), fun _ => Or.inl hs, ?_, ?_, ?_, ?_, ?_, fun _ _ => hh⟩
+  · rintro (hp | hp | hp)
     · exact absurd (hr.symm.trans hp) running_ne_passed
     · exact absurd (hw.symm.trans hp) agent_ne_attestation
+    · exact absurd (hw.symm.trans hp) (by decide)
   · intro hp; exact absurd (hr.symm.trans hp) running_ne_passed
-  · intro hp; exact absurd (hw.symm.trans hp) agent_ne_attestation
+  · rintro (hp | ⟨-, hp⟩)
+    · exact absurd (hw.symm.trans hp) agent_ne_attestation
+    · exact absurd (hw.symm.trans hp) (by decide)
   · intro hi; exact absurd (hw.symm.trans hi.2) agent_ne_empty
   · intro hi; exact absurd (hw.symm.trans hi.2) agent_ne_empty
 
@@ -94,11 +97,14 @@ theorem carried_held {s : State} {t : Task} (hr : t.state = TaskRunning) (hw : t
 theorem carried_owed {s : State} {t : Task} (hr : t.state = TaskRunning) (hw : t.wait = "")
     (hs : (stepAt t t.«at»).2 = true) (hm : phaseAt t ≠ Merging) (ho : StartOwed s t) : Carried s t := by
   refine ⟨Or.inl hr, Or.inl hw, fun _ => Or.inl hs, ?_, ?_, ?_, fun _ hp => absurd hp hm, fun _ => Or.inl ho, ?_⟩
-  · rintro (hp | hp)
+  · rintro (hp | hp | hp)
     · exact absurd (hr.symm.trans hp) running_ne_passed
     · exact absurd (hw.symm.trans hp) empty_ne_attestation
+    · exact absurd (hw.symm.trans hp) (by decide)
   · intro hp; exact absurd (hr.symm.trans hp) running_ne_passed
-  · intro hp; exact absurd (hw.symm.trans hp) empty_ne_attestation
+  · rintro (hp | ⟨-, hp⟩)
+    · exact absurd (hw.symm.trans hp) empty_ne_attestation
+    · exact absurd (hw.symm.trans hp) (by decide)
   · intro _ hwa; exact absurd (hw.symm.trans hwa) (Ne.symm agent_ne_empty)
 
 /-- A loop with an early return none of whose passes over the list returns hands back nothing. -/
@@ -413,7 +419,7 @@ theorem eventKeeps_pullRequest_of
   split
   · exact hK _ h0
   rename_i hown
-  have hown' : e.pullRequest.own = true := by simpa using hown
+  have hown' : s.ownsPullRequest e.pullRequest.pullRequest = true := by simpa using hown
   obtain ⟨hps, hpb⟩ := hpr hown'
   have h1 : ProgressEntry.Keeps P
       { s := { s with pullRequest := e.pullRequest.pullRequest }, effects := [], «at» := e.«at» } :=
@@ -426,16 +432,10 @@ theorem eventKeeps_pullRequest_of
   split
   · exact hK _ h1
   rename_i hg
-  have hfound : (taskIndex s.tasks e.pullRequest.task).2 = true := by
-    cases hb : (taskIndex s.tasks e.pullRequest.task).2
-    · simp [hb] at hg
-    · rfl
-  have hst : standing (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = Implementing := by
-    simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hg
-    exact hg.2
+  simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not, Bool.not_eq_true,
+    Bool.not_eq_false] at hg
+  obtain ⟨⟨hfound, hst⟩, hsp⟩ := hg
   have hlt : (taskIndex s.tasks e.pullRequest.task).1 < s.tasks.length := (C5Frames.taskIndex_found hfound).1
-  split
-  · exact hK _ h1
   split
   · exact hK _ h1
   split
@@ -447,15 +447,14 @@ theorem eventKeeps_pullRequest_of
         exact (hmove P _ _ _ _ _ h2 hlt hst).fr (fr_task _ _ _ rfl)
       · -- the held completion's end as a refusal of a task whose steps have not passed (held-end-on-gate 184676bd):
         -- the task, running, is entered again at its place
-        rename_i hgate _
         refine hK _ ?_
         obtain ⟨hrp, hok⟩ := standing_implementing hst
         rcases hrp with hrun | hpass
         · exact endHold_keeps h1 hlt hrun hok _ _
-        · have hsp : stepsPassed (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = true := by
+        · have hsp' : stepsPassed (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = true := by
             simp only [stepsPassed, hpass, beq_self_eq_true, Bool.true_or]
-          rw [hsp] at hgate
-          simp at hgate
+          rw [hsp'] at hsp
+          exact absurd hsp (by decide)
     · exact hK _ h1
   · split
     · split

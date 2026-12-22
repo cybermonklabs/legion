@@ -48,7 +48,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(buildChildEnv) == "main" {
 		os.Exit(Main(m))
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // heldPortChildCopy is the path of this test binary, which a test runs as the held-port child with
@@ -239,6 +239,78 @@ func TestStartThenRunsAfterExitBeforeExited(t *testing.T) {
 	if runs != 1 {
 		t.Fatalf("afterExit had run %d times when Exited closed; want 1", runs)
 	}
+}
+
+// cleanupRecorder is t with each Cleanup kept for the row to run itself and each Errorf recorded
+// rather than failing t, so a row reads what a test's end did and how long it took.
+type cleanupRecorder struct {
+	testing.TB
+	cleanups []func()
+	errors   []string
+}
+
+func (r *cleanupRecorder) Cleanup(f func()) { r.cleanups = append(r.cleanups, f) }
+
+func (r *cleanupRecorder) Errorf(format string, args ...any) {
+	r.errors = append(r.errors, fmt.Sprintf(format, args...))
+}
+
+// end runs the kept cleanups, the last one registered first, as a test's end does.
+func (r *cleanupRecorder) end() {
+	for i := len(r.cleanups) - 1; i >= 0; i-- {
+		r.cleanups[i]()
+	}
+}
+
+// The end of a test that sees no exit of its process after its kill does not wait for good: after
+// stopWait, a second kill and secondKillWait more, it fails the test naming the process's pid and
+// command, with every goroutine's stack, and returns. Here the process is a shell that exits at
+// once and leaves a sleep holding its output, so the process's wait, which reads that output to its
+// end, returns only when the sleep ends. The sleep is in no group the process leads, so neither
+// kill reaches it.
+func TestATestsEndThatSeesNoExitFailsNamingTheProcess(t *testing.T) {
+	t.Parallel()
+	pidFile := filepath.Join(t.TempDir(), "holder.pid")
+	const name = "the shell whose child holds its output"
+	cmd := exec.Command("sh", "-c", `sleep 600 & echo $! >"$1"`, "sh", pidFile)
+	recorder := &cleanupRecorder{TB: t}
+	process := StartThen(recorder, name, cmd, nil)
+	holder := testwait.Until(t, "the shell to write its sleep's pid", func() (int, bool) {
+		b, err := os.ReadFile(pidFile)
+		if err != nil || !strings.HasSuffix(string(b), "\n") {
+			return 0, false
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		return pid, err == nil && pid > 0
+	})
+	// No sleep outlives this test, whatever the row finds.
+	t.Cleanup(func() { _ = syscall.Kill(holder, syscall.SIGKILL) })
+	began := time.Now()
+	recorder.end()
+	if took := time.Since(began); took < stopWait+secondKillWait {
+		t.Errorf("the test's end returned after %s, before its waits of %s and %s had passed", took, stopWait, secondKillWait)
+	}
+	if len(recorder.errors) != 1 {
+		t.Fatalf("the test's end recorded %d failures, want 1: %q", len(recorder.errors), recorder.errors)
+	}
+	failure := recorder.errors[0]
+	for _, want := range []string{fmt.Sprintf("%s (pid %d, %s)", name, cmd.Process.Pid, cmd), "goroutine ", "os/exec.(*Cmd).Wait("} {
+		if !strings.Contains(failure, want) {
+			t.Errorf("the failure does not say %q:\n%s", want, failure)
+		}
+	}
+	if said, _, _ := strings.Cut(failure, "every goroutine:"); strings.Contains(said, "process group") {
+		t.Errorf("the failure says a process group was killed, but the shell leads none: %s", said)
+	}
+	select {
+	case <-process.Exited:
+		t.Fatal("Exited closed while the sleep still held the shell's output")
+	default:
+	}
+	if err := syscall.Kill(holder, syscall.SIGKILL); err != nil {
+		t.Fatalf("kill the sleep %d holding the shell's output: %v", holder, err)
+	}
+	testwait.Receive(t, "Exited once the sleep holding the shell's output was killed", process.Exited)
 }
 
 // waitGiveUpChildEnv tells a copy of this test binary that it runs a row's child (runFailingChild):

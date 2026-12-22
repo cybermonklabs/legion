@@ -4,7 +4,7 @@ The real macros declare these tests. Load-time checks inspect what Bazel's selec
 consume; each public test also executes the declared pipeline. No fixture replaces a rule or runner.
 """
 
-load("//bazel/go:defs.bzl", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_test", "go_test_part", "shared_deadline_refusal")
 load("//bazel/go:services.bzl", "SANDBOX_EXITS")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "REQUIRES_DOCKER", "docker_refusal")
@@ -13,14 +13,12 @@ def _require(value, message):
     if not value:
         fail("wrapper contract: " + message)
 
-def _owner_external(name, external, why, network = False):
-    """The service owner `name` runs in the sandbox under its tags less the sandbox exits, and is
-    external exactly when `external` is: a sandbox exit says its tests read what no key holds. An
-    owner that reads a job's server (`network`) carries requires-network instead, to reach it."""
+def _owner_external(name, external, why):
+    """The service owner runs in the sandbox without sandbox exits."""
     tags = native.existing_rule(name)["tags"]
     _require(("external" in tags) == external, "%s is %s, want %s: %s, got %r" % (name, "external" if "external" in tags else "cacheable", "external" if external else "cacheable", why, tags))
-    _require(not [tag for tag in tags if tag in SANDBOX_EXITS and not (network and tag == "requires-network")], "%s kept a sandbox exit, which its owner runs without, got %r" % (name, tags))
-    _require(("requires-network" in tags) == network, "%s %s requires-network, want it %s, got %r" % (name, "has" if "requires-network" in tags else "lacks", "present" if network else "absent", tags))
+    _require(not [tag for tag in tags if tag in SANDBOX_EXITS], "%s kept a sandbox exit, which its owner runs without, got %r" % (name, tags))
+    _require("requires-network" not in tags, "%s kept requires-network, got %r" % (name, tags))
 
 def _owner_outside(name, why):
     """The service owner `name`, tagged no-sandbox, keeps it and is external, cacheable or not, with
@@ -28,6 +26,7 @@ def _owner_outside(name, why):
     tags = native.existing_rule(name)["tags"]
     _require("no-sandbox" in tags, "%s lost its no-sandbox: %s, got %r" % (name, why, tags))
     _require("external" in tags, "%s is cacheable, want external: %s, got %r" % (name, why, tags))
+    _require("requires-network" not in tags, "%s kept requires-network outside the sandbox, got %r" % (name, tags))
     _require("block-network" not in tags, "%s has block-network outside the sandbox, got %r" % (name, tags))
 
 def shell_service_contract():
@@ -200,17 +199,6 @@ def wrapper_contract_tests():
         cacheable = True,
     )
 
-    # Its own empty tags keep service_pipeline_test's external off it, so only its job's server
-    # makes it external.
-    go_test_part(
-        name = "job_service_test",
-        of = "service_pipeline_test",
-        args = ["-test.run", "^TestServicesTools$$"],
-        tools = ["go"],
-        job_services = ["postgres_pg_stat"],
-        tags = [],
-    )
-
     # service_test_tags' one exception: an owner tagged no-sandbox stays outside the sandbox and
     # external, cacheable or not. An owner tagged with another exit (service_pipeline_test,
     # cacheable_service_test) still runs in the sandbox, as every owner without no-sandbox does.
@@ -218,7 +206,7 @@ def wrapper_contract_tests():
         name = "no_sandbox_service_test",
         of = "service_pipeline_test",
         args = ["-test.run", "^TestNoTools$$"],
-        tags = ["no-sandbox"],
+        tags = ["no-sandbox", "requires-network"],
         cacheable = True,
     )
     _owner_outside("no_sandbox_service_test", "an owner tagged no-sandbox keeps it, and cacheable does not lift its external")
@@ -262,9 +250,8 @@ def wrapper_contract_tests():
         ("cacheable_service_test", False, "cacheable lifts local's external, and an owner without no-sandbox still runs in the sandbox"),
         ("tagged_service_test", False, "it has no sandbox exit"),
         ("external_service_test", True, "cacheable does not lift an explicit external"),
-        ("job_service_test", True, "it reads a job's server, whose state no key holds"),
     ]:
-        _owner_external(name, external, why, network = name == "job_service_test")
+        _owner_external(name, external, why)
 
     for name in ["full_deadline_test", "pipeline_test", "part_test", "part_tools_test", "explicit_external_test"]:
         deadline = "480" if name == "full_deadline_test" else "65"
@@ -277,7 +264,7 @@ def wrapper_contract_tests():
         _require(str(public["srcs"][0]).endswith("//bazel/sh:deadline.sh"), name + " lost its outer deadline")
         _require(public["args"][0] == deadline, name + " lost its outer deadline")
         _require("deadline:" + deadline in public["tags"], name + " has the wrong deadline tag")
-        _require(not [arg for arg in public["args"] if arg.startswith("-test.timeout")], name + " passes its inner a Go timeout of its own, which overrides what is left of the deadline as deadline.sh and wrapper.sh give it in TEST_TIMEOUT, got %r" % (public["args"],))
+        _require(not [arg for arg in public["args"] if arg.startswith("-test.timeout")], name + " passes its inner a Go timeout of its own, which overrides what is left of deadline.sh's budget as deadline.sh and wrapper.sh give it in TEST_TIMEOUT, got %r" % (public["args"],))
         _require(list(public["args"][-len(inner["args"]):]) == list(inner["args"]), name + " must pass its inner its own args last, got %r" % (public["args"],))
         _require(inner["args"][0] == "-test.paniconexit0", name + " inner must take -test.paniconexit0 first, as go test passes it, got %r" % (inner["args"],))
         _require(public["env"].get("WRAPPER_USER_ENV") == "kept", name + " lost the user's env")
@@ -377,9 +364,11 @@ _OTHER_IMAGE = "//bazel/images:ci_nats_2_10"
 def docker_contract():
     """requires-docker (bazel/sh/defs.bzl): a Go test that starts containers names its images and
     runs under with-tools.sh, which loads them; it stays in the sandbox and cacheable; a part starts
-    its base's images, or none with images = []; and docker_refusal refuses each declaration the
-    macros fail on. manual: a machine with no Docker fails the two that load an image, with nothing
-    wrong; CI's selection keeps manual tests, so a test leg runs them."""
+    its base's images, or none with images = []; a service owner, and a shared part of one, loads
+    them after svcinit has started its servers and runs in the runner's network namespace, not
+    under block-network; and docker_refusal refuses each declaration the macros fail on. manual: a
+    machine with no Docker fails the ones that load an image, with nothing wrong; CI's selection
+    keeps manual tests, so a test leg runs them."""
     go_test(
         name = "docker_test",
         srcs = ["pipeline_test.go"],
@@ -426,22 +415,77 @@ def docker_contract():
     _require("LEGION_TEST_IMAGES" not in (no_images.get("env") or {}), "docker_no_images_part_test loads its base's images")
     _require(not [variable for variable in DOCKER_ENV if variable in no_images["env_inherit"]], "docker_no_images_part_test inherits the test Docker's settings, got %r" % (no_images["env_inherit"],))
 
-    for what, tags, images, services, env, refused in [
-        ("a requires-docker test", [REQUIRES_DOCKER], [_DOCKER_IMAGE], [], {}, ""),
-        ("images without requires-docker", [], [_DOCKER_IMAGE], [], {}, "requires-docker and images go together"),
-        ("requires-docker without images", [REQUIRES_DOCKER], [], [], {}, "requires-docker and images go together"),
-        ("requires-docker beside block-network", [REQUIRES_DOCKER, "block-network"], [_DOCKER_IMAGE], [], {}, "takes none of block-network"),
-        ("requires-docker beside local", [REQUIRES_DOCKER, "local"], [_DOCKER_IMAGE], [], {}, "takes none of local"),
-        ("requires-docker beside no-sandbox", [REQUIRES_DOCKER, "no-sandbox"], [_DOCKER_IMAGE], [], {}, "takes none of no-sandbox"),
-        ("a service owner with images", [REQUIRES_DOCKER], [_DOCKER_IMAGE], ["postgres"], {}, "a service owner runs under block-network"),
-        ("an image that is no loader of the tag table", [REQUIRES_DOCKER], ["//i:a"], [], {}, "is no loader of bazel/images/tags.bzl"),
-        ("a service owner tagged requires-docker", [REQUIRES_DOCKER], [], ["postgres"], {}, "a service owner runs under block-network"),
-        ("a service owner", [], [], ["postgres"], {}, ""),
-        ("an env tag of a loader its images name", [REQUIRES_DOCKER], [_DOCKER_IMAGE], [], {"T": IMAGE_TAGS[_DOCKER_IMAGE]}, ""),
-        ("an env tag of a loader its images do not name", [REQUIRES_DOCKER], [_DOCKER_IMAGE], [], {"T": IMAGE_TAGS[_OTHER_IMAGE]}, "images do not name //bazel/images:ci_nats_2_10"),
-        ("an env tag no loader loads", [REQUIRES_DOCKER], [_DOCKER_IMAGE], [], {"T": "ghcr.io/cybermonklabs/legion/ci:postgres-3950ad7c"}, ""),
+    # A service owner that starts containers (_service_go_test), and a shared part of a service
+    # owner that names images (_shared_part): both run TestServicesDocker, which reads the loaded
+    # image and the target's Postgres.
+    docker_env = {
+        "WRAPPER_USER_ENV": "kept",
+        "WRAPPER_DOCKER_IMAGE": IMAGE_TAGS[_DOCKER_IMAGE],
+    }
+    go_test(
+        name = "docker_service_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestServicesDocker$$"],
+        deadline = 65,
+        env = docker_env,
+        images = [_DOCKER_IMAGE],
+        services = ["postgres"],
+        tags = [
+            "manual",
+            REQUIRES_DOCKER,
+        ],
+    )
+    go_test(
+        name = "docker_shared_service_base_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestNoTools$$"],
+        deadline = 65,
+        env = {"WRAPPER_USER_ENV": "kept"},
+        services = ["postgres"],
+        shared_inner = True,
+    )
+    go_test_part(
+        name = "docker_shared_service_part_test",
+        of = "docker_shared_service_base_test",
+        args = ["-test.run", "^TestServicesDocker$$"],
+        env = docker_env,
+        images = [_DOCKER_IMAGE],
+        shared = True,
+        tags = [
+            "manual",
+            REQUIRES_DOCKER,
+        ],
+    )
+    for name in ["docker_service_test", "docker_shared_service_part_test"]:
+        public = native.existing_rule(name)
+        service = native.existing_rule(name + "_service")
+        run = native.existing_rule(name + "_run")
+        tags = public["tags"]
+        _require(public["kind"] == "timed_service_test", "%s is no service owner under its deadline, got %s" % (name, public["kind"]))
+        _require(REQUIRES_DOCKER in tags and "requires-network" in tags, "%s does not run in the runner's network namespace, where Docker answers, got %r" % (name, tags))
+        _require(not [tag for tag in tags if tag in ["external", "block-network", "no-sandbox", "local"]], "%s is external, leaves the sandbox or takes a network namespace of its own, got %r" % (name, tags))
+        _require([tag for tag in tags if tag.startswith(IMAGE_TAG)] == [IMAGE_TAG + str(Label(_DOCKER_IMAGE))], "%s names its images in no image= tag a part can read, got %r" % (name, tags))
+        env = dict(service["env"] or {}, **(run.get("env") or {}))
+        _require(env.get("LEGION_TEST_IMAGES") in ["$(rlocationpath %s)" % label for label in [_DOCKER_IMAGE, str(Label(_DOCKER_IMAGE))]], "%s does not load its image, got %r" % (name, env))
+        _require(env.get("TESTCONTAINERS_RYUK_DISABLED") == "true", name + " starts Testcontainers' reaper, an image no target loads")
+        _require("LEGION_TEST_PG_DSN" in env, name + " lost its Postgres service's URL")
+        _require([variable for variable in DOCKER_ENV if variable in service["env_inherit"]] == DOCKER_ENV, "%s does not inherit the test Docker's settings, got %r" % (name, service["env_inherit"]))
+        for held in [_DOCKER_IMAGE, "//.github/actions/setup-bazel:test-docker.sh", "//bazel/tools:with-tools.sh"]:
+            _require(any([str(label).endswith(held) for label in service["data"]]), "%s does not hold %s in data" % (name, held))
+
+    for what, tags, images, env, refused in [
+        ("a requires-docker test", [REQUIRES_DOCKER], [_DOCKER_IMAGE], {}, ""),
+        ("images without requires-docker", [], [_DOCKER_IMAGE], {}, "requires-docker and images go together"),
+        ("requires-docker without images", [REQUIRES_DOCKER], [], {}, "requires-docker and images go together"),
+        ("requires-docker beside block-network", [REQUIRES_DOCKER, "block-network"], [_DOCKER_IMAGE], {}, "takes none of block-network"),
+        ("requires-docker beside local", [REQUIRES_DOCKER, "local"], [_DOCKER_IMAGE], {}, "takes none of local"),
+        ("requires-docker beside no-sandbox", [REQUIRES_DOCKER, "no-sandbox"], [_DOCKER_IMAGE], {}, "takes none of no-sandbox"),
+        ("an image that is no loader of the tag table", [REQUIRES_DOCKER], ["//i:a"], {}, "is no loader of bazel/images/tags.bzl"),
+        ("an env tag of a loader its images name", [REQUIRES_DOCKER], [_DOCKER_IMAGE], {"T": IMAGE_TAGS[_DOCKER_IMAGE]}, ""),
+        ("an env tag of a loader its images do not name", [REQUIRES_DOCKER], [_DOCKER_IMAGE], {"T": IMAGE_TAGS[_OTHER_IMAGE]}, "images do not name //bazel/images:ci_nats_2_10"),
+        ("an env tag no loader loads", [REQUIRES_DOCKER], [_DOCKER_IMAGE], {"T": "ghcr.io/cybermonklabs/legion/ci:postgres-3950ad7c"}, ""),
     ]:
-        reason = docker_refusal(tags, images, services, env)
+        reason = docker_refusal(tags, images, env)
         _require(refused in reason if refused else reason == "", "%s: docker_refusal says %r, want %s" % (what, reason, repr(refused) if refused else "no refusal"))
 
 def shared_contract():
@@ -476,6 +520,14 @@ def shared_contract():
         _require([label for label in data if label.endswith(":%s_inner" % base)], "%s does not run %s_inner, the binary it shares" % (part, base))
         _require(not native.existing_rule(part + "_inner"), part + " compiles a binary of its own")
         _require("deadline:65" in native.existing_rule(part)["tags"], "%s runs %s_inner outside a deadline of its own, got %r" % (part, base, native.existing_rule(part)["tags"]))
+        public = native.existing_rule(part)
+        if services:
+            # A part takes its base's tags, its deadline:<seconds> among them, so the tag row above
+            # holds only what it inherits: the owner's kind shows a deadline of its own, as
+            # timed_service_test runs it under deadline.sh.
+            _require(public["kind"] == "timed_service_test", "%s runs %s_inner outside a deadline of its own: it is a %s" % (part, base, public["kind"]))
+        else:
+            _require(str(public["srcs"][0]).endswith("//bazel/sh:deadline.sh") and public["args"][0] == "65", "%s runs %s_inner outside a deadline of its own, got %r" % (part, base, public["args"]))
     go_test_part(
         name = "shared_part_check_test",
         of = "shared_pipeline_test",
@@ -497,11 +549,23 @@ def shared_contract():
         "^TestTools$$",
     ], "shared_part_check_test does not run its check after shared_pipeline_test_inner with its own args, got %r" % (checked["args"],))
 
+    # A shared part runs under its own deadline or its base's: shared_deadline_refusal refuses one
+    # with neither, and a deadline of 0. no_deadline_test's wrapper runs tools and a check, under no
+    # deadline.
+    for what, base, deadline, refused in [
+        ("a part with no deadline of a base with none", "no_deadline_test", None, "has none: give it a deadline"),
+        ("a part with a deadline of a base with none", "no_deadline_test", 65, None),
+        ("a part with no deadline of a base with one", "shared_pipeline_test", None, None),
+        ("a part with a deadline of 0", "shared_pipeline_test", 0, "which takes a deadline"),
+    ]:
+        reason = shared_deadline_refusal(base, native.existing_rule(base), deadline)
+        _require(refused in reason if refused else reason == "", "%s: shared_deadline_refusal says %r, want %s" % (what, reason, repr(refused) if refused else "no refusal"))
+
 def inherited_tool_contract():
-    """A part that names a tool whose variable its base inherits (daemon_test inherits
-    LEGION_TEST_OMP) gets the tool's runfile in that variable, not the client's value: Bazel gives an
-    inherited variable the client's value over env, and with-tools.sh resolves each tool variable as
-    a runfile. A shared part and a part of its own both run under with_tools_test."""
+    """A part that names a tool whose variable its base inherits (a base that runs Oh My Pi
+    inherits LEGION_TEST_OMP) gets the tool's runfile in that variable, not the client's value: Bazel
+    gives an inherited variable the client's value over env, and with-tools.sh resolves each tool
+    variable as a runfile. A shared part and a part of its own both run under with_tools_test."""
     go_test(
         name = "inherited_tool_base_test",
         srcs = ["pipeline_test.go"],

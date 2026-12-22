@@ -2,7 +2,7 @@
 
 - `dispatch-spec-job.sh`
 
-  one Playwright spec file of `packages/dispatch`, run alone with `--workers=1` in one Playwright project (`chromium` unless `--project` names another), or the rows of it whose titles `--grep` matches, against a Dispatch that the repository's e2e harness (`packages/dispatch/e2e/playwright.config.ts` and its global setup) builds from one commit, as one Kubernetes Job under gVisor on the browser CI image digest the caller names, under the rules of `docs/kubernetes.md`, "Running a workload in the cluster from a role".
+  one Playwright spec file of `packages/dispatch`, run alone with `--workers=1` in one Playwright project (`chromium` unless `--project` names another), or the rows of it whose titles `--grep` matches, against a Dispatch that the repository's e2e harness (`packages/dispatch/e2e/playwright.config.ts` and its global setup) builds from one commit, as one Kubernetes Job under gVisor on the browser CI image digest the caller names, under the rules of `docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md`, "Running a workload in the cluster from a role".
   A check that runs a spec this way before a merge runs it again after the merge with this script at the merged commit, so both results come from the same bytes of it.
   `--spec` names the file, `packages/dispatch/e2e/<file>.e2e.ts`, and has no default;
   `--commit` names the commit the Job checks out from GitHub, which it builds as it is, with the tip of `main` merged into it in the Job's own clone (`--merge-main`), or as a negative control (`--base <commit>`), as [The tree](#the-tree) says;
@@ -57,8 +57,8 @@ A tree that no longer pins a value the Job reads stops the run in its `tools` st
 
 The Job's container runs `lib/dispatch-spec-job-container.sh`, which the script writes into the manifest, all of it after the header that ends at its first blank line, since a Job holds no checkout.
 From the tree's root, `bun install --frozen-lockfile --ignore-scripts`;
-in `packages/envoy`, `go build -o ./dispatch-e2e ./cmd/dispatch` and `go build -o /dev/null ./internal/dispatch/store/cmd/connections`, which the harness builds again (`run-server.sh`) and runs with `go run` (`harness-postgres.ts`), so both find their packages in the cache;
-in `packages/dispatch`, `bun run build:contracts` and `bun run build:web`;
+in `packages/envoy`, `go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch` and `go build -o /dev/null ./internal/dispatch/store/cmd/connections`, which the harness builds again (`run-server.sh`) and runs with `go run` (`harness-postgres.ts`), so both find their packages in the cache;
+in `packages/dispatch`, `bun run build:contracts` and `DISPATCH_TEST_HOOKS=1 bun run build:web`, the test build (`build:web:test` spelled out, since the commit the Job checks out may predate that script);
 with `--client`, the client's tree and its build ([The client](#the-client));
 then, from `packages/dispatch`, with the image's PostgreSQL 18:
 

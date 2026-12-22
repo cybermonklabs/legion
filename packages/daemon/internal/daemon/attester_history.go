@@ -6,9 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
-	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -187,21 +187,21 @@ func authoredRoles(ctx context.Context, message, session string, roles []string)
 	if err != nil {
 		return false, false, fmt.Errorf("git interpret-trailers: %w", err)
 	}
-	var author string
+	// The writer adds only missing trailers. A role can precede its
+	// session or be shared by several sessions after an amend.
+	var named bool
 	for line := range strings.SplitSeq(string(out), "\n") {
 		key, value, _ := strings.Cut(line, ":")
 		switch {
 		case strings.EqualFold(key, "Omp-Session"):
-			author = strings.TrimSpace(value)
+			named = named || strings.TrimSpace(value) == session
 		case strings.EqualFold(key, "Legion-Role"):
 			role := strings.TrimSpace(value)
-			if coreworkflow.AuthoredImplementation(session, roles, author, role) {
-				return true, architect, nil
-			}
-			architect = architect || author == session && role == "architect"
+			implementation = implementation || slices.Contains(roles, role)
+			architect = architect || role == "architect"
 		}
 	}
-	return false, architect, nil
+	return named && implementation, named && architect, nil
 }
 
 func outsideOwnerInputs(ctx context.Context, github githubrest.Client, candidate string, inputs []string) (bool, error) {

@@ -28,10 +28,11 @@ type bootConfig struct {
 	// the boot makes the owner of every project with no owner (projectowners.EnsureProjectOwners); empty
 	// gives none, and the boot then refuses to serve while a project has no owner.
 	ProjectOwnerFallback string
-	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE=on: main runs R25's one-time fix at boot
-	// (api.RunParentStatusFixAtBoot), and the server it builds refuses a write that leaves a
-	// parent's status out of line with its children's. Unset or off is false.
-	ParentStatusRule bool
+	// ParentStatusRuleProjects is DISPATCH_PARENT_STATUS_RULE_PROJECTS: the keys of the projects
+	// the parent-status rule holds in (parentStatusRuleProjects). main makes the rule from them
+	// (api.NewParentStatusRule), which refuses a key that no project has, builds the server with
+	// it, and runs its repair at the start (api.RunParentStatusRepairAtBoot). Empty is the rule off.
+	ParentStatusRuleProjects []string
 	// NewIssueLabel and NewIssueSession are DISPATCH_NEW_ISSUE_LABEL and
 	// DISPATCH_NEW_ISSUE_SESSION: the label an issue the search bar files from a person's typed
 	// words carries, and the session that issue is routed to and its first message is sent to.
@@ -132,6 +133,11 @@ type bootConfig struct {
 	// expires it, zero for the document service's own minute; only
 	// DISPATCH_TEST_UNRECORDED_MARK_TTL, under the test hooks, sets it.
 	UnrecordedMarkTTL time.Duration
+	// RoomQueryDeadline replaces the room queries' latency budget, on the queries this process asks
+	// and on the flushes it answers, with a test's give-up moment (docs.Deps.RoomQueryDeadline). Its
+	// zero value keeps the budget. Only DISPATCH_TEST_ROOM_QUERY_DEADLINE, under the test hooks,
+	// sets it.
+	RoomQueryDeadline clock.Deadline
 	// RouteRosterTTL is how long a stored listener answer serves issue reads' route_status, zero
 	// for the server's own five seconds; only DISPATCH_TEST_ROUTE_ROSTER_TTL, under the test hooks,
 	// sets it.
@@ -171,6 +177,12 @@ type bootConfig struct {
 	// Only DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE, under the test hooks, sets it.
 	// The loop's period stays CIReconcileInterval, even when a test allows a longer pass.
 	CIReconcilePassDeadline clock.Deadline
+	// IntakeTakeDeadline replaces the bounds of each try the delivery and Legion state intakes make
+	// to take their durables, the hold's read and take (intakeHoldRenew) and the step before a
+	// take-over (takeOverCallTimeout), each from the try's start, with a test's give-up moment
+	// (delivery.WithTakeDeadline). Its zero value keeps production's bounds. Only
+	// DISPATCH_TEST_INTAKE_TAKE_DEADLINE, under the test hooks, sets it.
+	IntakeTakeDeadline clock.Deadline
 	// RedeliveryInterval is how often the webhook redelivery sweep runs, zero for
 	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, under the test
 	// hooks, sets it, since no process-level test can wait two minutes for a sweep.
@@ -319,6 +331,7 @@ type bootConfig struct {
 	// service-account tokens that read a project's repositories (api.Deps.ProjectRepositoryReaders).
 	// Nil, unset or blank, admits none.
 	ProjectRepositoryReaders []api.ServiceSubject
+	ExclusionRosterReaders   map[string]string
 	// AgentSecretsURL is DISPATCH_AGENT_SECRETS_URL, the secrets broker's API; empty means the
 	// credential-request feature is off. AgentSecretsTokenFile is
 	// DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE, the file holding Dispatch's own projected
@@ -445,13 +458,11 @@ type bootConfig struct {
 	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
 	// checked whole; newEmbedder builds its client.
 	Embedder embedderConfig
-	// Answerer is where the server generates text (DISPATCH_ANSWERER, and the DISPATCH_AZURE_CHAT_*
-	// or DISPATCH_CHAT_* settings of the place it names), checked whole; an empty Place is no
-	// model configured, which the server says at boot rather than refusing to start.
-	Answerer answererConfig
 	// Writing is Rewrite and Define (DISPATCH_REVIEWER_RULES, the DISPATCH_REWRITE_DEFINE_MODEL_*
-	// settings and DISPATCH_MODEL_DEPLOYMENT_QUOTAS) and a test process's stand-in model and test
-	// models (DISPATCH_TEST_MODEL_URL and DISPATCH_TEST_MODELS*), checked whole.
+	// settings and DISPATCH_MODEL_DEPLOYMENT_QUOTAS), the command bar's model group
+	// (DISPATCH_COMMAND_BAR_MODEL_*), and a test process's stand-in model and test models
+	// (DISPATCH_TEST_MODEL_URL and DISPATCH_TEST_MODELS*), checked whole; a command bar group left
+	// unset is no model configured, which the server says at boot rather than refusing to start.
 	Writing writingSettings
 	// ClickHouse is the event store's ClickHouse (DISPATCH_CLICKHOUSE_*, clickHouseConfig): no URL
 	// for none, and otherwise the login its migrations run as.

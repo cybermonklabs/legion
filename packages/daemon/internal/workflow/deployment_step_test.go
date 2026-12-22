@@ -820,9 +820,7 @@ func assertRefusedStartHandedBack(t *testing.T, pool *pgxpool.Pool, engine *Engi
 		t.Fatalf("the checker's starts of %s = %+v, want one, of step 2 of task a, on the refused start's obligation %+v at generation %d",
 			key, starts, refused, generation)
 	}
-	if task := taskOf(t, pool, engine, key); task.State != record.TaskRunning || task.Place != stepPlace(2) {
-		t.Fatalf("task a = %s at %+v, want it running at step 2", task.State, task.Place)
-	}
+	assertTask(t, tasksOf(t, pool, engine, key), "a", record.TaskRunning, stepPlace(2))
 	if errors := startErrorsOf(t, pool, key); len(errors) != 0 {
 		t.Fatalf("the start errors of %s after the checker started = %q, want none: the refusal no longer holds", key, errors)
 	}
@@ -857,6 +855,48 @@ func TestARefusedStartOfALostRoleStartsOnceABootDefinesTheRoleAgain(t *testing.T
 			root.Key); len(runs) != 1 {
 			t.Fatalf("the runs of step 2 after restart %d = %v, want the one the checker's start opened", boot, runs)
 		}
+	}
+}
+
+func TestBootLeavesARefusedStartOwedWhileThePlanHasTwoSinks(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := deploymentEngine()
+	held, refused := refusedCheckerAtStep2(t, pool)
+	control, controlRefused := refusedCheckerOn(t, pool, otherStepRoot(t, pool, "LEGION-210", 43, phase.Implementing), "impl-2")
+	seedSecondSink(t, pool, held.Key, held.Generation)
+
+	rebooted(t, pool)
+	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+
+	assertRefusedStartHandedBack(t, pool, engine, control.Key, controlRefused, control.Generation)
+	heldForSinks(t, pool, engine, held.Key, "after boot", "")
+	if starts := roleStartsOf(t, pool, held.Key, "checker"); len(starts) != 0 {
+		t.Errorf("boot queued %d checker starts for the held issue, want none", len(starts))
+	}
+	if runs := openRunsNow(t, pool, held.Key); len(runs) != 0 {
+		t.Errorf("boot left %d open runs for the held issue, want none", len(runs))
+	}
+	if errors := startErrorsOf(t, pool, held.Key); !slices.Equal(errors, []string{checkerRefused}) {
+		t.Errorf("the held issue's start errors after boot = %q, want the original refusal on obligation %+v", errors, refused)
+	}
+	if t.Failed() {
+		return
+	}
+
+	// z gains its own tester with its need for a: the workflow refuses a version that changes a task
+	// no step attests (plan.UnattestedSince), and z waits for a, so its tester starts no agent here.
+	version := laterVersion(t, held.Key, held.Generation, 3,
+		givenTask(t, "Build the widget.", "implementer", "checker"),
+		keyed(t, "z", "Do z.", []string{"implementer", "tester"}, "a"))
+	mustTake(t, "the version that records z's need for a", applyFacts(t, pool, engine)("version-3", version))
+
+	if issue := issueOf(t, pool, engine, held.Key); record.HeldFor(issue, record.HoldPlanSinks) {
+		t.Fatalf("the version left %s held for its plan's sinks", held.Key)
+	}
+	assertRefusedStartHandedBack(t, pool, engine, held.Key, refused, held.Generation)
+	if runs := openRunsNow(t, pool, held.Key); len(runs) != 1 || runs[0].Ref.Place() != stepPlace(2).StepPlace("a") {
+		t.Fatalf("open runs after the version = %+v, want just task a's checker run at step 2", runs)
 	}
 }
 
@@ -1027,7 +1067,7 @@ func TestABootThatStillLacksTheRoleStopsATaskWhoseStartWasRefused(t *testing.T) 
 
 // A move back out of merging onto a step whose role the deployment no longer defines stops the
 // task where it stands, naming that step, and ends the open retro beside the merge of its run as
-// any move back out of merging ends it (endRetroAtReturn): stopped, with the cause return.
+// any move back out of merging ends it (endRetroBesideMerge): stopped, with the cause return.
 // LEGION-208 walks `implementer checker reviewer` under a deployment that defines the checker, on
 // the line of the retro beside the merge (its run starts in this release), into merging, which
 // starts the merger and opens the retro beside it. Under a deployment that no longer defines the
@@ -1037,7 +1077,7 @@ func TestABootThatStillLacksTheRoleStopsATaskWhoseStartWasRefused(t *testing.T) 
 //
 // The fault it catches is a lost-role stop on that move that leaves the retro beside the merge
 // open, though the merger sent the work back (its control: transition's lost-role stop without
-// endRetroAtReturn, under which the run's retro is still open after the stop).
+// endRetroBesideMerge, under which the run's retro is still open after the stop).
 func TestAMoveBackOutOfMergingOntoALostStepEndsTheRetroBesideTheMergeAsAReturn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

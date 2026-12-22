@@ -47,7 +47,7 @@ func TestTheCensusSourceSnapshotsRegistrationsBeforeFollowingChanges(t *testing.
 	if err := registry.Put("ses_census_source", session.SessionEntry{MachineID: "envoy-hub", AdmissionToken: token("b")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.RenewWithin(t.Context(), "ses_census_source", func(session.SessionEntry) bool { return true }); err != nil {
+	if err := registry.RenewWithin(t.Context(), "ses_census_source", func(session.SessionEntry) bool { return true }, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := sourceRegistrations(source)["ses_census_source"]; got.AdmissionToken != token("b") || got.MachineID != "envoy-hub" || got.UpdatedAt != got.WrittenAt {
@@ -253,11 +253,11 @@ func TestACachedKnownRecordPastTheRetentionGetsNoCensusRow(t *testing.T) {
 			if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 				t.Fatal(err)
 			}
-			if err := known.RecordWithin(t.Context(), session.KnownSession{SessionID: "ses_lagging"}); err != nil {
+			if err := known.RecordWithin(t.Context(), session.KnownSession{SessionID: "ses_lagging"}, nil); err != nil {
 				t.Fatal(err)
 			}
 			clock.advance(time.Hour)
-			if err := known.RecordWithin(t.Context(), session.KnownSession{SessionID: "ses_kept"}); err != nil {
+			if err := known.RecordWithin(t.Context(), session.KnownSession{SessionID: "ses_kept"}, nil); err != nil {
 				t.Fatal(err)
 			}
 			caughtUp(t, known)

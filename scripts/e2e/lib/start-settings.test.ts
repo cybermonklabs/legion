@@ -56,7 +56,8 @@ import {
 rowWaits(libRowBoundMs);
 
 // The parser is fetched into this file's own directory, which its afterAll removes: bun test runs
-// no `exit` handler, so a directory of the scan's own would outlive the run.
+// no `exit` handler, so a directory of the scan's own would outlive the run. Under Bazel the shfmt
+// tool names the parser in LEGION_TEST_SHFMT, and nothing is fetched.
 const shfmtHome = temporaryDirectory("source-scan-shfmt");
 beforeAll(() => fetchShfmtIn(shfmtHome));
 afterAll(() => fetchShfmtIn(undefined));
@@ -157,9 +158,9 @@ sentinel=${JSON.stringify(sentinel)}
 database_url="postgres://dispatch:$sentinel@127.0.0.1:5999/dispatch"
 # The service: it writes its pid and then waits, so its arguments can be read while it runs. It
 # writes the pid last, from the program it then waits in, and execs nothing after: a pid written
-# before an exec can be read while that exec's environment still reads empty (untilExecDone,
-# lib/own-group.ts). It waits in bash's own read, on a fifo it holds open at both ends, for at
-# most 600 s. It is given the descriptor a held start hands over and never binds a port itself.
+# before an exec can be read while that exec's environment still reads empty. It waits in bash's
+# own read, on a FIFO it holds open at both ends, for at most 600 s. It takes the descriptor from
+# the held start and never binds a port itself.
 service="$work/service.sh"
 cat >"$service" <<'SERVICE'
 #!/usr/bin/env bash
@@ -2270,7 +2271,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "exec_with_env forwards to exec_with_env_into (exec-env.sh:53), which removes the settings before -- (:62-70), exports them (:111), then execs the remaining words (:113). envoy-session-states.sh:1081-1094 puts ANTHROPIC_API_KEY in those settings and runs setsid/sh with the PID-recording program and Claude Code arguments after --. The reader merges positional taints and retains sh, but does not reconstruct that forwarded program; this exception covers the forwarding site, not arbitrary programs run through it.",
+        why: "exec_with_env forwards to exec_with_env_into (exec-env.sh:53), which removes the settings before -- (:62-70), exports them (:111), then execs the remaining words (:113). envoy-session-states.sh:1234-1249 puts ANTHROPIC_API_KEY in those settings and runs setsid/sh with the PID-recording program and Claude Code arguments after --. The reader merges positional taints and retains sh, but does not reconstruct that forwarded program; this exception covers the forwarding site, not arbitrary programs run through it.",
         refused: [
           'packages/envoy/scripts/lib/exec-env.sh:113: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
@@ -2338,7 +2339,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           "scripts/e2e/claude-backend-tmux.sh:364: sh \"docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'\": a command string that is not literal text, which this reader does not read",
           'scripts/e2e/clean-session-stop-tmux.sh:302: sh "$record_pid_sh": a command string that is not literal text, which this reader does not read',
           "scripts/e2e/dispatch-session-settings.sh:320: sh \"curl -fsS http://127.0.0.1:$dispatch_port/healthz | jq -e '.ok and .nats'\": a command string that is not literal text, which this reader does not read",
-          ...[1090, 326].map(
+          ...[1244, 372].map(
             (line) =>
               "scripts/e2e/envoy-session-states.sh:" +
               line +
@@ -2355,7 +2356,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           "scripts/e2e/share-volumes-kind.sh:264: sh \"printf '%s\\n' '$token' >/mnt/scratch/from-issue-pod && ls -ln /mnt/scratch/from-issue-pod\": a command string that is not literal text, which this reader does not read",
           'scripts/e2e/share-volumes-kind.sh:76: sh "$shutdown": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/shared-clone-kind.sh:341: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
-          'scripts/e2e/shared-clone-kind.sh:350: sh "cd $clone && jj log --ignore-working-copy --no-graph --color=never -r \'master@origin\' -T \'commit_id ++ \\" \\" ++ description.first_line() ++ \\"\\\\n\\"\'": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/shared-clone-kind.sh:359: sh "cd \\"$clone\\" && jj git fetch": a command string that is not literal text, which this reader does not read',
           ...[408, 412].map(
             (line) =>
@@ -2421,8 +2421,20 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port, a DSN variable's name, and a build's process ID and registry instance. The messages carry no secret-named setting.",
+        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port, a DSN variable's name, and a build's process ID and registry instance. envoy-session-states.sh's check 9 gathers each failed wait's or read's reason into failed and joins them into its one refusal (:2079, :2167), and two of its refusals add to a wait's reason (:2047, :2316): session ids, counts, and the tail of Claude Code's stderr or of the entry watcher's log. The messages carry no secret-named setting.",
         refused: [
+          ...[2047, 2316].map(
+            (line) =>
+              "scripts/e2e/envoy-session-states.sh:" +
+              line +
+              ': "$reason": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"'
+          ),
+          ...[2079, 2167].map(
+            (line) =>
+              "scripts/e2e/envoy-session-states.sh:" +
+              line +
+              ': "${joined%; }": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"'
+          ),
           'scripts/e2e/forward-count.sh:107: "${reason:-lib/operator-dispatch.ts failed}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',
           'scripts/e2e/lib/install-key-file-model-route.sh:255: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',
           'scripts/e2e/lib/install-model-gateway.sh:327: "$reason": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',
@@ -2676,18 +2688,19 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
-  // Two sources no reading of this tree can follow, by design. plan-pointer-drive.sh reads a
-  // stand-in's recorded arguments back with eval. dispatch-spec-job-container.sh is the body a
-  // Job's container runs with `bash -c` (dispatch-spec-job.sh writes it into the manifest), from
-  // the root of the tree the Job checked out, so the ci-tools.sh it sources by a relative path is
-  // that tree's, and the script has no file of its own there to name it by. The scan refuses each
-  // by name, and those refusals, exactly as the scan writes them but for their lines
-  // (withoutLines), are all it may refuse: a new refusal anywhere, in those scripts too, fails this
-  // row, and so does either one once it no longer occurs.
-  test("every library a script of scripts/e2e sources can be read, but for the two sources named here", () => {
+  // The scan cannot read these lines:
+  // plan-pointer-drive.sh evals arg.txt, the composer's whole --append-system-prompt argument
+  // as shell text, to split it into words.
+  // host-tools.sh's host_tool runs "$program" only after host_tool_end answers a path whose last
+  // component is mise, so it names neither `source` nor `.` and asks mise which program a shim names.
+  // dispatch-spec-job-container.sh is the Job's `bash -c` body, run from the checked-out tree's root.
+  // Its relative ci-tools.sh path belongs to that working directory, with no script file of its own
+  // there to name that path by.
+  test("every library a script of scripts/e2e sources can be read, but for the sources named here", () => {
     expect(withoutLines(unreadable())).toEqual(
       withoutLines([
         "scripts/e2e/lib/dispatch-spec-job-container.sh:110: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
+        'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
         'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
       ])
     );

@@ -11,7 +11,7 @@ description: >-
   relative to that directory, is a repository path once the directory is put before it.
   include-hidden-files is set, so a working directory with a component that starts with `.`
   keeps its record too (upload-artifact leaves such files out by default).
-  .github/scripts/bun_test_reports.py reads them (docs/testing.md, "Which bun tests a CI job
+  .github/scripts/bun_test_reports.py reads them (docs/testing/which-bun-tests-a-ci-job-ran.md, "Which bun tests a CI job
   ran"). Call it with `if: always()`, so a failed, timed-out or cancelled job keeps what its runs
   wrote; .github/scripts/check-workflow-files.sh's rule 10 holds every such job to this one step.
   A job whose bun test steps wrote no file fails here (if-no-files-found: error). The artifact

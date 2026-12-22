@@ -890,13 +890,45 @@ theorem returnInput_moved (st : Stepping) (id : String) (why : FailedInput) :
 /-- The task `returnLacking`'s pass over `t` reads in the stepping `p`: the one of `t`'s id. -/
 abbrev lackingTask (p : Stepping) (t : Task) : Task := p.s.tasks.getD (taskIndex p.s.tasks t.id).1 default
 
+/-- The read of whether only merges of main lead from `head` to the head the task's own pull request holds
+(`readForward`): nothing where the step asked it already, else one effect of its kind. -/
+theorem readForward_eq (st : Stepping) (t : Task) (head : String) :
+    readForward st t head = st ∨ ∃ f : Effect, readForward st t head = (emit st f).2 ∧ f.kind = EffectReadForward := by
+  unfold readForward
+  dsimp only
+  split
+  · exact Or.inl rfl
+  · exact Or.inr ⟨_, rfl, rfl⟩
+
+/-- A property every emit keeps, `readForward` keeps. -/
+theorem readForward_of {P : Stepping → Prop} {st : Stepping} (h : P st)
+    (he : ∀ f : Effect, f.kind = EffectReadForward → P (emit st f).2) (t : Task) (head : String) :
+    P (readForward st t head) := by
+  rcases readForward_eq st t head with e | ⟨f, e, hk⟩
+  · rw [e]; exact h
+  · rw [e]; exact he f hk
+
+/-- `readForward` writes no task. -/
+theorem readForward_tasks (st : Stepping) (t : Task) (head : String) :
+    (readForward st t head).s.tasks = st.s.tasks :=
+  readForward_of (P := fun x => x.s.tasks = st.s.tasks) rfl (fun _ _ => rfl) t head
+
+/-- `readForward` writes no row. -/
+theorem readForward_rows (st : Stepping) (t : Task) (head : String) :
+    (readForward st t head).s.rows = st.s.rows :=
+  readForward_of (P := fun x => x.s.rows = st.s.rows) rfl (fun _ _ => rfl) t head
+
 /-- One pass of `returnLacking`'s loop: the task `t` returned by `returnMoved` where the pass returns it and it has an
-implementing place; else rejoined by `rejoinAttester` where the pass rejoins it (LEGION's decision of 2026-12-17
-08:05Z). -/
+implementing place, or held by `waitVerifying` when a task of `s0` verifies; else rejoined by `rejoinAttester` where
+its line is nonempty, which also holds the task while another verifies; else, where its pass waits for the read of
+whether only merges of main lead from its head to its pull request's head (`forwardWaits`), that read is asked
+(`readForward`). An empty line cannot be rejoined, so it may ask the read. -/
 def lackingStep (s0 : State) (t : Task) (p : Stepping) : Stepping :=
   if (returnsLacking s0 t && lastImplementation (lackingTask p t) != 0) = true then
-    returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
-  else if rejoinsUnread s0 t = true then rejoinAttester p (taskIndex p.s.tasks t.id).1
+    if aTaskVerifies s0.tasks = true then waitVerifying p (taskIndex p.s.tasks t.id).1
+    else returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
+  else if (rejoinsUnread s0 t && !(lackingTask p t).line.isEmpty) = true then rejoinAttester p (taskIndex p.s.tasks t.id).1
+  else if (forwardWaits s0 t).2 = true then readForward p t (forwardWaits s0 t).1
   else p
 
 theorem returnLacking_eq (st : Stepping) :
@@ -909,16 +941,21 @@ theorem returnLacking_eq (st : Stepping) :
   · refine congrArg Id.run (forIn_congr_body _ _ fun t p => ?_)
     unfold lackingStep
     split
-    · rw [← returnInput_moved]
-    · split <;> rfl
+    · split
+      · rfl
+      · rw [← returnInput_moved]
+    · split
+      · rfl
+      · split <;> rfl
 
-/-- The return of the failed inputs, where some input failed, is their returns in turn after the tells of the inputs
-not on main (`toldFor`). -/
+/-- The return of the failed inputs, where some input failed and no task verifies, is their returns in turn after the
+tells of the inputs not on main (`toldFor`). While a task verifies the inputs are held instead
+(`returnAttested_held_trace`). -/
 theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff)
     (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
-    (hf : failedFor st ti ≠ []) :
+    (hf : failedFor st ti ≠ []) (hv : aTaskVerifies st.s.tasks = false) :
     let t := st.s.tasks.getD ti default
     let row := rowAt st.s.rows t.id t.«at» (stepAt t t.«at»).1.role
     let first := failedTells (waitAttestation st ti) t (toldFor st ti)
@@ -926,7 +963,7 @@ theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff
       (returnInputTrace first t row carried (failedFor st ti)).2 := by
   obtain ⟨hg, hfe⟩ := returnAttested_guards ha himp hin hf
   unfold returnAttested returnInputs
-  simp only [Id.run_pure, Id.run_bind, hg, hfe, Bool.false_eq_true, ↓reduceIte]
+  simp only [Id.run_pure, Id.run_bind, hg, hfe, hv, Bool.false_eq_true, ↓reduceIte]
   rw [returnInputTrace_loop]
   unfold failedTells
   refine congrArg Id.run (forIn_congr_body _ _ fun id p => ?_)
@@ -937,6 +974,43 @@ theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff
   · rw [← returnInput_returnInputStep p _ _ _ id (Bool.of_not_eq_true hc)]
     simp only [hc, Bool.false_eq_true, ↓reduceIte]
     rfl
+
+/-- **The hold of the failed inputs**: where some input failed and a task verifies, the failure leaves the task waiting
+for its attestation after the tells, and each failed input `returnInputs` would return stays where it stands
+(`holdInputs`): nothing returns an input while a task verifies (LEGION's rule and ruling (a)). -/
+theorem returnAttested_held_trace (st : Stepping) (ti : Nat) (carried : Handoff)
+    (ha : st.s.attests = true)
+    (himp : implements (st.s.tasks.getD ti default) = false)
+    (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
+    (hf : failedFor st ti ≠ []) (hv : aTaskVerifies st.s.tasks = true) :
+    (returnAttested st ti carried).2 =
+      holdInputs (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti))
+        (failedFor st ti) := by
+  obtain ⟨hg, hfe⟩ := returnAttested_guards ha himp hin hf
+  unfold returnAttested
+  simp only [Id.run_pure, Id.run_bind, hg, hfe, hv, ↓reduceIte]
+  unfold failedTells
+  rfl
+
+/-- A property every hold of one task keeps (`waitVerifying`) holds of the hold of the inputs: it writes nothing else. -/
+theorem holdInputs_inv (P : Stepping → Prop) (hw : ∀ x ti, P x → P (waitVerifying x ti)) :
+    ∀ (ids : List String) (st : Stepping), P st → P (holdInputs st ids)
+  | [], _, h => h
+  | _ :: ids, st, h => by
+    unfold holdInputs
+    exact holdInputs_inv P hw ids _ (by split <;> first | exact h | exact hw _ _ h)
+
+/-- The hold of the inputs keeps every task's id, state and place, and every field a return reads but the tasks. -/
+theorem holdInputs_frame (st : Stepping) (ids : List String) :
+    (holdInputs st ids).s.tasks.map idStatePlace = st.s.tasks.map idStatePlace ∧
+      (holdInputs st ids).s.applied = st.s.applied ∧ (holdInputs st ids).s.movedAt = st.s.movedAt ∧
+      (holdInputs st ids).effects = st.effects :=
+  holdInputs_inv (fun q => q.s.tasks.map idStatePlace = st.s.tasks.map idStatePlace ∧ q.s.applied = st.s.applied ∧
+      q.s.movedAt = st.s.movedAt ∧ q.effects = st.effects)
+    (fun x ti ⟨h1, h2, h3, h4⟩ => by
+      obtain ⟨e1, e2, e3, e4⟩ := waitVerifying_frame x ti
+      exact ⟨e1.trans h1, e2.trans h2, e3.trans h3, e4.trans h4⟩)
+    ids st ⟨rfl, rfl, rfl, rfl⟩
 
 
 private theorem returnedInput_keeps (s : State) (id : String) :
@@ -992,6 +1066,30 @@ theorem waitAttestation_line (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.le
   · simp only [putTask, getD_set_self hi]
   · rfl
 
+/-- The hold keeps the task at `j` if every listed input found at `j` has no implementing place. -/
+private theorem holdInputs_getD (ids : List String) (st : Stepping) (j : Nat)
+    (hskip : ∀ id ∈ ids, (taskIndex st.s.tasks id).1 = j →
+      lastImplementation (st.s.tasks.getD j default) = 0) :
+    (holdInputs st ids).s.tasks.getD j default = st.s.tasks.getD j default := by
+  induction ids generalizing st with
+  | nil => rfl
+  | cons id ids ih =>
+    unfold holdInputs
+    dsimp only
+    split
+    · exact ih st (fun a ha => hskip a (List.mem_cons_of_mem _ ha))
+    · rename_i hguard
+      rcases waitVerifying_getD st (taskIndex st.s.tasks id).1 j with hkeep | ⟨hidx, -, -, -⟩
+      · refine (ih (waitVerifying st (taskIndex st.s.tasks id).1) ?_).trans hkeep
+        intro a ha haidx
+        rw [taskIndex_of_ids a (waitVerifying_tasks st (taskIndex st.s.tasks id).1).2.1] at haidx
+        rw [hkeep]
+        exact hskip a (List.mem_cons_of_mem _ ha) haidx
+      · exfalso
+        apply hguard
+        rw [← hidx, hskip id List.mem_cons_self hidx.symm]
+        simp
+
 theorem returnAttested_returns (st : Stepping) (ti : Nat) (c : Handoff)
     (hi : ti < st.s.tasks.length) (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
@@ -1040,7 +1138,36 @@ theorem returnAttested_returns (st : Stepping) (ti : Nat) (c : Handoff)
     unfold returnAttested
     simp only [Id.run_pure, Id.run_bind, hg, hfe, Bool.false_eq_true, ↓reduceIte]
   refine ⟨hfst, ?_⟩
-  rw [returnAttested_input_trace st ti c ha himp hin hf, returnInputTrace_loop]
+  by_cases hv : aTaskVerifies st.s.tasks = true
+  · rw [returnAttested_held_trace st ti c ha himp hin hf hv]
+    let first := failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)
+    have hstart : ReturnShape st (waitAttestation st ti).s.tasks (failedFor st ti) first :=
+      returnTells_shape st ti _ _ _ hi
+    obtain ⟨hap, hmoved, hids, hother, heffects⟩ := hstart
+    obtain ⟨hframe, hap', hmoved', heffects'⟩ := holdInputs_frame first (failedFor st ti)
+    have hids' : (holdInputs first (failedFor st ti)).s.tasks.map (·.id) = first.s.tasks.map (·.id) := by
+      simpa only [List.map_map, Function.comp_def, idStatePlace] using
+        congrArg (List.map (fun p : String × TaskState × Int64 => p.1)) hframe
+    have hfound' : ∀ id ∈ failedFor st ti, id ∈ first.s.tasks.map (·.id) := by
+      rw [hids, wids]
+      exact hfound
+    refine key _ ⟨⟨hap'.trans hap, hmoved'.trans hmoved, hids'.trans hids, ?_, ?_⟩, ?_⟩
+    · intro j hj
+      refine (holdInputs_getD (failedFor st ti) first j ?_).trans (hother j hj)
+      intro id hid hidx
+      exfalso
+      apply hj id hid
+      rw [← hidx, ← getD_id_of_ids hids]
+      exact (taskIndex_found (hfound' id hid)).2.2
+    · rw [heffects']
+      exact heffects
+    · have htask : first.s.tasks.getD ti default = (waitAttestation st ti).s.tasks.getD ti default :=
+        congrArg (·.getD ti default) htells
+      refine (holdInputs_getD (failedFor st ti) first ti ?_).trans htask
+      intro _ _ _
+      rw [htask, lastImplementation_line hwline, lastImplementation_of_implements himp]
+  have hv := Bool.of_not_eq_true hv
+  rw [returnAttested_input_trace st ti c ha himp hin hf hv, returnInputTrace_loop]
   refine key _ (forIn_yield_invariant _ _ _
     (fun q => ReturnShape st (waitAttestation st ti).s.tasks
       (failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
@@ -1162,6 +1289,7 @@ theorem returnAttested_places (st : Stepping) (ti : Nat) (c : Handoff)
     (hf : failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
       (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
         (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry ≠ [])
+    (hv : aTaskVerifies st.s.tasks = false)
     :
     ∀ id ∈ failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
       (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
@@ -1194,7 +1322,7 @@ theorem returnAttested_places (st : Stepping) (ti : Nat) (c : Handoff)
     intro q hq
     have := (hq.2.1 hid0).1
     rwa [hidx0] at this
-  rw [returnAttested_input_trace st ti c ha himp hin hf, returnInputTrace_loop]
+  rw [returnAttested_input_trace st ti c ha himp hin hf hv, returnInputTrace_loop]
   refine key _ (forIn_yield_mem _ _ _ _ ⟨returnTells_shape st ti _ _ _ hi, fun h => absurd h List.not_mem_nil,
     fun _ => ?_⟩ ?_)
   · rw [hidx0]
@@ -1292,6 +1420,11 @@ theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
           f.tell.task := by
     intro f hm
     simpa only [hiw, hew] using htells_kind f hm
+  by_cases hv : aTaskVerifies st.s.tasks = true
+  · refine ⟨moots, tells, [], ?_, hmoots, hseg, hfirst⟩
+    rw [returnAttested_held_trace st ti c ha himp hin hf hv, (holdInputs_frame _ _).2.2.2, List.append_nil]
+    rw [failedTells, htells, heff]
+  have hv := Bool.of_not_eq_true hv
   have hfound := failedInputs_found (s := st.s) (place := (st.s.tasks.getD ti default).«at»)
     (entry := (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) himp
@@ -1317,7 +1450,7 @@ theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
     rw [hr]
     change (failedTells _ _ _).effects ++ rest = _
     rw [failedTells, htells, heff]
-  rw [returnAttested_input_trace st ti c ha himp hin hf, returnInputTrace_loop]
+  rw [returnAttested_input_trace st ti c ha himp hin hf hv, returnInputTrace_loop]
   refine key _ (forIn_yield_invariant _ _ _ _ ⟨rfl, rfl, rfl, fun _ _ => rfl, [], (List.append_nil _).symm⟩ ?_)
   intro id hid q hq
   have hfstart : id ∈ (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default)
@@ -1789,6 +1922,10 @@ theorem returnAttested_duplicate_coverage :
 
 /-- info: 'Workflow.returnAttested_input_trace' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnAttested_input_trace
+/-- info: 'Workflow.returnAttested_held_trace' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms returnAttested_held_trace
+/-- info: 'Workflow.holdInputs_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms holdInputs_frame
 
 /-- info: 'Workflow.returnInputTrace_chain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnInputTrace_chain

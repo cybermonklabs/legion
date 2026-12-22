@@ -77,11 +77,10 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 //
 // A pod held for either would stand idle for all that time.
 //
-// A start that waits for the pod, built before its role or, for a start on a task's own branch, by
-// a daemon whose shim cannot adopt that branch (pods.StartWaitsForPodSQL, which
-// tests the row's awaits_pod_since and never its last error). Such a start is no delivery the pod
-// waits for, and only its update round or its release lets it start; the view's
-// WaitingStarts lists the roles, slots and task branches of such starts (readIdleView). The pod
+// A start that waits for the pod, built before its role (pods.StartWaitsForPodSQL, which tests the
+// row's awaits_pod_since and never its last error). Such a start is no delivery the pod waits for,
+// and only its update round or its release lets it start; the view's WaitingStarts lists the roles
+// and slots of such starts (readIdleView). The pod
 // cannot run it, and the release is one of the two things that let it start, so it neither holds
 // the pod nor cancels the release.
 //
@@ -692,9 +691,9 @@ func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue string, row 
 // caller's clock, which the rules compare a later turn's start with (pods.IdleDecline.Stands).
 // Role is the role the workspace was read through, and Reason is one of pods.DeclineUnpushedWork,
 // pods.DeclineWorkspaceUnread and pods.DeclineWorkspaceNoReader. Head, Commits and Changed are
-// what the read found: the working-copy commit, how many commits on a working copy or a local
-// bookmark no branch or tag on origin holds, and whether the working copy holds a change; a read
-// that failed found none of them. PodUID is the pod the read was made in, "" where the runtime
+// what the read found: the working-copy commit, how many commits under its counted roots no branch
+// or tag on origin holds, and whether the working copy holds a change; a read that failed found
+// none of them. PodUID is the pod the read was made in, "" where the runtime
 // could not say. Claim is the recipient of a role's workspace message, if any. Message tells that
 // claim that the release waits for its push. A nil Message sends nothing.
 //
@@ -1087,9 +1086,9 @@ const keptWork = `head = case when ` + otherPod + ` then '' else idle_release_de
 	changed = case when ` + otherPod + ` then false else idle_release_declines.changed end`
 
 // DeclinedWork is the work the decline on record of an issue names (idle_release_declines): the
-// working-copy commit of the last read that could read the workspace (Head), how many commits on a
-// working copy or a local bookmark that read found no branch or tag on origin holds (Commits), and
-// whether the working copy held a change (Changed). The zero DeclinedWork names no work.
+// working-copy commit of the last successful read (Head), how many commits it found that no
+// branch or tag on origin holds (Commits), and whether the working copy held a change (Changed).
+// The zero DeclinedWork names no work.
 type DeclinedWork struct {
 	Head    string
 	Commits int
@@ -1366,23 +1365,22 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		&view.IssueSuspendQueued, &view.CheckLookOpen, &view.WorkspaceCheckQueued); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the queued rows of %s for its idle view: %w", issue, err)
 	}
-	// Each start's claim and slot are resolved by claim.ResolveSlot, including its project check;
-	// its branch is the task branch its row names, "" for the issue's own.
-	waitingForPod, err := tx.Query(ctx, `select payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', '') from outbox
+	// Each start's claim and slot are resolved by claim.ResolveSlot, including its project check.
+	waitingForPod, err := tx.Query(ctx, `select payload->>'role', coalesce(payload->>'claim', '') from outbox
 		where issue = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, issue)
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
 	}
 	starts, err := pgx.CollectRows(waitingForPod, func(row pgx.CollectableRow) (pods.PodWaitingStart, error) {
-		var role, claimed, branch string
-		if err := row.Scan(&role, &claimed, &branch); err != nil {
+		var role, claimed string
+		if err := row.Scan(&role, &claimed); err != nil {
 			return pods.PodWaitingStart{}, err
 		}
 		_, slot, err := claim.ResolveSlot(project, issue, claim.Role(role), claim.Token(claimed))
 		if err != nil {
 			return pods.PodWaitingStart{}, err
 		}
-		return pods.PodWaitingStart{Role: claim.Role(role), Slot: slot, Branch: branch}, nil
+		return pods.PodWaitingStart{Role: claim.Role(role), Slot: slot}, nil
 	})
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)

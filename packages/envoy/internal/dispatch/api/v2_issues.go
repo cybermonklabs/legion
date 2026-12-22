@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -300,6 +302,11 @@ type issueReadV2 struct {
 	// /api/v1/issues/{key}/legion answers and a legion_issue live view carries (readLegionIssue),
 	// so its runs_revision is the one that view moves on.
 	Legion *legionIssueResponse `json:"legion,omitempty"`
+	// StartWait names what holds a Todo child that has not been observed starting, with include=legion.
+	// It depends on this issue read's status, not only on the daemon state in the Legion live view.
+	StartWait string `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
+	// StartHoldReason is the daemon's reason word for a held Todo child, if the daemon reported one.
+	StartHoldReason string `json:"start_hold_reason,omitempty"`
 	// ComponentsReasonTree is the tree of the reason the issue's attachment gives for touching no
 	// component (Components.Reason, of mode `none`), for a caller that sent Dispatch-Trees: 1, as
 	// GET /api/v1/issues/{key} answers it (issueDetail).
@@ -328,12 +335,14 @@ type patchIssueV2Input struct {
 	// so a false one is taken as absent.
 	IncludeChildren *bool `json:"include_children,omitempty"`
 	UnlinkChildren  *bool `json:"unlink_children,omitempty"`
-	IncludeParent   *bool `json:"include_parent,omitempty"`
 	DryRun          *bool `json:"dry_run,omitempty"`
+	// IncludeParent is taken and ignored, as statusChangeInput.IncludeParent is: it selects no
+	// status-change form.
+	IncludeParent *bool `json:"include_parent,omitempty"`
 }
 
 func (body patchIssueV2Input) isStatusChange() bool {
-	for _, option := range []*bool{body.IncludeChildren, body.UnlinkChildren, body.IncludeParent, body.DryRun} {
+	for _, option := range []*bool{body.IncludeChildren, body.UnlinkChildren, body.DryRun} {
 		if option != nil && *option {
 			return true
 		}
@@ -366,7 +375,6 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	}
 	input.IncludeChildren = body.IncludeChildren != nil && *body.IncludeChildren
 	input.UnlinkChildren = body.UnlinkChildren != nil && *body.UnlinkChildren
-	input.IncludeParent = body.IncludeParent != nil && *body.IncludeParent
 	input.DryRun = body.DryRun != nil && *body.DryRun
 	return input, nil
 }
@@ -449,16 +457,16 @@ type referenceRowV2 struct {
 }
 
 // referenceRowsV2Statement reads the documents whose id is in $1 as rows, each with its newest
-// version's number, time and size and the count of its versions, in one statement that answers no
-// version but the newest: each document's newest version is read over the (artifact_id, number)
-// index of artifact_versions, and its count is the one it keeps (model.KeptVersionCount). A
-// document with no version is absent, as it is from GET /api/v1/issues/{key}/references
-// (loadArtifactsByRefKey).
-const referenceRowsV2Statement = `
+// version's number, time and size (versions.SizeOf) and the count of its versions, in one
+// statement that answers no version but the newest: each document's newest version is read over
+// the (artifact_id, number) index of artifact_versions, and its count is the one it keeps
+// (model.KeptVersionCount). A document with no version is absent, as it is from
+// GET /api/v1/issues/{key}/references (loadArtifactsByRefKey).
+var referenceRowsV2Statement = `
 	select ` + docs.ArtifactColumns + `, latest.number, latest.written_at, latest.size, ` + model.KeptVersionCount + `
 	from artifacts` + docs.ArtifactDeletionJoin + `
 	join lateral (
-		select v.number, v.created_at as written_at, ` + model.VersionSize + ` as size
+		select v.number, v.created_at as written_at, ` + versions.SizeOf("v") + ` as size
 		from artifact_versions v where v.artifact_id = artifacts.id order by v.number desc limit 1
 	) latest on true
 	where artifacts.id = any($1::uuid[])`
@@ -836,12 +844,14 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.Reach = &reach
 	}
 	if wants("legion") {
-		state, err := s.readLegionIssue(r.Context(), key)
+		state, err := s.readLegionIssue(r.Context(), key, &parts.issue)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		answer.Legion = &state
+		answer.StartWait = state.startWait
+		answer.StartHoldReason = state.startHoldReason
 	}
 	if parts.issue.Components.Mode == "none" {
 		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
@@ -1147,12 +1157,12 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[issueChecksV2Query](r)
-	if query.At != noCommitNamed && !resultCommitSHA.MatchString(query.At) {
-		writeError(w, r, apicode.InvalidQuery, "at must be a commit of 40 lowercase hex characters")
+	if query.At != noCommitNamed && !commitid.Valid(query.At) {
+		writeError(w, r, apicode.InvalidQuery, "at must be a commit of "+commitid.Words)
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read, reader, _, err := s.readIssueChecks(r.Context(), key, query.At, nil, trees)
+	read, reader, _, err := s.readIssueChecks(r.Context(), key, query.At, nil, trees, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1329,12 +1339,12 @@ func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (t
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	plan, err := workflowstore.NewestPlan(r.Context(), s.deps.Store.Pool, key)
+	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	return issueStepTasks(key, plan, steps).Tasks, true
+	return issueStepTasks(key, plans[key].Versions, steps).Tasks, true
 }
 
 // listIssueStepsV2 answers GET /api/v2/issues/{key}/steps: one page of the runs GET

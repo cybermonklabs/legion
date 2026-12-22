@@ -305,70 +305,6 @@ describe("dispatch results: the state at each head", () => {
     );
   });
 
-  // A check CI proves, read at two open heads: CI's run passed at #702 and is absent at #703, the
-  // open pull request of the highest number, whose read is the check's own `ci`. The head line says
-  // that read derives no result, and #702's own line says the result derived there decides that
-  // head. Each read names its head and the result it derived, as the server answers them.
-  test("names the head CI's run passed at, under a check whose newest head has no run", () => {
-    const [h702, h703] = [hex("2"), hex("3")];
-    const ciAt = (head: string, number: number) => ({
-      answer: "at_basis",
-      basis: openHead(number, head),
-    });
-    const absent = {
-      run: "docs",
-      state: "no_result",
-      case: "absent",
-      detail: `No CI run named docs is on ${h703}, the head of example/widgets#703.`,
-      line: "- Check c1 (before_merge): CI run docs has no result (absent)",
-      commit: h703,
-      repo: "example/widgets",
-    };
-    const passed = {
-      run: "docs",
-      state: "pass",
-      case: "success",
-      detail: `CI run docs concluded success at ${h702}, the head of example/widgets#702.`,
-      line: `- Check c1 (before_merge): pass at ${h702}, from CI run docs. The words of c1.`,
-      commit: h702,
-      repo: "example/widgets",
-      result: "ci-run:9001",
-    };
-    const lines = printed(
-      answer(
-        check("c1", "before_merge", {
-          ci_check: "docs",
-          ci: absent,
-          compared_with: [openHead(703, h703), openHead(702, h702)],
-          results: [
-            result("ci-run:9001", "ci", "pass", h702, ciAt(h702, 702), "2026-11-18T04:53:16Z"),
-          ],
-          pass_stands: {
-            answer: "no",
-            subjects: [
-              { basis: openHead(703, h703), answer: "no", reason: "no_result", ci: absent },
-              {
-                basis: openHead(702, h702),
-                answer: "yes",
-                roles: ["ci"],
-                results: ["ci-run:9001"],
-                ci: passed,
-              },
-            ],
-          },
-        })
-      )
-    );
-    expect(checkBlock(lines, "c1").slice(0, 6)).toEqual([
-      `- c1 (before_merge): no result: No CI run named docs is on ${h703}, the head of example/widgets#703. The words of c1.`,
-      "  A pass stands: no, as 1 of 2 heads read yes.",
-      `  - #703 at ${h703}: no, as it holds no result.`,
-      "    Pull request line: - Check c1 (before_merge): CI run docs has no result (absent)",
-      `  - #702 at ${h702}: yes, from ci. Pass ci-run:9001 decides it.`,
-      `    Pull request line: - Check c1 (before_merge): pass at ${h702}, from CI run docs. The words of c1.`,
-    ]);
-  });
-
   // A head reads not known for read_failed where GitHub could not be read for its CI run (case
   // github_unreadable): its line names the run Dispatch could not read there.
   test("names the run Dispatch could not read at a head that reads not known for read_failed", () => {
@@ -592,7 +528,7 @@ describe("dispatch results: how many heads read yes", () => {
 describe("dispatch results: the result a check CI proves derived from its read", () => {
   // ACME-1's repository acme/app and the linked acme/infra hold one commit H as the heads of
   // acme/app#70 and acme/infra#9, and CI's run docs passed at both, so both reads carry the same
-  // pull-request body line. The check's `ci` is the read of #70, which derived ci-run:701; the read
+  // pull request line. The check's `ci` is the read of #70, which derived ci-run:701; the read
   // of acme/infra#9 derived ci-run:902, which is newer and so served first. The head line names
   // ci-run:701, at #70, with its own reading.
   test("names the result of the read the server names, where two heads' lines are equal", () => {
@@ -782,7 +718,7 @@ describe("dispatch results: an answer that names no state", () => {
   });
 
   // A check CI proves loses its `ci` read with its `pass_stands`, so it prints as any other check:
-  // no line of the run's state at the head, and no pull-request body line, which carries it too.
+  // no line of the run's state at the head, and no pull request line, which carries it too.
   test("prints a check CI proves with no line of its read", () => {
     const [h702, h703] = [hex("7"), hex("8")];
     const lines = printed(

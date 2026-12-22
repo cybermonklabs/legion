@@ -72,7 +72,7 @@ func launchedClaim(t *testing.T, sup *supervisor, tree, issue string, role claim
 // claim token (a role's own or a keyed agent's); it answers the machine it launched.
 func launchedClaimAs(t *testing.T, sup *supervisor, tree, issue string, role claim.Role, session string, token claim.Token) *supervise.Machine {
 	t.Helper()
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role, State: supervise.StateQueued,
 	}, "")
 	if err != nil {
@@ -95,19 +95,6 @@ func resumesOf(rt *fake.Runtime, token claim.Token) []fake.Call {
 		}
 	}
 	return of
-}
-
-// adoptionsOf is the App git name of every adoption of the working copy rt was asked to make for
-// token's claim, in order. An adoption runs in the claim's own process, so the locator it is made
-// over names that claim.
-func adoptionsOf(rt *fake.Runtime, token claim.Token) []string {
-	var made []string
-	for _, call := range rt.CallsOf("AdoptWorkingCopy") {
-		if call.Locator.Claim == token {
-			made = append(made, call.Identity.Name)
-		}
-	}
-	return made
 }
 
 // resumeTaskOf is the resume task engine sends the worker of key's phase, as the record holds
@@ -285,7 +272,7 @@ func suspendedBefore0038(t *testing.T, sup *supervisor, tree, issue string, role
 	if role != claim.RoleController {
 		token = mustClaimToken(t, issue, role)
 	}
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role,
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role,
 		Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByUnknown,
 		Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl"}, ""); err != nil {
 		t.Fatalf("create the pre-0038 suspended %s: %v", role, err)

@@ -2,7 +2,8 @@ import { z } from "zod";
 import type { IssueCollaboratorPerson } from "./dispatch-api.generated";
 import { ActorSchema, ExternalLinkSchema } from "./dispatch-api-core";
 import { referenceChangesFields } from "./dispatch-api-refs";
-import { ISSUE_COMPONENTS_MODES, type ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
+import type { ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
+import { ISSUE_COMPONENTS_MODES } from "./dispatch-tools-constants";
 import { legionStepRole } from "./legion-claim-recovery";
 
 /**
@@ -236,12 +237,22 @@ export const issueEventChangesFields = {
     .optional(),
   /** Present when the write used the registered controller's authority to make work P0. */
   p0_role: z.literal("controller").optional(),
+  /** A protected status move Dispatch authorized: a Legion child's, or a Legion root's move to backlog. */
+  status_rights: z.literal(true).optional(),
+  /** A real status transition was written using the project's proven status-controller binding. */
+  status_role: z.literal("controller").optional(),
   /** Present only on the `issue.updated` or `issue.closed` of a marked status write
    *  (`POST /api/v2/issues/{key}/status-writes`): the UUID its caller sent, which names the one
    *  write that made the event. No other event of that write carries it, and no event of any
    *  other write does. A Dispatch older than the route sends no member, and the bus's reading
    *  (`IssueEventPayloadSchema`) drops it. */
   write_id: z.uuid().optional(),
+  /** The status that a project's proven Legion daemon can restore when it undoes this close. */
+  acceptance_previous_status: issueFields.status.optional(),
+  /** Present only on a close whose writer's credential held the person scope and was no person's
+   *  pod's token: a person's close that the proven daemon's undo keeps, though a bearer records
+   *  its actor as a session. */
+  closed_by_person: z.literal(true).optional(),
   /** Revision of this issue's delivery-rank inputs at the event. */
   rank_revision: z.number().int().nonnegative().optional(),
   /** The board move that rewrote this issue's rank without changing its place. */
@@ -283,6 +294,8 @@ export const IssueEventPayloadSchema = z.object({
   ancestors: issueEventChangesFields.ancestors,
   thread_logins: issueEventChangesFields.thread_logins,
   p0_role: issueEventChangesFields.p0_role,
+  status_rights: issueEventChangesFields.status_rights.catch(undefined),
+  status_role: issueEventChangesFields.status_role.catch(undefined),
   forced: z.object({ past: z.array(z.string()) }).optional(),
 });
 
@@ -498,9 +511,13 @@ export const CHECK_CI_CASES_NOT_ENDED = [
  *  and true only then, marks an event that tells a follower of no change it can act on, which
  *  reaches no follower of the issue as a card: a state a release that withheld the event stored
  *  before the publishing process started, unchanged since (the backlog the first start of a
- *  release that appends it publishes), or a state `no` for `no_result` before any CI run of its
- *  check ended, on a head that held no state (each check of a push's new head) or after a state
- *  of no result there.
+ *  release that appends it publishes); a state `no` for `no_result` before any CI run of its
+ *  check ended, where the check held no state at the head (each check of a push's new head, a
+ *  check a version of the Verification document adds) or after a state of no result there; the
+ *  `yes` of a check new at a head that already holds states, since a check added alone makes no
+ *  head ready; or the set form of a head whose set lost checks, unless the loss made the head
+ *  ready: every state it still holds is `yes`, and a check it lost was not `yes` there. At a head
+ *  a removal made ready no event is quiet, an added check's `yes` included.
  *  `fixtures/dispatch-events/check-state-changed.json` holds both forms as Go writes them. */
 export const CheckStateChangedEventPayloadSchema = z
   .strictObject({
