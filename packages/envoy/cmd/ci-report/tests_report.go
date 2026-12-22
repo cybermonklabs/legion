@@ -166,7 +166,10 @@ func prepareTestReport(input, output, expected, mode string, stderr io.Writer) e
 		if !commitid.Valid(sha) {
 			return errors.New("a manual run needs the GitHub event SHA in GITHUB_SHA")
 		}
-		manual = &reportEventFields{testReportMeta: meta, Event: event, Ref: ref, SHA: sha, Mode: mode}
+		manual = &reportEventFields{
+			testReportMeta: testReportMeta{RunID: runID, RunAttempt: int(attempt), Commit: expected},
+			Event:          event, Ref: ref, SHA: sha, Mode: mode,
+		}
 	default:
 		return errors.New("only pull requests, staging pushes, and main pushes or manual runs report tests")
 	}
