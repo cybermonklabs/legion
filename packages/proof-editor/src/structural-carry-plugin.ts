@@ -428,7 +428,7 @@ export class StructuralCarry {
    * record as they come.
    */
   private record(transaction: Y.Transaction, reading: AnswerReading): void {
-    const excluded = transaction.local ? excludedItems(transaction) : [];
+    const excluded = excludedItems(transaction);
     if (!reading.inSeries || this.seriesRecorded) {
       this.log.record(transaction, excluded, this.unwrittenDeletes(), this.pageChose(transaction));
       return;
