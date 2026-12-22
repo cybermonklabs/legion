@@ -808,6 +808,10 @@ func TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityCreatable
 		}
 	})
 
+	// This build's process stops before the guard's writes: its own excerpt pass would record the
+	// owed mention rows they seed, at the floor's version, which leaves main's record nothing to write.
+	stop(t, booted)
+
 	t.Run("the read floors and the storage guard", func(t *testing.T) {
 		var floors, guard bool
 		if err := database.Pool.QueryRow(context.Background(), `
@@ -827,7 +831,6 @@ func TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityCreatable
 		}
 		storageGuardWrites(t, url, database, mainSchema.Version)
 	})
-	stop(t, booted)
 
 	t.Run("the previous build reads it and still refuses a list", func(t *testing.T) {
 		options := options
