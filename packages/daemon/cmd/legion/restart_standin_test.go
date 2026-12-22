@@ -14,7 +14,22 @@ import (
 // named, first takes the old daemon's state lock without waiting.
 func restartStandin(t *testing.T, ctx context.Context, team, lock string) (*exec.Cmd, string) {
 	t.Helper()
-	binary := legionForForwardTest(t)
+	env := os.Environ()
+	var binary string
+	if os.Getenv("TEST_SRCDIR") != "" || os.Getenv("LEGION_TEST_FIXTURE_CLI") != "" {
+		binary = legionForForwardTest(t)
+	} else {
+		// Plain go test has no prebuilt fixture. Run this test binary as legion, but
+		// give it its own directory so it looks for the stand-in beside itself.
+		executable := legionCopy(t)
+		binary = filepath.Join(t.TempDir(), "legion")
+		if err := os.Link(executable, binary); err != nil {
+			if err := copyFixtureExecutable(executable, binary); err != nil {
+				t.Fatal(err)
+			}
+		}
+		env = append(env, testMainEnv+"=1")
+	}
 	dir := filepath.Dir(binary)
 	source := filepath.Join(dir, "standin.go")
 	const program = `package main
@@ -37,7 +52,7 @@ func main() {
 	}
 	marker := filepath.Join(dir, "restart-args.json")
 	cmd := exec.CommandContext(ctx, binary, "restart", team)
-	cmd.Env = append(os.Environ(), "RESTART_LOCK="+lock, "RESTART_ARGS="+marker)
+	cmd.Env = append(env, "RESTART_LOCK="+lock, "RESTART_ARGS="+marker)
 	return cmd, marker
 }
 
