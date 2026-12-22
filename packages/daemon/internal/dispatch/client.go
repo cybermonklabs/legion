@@ -655,9 +655,9 @@ func (c *HTTPClient) PutStepExperiment(ctx context.Context, key, id string, writ
 // sends first (the daemon's publishStepRecord), so a Dispatch older than this route takes the
 // record and only the commits wait. The commits have a route of their own because the step route
 // ignores a member it does not declare, so a commit sent there would be answered 200 and lost.
-// Dispatch answers the step route's refusals, and 400 STEP_INPUT for a commit that is not 40
-// lowercase hexadecimal digits; a Dispatch older than the route answers its router's 404 (NoRoute),
-// which the outbox's row waits on.
+// Dispatch answers the step route's refusals, and 400 STEP_INPUT for a commit that is not a full
+// lowercase hexadecimal SHA-1 or SHA-256 commit ID. A Dispatch older than the route answers its
+// router's 404 (NoRoute), which the outbox's row waits on.
 func (c *HTTPClient) PutStepCommits(ctx context.Context, key, id string, write StepWrite, commits StepCommits) error {
 	return c.request(ctx, http.MethodPut, "/api/v1/issues/"+url.PathEscape(key)+"/steps/"+url.PathEscape(id)+"/commit-set", stepCommitsWrite{
 		StepWrite:   write.identity(),
