@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -315,9 +315,9 @@ func requireRemovalLockTimeoutRefusal(t *testing.T, events []statementTraceEvent
 		case event.sql == bound:
 			bounded = event.err == nil
 		case event.sql == deleteArtifact:
-			var failure *pgconn.PgError
+			state := store.ReadSQLState(event.err)
 			if !bounded || !(errors.Is(event.err, context.DeadlineExceeded) ||
-				errors.As(event.err, &failure) && (failure.Code == "25P04" || failure.Code == "57014" || failure.Code == "55P03")) {
+				state.Is("25P04") || state.Is(pgerrcode.QueryCanceled) || state.Is(pgerrcode.LockNotAvailable)) {
 				t.Fatalf("the removal's DELETE did not stop at the transaction bound (bound set: %t): %v", bounded, event.err)
 			}
 			refusals++

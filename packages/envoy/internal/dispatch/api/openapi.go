@@ -1034,6 +1034,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		if route.Read.Writes == readWritesNothing && route.Read.AsOf == asOfNoHistory {
 			codes = append(codes, apicode.AsOfTokenNotServed)
 		}
+		if !delegationAdmits(route) || route.Delegation != "" {
+			codes = append(codes, apicode.DelegationOnlyToken)
+		}
 	}
 	if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)

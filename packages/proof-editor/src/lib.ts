@@ -157,6 +157,7 @@ import {
   resolvePendingPicture,
   setEditorInsertHost,
 } from "./file-insertion";
+import { firstTextTimingPlugin } from "./first-text-timing";
 import { saveInputBeforeTeardown } from "./flush-input";
 import { foldAnchor } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
@@ -425,6 +426,13 @@ export interface CreateProofEditorOptions {
   /** Accessible names the host gives overflowing scroll boxes the editor draws (a wide table, a
    *  wide Mermaid preview, or a wide code block). Without one, the editor leaves them unnamed. */
   scrollerLabels?: ScrollerLabels;
+  /** The Element Timing identifier the document's first text block that holds words carries, for
+   *  a host that times the first paint of the document's words. Without one, no block carries
+   *  one. */
+  firstTextTiming?: string;
+  /** Told, with `firstTextTiming`, whether the document holds a text block with words: once as
+   *  the editor is built and again each time that changes. */
+  onFirstText?: (hasWords: boolean) => void;
 }
 
 /**
@@ -938,6 +946,7 @@ async function theConstruction(
     .use(codeHighlightingPlugin(opts.highlightCode))
     .use(copySelectionPlugin)
     .use(scrollerNamesPlugin(opts.scrollerLabels))
+    .use(firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText))
     .use(linkPreviewsPlugin(opts.drawLinkPreview))
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin

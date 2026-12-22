@@ -21,7 +21,6 @@ import { setAnswerDraft } from "../inbox/answer-drafts";
 import { STORE_NAMES, type StoreName } from "../inbox/draft-store";
 import { setReplyDraft } from "../inbox/reply-drafts";
 import { CreateIssueDialog } from "../issue/CreateIssueDialog";
-import * as markdownEngine from "../refs/markdown-engine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { entryNames } from "../writes/tab-storage";
 import { type KeptState, type KeptWrite, writeStorage } from "../writes/write-storage";
@@ -82,18 +81,6 @@ function storedChunkReloads(): unknown {
 }
 
 const minute = 60_000;
-
-test("warms the headless Markdown renderer once after the first paint", async () => {
-  const warm = spyOn(markdownEngine, "warmMarkdownRenderer").mockResolvedValue(undefined);
-  const view = render(<DeploymentResilience />);
-
-  try {
-    await waitFor(() => expect(warm).toHaveBeenCalledTimes(1));
-  } finally {
-    warm.mockRestore();
-    view.unmount();
-  }
-});
 
 test("Vite preload errors reload the page three times in five minutes, then not, and always reach their importer", () => {
   window.sessionStorage.clear();

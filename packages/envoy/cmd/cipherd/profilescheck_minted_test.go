@@ -87,9 +87,10 @@ func TestProfilesCheckRefusesWhatTheBootRefusesOfADPoPBlock(t *testing.T) {
 	}
 }
 
-// TestProfilesCheckSaysWhichBlockANameIsServedBehind: a file compared with itself, with a store
-// that holds what its profile needs, lists each name behind a block with the block it is served
-// behind - a dpop block's as behind its dpop block, the words the report keeps for a block of kind
+// TestProfilesCheckSaysWhichBlockANameIsServedBehind: a file compared with itself, at one
+// generation and one configuration (configFlags), with a store that holds what its profile needs,
+// lists each name behind a block with the block it is served behind - a dpop block's as behind its
+// dpop block, the words the report keeps for a block of kind
 // dpop, and an old file's block of no kind as behind its proxy block - so a report that called
 // every block the one or the other fails a row. A dpop block is made from no stored secret, so its
 // store holds an unrelated one; an old block is its source's, so its store holds that source.
@@ -104,8 +105,8 @@ func TestProfilesCheckSaysWhichBlockANameIsServedBehind(t *testing.T) {
 			`served "TOKEN": behind its proxy block`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			code, stdout, stderr := checkProfiles(t, c.profiles, "--against", profilesFile(t, c.profiles),
-				"--secrets-json", writeTempFile(t, "secrets.json", []byte(c.store)))
+			code, stdout, stderr := checkProfiles(t, c.profiles, append([]string{"--against", profilesFile(t, c.profiles),
+				"--secrets-json", writeTempFile(t, "secrets.json", []byte(c.store))}, configFlags(t)...)...)
 			if code != 0 || !slices.Contains(strings.Split(stdout, "\n"), c.line) {
 				t.Fatalf("profiles check of %s against itself = exit %d, stdout %q, stderr %q; want exit 0 and the line %s", c.name, code, stdout, stderr, c.line)
 			}

@@ -63,8 +63,8 @@ const OWNER_CASES_CASES = OWNER_CASES.flatMap((kase) =>
   OWNER_CASES_ARMS.flatMap((arm) => FAMILIES.map((family) => `${kase.case}-${arm}-${family}`))
 );
 
-/** The worlds of each forward scenario (scored-job.sh's label_worlds), the case a forward run's
- * name carries: `<scenario>-<world>-<label>-<n>`. */
+/** The worlds of each forward scenario, the case a forward run's name carries:
+ * `<scenario>-<world>-<label>-<n>`. */
 export const FORWARD_WORLDS: Readonly<
   Record<(typeof FORWARD_SCENARIOS)[number], readonly string[]>
 > = {
@@ -74,7 +74,6 @@ export const FORWARD_WORLDS: Readonly<
     "merge-refused",
     "retro-thread",
     "merge-stacked",
-    "lane-queue",
     "word-test-broken",
     "word-test-new",
     "retro-closed",

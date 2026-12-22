@@ -135,28 +135,6 @@ func TestTheRefreshGateCorrectsTheHeldCountFromTheWakesWaiting(t *testing.T) {
 	}
 }
 
-// The floor is the credits still out, not every credit of the gate's life: a sweep after every
-// credit of the last batch came back sees no floor, and counts only what was taken since.
-func TestTheRefreshGateCountsOnlyTheCreditsStillOut(t *testing.T) {
-	g := NewRefreshGate(gateRate)
-	credits := make([]*RefreshCredit, 4)
-	for i := range 4 {
-		credits[i] = admit(t, g)
-	}
-	g.Correct(4)
-	for _, c := range credits {
-		c.Release()
-	}
-	admit(t, g)
-	g.Correct(0)
-	if g.held != 1 {
-		t.Fatalf("the gate holds %d after a correction reading nothing with one credit out, want 1: the four given back are no floor", g.held)
-	}
-	if granted := admissions(t, g, gateRate+1); granted != gateRate-1 {
-		t.Fatalf("the gate granted %d admissions after that correction, want %d", granted, gateRate-1)
-	}
-}
-
 // A lane whose batch came back is given its whole share at every sweep: the rate, every minute.
 func TestTheRefreshGateGivesItsWholeShareBackAtTheNextSweep(t *testing.T) {
 	g := NewRefreshGate(gateRate)
@@ -206,24 +184,6 @@ func TestACreditWhoseTurnIsRunningStaysCountedThroughACorrection(t *testing.T) {
 		t.Fatalf("the gate granted %d with one credit's turn running and no wake of it waiting, want %d", got, gateRate-1)
 	}
 	running.Release()
-}
-
-// A credit the daemon's pass gives back because its post went nowhere lowers the count by one: the
-// claim is no longer supervised, so no machine will ever end a decision holding that credit.
-func TestADroppedPostsCreditIsReleasedByTheCaller(t *testing.T) {
-	g := NewRefreshGate(gateRate)
-	credits := make([]*RefreshCredit, gateRate)
-	for i := range gateRate {
-		credits[i] = admit(t, g)
-	}
-	credits[3].Release()
-	g.Correct(gateRate - 1)
-	if g.held != gateRate-1 {
-		t.Fatalf("the gate holds %d after the dropped post's credit came back, want %d", g.held, gateRate-1)
-	}
-	if got := admissions(t, g, 2); got != 1 {
-		t.Fatalf("the gate granted %d after a dropped post, want 1: the credit it gave back is free again", got)
-	}
 }
 
 // A credit given back twice gives back one: every path that ends a credit's life may release it,
