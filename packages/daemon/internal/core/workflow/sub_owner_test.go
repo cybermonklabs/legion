@@ -1,0 +1,161 @@
+package workflow
+
+import (
+	"encoding/json"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func subOwnerState(t *testing.T) State {
+	t.Helper()
+	s := State{Issue: "LEG-7", Tree: "LEG-7", Generation: 3, Owner: "root-architect"}
+	// Decode the boundary fixture so the same case can run on the core before it reads part fields.
+	if err := json.Unmarshal([]byte(`[
+		{"ID":"f","At":1,"State":"running","Branch":"group-branch","OwnerClaim":"group-owner","Line":[{"Phase":"step","Role":"sub-owner","Claim":"group-owner"}]},
+		{"ID":"f1","PartOf":"f","At":1,"State":"done","Branch":"first-branch","PassedHead":"first-head"},
+		{"ID":"f2","PartOf":"f","At":1,"State":"done","Branch":"sink-branch","PassedHead":"sink-head","Needs":["f1"]},
+		{"ID":"h","Needs":["f"],"State":"running"}
+	]`), &s.Tasks); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// The accepted report has the same parts and head as the read. Each refusal changes one of those
+// facts or a part's standing; accepting without checking that fact would spend the key and move F.
+func TestSubOwnerReportChecksAndKeepsItsParts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, code, read string
+		report           string
+		change           func(*State)
+	}{
+		{name: "ready"},
+		{name: "ready with handoff", report: `{"summary":"joined"}`},
+		{name: "no parts", code: "TASK_HAS_NO_PARTS", change: func(s *State) { s.Tasks = []Task{s.Tasks[0], s.Tasks[3]} }},
+		{name: "unfinished non-sink", code: "PARTS_NOT_DONE", change: func(s *State) { s.Tasks[1].State = TaskRunning }},
+		{name: "missing sink", code: "PARTS_NOT_JOINED", read: `{"Head":"group-head","Inputs":[{"Task":"f2","Head":"sink-head"}],"Missing":["f2"]}`},
+		{name: "wrong head", code: "PARTS_NOT_JOINED", read: `{"Head":"other-head","Inputs":[{"Task":"f2","Head":"sink-head"}]}`},
+		{name: "changed sink after compare", code: "REPORT_STALE", change: func(s *State) { s.Tasks[2].PassedHead = "new-sink-head" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := subOwnerState(t)
+			if tc.change != nil {
+				tc.change(&s)
+			}
+			r := Report{Key: "report-f", Claim: "group-owner", Role: "sub-owner", Task: "f", Generation: 3, Serving: 3, Commit: "group-head", Verdict: VerdictPass}
+			if tc.report != "" {
+				r.Body, r.Record = tc.report, "record-f"
+			}
+			read := tc.read
+			if read == "" {
+				read = `{"Head":"group-head","Inputs":[{"Task":"f2","Head":"sink-head"}]}`
+			}
+			if err := json.Unmarshal([]byte(`{"Parts":`+read+`}`), &r); err != nil {
+				t.Fatal(err)
+			}
+			got, effects := Step(s, NewReport(300, r))
+			if tc.code != "" {
+				s.LastEffect++
+				if len(effects) != 1 || effects[0].Refuse.Code != tc.code || effects[0].Refuse.Status != 409 || !reflect.DeepEqual(got, s) {
+					t.Fatalf("report: effects %s and tasks %s; want %s and unchanged task state and keys", encoded(effects), encoded(got.Tasks), tc.code)
+				}
+				return
+			}
+			f := got.Tasks[0]
+			if f.State != TaskDone || f.PassedHead != "group-head" || f.JoinedHead != "group-head" || !slices.Equal(f.JoinedInputs, []Input{{Key: "f2", Head: "sink-head"}}) {
+				t.Fatalf("taken report left F at %+v; want both heads and the one sink input", f)
+			}
+			if row := rowAt(got.Rows, "f", 1, "sub-owner"); row.Report != r.Body || row.Record != r.Record {
+				t.Fatalf("recorded report = %+v; want body %q and record %q", row, r.Body, r.Record)
+			}
+			if inputs, ready := joinInputs(got.Tasks, got.Tasks[3]); !ready || !slices.Equal(inputs, []Input{{Key: "f", Head: "group-head"}}) {
+				t.Fatalf("H takes %v (ready %t); want F's reported head", inputs, ready)
+			}
+		})
+	}
+}
+
+func partsNotices(effects []Effect) []Notice {
+	var found []Notice
+	for _, e := range effects {
+		if e.Kind == EffectNotice && e.Notice.Kind == "parts-done" {
+			found = append(found, e.Notice)
+		}
+	}
+	return found
+}
+
+// An unfinished non-sink holds the notice; duplicate settles cannot retell it. A new pass with
+// the same head after the sink returns is distinct work and must tell F again.
+func TestSubOwnerHearsWhenAllPartsPassAndAgainAfterReturn(t *testing.T) {
+	t.Parallel()
+	s := subOwnerState(t)
+	s.Tasks[1].State = TaskRunning
+	s, effects := Step(s, NewSettle(300))
+	if len(partsNotices(effects)) != 0 {
+		t.Fatal("told the sub-owner while a part was still running")
+	}
+	s.Tasks[1].State = TaskDone
+	for i := range 2 {
+		got, effects := Step(s, NewSettle(310))
+		notices := partsNotices(effects)
+		if len(notices) != 1 || notices[0].To != "group-owner" || !strings.Contains(notices[0].Why, "Branch: group-branch") || !strings.Contains(notices[0].Why, "Part f2: sink-branch @ sink-head") || strings.Contains(notices[0].Why, "first-head") {
+			t.Fatalf("pass %d: notices %+v; want only the sink head told to F's owner", i, notices)
+		}
+		s, effects = Step(got, NewSettle(320))
+		if len(partsNotices(effects)) != 0 {
+			t.Fatal("a repeated settle told the same pass again")
+		}
+		s.Tasks[2].Pass++
+	}
+}
+
+// A phase move of a part is for its group owner, not for the issue architect. A task with no
+// group uses the original recipient. The same task owner runs the owner-run retro.
+func TestTaskMovesAndRetroUseTheTaskOwner(t *testing.T) {
+	t.Parallel()
+	s := subOwnerState(t)
+	part := s.Tasks[1]
+	if err := json.Unmarshal([]byte(`{"OwnerClaim":"group-owner"}`), &part); err != nil {
+		t.Fatal(err)
+	}
+	s.OwnArchitect = "root-architect"
+	part.Line = []LineStep{{Phase: StepPhase, Role: Tester, Claim: "tester"}, {Phase: Retro, Role: Architect, Claim: "root-architect"}}
+	part.OwnersRetro = true
+	if notice, _ := endingOf(s, part, StepPhase, Row{}, Run{}); notice.To != "group-owner" {
+		t.Errorf("part's move was told to %q; want its group owner", notice.To)
+	}
+	if got := claimOf(s, part, 2); got != "group-owner" {
+		t.Errorf("part's owner-run retro uses %q; want its group owner", got)
+	}
+	if notice, _ := endingOf(s, s.Tasks[3], StepPhase, Row{}, Run{}); notice.To != "root-architect" {
+		t.Errorf("unrelated task's move was told to %q; want the issue owner", notice.To)
+	}
+}
+
+// A same-head return of a part invalidates F's already taken report. Settling before the return
+// is the control: it leaves F passed, and owes no second sub-owner start.
+func TestReturningPartReturnsReportedGroup(t *testing.T) {
+	t.Parallel()
+	s := subOwnerState(t)
+	r := Report{Key: "report-f", Claim: "group-owner", Role: "sub-owner", Task: "f", Generation: 3, Serving: 3, Commit: "group-head", Verdict: VerdictPass}
+	if err := json.Unmarshal([]byte(`{"Parts":{"Head":"group-head","Inputs":[{"Task":"f2","Head":"sink-head"}]}}`), &r); err != nil {
+		t.Fatal(err)
+	}
+	s, _ = Step(s, NewReport(300, r))
+	s, effects := Step(s, NewSettle(310))
+	if s.Tasks[0].State != TaskDone || countKind(effects, EffectOweTask) != 0 {
+		t.Fatalf("settle without a return left F at %s with %s", s.Tasks[0].State, encoded(effects))
+	}
+	s.Tasks[2].State = TaskRunning
+	s.Tasks[2].Pass++
+	s, effects = Step(s, NewSettle(320))
+	if f := s.Tasks[0]; f.At != 1 || f.State != TaskRunning || f.Pass != 1 || !slices.ContainsFunc(effects, func(e Effect) bool {
+		return e.Kind == EffectOweTask && e.Owe.Task == "f" && e.Owe.Claim == "group-owner" && e.Owe.MovedBack
+	}) {
+		t.Fatalf("return left F at %+v with %s; want a new sub-owner run", f, encoded(effects))
+	}
+}

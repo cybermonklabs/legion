@@ -245,6 +245,9 @@ func standsOnMain(t Task) bool {
 // inputDone says whether need holds no task that needs it, nor the merge's gate: it is done or
 // verifying, or stands as on main (standsOnMain).
 func inputDone(need Task) bool {
+	if need.Bound.Child != "" {
+		return need.BoundReady
+	}
 	return isDone(need) || standsOnMain(need)
 }
 
@@ -376,7 +379,7 @@ func carriedUnmerged(u Task) bool {
 // A line with a review step reads a pull request, which registration refuses for such a task
 // (plan's reviewNoPullRequest), so a task whose line reviews is never one with no work.
 func noWork(t Task) bool {
-	return len(t.Needs) == 0 && len(t.Line) > 0 && !implements(t) && t.PullState == "" && t.PullHead == "" &&
+	return len(t.Needs) == 0 && len(t.Line) > 0 && !subOwnerTask(t) && !implements(t) && t.PullState == "" && t.PullHead == "" &&
 		!slices.ContainsFunc(t.Line, func(step LineStep) bool { return step.Phase == Reviewing })
 }
 
@@ -407,6 +410,15 @@ func joinInputs(tasks []Task, t Task) ([]Input, bool) {
 	var inputs []Input
 	for _, id := range joinIds(tasks, t) {
 		need, ok := taskOf(tasks, id)
+		if ok && need.Bound.Child != "" {
+			if !need.BoundReady {
+				return nil, false
+			}
+			for _, head := range need.BoundHeads {
+				inputs = putInput(inputs, Input{Key: "sub-workflow:" + id + ":" + head.Key, Head: head.Head})
+			}
+			continue
+		}
 		if !ok || !stepsPassed(need) || need.PassedHead == "" {
 			return nil, false
 		}
@@ -906,9 +918,11 @@ func (st *stepping) mergeAttested(ti int) bool {
 	if !onMain(t) {
 		st.queueAttestationRead(st.s, t)
 	}
-	for _, u := range st.s.Tasks {
-		if u.ID != t.ID && !inputDone(u) {
-			return false
+	if t.PartOf == "" && !st.s.PartsOnly {
+		for _, u := range st.s.Tasks {
+			if u.ID != t.ID && !inputDone(u) {
+				return false
+			}
 		}
 	}
 	if onMain(t) {
@@ -1129,6 +1143,7 @@ func (st *stepping) settleAttestations() {
 		// putTask clones the task list (step.go), so before keeps the round's input tasks, and the
 		// done and verifying counts are read only for a round that added no effect.
 		before, effects := st.s.Tasks, len(st.effects)
+		st.settleParts()
 		st.settleSignOffs()
 		st.settlePass()
 		if len(st.effects) == effects && doneTasks(st.s.Tasks) == doneTasks(before) && verifyingWaits(st.s.Tasks) == verifyingWaits(before) {
@@ -1146,12 +1161,13 @@ func (st *stepping) settleAttestations() {
 // merge. An issue whose own state is verifying or done, a run with no plan rows, whose one task
 // merges, and a tree that lingers are left as they stand.
 func (st *stepping) verifyUnmerged() {
-	if st.s.OwnState != "" || st.s.Lingers || len(st.s.Tasks) == 0 {
+	if st.s.OwnState != "" || st.s.Lingers || st.s.PartsOnly || len(st.s.Tasks) == 0 {
 		return
 	}
 	for _, t := range st.s.Tasks {
-		needed := slices.ContainsFunc(st.s.Tasks, func(u Task) bool { return slices.Contains(u.Needs, t.ID) })
-		if t.ID == "" || t.State != TaskDone || Merges(t) || !needed && !noWork(t) {
+		needed := t.PartOf != "" || slices.ContainsFunc(st.s.Tasks, func(u Task) bool { return slices.Contains(u.Needs, t.ID) })
+		done := t.State == TaskDone || t.Bound.Child != "" && t.BoundReady
+		if t.ID == "" || !done || Merges(t) || !needed && !noWork(t) && t.Bound.Child == "" {
 			return
 		}
 	}
@@ -1555,6 +1571,15 @@ func readInputs(s State, t Task) ([]Input, bool) {
 	inputs, ready := joinInputs(s.Tasks, t)
 	if !ready {
 		return nil, false
+	}
+	if subOwnerTask(t) {
+		_, partRead, allDone := partsOf(s.Tasks, t.ID)
+		if !allDone {
+			return nil, false
+		}
+		for _, in := range partRead.Inputs {
+			inputs = putInput(inputs, in.input())
+		}
 	}
 	for _, in := range neededAttestationHeads(s, t) {
 		inputs = putInput(inputs, in)
