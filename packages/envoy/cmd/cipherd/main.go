@@ -1731,6 +1731,11 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 				Retry:         retry,
 			},
 			slackLogin,
+			// The userdata minter takes the same binding, mints the bound account's token as the
+			// google-service-account minter does, and trades it at Google's Security Token
+			// Service for a token held to the releasing session's person's prefix. Each mint
+			// asks Google's own endpoints. It is passed by pointer for the credentials it keeps.
+			&secrets.UserData{Accounts: cfg.PolicyConfiguration.ServiceAccounts, Retry: retry},
 		),
 		// A GitHub App token a release minted and hands to nobody - a release that failed after
 		// the mint, or a name behind the airlock - goes back to GitHub through the same minter's
@@ -2134,16 +2139,17 @@ func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 
 // typeMinters is the broker's minter for each type. Its arguments are the production minters in
 // newRequestMachine; a test passes ones aimed at its own endpoints and projected token file, and
-// its own binding of each google-service-account and anthropic-federation secret to the account
-// that minter may mint for, which in production is BROKER_SERVICE_ACCOUNT_SECRETS; a minter given
-// no binding at all mints no secret of that type. The google-service-account and
-// anthropic-federation minters keep their credentials on the instance, and the Slack login minter
-// tracks background stores on its instance. The other three are copied, and each
-// Retry they hold is a pointer, so minters given one Retry still draw from its one budget; the
-// GitHub App minter's KMS is a pointer too, so every copy of its github-app-kms minter reuses the
-// one token KMS keeps for each App. The github-installations minter takes no setting and calls no
-// endpoint: it reads the tokens the secret stores, so it is built here.
-func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation, slackLogin *secrets.SlackLogin) map[string]requests.Minter {
+// its own binding of each google-service-account, anthropic-federation and userdata secret to the
+// account that minter may mint for, which in production is BROKER_SERVICE_ACCOUNT_SECRETS; a
+// minter given no binding at all mints no secret of that type. These three minters are pointers:
+// a method value would otherwise copy the credentials each caches away from the minter every
+// later mint reads. The Slack login minter is a pointer too: it tracks background stores on its
+// instance. The other three are copied, and each Retry they hold is a pointer, so minters
+// given one Retry still draw from its one budget; the GitHub App minter's KMS is a pointer too,
+// so every copy of its github-app-kms minter reuses the one token KMS keeps for each App. The
+// github-installations minter takes no setting and calls no endpoint: it reads the tokens the
+// secret stores, so it is built here.
+func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation, slackLogin *secrets.SlackLogin, userData *secrets.UserData) map[string]requests.Minter {
 	return map[string]requests.Minter{
 		policy.TypeGitHubApp:            githubApp.Mint,
 		policy.TypeGitHubAppKMS:         githubApp.MintKMS,
@@ -2153,6 +2159,7 @@ func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, a
 		policy.TypeGoogleServiceAccount: googleServiceAccount.Mint,
 		policy.TypeAnthropicFederation:  anthropicFederation.Mint,
 		policy.TypeSlackLogin:           slackLogin.Mint,
+		policy.TypeUserData:             userData.Mint,
 	}
 }
 

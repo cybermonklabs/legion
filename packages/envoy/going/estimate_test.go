@@ -52,8 +52,9 @@ var (
 // writer, a cancel or the window's end - with the sum of the usage the provider reported for each
 // model call that ended, and the run's steps line spends the same tokens, so no path counts a
 // call twice or tells the caller twice.
+//
+//nolint:paralleltest // it swaps the default logger.
 func TestTheRunTellsItsUsageOnceWhateverItEndsBy(t *testing.T) {
-	// Not parallel: it swaps the default logger.
 	never := make(chan struct{})
 	t.Cleanup(func() { close(never) })
 	noAnswer := "Dispatch holds no answer to that question."
@@ -242,8 +243,9 @@ func heldBy(t *testing.T, pace *modelpace.Caller, perMinute int) int {
 // provider reported, to which the last attempt's reservation settles. Settling both attempts, or
 // neither, leaves a different count. Settling the first in place of the last leaves the same one,
 // since both were charged alike: TestEachCallSettlesItsOwnLastReservation tells those apart.
+//
+//nolint:paralleltest // it swaps the default logger.
 func TestARetriedCallKeepsItsFirstAttemptsChargeAndSettlesItsLast(t *testing.T) {
-	// Not parallel: it swaps the default logger.
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 	const perMinute = 100_000
@@ -279,8 +281,9 @@ func TestARetriedCallKeepsItsFirstAttemptsChargeAndSettlesItsLast(t *testing.T) 
 
 // TestEachCallSettlesItsOwnLastReservation gives the structured and prose attempts different
 // prompt sizes. The structured call is retried; the prose call either reports usage or stays out.
+//
+//nolint:paralleltest // it swaps the default logger.
 func TestEachCallSettlesItsOwnLastReservation(t *testing.T) {
-	// Not parallel: it swaps the default logger.
 	for _, secondOut := range []bool{false, true} {
 		t.Run(fmt.Sprintf("a second call out %t", secondOut), func(t *testing.T) {
 			var logged logtest.Buffer

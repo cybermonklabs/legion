@@ -14,6 +14,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
+        "//packages/daemon/internal/testwait",
         "//packages/envoy/programfile",
     ],
 )
@@ -38,5 +39,6 @@ go_test(
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testwait",
     ],
 )

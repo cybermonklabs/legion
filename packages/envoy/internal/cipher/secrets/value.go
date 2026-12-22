@@ -23,6 +23,7 @@ const (
 	typeAzureLogin           = "azure-login"
 	typeAnthropicFederation  = "anthropic-federation"
 	typeSlackLogin           = "slack-login"
+	typeUserData             = "userdata"
 )
 
 // Value is a type secret's stored value as ParseValue decodes it: the field of the type it was
@@ -36,6 +37,7 @@ type Value struct {
 	AzureLogin           AzureLoginValue
 	AnthropicFederation  AnthropicFederationValue
 	SlackLogin           SlackLoginValue
+	UserData             UserDataValue
 }
 
 // GitHubAppValue is a github-app secret's value: the App's id, a run of ASCII digits, and its
@@ -100,10 +102,20 @@ const (
 
 var slackLoginKeyRule = &keyRule{keys: []string{"client_id", "token_url", "resource", "refresh_token", "client_secret"}}
 
+// UserDataValue is a userdata secret's value: the Google service account whose token the broker
+// downscopes (an address ValidServiceAccountEmail accepts), the Cloud Storage bucket that holds a
+// prefix for each person (userDataBucket), and the domain whose people get one (userDataDomain).
+// A person's prefix is users/<their email>/ (userDataPrefix).
+type UserDataValue struct {
+	ServiceAccount string
+	Bucket         string
+	Domain         string
+}
+
 // githubAppSecret, githubAppKMSSecret, googleLoginSecret, googleServiceAccountSecret,
-// azureLoginSecret and anthropicFederationSecret are the JSON objects each type stores, as
-// ParseValue decodes them. githubAppKMSSecret's PrivateKey is read only to refuse a value that
-// holds one, under its name in any case, as encoding/json matches a field.
+// azureLoginSecret, anthropicFederationSecret and userDataSecret are the JSON objects each type
+// stores, as ParseValue decodes them. githubAppKMSSecret's PrivateKey is read only to refuse a
+// value that holds one, under its name in any case, as encoding/json matches a field.
 type (
 	githubAppSecret struct {
 		AppID      string `json:"app_id"`
@@ -141,11 +153,16 @@ type (
 		RefreshToken string          `json:"refresh_token"`
 		ClientSecret json.RawMessage `json:"client_secret"`
 	}
+	userDataSecret struct {
+		ServiceAccount string `json:"service_account"`
+		Bucket         string `json:"bucket"`
+		Domain         string `json:"domain"`
+	}
 )
 
 // ParseValue is the one reader of a type secret's stored value: it decodes value as type stores
-// it and refuses every value that type's minter cannot mint from. Minters call it
-// before anything else they do with the value, and agent-secrets calls it before it writes one,
+// it and refuses every value that type's minter cannot mint from. The minters call it before
+// anything else they do with the value, and agent-secrets calls it before it writes one,
 // so a value one refuses the other refuses too, in the same words.
 //
 //   - github-app: a JSON object whose app_id is a run of ASCII digits and whose private_key
@@ -166,6 +183,9 @@ type (
 //     is a wrkspc_ id.
 //   - slack-login: a JSON object with a client_id, a Slack token_url and an xoxe- refresh_token.
 //     It can also name an HTTPS resource and a client_secret.
+//   - userdata: a JSON object whose service_account is one account ValidServiceAccountEmail
+//     accepts, whose bucket is one bucket name userDataBucket matches, and whose domain is one
+//     domain name userDataDomain matches.
 //
 // Any other type is refused. Every error wraps ErrMintStoredValue and never holds a byte of the
 // value: encoding/json's syntax errors quote the byte they stopped at, so no decode's own error
@@ -196,6 +216,9 @@ func ParseValue(secretType, value string) (Value, error) {
 	case typeSlackLogin:
 		parsed, err := parseSlackLogin(value)
 		return Value{SlackLogin: parsed}, err
+	case typeUserData:
+		parsed, err := parseUserData(value)
+		return Value{UserData: parsed}, err
 	default:
 		return Value{}, fmt.Errorf("%w: %q is no type a minter reads", ErrMintStoredValue, secretType)
 	}
@@ -356,4 +379,32 @@ func parseAnthropicFederation(value string) (AnthropicFederationValue, error) {
 		OrganizationID: secret.OrganizationID, FederationRuleID: secret.FederationRuleID,
 		ServiceAccountID: secret.ServiceAccountID, ServiceAccount: secret.ServiceAccount, WorkspaceID: secret.WorkspaceID,
 	}, nil
+}
+
+// userDataBucket is a Cloud Storage bucket name without dots: 3 to 63 lowercase letters, digits,
+// hyphens and underscores, which starts and ends with a letter or a digit (Cloud Storage's bucket
+// naming rules). It holds no quote, backslash or slash, so the name goes into the access
+// boundary's condition and resource name as it is.
+var userDataBucket = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,61}[a-z0-9]$`)
+
+// userDataDomain is a lowercase domain name of two labels or more, each 1 to 63 letters, digits
+// and hyphens that starts and ends with a letter or a digit. It holds no quote or backslash, so a
+// person's address in it goes into the access boundary's condition as it is.
+var userDataDomain = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+
+// parseUserData is ParseValue for a userdata value.
+func parseUserData(value string) (UserDataValue, error) {
+	var secret userDataSecret
+	if json.Unmarshal([]byte(value), &secret) != nil {
+		return UserDataValue{}, fmt.Errorf("%w: decode user data secret: not a JSON object of its fields", ErrMintStoredValue)
+	}
+	switch {
+	case !ValidServiceAccountEmail(secret.ServiceAccount):
+		return UserDataValue{}, fmt.Errorf("%w: user data secret must name one <id>@<project>.iam.gserviceaccount.com account in service_account", ErrMintStoredValue)
+	case !userDataBucket.MatchString(secret.Bucket):
+		return UserDataValue{}, fmt.Errorf("%w: user data secret must name one Cloud Storage bucket, with no dot, in bucket", ErrMintStoredValue)
+	case !userDataDomain.MatchString(secret.Domain):
+		return UserDataValue{}, fmt.Errorf("%w: user data secret must name one lowercase domain in domain", ErrMintStoredValue)
+	}
+	return UserDataValue{ServiceAccount: secret.ServiceAccount, Bucket: secret.Bucket, Domain: secret.Domain}, nil
 }

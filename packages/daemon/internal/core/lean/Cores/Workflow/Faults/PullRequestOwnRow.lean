@@ -9,8 +9,8 @@ import Cores.Workflow.PullRequestRules
 A pull request event reads the row of the task's own current step, `stepRow`, as the settle of the attestations does,
 and moves the task only on that row (`MovesOnOwnRow`). Main at e3ffe20c read the implementer's row at
 rolePlace(T, implementer) in each of the event's three moves, the move at the row's commit, the hold's end as work on
-main and the hold's end as a refusal. `todayRow` plants that read: the copy's `step` with `pullRequestEvent` as main had
-it.
+main and the hold's end as a refusal. `todayRow` plants that read: the copy's `step` with its `pullRequestEvent`
+reading that row.
 
 Task `z`'s line is its implementer, an implementing step of its `builder`, and its merge; `z` stands at the builder's
 step, place 2, the builder's run open; the one row is the implementer's of place 1, completed at `h2`. Each state keeps
@@ -42,31 +42,29 @@ open Workflow Workflow.Progress PullRequestRules
 
 /-! ## The plant -/
 
-/-- The copy's `pullRequestEvent` at e3ffe20c: the implementer's row at rolePlace(t, implementer), and the implementer's
-run at that row's place, in each of its moves. -/
+/-- The copy's `pullRequestEvent` with the row main at e3ffe20c read: the implementer's row at rolePlace(t,
+implementer), and the implementer's run at that row's place, in each of its moves. -/
 def todayRowEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
-  if !p.own then
+  if !s.ownsPullRequest p.pullRequest then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }
   let (ti, found) := taskIndex s.tasks p.task
-  if !found || standing (s.tasks.getD ti default) != Implementing then
+  if !found || standing (s.tasks.getD ti default) != Implementing || stepsPassed (s.tasks.getD ti default) then
     return (st.s, [])
   let t := s.tasks.getD ti default
-  if onMain t && stepsPassed t then
-    return (st.s, [])
   let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
   if row.commit == "" && row.record == "" then
     return (st.s, [])
   let pr := p.pullRequest
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
-    if !s.lingers && !stepsPassed t then
+    if !s.lingers then
       if onMain t || mergedToMain pr then
         let (word, _) := handoffOf Implementing
         let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
         st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                        head := row.commit, verdict := row.verdict, summary := row.summary,
-                                       body := row.report } ended worked (mainHead t pr)
+                                       body := row.report, record := row.record } ended worked (mainHead t pr)
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
           (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
@@ -77,7 +75,8 @@ def todayRowEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : Stat
       let (entry, _) := entryRun s.runs t.id row.place Implementer
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                           verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+                           verdict := row.verdict, summary := row.summary, body := row.report,
+                           record := row.record } ended worked
   else if p.tells && pr.state == PullRequestOpen then
     st := tellPullRequestAtAnotherHead st t row.commit pr
   return (st.s, st.effects)
@@ -140,10 +139,11 @@ def builderOpen : OpenRun :=
 def implOpen : OpenRun :=
   { (default : OpenRun) with generation := 3, task := "z", place := 1, role := Implementer, claim := "i", entry := 1 }
 
-/-- `z`'s own pull request's event, in the state `pr`. -/
+/-- `z`'s own pull request's event, in the state `pr`: the pull request the state holds, so the core judges it own
+(`State.ownsPullRequest`). -/
 def eventOf (pr : PullRequest) : Event :=
   { kind := EventPullRequest, «at» := 250, report := default, effect := 0, point := default,
-    pullRequest := { (default : PullRequestEvent) with own := true, task := "z", pullRequest := pr } }
+    pullRequest := { (default : PullRequestEvent) with task := "z", pullRequest := pr } }
 
 def atCommit : State :=
   stateOf [zAt builderLine 2 false] (pullOf PullRequestOpen "h2") [implRow] [implRun, builderRun] builderOpen
@@ -268,11 +268,12 @@ theorem refutes_closedOff : ¬ MovesOnOwnRow todayRow :=
 theorem todayRowEvent_eq {s : State} (hS : ImplementerSteps s) («at» : Core.Time) (p : PullRequestEvent) :
     todayRowEvent s «at» p = pullRequestEvent s «at» p := by
   unfold todayRowEvent pullRequestEvent
-  cases hown : p.own
+  cases hown : s.ownsPullRequest p.pullRequest
   · rfl
   · simp only [Id.run, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     rcases hti : taskIndex s.tasks p.task with ⟨ti, found⟩
-    by_cases hc : (!found || standing (s.tasks.getD ti default) != Implementing) = true
+    by_cases hc : (!found || standing (s.tasks.getD ti default) != Implementing ||
+        stepsPassed (s.tasks.getD ti default)) = true
     · simp only [hc, ↓reduceIte]
     · have hf : found = true := by cases found <;> simp_all
       have hI : standing (s.tasks.getD ti default) = Implementing := by

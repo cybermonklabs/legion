@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -62,10 +63,8 @@ func (s *server) resultsNow() time.Time {
 // comparisonReader answers one read of one issue's results: for each check the bases its
 // results are compared with, and for each result where its commit stands among them.
 //
-// A `before_merge` check is compared with every pull request head Dispatch holds for the
-// check's own issue (delivery.Attributor.HeadsAttributedTo), open or merged: the pull requests
-// attributed to it, and those its external links name in a repository it does not resolve to,
-// which the attribution can never give it. A check that names its repository in
+// A `before_merge` check is compared with the pull request heads it applies to
+// (checkapply.ChecksForPR), open or merged. A check that names a repository in
 // `ci_repo` is compared with the heads of that repository alone (headBases). The issue a
 // result was recorded on counts for nothing here, so a child's pull request never answers for a
 // check of its parent. A child carrying part of a parent's requirement proves it with a check of
@@ -148,6 +147,7 @@ func (s *server) resultsNow() time.Time {
 // request alone (answers, carried).
 type comparisonReader struct {
 	server *server
+	words  checkWordsMemo
 	// readOnly is whether the request the reader reads for was made with a read-only credential
 	// (model.Credential.ReadOnly), read once when the reader is made from the caller the read-only
 	// gate put on the request's context (refuseLimitedToken): the gate puts every caller that can
@@ -161,7 +161,9 @@ type comparisonReader struct {
 	defaults       map[string]defaultBranchAnswer
 	bases          map[comparisonKey]comparison
 	issueHeads     map[string][]delivery.AttributedHead
-	partBranches   map[string]model.CheckBranchSet
+	docs           map[string]checkapply.Doc
+	applying       map[applyKey][]string
+	gateHeads      *gateOpenHeads
 	headGeneration uint64
 	linkedBases    map[[3]string]comparison
 	linkedMerges   map[string]linkedMergesAnswer
@@ -246,8 +248,12 @@ type comparisonReader struct {
 	eventsArrive *bool
 }
 
-// An empty branches key means a whole-issue check for before_merge comparisons, and an empty repo
-// key a check that names no repository in `ci_repo` (ciRepoScope).
+type applyKey struct {
+	issue, repo, branch string
+}
+
+// An empty branches key means a before_merge check that names no branch, and an empty repo key a
+// check that names no repository in `ci_repo` (ciRepoScope).
 type comparisonKey struct {
 	issue, when, branches, repo string
 }
@@ -376,7 +382,8 @@ func newComparisonReader(ctx context.Context, s *server, at string) *comparisonR
 		defaults:     map[string]defaultBranchAnswer{},
 		bases:        map[comparisonKey]comparison{},
 		issueHeads:   map[string][]delivery.AttributedHead{},
-		partBranches: map[string]model.CheckBranchSet{},
+		docs:         map[string]checkapply.Doc{},
+		applying:     map[applyKey][]string{},
 		linkedBases:  map[[3]string]comparison{},
 		linkedMerges: map[string]linkedMergesAnswer{},
 		mergeSets:    map[[2]string]mergeSet{},
@@ -416,29 +423,25 @@ const noDefaultBranchNamed = ""
 // each carrying its retraction where one stands against it (loadCheckResultRetractions).
 //
 // The two facts a result states are kept apart and read apart. Where its commit stands is one
-// question, answered against the bases, and whether the check's words moved is another,
-// answered by the digest and the changed version the result recorded beside those the check
-// carries now: the words moved when the digests differ and the versions differ too. A check's
-// changed version moves with every change of its words. The one case where its digest moves
-// while its changed version stays is refs.BlockIndexing.KeepRespelled keeping a block whose text
-// recorded at that version another renderer version spelled and which reads as its text now, the
-// same words in a new spelling. A result at the compared commit under an older wording is both,
-// and one word for both would hide which of the two a reader is looking at.
-func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) {
+// question, answered against the bases, and whether the check's words moved is another.
+// A change of branches can change the first answer without changing the second.
+func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) error {
 	compared := c.comparedWith(ctx, *check)
 	compared.ci = c.headCI[check.BlockID]
 	check.ComparedWith = compared.served()
 	check.ComparedNothing = compared.reason
 	c.prefetchDefaultBranch(ctx, *check, compared)
+	if err := c.words.annotate(ctx, c.server.deps.Store.Pool, check); err != nil {
+		return err
+	}
 	for index := range check.Results {
 		result := &check.Results[index]
-		moved := checkWordsMoved(check, result)
-		result.CheckWordsMoved = &moved
 		stands := c.commitStands(ctx, *check, compared, *result)
 		result.CommitStands = &stands
 	}
 	markNotCounted(check, compared)
 	check.PassStands = passStandsOf(*check, compared)
+	return nil
 }
 
 // prefetchDefaultBranch covers the independent historical walk: exactly one relevant basis,
@@ -514,14 +517,6 @@ func fetchSideBySide(ctx context.Context, count int, fetch func(ctx context.Cont
 		})
 	}
 	_ = group.Wait()
-}
-
-// checkWordsMoved reports whether check's words moved after result was recorded: both the digest
-// and the changed version differ, so a check that another renderer version spelled and whose
-// version stayed (refs.BlockIndexing.KeepRespelled) reads false. A read at a cut leaves it out
-// (checksAtTheCut).
-func checkWordsMoved(check *displaymodel.CheckBlock, result *displaymodel.CheckResult) bool {
-	return check.SHA256 != result.CheckSHA256 && check.Version != result.CheckVersion
 }
 
 // comparedWith returns a check's bases, memoized by issue, when, repository scope and, for a
@@ -744,11 +739,8 @@ func (c *comparisonReader) nothingReason(ctx context.Context, issueKey string) s
 // are its bases too. Every check is answered on the heads as they stand after this read's
 // read-throughs, both callers alike.
 //
-// It is what stops a result recorded at a commit before any pull request carried it from
-// standing at no basis for ever (dispatch://INFRA-1240). It runs over the whole document
-// before any check is answered, so a head learned from one check's result can be
-// a basis of another check or make a whole-issue check not yet due. CI derives
-// only after learning has finished.
+// Learning happens before any check is answered, so a head learned from one result can be a
+// basis of another check. CI derives only after learning has finished.
 //
 // A reader that named a commit asks GitHub nothing at all, and learns nothing here.
 //
@@ -762,7 +754,7 @@ func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 	if c.at != noCommitNamed {
 		return
 	}
-	c.learnPartBranches(checks)
+	c.learnDocs(checks)
 	reads := c.prefetchCommitPulls(ctx, checks)
 	if c.server.resultsPrefetched != nil {
 		c.server.resultsPrefetched()
@@ -799,6 +791,27 @@ func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 	if ctx.Err() != nil {
 		c.keepFetched(ctx, reads)
 	}
+}
+
+func (c *comparisonReader) learnDocs(checks []displaymodel.CheckBlock) {
+	grouped := make(map[string][]checkapply.Check)
+	converted := checkapplyChecks(checks)
+	for i, check := range checks {
+		grouped[check.IssueKey] = append(grouped[check.IssueKey], converted[i])
+	}
+	for issue, blocks := range grouped {
+		c.docs[issue] = checkapply.DocOf(blocks)
+	}
+}
+
+func (c *comparisonReader) appliesTo(issueKey, repo, branch string) []string {
+	key := applyKey{issue: issueKey, repo: strings.ToLower(repo), branch: branch}
+	if checks, ok := c.applying[key]; ok {
+		return checks
+	}
+	checks := checkapply.ChecksForPR(c.docs[issueKey], repo, branch)
+	c.applying[key] = checks
+	return checks
 }
 
 // keepFetchedBound bounds the stores of the answers a read cut short had in hand. A database that
@@ -1055,7 +1068,11 @@ func (c *comparisonReader) branchCarry() *delivery.BranchCarry {
 func (c *comparisonReader) commitStands(
 	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
 ) model.ResultCommitStands {
-	if scope := ciRepoScope(check); scope != "" {
+	scope, valid := checkapply.RepoScope(check.CIRepo)
+	if !valid {
+		return model.ResultCommitStands{Answer: model.CommitOtherCommit}
+	}
+	if scope != "" {
 		repo := c.commitRepositoryName(ctx, check.IssueKey, result.CommitRepo)
 		if repo == "" {
 			own, answered := c.repositoryOf(ctx, check.IssueKey)
@@ -1080,7 +1097,7 @@ func (c *comparisonReader) commitStands(
 		// A comparison left unread is answered below, whether or not it named a basis, so its
 		// unknown answer can name the linked repository whose discovery failed.
 		switch compared.reason {
-		case model.ReasonNoPullRequestOrBranch, model.ReasonNotMerged, model.ReasonNoPullRequestOnBranches, model.ReasonNotYetDue:
+		case model.ReasonNoPullRequestOrBranch, model.ReasonNotMerged, model.ReasonNoPullRequestOnBranches:
 			return model.ResultCommitStands{Answer: model.CommitOtherCommit}
 		case model.ReasonRepositoryUnreadable, model.ReasonReadFailed:
 			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason}
