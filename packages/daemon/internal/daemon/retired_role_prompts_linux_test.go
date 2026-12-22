@@ -11,10 +11,11 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/testopen"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/testopen"
 )
 
 const (
@@ -59,7 +60,7 @@ func TestAStepStartsWithItsRoleFilesWhileLegionYAMLStillSetsRolePromptFiles(t *t
 			retired = append(retired, path)
 		}
 	}
-	opened := testopen.Watch(t, retired...)
+	watch := testopen.Watch(t, retired...)
 	r := newPlanRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1,
 		servingRoleFile(planFuzzer, func() string { return planFuzzerFile }),
 		servingRoleFile(claim.RoleImplementer, func() string { return "# The implementer here\n\n" + repositoryImplementerLine + "\n" }),
@@ -71,8 +72,9 @@ func TestAStepStartsWithItsRoleFilesWhileLegionYAMLStillSetsRolePromptFiles(t *t
 	if err := r.walkImplementerThen(planFuzzer, planProberModel, planFuzzerPrompt); err != nil {
 		t.Fatal(err)
 	}
-	if opened() {
-		t.Errorf("the daemon opened one of %q, the files role_prompt_files names and the copies the release before wrote", retired)
+	if seen, err := watch.Opened(); seen || err != nil {
+		t.Errorf("the watch of %q, the files role_prompt_files names and the copies the release before wrote, answered opened %t, %v; want no open",
+			retired, seen, err)
 	}
 	implementer, err := runtime.ComposePrompt(lastLaunch(t, r.rt, r.worker(claim.RoleImplementer).token).Prompt)
 	if err != nil {
@@ -102,8 +104,8 @@ func TestAStepStartsWithItsRoleFilesWhileLegionYAMLStillSetsRolePromptFiles(t *t
 		t.Fatalf("control: open %s: %v", retired[0], err)
 	}
 	_ = file.Close()
-	if !opened() {
-		t.Fatalf("control: the watch recorded no open of %s after the test opened it, so it could not record the daemon's", retired[0])
+	if seen, err := watch.Opened(); !seen || err != nil {
+		t.Fatalf("control: the watch answered opened %t, %v after the test opened %s; it could not record the daemon's open either", seen, err, retired[0])
 	}
 }
 

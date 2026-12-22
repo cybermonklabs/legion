@@ -6,18 +6,16 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/testopen"
 )
 
 // A file that still sets role_prompt_files, whose files once replaced the job text of Legion's
 // step roles, loads whatever the key holds: an empty map, null, a map that names a file, and a bare
-// path. The loader opens none of the files the key names: the one named here is a directory, which
-// no read as a file can take, and inotify records every open of it. Each load settles what the same
-// file without the key settles, but for one warning, which names the key and the two places a
-// role's prompt comes from: a repository's .legion/roles/<role>.md and a plan_role block of an
-// issue's plan. The file without the key loads with no warning, and a key Legion never had is still
-// refused.
+// path. Each load settles what the same file without the key settles, but for one warning, which
+// names the key and the two places a role's prompt comes from: a repository's
+// .legion/roles/<role>.md and a plan_role block of an issue's plan. The file without the key loads
+// with no warning, and a key Legion never had is still refused. On Linux the test also holds that
+// the loader opens none of the files the key names: the one named here is a directory, which no
+// read as a file can take, and inotify records every open of it (opensOf).
 //
 // Control: the test opens the directory itself, and the watch records that open.
 func TestLoadIgnoresRolePromptFilesWithOneWarningAndOpensNoneOfItsFiles(t *testing.T) {
@@ -37,7 +35,7 @@ func TestLoadIgnoresRolePromptFilesWithOneWarningAndOpensNoneOfItsFiles(t *testi
 		}
 		return Load(path, noEnv)
 	}
-	opened := testopen.Watch(t, unreadable)
+	opened := opensOf(t, unreadable)
 
 	without, err := load(minimalFile)
 	if err != nil || without.Warnings != nil {
@@ -63,11 +61,14 @@ func TestLoadIgnoresRolePromptFilesWithOneWarningAndOpensNoneOfItsFiles(t *testi
 			t.Errorf("Load with role_prompt_files: %s settles\n%+v\nwant what the file without the key settles\n%+v", value, cfg, without)
 		}
 	}
-	if opened() {
-		t.Errorf("Load opened %s, which role_prompt_files names", unreadable)
-	}
 	if _, err := load(minimalFile + "role_prompt_file: " + unreadable + "\n"); err == nil || err.Error() != "unknown key role_prompt_file" {
 		t.Errorf("Load with role_prompt_file, a key Legion never had = %v, want unknown key role_prompt_file", err)
+	}
+	if opened == nil {
+		return
+	}
+	if seen, err := opened(); seen || err != nil {
+		t.Errorf("the watch of %s, which role_prompt_files names, answered opened %t, %v; want no open", unreadable, seen, err)
 	}
 
 	file, err := os.Open(unreadable)
@@ -75,7 +76,7 @@ func TestLoadIgnoresRolePromptFilesWithOneWarningAndOpensNoneOfItsFiles(t *testi
 		t.Fatalf("control: open %s: %v", unreadable, err)
 	}
 	_ = file.Close()
-	if !opened() {
-		t.Fatalf("control: the watch recorded no open of %s after the test opened it, so it could not record the loader's", unreadable)
+	if seen, err := opened(); !seen || err != nil {
+		t.Fatalf("control: the watch answered opened %t, %v after the test opened %s; it could not record the loader's open either", seen, err, unreadable)
 	}
 }
