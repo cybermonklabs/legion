@@ -4697,6 +4697,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					"phase", payload.Phase, "entry", payload.Entry, "current", entry, "role", payload.Role)
 				return r.owedRowDropped(ctx, issue.Key, payload)
 			}
+			if !retroStartTaskHolds(payload, roleRun) {
+				r.log.Info("outbox retro start names another task than its claim's run; finished without acting", "row", row.ID, "issue", issue.Key,
+					"task", payload.PlanTask, "runTask", roleRun.Ref.Task().String(), "entry", payload.Entry, "role", payload.Role)
+				return r.owedRowDropped(ctx, issue.Key, payload)
+			}
 		}
 	}
 	if payload.FirstMessage {
@@ -7331,7 +7336,7 @@ func (r *outbox) designGateClosed(ctx context.Context, issue record.Issue) (bool
 // StartedBy, whatever the supervisor would drop later. Only a start with no work may bring back a
 // joined worker that has already reported (reportedJoinedStartStands); a start carrying work must
 // not replay it. A numbered start's entry is judged after this, on the run its claim runs
-// (startEntry).
+// (startEntry), and so is the task of a numbered start of the retro phase (retroStartTaskHolds).
 func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue string, token claim.Token, payload record.SuperviseRequest) (bool, error) {
 	stands, err := stepStandsIn(ctx, tx, records, issue, payload.Generation, token, payload.Phase, payload.PlanTask)
 	if err != nil || stands || payload.Op != "start" || payload.Task != "" ||
