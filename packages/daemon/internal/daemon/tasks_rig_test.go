@@ -119,6 +119,8 @@ type tasksRig struct {
 	// It is guarded by githubMu and is empty in every positive walk.
 	attestationCompareControl string
 
+	tuneBoot func(*overrides)
+
 	// What the walk saw.
 	// queue holds the prompts nextPrompt took while waiting for others (takeStarts, stepWhere).
 	queue []takenPrompt
@@ -287,6 +289,9 @@ func (r *tasksRig) boot() {
 	o.githubAPI = r.githubURL
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
+	if r.tuneBoot != nil {
+		r.tuneBoot(&o)
+	}
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
