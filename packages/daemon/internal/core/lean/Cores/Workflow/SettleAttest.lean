@@ -499,27 +499,31 @@ theorem passAttested_held_gate (st : Stepping) (j : Nat) (h : (passAttested st j
 /-! ## The group's entry (`Entry`'s eighth case)
 
 Where no hold applies and the entered task stands at a step place of a group of joined steps, the entry is the group's
-(`enterGroup`, Go's `enter` branch; `group.go`'s `enterGroup`). `Entry` states it from `B` with the task, as the entry
-waits it and its group's take cleared (`groupWaiting`), put at the entered index and its occupants left, its held
-starts withdrawn (`mootAgentTask`), and each member of its group entered in order (`enterMembers`). What the consumers
-of `Entry` read of it: the task list, the effects, and the rows, owed starts and held starts of every other task. -/
+(`enterGroup`, Go's `enter` branch). The entry leaves the old occupants, clears the accepted-place row, retires the
+old runs at the destination, clears the group's take, withdraws the group's held starts (`mootAgentTask`), and enters
+its members in order (`enterMembers`). The frame below keeps the rows, owed starts and held starts of every other task. -/
 
 /-- The task the group's entry puts at the entered index: `T'` as `Entry` waits it, its group's take cleared. -/
 abbrev groupWaiting (T' : Task) : Task :=
   { (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with groupTaken := [], groupReturnTo := 0 }
 
-private abbrev groupEntrySeed (B : Stepping) (i : Nat) (T' : Task) : Stepping :=
+private abbrev groupRetireInput (B : Stepping) (i : Nat) (T' waiting : Task) : Stepping :=
   { B with
-    s.tasks := B.s.tasks.set i (groupWaiting T'),
+    s.tasks := B.s.tasks.set i waiting,
     s.runningAgents := leftAgents B.s T'.id,
     s.rows := (clearSignOff B T').s.rows }
 
-/-- The grouped entry's stepping with the cleared sign-off seed. Like the eighth `Entry` arm,
-this formula omits retirement of old open runs; see `Witnesses.GroupEntryRetirement.witness`
-and its no-old-run `control`. -/
+private abbrev groupRetired (B : Stepping) (i : Nat) (T' : Task) : Stepping :=
+  let waiting := if HoldPoint T' then { T' with retroHeldTold := [] } else T'
+  endGroupEntryRuns (groupRetireInput B i T' waiting) waiting ((groupOf waiting).getLastD waiting.«at»)
+
+private abbrev groupPrepared (B : Stepping) (i : Nat) (T' : Task) : Stepping :=
+  { groupRetired B i T' with s.tasks := B.s.tasks.set i (groupWaiting T') }
+
+/-- The stepping the group's entry leaves (`Entry`'s eighth case, with default freshness). -/
 abbrev groupEntry (B : Stepping) (i : Nat) (T' : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
     Stepping :=
-  enterMembers (mootAgentTask (groupEntrySeed B i T') T'.id Core.EntrySuperseded)
+  enterMembers (mootAgentTask (groupPrepared B i T') T'.id Core.EntrySuperseded)
     (groupWaiting T') mb c reason (groupOf (groupWaiting T')) ended
 
 theorem groupWaiting_id (T' : Task) : (groupWaiting T').id = T'.id := by
@@ -571,7 +575,12 @@ theorem entry_group {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
       effs := by
   unfold Entry at h
   dsimp only at h
-  simpa only [groupEntry, groupEntrySeed, clearSignOff_rows] using h.2.2.2.2.2.2.2 hh hc hg
+  have hm : groupOf (groupWaiting T') =
+      groupOf (if HoldPoint T' then { T' with retroHeldTold := [] } else T') := groupOf_congr rfl rfl
+  unfold groupEntry
+  rw [hm]
+  simpa only [groupPrepared, groupRetired, groupRetireInput, groupWaiting, clearSignOff_rows]
+    using h.2.2.2.2.2.2.2 hh hc hg
 
 /-! ### What a member's entry keeps -/
 
@@ -723,6 +732,25 @@ theorem MemberKeeps.rowsIf {id : String} {q : Int64} {a b : Stepping} (t : Task)
       h.owedOut, h.owedIn, h.waiters⟩
   · exact h
 
+private theorem rowOf_clearSignOff_other (b : Stepping) (t : Task) (x : String) (hx : x ≠ t.id)
+    (p : Int64) (r : String) : rowOf (clearSignOff b t).s.rows x p r = rowOf b.s.rows x p r := by
+  rw [clearSignOff_rows]
+  split
+  · refine rowOf_map_fix _ (fun row => ?_) (fun row hr => ?_) p r _
+    · split <;> exact ⟨rfl, rfl, rfl⟩
+    · have hn : (row.task == t.id) = false := by rw [hr]; simpa using hx
+      simp only [hn, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  · rfl
+
+private theorem MemberKeeps.clearSignOff {id : String} {q : Int64} {a b : Stepping} (t : Task)
+    (ht : t.id = id) (h : MemberKeeps id q a b) : MemberKeeps id q a (Workflow.clearSignOff b t) := by
+  have hr (x : String) (hx : x ≠ id) (p : Int64) (r : String) :
+      rowOf (Workflow.clearSignOff b t).s.rows x p r = rowOf a.s.rows x p r :=
+    (rowOf_clearSignOff_other b t x (by rw [ht]; exact hx) p r).trans (h.rows x hx p r)
+  obtain ⟨rows, he⟩ := clearSignOff_eq b t
+  rw [he] at hr ⊢
+  exact ⟨h.effects, hr, h.owedOut, h.owedIn, h.waiters⟩
+
 open Lean Elab Tactic in
 /-- Fails unless the goal is `MemberKeeps` of a `Stepping.mk` literal, so `MemberKeeps.updOn` is tried on a record
 update alone (as `guard_literal_state` guards `WriteShape.updOn`). -/
@@ -734,7 +762,8 @@ elab "guard_member_literal" : tactic => do
 
 /-- Closes `MemberKeeps id q a p` where `p` is `base`'s stepping after the parts of a member's entry: emits,
 notices, owes of `id`, withdrawals of `id`'s owed starts at `q` and of its held starts at `q`, the record of its
-running agent, and record updates that keep the rows, or put a row of `id`, and keep the owed and held starts. -/
+running agent, clearing its acceptance, and record updates that keep the rows, or put a row of `id`, and keep the owed
+and held starts. -/
 macro "member_keeps" base:term : tactic => `(tactic| repeat (first
   | with_reducible exact $base
   | with_reducible apply MemberKeeps.emit
@@ -742,9 +771,10 @@ macro "member_keeps" base:term : tactic => `(tactic| repeat (first
   | (with_reducible apply MemberKeeps.owe; rfl)
   | (with_reducible refine MemberKeeps.mootOwed _ _ (fun o ho => by
       simp only [Bool.and_eq_true, beq_iff_eq] at ho
-      exact ⟨ho.1.1, ho.1.2⟩) ?_)
+      first | exact ho | exact ⟨ho.1.1, ho.1.2⟩) ?_)
   | with_reducible apply MemberKeeps.rememberRunningAgent
   | with_reducible apply MemberKeeps.mootAgentMember
+  | (refine MemberKeeps.clearSignOff _ rfl ?_)
   | (guard_member_literal; with_reducible refine MemberKeeps.updOn _ rfl rfl rfl ?_)
   | (refine MemberKeeps.rowPut _ rfl rfl rfl (enteredRow_task _ _ _) ?_)
   | (refine MemberKeeps.rowsIf _ _ rfl ?_)))
@@ -846,8 +876,12 @@ theorem memberWrites_enterMember (b : Stepping) (t : Task) (p : Int64) (mb : Boo
   have hm : (stepAt t p).1.phase ≠ Merging := (isStepPlace_eq_true hp).2.2
   rw [Rows.EnterExact.enterMember_cases]
   split
-  · simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-    exact MemberKeeps.writes (by member_keeps h)
+  · let q := mootOwed (mootAgentMember b t.id p Core.EntrySuperseded)
+        (fun o => o.task == t.id && o.place == p) Core.EntrySuperseded
+    simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    change MemberWrites t.id p b
+      (emit (tellEnded { clearSignOff q (memberView t p) with s.runs := _ } told) _).2
+    exact MemberKeeps.writes (by dsimp only [q]; member_keeps h)
   · split
     · unfold Rows.EnterExact.memberBusyBlock
       simp only [memberView]
@@ -1123,6 +1157,82 @@ theorem enterMembers_headOf (A M : Stepping) (W : Task) (mb : Bool) (c : Handoff
   rw [e1, hk, List.append_assoc, List.drop_left]
   exact List.mem_append_right _ he
 
+/-- Retiring a group's old runs uses the same effect allocator as its entry. -/
+theorem endGroupEntryRuns_mints (st : Stepping) (t : Task) (last : Int64) :
+    Rows.EnterExact.Mints st (endGroupEntryRuns st t last) := by
+  have one (x : Stepping) (r : OpenRun) :
+      Rows.EnterExact.Mints x (endUnnamedGroupRun st.effects.length x r) := by
+    unfold endUnnamedGroupRun
+    split
+    · exact Rows.EnterExact.mints_refl _
+    · unfold endRunStopped
+      dsimp only
+      by_cases hr : 0 < r.entry
+      · simp only [hr, ↓reduceIte]
+        exact Rows.EnterExact.mints_trans (Rows.EnterExact.mints_mootOwed x _ _) (Rows.EnterExact.mints_emit _ _)
+      · simp only [hr, ↓reduceIte]
+        exact Rows.EnterExact.mints_emit _ _
+  have walk : ∀ (runs : List OpenRun) (x : Stepping),
+      Rows.EnterExact.Mints x (runs.foldl (endUnnamedGroupRun st.effects.length) x) := by
+    intro runs
+    induction runs with
+    | nil => exact Rows.EnterExact.mints_refl
+    | cons r rs ih =>
+      intro x
+      rw [List.foldl_cons]
+      exact Rows.EnterExact.mints_trans (one x r) (ih _)
+  unfold endGroupEntryRuns
+  dsimp only
+  exact Rows.EnterExact.mints_trans (walk _ st) (Rows.EnterExact.mints_same rfl rfl fun w hw => ⟨w, hw, rfl⟩)
+
+/-- info: 'Workflow.SettleAttest.endGroupEntryRuns_mints' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms endGroupEntryRuns_mints
+
+private theorem endUnnamedGroupRun_others (n : Nat) (b : Stepping) (r : OpenRun) :
+    OthersKept r.task b (endUnnamedGroupRun n b r) := by
+  unfold endUnnamedGroupRun
+  split
+  · exact OthersKept.refl _ _
+  · unfold endRunStopped
+    by_cases he : 0 < r.entry
+    · simp only [he, ↓reduceIte]
+      rw [mootOwed_eq]
+      refine ⟨fun _ _ _ _ => rfl, ?_, ?_, fun _ hw _ => hw⟩
+      · intro o ho hn
+        exact List.mem_filter.mpr ⟨ho, by simp [hn]⟩
+      · intro o ho _
+        exact (List.mem_filter.mp ho).1
+    · simp only [he, ↓reduceIte]
+      exact ⟨fun _ _ _ _ => rfl, fun _ ho _ => ho, fun _ ho _ => ho, fun _ hw _ => hw⟩
+
+private theorem endGroupEntryRuns_others (b : Stepping) (t : Task) (last : Int64) :
+    OthersKept t.id b (endGroupEntryRuns b t last) := by
+  have walk : ∀ (rs : List OpenRun) (x : Stepping), (∀ r ∈ rs, r.task = t.id) →
+      OthersKept t.id x (rs.foldl (endUnnamedGroupRun b.effects.length) x) := by
+    intro rs
+    induction rs with
+    | nil => exact fun x _ => OthersKept.refl _ x
+    | cons r rs ih =>
+      intro x hr
+      rw [List.foldl_cons]
+      have h := endUnnamedGroupRun_others b.effects.length x r
+      rw [hr r List.mem_cons_self] at h
+      exact h.trans (ih _ (fun u hu => hr u (List.mem_cons_of_mem _ hu)))
+  let over := fun r : OpenRun =>
+    r.task == t.id && r.generation == b.s.generation && groupStart t <= r.place && r.place <= last
+  have h := walk (b.s.openRuns.filter over) b (fun r hr => by
+    have hf := (List.mem_filter.mp hr).2
+    simp only [over, Bool.and_eq_true, beq_iff_eq] at hf
+    exact hf.1.1.1)
+  exact ⟨h.rows, h.owedOut, h.owedIn, h.waiters⟩
+
+private theorem groupPrepared_mints (B : Stepping) (i : Nat) (T' : Task) :
+    Rows.EnterExact.Mints B (groupPrepared B i T') := by
+  let waiting := if HoldPoint T' then { T' with retroHeldTold := [] } else T'
+  have h := endGroupEntryRuns_mints (groupRetireInput B i T' waiting) waiting ((groupOf waiting).getLastD waiting.«at»)
+  exact Rows.EnterExact.mints_trans (Rows.EnterExact.mints_same rfl rfl fun w hw => ⟨w, hw, rfl⟩)
+    (Rows.EnterExact.mints_trans h (Rows.EnterExact.mints_same rfl rfl fun w hw => ⟨w, hw, rfl⟩))
+
 /-- A group's entry (`enterGroup`) from `st`, which only minted ids after `A`, at a step place of a group that is not
 the acceptance, where every effect after `A`'s has an id above 0: the task's start owed at its place, or held for its
 agent there; and its effect, with the entry's reason. -/
@@ -1144,18 +1254,17 @@ theorem enterGroup_head (A st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (
   have hst : stepAt ({ t with groupTaken := [], groupReturnTo := 0 } : Task) t.«at» = stepAt t t.«at» :=
     stepAt_congr rfl _
   let t' : Task := { t with groupTaken := [], groupReturnTo := 0 }
-  let q := endGroupEntryRuns st t ((groupOf t).getLastD t.«at»)
-  let st' : Stepping := { q with s.tasks := putTask q.s.tasks (taskIndex q.s.tasks t.id).1 t' }
+  let R := endGroupEntryRuns st t ((groupOf t).getLastD t.«at»)
+  let st' : Stepping := { R with s.tasks := putTask R.s.tasks (taskIndex R.s.tasks t.id).1 t' }
   have hplaces : groupOf t' = groupOf t := groupOf_congr rfl rfl
   have he : enterGroup st t mb c reason n =
       enterMembers (mootAgentTask st' t.id Core.EntrySuperseded) t' mb c reason (groupOf t') n := by
-    rw [hplaces]
-    rfl
+    rw [hplaces] <;> rfl
   rw [he] at hp ⊢
+  have hR := endGroupEntryRuns_mints st t ((groupOf t).getLastD t.«at»)
   have hM : Rows.EnterExact.Mints A (mootAgentTask st' t.id Core.EntrySuperseded) :=
-    Rows.EnterExact.mints_trans (Rows.EnterExact.mints_trans hA (Rows.EnterExact.mints_endGroupEntryRuns st t _))
-      (Rows.EnterExact.mints_trans (Rows.EnterExact.mints_same rfl rfl fun w hw => ⟨w, hw, rfl⟩)
-        (Rows.EnterExact.mints_mootAgentTask _ _ _))
+    Rows.EnterExact.mints_trans (Rows.EnterExact.mints_trans hA hR) (Rows.EnterExact.mints_trans
+      (Rows.EnterExact.mints_same rfl rfl fun w hw => ⟨w, hw, rfl⟩) (Rows.EnterExact.mints_mootAgentTask _ _ _))
   have key := enterMembers_headOf A _ { t with groupTaken := [], groupReturnTo := 0 } mb c reason n hM hs hgr
     (by rw [hst]; exact ha) hp
   obtain ⟨h1, g, hgm, k1, k2, k3, k4⟩ := key
@@ -1177,9 +1286,13 @@ theorem groupEntry_shape (B : Stepping) (i : Nat) (T' : Task) (mb : Bool) (c : H
     (ended : Notice) (hs : isStepPlace (groupWaiting T') (groupWaiting T').«at» = true) :
     WriteShape B (groupEntry B i T' mb c reason ended) i (groupWaiting T') := by
   unfold groupEntry
-  let q := groupEntrySeed B i T'
+  let q := groupPrepared B i T'
+  let waiting := if HoldPoint T' then { T' with retroHeldTold := [] } else T'
+  have hf := Rows.endGroupEntryRuns_frame (groupRetireInput B i T' waiting) waiting
+    ((groupOf waiting).getLastD waiting.«at»)
   have hq : WriteShape B q i (groupWaiting T') :=
-    WriteShape.put B.«at» rfl rfl rfl rfl rfl rfl
+    ⟨congrArg (·.s.applied) hf.stepping, congrArg (·.s.movedAt) hf.stepping,
+      Or.inr ⟨groupWaiting T', rfl, rfl, rfl, rfl⟩, hf.append⟩
   exact WriteShape.enterMembers _ mb c reason _ _ _
     (WriteShape.mootAgentTask _ _ hq) (fun p hp => mem_groupOf_isStepPlace hs hp)
 
@@ -1188,17 +1301,17 @@ theorem groupEntry_others (B : Stepping) (i : Nat) (T' : Task) (mb : Bool) (c : 
     OthersKept T'.id B (groupEntry B i T' mb c reason ended) := by
   have hs := groupWaiting_stepPlace hg
   have hgw := groupWaiting_grouped hg
-  let q := groupEntrySeed B i T'
+  let q := groupPrepared B i T'
+  let waiting := if HoldPoint T' then { T' with retroHeldTold := [] } else T'
+  have hid : waiting.id = T'.id := by
+    dsimp only [waiting]
+    split <;> rfl
+  have hR := endGroupEntryRuns_others (groupRetireInput B i T' waiting) waiting
+    ((groupOf waiting).getLastD waiting.«at»)
+  rw [hid] at hR
   have h1 : OthersKept T'.id B q := by
-    refine ⟨fun x hx p r => ?_, fun _ h _ => h, fun _ h _ => h, fun _ h _ => h⟩
-    change rowOf (clearSignOff B T').s.rows x p r = rowOf B.s.rows x p r
-    rw [clearSignOff_rows]
-    split
-    · refine rowOf_map_fix _ (fun row => ?_) (fun row hr => ?_) p r _
-      · split <;> exact ⟨rfl, rfl, rfl⟩
-      · have hn : (row.task == T'.id) = false := by rw [hr]; simpa using hx
-        simp only [hn, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-    · rfl
+    exact ⟨fun x hx p r => (hR.rows x hx p r).trans (rowOf_clearSignOff_other B T' x hx p r),
+      hR.owedOut, hR.owedIn, hR.waiters⟩
   have h2 := enterMembers_others (groupWaiting T') mb c reason (groupOf (groupWaiting T'))
     (mootAgentTask q T'.id Core.EntrySuperseded) ended
     (fun q hq => ⟨mem_groupOf_isStepPlace hs hq, HandGroup.grouped_member hs hgw hq⟩)
@@ -1227,6 +1340,7 @@ theorem entry_group_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c 
   show (groupEntry B i T' mb c reason ended).s.attests = _
   unfold groupEntry
   rw [enterMembers_attests, mootAgentTask_attests]
+  exact Rows.endGroupEntryRuns_attests _ _ _
 
 /-- The group's entry only adds effects to its stepping's. -/
 theorem entry_group_effects {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
@@ -1287,9 +1401,9 @@ theorem entry_group_start {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : 
   obtain ⟨hs', he⟩ := entry_group h hh hc hg
   have hst : stepAt (groupWaiting T') (groupWaiting T').«at» = stepAt T' T'.«at» := by
     rw [stepAt_congr (groupWaiting_line T'), groupWaiting_at]
-  let q := groupEntrySeed B i T'
+  let q := groupPrepared B i T'
   have hM : Rows.EnterExact.Mints B (mootAgentTask q T'.id Core.EntrySuperseded) :=
-    Rows.EnterExact.mints_trans (Rows.EnterExact.mints_same rfl rfl fun w hw => ⟨w, hw, rfl⟩)
+    Rows.EnterExact.mints_trans (groupPrepared_mints B i T')
       (Rows.EnterExact.mints_mootAgentTask _ _ _)
   have hlen : B.effects.length ≤ (groupEntry B i T' mb c reason ended).effects.length := by
     obtain ⟨m, hm, -⟩ := Rows.EnterExact.mints_trans hM (Rows.EnterExact.mints_enterMembers (groupWaiting T') mb c
@@ -1369,6 +1483,7 @@ theorem rows_mootAgentTask (st : Stepping) (task : String) (by_ : Core.Withdrawa
   obtain ⟨ws, L, m, h⟩ := mootAgentTask_eq st task by_
   rw [h]
 
+set_option maxHeartbeats 600000 in
 /-- A move on of task `j` keeps every other task's rows. -/
 theorem rowsOf_moveOn (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
     (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup) {id : String}
@@ -1407,11 +1522,13 @@ theorem rowsOf_moveOn (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : 
         rw [← hT2, taskIndex_nodup hN2 hl2]
       obtain ⟨-, -, -, hE⟩ := enters (B := st2) (i := j) (T' := { T with «at» := T.«at» + 1 })
         (by rw [hT2]) hti hl2 false c "" n
+      have hne : id ≠ ({ T with «at» := T.«at» + 1 } : Task).id :=
+        fun he => hid (hid1.symm.trans he.symm)
+      have hr := entry_rows hE id hne
       refine (RowsOf.of_eq hR2).trans ?_
-      show RowsOf id st2 (emit (enter { st2 with s.tasks := st2.s.tasks.set j { T with «at» := T.«at» + 1 } }
-        { T with «at» := T.«at» + 1 } false c "" n) _).2
       intro p r
-      exact entry_rows hE id (fun he => hid (hid1.symm.trans he.symm)) p r
+      rw [emit_eq]
+      exact hr p r
   · simp only [↓reduceIte]
     split
     · exact RowsOf.of_eq hR
@@ -2346,7 +2463,9 @@ private theorem enter_group (st : Stepping) (t : Task) (mb : Bool) (c : Handoff)
       change (mootAgentTask q' U.id Core.EntrySuperseded).group = q.group
       obtain ⟨ws, L, m, h⟩ := mootAgentTask_eq q' U.id Core.EntrySuperseded
       rw [h]
-      exact congrArg Stepping.group (Rows.endGroupEntryRuns_frame q U _).stepping
+      change Q.group = q.group
+      have hQ := congrArg Stepping.group (Rows.endGroupEntryRuns_frame q U ((groupOf U).getLastD U.«at»)).stepping
+      exact hQ
     · have hg' := Bool.eq_false_iff.mpr hg
       by_cases ha : ((stepAt U U.«at»).1.phase == Accepting) = true
       · rw [enterRest_accepting _ _ _ _ _ _ ha hg', tellEnded_spec]
@@ -2379,7 +2498,8 @@ theorem moveOn_no_take (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w :
     · exact hp.trans hg
     · exact hp.trans hg
 
-private theorem rejoin_group (st : Stepping) (j : Nat) : (rejoinAttester st j).group = st.group := by
+private theorem rejoin_group (st : Stepping) (j : Nat) {carried : Bool} :
+    (rejoinAttester st j carried).group = st.group := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
@@ -2454,8 +2574,8 @@ theorem settlePass_reported (st : Stepping) (g : GroupTake) (hg : st.group = som
       first
         | exact hq
         | exact (rejoin_group _ _).trans hq
-        | rw [moveOn_group _ _ _ _ _ hq, hmark]
-        | rw [acceptedMove_eq, moveOn_group _ _ _ _ _ hq, hmark]
+        | (rw [acceptedMove_eq, moveOn_group _ _ _ _ _ hq, hmark]; rfl)
+        | (rw [moveOn_group _ _ _ _ _ hq, hmark]; rfl)
 
 /-- Full attestation settling preserves a serial stepping, including at a fixpoint. -/
 theorem settleAttestations_no_take (st : Stepping) (hg : st.group = none) :
@@ -3309,6 +3429,69 @@ theorem acceptedMove_held (x : Stepping) (j : Nat) (hj : j < x.s.tasks.length) (
     · rw [(hk2 f h).1]; decide
   rw [he, acceptedEffects_quiet p t _ _ hq, ← he]
 
+private theorem movedStep_for_acceptedMove (st x : Stepping) (j : Nat)
+    (ha : st.s.attests = true) (hxA : x.s.attests = true)
+    (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (hxT : x.s.tasks.getD j default = st.s.tasks.getD j default)
+    (hw : (x.s.tasks.getD j default).wait = WaitAttestation)
+    (hs : (x.s.tasks.getD j default).state ≠ TaskPassed) :
+    let T := st.s.tasks.getD j default
+    let phase := (stepAt T T.«at»).1.phase
+    let row := stepRow st.s T
+    let e := moveEnding x.s T phase row (entryRun x.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1
+    MovedStep st j x (acceptedMove phase T x.effects.length (moveOn x j (rowHandoff phase row) e.1 e.2)) := by
+  let T := st.s.tasks.getD j default
+  let phase := (stepAt T T.«at»).1.phase
+  let row := stepRow st.s T
+  let e := moveEnding x.s T phase row (entryRun x.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1
+  let c := rowHandoff phase row
+  let out := moveOn x j c e.1 e.2
+  let Y := acceptedMove phase T x.effects.length out
+  change MovedStep st j x Y
+  cases hg : x.group
+  case some g =>
+    simp only [MovedStep, hg]
+    exact acceptedMove_group x j c e.1 e.2 phase T hg
+  have hx : x.s.tasks.getD j default = T := hxT
+  obtain ⟨hHeld, hPass⟩ := passAttested_waiting x j hj hxA hw hs
+  simp only [MovedStep, hg]
+  refine ⟨fun gate => ?_, fun hread hopen => ?_⟩
+  · have hh : (passAttested x j).1 = false := by
+      cases hb : (passAttested x j).1
+      · rfl
+      · obtain ⟨hr, hn⟩ := hHeld.mp hb
+        rw [hx] at hr
+        exact (gate.elim (fun h => h hr) (fun h => hn h)).elim
+    have hpf := passAttested_passedFrom x j hxA hw hh
+    obtain ⟨hAF, -, -⟩ := passAttested_through hj hh
+    have hmove := moveOn_moves x j c e.1 e.2 (s := st.s)
+      ((passAttested_attests x j).trans (hxA.trans ha.symm)) hj hN hh
+    simp only [hg, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at hmove
+    rw [hpf] at hAF hmove
+    have hyAt : Y.«at» = x.«at» := by
+      dsimp only [Y, out]
+      rw [acceptedMove_at, moveOn_at_through hh hg, hpf, passedFrom_at]
+    have hyState : Y.s = out.s := acceptedMove_s _ _ _ _
+    have hgY := congrArg Stepping.group (acceptedMove_eq phase T x.effects.length out)
+    have hcY := congrArg Stepping.carry (acceptedMove_eq phase T x.effects.length out)
+    refine ⟨hAF, by rw [← hpf, hPass hh, hx], hyAt, out.effects,
+      movesFrom_congr hmove hyState.symm rfl, acceptedMove_effects _ _ _ _, hgY, hcY⟩
+  · have hb : (passAttested x j).1 = true := hHeld.mpr ⟨by rw [hx]; exact hread, hopen⟩
+    have hy : Y = out := acceptedMove_held x j hj c e.1 e.2 hb hw phase T
+    rcases moveOn_ends x j c e.1 e.2 hj hw hg with ⟨-, hwait, -, hstate⟩ | ⟨hfalse, -⟩
+    · rw [hy]
+      refine ⟨?_, hwait, hstate hs, ?_⟩
+      · dsimp only [out]
+        rw [moveOn_held x j c e.1 e.2 hb hw hg]
+        obtain ⟨M, hF, hP, -⟩ := passAttested_held hj hb
+        exact ⟨M, hF, hP⟩
+      · dsimp only [out]
+        rw [moveOn_held x j c e.1 e.2 hb hw hg]
+        exact held_writes x j hw hb
+    · rw [hb] at hfalse
+      exact Bool.noConfusion hfalse
+
+set_option maxHeartbeats 1000000 in
 theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) : LoopQ st (finishAttested st).s.tasks.length (settlePass st) := by
   have hW := whole_finishAttested st
@@ -3660,48 +3843,8 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
               · exact idleNo c hr hw
               · exact hr2 (waiting_r2 c)
               · exact hr1 (unjoined_r1 c)
-            · unfold MovedStep
-              dsimp only
-              rw [hT]
-              cases hxg : x.group
-              case some g =>
-                simpa only [hxg] using acceptedMove_group x n _ _ _ _ _ hxg
-              dsimp only
-              refine ⟨fun g => ?_, fun g1 g2 => ?_⟩
-              · have hh : (passAttested x n).1 = false := by
-                  cases hb : (passAttested x n).1
-                  · rfl
-                  · obtain ⟨gr, ng⟩ := hHeld.mp hb
-                    rw [hxU] at gr
-                    rcases g with g | g
-                    · exact absurd gr g
-                    · exact absurd g ng
-                have hpf := passAttested_passedFrom x n hxa hwx hh
-                obtain ⟨hAF, -, -⟩ := passAttested_through hxl hh
-                have hmv := moveOn_moves x n (rowHandoff (stepAt T T.«at»).1.phase (stepRow st.s T))
-                  (moveEnding x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
-                    (entryRun x.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1).1
-                  (moveEnding x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
-                    (entryRun x.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1).2 (s := st.s)
-                  ((passAttested_attests x n).trans (hxa.trans ha.symm)) hxl hxN hh
-                simp only [hxg, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at hmv
-                rw [hpf] at hAF hmv
-                refine ⟨hAF, by rw [← hpf, hPass hh, hxU],
-                  by rw [acceptedMove_at, moveOn_at_through hh hxg, hpf, passedFrom_at], _,
-                  movesFrom_congr hmv ?_ rfl, ?_, ?_, ?_⟩
-                · rw [acceptedMove_s]; congr 2; simp only [rowHandoff, bne_iff_ne, ne_eq, ite_not]
-                · rw [acceptedMove_effects]; congr 3; simp only [rowHandoff, bne_iff_ne, ne_eq, ite_not]
-                all_goals rw [acceptedMove_eq]; congr 2 <;> simp only [rowHandoff, bne_iff_ne, ne_eq, ite_not]
-              · have hb : (passAttested x n).1 = true := hHeld.mpr ⟨by rw [hxU]; exact g1, g2⟩
-                rcases moveOn_ends x n _ _ _ hxl hwx hxg with ⟨-, h1, -, h3⟩ | ⟨hb', -⟩
-                · rw [acceptedMove_held x n hxl _ _ _ hb hwx]
-                  refine ⟨?_, h1, h3 hsx, ?_⟩
-                  · rw [moveOn_held x n _ _ _ hb hwx hxg]
-                    obtain ⟨M, hF, hP, -⟩ := passAttested_held hxl hb
-                    exact ⟨M, hF, hP⟩
-                  · rw [moveOn_held x n _ _ _ hb hwx hxg]
-                    exact held_writes x n hwx hb
-                · rw [hb] at hb'; exact Bool.noConfusion hb'
+            · have hm := movedStep_for_acceptedMove st x n ha hxa hxl hxN (hxU.trans hT.symm) hwx hsx
+              simpa only [hT, rowHandoff, bne_iff_ne, ne_eq, ite_not] using hm
 
 /-! ## The ancestry read the rounds ask -/
 
@@ -3783,7 +3926,7 @@ theorem grows_rejoin (x : Stepping) (n : Nat) {c : Bool} : Grows x (rejoinAttest
   split
   · rcases waitVerifying_cases x n with h | ⟨-, h⟩ <;> rw [h]
     · exact Grows.refl _
-    · exact grows_with_tasks _ _
+    · exact grows_of_eq rfl
   · let T := x.s.tasks.getD n default
     let q := mootOwed x (fun o => o.task == T.id) Core.EntrySuperseded
     let u : Task := { T with
@@ -4270,7 +4413,9 @@ place, and a task its rejoin case names, which the rejoin reaches with an attest
 verifying: the hold records the wait. -/
 theorem returnLacking_verifying_full (st : Stepping) (hnd : (st.s.tasks.map (·.id)).Nodup)
     (hv : aTaskVerifies st.s.tasks = true) :
-    ∃ L : List Task, returnLacking st = { st with s.tasks := L } ∧ L.map (·.id) = st.s.tasks.map (·.id) ∧
+    ∃ L : List Task, returnLacking st = { st with
+        s.tasks := L, s.runningAgents := (returnLacking st).s.runningAgents } ∧
+      L.map (·.id) = st.s.tasks.map (·.id) ∧
       ∀ j < st.s.tasks.length,
         (returnsLacking st.s (st.s.tasks.getD j default) = true →
           lastImplementation (st.s.tasks.getD j default) ≠ 0 →
@@ -4299,8 +4444,10 @@ theorem returnLacking_verifying_full (st : Stepping) (hnd : (st.s.tasks.map (·.
       unfold rejoinsUnread at hu
       rcases hg with hg | hg <;> simp [hg] at hu
   · let X := fun j => st.s.tasks.getD j default
+    let scan (L : List Task) (agents : List AgentOccupant) : Stepping := { st with
+      s.tasks := L, s.runningAgents := agents }
     let P : Nat → Stepping → Prop := fun n x =>
-      ∃ L : List Task, x = { st with s.tasks := L } ∧ L.map (·.id) = st.s.tasks.map (·.id) ∧
+      ∃ L : List Task, ∃ agents : List AgentOccupant, x = scan L agents ∧ L.map (·.id) = st.s.tasks.map (·.id) ∧
         aTaskVerifies L = true ∧
         ∀ j < st.s.tasks.length,
           (j < n → returnsLacking st.s (X j) = true → lastImplementation (X j) ≠ 0 →
@@ -4312,42 +4459,39 @@ theorem returnLacking_verifying_full (st : Stepping) (hnd : (st.s.tasks.map (·.
             L.getD j default = X j ∨ L.getD j default = verifyingHeld (X j)) ∧
           (¬ (j < n ∧ (returnsLacking st.s (X j) = true ∨ rejoinsUnread st.s (X j) = true)) →
             L.getD j default = X j)
-    have h0 : P 0 st := ⟨st.s.tasks, rfl, rfl, hv, fun j _ =>
+    have h0 : P 0 st := ⟨st.s.tasks, st.s.runningAgents, rfl, rfl, hv, fun j _ =>
       ⟨fun h => absurd h (Nat.not_lt_zero _), fun h => absurd h (Nat.not_lt_zero _),
         fun h => absurd h (Nat.not_lt_zero _), fun _ => rfl⟩⟩
-    obtain ⟨L, hL, hids, -, hall⟩ := SettleFrame.forIn_pos st.s.tasks st
+    obtain ⟨L, agents, hL, hids, -, hall⟩ := SettleFrame.forIn_pos st.s.tasks st
         (fun t p => pure (ForInStep.yield (lackingStep st.s t p))) P h0 (by
       intro n hn x hx
       refine ⟨lackingStep st.s (st.s.tasks.getD n default) x, rfl, ?_⟩
-      obtain ⟨L, rfl, hids, hvx, hall⟩ := hx
+      obtain ⟨L, agents, rfl, hids, hvx, hall⟩ := hx
       have hlenx : L.length = st.s.tasks.length := by simpa using congrArg List.length hids
       have hxn : L.getD n default = X n := (hall n hn).2.2.2 (by omega)
       have hkk : (taskIndex L (st.s.tasks.getD n default).id).1 = n := by
         have h1 : (L.getD n default).id = (st.s.tasks.getD n default).id := by rw [hxn]
         rw [← h1, SettleFrame.taskIndex_nodup (by rw [hids]; exact hnd) (by omega)]
-      have hlt : lackingTask { st with s.tasks := L } (st.s.tasks.getD n default) = X n := by
+      have hlt : lackingTask (scan L agents) (st.s.tasks.getD n default) = X n := by
         show L.getD (taskIndex L (st.s.tasks.getD n default).id).1 default = X n
         rw [hkk, hxn]
       -- the step: as it was, the pass not naming the task; as it was or waiting for the verifying, the task named but
       -- not returned with an implementing place, and waiting for it where the rejoin reaches it with a step to go back
       -- to; or waiting for the verifying, the task returned
-      have hstep : (lackingStep st.s (st.s.tasks.getD n default) { st with s.tasks := L } =
-            { st with s.tasks := L } ∧ ¬ (returnsLacking st.s (X n) = true ∨ rejoinsUnread st.s (X n) = true)) ∨
+      have hstep : (lackingStep st.s (st.s.tasks.getD n default) (scan L agents) =
+            scan L agents ∧ ¬ (returnsLacking st.s (X n) = true ∨ rejoinsUnread st.s (X n) = true)) ∨
           ((returnsLacking st.s (X n) = true ∨ rejoinsUnread st.s (X n) = true) ∧
             ¬ (returnsLacking st.s (X n) = true ∧ lastImplementation (X n) ≠ 0) ∧
-            (lackingStep st.s (st.s.tasks.getD n default) { st with s.tasks := L } = { st with s.tasks := L } ∨
-              lackingStep st.s (st.s.tasks.getD n default) { st with s.tasks := L } =
-                waitVerifying { st with s.tasks := L } n) ∧
+            (lackingStep st.s (st.s.tasks.getD n default) (scan L agents) = scan L agents ∨
+              lackingStep st.s (st.s.tasks.getD n default) (scan L agents) = waitVerifying (scan L agents) n) ∧
             (rejoinsUnread st.s (X n) = true → implements (X n) = false →
               (stepAt (X n) (firstAttesting (X n))).2 = true →
-              lackingStep st.s (st.s.tasks.getD n default) { st with s.tasks := L } =
-                waitVerifying { st with s.tasks := L } n)) ∨
+              lackingStep st.s (st.s.tasks.getD n default) (scan L agents) = waitVerifying (scan L agents) n)) ∨
           (returnsLacking st.s (X n) = true ∧
-            lackingStep st.s (st.s.tasks.getD n default) { st with s.tasks := L } =
-              waitVerifying { st with s.tasks := L } n) := by
+            lackingStep st.s (st.s.tasks.getD n default) (scan L agents) = waitVerifying (scan L agents) n) := by
         unfold lackingStep
         by_cases hg : (returnsLacking st.s (st.s.tasks.getD n default) &&
-            lastImplementation (lackingTask { st with s.tasks := L } (st.s.tasks.getD n default)) != 0) = true
+            lastImplementation (lackingTask (scan L agents) (st.s.tasks.getD n default)) != 0) = true
         · have hr0 := hg
           simp only [Bool.and_eq_true] at hr0
           rw [if_pos hg, if_pos hv]
@@ -4379,42 +4523,44 @@ theorem returnLacking_verifying_full (st : Stepping) (hnd : (st.s.tasks.map (·.
             · exact Or.inr (Or.inl ⟨Or.inl hr, hnr, Or.inl rfl, fun hu' => absurd hu' hu⟩)
             · exact Or.inl ⟨rfl, fun h => h.elim hr hu⟩
       -- the waiting task, after the wait for the verifying at `n`, is the held one
-      have hself : (waitVerifying { st with s.tasks := L } n).s.tasks.getD n default = verifyingHeld (X n) := by
+      have hself : (waitVerifying (scan L agents) n).s.tasks.getD n default = verifyingHeld (X n) := by
         rw [waitVerifying_getD_self _ n (by show n < L.length; omega)]
         show verifyingHeld (L.getD n default) = _
         rw [hxn]
       -- the stepping after the wait for the verifying at `n`, a task the pass names
       have hwait : (returnsLacking st.s (X n) = true ∨ rejoinsUnread st.s (X n) = true) →
-          P (n + 1) (waitVerifying { st with s.tasks := L } n) := by
+          P (n + 1) (waitVerifying (scan L agents) n) := by
         intro hnamed
-        have hW := waitVerifying_tasks { st with s.tasks := L } n
-        refine ⟨(waitVerifying { st with s.tasks := L } n).s.tasks, ?_, hW.2.1.trans hids,
+        let out := waitVerifying (scan L agents) n
+        have hW := waitVerifying_tasks (scan L agents) n
+        refine ⟨out.s.tasks, out.s.runningAgents, ?_, hW.2.1.trans hids,
           (waitVerifying_aTaskVerifies _ n).trans hvx, fun j hj => ⟨fun hjn hjr hji => ?_,
             fun hjn hju hjl hjm hjo => ?_, fun hjn hjr => ?_, fun hnot' => ?_⟩⟩
-        · rcases waitVerifying_cases { st with s.tasks := L } n with e | ⟨-, e⟩ <;> rw [e] <;> rfl
+        · dsimp only [out]
+          rcases waitVerifying_cases (scan L agents) n with e | ⟨-, e⟩ <;> rw [e] <;> rfl
         · by_cases hjn' : j = n
           · subst hjn'; exact hself
-          · rcases waitVerifying_getD { st with s.tasks := L } n j with e | ⟨hjn'', -⟩
+          · rcases waitVerifying_getD (scan L agents) n j with e | ⟨hjn'', -⟩
             · rw [e]; exact (hall j hj).1 (by omega) hjr hji
             · exact absurd hjn'' hjn'
         · by_cases hjn' : j = n
           · subst hjn'; exact hself
-          · rcases waitVerifying_getD { st with s.tasks := L } n j with e | ⟨hjn'', -⟩
+          · rcases waitVerifying_getD (scan L agents) n j with e | ⟨hjn'', -⟩
             · rw [e]; exact (hall j hj).2.1 (by omega) hju hjl hjm hjo
             · exact absurd hjn'' hjn'
         · by_cases hjn' : j = n
           · subst hjn'; exact Or.inr hself
-          · rcases waitVerifying_getD { st with s.tasks := L } n j with e | ⟨hjn'', -⟩
+          · rcases waitVerifying_getD (scan L agents) n j with e | ⟨hjn'', -⟩
             · rw [e]; exact (hall j hj).2.2.1 (by omega) hjr
             · exact absurd hjn'' hjn'
         · by_cases hjn' : j = n
           · subst hjn'; exact absurd ⟨Nat.lt_succ_self _, hnamed⟩ hnot'
-          · rcases waitVerifying_getD { st with s.tasks := L } n j with e | ⟨hjn'', -⟩
+          · rcases waitVerifying_getD (scan L agents) n j with e | ⟨hjn'', -⟩
             · rw [e]; exact (hall j hj).2.2.2 fun ⟨_, h2⟩ => hnot' ⟨by omega, h2⟩
             · exact absurd hjn'' hjn'
       rcases hstep with ⟨he, hnot⟩ | ⟨hnamed, hnr, he | he, he4⟩ | ⟨hr, he⟩
       · rw [he]
-        refine ⟨L, rfl, hids, hvx, fun j hj => ⟨fun hjn hjr hji => ?_, fun hjn hju hjl hjm hjo => ?_,
+        refine ⟨L, agents, rfl, hids, hvx, fun j hj => ⟨fun hjn hjr hji => ?_, fun hjn hju hjl hjm hjo => ?_,
           fun hjn hjr => ?_, fun hnot' => ?_⟩⟩
         · by_cases hjn' : j = n
           · subst hjn'; exact absurd (Or.inl hjr) hnot
@@ -4429,14 +4575,14 @@ theorem returnLacking_verifying_full (st : Stepping) (hnd : (st.s.tasks.map (·.
           · subst hjn'; exact hxn
           · exact (hall j hj).2.2.2 fun ⟨_, h2⟩ => hnot' ⟨by omega, h2⟩
       · rw [he]
-        refine ⟨L, rfl, hids, hvx, fun j hj => ⟨fun hjn hjr hji => ?_, fun hjn hju hjl hjm hjo => ?_,
+        refine ⟨L, agents, rfl, hids, hvx, fun j hj => ⟨fun hjn hjr hji => ?_, fun hjn hju hjl hjm hjo => ?_,
           fun hjn hjr => ?_, fun hnot' => ?_⟩⟩
         · by_cases hjn' : j = n
           · subst hjn'; exact absurd ⟨hjr, hji⟩ hnr
           · exact (hall j hj).1 (by omega) hjr hji
         · by_cases hjn' : j = n
           · subst hjn'
-            have hx : waitVerifying { st with s.tasks := L } j = { st with s.tasks := L } :=
+            have hx : waitVerifying (scan L agents) j = scan L agents :=
               (he4 hju hjm hjo).symm.trans he
             have := congrArg (fun y : Stepping => y.s.tasks.getD j default) hx
             exact this.symm.trans hself
@@ -4449,8 +4595,9 @@ theorem returnLacking_verifying_full (st : Stepping) (hnd : (st.s.tasks.map (·.
           · exact (hall j hj).2.2.2 fun ⟨_, h2⟩ => hnot' ⟨by omega, h2⟩
       · rw [he]; exact hwait hnamed
       · rw [he]; exact hwait (Or.inl hr))
-    refine ⟨L, hL, hids, fun j hj => ⟨(hall j hj).1 hj, (hall j hj).2.1 hj, (hall j hj).2.2.1 hj,
+    refine ⟨L, ?_, hids, fun j hj => ⟨(hall j hj).1 hj, (hall j hj).2.1 hj, (hall j hj).2.2.1 hj,
       fun hr hu => (hall j hj).2.2.2 ?_⟩⟩
+    · rw [hL]
     rintro ⟨-, h | h⟩
     · exact absurd (h.symm.trans hr) (by decide)
     · exact absurd (h.symm.trans hu) (by decide)
@@ -4458,7 +4605,9 @@ theorem returnLacking_verifying_full (st : Stepping) (hnd : (st.s.tasks.map (·.
 /-- `returnLacking_verifying_full` without the rejoin's exact form. -/
 theorem returnLacking_verifying (st : Stepping) (hnd : (st.s.tasks.map (·.id)).Nodup)
     (hv : aTaskVerifies st.s.tasks = true) :
-    ∃ L : List Task, returnLacking st = { st with s.tasks := L } ∧ L.map (·.id) = st.s.tasks.map (·.id) ∧
+    ∃ L : List Task, returnLacking st = { st with
+        s.tasks := L, s.runningAgents := (returnLacking st).s.runningAgents } ∧
+      L.map (·.id) = st.s.tasks.map (·.id) ∧
       ∀ j < st.s.tasks.length,
         (returnsLacking st.s (st.s.tasks.getD j default) = true →
           lastImplementation (st.s.tasks.getD j default) ≠ 0 →
