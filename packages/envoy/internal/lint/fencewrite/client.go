@@ -117,17 +117,18 @@ func repositoryRoot(pass *analysis.Pass) (string, bool) {
 // command ignores, in the order filepath.WalkDir visits them: each call of a transport method of
 // clientTransports, on any receiver, whose method argument, at the transport's index, is
 // http.Method<X> with X not Get, but in the bodies of those transports, which forward their
-// callers' method and path; its pattern built from the string literals of its path, the argument
-// after the method, each other operand of the path standing for one wildcard, a query dropped. A
-// path may be a call of a function of the same directory's package (pathHelpers) that returns one
-// such expression. A transport call whose method is no http.Method* name or whose path it cannot
-// read is a problem, named by its file and line, and so is each of these shapes of a send that no
-// transport call shows: a request built or sent outside the bodies of the client's transports
-// (sends, and an http.Request literal), but a RoundTrip call in a method named RoundTrip, through
-// which a RoundTripper hands on a request; a method named like a transport on another type than
-// clientType or outside ClientDir's own package; a transport used other than as the function of a
-// call; and a dot import of net/http. It reads no route: a caller matches each call to the route
-// whose Shape is the call's method and pattern.
+// callers' method and path; its pattern built from its path, the argument after the method
+// (pathPattern: a + chain of string literals and operands, or a fmt.Sprintf of a literal format),
+// each operand or verb standing for one wildcard, a query dropped. A path may be a call of a
+// function of the same directory's package (pathHelpers) that returns one such expression. A
+// transport call whose method is no http.Method* name or whose path it cannot read is a problem,
+// named by its file and line, and so is each of these shapes of a send that no transport call
+// shows: a request built or sent outside the bodies of the client's transports (sends, and an
+// http.Request literal), but a RoundTrip call in a method named RoundTrip, through which a
+// RoundTripper hands on a request; a method named like a transport on another type than clientType
+// or outside ClientDir's own package; a transport used other than as the function of a call; and a
+// dot import of net/http. It reads no route: a caller matches each call to the route whose Shape is
+// the call's method and pattern.
 func ReadClient(root string) ([]ClientCall, []string, error) {
 	dir := filepath.Join(root, filepath.FromSlash(ClientDir))
 	// WalkDir takes a directory given through a symbolic link for a file, so the walk starts where
@@ -364,7 +365,7 @@ func readTransportCall(fset *token.FileSet, file *ast.File, source string, helpe
 	}
 	pattern, ok := pathPattern(expression)
 	if !ok {
-		return calls, append(problems, fmt.Sprintf("%s's %s path is no concatenation of string literals and operands, starting with a literal", where, method))
+		return calls, append(problems, fmt.Sprintf("%s's %s path is no concatenation of string literals and operands, starting with a literal, nor a fmt.Sprintf of a literal format with one verb for each argument, that builds a path starting with /", where, method))
 	}
 	return append(calls, ClientCall{File: source, Line: line, Transport: selector.Sel.Name, Method: method, Pattern: pattern}), problems
 }
@@ -420,10 +421,16 @@ func pathExpression(file *ast.File, argument ast.Expr) (ast.Expr, bool) {
 	return value, value != nil && !reassigned
 }
 
-// pathPattern is the pattern a path expression of the client builds: its string literals as
-// written and each other operand of the + chain as one wildcard ({}), up to a query's ?. It is
-// false for a path that is no + chain of operands whose first is a string literal.
+// pathPattern is the pattern a path expression of the client builds: for a + chain, its string
+// literals as written and each other operand as one wildcard ({}); for a fmt.Sprintf call of a
+// literal format, the format with each verb as one wildcard and %% as %; up to a query's ?. It is
+// false for any other path, and for a chain whose first operand is no string literal, a format
+// whose verbs are not one for each argument, or a pattern that does not start with /.
 func pathPattern(expression ast.Expr) (string, bool) {
+	if built, ok, sprintf := sprintfPattern(expression); sprintf {
+		built, _, _ = strings.Cut(built, "?")
+		return built, ok && strings.HasPrefix(built, "/")
+	}
 	var operands []ast.Expr
 	var flatten func(ast.Expr)
 	flatten = func(expression ast.Expr) {
@@ -453,4 +460,45 @@ func pathPattern(expression ast.Expr) (string, bool) {
 	}
 	built, _, _ := strings.Cut(pattern.String(), "?")
 	return built, strings.HasPrefix(built, "/")
+}
+
+// formatVerb is one verb of a fmt format, its flags, width and precision with it, or the escaped
+// %%.
+var formatVerb = regexp.MustCompile(`%%|%[-+# 0]*[0-9]*(?:\.[0-9]+)?[a-zA-Z]`)
+
+// sprintfPattern reads expression where it is a call of fmt.Sprintf (sprintf true): its literal
+// format with each verb written {} and %% written %, and ok false where the format is no string
+// literal or its verbs are not one for each argument after it.
+func sprintfPattern(expression ast.Expr) (pattern string, ok, sprintf bool) {
+	call, isCall := ast.Unparen(expression).(*ast.CallExpr)
+	if !isCall {
+		return "", false, false
+	}
+	selector, isSelector := call.Fun.(*ast.SelectorExpr)
+	if !isSelector || selector.Sel.Name != "Sprintf" {
+		return "", false, false
+	}
+	if pkg, isIdent := selector.X.(*ast.Ident); !isIdent || pkg.Name != "fmt" || pkg.Obj != nil {
+		return "", false, false
+	}
+	if len(call.Args) == 0 || call.Ellipsis.IsValid() {
+		return "", false, true
+	}
+	literal, isLiteral := ast.Unparen(call.Args[0]).(*ast.BasicLit)
+	if !isLiteral || literal.Kind != token.STRING {
+		return "", false, true
+	}
+	format, err := strconv.Unquote(literal.Value)
+	if err != nil {
+		return "", false, true
+	}
+	verbs := 0
+	built := formatVerb.ReplaceAllStringFunc(format, func(verb string) string {
+		if verb == "%%" {
+			return "%"
+		}
+		verbs++
+		return "{}"
+	})
+	return built, verbs == len(call.Args)-1, true
 }

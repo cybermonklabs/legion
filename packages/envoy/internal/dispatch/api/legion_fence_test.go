@@ -1574,6 +1574,8 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 		{route: "PUT /api/v1/issues/{key}/steps/{id}/commit-set", request: write(http.MethodPut, issuePath+"/steps/"+uuid.NewString()+"/commit-set",
 			withFields(stepIdentity(daemon), map[string]any{"start_commit": headX, "end_commit": headY, "fix_check": "k-ci"}))},
 		{route: "PUT /api/v1/issues/{key}/plans/{id}", request: write(http.MethodPut, issuePath+"/plans/"+uuid.NewString(), defaultPlanBody(daemon, 1))},
+		{route: "PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", request: write(http.MethodPut,
+			issuePath+"/attestations/1/a/c/1", attestationBody(daemon, uuid.NewString(), "pass"))},
 		{route: "POST /api/v1/issues/{key}/messages", request: write(http.MethodPost, issuePath+"/messages",
 			map[string]any{"body": "A notice of a deposed daemon.", "actor": daemon})},
 		{route: "POST /api/v1/issues/{key}/artifacts", request: write(http.MethodPost, issuePath+"/artifacts",

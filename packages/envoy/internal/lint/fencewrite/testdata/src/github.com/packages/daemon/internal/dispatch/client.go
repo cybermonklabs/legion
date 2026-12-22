@@ -4,6 +4,7 @@ package dispatch
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 )
@@ -77,4 +78,9 @@ func (c *HTTPClient) RaiseByCall(ctx context.Context, project string) error {
 func (c *HTTPClient) TokenByCallKeyed(ctx context.Context) error {
 	_, err := c.callKeyed(ctx, http.MethodPost, "/api/v1/tokens", "token", nil, false)
 	return err
+}
+
+func (c *HTTPClient) RaiseByFormat(ctx context.Context, project string) error {
+	path := fmt.Sprintf("/api/v2/projects/%s/legion/fence", url.PathEscape(project))
+	return c.request(ctx, http.MethodPut, path, nil, nil)
 }
