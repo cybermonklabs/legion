@@ -110,10 +110,6 @@ func boot(ctx context.Context, b brokerBoot) (booted, error) {
 	serving, endServing := context.WithCancel(context.WithoutCancel(ctx))
 
 	current, err := b.LoadPolicy(serving)
-	if err != nil {
-		endServing()
-		return booted{}, err
-	}
 	// A signal that arrived while that first load ran leaves nothing to drain. The load runs on
 	// serving and so does not end early, which is deliberate, but a process signalled before it
 	// has bound anything has no caller to answer and no in-flight request to finish: returning
@@ -121,11 +117,17 @@ func boot(ctx context.Context, b brokerBoot) (booted, error) {
 	// and a shutdown budget for a server that never served would hold the pod open for the whole
 	// drain and serve nobody - the shutdown budget itself is a maximum rather than a wait, since
 	// srv.Shutdown with nothing in flight returns at once, so what is saved here is the drain,
-	// and what is avoided is a pod in an EndpointSlice that answers no caller.
+	// and what is avoided is a pod in an EndpointSlice that answers no caller. It is read before
+	// the load's error, since a first load waiting to activate its generation ends at the signal
+	// with an error that is no failure of the start.
 	if ctx.Err() != nil {
 		b.Log.Info("broker: signalled while starting up, before it had bound anything", "stage", "the first policy load")
 		endServing()
 		return booted{}, nil
+	}
+	if err != nil {
+		endServing()
+		return booted{}, err
 	}
 
 	// firstListen carries the reread listener's first successful LISTEN to the bind below, which

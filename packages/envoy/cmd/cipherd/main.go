@@ -458,6 +458,12 @@ func main() {
 	retry := secrets.NewRetry(registry)
 	kms := newKMS()
 	loader := policyLoader(cfg, st, secretStore, profiles, registry, groupReader, newGitHubApp(cfg, retry, kms))
+	// This process at its address in policy_replicas, from its first complete load on, so a
+	// process of a higher profile generation activates it only once every address has one; and,
+	// for a process of such a generation, the wait before its first load commits.
+	replica, err := newPolicyReplica(ctx, st, cfg, profiles)
+	fatal(err)
+	loader.Activation = replica
 	if persons != nil {
 		// The token exchange of a person's pod asks this same decision (identity.Shared.PersonPods),
 		// so a pod's exchange, login and enrolment key on one decision of whom it acts for.
@@ -498,7 +504,9 @@ func main() {
 		// caller, so there is no request to answer and nothing to drain by ending it sooner; what
 		// does end it is a second signal, which the watchdog goroutine at the top of main reads
 		// from `again` and answers with os.Exit(1) (measured: gone within 30 ms of that signal),
-		// or the kubelet's SIGKILL at the end of the grace period.
+		// or the kubelet's SIGKILL at the end of the grace period. The one exception is a first
+		// load that waits to activate its profile generation (policyReplica.Wait): that wait has
+		// no end of its own, so the first signal ends it.
 		LoadPolicy: func(serving context.Context) (*policy.Current, error) {
 			return loadFirstPolicy(serving, loader, groupReader, registry, firstGroupReadsWait)
 		},

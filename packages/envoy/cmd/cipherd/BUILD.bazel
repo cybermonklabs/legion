@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_te
 go_library(
     name = "cipherd_lib",
     srcs = [
+        "activation.go",
         "approvals.go",
         "approve.go",
         "boot.go",

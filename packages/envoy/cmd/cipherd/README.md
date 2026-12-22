@@ -245,6 +245,24 @@ The head binds each profile generation to the exact profile-file and configurati
 a lower generation or equal-generation conflicting digest refuses startup and prints both identities.
 Only a successful complete full load may activate a greater generation, including a rollback.
 Three first loads whose starting head moves all refuse startup with the moved-head reason.
+A greater generation activates only once every address that serves the database has a process of
+it: each process records in `policy_replicas` the address callers reach it at (`BROKER_PUBLIC_URL`)
+and its generation, profile-file digest and configuration digest once its first complete load has
+built a set, and beats that row every five seconds; a row counts for fifteen seconds after its last
+beat, and a process that stops deletes it.
+A commit of a greater generation waits while an address has a live process of a lower generation
+and none of the new one, since every process there would refuse each decision until its own new
+pod served.
+The new process's first load then logs `broker: the first policy load waits to activate this
+process's profile generation` with `generation` and `addresses`, again whenever the addresses
+change, binds nothing and serves nobody; it asks again every five seconds, loads again once no
+address waits, and its first signal ends the wait.
+Until then the old processes go on deciding under the head they reach.
+A Deployment rolled alone, with its other deployment still at the lower generation, therefore
+completes only once the other rolls too; one whose new pod waits longer than its startup probe
+allows is restarted and waits again.
+This holds once every serving process runs a release that records its row: a process of an earlier
+release counts at no address.
 Each adoption writes `broker: policy revision` with one `identity` field holding the canonical
 nine-member identity string; a later validation of that same revision writes no new adoption line.
 `broker_policy_revision` is the exact integer revision this process adopted.

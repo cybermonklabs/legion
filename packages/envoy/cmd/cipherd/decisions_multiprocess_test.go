@@ -1517,10 +1517,6 @@ func TestTheBrokerFleetLogsTheExportedConfigurationDigest(t *testing.T) {
 // both serve from one database. Nothing listens there either.
 const otherPublicURL = "http://127.0.0.2:9"
 
-// activationWaitMessage is the line a process logs while its first load waits to activate its
-// profile generation.
-const activationWaitMessage = "broker: the first policy load waits to activate this process's profile generation"
-
 // launchAt starts one process of the fleet serving publicURL, with env, and answers before it has
 // bound.
 func (f *fleet) launchAt(t *testing.T, publicURL string, env ...string) *fleetProcess {

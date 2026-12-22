@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -128,6 +129,100 @@ func TestPolicyRevisionTransactionHoldsItsInvariants(t *testing.T) {
 			}
 			if head.ValidatedRevision != first.Revision || !head.ValidatedAt.Equal(wantTime) {
 				t.Fatalf("observation = %d %s, want %d %s", head.ValidatedRevision, head.ValidatedAt, first.Revision, wantTime)
+			}
+		})
+	}
+}
+
+// TestAHigherGenerationWaitsForAProcessOfItAtEveryAddress: the head is at generation 1, and two
+// addresses, a and b, each have a live process of it in policy_replicas, as envoy-broker and
+// cipherd do. a's replacement at generation 2 has beaten its row, and the commit of generation 2
+// answers policyrev.ErrActivationWaiting naming b alone, leaving the head where it was, as
+// ActivationWaiting does. Each row then opens the commit by giving b no live process of a lower
+// generation without one of the candidate's, or keeps it waiting:
+//
+//   - b_replacement: b's replacement, of the candidate's generation, file and configuration, beats.
+//   - b_stopped: b's process deletes its row as it stops (EndPolicyReplica).
+//   - b_aged: b's process stops beating and its row ages past its live_for.
+//   - b_other_file: a process at b of generation 2 and another profile file beats, which no head
+//     of the candidate's admits, and the commit still waits at b.
+//
+// A beat also deletes a row aged an hour past its live_for, which a process that died leaves.
+func TestAHigherGenerationWaitsForAProcessOfItAtEveryAddress(t *testing.T) {
+	t.Parallel()
+	replica := func(process, serves string, generation int64, file string) store.PolicyReplica {
+		return store.PolicyReplica{Process: process, Serves: serves, ProfileGeneration: generation, ProfileFileDigest: file, ConfigurationDigest: "configuration", LiveFor: time.Minute}
+	}
+	for _, row := range []string{"b_replacement", "b_stopped", "b_aged", "b_other_file"} {
+		t.Run(row, func(t *testing.T) {
+			t.Parallel()
+			st := storetest.Open(t)
+			ctx := t.Context()
+			start := time.Date(2026, 12, 22, 16, 26, 0, 0, time.UTC)
+			candidate := revisionCandidate(t, 0, "first", true, start, nil)
+			candidate.ProfileGeneration, candidate.ProfileFileDigest = 1, "one"
+			first, err := st.CommitPolicyRevision(ctx, candidate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range []store.PolicyReplica{replica("a-old", "https://a", 1, "one"), replica("b-old", "https://b", 1, "one"), replica("a-new", "https://a", 2, "two")} {
+				if err := st.BeatPolicyReplica(ctx, r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			candidate.Base, candidate.SnapshotDigest, candidate.Started = first.Revision, "second", start.Add(time.Minute)
+			candidate.ProfileGeneration, candidate.ProfileFileDigest = 2, "two"
+			commit := func() (policyrev.Head, error) {
+				t.Helper()
+				committed, err := st.CommitPolicyRevision(ctx, candidate)
+				head, readErr := store.ReadPolicyHead(ctx, st.Pool)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				if err != nil && head.Revision != first.Revision {
+					t.Fatalf("a refused commit left the head at revision %d; want %d", head.Revision, first.Revision)
+				}
+				return committed, err
+			}
+			if _, err := commit(); !errors.Is(err, policyrev.ErrActivationWaiting) || !strings.Contains(err.Error(), "https://b") || strings.Contains(err.Error(), "https://a") {
+				t.Fatalf("commit of generation 2 with b at generation 1 alone = %v; want %v naming b alone", err, policyrev.ErrActivationWaiting)
+			}
+			if waiting, err := st.ActivationWaiting(ctx, 2, "two", "configuration"); err != nil || !reflect.DeepEqual(waiting, []string{"https://b"}) {
+				t.Fatalf("ActivationWaiting = %v, %v; want [https://b]", waiting, err)
+			}
+			switch row {
+			case "b_replacement":
+				err = st.BeatPolicyReplica(ctx, replica("b-new", "https://b", 2, "two"))
+			case "b_stopped":
+				err = st.EndPolicyReplica(ctx, "b-old")
+			case "b_aged":
+				_, err = st.Pool.Exec(ctx, `update policy_replicas set seen_at = seen_at - live_for - interval '1 second' where process = 'b-old'`)
+			case "b_other_file":
+				err = st.BeatPolicyReplica(ctx, replica("b-other", "https://b", 2, "other"))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			committed, err := commit()
+			if row == "b_other_file" {
+				if !errors.Is(err, policyrev.ErrActivationWaiting) {
+					t.Fatalf("commit with b's generation-2 process of another file = %v; want %v", err, policyrev.ErrActivationWaiting)
+				}
+				return
+			}
+			if err != nil || committed.ProfileGeneration != 2 || committed.Revision == first.Revision {
+				t.Fatalf("commit once b has no process behind without one of generation 2 = %+v, %v; want generation 2 committed", committed, err)
+			}
+
+			if _, err := st.Pool.Exec(ctx, `update policy_replicas set seen_at = seen_at - live_for - interval '61 minutes' where process = 'a-old'`); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.BeatPolicyReplica(ctx, replica("a-new", "https://a", 2, "two")); err != nil {
+				t.Fatal(err)
+			}
+			var left int
+			if err := st.Pool.QueryRow(ctx, `select count(*) from policy_replicas where process = 'a-old'`).Scan(&left); err != nil || left != 0 {
+				t.Fatalf("a row aged an hour past its live_for is still there after a beat: %d, %v", left, err)
 			}
 		})
 	}

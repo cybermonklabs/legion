@@ -123,7 +123,9 @@ type valueOutcome struct {
 // line, at its first failure, and the reload that ends it one LoadRecoveredMessage line, as
 // enroll.ServingClock.Run does for its beats, so an outage of any length is two lines and not one
 // for each interval. A reload that fails once ctx has ended, the broker shutting down, is no
-// failed load and writes nothing.
+// failed load and writes nothing. A first load whose commit would activate this process's profile
+// generation while an address still needs a process of it waits on Loader.Activation and then
+// loads again, so a process that activates a generation serves only once the head is its own.
 func NewCurrent(ctx context.Context, loader Loader, every time.Duration) (*Current, error) {
 	return NewCurrentOn(ctx, loader, every, clock.Real())
 }
@@ -148,14 +150,23 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 	// so the two never answer differently. Load and LoadOne run under the writer lock, which SetNow
 	// holds while it changes the clock.
 	c.loader.now = func() time.Time { return c.now() }
-	for attempt := 0; ; attempt++ {
+	// A first load whose commit waits to activate this process's generation loads again once
+	// Activation.Wait answers; only a moved head counts toward the three loads that refuse a start.
+	for moved := 0; ; {
 		err := c.Refresh(ctx)
 		if err == nil {
 			break
 		}
-		if !errors.Is(err, policyrev.ErrHeadMoved) || attempt == 2 {
+		if errors.Is(err, policyrev.ErrActivationWaiting) && loader.Activation != nil {
+			if err := loader.Activation.Wait(ctx, err); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if !errors.Is(err, policyrev.ErrHeadMoved) || moved == 2 {
 			return nil, err
 		}
+		moved++
 	}
 	go func() {
 		ticks := clock.NewTicker(clk, every, false)
@@ -333,6 +344,11 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		set = setOf(c.loader.Profiles, set)
 	}
 	if c.loader.Revisions != nil {
+		if c.base == nil && c.loader.Activation != nil {
+			if err := c.loader.Activation.Announce(ctx); err != nil {
+				return nil, false, err
+			}
+		}
 		set.Head, err = c.commit(ctx, set, head.Revision, now, answered.fresh())
 		if err != nil {
 			return nil, false, err

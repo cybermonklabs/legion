@@ -32,6 +32,23 @@ type Revisions interface {
 	CommitPolicyRevision(context.Context, policyrev.Candidate) (policyrev.Head, error)
 }
 
+// Activation is how a process takes part in activating a profile generation higher than the
+// head's. Two deployments of the broker can serve one database at two addresses and roll on their
+// own schedules, and a process behind a head of a higher generation refuses every decision
+// (requests' fence), so the store commits such a generation only once every address still served
+// at a lower one also has a process of it (policyrev.ErrActivationWaiting): until then the old
+// processes go on deciding under the head they reach.
+type Activation interface {
+	// Announce records that this process can serve its own generation, profile file and
+	// configuration: its first complete load has built a set of them and is about to commit it.
+	// It runs before each commit of the first load, and its error fails that load.
+	Announce(ctx context.Context) error
+	// Wait answers nil once the first load, whose commit answered waiting, the
+	// policyrev.ErrActivationWaiting error, may run again, and an error that refuses the start
+	// otherwise.
+	Wait(ctx context.Context, waiting error) error
+}
+
 // ErrPolicyStale is a process that cannot use the committed head: a partial reread that cannot
 // adopt it after the operation's one catch-up (OneCatchUp), or whose immutable configuration
 // cannot match it; a catch-up that could not reach it (CatchUp); and, in requests, a decision or

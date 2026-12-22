@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -92,8 +93,9 @@ func readPolicyHead(ctx context.Context, q PolicyQueryer, snapshot bool) (policy
 
 // CommitPolicyRevision serializes complete observed snapshots, not provider writes: the commit of
 // policy.Revisions. It locks the singleton even for the first revision, checks immutable
-// activation identity and Base, inserts any new revision and its per-name policy.changed rows,
-// and stamps only this full load's own observation. Any error rolls back all of them. Equal
+// activation identity and Base, holds a candidate of a higher generation than the head's to every
+// serving address (activationWaiting), inserts any new revision and its per-name policy.changed
+// rows, and stamps only this full load's own observation. Any error rolls back all of them. Equal
 // identity creates neither revision nor row. It runs at READ COMMITTED whatever the pool's
 // default: a commit whose lock waited behind another commit reads the head that commit left and
 // answers policyrev.ErrHeadMoved, or commits over it, where REPEATABLE READ would fail the lock
@@ -126,6 +128,16 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Ca
 		}
 		if candidate.Base != head.Revision {
 			return policyrev.ErrHeadMoved
+		}
+		if head.Revision != 0 && candidate.ProfileGeneration > head.ProfileGeneration {
+			waiting, err := activationWaiting(ctx, tx, candidate.ProfileGeneration, candidate.ProfileFileDigest, candidate.ConfigurationDigest)
+			if err != nil {
+				return err
+			}
+			if len(waiting) != 0 {
+				return fmt.Errorf("%w: generation %d over the head's %d waits at %s, which a process of a lower generation still serves and none of this one",
+					policyrev.ErrActivationWaiting, candidate.ProfileGeneration, head.ProfileGeneration, strings.Join(waiting, ", "))
+			}
 		}
 		if candidate.SnapshotDigest != head.SnapshotDigest || head.Revision == 0 {
 			previous := head.Revision
@@ -166,6 +178,63 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Ca
 		return policyrev.Head{}, err
 	}
 	return committed, nil
+}
+
+// PolicyReplica is one broker process's row of policy_replicas (migration 0068): Process, the id
+// it drew at its start; Serves, the address callers reach it at (BROKER_PUBLIC_URL); the profile
+// generation, profile-file digest and configuration digest of its immutable profile file and
+// configuration; and LiveFor, how long after a beat its row still counts.
+type PolicyReplica struct {
+	Process             string
+	Serves              string
+	ProfileGeneration   int64
+	ProfileFileDigest   string
+	ConfigurationDigest string
+	LiveFor             time.Duration
+}
+
+// BeatPolicyReplica writes r's row as of now, by the database's clock, never moving seen_at
+// backward, and deletes each row an hour past its own live_for, which a process that died leaves.
+func (s *Store) BeatPolicyReplica(ctx context.Context, r PolicyReplica) error {
+	_, err := s.Pool.Exec(ctx, `with beat as (
+			insert into policy_replicas (process, serves, profile_generation, profile_file_digest, configuration_digest, seen_at, live_for)
+			values ($1, $2, $3, $4, $5, clock_timestamp(), $6::interval)
+			on conflict (process) do update set
+				seen_at = greatest(policy_replicas.seen_at, excluded.seen_at),
+				live_for = excluded.live_for)
+		delete from policy_replicas where seen_at + live_for < clock_timestamp() - interval '1 hour'`,
+		r.Process, r.Serves, r.ProfileGeneration, r.ProfileFileDigest, r.ConfigurationDigest, r.LiveFor)
+	return err
+}
+
+// EndPolicyReplica deletes process's row: a process that stops counts at its address no longer.
+func (s *Store) EndPolicyReplica(ctx context.Context, process string) error {
+	_, err := s.Pool.Exec(ctx, `delete from policy_replicas where process = $1`, process)
+	return err
+}
+
+// ActivationWaiting is activationWaiting on the store's pool: the addresses a commit of generation,
+// file and configuration would wait at now.
+func (s *Store) ActivationWaiting(ctx context.Context, generation int64, file, configuration string) ([]string, error) {
+	return activationWaiting(ctx, s.Pool, generation, file, configuration)
+}
+
+// activationWaiting answers, in order, each address with a live policy_replicas row of a lower
+// generation than generation and no live row of generation, file and configuration: an address
+// every process of which would be behind a head of that generation it cannot reach, and so would
+// refuse every decision until its own replacement served. A row is live while seen_at + live_for
+// is not past, by the database's clock.
+func activationWaiting(ctx context.Context, q PolicyQueryer, generation int64, file, configuration string) ([]string, error) {
+	var waiting []string
+	err := q.QueryRow(ctx, `select coalesce(array_agg(distinct behind.serves order by behind.serves), '{}')
+		from policy_replicas behind
+		where behind.profile_generation < $1 and behind.seen_at + behind.live_for >= clock_timestamp()
+			and not exists (select from policy_replicas ahead
+				where ahead.serves = behind.serves and ahead.profile_generation = $1
+					and ahead.profile_file_digest = $2 and ahead.configuration_digest = $3
+					and ahead.seen_at + ahead.live_for >= clock_timestamp())`,
+		generation, file, configuration).Scan(&waiting)
+	return waiting, err
 }
 
 type policyFieldChange struct {
