@@ -518,3 +518,30 @@ func TestAMemberMoveHeldBackIsDecidedAgainWhenTheHoldEnds(t *testing.T) {
 		joined(t, pool, target, "the parked tree of "+source)
 	})
 }
+
+// A pass decides again only a move a member's own event committed and something held back: the
+// child beneath a member its parked tree handed over to Legion, as a root of its own, moved no link
+// of its own, so it stays in the parked tree for that tree's later close or re-admission, though
+// its Dispatch parent now stands in a live tree.
+func TestAPassMovesNoMemberWhoseOwnLinkNeverMoved(t *testing.T) {
+	t.Parallel()
+	const source, handed, child = "LEGION-600", "LEGION-601", "LEGION-602"
+	pool := migratedPool(t)
+	admission := quiet(t, 2)
+	root := closedRoot(source, 2)
+	root.Status, root.DispatchStatus = "backlog", "backlog"
+	putIssue(t, pool, root)
+	// The parked tree's close handed this member over: re-admitted as a root of its own.
+	own := treeMember(handed, handed, source, "E1", 3)
+	own.HandedOverFrom = source
+	putIssue(t, pool, own)
+	putIssue(t, pool, treeMember(child, source, handed, "E2", 1))
+	before := snapshot(t, pool, child)
+
+	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
+
+	if got := issue(t, pool, child); got.Tree != source || got.Generation != before[child].Generation {
+		t.Fatalf("%s after the pass stands in the tree of %s at generation %d, want the parked tree of %s at generation %d: no move of its own was held back",
+			child, got.Tree, got.Generation, source, before[child].Generation)
+	}
+}

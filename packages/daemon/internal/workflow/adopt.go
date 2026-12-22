@@ -278,8 +278,7 @@ func owedMoveID(member record.Issue, parent string) string {
 }
 
 // FollowOwedMoves decides again the move of each of members whose record's parent stands in another
-// tree than its own: a parked tree's member, and a closed tree's member whose own link moved
-// (memberMoveOwed).
+// tree than its own and whose own link moved there and was held back (memberMoveOwed).
 func (e *Engine) FollowOwedMoves(ctx context.Context, tx pgx.Tx, members []record.Issue, held func(key string) bool) (bool, error) {
 	byKey := make(map[string]record.Issue, len(members))
 	for _, member := range members {
@@ -351,15 +350,16 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 	if err != nil || parent == nil || parent.Project != member.Project || parent.Tree == member.Tree {
 		return false, err
 	}
-	if !parked {
-		if member.Phase != phase.Admitted || record.OnNextChange(*member) {
-			return false, nil
-		}
-		if !relinked {
-			owed, err := e.store.Processed(ctx, tx, memberMoveOwed, owedMoveID(*member, parentKey))
-			if err != nil || !owed {
-				return false, err
-			}
+	if !parked && (member.Phase != phase.Admitted || record.OnNextChange(*member)) {
+		return false, nil
+	}
+	// With no event of the member's own, only its own link held back moves it: a member left beneath
+	// one its tree handed over or gave up has a parent in another tree and moved nothing. A parked
+	// tree's member follows its parent at its own event.
+	if !relinked && (fact == nil || !parked) {
+		owed, err := e.store.Processed(ctx, tx, memberMoveOwed, owedMoveID(*member, parentKey))
+		if err != nil || !owed {
+			return false, err
 		}
 	}
 	root := parent
