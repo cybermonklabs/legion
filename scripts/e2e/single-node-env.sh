@@ -197,7 +197,7 @@ down)
       echo "single-node-env: ended tmux server pid $spid ($sock)"
     fi
   done < <(tmux_servers)
-  if [ -s "$state/compose/.env" ] && [ -n "$(compose ps -q 2>/dev/null)" ]; then
+  if [ -s "$state/compose/.env" ] && [ -n "$(compose ps -a -q 2>/dev/null)" ]; then
     if compose down --timeout 40 >>"$state/compose/compose.log" 2>&1; then
       echo "single-node-env: stopped and removed the compose services of $(compose_project); their NATS volume is kept"
     else

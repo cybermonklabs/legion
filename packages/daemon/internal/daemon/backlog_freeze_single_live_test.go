@@ -182,7 +182,9 @@ func TestBacklogFreezeSingleNode(t *testing.T) {
 	if realAgents {
 		// Two tasks with no need between them: the implementer's and a tester's alone, each with
 		// its work as its block, so the daemon starts both at once and each real agent takes its
-		// work from its own task.
+		// work from its own task. The tester's claim is seeded mid-launch beside the implementer's,
+		// with no delivery of its own: the boot launches it, and its phase task is q's block.
+		writePrompt(t, r.cfg, r.admitLaunching(issue, claim.RoleTester))
 		seedFreezePlan(t, r, issue, implementer, inTurnTask, backgroundMessage)
 	} else {
 		seedFirstMessagePlan(t, r, issue, implementer)
