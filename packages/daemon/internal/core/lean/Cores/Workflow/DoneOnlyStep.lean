@@ -382,7 +382,7 @@ theorem KeepsDone.moveBack {a x : Stepping} {ti : Nat} {target : Int64} {reason 
     KeepsDone a (moveBack x ti target reason n w) := by
   ok_unfold [Workflow.moveBack]
   repeat' kd_step
-  all_goals exact EnterOK.congr (KeepsDone.fresh_at h hti) rfl rfl rfl
+  all_goals exact EnterOK.congr (KeepsDone.fresh_at h hti) rfl rfl rfl rfl
 
 /-- A move back makes no task done: its refusal writes none, and its move enters the task at an earlier place. -/
 theorem doneOut_backward (s : State) (t : Core.Time) (b : Backward) (hN : (s.tasks.map (·.id)).Nodup) :

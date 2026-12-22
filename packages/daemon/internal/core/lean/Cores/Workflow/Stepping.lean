@@ -87,7 +87,8 @@ def entryRun (runs : List Run) (task : String) (place : Int64) (role : String) :
   let mut found : Run := default
   let mut ran := false
   for run in runs do
-    if run.task == task && run.place == place && run.role == role && (!ran || run.entry > found.entry) then
+    if run.auxiliaryRead.isNone && run.task == task && run.place == place && run.role == role &&
+        (!ran || run.entry > found.entry) then
       found := run
       ran := true
   return (found, ran)
@@ -98,7 +99,7 @@ def roleEntryRun (runs : List Run) (role : String) : Run × Bool := Id.run do
   let mut found : Run := default
   let mut ran := false
   for run in runs do
-    if run.role == role &&
+    if run.auxiliaryRead.isNone && run.role == role &&
         (!ran || ((compare run.entry found.entry).then <| (compare run.task found.task).then
           (compare run.place found.place)) == .gt) then
       found := run
@@ -130,7 +131,7 @@ def supersedingEntry (owed : List Owed) (task : String) (place : Int64) (role : 
   Id.run do
   let mut high := entry
   for o in owed do
-    if o.task == task && o.place == place && o.role == role && o.entry > high then
+    if !o.auxiliary && o.task == task && o.place == place && o.role == role && o.entry > high then
       high := o.entry
   return high
 
@@ -261,12 +262,16 @@ def terminalChildPhase (p : Phase) : Bool := p == Retro || p == Merging
 def terminalChildWait (s : State) (t : Task) : Bool :=
   t.state == TaskAwaitingChildren && s.childrenWait.owner == t.id && terminalChildPhase s.childrenWait.start
 
+/-- `workflow.owesMerger` (`merger.go:29–31` at `3e34672a`). -/
+def owesMerger (s : State) (task : String) : Bool :=
+  s.mergerOwed.any (fun d => d.task == task)
+
 def leftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Bool := Id.run do
   if terminalChildWait s t then
     return r.role == Reviewer && entry.place == stepCount t && entry.place + 1 == t.«at» &&
       ranUnreported row entry r.claim
   let «at» := stoodAt t
-  if r.role == Merger && «at» == Verifying && s.mergerOwed then
+  if r.role == Merger && («at» == Verifying || «at» == Done) && owesMerger s t.id then
     return ranUnreported row entry r.claim
   if «at» == Admitted then
     return false
@@ -275,18 +280,18 @@ def leftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
     return false
   return ranUnreported row entry r.claim
 
+def exactReportRun (runs : List Run) (r : Report) : Option Run :=
+  if r.entry <= 0 || r.claim == "" then none
+  else runs.find? (fun run => run.claim == r.claim && run.role == r.role && run.entry == r.entry)
+
 def reportedRun (s : State) (r : Report) : Run × Bool := Id.run do
-  if r.claim == "" then
-    return (default, false)
+  if r.claim == "" then return (default, false)
+  if let some run := exactReportRun s.runs r then
+    if run.auxiliaryRead.isNone then return (run, true)
   let mut found : Option Run := none
   for run in s.runs do
-    if run.claim == r.claim && run.role == r.role && run.entry == r.entry && r.entry > 0 then
+    if run.auxiliaryRead.isNone && run.claim == r.claim && found.all (fun f => run.entry > f.entry) then
       found := some run
-      break
-  if found.isNone then
-    for run in s.runs do
-      if run.claim == r.claim && found.all (fun f => run.entry > f.entry) then
-        found := some run
   match found with
   | none => return (default, false)
   | some run => return (run, true)
@@ -391,7 +396,7 @@ def owe (st : Stepping) (kind : EffectKind) (o : Owe) : Stepping :=
     «open» := { kind := ObligationStep, subject := subjectOf st.s.issue o.task o.place o.role o.entry,
                 episode := id, owner := st.s.owner, workLimit := Core.DeliverBound, «until» := 0 } }
   { st with s.owed := st.s.owed ++ [{ effect := id, claim := o.claim, task := o.task, place := o.place,
-                                      role := o.role, entry := o.entry }] }
+                                      role := o.role, entry := o.entry, auxiliary := o.auxiliaryRead.isSome }] }
 
 def closeOwed (st : Stepping) («match» : Owed → Bool) (outcome : Core.Outcome) : Stepping := Id.run do
   let mut st := st
