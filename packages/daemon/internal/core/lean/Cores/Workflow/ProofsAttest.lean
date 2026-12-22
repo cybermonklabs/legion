@@ -332,14 +332,8 @@ theorem returnAttested_tells (st : Stepping) (t : Task) (l : List String) :
 
 /-- `forgetRunningAgent` changes only the running agents. -/
 theorem forgetRunningAgent_eq (q : Stepping) (task : String) :
-    ∃ ra, forgetRunningAgent q task = { q with s.runningAgents := ra } := by
-  unfold forgetRunningAgent
-  split
-  · exact ⟨q.s.runningAgents, rfl⟩
-  · dsimp only
-    split
-    · exact ⟨_, rfl⟩
-    · exact ⟨q.s.runningAgents, rfl⟩
+    ∃ ra, forgetRunningAgent q task = { q with s.runningAgents := ra } :=
+  ⟨leftAgents q.s task, rfl⟩
 
 /-- The starts `waitAttestation` withdraws: those owed at the task's place and role. -/
 abbrev waitMatch (t : Task) : Owed → Bool :=

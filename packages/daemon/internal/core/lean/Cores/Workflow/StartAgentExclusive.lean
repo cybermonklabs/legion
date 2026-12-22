@@ -89,12 +89,12 @@ def Occupies (a : AgentOccupant) (i : AgentIdentity) : Prop := a.agent = i.plann
 instance (a : AgentOccupant) (i : AgentIdentity) : Decidable (Occupies a i) := by unfold Occupies; infer_instance
 
 /-- The loader's contract on the state (`corerun/workflowcore/load.go:99-107`, `record/store.go:1212`): the running
-agents are known, one occupant per task in ascending task order, and every live start that reserves an agent has an
-occupant of its task, not held by its children, holding the agent that start runs as. -/
+agents are known and ordered by task and place, with one occupant per pair. Every live primary start that reserves
+an agent has an occupant at its own place, not held by its children, holding the agent that start runs as. -/
 def RunningSnapshot (s : State) : Prop :=
-  s.runningAgentsKnown = true ∧ s.runningAgents.Pairwise (fun a b => a.task < b.task) ∧
+  s.runningAgentsKnown = true ∧ s.runningAgents.Pairwise OccupantBefore ∧
     ∀ t ∈ s.tasks, LiveTask s t → Reserves s t →
-      ∃ a ∈ s.runningAgents, a.task = t.id ∧ a.childrenHeld = false ∧ Occupies a (agentOf s t)
+      ∃ a ∈ s.runningAgents, a.task = t.id ∧ a.place = t.«at» ∧ a.childrenHeld = false ∧ Occupies a (agentOf s t)
 
 instance (s : State) : Decidable (RunningSnapshot s) := by unfold RunningSnapshot; infer_instance
 
@@ -103,33 +103,62 @@ def LiveId (s : State) (id : String) : Prop := ∃ t ∈ s.tasks, t.id = id ∧ 
 
 instance (s : State) (id : String) : Decidable (LiveId s id) := by unfold LiveId; infer_instance
 
-/-- The occupants of live starts are apart: two of distinct tasks, neither held by its children, share no agent. -/
+/-- That exact place is a live primary reservation or an active repair, as read by `pods.RunningColumn`. -/
+def LiveOccupant (s : State) (a : AgentOccupant) : Prop :=
+  ∃ t ∈ s.tasks, t.id = a.task ∧
+    ((a.place = t.«at» ∧ LiveTask s t ∧ Reserves s t) ∨ CIFix.runsAt t.ciFix a.place 0 = true)
+
+instance (s : State) (a : AgentOccupant) : Decidable (LiveOccupant s a) := by unfold LiveOccupant; infer_instance
+
+def OccupantKey (a : AgentOccupant) : String × Int64 := (a.task, a.place)
+
+/-- Distinct occupied places of live starts, including repairs, never share an agent. -/
 def OccupantsApart (s : State) : Prop :=
-  ∀ a ∈ s.runningAgents, ∀ b ∈ s.runningAgents, a.task ≠ b.task → a.childrenHeld = false →
-    b.childrenHeld = false → LiveId s a.task → LiveId s b.task →
+  ∀ a ∈ s.runningAgents, ∀ b ∈ s.runningAgents, OccupantKey a ≠ OccupantKey b →
+    a.childrenHeld = false → b.childrenHeld = false → LiveOccupant s a → LiveOccupant s b →
       agentsMatch ⟨a.agent, a.claimAgent⟩ ⟨b.agent, b.claimAgent⟩ = false
 
 instance (s : State) : Decidable (OccupantsApart s) := by unfold OccupantsApart; infer_instance
 
-/-- The occupants of live starts are apart, but for pairs with the task `x`: at a hand-off the record already lists
-the handed task as a running step (`RunningColumn` reads a task at its step whose `step_wait` is empty), before the
-core decides whether it starts or waits, so its occupant is not yet a decided start. -/
-def OccupantsApartBut (s : State) (x : String) : Prop :=
-  ∀ a ∈ s.runningAgents, ∀ b ∈ s.runningAgents, a.task ≠ b.task → a.task ≠ x → b.task ≠ x →
-    a.childrenHeld = false → b.childrenHeld = false → LiveId s a.task → LiveId s b.task →
+/-- Does the loader list a live repair at this occupant's key? -/
+def RepairOccupant (s : State) (a : AgentOccupant) : Prop :=
+  ∃ t ∈ s.tasks, t.id = a.task ∧ CIFix.runsAt t.ciFix a.place 0 = true
+
+instance (s : State) (a : AgentOccupant) : Decidable (RepairOccupant s a) := by unfold RepairOccupant; infer_instance
+
+theorem RepairOccupant.live {s : State} {a : AgentOccupant} (h : RepairOccupant s a) : LiveOccupant s a := by
+  obtain ⟨t, ht, hi, hf⟩ := h
+  exact ⟨t, ht, hi, Or.inr hf⟩
+
+theorem keyNe_of_taskNe {a : AgentOccupant} {task : String} {place : Int64} (h : a.task ≠ task) :
+    OccupantKey a ≠ (task, place) := fun e => h (congrArg Prod.fst e)
+
+/-- At hand-off, exempt the provisional primary at the handed place, never an active repair there. -/
+def OccupantsApartBut (s : State) (task : String) (place : Int64) : Prop :=
+  ∀ a ∈ s.runningAgents, ∀ b ∈ s.runningAgents, OccupantKey a ≠ OccupantKey b →
+    (OccupantKey a ≠ (task, place) ∨ RepairOccupant s a) →
+    (OccupantKey b ≠ (task, place) ∨ RepairOccupant s b) →
+    a.childrenHeld = false → b.childrenHeld = false → LiveOccupant s a → LiveOccupant s b →
       agentsMatch ⟨a.agent, a.claimAgent⟩ ⟨b.agent, b.claimAgent⟩ = false
 
-instance (s : State) (x : String) : Decidable (OccupantsApartBut s x) := by unfold OccupantsApartBut; infer_instance
+instance (s : State) (task : String) (place : Int64) : Decidable (OccupantsApartBut s task place) := by
+  unfold OccupantsApartBut
+  infer_instance
 
-theorem apartBut_of {s : State} (h : OccupantsApart s) (x : String) : OccupantsApartBut s x :=
+theorem apartBut_of {s : State} (h : OccupantsApart s) (task : String) (place : Int64) :
+    OccupantsApartBut s task place :=
   fun a ha b hb hab _ _ hac hbc hla hlb => h a ha b hb hab hac hbc hla hlb
 
 /-- Over a whole snapshot, occupants apart are live starts apart. -/
 theorem oneLiveStart_of {s : State} (h1 : RunningSnapshot s) (h2 : OccupantsApart s) : OneLiveStartPerAgent s := by
   intro t ht u hu hne hlt hrt hlu hru
-  obtain ⟨a, ha, hat, hac, hap, hac'⟩ := h1.2.2 t ht hlt hrt
-  obtain ⟨b, hb, hbt, hbc, hbp, hbc'⟩ := h1.2.2 u hu hlu hru
-  have h := h2 a ha b hb (by rw [hat, hbt]; exact hne) hac hbc ⟨t, ht, hat.symm, hlt, hrt⟩ ⟨u, hu, hbt.symm, hlu, hru⟩
+  obtain ⟨a, ha, hat, haplace, hac, hap, hac'⟩ := h1.2.2 t ht hlt hrt
+  obtain ⟨b, hb, hbt, hbplace, hbc, hbp, hbc'⟩ := h1.2.2 u hu hlu hru
+  have keyNe : OccupantKey a ≠ OccupantKey b := by
+    intro h
+    exact hne (hat.symm.trans ((congrArg Prod.fst h).trans hbt))
+  have h := h2 a ha b hb keyNe hac hbc ⟨t, ht, hat.symm, Or.inl ⟨haplace, hlt, hrt⟩⟩
+    ⟨u, hu, hbt.symm, Or.inl ⟨hbplace, hlu, hru⟩⟩
   simp only [agentsMatch] at h ⊢
   rw [← hap, ← hac', ← hbp, ← hbc']
   exact h
@@ -148,47 +177,19 @@ theorem agentsMatch_comm (a b : AgentIdentity) : agentsMatch a b = agentsMatch b
   · exact Or.inl ⟨h2 ▸ h1, h2.symm⟩
   · exact Or.inr ⟨h2 ▸ h1, h2.symm⟩
 
-/-- The comparator `rememberRunningAgent` puts occupants in order with. -/
-abbrev byTask : AgentOccupant → AgentOccupant → Ordering := fun a b => compare a.task b.task
+/-- The comparison `rememberRunningAgent` uses for the task/place key. -/
+abbrev byTask := compareOccupants
 
-theorem byTask_eq {a b : AgentOccupant} : byTask a b = .eq ↔ a.task = b.task := by
-  simp only [byTask, Std.compare_eq_iff_eq]
+theorem byTask_eq {a b : AgentOccupant} : byTask a b = .eq ↔ (a.task, a.place) = (b.task, b.place) :=
+  compareOccupants_eq
 
-/-- In a list in strictly ascending task order, an occupant is named by its task. -/
-theorem unique_of_pairwise {l : List AgentOccupant} (hl : l.Pairwise (fun a b => a.task < b.task))
-    {x y : AgentOccupant} (hx : x ∈ l) (hy : y ∈ l) (h : x.task = y.task) : x = y := by
-  induction l with
-  | nil => simp at hx
-  | cons c l ih =>
-    rw [List.pairwise_cons] at hl
-    rcases List.mem_cons.1 hx with rfl | hx' <;> rcases List.mem_cons.1 hy with rfl | hy'
-    · rfl
-    · exact absurd (h ▸ hl.1 y hy') (String.lt_irrefl _)
-    · exact absurd (h ▸ hl.1 x hx') (String.lt_irrefl _)
-    · exact ih hl.2 hx' hy'
+theorem put_pairwise_task {l : List AgentOccupant} (hl : l.Pairwise OccupantBefore)
+    (v : AgentOccupant) : (put l v byTask).Pairwise OccupantBefore :=
+  put_occupants_pairwise hl v
 
-theorem put_pairwise_task {l : List AgentOccupant} (hl : l.Pairwise (fun a b => a.task < b.task))
-    (v : AgentOccupant) : (put l v byTask).Pairwise (fun a b => a.task < b.task) := by
-  refine put_pairwise (R := fun a b : AgentOccupant => a.task < b.task) ?_ ?_ ?_ ?_ hl v
-  · intro a b
-    exact string_compare_lt a.task b.task
-  · intro a b c hab hbc
-    exact String.lt_trans hab hbc
-  · intro a b hlt hne
-    have hlt' : compare a.task b.task ≠ .lt := hlt
-    have hne' : compare a.task b.task ≠ .eq := hne
-    have hgt : compare a.task b.task = .gt := by
-      cases h : compare a.task b.task
-      · exact absurd h hlt'
-      · exact absurd h hne'
-      · rfl
-    exact (string_compare_gt a.task b.task).1 hgt
-  · intro a b h c
-    have hab : a.task = b.task := byTask_eq.1 h
-    exact ⟨fun hc => hab ▸ hc, fun hc => hab ▸ hc⟩
-
-/-- `put` keeps every occupant of another task. -/
-theorem mem_put_of_ne {l : List AgentOccupant} {v x : AgentOccupant} (hx : x ∈ l) (hne : x.task ≠ v.task) :
+/-- `put` keeps every occupant at a different task/place key. -/
+theorem mem_put_of_key_ne {l : List AgentOccupant} {v x : AgentOccupant} (hx : x ∈ l)
+    (hne : (x.task, x.place) ≠ (v.task, v.place)) :
     x ∈ put l v byTask := by
   unfold put
   rcases hb : binarySearchFunc l v byTask with ⟨i, found⟩
@@ -208,10 +209,14 @@ theorem mem_put_of_ne {l : List AgentOccupant} {v x : AgentOccupant} (hx : x ∈
     · subst hji
       exfalso
       apply hne
-      have := byTask_eq.1 heq
-      rwa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some] at this
+      have ht := byTask_eq.1 heq
+      rwa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some] at ht
     · rw [List.mem_iff_getElem]
       exact ⟨j, by simpa using hj, by rw [List.getElem_set_ne (Ne.symm hji)]⟩
+
+theorem mem_put_of_ne {l : List AgentOccupant} {v x : AgentOccupant} (hx : x ∈ l) (hne : x.task ≠ v.task) :
+    x ∈ put l v byTask :=
+  mem_put_of_key_ne hx (fun h => hne (congrArg Prod.fst h))
 
 /-- `put` changes the first occupant a test finds only where the test holds of the put occupant or of one of its
 task. -/
@@ -231,66 +236,52 @@ theorem find?_put {l : List AgentOccupant} {v : AgentOccupant} {p : AgentOccupan
     obtain ⟨hi, heq⟩ := hf rfl
     have hli : p l[i] = false := by
       apply hp
-      have := byTask_eq.1 heq
-      rwa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some] at this
+      have ht := (congrArg Prod.fst (byTask_eq.1 heq))
+      rwa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some] at ht
     rw [List.set_eq_take_append_cons_drop, if_pos hi]
     conv => rhs; rw [← List.take_append_drop i l, List.drop_eq_getElem_cons hi]
     rw [List.find?_append, List.find?_append, List.find?_cons, List.find?_cons, hv, hli]
 
-/-- The first occupant a test finds in a list in task order, where the test holds of `v` and only of occupants of
-`v`'s task, is `v`. -/
-theorem find?_unique {l : List AgentOccupant} (hl : l.Pairwise (fun a b => a.task < b.task)) {v : AgentOccupant}
-    (hv : v ∈ l) {p : AgentOccupant → Bool} (hpv : p v = true) (hp : ∀ x, p x = true → x.task = v.task) :
+/-- The first occupant a test finds is `v` when the test is true only at `v`'s task and place. -/
+theorem find?_unique {l : List AgentOccupant} (hl : l.Pairwise OccupantBefore) {v : AgentOccupant}
+    (hv : v ∈ l) {p : AgentOccupant → Bool} (hpv : p v = true)
+    (hp : ∀ x, p x = true → (x.task, x.place) = (v.task, v.place)) :
     l.find? p = some v := by
   rcases h : l.find? p with _ | y
   · exact absurd hpv (by simpa using List.find?_eq_none.1 h v hv)
   · have hy := List.mem_of_find?_eq_some h
     have hpy := List.find?_some h
-    rw [unique_of_pairwise hl hy hv (hp y hpy)]
-
-/-- The list `forgetRunningAgent` leaves: the first occupant of the task taken out. -/
-def forgotten (l : List AgentOccupant) (task : String) : List AgentOccupant :=
-  let (i, found) := taskIndex (l.map fun a => { (default : Task) with id := a.task }) task
-  if found then l.take i ++ l.drop (i + 1) else l
+    rw [occupant_unique hl hy hv (hp y hpy)]
 
 theorem forget_runningAgents (q : Stepping) (task : String) (hk : q.s.runningAgentsKnown = true) :
-    (forgetRunningAgent q task).s.runningAgents = forgotten q.s.runningAgents task := by
-  unfold forgetRunningAgent forgotten
-  simp only [hk, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-  split <;> rfl
+    (forgetRunningAgent q task).s.runningAgents = forgotten q.s.runningAgents task (taskFix q.s task) := by
+  simp [forgetRunningAgent, leftAgents, hk]
 
-/-- What `forgotten` takes out is an occupant of the task: its index names one. -/
-theorem forgotten_cases (l : List AgentOccupant) (task : String) :
-    forgotten l task = l ∨
-      ∃ i, ∃ hi : i < l.length, l[i].task = task ∧ forgotten l task = l.take i ++ l.drop (i + 1) := by
+/-- `forgotten` removes only a matching task's non-repair occupant. -/
+theorem forgotten_cases (l : List AgentOccupant) (task : String) (fix : Option CIFix) :
+    forgotten l task fix = l ∨
+      ∃ i, ∃ hi : i < l.length, l[i].task = task ∧ forgotten l task fix = l.take i ++ l.drop (i + 1) := by
   unfold forgotten
-  generalize hti : taskIndex (l.map fun a => { (default : Task) with id := a.task }) task = r
-  obtain ⟨i, found⟩ := r
-  cases found
-  · exact Or.inl rfl
-  · right
-    have h := C5Frames.taskIndex_found (show (taskIndex (l.map fun a => { (default : Task) with id := a.task })
-      task).2 = true by rw [hti])
-    rw [hti] at h
-    obtain ⟨hlt, -, hid⟩ := h
-    simp only [List.length_map] at hlt
-    refine ⟨i, hlt, ?_, rfl⟩
-    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by simpa using hlt), Option.getD_some,
-      List.getElem_map] at hid
-    exact hid
+  cases h : l.findIdx? (forgettableOccupant fix task) with
+  | none => exact Or.inl rfl
+  | some i =>
+    obtain ⟨hi, hp, -⟩ := List.findIdx?_eq_some_iff_getElem.mp h
+    simp only [forgettableOccupant, Bool.and_eq_true, beq_iff_eq] at hp
+    exact Or.inr ⟨i, hi, hp.1, List.eraseIdx_eq_take_drop_succ l i⟩
 
-theorem forgotten_sublist (l : List AgentOccupant) (task : String) : (forgotten l task).Sublist l := by
-  rcases forgotten_cases l task with h | ⟨i, hi, -, h⟩
+theorem forgotten_sublist (l : List AgentOccupant) (task : String) (fix : Option CIFix) :
+    (forgotten l task fix).Sublist l := by
+  rcases forgotten_cases l task fix with h | ⟨i, hi, -, h⟩
   · rw [h]; exact List.Sublist.refl l
   · rw [h, ← List.eraseIdx_eq_take_drop_succ]
     exact List.eraseIdx_sublist l i
 
-theorem mem_forgotten {l : List AgentOccupant} {task : String} {x : AgentOccupant} (h : x ∈ forgotten l task) :
-    x ∈ l := (forgotten_sublist l task).subset h
+theorem mem_forgotten {l : List AgentOccupant} {task : String} {fix : Option CIFix} {x : AgentOccupant}
+    (h : x ∈ forgotten l task fix) : x ∈ l := (forgotten_sublist l task fix).subset h
 
-theorem mem_forgotten_of_ne {l : List AgentOccupant} {task : String} {x : AgentOccupant} (hx : x ∈ l)
-    (hne : x.task ≠ task) : x ∈ forgotten l task := by
-  rcases forgotten_cases l task with h | ⟨i, hi, hit, h⟩
+theorem mem_forgotten_of_ne {l : List AgentOccupant} {task : String} {fix : Option CIFix} {x : AgentOccupant} (hx : x ∈ l)
+    (hne : x.task ≠ task) : x ∈ forgotten l task fix := by
+  rcases forgotten_cases l task fix with h | ⟨i, hi, hit, h⟩
   · rw [h]; exact hx
   · rw [h]
     obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.1 hx
@@ -305,9 +296,9 @@ theorem mem_forgotten_of_ne {l : List AgentOccupant} {task : String} {x : AgentO
         subst this
         exact absurd hit hne
 
-theorem find?_forgotten {l : List AgentOccupant} {task : String} {p : AgentOccupant → Bool}
-    (hp : ∀ x, x.task = task → p x = false) : (forgotten l task).find? p = l.find? p := by
-  rcases forgotten_cases l task with h | ⟨i, hi, hit, h⟩
+theorem find?_forgotten {l : List AgentOccupant} {task : String} {fix : Option CIFix} {p : AgentOccupant → Bool}
+    (hp : ∀ x, x.task = task → p x = false) : (forgotten l task fix).find? p = l.find? p := by
+  rcases forgotten_cases l task fix with h | ⟨i, hi, hit, h⟩
   · rw [h]
   · rw [h]
     conv => rhs; rw [← List.take_append_drop i l, List.drop_eq_getElem_cons hi]
@@ -337,7 +328,7 @@ theorem held_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step
     (hT : AwaitAgentRepeat.Takes s start ti step) (hk : s.runningAgentsKnown = true) :
     let t := s.tasks.getD ti default
     (AwaitAgentRepeat.held s at_ start ti step since).s.tasks = s.tasks.set ti { t with wait := WaitAgent } ∧
-    (AwaitAgentRepeat.held s at_ start ti step since).s.runningAgents = forgotten s.runningAgents t.id ∧
+    (AwaitAgentRepeat.held s at_ start ti step since).s.runningAgents = forgotten s.runningAgents t.id (taskFix s t.id) ∧
     (AwaitAgentRepeat.held s at_ start ti step since).s.runningAgentsKnown = s.runningAgentsKnown ∧
     (AwaitAgentRepeat.held s at_ start ti step since).s.ownArchitect = s.ownArchitect ∧
     (AwaitAgentRepeat.held s at_ start ti step since).s.owed =
@@ -474,22 +465,21 @@ theorem owes_merge_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat)
 
 /-! ## A free hand-off reads every occupant -/
 
-/-- Where the busy read of a start finds the agent free, no occupant of another task, not held by its children,
-holds that agent. -/
+/-- The free decision rules out sharing an agent with any other occupied place, including another place of the task. -/
 theorem free_apart {s : State} {t : Task} {step : LineStep} {claim : String} {i : AgentIdentity}
     (hk : s.runningAgentsKnown = true) (hid : t.id ≠ "") (hc : claim ≠ "") (hm : step.phase ≠ Merging)
     (ho : step.owner = false) (hf : agentBusyUnder s t step claim i = false) :
-    ∀ b ∈ s.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
+    ∀ b ∈ s.runningAgents, (b.task ≠ t.id ∨ b.place ≠ t.«at») → b.childrenHeld = false →
       agentsMatch i ⟨b.agent, b.claimAgent⟩ = false := by
   intro b hb hbt hbc
   cases hm' : agentsMatch i ⟨b.agent, b.claimAgent⟩
   · rfl
   · exfalso
-    have hR : RunsUnder s t.id i := by
+    have hR : RunsUnder s t.id t.«at» i := by
       unfold RunsUnder
       rw [if_pos hk]
       exact ⟨b, hb, hbt, hbc, (sameAgent_iff _ _).2 hm'⟩
-    have hB : AgentBusyUnder s t step claim i := ⟨hid, hc, hm, ho, Or.inl hR⟩
+    have hB : AgentBusyUnder s t step claim i := ⟨hid, hc, hm, ho, Or.inl (Or.inr hR)⟩
     rw [(agentBusyUnder_iff s t step claim i).1 hB] at hf
     exact Bool.noConfusion hf
 
@@ -559,7 +549,7 @@ theorem startIdentity_claim_ne (s : State) (t : Task) (step : LineStep) {claim :
 /-- The busy answer keeps the contract and the occupants apart. -/
 theorem held_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep) (since : Core.Time)
     (hd : C5Frames.DistinctTasks s) (hT : AwaitAgentRepeat.Takes s start ti step) (hsnap : RunningSnapshot s)
-    (hap : OccupantsApartBut s start.task) :
+    (hap : OccupantsApartBut s start.task start.place) :
     RunningSnapshot (AwaitAgentRepeat.held s at_ start ti step since).s ∧ OccupantsApart (AwaitAgentRepeat.held s at_ start ti step since).s := by
   obtain ⟨hk, hsorted, hcov⟩ := hsnap
   have hti : ti < s.tasks.length := by
@@ -622,29 +612,39 @@ theorem held_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
     rw [claimOf_frame harch, hkk, hra, find?_forgotten (fun x hx => by
       have h0 : (x.task == u.id) = false := by rw [hx]; simpa using Ne.symm hut
       simp only [h0, Bool.false_and])]
-  refine ⟨⟨by rw [hkk]; exact hk, by rw [hra]; exact hsorted.sublist (forgotten_sublist _ _), ?_⟩, ?_⟩
+  refine ⟨⟨by rw [hkk]; exact hk, by rw [hra]; exact hsorted.sublist (forgotten_sublist _ _ _), ?_⟩, ?_⟩
   · intro u hu hlu hru
     by_cases hut : u.id = (s.tasks.getD ti default).id
     · exact absurd hlu (hwait u hu hut)
-    · obtain ⟨a, ha, hat, hac, hao⟩ := hcov u (hother u hu hut) ((hlive u hut).1 hlu) ((hres u).1 hru)
-      refine ⟨a, ?_, hat, hac, ?_⟩
+    · obtain ⟨a, ha, hat, haplace, hac, hao⟩ := hcov u (hother u hu hut) ((hlive u hut).1 hlu) ((hres u).1 hru)
+      refine ⟨a, ?_, hat, haplace, hac, ?_⟩
       · rw [hra]; exact mem_forgotten_of_ne ha (by rw [hat]; exact hut)
       · rw [hagent u hut]; exact hao
   · intro a ha b hb hab hac hbc hla hlb
     rw [hra] at ha hb
-    have back : ∀ x, LiveId S x → LiveId s x ∧ x ≠ start.task := by
-      rintro x ⟨u, hu, hux, hlu, hru⟩
-      have hut : u.id ≠ (s.tasks.getD ti default).id := fun h => hwait u hu h hlu
-      refine ⟨⟨u, hother u hu hut, hux, (hlive u hut).1 hlu, (hres u).1 hru⟩, ?_⟩
-      rw [← hux, ← hidT]
-      exact hut
-    exact hap a (mem_forgotten ha) b (mem_forgotten hb) hab (back _ hla).2 (back _ hlb).2 hac hbc (back _ hla).1
-      (back _ hlb).1
+    have back : ∀ a, LiveOccupant S a →
+        LiveOccupant s a ∧ (OccupantKey a ≠ (start.task, start.place) ∨ RepairOccupant s a) := by
+      rintro a ⟨u, hu, hux, ⟨hp, hlu, hru⟩ | hfix⟩
+      · have hut : u.id ≠ (s.tasks.getD ti default).id := fun h => hwait u hu h hlu
+        exact ⟨⟨u, hother u hu hut, hux, Or.inl ⟨hp, (hlive u hut).1 hlu, (hres u).1 hru⟩⟩,
+          Or.inl (fun he => hut (hux.trans ((congrArg Prod.fst he).trans hidT.symm)))⟩
+      · have hRepair : RepairOccupant s a := by
+          rw [htasks] at hu
+          rcases set_cases hd hti hu with rfl | ⟨hu', -⟩
+          · have hold : s.tasks.getD ti default ∈ s.tasks := by
+              rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hti, Option.getD_some]
+              exact List.getElem_mem _
+            exact ⟨_, hold, hux, hfix⟩
+          · exact ⟨u, hu', hux, hfix⟩
+        obtain ⟨u', hu', hi, hf⟩ := hRepair
+        exact ⟨⟨u', hu', hi, Or.inr hf⟩, Or.inr ⟨u', hu', hi, hf⟩⟩
+    exact hap a (mem_forgotten ha) b (mem_forgotten hb) hab (back a hla).2 (back b hlb).2 hac hbc
+      (back a hla).1 (back b hlb).1
 
 /-- The free answer keeps the contract and the occupants apart. -/
 theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
     (hd : C5Frames.DistinctTasks s) (hT : AwaitAgentRepeat.Takes s start ti step) (hF : AwaitAgentRepeat.Free s start ti step)
-    (hm : step.phase ≠ Merging) (hsnap : RunningSnapshot s) (hap : OccupantsApartBut s start.task) :
+    (hm : step.phase ≠ Merging) (hsnap : RunningSnapshot s) (hap : OccupantsApartBut s start.task start.place) :
     RunningSnapshot (AwaitAgentRepeat.owes s at_ start ti step).s ∧ OccupantsApart (AwaitAgentRepeat.owes s at_ start ti step).s := by
   obtain ⟨hk, hsorted, hcov⟩ := hsnap
   have hti : ti < s.tasks.length := by
@@ -689,11 +689,17 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
     intro u
     unfold Reserves
     rw [claimOf_frame harch]
-  have hliveId : ∀ x, x ≠ t.id → LiveId S x → LiveId s x := by
-    rintro x hx ⟨u, hu, hux, hlu, hru⟩
-    rw [htasks] at hu
-    have hut : u.id ≠ t.id := hux ▸ hx
-    exact ⟨u, hu, hux, (hlive u hut).1 hlu, (hres u).1 hru⟩
+  have back : ∀ a, LiveOccupant S a → (a.task ≠ t.id ∨ RepairOccupant S a) →
+      LiveOccupant s a ∧ (OccupantKey a ≠ (start.task, start.place) ∨ RepairOccupant s a) := by
+    intro a h hcase
+    rcases hcase with hne | hfix
+    · obtain ⟨u, hu, hi, hLive⟩ := h
+      rw [htasks] at hu
+      exact ⟨⟨u, hu, hi, hLive.elim
+        (fun ⟨hp, hl, hr⟩ => Or.inl ⟨hp, (hlive u (hi ▸ hne)).1 hl, (hres u).1 hr⟩) Or.inr⟩,
+        Or.inl (keyNe_of_taskNe (hidT ▸ hne))⟩
+    · have hf : RepairOccupant s a := by rwa [RepairOccupant, htasks] at hfix
+      exact ⟨hf.live, Or.inr hf⟩
   rw [hk] at hra
   by_cases hg : (t.id == "" || start.claim == "" || step.owner) = true
   · -- the step reserves no agent: no occupant is recorded
@@ -713,30 +719,31 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
       rw [htasks] at hu
       by_cases hut : u.id = t.id
       · exact absurd (hsame u hu hut ▸ hru) hnores
-      · obtain ⟨a, ha, hat, hac, hao⟩ := hcov u hu ((hlive u hut).1 hlu) ((hres u).1 hru)
-        exact ⟨a, by rw [hra]; exact ha, hat, hac, by rw [hagent u]; exact hao⟩
+      · obtain ⟨a, ha, hat, haplace, hac, hao⟩ := hcov u hu ((hlive u hut).1 hlu) ((hres u).1 hru)
+        exact ⟨a, by rw [hra]; exact ha, hat, haplace, hac, by rw [hagent u]; exact hao⟩
     · intro a ha b hb hab hac hbc hla hlb
       rw [hra] at ha hb
-      have back : ∀ x, LiveId S x → LiveId s x ∧ x ≠ start.task := by
-        intro x hx
-        by_cases hxt : x = t.id
-        · exfalso
-          obtain ⟨u, hu, hux, -, hru⟩ := hx
+      have hback : ∀ a, LiveOccupant S a → (a.task ≠ t.id ∨ RepairOccupant S a) := by
+        rintro a ⟨u, hu, hi, ⟨-, -, hr⟩ | hf⟩
+        · left
+          intro he
           rw [htasks] at hu
-          exact hnores (hsame u hu (hux.trans hxt) ▸ hru)
-        · exact ⟨hliveId x hxt hx, hidT ▸ hxt⟩
-      exact hap a ha b hb hab (back _ hla).2 (back _ hlb).2 hac hbc (back _ hla).1 (back _ hlb).1
+          exact hnores (hsame u hu (hi.trans he) ▸ hr)
+        · exact Or.inr ⟨u, hu, hi, hf⟩
+      have ha' := back a hla (hback a hla)
+      have hb' := back b hlb (hback b hlb)
+      exact hap a ha b hb hab ha'.2 hb'.2 hac hbc ha'.1 hb'.1
   · -- the occupant is recorded
     simp only [Bool.not_true, Bool.false_or, hg, Bool.false_eq_true, ↓reduceIte] at hra
     simp only [Bool.or_eq_true, beq_iff_eq, not_or] at hg
     obtain ⟨⟨hid, hc⟩, ho⟩ := hg
     have ho' : step.owner = false := by simpa using ho
-    have hsorted' : S.runningAgents.Pairwise (fun a b => a.task < b.task) := by
+    have hsorted' : S.runningAgents.Pairwise OccupantBefore := by
       rw [hra]; exact put_pairwise_task hsorted _
     have hvmem : handed s t step start.claim ∈ S.runningAgents := by rw [hra]; exact mem_put_self _ _ _
-    have honly : ∀ x ∈ S.runningAgents, x.task = t.id → x = handed s t step start.claim :=
-      fun x hx hxt => unique_of_pairwise hsorted' hx hvmem hxt
-    have hmemL : ∀ x ∈ S.runningAgents, x.task ≠ t.id → x ∈ s.runningAgents := by
+    have honly : ∀ x ∈ S.runningAgents, (x.task, x.place) = (t.id, t.«at») → x = handed s t step start.claim :=
+      fun x hx hxt => occupant_unique hsorted' hx hvmem hxt
+    have hmemL : ∀ x ∈ S.runningAgents, OccupantKey x ≠ (t.id, t.«at») → x ∈ s.runningAgents := by
       intro x hx hxt
       rw [hra] at hx
       rcases mem_put hx with h | rfl
@@ -760,7 +767,7 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
       simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
       rw [find?_unique hsorted' hvmem (p := fun o => o.task == t.id && o.place == t.«at» && o.claimAgent != "")
         (by simp [handed, startIdentity_claim_ne s t step hc])
-        (fun x hx => by simp only [Bool.and_eq_true, beq_iff_eq] at hx; exact hx.1.1)]
+        (fun x hx => by simp only [Bool.and_eq_true, beq_iff_eq] at hx; exact Prod.ext hx.1.1 hx.1.2)]
       exact ⟨startIdentity_planned s t step start.claim, rfl⟩
     have hvfree := free_apart hk hid hc hm ho' hfree
     refine ⟨⟨by rw [hkk]; exact hk, hsorted', ?_⟩, ?_⟩
@@ -768,27 +775,42 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
       rw [htasks] at hu
       by_cases hut : u.id = t.id
       · rw [hsame u hu hut]
-        exact ⟨_, hvmem, rfl, rfl, hagentT⟩
-      · obtain ⟨a, ha, hat, hac, hao⟩ := hcov u hu ((hlive u hut).1 hlu) ((hres u).1 hru)
-        refine ⟨a, ?_, hat, hac, by rw [hagent u hut]; exact hao⟩
+        exact ⟨_, hvmem, rfl, rfl, rfl, hagentT⟩
+      · obtain ⟨a, ha, hat, haplace, hac, hao⟩ := hcov u hu ((hlive u hut).1 hlu) ((hres u).1 hru)
+        refine ⟨a, ?_, hat, haplace, hac, by rw [hagent u hut]; exact hao⟩
         rw [hra]; exact mem_put_of_ne ha (by rw [hat]; exact hut)
     · intro a ha b hb hab hac hbc hla hlb
-      by_cases hat : a.task = t.id
+      have apartFromKey : ∀ x, OccupantKey x ≠ (t.id, t.«at») → x.task ≠ t.id ∨ x.place ≠ t.«at» := by
+        intro x h
+        by_cases hi : x.task = t.id
+        · exact Or.inr (fun hp => h (Prod.ext hi hp))
+        · exact Or.inl hi
+      by_cases hat : OccupantKey a = (t.id, t.«at»)
       · rw [honly a ha hat]
-        have hbt : b.task ≠ t.id := fun h => hab (hat.trans h.symm)
-        exact hvfree b (hmemL b hb hbt) hbt hbc
-      · by_cases hbt : b.task = t.id
+        have hbt : OccupantKey b ≠ (t.id, t.«at») := fun h => hab (hat.trans h.symm)
+        exact hvfree b (hmemL b hb hbt) (apartFromKey b hbt) hbc
+      · by_cases hbt : OccupantKey b = (t.id, t.«at»)
         · rw [honly b hb hbt, agentsMatch_comm]
-          exact hvfree a (hmemL a ha hat) hat hac
-        · exact hap a (hmemL a ha hat) b (hmemL b hb hbt) hab (hidT ▸ hat) (hidT ▸ hbt) hac hbc (hliveId _ hat hla)
-            (hliveId _ hbt hlb)
+          exact hvfree a (hmemL a ha hat) (apartFromKey a hat) hac
+        · have hback : ∀ x, OccupantKey x ≠ (t.id, t.«at») → LiveOccupant S x →
+              (x.task ≠ t.id ∨ RepairOccupant S x) := by
+            rintro x hkx ⟨u, hu, hi, ⟨hp, -, -⟩ | hf⟩
+            · left
+              intro hxt
+              rw [htasks] at hu
+              have he := hsame u hu (hi.trans hxt)
+              exact hkx (Prod.ext hxt (hp.trans (congrArg (fun q : Task => q.«at») he)))
+            · exact Or.inr ⟨u, hu, hi, hf⟩
+          have ha' := back a hla (hback a hat hla)
+          have hb' := back b hlb (hback b hbt hlb)
+          exact hap a (hmemL a ha hat) b (hmemL b hb hbt) hab ha'.2 hb'.2 hac hbc ha'.1 hb'.1
 
 /-- The free answer at a merge keeps the contract and leaves every occupant of a live start apart, whatever the other
 tasks at a merge under the same agent: the handed task reserves no agent, and every other task's live start, its
 reservation and its agent are the input's. -/
 theorem owes_merge_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
     (hd : C5Frames.DistinctTasks s) (hT : AwaitAgentRepeat.Takes s start ti step) (hm : step.phase = Merging)
-    (hsnap : RunningSnapshot s) (hap : OccupantsApartBut s start.task) :
+    (hsnap : RunningSnapshot s) (hap : OccupantsApartBut s start.task start.place) :
     RunningSnapshot (AwaitAgentRepeat.owes s at_ start ti step).s ∧
       OccupantsApart (AwaitAgentRepeat.owes s at_ start ti step).s := by
   obtain ⟨hk, hsorted, hcov⟩ := hsnap
@@ -836,21 +858,33 @@ theorem owes_merge_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
   · intro u hu hlu hru
     rcases hcases u hu with ⟨hut, -⟩ | ⟨hu', hut⟩
     · exact absurd hru (hnores u hu hut)
-    · obtain ⟨a, ha, hat, hac, hao⟩ := hcov u hu' (hlive u hut hlu) ((hres u).1 hru)
-      exact ⟨a, by rw [hra]; exact ha, hat, hac, by rw [hagent u]; exact hao⟩
+    · obtain ⟨a, ha, hat, haplace, hac, hao⟩ := hcov u hu' (hlive u hut hlu) ((hres u).1 hru)
+      exact ⟨a, by rw [hra]; exact ha, hat, haplace, hac, by rw [hagent u]; exact hao⟩
   · intro a ha b hb hab hac hbc hla hlb
     rw [hra] at ha hb
-    have back : ∀ x, LiveId S x → LiveId s x ∧ x ≠ start.task := by
-      rintro x ⟨u, hu, hux, hlu, hru⟩
-      rcases hcases u hu with ⟨hut, -⟩ | ⟨hu', hut⟩
-      · exact absurd hru (hnores u hu hut)
-      · exact ⟨⟨u, hu', hux, hlive u hut hlu, (hres u).1 hru⟩, by rw [← hux, ← hidT]; exact hut⟩
-    exact hap a ha b hb hab (back _ hla).2 (back _ hlb).2 hac hbc (back _ hla).1 (back _ hlb).1
+    have back : ∀ a, LiveOccupant S a →
+        LiveOccupant s a ∧ (OccupantKey a ≠ (start.task, start.place) ∨ RepairOccupant s a) := by
+      rintro a ⟨u, hu, hux, ⟨hp, hlu, hru⟩ | hf⟩
+      · rcases hcases u hu with ⟨hut, -⟩ | ⟨hu', hut⟩
+        · exact absurd hru (hnores u hu hut)
+        · exact ⟨⟨u, hu', hux, Or.inl ⟨hp, hlive u hut hlu, (hres u).1 hru⟩⟩,
+            Or.inl (keyNe_of_taskNe (by rw [← hux, ← hidT]; exact hut))⟩
+      · have hRepair : RepairOccupant s a := by
+          rcases htasks with he | he <;> rw [he] at hu
+          · exact ⟨u, hu, hux, hf⟩
+          · rcases set_cases hd hti hu with rfl | ⟨hu', -⟩
+            · have hold : t ∈ s.tasks := by
+                rw [← htdef, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hti, Option.getD_some]
+                exact List.getElem_mem _
+              exact ⟨t, hold, hux, hf⟩
+            · exact ⟨u, hu', hux, hf⟩
+        exact ⟨hRepair.live, Or.inr hRepair⟩
+    exact hap a ha b hb hab (back a hla).2 (back b hlb).2 hac hbc (back a hla).1 (back b hlb).1
 
 /-- The free answer keeps the contract and the occupants apart, at a merge or any other step. -/
 theorem owes_answer_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
     (hd : C5Frames.DistinctTasks s) (hT : AwaitAgentRepeat.Takes s start ti step)
-    (hF : AwaitAgentRepeat.Free s start ti step) (hsnap : RunningSnapshot s) (hap : OccupantsApartBut s start.task) :
+    (hF : AwaitAgentRepeat.Free s start ti step) (hsnap : RunningSnapshot s) (hap : OccupantsApartBut s start.task start.place) :
     RunningSnapshot (AwaitAgentRepeat.owes s at_ start ti step).s ∧
       OccupantsApart (AwaitAgentRepeat.owes s at_ start ti step).s := by
   by_cases hm : step.phase = Merging
@@ -867,8 +901,9 @@ start apart, so at most one live start per agent. The merger's start among them;
 agent, so the guarantee says nothing of a merger's agent (`MergerHandOff.two_starts_owed`,
 `MergerHandOff.owed_beside_live_start`), until p-several-merges, where a merge reserves its merger's agent. -/
 theorem handoff_decides_one_live_start (s : State) (e : Event) (he : e.kind = EventAwaitAgent)
-    (hd : C5Frames.DistinctTasks s) (hsnap : RunningSnapshot s) (hap : OccupantsApartBut s e.agentStart.task) :
-    RunningSnapshot (step s e).1 ∧ OccupantsApartBut (step s e).1 e.agentStart.task ∧
+    (hd : C5Frames.DistinctTasks s) (hsnap : RunningSnapshot s)
+    (hap : OccupantsApartBut s e.agentStart.task e.agentStart.place) :
+    RunningSnapshot (step s e).1 ∧ OccupantsApartBut (step s e).1 e.agentStart.task e.agentStart.place ∧
       ((∃ f ∈ (step s e).2, f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent) →
         OccupantsApart (step s e).1 ∧ OneLiveStartPerAgent (step s e).1) := by
   rw [step_awaitAgent_eq he]
@@ -876,9 +911,9 @@ theorem handoff_decides_one_live_start (s : State) (e : Event) (he : e.kind = Ev
       ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
   · exact ⟨hsnap, hap, fun ⟨f, hf, _⟩ => by simp at hf⟩
   · obtain ⟨h1, h2⟩ := owes_answer_keeps s e.«at» e.agentStart ti stp hd hT hF hsnap hap
-    exact ⟨h1, apartBut_of h2 _, fun _ => ⟨h2, oneLiveStart_of h1 h2⟩⟩
+    exact ⟨h1, apartBut_of h2 _ _, fun _ => ⟨h2, oneLiveStart_of h1 h2⟩⟩
   · obtain ⟨h1, h2⟩ := held_keeps s e.«at» e.agentStart ti stp since hd hT hsnap hap
-    exact ⟨h1, apartBut_of h2 _, fun _ => ⟨h2, oneLiveStart_of h1 h2⟩⟩
+    exact ⟨h1, apartBut_of h2 _ _, fun _ => ⟨h2, oneLiveStart_of h1 h2⟩⟩
 
 /-- Where every occupant of a live start is apart before a hand-off, it is after: at most one live start per agent at
 every hand-off, the merger's among them. On this core a merge reserves no agent, so this says nothing of a merger's
@@ -890,9 +925,9 @@ theorem handoff_keeps_one_live_start (s : State) (e : Event) (he : e.kind = Even
   rcases AwaitAgentRepeat.awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti, stp, hT, hF, -, h⟩ |
       ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
   · exact ⟨hsnap, hap, oneLiveStart_of hsnap hap⟩
-  · obtain ⟨h1, h2⟩ := StartAgent.owes_answer_keeps s e.«at» e.agentStart ti stp hd hT hF hsnap (apartBut_of hap _)
+  · obtain ⟨h1, h2⟩ := StartAgent.owes_answer_keeps s e.«at» e.agentStart ti stp hd hT hF hsnap (apartBut_of hap _ _)
     exact ⟨h1, h2, oneLiveStart_of h1 h2⟩
-  · obtain ⟨h1, h2⟩ := StartAgent.held_keeps s e.«at» e.agentStart ti stp since hd hT hsnap (apartBut_of hap _)
+  · obtain ⟨h1, h2⟩ := StartAgent.held_keeps s e.«at» e.agentStart ti stp since hd hT hsnap (apartBut_of hap _ _)
     exact ⟨h1, h2, oneLiveStart_of h1 h2⟩
 
 /-! ## The case the contract excludes: a snapshot that leaves y out
@@ -928,7 +963,7 @@ def withoutY : State :=
 /-- The control: on the loader's snapshot the contract holds, w waits behind y, and one live start stands per
 agent. -/
 theorem snapshot_with_y_holds :
-    (withY.tasks.map (·.id)).Nodup ∧ RunningSnapshot withY ∧ OccupantsApartBut withY "b" ∧
+    (withY.tasks.map (·.id)).Nodup ∧ RunningSnapshot withY ∧ OccupantsApartBut withY "b" handW.agentStart.place ∧
     (step withY handW).2.map (·.kind) = [EffectAwaitAgent, EffectOpen] ∧
     OneLiveStartPerAgent (step withY handW).1 := by
   decide +kernel
@@ -942,7 +977,7 @@ theorem snapshot_with_y_by_theorem : OneLiveStartPerAgent (step withY handW).1 :
 /-- The fault: without y in the snapshot, the occupants are apart (there are none) but the contract fails, and the
 copy owes w a start under y's agent: two live starts of agent `i`. -/
 theorem snapshot_without_y_breaks :
-    (withoutY.tasks.map (·.id)).Nodup ∧ OccupantsApartBut withoutY "b" ∧ ¬ RunningSnapshot withoutY ∧
+    (withoutY.tasks.map (·.id)).Nodup ∧ OccupantsApartBut withoutY "b" handW.agentStart.place ∧ ¬ RunningSnapshot withoutY ∧
     (step withoutY handW).2.map (·.kind) = [EffectOweTask, EffectOpen] ∧
     ¬ OneLiveStartPerAgent (step withoutY handW).1 := by
   decide +kernel

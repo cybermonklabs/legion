@@ -363,22 +363,36 @@ theorem awaitingChildren_ne_running : TaskAwaitingChildren ≠ TaskRunning := by
 theorem verifying_ne_running : TaskVerifying ≠ TaskRunning := by
   unfold TaskVerifying TaskRunning; decide
 
-/-- `startedAgents` puts in at most one occupant, of its task. -/
+/-- `startedAgents` puts in at most one occupant, at the task's place. -/
+theorem startedAgents_at_cases (s : State) (t : Task) (step : LineStep) (claim : String) :
+    startedAgents s t step claim = s.runningAgents ∨
+      ∃ v : AgentOccupant, v.task = t.id ∧ v.place = t.«at» ∧ startedAgents s t step claim = put s.runningAgents v byTask := by
+  unfold startedAgents
+  split
+  · exact Or.inr ⟨_, rfl, rfl, rfl⟩
+  · exact Or.inl rfl
+
+theorem heldRetroAgents_at_cases (s : State) (t : Task) :
+    heldRetroAgents s t = s.runningAgents ∨
+      ∃ v : AgentOccupant, v.task = t.id ∧ v.place = t.«at» ∧ heldRetroAgents s t = put s.runningAgents v byTask := by
+  unfold heldRetroAgents
+  split
+  · exact startedAgents_at_cases _ _ _ _
+  · exact Or.inl rfl
+
 theorem startedAgents_cases (s : State) (t : Task) (step : LineStep) (claim : String) :
     startedAgents s t step claim = s.runningAgents ∨
       ∃ v : AgentOccupant, v.task = t.id ∧ startedAgents s t step claim = put s.runningAgents v byTask := by
-  unfold startedAgents
-  split
-  · exact Or.inr ⟨_, rfl, rfl⟩
-  · exact Or.inl rfl
+  rcases startedAgents_at_cases s t step claim with h | ⟨v, hi, _, h⟩
+  · exact Or.inl h
+  · exact Or.inr ⟨v, hi, h⟩
 
 theorem heldRetroAgents_cases (s : State) (t : Task) :
     heldRetroAgents s t = s.runningAgents ∨
       ∃ v : AgentOccupant, v.task = t.id ∧ heldRetroAgents s t = put s.runningAgents v byTask := by
-  unfold heldRetroAgents
-  split
-  · exact startedAgents_cases _ _ _ _
-  · exact Or.inl rfl
+  rcases heldRetroAgents_at_cases s t with h | ⟨v, hi, _, h⟩
+  · exact Or.inl h
+  · exact Or.inr ⟨v, hi, h⟩
 
 /-- A move's entry keeps the loader's contract and the occupants of live starts apart, from a stepping where they hold
 but for the entering task, whose old start the move has ended. -/

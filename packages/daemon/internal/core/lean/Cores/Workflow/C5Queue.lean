@@ -318,4 +318,60 @@ theorem put_waitersOrdered {l : List AgentWaiter} (hl : WaitersOrdered l) (v : A
 /-- info: 'Workflow.put_waitersOrdered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms put_waitersOrdered
 
+section OccupantOrder
+
+attribute [local instance] lexOrd
+
+theorem compareOccupants_eq {a b : AgentOccupant} :
+    compareOccupants a b = .eq ↔ (a.task, a.place) = (b.task, b.place) := by
+  change compare (a.task, a.place) (b.task, b.place) = .eq ↔ _
+  exact Std.compare_eq_iff_eq
+
+theorem OccupantBefore.trans {a b c : AgentOccupant} (ab : OccupantBefore a b)
+    (bc : OccupantBefore b c) : OccupantBefore a c := by
+  exact Std.TransCmp.lt_trans (cmp := compare) (a := (a.task, a.place))
+    (b := (b.task, b.place)) (c := (c.task, c.place)) ab bc
+
+theorem put_occupants_pairwise {l : List AgentOccupant} (hl : l.Pairwise OccupantBefore) (v : AgentOccupant) :
+    (put l v compareOccupants).Pairwise OccupantBefore := by
+  refine put_pairwise (R := OccupantBefore) (cmp := compareOccupants) (fun _ _ => Iff.rfl)
+    (fun _ _ _ ab bc => OccupantBefore.trans ab bc) ?_ ?_ hl v
+  · intro a b hlt heq
+    have hgt : compareOccupants a b = .gt := by
+      cases h : compareOccupants a b
+      · exact absurd h hlt
+      · exact absurd h heq
+      · rfl
+    exact Std.OrientedCmp.lt_of_gt (cmp := compare) (a := (a.task, a.place)) (b := (b.task, b.place)) hgt
+  · intro a b h c
+    have hab := compareOccupants_eq.mp h
+    change (compare (c.task, c.place) (a.task, a.place) = .lt → compare (c.task, c.place) (b.task, b.place) = .lt) ∧
+      (compare (a.task, a.place) (c.task, c.place) = .lt → compare (b.task, b.place) (c.task, c.place) = .lt)
+    rw [hab]
+    exact ⟨id, id⟩
+
+theorem occupant_unique {l : List AgentOccupant} (hl : l.Pairwise OccupantBefore) {a b : AgentOccupant}
+    (ha : a ∈ l) (hb : b ∈ l) (h : (a.task, a.place) = (b.task, b.place)) : a = b := by
+  induction l with
+  | nil => simp at ha
+  | cons x l ih =>
+    rw [List.pairwise_cons] at hl
+    rcases List.mem_cons.mp ha with hxa | ha
+    · rcases List.mem_cons.mp hb with hxb | hb
+      · exact hxa.trans hxb.symm
+      · subst a
+        have hb' := hl.1 b hb
+        change compare (x.task, x.place) (b.task, b.place) = .lt at hb'
+        rw [h, Std.compare_self] at hb'
+        cases hb'
+    · rcases List.mem_cons.mp hb with hxb | hb
+      · subst b
+        have ha' := hl.1 a ha
+        change compare (x.task, x.place) (a.task, a.place) = .lt at ha'
+        rw [← h, Std.compare_self] at ha'
+        cases ha'
+      · exact ih hl.2 ha hb
+
+end OccupantOrder
+
 end Workflow

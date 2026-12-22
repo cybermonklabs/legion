@@ -309,6 +309,7 @@ def integration (aPull : String) : State :=
         line := [{ (default : LineStep) with
                    phase := Testing, role := Tester, claim := "LEG-7/tester", attests := true, type := TypeTesting }],
         «at» := 1, state := TaskRunning, needs := ["a", "c"], joinedHead := "t0",
+        attestationTargets := some ["a", "c"],
         joinedInputs := [{ key := "a", head := "a0" }, { key := "c", head := "c0" }], joinAttempt := 1,
         pullState := PullRequestOpen, pullHead := "t1" }],
     runs := [
@@ -329,6 +330,15 @@ def tFails : Report :=
     record := "rec-t", version := 1, session := "s-tester", failedTasks := ["a", "c"],
     read := { task := "t", position := 1, entry := 1, attempt := 1, head := "t1",
               inputs := [{ key := "a", head := "a1" }, { key := "c", head := "c1" }] } }
+
+/-- Naming inputs as dependencies alone does not give the tester authority to return them. -/
+example :
+    let s := integration PullRequestOpen
+    let unnamed := { s with tasks := s.tasks.set 3 { s.tasks.getD 3 default with attestationTargets := none } }
+    let out := (step unnamed (NewReport 200 tFails)).1
+    out.tasks.getD 0 default = unnamed.tasks.getD 0 default ∧
+      out.tasks.getD 1 default = unnamed.tasks.getD 1 default := by
+  decide +kernel
 
 def mergedInputOut : State × List Effect := step (integration PullRequestMerged) (NewReport 200 tFails)
 
