@@ -30,15 +30,17 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinke
 
 // pullRequestPlan is the issue of a pull_requests row as one JSON object: its repository, as
 // GitHub spells it and as the record keeps it, its default branch, and the tasks of its plan at
-// its generation, each as its id, its branch, its needs, whether its block says it merges, whether a
-// step of it is of the type implementation, its state and its place, in task id order: the facts
-// StoredPlan.TaskOfBranch and StoredPlan.MergingTasks read from. An issue with no plan rows there
-// reads tasks null, which json_agg gives for no row, so a read tells no plan from a plan by its
-// presence and never by its count of tasks (scanPullRequest).
+// its generation, each as its id, its branch, its needs, whether its block says it merges, whether
+// it does work of the type implementation (a step of that type, or no stored step, as stepsImplement
+// reads it), its state and its place, in task id order: the facts StoredPlan.TaskOfBranch and
+// StoredPlan.MergingTasks read from. An issue with no plan rows there reads tasks null, which
+// json_agg gives for no row, so a read tells no plan from a plan by its presence and never by its
+// count of tasks (scanPullRequest).
 const pullRequestPlan = `(select json_build_object('githubRepo', i.github_repo, 'repo', i.repo, 'defaultBranch', i.default_branch, 'tasks',
 	(select json_agg(json_build_object('task', t.task, 'branch', t.branch, 'needs', t.needs, 'merges', t.merges,
 	'implements', exists (select 1 from plan_steps s where s.issue = t.issue and s.generation = t.generation and s.task = t.task
-		and s.type = 'implementation'),
+		and s.type = 'implementation')
+		or not exists (select 1 from plan_steps s where s.issue = t.issue and s.generation = t.generation and s.task = t.task),
 	'state', t.state, 'place', json_build_object('kind', t.running_kind, 'position', t.position)) order by t.task)
 	from plan_tasks t where t.issue = i.key and t.generation = i.generation))
 	from issues i where i.key = pull_requests.issue)`

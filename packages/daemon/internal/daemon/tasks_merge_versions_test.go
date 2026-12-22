@@ -16,16 +16,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A later version that would make a done task that never merged the task that merges is refused
-// through register_plan, naming the task, its done standing and both ways to keep its decision,
-// keeping a task that needs it or adding one, and writes nothing: of a and b, which needs a, a is
-// done at its last step, and version 2 holds a alone. The twin, where version 2 replaces b with
-// c, which needs a too, keeps a's decision and is taken, with a still done.
+// A later version that makes a done task that never merged a task that merges by itself is taken
+// through register_plan, and that task's merge is owed: of a and b, which needs a, a is done at its
+// last step, and version 2 holds a alone, so a merges by itself. Version 2 is taken, and a's merger
+// starts on a's recorded head, a run of a open. The twin, where version 2 replaces b with c, which
+// needs a too, keeps a's decision: it is taken, with a still done and no run of a open.
 //
-// The fault it catches is a refusal that does not tell the owner that the task is done or that a
-// new needer keeps its decision (its control: today's refusal of a passed task made to merge,
-// whose remedy names only keeping a needer), and a refusal of a version that keeps the decision
-// (the twin).
+// The fault it catches is a refusal of the version because it changes whether a done task merges
+// (its control: the release before's mergeMovedToPassed, which refuses it), and a taken version that
+// leaves a done with its work never merged and no merger owed.
 func TestPlanVersionPreservesTheMergeDecisionOfADoneTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -33,7 +32,7 @@ func TestPlanVersionPreservesTheMergeDecisionOfADoneTask(t *testing.T) {
 		order []string
 		keep  bool
 	}{
-		{"removing the last needer changes the merge decision", []string{"a"}, false},
+		{"removing the last needer makes a merge, and its merge is owed", []string{"a"}, false},
 		{"a different needer keeps the decision", []string{"a", "c"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -45,38 +44,24 @@ func TestPlanVersionPreservesTheMergeDecisionOfADoneTask(t *testing.T) {
 				t.Fatalf("accepted plan with a non-merging a: %d %s", status, body)
 			}
 			standPlanVersionTask(t, r, "a", record.TaskDone, record.PlaceStep, 3)
-			before := r.taskRows()
 			next := tasksPlan{order: tc.order, steps: map[string]string{"a": start.steps["a"], "c": start.steps["b"]},
 				needs: map[string][]string{"c": {"a"}}}
 			r.document("plan.md", r.planText(next))
-			status, body := r.registerPlan(artifact, 2)
+			if status, body := r.registerPlan(artifact, 2); status != http.StatusOK {
+				t.Fatalf("version 2 = %d %s, want 200: a version that changes whether a done task merges is taken", status, body)
+			}
+			if version := planVersionInForce(t, r); version != 2 {
+				t.Fatalf("the plan in force is version %d after version 2 was taken, want 2", version)
+			}
+			after := r.taskRows()
 			if tc.keep {
-				if status != http.StatusOK {
-					t.Fatalf("version 2 keeps a non-merging by adding a needer: %d %s, want 200", status, body)
-				}
-				if after := r.taskRows(); after["a"].state != record.TaskDone || planVersionInForce(t, r) != 2 {
-					t.Fatalf("version 2 must stand with a still done: %+v", after)
+				if after["a"].state != record.TaskDone || after["a"].open {
+					t.Fatalf("version 2 keeps a's decision, so a stands done with no run open: %+v", after["a"])
 				}
 				return
 			}
-			if status != http.StatusConflict {
-				t.Fatalf("version 2 makes done a merge: %d %s, want 409", status, body)
-			}
-			var refusal api.PlanRefusal
-			if err := json.Unmarshal([]byte(body), &refusal); err != nil {
-				t.Fatal(err)
-			}
-			var rightReason bool
-			for _, item := range refusal.Reasons {
-				reason := strings.ToLower(item.Reason)
-				rightReason = rightReason || item.Task == "a" && strings.Contains(reason, "done") && strings.Contains(reason, "keep") &&
-					strings.Contains(reason, "add") && strings.Contains(reason, "needs") && !strings.Contains(reason, `merges="false"`)
-			}
-			if refusal.Code != "PLAN_REFUSED" || !rightReason {
-				t.Fatalf("want a refusal naming done a and the two real ways to keep a needer, got %s", body)
-			}
-			if version := planVersionInForce(t, r); version != 1 || !reflect.DeepEqual(r.taskRows(), before) {
-				t.Fatalf("the refused version changed the selected plan or its tasks: version=%d tasks=%+v", version, r.taskRows())
+			if !after["a"].open {
+				t.Fatalf("version 2 made a merge by itself, so its merger owes its merge on a run of a; a stands %+v", after["a"])
 			}
 		})
 	}

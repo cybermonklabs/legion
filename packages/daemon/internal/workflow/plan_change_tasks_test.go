@@ -441,7 +441,7 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsTaken(t *testing.T) {
 	})
 }
 
-func TestAVersionThatMovesTheBaseOfAStartedTaskIsRefused(t *testing.T) {
+func TestAVersionThatMakesAStartedTaskMergeIsTaken(t *testing.T) {
 	t.Parallel()
 	t.Run(string(record.TaskHeld), func(t *testing.T) { planBaseChange(t, record.TaskHeld) })
 }
@@ -452,8 +452,12 @@ func TestAVersionMovesTheBaseOfAWaitingTaskAndNotOfAStartedOne(t *testing.T) {
 	planBaseChange(t, record.TaskRunning)
 }
 
-// Removing the only task that needs c makes c the merging task. Its base
-// moves from its join branch to main, even though its own block is unchanged.
+// Removing the only task that needs c makes c merge by itself, so its base as the plan reads it
+// moves from its join branch to main, though its own block is unchanged. The version is taken
+// whatever c's standing: a task that waits takes main as its base, and a started task keeps the
+// base it started on, since a version that changes whether a task merges moves no started task.
+// The control is startedTasksMoved comparing the base of a task whose merge decision changes, under
+// which the held and running rows are refused.
 func planBaseChange(t *testing.T, state record.TaskState) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -478,21 +482,15 @@ func planBaseChange(t *testing.T, state record.TaskState) {
 		keyed(t, "a", "", []string{"reviewer:a"}),
 		keyed(t, "b", "", []string{"tester:b"}),
 		keyed(t, "c", "", []string{"implementer:c"}, "a", "b")))
-	_, kept := tasksOf(t, pool, engine, root.Key)["d"]
+	mustTake(t, "the version that makes c merge by itself", result)
+	if _, kept := tasksOf(t, pool, engine, root.Key)["d"]; kept {
+		t.Error("the taken version kept removed task d")
+	}
 	if state == record.TaskWaiting {
-		mustTake(t, "new base of the waiting task", result)
-		if kept {
-			t.Error("accepted plan kept removed task d")
-		}
 		stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
 		if base, err := stored.BaseOf(root, "c"); err != nil || base != "main" {
 			t.Errorf("base of task c = %q (error: %v), want main", base, err)
 		}
-		return
-	}
-	want := "task c has started on the base legion/LEGION-208.c.join, and this version would base it on main"
-	if result.Refusal == nil || !strings.Contains(result.Refusal.Message, want) || !kept {
-		t.Fatalf("the version returned refusal %+v, kept d = %t; want %q and the original plan", result.Refusal, kept, want)
 	}
 }
 
