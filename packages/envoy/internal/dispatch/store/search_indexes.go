@@ -218,8 +218,6 @@ var searchIndexes = []SearchIndex{
     on search_text_versions (project_key, kind, started_at);`},
 	{SearchDocumentsNewestIndex, "document_search", `create index concurrently if not exists document_search_created_at
     on document_search (created_at);`},
-	{WorkflowTuplesAtIndex, "workflow_tuples", `create index concurrently if not exists workflow_tuples_at
-    on workflow_tuples (at);`},
 	{MeaningVectorsDefaultOwnerSeekIndex, "meaning_vectors_default", `create index concurrently if not exists meaning_vectors_default_owner_seek
     on meaning_vectors_default (kind, owner_id, id);`},
 	{EmbeddingsWindowOwnerSeekIndex, "embeddings", `create index concurrently if not exists embeddings_window_owner_seek
