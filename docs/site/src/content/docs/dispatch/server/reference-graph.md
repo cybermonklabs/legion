@@ -12,6 +12,9 @@ each block the attribute points at is an edge of that kind from the typed block 
 A row whose other end is a node kind the running build does not know (a newer build's, read during a rolling deploy) is left out of every list and every count that build serves (`nodeRegistry`, `refs/visibility.go`, names the kinds it knows).
 The [provenance migration header](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/0032_refs_provenance.up.sql) owns its anchor precondition.
 
+`GET /api/v1/reference-targets` and `GET /api/v2/reference-targets` return `gone: true`, `ref`, and `kind` for a target in a project the caller cannot read, just as they do for a missing target.
+This applies to every target kind, including issues, asks, comments, messages, documents, and their blocks.
+
 Each block of a document is a node of the graph too (migration `0121`).
 Its reference is the document's with `#b-` and the block's id, percent-encoded as `encodeBlockId` (`@legion/contracts`) writes it:
 `dispatch://KEY/spec#b-<id>`, `dispatch://KEY/artifact/<slug>#b-<id>` or `dispatch://PROJECT/artifact/<slug>#b-<id>`.
@@ -31,6 +34,12 @@ the node's `pin` carries the block's text at `N` and says whether the block is `
 `GET /api/v1/block-links?from=<document>&to=<document>` lists the links from the blocks of one document to the blocks of another.
 A typed block's `block[]` attribute holds canonical block references joined by one space, and its `targets` limit the types of the blocks it points at:
 an agent's or API write introducing a pointer to an existing block of another type is refused, a browser's write never is, and every block-aware read lists a pointer's edge only while its target has an allowed type, so retyping the target hides or shows it.
+Block schema 21 reads and keeps a plan task's `needs` that names a task of another issue, such as `dispatch://ACME-2/artifact/plan-md#b-build`.
+Structured document writes cannot introduce such a need before schema 22.
+When a writer can introduce one, its target must be a visible `plan_task` block of an issue in the same parent tree.
+An unreadable target is refused as missing.
+Within one issue, `needs` still points only at the document holding it.
+Saving a need does not select or run a plan.
 Text stored before the release, and text an earlier build writes during the roll, is indexed by the server's block-index reconciliation (lease `block-index`), with no command run.
 A late block index publishes every mention no earlier read could have listed at the `references.published` event its own transaction appends.
 Already published mentions keep their positions, including a document's mention moved onto its blocks; creation and excerpt provenance stay unchanged, and graph tuples keep the indexed version's event as their cause, or the sentinel where no event recorded it.

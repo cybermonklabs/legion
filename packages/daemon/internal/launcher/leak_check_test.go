@@ -278,8 +278,9 @@ func TestTheGuardsVisibilityKeepIsInTheRolesOwnStateDirectory(t *testing.T) {
 // The launcher names its own pin in every hello, so the daemon knows to push it the check; a
 // launcher whose environment names no pin says nothing of a check at all, and refuses a check
 // pushed to it anyway, writing nothing.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
 func TestTheHelloNamesTheLaunchersLeakCheckPin(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (pinLeakCheck).
 	t.Run("a pin", func(t *testing.T) {
 		pinLeakCheck(t, leakCheckPin)
 		g := newSessionRig(t, Config{LeakCheckDir: filepath.Join(t.TempDir(), "leak-check")})
@@ -312,8 +313,9 @@ func TestTheHelloNamesTheLaunchersLeakCheckPin(t *testing.T) {
 // answers Installed at the last slice; the connection goes on serving starts. A reconnection of
 // the same process says it is installed, and a sequence pushed again on it is answered Installed
 // at once with no second install.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
 func TestTheSingleRoleLauncherInstallsThePushedCheckOnce(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (pinLeakCheck).
 	pinLeakCheck(t, leakCheckPin)
 	dir := filepath.Join(t.TempDir(), "leak-check")
 	runs := filepath.Join(t.TempDir(), "help-runs")
@@ -350,8 +352,9 @@ func TestTheSingleRoleLauncherInstallsThePushedCheckOnce(t *testing.T) {
 
 // What a launcher process installed is its own: a new Run over a directory an earlier one
 // installed into says it has installed nothing, and installs over that install when pushed.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
 func TestANewLauncherProcessInstallsOverTheInstallItFinds(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (pinLeakCheck).
 	pinLeakCheck(t, leakCheckPin)
 	dir := filepath.Join(t.TempDir(), "leak-check")
 	runs := filepath.Join(t.TempDir(), "help-runs")
@@ -383,8 +386,9 @@ func TestANewLauncherProcessInstallsOverTheInstallItFinds(t *testing.T) {
 // on the first role's connection, the second role's first slice is answered Installed, the check
 // is verified once, and a role that reconnects says it is installed. Nothing of a role's
 // namespaces is needed, since no generation starts.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
 func TestTheRolesOfOneContainerInstallTheCheckOnce(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (pinLeakCheck).
 	pinLeakCheck(t, leakCheckPin)
 	dir := filepath.Join(t.TempDir(), "leak-check")
 	runs := filepath.Join(t.TempDir(), "help-runs")
@@ -449,7 +453,7 @@ func TestTwoCallersOfOneCheckInstallInstallItOnce(t *testing.T) {
 		})
 	}
 	close(begin)
-	callers.Wait()
+	testwait.Returns(t, "both callers' install sequences to end", callers.Wait)
 	for caller, got := range last {
 		if !got.Installed {
 			t.Errorf("caller %d's last slice answered %#v, want Installed", caller, got)
@@ -560,8 +564,9 @@ func TestTheLeakCheckInstallRecordsItsBytecodePairForTheRolesItStarts(t *testing
 // own directories alone; the controller's single-role container passes its own private directory,
 // which no other role exists to write. An install through the roles-dir form's managers builds its
 // pair there and leaves nothing behind.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
 func TestTheLeakCheckInstallRunsTheCheckWhereNoOtherRoleReaches(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (pinLeakCheck).
 	pinLeakCheck(t, leakCheckPin)
 	private := t.TempDir()
 	single, err := newManagers(Config{Token: "launcher-token", Role: "tester", PrivateDir: private, Stdout: io.Discard, Stderr: io.Discard}, &pidGuard{})
@@ -598,8 +603,9 @@ func TestTheLeakCheckInstallRunsTheCheckWhereNoOtherRoleReaches(t *testing.T) {
 // that did not arrive as it was sent (and a retry of the true one then installs, since the
 // refused slices were dropped), a tag that is not the launcher's pin, and a check whose --help
 // does not answer.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
 func TestARefusedLeakCheckLeavesTheDirectoryAsItWas(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (pinLeakCheck).
 	for _, tc := range []struct {
 		name   string
 		frames func(t *testing.T, runs string) []shimwire.LauncherLeakCheck
@@ -707,9 +713,8 @@ func testerRolesDir(t *testing.T) string {
 // takes it begins after the call, and send n+4 completes only once the reaper has taken send n+3,
 // after that pass ended.
 //
-// Neither waits on the reaper past 30 s before the test binary's deadline (reaperBound): a pass
-// that never ends fails t by name there, in stop, or answers false from passed, rather than hold
-// the test until Go's alarm.
+// Neither waits on the reaper past reaperBound: a pass that never ends fails t by name there, in
+// stop, or answers false from passed, rather than hold the test until Go's alarm.
 func relentlessReaper(t *testing.T, managers []*manager, guard *pidGuard) (stop func(), passed func() bool) {
 	t.Helper()
 	orphan := exec.Command("/bin/sh", "-c", "exit 0")
@@ -740,7 +745,7 @@ func relentlessReaper(t *testing.T, managers []*manager, guard *pidGuard) (stop 
 		select {
 		case <-ended:
 		case <-time.After(reaperBound(t)):
-			t.Errorf("the reaper's goroutines had not ended %s after its stop, to 30 s before the test binary's deadline: a pass of it never ended", time.Since(began).Round(time.Millisecond))
+			t.Errorf("the reaper's goroutines had not ended %s after its stop, at the end of reaperBound: a pass of it never ended", time.Since(began).Round(time.Millisecond))
 			return
 		}
 		if err := orphan.Wait(); !reapedByAnother(err) {
@@ -754,12 +759,13 @@ func relentlessReaper(t *testing.T, managers []*manager, guard *pidGuard) (stop 
 	return stop, passed
 }
 
-// reaperBound is how long a wait on PID 1's reaper that begins now may last: until 30 s before
-// the test binary's deadline, three years at most under -timeout 0, so every such wait in a row
-// gives up at the same moment however many there are, and the failure and the row's cleanups
-// still run before Go's alarm.
+// reaperBound is how long a wait on PID 1's reaper that begins now may last: testwait.DefaultSpan,
+// or until 30 s before the test binary's deadline where that is sooner. The waits on the reaper run
+// in a PID 1 helper, whose deadline is reentrySpan from its start (runAsPIDOne), so every such wait
+// in a row gives up at the same moment, 30 s before that deadline, however many there are, and the
+// failure and the row's cleanups still run before Go's alarm.
 func reaperBound(t *testing.T) time.Duration {
-	return testwait.Bounded(t, 3*365*24*time.Hour, 30*time.Second)
+	return testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second)
 }
 
 // metTheReaper is start with the race between PID 1's reaper and a command's own wait run to its
@@ -770,10 +776,10 @@ func reaperBound(t *testing.T) time.Duration {
 // needed a pass to land between an unguarded command's exit and its wait, and failed whenever none
 // did (TestPutBacksUnderThePodsReaperKeepTheirExitStatus in CI's daemon-go, 2026-11-21: "none of 5
 // put-backs with no guard lost an exit to the reaper"). A command that never exits, or a reaper
-// that never finishes a pass, fails t by name at 30 s before the test binary's deadline
-// (reaperBound), naming how long the wait took. A start that begins once that moment has passed
-// waits for nothing: the first such start in t says so, once (deadlinePassed), since the row then
-// ran out of time, whatever the reaper did.
+// that never finishes a pass, fails t by name at the end of reaperBound, naming how long the wait
+// took. A start that begins once the test binary's deadline less 30 s has passed waits for
+// nothing: the first such start in t says so, once (deadlinePassed), since the row then ran out of
+// time, whatever the reaper did.
 func metTheReaper(t *testing.T, start procgroup.Starter, passed func() bool) procgroup.Starter {
 	return func(cmd *exec.Cmd) (func(), error) {
 		done, err := start(cmd)
@@ -793,12 +799,12 @@ func metTheReaper(t *testing.T, start procgroup.Starter, passed func() bool) pro
 		}
 		began := time.Now()
 		if !testwait.Holds(reaperBound(t), time.Millisecond, ended) {
-			t.Errorf("the command %d (%s) had not exited %s after it started, to 30 s before the test binary's deadline", pid, strings.Join(cmd.Args, " "), time.Since(began).Round(time.Millisecond))
+			t.Errorf("the command %d (%s) had not exited %s after it started, at the end of reaperBound", pid, strings.Join(cmd.Args, " "), time.Since(began).Round(time.Millisecond))
 			return done, nil
 		}
 		exited := time.Now()
 		if !passed() {
-			t.Errorf("the reaper finished no pass in the %s after the command %d exited, to 30 s before the test binary's deadline", time.Since(exited).Round(time.Millisecond), pid)
+			t.Errorf("the reaper finished no pass in the %s after the command %d exited, at the end of reaperBound", time.Since(exited).Round(time.Millisecond), pid)
 		}
 		return done, nil
 	}
@@ -813,8 +819,9 @@ var deadlinePassed sync.Map
 // exit before the install's own wait reads it (TestTheLeakCheckInstallSurvivesPID1sReaper is that
 // race). The check served here writes its own pid and waits, while it runs, until the test has
 // read the guard, so the answer does not depend on how fast a reaper's pass is on this machine.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
 func TestTheLeakCheckInstallsVerificationIsHeldFromThePodsReaperWhileItRuns(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (pinLeakCheck).
 	pinLeakCheck(t, leakCheckPin)
 	marks := t.TempDir()
 	pidFile, release := filepath.Join(marks, "pid"), filepath.Join(marks, "release")
@@ -832,8 +839,8 @@ func TestTheLeakCheckInstallsVerificationIsHeldFromThePodsReaperWhileItRuns(t *t
 		err  error
 	}
 	read := make(chan reading, 1)
-	// The bound is read here, on the test's goroutine: beforeDeadline fails t when no time is left.
-	bound := beforeDeadline(t)
+	// The bound is read here, on the test's goroutine: waitBound fails t when no time is left.
+	bound := waitBound(t)
 	go func() {
 		// The check is let go on every path, so the install the test waits on below ends.
 		defer func() { _ = os.WriteFile(release, nil, 0o600) }()
@@ -902,8 +909,9 @@ func TestTheLeakCheckInstallSurvivesPID1sReaper(t *testing.T) {
 // the reaper before its own wait reads its exit (metTheReaper, through the start newManagers gave
 // the install): the row once left that race to the machine, its control trying up to 200 installs
 // for one a pass happened to land on.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	if os.Getenv(pidOneHelperEnv) != "1" {
 		return
 	}
@@ -925,11 +933,12 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	stop, passed := relentlessReaper(t, managers, guard)
-	// Each install runs in a goroutine of its own and is waited for until 15 s before the test
-	// binary's deadline, after reaperBound's 30 s: a pass that never ends while it holds the
-	// guard's lock holds every guarded start with it, and the row then fails here, by name, with
-	// how long it waited. A message of metTheReaper's before it says whether the reaper finished
-	// its passes; without one, the install itself was slow.
+	// Each install runs in a goroutine of its own and is waited for until 15 s after reaperBound's
+	// end: this helper's deadline is reentrySpan from its start (runAsPIDOne), so every wait on the
+	// reaper gives up 30 s before it and this wait 15 s before it. A pass that never ends while it
+	// holds the guard's lock holds every guarded start with it, and the row then fails here, by
+	// name, with how long it waited. A message of metTheReaper's before it says whether the reaper
+	// finished its passes; without one, the install itself was slow.
 	install := func(what string, run func() error) error {
 		got := make(chan error, 1)
 		go func() { got <- run() }()
@@ -937,8 +946,8 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 		select {
 		case err := <-got:
 			return err
-		case <-time.After(testwait.Bounded(t, 3*365*24*time.Hour, 15*time.Second)):
-			t.Fatalf("%s had not returned %s after it began, to 15 s before the test binary's deadline: its start waits on the guard's lock, which a reaper pass that never ends holds, or the install is slow", what, time.Since(began).Round(time.Millisecond))
+		case <-time.After(testwait.Bounded(t, testwait.DefaultSpan+15*time.Second, 15*time.Second)):
+			t.Fatalf("%s had not returned %s after it began, 15 s after reaperBound's end: its start waits on the guard's lock, which a reaper pass that never ends holds, or the install is slow", what, time.Since(began).Round(time.Millisecond))
 			return nil
 		}
 	}

@@ -172,11 +172,14 @@
 //
 // GET /ws/live admits browser identity, a trusted harness header or a bearer credential.
 //
-// GET /ws/doc/{room} is available when the document service provides a WebSocket handler. It uses
-// the browser’s sign-in cookie or, with IAP, the assertion on the upgrade. It ignores
-// Authorization for admission and rechecks only the browser credential during the connection. A
-// room of a document of a project that person cannot see answers 404 as a room no document has,
-// and an open socket closes at its next heartbeat once that person can no longer see the project.
+// GET /ws/doc/{room} is available when the document service provides a WebSocket handler. It
+// admits the browser's sign-in cookie or, with IAP, the assertion on the upgrade, and an access
+// token the secrets broker issued under DPoP, whose connection is read-only for its whole life; it
+// reads no other Authorization header. During the connection it rechecks only the credential that
+// admitted it, once a second, and reads whether that credential still sees the document's project
+// once each fifteen seconds. A room of a document of a project that credential cannot see answers
+// 404 as a room no document has, and an open socket whose credential can no longer see the project
+// closes within fifteen seconds, at the first project read after.
 //
 // # Live socket: subscriptions and close codes
 //
@@ -278,6 +281,9 @@
 // (inclusive) to contracts.LiveSocketMaxAge (exclusive).
 // With DISPATCH_IDENTITY=iap it also uses 4001 and reason credential expired when the assertion
 // on the upgrade expires.
+// A broker-issued token's socket also closes with 4001 and reason credential expired when its
+// check has no broker answer one CredentialCheck past the verifier's kept answer
+// (callerStillResolves and ciphertoken.Verifier.LiveKeptUntil).
 //
 // The socket closes with 1012 on restart, 1008 when the caller no longer resolves and 1013 when
 // the hub queue fills.

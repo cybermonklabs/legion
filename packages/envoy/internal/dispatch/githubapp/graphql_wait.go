@@ -10,8 +10,8 @@ import (
 // of GitHub's 60 seconds of GraphQL processing time a minute for the whole App
 // (https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api):
 // took × (60 s − budget) / budget, rounded down to the nanosecond, so the reader's queries take at
-// most budget of any minute. The merge window reconcile waits by it
-// (delivery.WindowGraphQLTimePerMinute). The product is taken in 128 bits, so no query overflows
+// most budget of any minute. The CI reconcile's read of CI rollups waits by it
+// (cireconcile.RollupGraphQLTimePerMinute). The product is taken in 128 bits, so no query overflows
 // it, and a wait past the longest time.Duration is that longest one. A query that took no time,
 // and a budget of the whole minute or more, waits nothing; a budget of zero or less is no budget,
 // and waits the longest time.

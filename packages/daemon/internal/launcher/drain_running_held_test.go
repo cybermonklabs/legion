@@ -33,8 +33,9 @@ func TestTheControllerPodsDrainLeavesARunningHeldChildToFinish(t *testing.T) {
 
 // TestControllerDrainRunningHeldPIDOneHelper is TestTheControllerPodsDrainLeavesARunningHeldChildToFinish's
 // body, run as PID 1.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestControllerDrainRunningHeldPIDOneHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	if os.Getenv(pidOneHelperEnv) != "1" {
 		return
 	}
@@ -58,7 +59,7 @@ func TestControllerDrainRunningHeldPIDOneHelper(t *testing.T) {
 			released := filepath.Join(t.TempDir(), "released")
 			end := endPIDOne(t)
 			// The context is a hang guard alone.
-			ctx, cancel := context.WithTimeout(context.Background(), beforeDeadline(t))
+			ctx, cancel := context.WithTimeout(context.Background(), waitBound(t))
 			defer cancel()
 			held := exec.CommandContext(ctx, "/bin/sh", "-c", tc.script, "sh", released)
 			pid, err := guard.start(held)
@@ -68,7 +69,7 @@ func TestControllerDrainRunningHeldPIDOneHelper(t *testing.T) {
 			waitHeld := end.own(held)
 			// Wait for the held child's own child before testing the drain; setup is not timed.
 			children := fmt.Sprintf("/proc/%d/task/%d/children", pid, pid)
-			testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "the held child's own child to start", func() bool {
+			testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the held child's own child to start", func() bool {
 				body, err := os.ReadFile(children)
 				return err == nil && strings.TrimSpace(string(body)) != ""
 			})
@@ -97,7 +98,7 @@ func TestControllerDrainRunningHeldPIDOneHelper(t *testing.T) {
 		// Wait for PID 1 to adopt the member so only the group clause can spare it. The member
 		// finishes on release after the drain; the held child exits 5 when it finishes, or 9 if
 		// the drain ends the member. The context bounds a hang, not the drain's behavior.
-		ctx, cancel := context.WithTimeout(context.Background(), beforeDeadline(t))
+		ctx, cancel := context.WithTimeout(context.Background(), waitBound(t))
 		defer cancel()
 		held := exec.CommandContext(ctx, "/bin/sh", "-c", `( sh -c 'echo $$ >"$1"; while [ ! -e "$3" ]; do sleep 0.01; done; : >"$2"' sh "$1" "$2" "$3" & )
 until [ -s "$1" ]; do sleep 0.01; done
@@ -110,7 +111,7 @@ exit 5`, "sh", started, finished, released)
 			t.Fatal(err)
 		}
 		waitHeld := end.own(held)
-		testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "PID 1 to adopt the held child's group member", func() bool {
+		testwait.WithinPolling(t, waitBound(t), testwait.Poll, "PID 1 to adopt the held child's group member", func() bool {
 			body, err := os.ReadFile(started)
 			if err != nil {
 				return false
@@ -159,7 +160,7 @@ exit 5`, "sh", started, finished, released)
 			}()
 			err = held.Wait()
 			close(stop)
-			drains := <-drained
+			drains := testwait.Receive(t, "the drain loop to stop", drained)
 			guard.done(pid)
 			if held.ProcessState == nil || held.ProcessState.ExitCode() != 5 {
 				t.Fatalf("round %d: the held child reads %v (%v) after %d drains, want its own exit 5: a drain signalled a child it forked", round, held.ProcessState, err, drains)
@@ -185,7 +186,7 @@ exit 5`, "sh", started, finished, released)
 		released := filepath.Join(t.TempDir(), "released")
 		ignoring := filepath.Join(t.TempDir(), "ignoring")
 		end := endPIDOne(t)
-		ctx, cancel := context.WithTimeout(context.Background(), beforeDeadline(t))
+		ctx, cancel := context.WithTimeout(context.Background(), waitBound(t))
 		defer cancel()
 		held := exec.CommandContext(ctx, "/bin/sh", "-c", `while [ ! -e "$1" ]; do sleep 0.01; done; exit 5`, "sh", released)
 		pid, err := guard.start(held)
@@ -198,7 +199,7 @@ exit 5`, "sh", started, finished, released)
 			t.Fatal(err)
 		}
 		waitLeft := end.own(left)
-		testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "the left process to ignore SIGTERM", func() bool {
+		testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the left process to ignore SIGTERM", func() bool {
 			_, err := os.Stat(ignoring)
 			return err == nil
 		})
@@ -216,7 +217,7 @@ exit 5`, "sh", started, finished, released)
 		var took time.Duration
 		select {
 		case took = <-drained:
-		case <-time.After(beforeDeadline(t)):
+		case <-time.After(waitBound(t)):
 			t.Fatal("the drain had not returned under the test's hang guard: it did not kill the process the generation left, which ignores SIGTERM and sleeps an hour")
 		}
 		t.Logf("the drain returned after %s", took.Round(time.Millisecond))
@@ -263,8 +264,9 @@ func TestTheGuardsReapTakesAnOrphanOfAHeldChildsGroup(t *testing.T) {
 
 // TestGuardReapsAHeldGroupsOrphanPIDOneHelper is TestTheGuardsReapTakesAnOrphanOfAHeldChildsGroup's
 // body, run as PID 1, once for each of the guard's passes.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestGuardReapsAHeldGroupsOrphanPIDOneHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	if os.Getenv(pidOneHelperEnv) != "1" {
 		return
 	}
@@ -300,7 +302,7 @@ func TestGuardReapsAHeldGroupsOrphanPIDOneHelper(t *testing.T) {
 			waitHeld := end.own(held)
 			var orphan int
 			// Both exits must be in place before the pass; setup is not timed.
-			testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "the held child to exit and PID 1 to adopt its orphan", func() bool {
+			testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the held child to exit and PID 1 to adopt its orphan", func() bool {
 				body, err := os.ReadFile(orphanFile)
 				if err != nil {
 					return false
@@ -312,7 +314,7 @@ func TestGuardReapsAHeldGroupsOrphanPIDOneHelper(t *testing.T) {
 			if err := os.WriteFile(released, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "the orphan PID 1 adopted to exit", func() bool { return zombie(orphan) })
+			testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the orphan PID 1 adopted to exit", func() bool { return zombie(orphan) })
 			if err := tc.pass(guard); err != nil {
 				t.Fatal(err)
 			}
@@ -349,7 +351,7 @@ func endPIDOne(t *testing.T) *pidOneEnd {
 		if err := signalGeneration(0, syscall.SIGKILL); err != nil {
 			t.Error(err)
 		}
-		bound, stop := context.WithTimeout(context.Background(), cleanupBeforeDeadline(t))
+		bound, stop := context.WithTimeout(context.Background(), cleanupBound(t))
 		defer stop()
 		for _, done := range e.joins {
 			select {

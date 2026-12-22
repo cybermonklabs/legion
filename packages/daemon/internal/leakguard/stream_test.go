@@ -306,9 +306,9 @@ func TestWaitAnswersAnErrorWhereAProcessHoldsBothOfGitsOutputs(t *testing.T) {
 
 // The guard closes its own copy of the pipe's write end once the child has started, so the read
 // ends at the pipe's end as soon as the child exits and nothing else holds it, without waiting
-// for the end after the child's exit. That end is an hour here, and the context's bound, what is
-// left of the test binary's deadline (testwait.Remaining), is only a bound on the failure: a guard that kept its copy open would read until the context ended
-// and answer that stop.
+// for the end after the child's exit. That end is an hour here, and the context's bound,
+// testwait.Remaining, is only a bound on the failure: a guard that kept its copy open would read
+// until the context ended and answer that stop.
 func TestAReadEndsAtThePipesEndOnceTheChildExits(t *testing.T) {
 	t.Parallel()
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
@@ -367,7 +367,7 @@ func TestAReadAfterTheChildExitedTakesWhatThePipeHeldAndNoMore(t *testing.T) {
 // the child does: here no child and no Wait, only a pipe the test owns whose write end stays open
 // and holds nothing, and a reader made as readOutput makes its own (newPipeReader), so nothing but
 // the context's end can end the read. A read with no such end would wait until the test closed
-// the pipe; the test binary's deadline only bounds that failure (testwait.Receive).
+// the pipe; testwait.Receive only bounds that failure.
 func TestAReadEndsWhenItsContextEnds(t *testing.T) {
 	t.Parallel()
 	out, in, err := os.Pipe()
@@ -421,9 +421,9 @@ func TestReadOutputEndsAtOnceAfterAFailedChildThoughAProcessHoldsItsOutput(t *te
 // context's end (newPipeReader) is the only end left, and readOutput answers it as the stop it is.
 // The child writes its own process id and exits; the reader reads that line, waits until the
 // process is gone, which is once Wait has reaped it, and only then ends the context. The wait for
-// the reap lasts at most a minute, and ends 5 s before answered gives up on the read 30 s before
-// the test binary's deadline (testwait.Remaining), or after 2 s where less is left, so a child not
-// reaped fails with its own message.
+// the reap lasts at most a minute, and ends 5 s before the end testwait.Remaining reads, or after
+// 2 s where less is left; answered's testwait.Receive begins after that reading, so it gives up on
+// the read no sooner, and a child not reaped fails with its own message.
 func TestReadOutputEndsWhenItsContextEndsAfterTheChildExited(t *testing.T) {
 	t.Parallel()
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
@@ -568,13 +568,7 @@ func TestAListingReadEndsWithItsBoundThoughAnEscapedProcessHoldsThePipe(t *testi
 		cancel()
 		// Release even a read that regressed into waiting for the escaped writer's pipe end.
 		stopHolder()
-		teardown, stopTeardown := testwait.TeardownContext(t)
-		defer stopTeardown()
-		select {
-		case <-done:
-		case <-teardown.Done():
-			t.Errorf("the push whose listing an escaped process holds did not end during cleanup: %v", teardown.Err())
-		}
+		testwait.Receive(t, "the push whose listing an escaped process holds to end during cleanup", done)
 	})
 	go func() {
 		pushErr = guard.Push(ctx, push.req)

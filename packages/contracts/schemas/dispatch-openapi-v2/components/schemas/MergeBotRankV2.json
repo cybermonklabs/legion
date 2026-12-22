@@ -16,6 +16,16 @@
     "project": {
       "type": "string"
     },
+    "ranked": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/MergeBotRankedV2"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "resolved_priority": {
       "type": [
         "null",
@@ -33,7 +43,8 @@
     "issue_key",
     "project",
     "resolved_priority",
-    "board_rank"
+    "board_rank",
+    "ranked"
   ],
   "type": "object"
 }

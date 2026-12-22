@@ -17,11 +17,12 @@ name: CI Tools Image
 on:
   push:
     branches: [main]
-    # Every file the build reads, and this file. The context directory holds the Dockerfile and
-    # nothing else; .github/scripts/check-image-trigger-paths.sh fails the tree when this list
-    # misses a file the build reads.
+    # The Dockerfile, its context allowlist, the tool registry and fetcher, and this workflow.
+    # .github/scripts/check-image-trigger-paths.sh checks that every build input is covered.
     paths:
       - .github/ci-tools/**
+      - .github/ci-tools.yaml
+      - .github/scripts/ci-tools.sh
       - .github/workflows/ci-tools-image.yaml
 
 permissions: {}
@@ -82,7 +83,7 @@ jobs:
         # No layer cache: each build reads only the recipe and the snapshot it pins
         # (GHSA-f2v9-hprr-32q3).
         with:
-          context: .github/ci-tools
+          context: .github
           file: .github/ci-tools/ci-tools.Dockerfile
           platforms: ${{ matrix.platform }}
           provenance: false

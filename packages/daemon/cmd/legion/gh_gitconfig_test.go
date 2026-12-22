@@ -30,9 +30,9 @@ import (
 // deadline passes by hand once that pid is recorded and is the child's, a running `sleep`
 // (ghroutetest.RecordedHelper): a fixed bound of a second could stop the stand-in's shell before a
 // loaded machine had let it record anything, and a recorded pid that were not the child's would
-// let the last check pass with no child seen. The read must end, refused, with the test binary's
-// deadline as the only bound on the wait, and the child must be gone with it. The remotes read is
-// ghroute.ReadGitRemotes, whose first git is `git remote -v`.
+// let the last check pass with no child seen. The read must end, refused, before testwait.Receive
+// gives up, and the child must be gone with it. The remotes read is ghroute.ReadGitRemotes, whose
+// first git is `git remote -v`.
 func TestAGitReadThatOutlivesItsBoundIsStoppedWithWhatItStarted(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process.
 	for _, tc := range []struct {
@@ -56,18 +56,17 @@ func TestAGitReadThatOutlivesItsBoundIsStoppedWithWhatItStarted(t *testing.T) {
 			answered := make(chan error, 1)
 			go func() { answered <- tc.read(deadline) }()
 			var pid int
-			testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, testBoundMargin), testwait.Poll, "the stand-in git to start its child and record its pid",
-				func() bool {
-					var running bool
-					pid, running = ghroutetest.RecordedHelper(child, childSeconds)
-					return running
-				})
+			testwait.Eventually(t, "the stand-in git to start its child and record its pid", func() bool {
+				var running bool
+				pid, running = ghroutetest.RecordedHelper(child, childSeconds)
+				return running
+			})
 			deadline.pass()
 			err := testwait.Receive(t, tc.name+" whose git never answers and whose child holds its output to end once its deadline passed", answered)
 			if err == nil || !strings.Contains(err.Error(), tc.refused) {
 				t.Fatalf("%s = %v, want a refusal naming %q", tc.name, err, tc.refused)
 			}
-			testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, testBoundMargin), testwait.Poll,
+			testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll,
 				fmt.Sprintf("git's child (pid %d) to end with the read's stop: want the stop to reach git's whole process group", pid),
 				func() bool { return !ghroutetest.HelperRunning(pid, childSeconds) })
 		})
@@ -410,9 +409,10 @@ func TestGhRepoGitConfigRefusalNamesWhatHandsTheTokenOn(t *testing.T) {
 // Handed on by its path under the script's own PATH, a wrapper that takes the first other git on
 // PATH as the real one took the script, and the two ran each other until the read's timeout. The
 // PATH is written into the script, since the refusal runs git with only the names gh keeps
-// (ghChildEnviron). The read's bound, ghroute.GitReadBound, is this binary's deadline here
-// (boundByTheDeadline): at a box load of about 1,100 that script and the git it runs took past the
-// product's 30 s, which the rows read as a refusal.
+// (ghChildEnviron). The read's bound, ghroute.GitReadBound, is testwait.DefaultSpan here, or what is
+// left of this binary's deadline where that comes first (boundByTheDeadline): at a box load of
+// about 1,100 that script and the git it runs took past the product's 30 s, which the rows read as
+// a refusal.
 func TestGhRepoGitConfigRefusalWithNoGitOrAnOldGit(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	if _, err := exec.LookPath("git"); err != nil {

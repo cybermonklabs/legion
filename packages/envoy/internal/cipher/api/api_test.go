@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // testApprover owns DEEL_API_KEY, a human-tier secret, so every request for it is an approval
@@ -1191,6 +1192,55 @@ func TestCreateRequestForASecretWaitingForItsValueIs400PendingValue(t *testing.T
 	}
 }
 
+func TestAnAutomaticGrantReturnedNearExpiryStillReleases(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	enrollmentID, key := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
+	ask := func(lifetime int) string {
+		t.Helper()
+		compact := signAgentSecretRequestFor(t, key, ts.URL, "read the worker token", lifetime, "WORKER_TOKEN")
+		status, body := ts.session(t, key, enrollmentID, http.MethodPost, "/v1/requests", map[string]any{"request": compact})
+		answer := decode[wireCreateRequestResponse](t, body)
+		if (status != http.StatusOK && status != http.StatusCreated) || answer.State != "granted" || answer.GrantID == nil {
+			t.Fatalf("POST /v1/requests = %d %s; want a granted request", status, body)
+		}
+		return *answer.GrantID
+	}
+	read := func(id string) (int, []byte) {
+		return ts.session(t, key, enrollmentID, http.MethodPost, "/v1/grants/"+id+"/values", nil)
+	}
+	setExpiry := func(id, remaining string) {
+		t.Helper()
+		if _, err := ts.Store.Pool.Exec(t.Context(), `update grants set expires_at=clock_timestamp()+$2::interval where id=$1`, id, remaining); err != nil {
+			t.Fatalf("move grant's expiry: %v", err)
+		}
+	}
+	first := ask(60)
+	if got := ask(60); got != first {
+		t.Fatalf("new request with a fresh grant = %s; want reuse of %s", got, first)
+	}
+	setExpiry(first, "5 seconds")
+	if status, body := read(first); status != http.StatusOK {
+		t.Fatalf("read the old grant before expiry = %d %s; want 200", status, body)
+	}
+
+	got := ask(60)
+	setExpiry(first, "-1 second") // The first grant crosses its expiry between the two requests.
+	if status, body := read(got); status != http.StatusOK {
+		t.Fatalf("read the returned grant = %d %s; want 200 after the original grant expires", status, body)
+	} else if values := decode[struct{ Values map[string]string }](t, body).Values; values["WORKER_TOKEN"] != "worker-v1" {
+		t.Fatal("the returned grant did not release WORKER_TOKEN")
+	}
+	if status, body := read(first); status != http.StatusForbidden || decode[wireError](t, body).Code != "GRANT_NOT_LIVE" {
+		t.Fatalf("read the expired original grant = %d %s; want 403 GRANT_NOT_LIVE", status, body)
+	}
+
+	short := ask(10)
+	if got := ask(10); got != short {
+		t.Fatalf("new request with a fresh 10-second grant = %s; want reuse of %s", got, short)
+	}
+}
+
 func TestCreateRequestWithMaxGrantNeedsLifetime(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -1218,8 +1268,9 @@ func TestCreateRequestWithMaxGrantNeedsLifetime(t *testing.T) {
 // its person what to fix, rather than an opaque 500; and the broker logs it at ERROR for its
 // operator, naming the secret and the error's class, never the stored value: the refresh token
 // it holds, a canary no JSON or log quoting changes, is in neither.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestAFailedMintIs502MintFailed(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	logged := policytest.CaptureLog(t)
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.Machine.Minters = map[string]requests.Minter{
@@ -1798,5 +1849,264 @@ func TestAPersonsMachineLoginNamingNoOneIsRefused(t *testing.T) {
 	}
 	if got := ts.column(t, `select count(*)::text from credential_requests`); !slices.Equal(got, []string{"0"}) {
 		t.Fatalf("credential-request records = %v, want none", got)
+	}
+}
+
+func TestOneEnrollmentGivesEachRequestingSessionItsOwnCard(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	enrollment, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+	ask := func(session, reason string) wireCreateRequestResponse {
+		t.Helper()
+		status, body := ts.session(t, key, enrollment, http.MethodPost, "/v1/requests", map[string]any{
+			"request": signAgentSecretRequest(t, key, ts.URL, reason, "DEEL_API_KEY"), "session_id": session,
+		})
+		if status != http.StatusOK {
+			t.Fatalf("%s: create = %d %s, want 200", session, status, body)
+		}
+		r := decode[wireCreateRequestResponse](t, body)
+		if r.State != "pending" || r.RecordID == nil || r.ApproveURL == nil {
+			t.Fatalf("%s: create = %+v, want a pending request with an approval card", session, r)
+		}
+		return r
+	}
+	a := ask("session-a", "read the invoice")
+	if again := ask("session-a", "read the invoice"); again.RequestID != a.RequestID {
+		t.Fatalf("same session got request %s, want original %s", again.RequestID, a.RequestID)
+	}
+	b := ask("session-b", "review the invoice")
+	if b.RequestID == a.RequestID || *b.RecordID == *a.RecordID || *b.ApproveURL == *a.ApproveURL {
+		t.Fatalf("session B got session A's request or approval card: A = %+v, B = %+v", a, b)
+	}
+}
+
+func TestCancelNamesTheSessionThatMadeTheRequest(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	enrollment, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+	if _, err := ts.Store.Pool.Exec(t.Context(), `update enrollments set session_id='' where id=$1`, enrollment); err != nil {
+		t.Fatal(err)
+	}
+	ask := func() string {
+		t.Helper()
+		status, body := ts.session(t, key, enrollment, http.MethodPost, "/v1/requests", map[string]any{
+			"request": signAgentSecretRequest(t, key, ts.URL, "read the invoice", "DEEL_API_KEY"), "session_id": "session-a",
+		})
+		if status != http.StatusOK {
+			t.Fatalf("create = %d %s, want 200", status, body)
+		}
+		r := decode[wireCreateRequestResponse](t, body)
+		if r.State != "pending" {
+			t.Fatalf("create state = %q, want pending", r.State)
+		}
+		return "/v1/requests/" + r.RequestID + "/cancel"
+	}
+	path := ask()
+	status, body := ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "session-b"})
+	if status != http.StatusForbidden || decode[wireError](t, body).Code != "NOT_YOURS" || !strings.Contains(string(body), "another session") {
+		t.Fatalf("session B's cancel = %d %s, want 403 NOT_YOURS", status, body)
+	}
+	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "invalid session"})
+	if status != http.StatusBadRequest || decode[wireError](t, body).Code != "SESSION_ID_INPUT" {
+		t.Fatalf("invalid session on shared enrollment: cancel = %d %s, want 400 SESSION_ID_INPUT", status, body)
+	}
+	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "session-a"})
+	if status != http.StatusOK || decode[stateBody](t, body).State != "cancelled" {
+		t.Fatalf("session A's cancel = %d %s, want 200 cancelled", status, body)
+	}
+	status, body = ts.session(t, key, enrollment, http.MethodPost, ask(), nil)
+	if status != http.StatusOK || decode[stateBody](t, body).State != "cancelled" {
+		t.Fatalf("a bodyless cancel = %d %s, want 200 cancelled", status, body)
+	}
+}
+
+func TestSelfAndPendingListNameTheRequestSessionsAndReasons(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	enrollment, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+	if _, err := ts.Store.Pool.Exec(t.Context(), `update enrollments set session_id='' where id=$1`, enrollment); err != nil {
+		t.Fatal(err)
+	}
+	ask := func(name, session, reason string) wireCreateRequestResponse {
+		t.Helper()
+		status, body := ts.session(t, key, enrollment, http.MethodPost, "/v1/requests", map[string]any{
+			"request": signAgentSecretRequest(t, key, ts.URL, reason, name), "session_id": session,
+		})
+		if status != http.StatusOK {
+			t.Fatalf("create %s = %d %s, want 200", name, status, body)
+		}
+		return decode[wireCreateRequestResponse](t, body)
+	}
+	pending := ask("DEEL_API_KEY", "session-a", "read the invoice")
+	granted := ask("WORKER_TOKEN", "session-b", "read the worker token")
+	if pending.State != "pending" || pending.RecordID == nil || granted.State != "granted" || granted.GrantID == nil {
+		t.Fatalf("want a pending request with a record and a grant; got %+v and %+v", pending, granted)
+	}
+	status, body := ts.ui(t, http.MethodGet, "/v1/pending?approver="+testApprover, nil)
+	if status != http.StatusOK {
+		t.Fatalf("pending list = %d %s, want 200", status, body)
+	}
+	list := decode[struct {
+		Pending []wirePendingEntry `json:"pending"`
+	}](t, body)
+	if len(list.Pending) != 1 || list.Pending[0].RecordID != *pending.RecordID ||
+		list.Pending[0].Session.Request == nil || *list.Pending[0].Session.Request != "session-a" ||
+		list.Pending[0].Reason != "read the invoice" {
+		t.Errorf("pending list = %+v, want session-a's invoice request", list.Pending)
+	}
+	status, body = ts.session(t, key, enrollment, http.MethodGet, "/v1/enrollments/self", nil)
+	if status != http.StatusOK {
+		t.Fatalf("self = %d %s, want 200", status, body)
+	}
+	type row struct {
+		RequestID string `json:"request_id"`
+		SessionID string `json:"session_id"`
+		Reason    string `json:"reason"`
+	}
+	self := decode[struct {
+		Grants  []row `json:"grants"`
+		Pending []row `json:"pending_requests"`
+	}](t, body)
+	if want := (row{pending.RequestID, "session-a", "read the invoice"}); len(self.Pending) != 1 || self.Pending[0] != want {
+		t.Errorf("self pending requests = %+v, want %+v", self.Pending, want)
+	}
+	if want := (row{granted.RequestID, "session-b", "read the worker token"}); len(self.Grants) != 1 || self.Grants[0] != want {
+		t.Errorf("self grants = %+v, want %+v", self.Grants, want)
+	}
+}
+
+func TestTheEnrollmentPendingCapDoesNotNameAJoinableRequest(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	enrollment, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+	var oldest string
+	for i := 1; i <= 17; i++ {
+		session := fmt.Sprintf("session-%d", i)
+		status, body := ts.session(t, key, enrollment, http.MethodPost, "/v1/requests", map[string]any{
+			"request": signAgentSecretRequest(t, key, ts.URL, "read the invoice", "DEEL_API_KEY"), "session_id": session,
+		})
+		if i == 17 {
+			if status != http.StatusConflict || decode[wireError](t, body).Code != "PENDING_REQUEST_LIMIT" ||
+				!strings.Contains(string(body), oldest) || strings.Contains(string(body), "request "+oldest+" is still pending") {
+				t.Fatalf("session 17: create = %d %s, want 409 PENDING_REQUEST_LIMIT naming %s without a joinable request", status, body, oldest)
+			}
+			return
+		}
+		if status != http.StatusOK {
+			t.Fatalf("session %d: create = %d %s, want 200", i, status, body)
+		}
+		r := decode[wireCreateRequestResponse](t, body)
+		if i == 1 {
+			oldest = r.RequestID
+		}
+		if r.State != "pending" || r.RecordID == nil || (i > 1 && r.RequestID == oldest) {
+			t.Fatalf("session %d: create = %+v, want its own pending request", i, r)
+		}
+	}
+}
+
+func TestGrantRevokeNamesTheSessionThatRequestedIt(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	enrollment, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+	if _, err := ts.Store.Pool.Exec(t.Context(), `update enrollments set session_id='' where id=$1`, enrollment); err != nil {
+		t.Fatal(err)
+	}
+	ask := func() string {
+		t.Helper()
+		status, body := ts.session(t, key, enrollment, http.MethodPost, "/v1/requests", map[string]any{
+			"request": signAgentSecretRequest(t, key, ts.URL, "read the worker token", "WORKER_TOKEN"), "session_id": "session-a",
+		})
+		if status != http.StatusOK {
+			t.Fatalf("create = %d %s, want 200", status, body)
+		}
+		r := decode[wireCreateRequestResponse](t, body)
+		if r.GrantID == nil {
+			t.Fatalf("create = %+v, want a grant", r)
+		}
+		return "/v1/grants/" + *r.GrantID + "/revoke"
+	}
+	path := ask()
+	status, body := ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "session-b"})
+	if status != http.StatusForbidden || decode[wireError](t, body).Code != "NOT_YOURS" || !strings.Contains(string(body), "another session") {
+		t.Fatalf("session B's revoke = %d %s, want 403 NOT_YOURS", status, body)
+	}
+	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "invalid session"})
+	if status != http.StatusBadRequest || decode[wireError](t, body).Code != "SESSION_ID_INPUT" {
+		t.Fatalf("invalid session on shared enrollment: revoke = %d %s, want 400 SESSION_ID_INPUT", status, body)
+	}
+	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "session-a"})
+	if status != http.StatusOK {
+		t.Fatalf("session A's revoke = %d %s, want 200", status, body)
+	}
+	status, body = ts.session(t, key, enrollment, http.MethodPost, ask(), nil)
+	if status != http.StatusOK {
+		t.Fatalf("bodyless revoke = %d %s, want 200", status, body)
+	}
+}
+
+func TestCreateLocksTheCanonicalEnrollmentID(t *testing.T) {
+	t.Parallel()
+	for _, spelling := range []string{"canonical", "upper-case"} {
+		t.Run(spelling, func(t *testing.T) {
+			ts := newTestServer(t)
+			id, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+			caller := id
+			if spelling == "upper-case" {
+				caller = strings.ToUpper(id)
+				if caller == id {
+					t.Fatal("the canonical UUID needs at least one lower-case digit")
+				}
+			}
+			tx, err := ts.Store.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(t.Context())
+			if _, err := tx.Exec(t.Context(), `select pg_advisory_xact_lock(hashtextextended($1, 0))`,
+				`["`+id+`","DEEL_API_KEY"]`); err != nil {
+				t.Fatal(err)
+			}
+			type reply struct {
+				status int
+				body   []byte
+			}
+			request := signAgentSecretRequest(t, key, ts.URL, "read the invoice", "DEEL_API_KEY")
+			answered := make(chan reply, 1)
+			go func() {
+				status, body := ts.session(t, key, caller, http.MethodPost, "/v1/requests",
+					map[string]string{"request": request, "session_id": "session-a"})
+				answered <- reply{status, body}
+			}()
+			early := testwait.Until(t, "a reply or a waiter on the canonical enrollment lock", func() (*reply, bool) {
+				select {
+				case got := <-answered:
+					return &got, true
+				default:
+				}
+				var waiting bool
+				const waitingForThisLock = `select exists(select 1 from pg_locks h join pg_locks w
+					using (locktype,database,classid,objid,objsubid)
+					where h.pid=pg_backend_pid() and h.granted and not w.granted and h.locktype='advisory')`
+				if err := tx.QueryRow(t.Context(), waitingForThisLock).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				return nil, waiting
+			})
+			if early != nil {
+				t.Fatalf("request returned HTTP %d %s while its canonical enrollment lock was held", early.status, early.body)
+			}
+			if err := tx.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case got := <-answered:
+				if got.status != http.StatusOK || decode[wireCreateRequestResponse](t, got.body).State != "pending" {
+					t.Fatalf("request after lock release = HTTP %d %s, want pending", got.status, got.body)
+				}
+			case <-testwait.Context(t).Done():
+				t.Fatal("request did not resume after lock release")
+			}
+		})
 	}
 }
