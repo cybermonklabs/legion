@@ -265,11 +265,12 @@ func TestARequestKeysRowIsOneOfItsStates(t *testing.T) {
 	}
 }
 
-// Every route the keyed layer's own tables name - those that replay a recovery point, read the
-// post a kept answer holds again, never keep their answer, take an upload's body, or read a body
-// of their own size (handoffWriteRoute, markdownRoundTripRoute, fileRoundTripRoute) - is a route
-// the server registers and keys (keyedMethod): a pattern spelled wrong would silently turn its rule
-// off.
+// Every route the keyed layer's own tables name - those that replay a recovery point, never keep
+// their answer, take an upload's body, or read a body of their own size (handoffWriteRoute,
+// markdownRoundTripRoute, fileRoundTripRoute) - and every route file whose declaration reads the
+// post a kept answer holds again (routeDecl.Reread) is a route the server registers and keys
+// (keyedMethod): a pattern spelled wrong would silently turn its rule off, and a reread on a route
+// the layer never keys would never run.
 func TestEveryKeyedRouteTableNamesARoute(t *testing.T) {
 	t.Parallel()
 	registered := map[string]bool{}
@@ -285,8 +286,10 @@ func TestEveryKeyedRouteTableNamesARoute(t *testing.T) {
 	for route := range answerHoldsSecret {
 		tables["answerHoldsSecret"] = append(tables["answerHoldsSecret"], route)
 	}
-	for route := range keyedRereads {
-		tables["keyedRereads"] = append(tables["keyedRereads"], route)
+	for _, declaration := range routeRegistry {
+		if declaration.Reread != nil {
+			tables["routeDecl.Reread"] = append(tables["routeDecl.Reread"], declaration.Method+" "+declaration.Pattern)
+		}
 	}
 	for route := range keyedUploads {
 		tables["keyedUploads"] = append(tables["keyedUploads"], route)

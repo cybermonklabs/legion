@@ -29,6 +29,7 @@ var _ = declareRoute(routeDecl{
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "comment", NotFound: apicode.NotFound},
 	HidesRow:   missingRowV1,
+	Reread:     (*server).rereadComment,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: acceptedComment{}, Request: actorInput{}, OptionalRequest: true,
 		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},

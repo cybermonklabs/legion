@@ -57,7 +57,7 @@ import (
 //     commits a recovery point answers what it made, read now (keyedReplays), except the status
 //     change, which answers what its steps stored, each issue as its step's write answered it
 //     (replayStatusChange); a route whose answer is one comment or issue message answers that
-//     post, read now (keyedRereads); any other answers its stored status and body - unless that
+//     post, read now (the route's Reread); any other answers its stored status and body - unless that
 //     answer is a success holding a comment or a message that is deleted now, or a document
 //     version a delete renamed (answerEndedByDelete), whenever the delete began, and is then
 //     never replayed: a delete is timed from before it waited for the lock a keyed write may
@@ -211,8 +211,8 @@ type keyedRoute struct {
 	// row is another request's (KEY_REUSED), and where it is past its window. A nil refuse answers
 	// as every route does (refuseKeyed).
 	refuse func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
-	// reread is the route's row of keyedRereads, which keyedWrites sets; nil for a route that
-	// rereads no post.
+	// reread is the route's Reread, which keyedWrites sets; nil for a route that rereads no
+	// post.
 	reread keyedReread
 	// readsRow is the hidden-row check (requireCallerReads) of a route whose handler answers a row
 	// its caller may not read as an id no row has (routeRow.HidesRow), which keyedWrites sets:
@@ -269,33 +269,6 @@ func (s *server) refuseKeyed(w http.ResponseWriter, r *http.Request, route keyed
 // deleted since its first answer is answered as every read of it gives it, with no body and
 // with its mark, and never as the stored answer holds it.
 type keyedReread func(s *server, w http.ResponseWriter, r *http.Request, id string, status int, stored []byte)
-
-// keyedRereads is every /api/v1 keyed route whose kept answer is one comment or one issue message,
-// the post the write acted on or made, by method and pattern, with the reread a repeat of its key
-// is answered by (v1Route copies it onto the route's Reread; a /api/v2 row names its own): an
-// edit, the resolve, reopen, accept and reject of a comment, and a mentioned or targeted
-// session's reply. Such a post can be edited or deleted after the answer was kept, so the
-// bytes the key holds are not what a read of the post gives any more. Other routes' kept answers
-// can carry a post's text too - a related-item check's snippet, a write's advice, a document
-// version an accept named - and are never replayed once the post is deleted or the version
-// renamed (answerEndedByDelete). The creates are not here: each commits a recovery point and is
-// answered from it (keyedReplays). An answer that is no post - a delivery attempt, which a
-// delivery retry answers and a reply route answers for an error report - names its post by
-// comment_id or message_id and holds no body, and is replayed as it was kept (keyedAnswerPost),
-// its post deleted or not. So is the accept of a delivery, which holds the body of a direct
-// message: only a message on an issue is edited or deleted (lockedMessageForCorrection), so that
-// body is the one the message holds. Each key names a registered route
-// (TestEveryKeyedRouteTableNamesARoute).
-var keyedRereads = map[string]keyedReread{
-	http.MethodPatch + " /api/v1/comments/{id}":        (*server).rereadComment,
-	http.MethodPost + " /api/v1/comments/{id}/resolve": (*server).rereadComment,
-	http.MethodPost + " /api/v1/comments/{id}/reopen":  (*server).rereadComment,
-	http.MethodPost + " /api/v1/comments/{id}/accept":  (*server).rereadComment,
-	http.MethodPost + " /api/v1/comments/{id}/reject":  (*server).rereadComment,
-	http.MethodPost + " /api/v1/comments/{id}/reply":   (*server).rereadCommentReply,
-	http.MethodPatch + " /api/v1/messages/{id}":        (*server).rereadMessage,
-	http.MethodPost + " /api/v1/messages/{id}/reply":   (*server).rereadMessageReply,
-}
 
 // keyedAnswerPost is the id of the post a kept success answer is, and "" for any other answer:
 // none kept, or a delivery attempt, which names its post by comment_id or message_id and holds no
@@ -1427,7 +1400,7 @@ func (s *server) answerDrainedRepeat(
 // alone (answerFromKeyAlone) and never by its handler, so no write is made for a run withinGoingRun
 // refused. A repeat of a write already answered is answered what the key holds - its stored
 // answer, its route's keyedReplay of what it made, or the post it acted on as it stands now where
-// its route rereads one (keyedRereads) - so a retry after its run ended reads the write it made
+// its route rereads one (Reread) - so a retry after its run ended reads the write it made
 // (spec R4) and never the text of a post deleted since; one that names another run, or none, is
 // 422 KEY_REUSED, since the run is part of the digest (writeRequestFields); and a first still
 // running is 409 KEY_IN_FLIGHT, whose retry is judged again. A key that no longer holds an answer
@@ -1669,7 +1642,7 @@ const answerEndedQuery = `
 // document named in an answer ends nothing either: its text, a deleted insert suggestion's words
 // included, is the document's history, which a delete leaves (comment_delete.go). The block text
 // a reply carries of the post it answers (reply_block) is left out: every keyed route whose answer
-// can hold one answers a repeat with the post read again (keyedRereads, keyedReplays;
+// can hold one answers a repeat with the post read again (Reread, keyedReplays;
 // TestEveryKeyedAnswerThatCanHoldAReplyBlockIsReadAfresh).
 //
 // It reads no time, neither the delete's nor the key's. A delete's deleted_at is when its

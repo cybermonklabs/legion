@@ -281,6 +281,24 @@ type routeDecl struct {
 	// row its caller may not read as such an id; nil on every other route (routeRow.HidesRow).
 	HidesRow func(id string) error
 
+	// Reread is how a repeat of the route's key is answered where its kept answer is one comment
+	// or one issue message, the post the write acted on or made: that post read again as it
+	// stands now (keyedReread), which v1Route copies onto the route's Reread as a /api/v2 row
+	// names its own (routeRow.Reread). The edit, resolve, reopen, accept and reject of a comment
+	// and a mentioned or targeted session's reply state one. Such a post can be edited or
+	// deleted after the answer was kept, so the bytes the key holds are not what a read of the
+	// post gives any more. Other routes' kept answers can carry a post's text too - a related-item
+	// check's snippet, a write's advice, a document version an accept named - and are never
+	// replayed once the post is deleted or the version renamed (answerEndedByDelete). The creates
+	// state none: each commits a recovery point and is answered from it (keyedReplays). An answer
+	// that is no post - a delivery attempt, which a delivery retry answers and a reply route
+	// answers for an error report - names its post by comment_id or message_id and holds no body,
+	// and is replayed as it was kept (keyedAnswerPost), its post deleted or not. So is the accept
+	// of a delivery, which holds the body of a direct message: only a message on an issue is
+	// edited or deleted (lockedMessageForCorrection), so that body is the one the message holds.
+	// Each route that states one is a route the server keys (TestEveryKeyedRouteTableNamesARoute).
+	Reread keyedReread
+
 	// OAuthScopes is the set the route needs of the credential that calls it, which
 	// gateRouteScopes enforces; GET /api/v1 and `envoy-dispatch routes` list it.
 	//
