@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // A run's row tells three things apart that the close and every fence behind it read
@@ -109,6 +110,33 @@ func TestTheTaskOfARetroIsReadAtItsOwnGeneration(t *testing.T) {
 			if err != nil || got != tc.want {
 				t.Errorf("the task of retro generation %d = %q, %v; want %q", tc.generation, got, err, tc.want)
 			}
+		}
+	})
+}
+
+func TestRetroOfTaskDoesNotAttributeAnUnmatchedRetroToAPlannedTask(t *testing.T) {
+	st, records := migratedStore(t), NewStore()
+	ctx := t.Context()
+	const issue, generation = "LEGION-208", 1
+	inTx(t, st, func(tx pgx.Tx) {
+		version, tasks, steps := joinedPlan(issue, generation)
+		putPlan(t, tx, version, tasks, steps)
+		must(t, records.MarkRunStarted(ctx, tx, issue, generation, issue, planGivenAt, true))
+		// The normal start path rejects an empty task, so seed the legacy row directly.
+		_, err := tx.Exec(ctx, `insert into task_retros (issue, generation, task, tree, retro_started_at, opened_at, bound_at, agent)
+			values ($1, $2, '', $1, $3, $3, $4, 'legion-legion-legion-208-implementer')`,
+			issue, generation, planGivenAt, planGivenAt.Add(24*time.Hour))
+		must(t, err)
+
+		legacy, err := records.RetroOfTask(ctx, tx, TaskRetroKey{Issue: issue, Generation: generation})
+		must(t, err)
+		if legacy == nil || !legacy.Open() || legacy.Task != "" {
+			t.Fatalf("read unattributed retro = %+v, want the open taskless row", legacy)
+		}
+		retro, err := records.RetroOfTask(ctx, tx, TaskRetroKey{Issue: issue, Generation: generation, Task: plan.DefaultTask})
+		must(t, err)
+		if retro != nil {
+			t.Fatalf("read retro of the plan's task %s = %+v, want no match", plan.DefaultTask, retro)
 		}
 	})
 }

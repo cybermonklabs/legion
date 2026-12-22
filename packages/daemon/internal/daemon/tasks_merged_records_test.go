@@ -1,16 +1,12 @@
 package daemon
 
 import (
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -44,14 +40,15 @@ func TestTheRecordsOfTwoMergesNameEachTasksRetroMergerAndPullRequest(t *testing.
 		step, _ := taskStepOf(starts[task].prompt)
 		r.workStep(starts[task].agent, step)
 	}
-	pulls := map[string]int{}
-	for len(pulls) < 2 {
-		c, step := r.nextStep("the next step of " + r.key)
-		if phase.Phase(step.phase) != phase.Merging {
-			r.workStep(c, step)
-			continue
-		}
-		pulls[step.task] = r.mergeTaskOf(step)
+	pulls := make(map[string]int, len(twoMergesPlan.order))
+	for _, task := range twoMergesPlan.order {
+		reviewer, review := r.earlyMergeStep(task, phase.Reviewing)
+		r.review(reviewer, review)
+		retro, rating := r.earlyMergeStep(task, phase.Retro)
+		r.retroOf(retro, rating)
+		merger, merge := r.earlyMergeStep(task, phase.Merging)
+		pulls[task], _ = r.completeAndPublishEarlyMerge(merger, merge)
+		merger.endTurn()
 	}
 	r.waitPhase(phase.Done)
 	r.done = true
@@ -136,36 +133,4 @@ func (r *tasksRig) twoRatingsHold() error {
 		return fmt.Errorf("%s lists %d ratings, want 2: %+v", r.key, len(read.Issues[at].Ratings), read.Issues[at].Ratings)
 	}
 	return nil
-}
-
-// mergeTaskOf is the merge of the pull request of step's task, one of the plan's tasks that merge,
-// as mergeOf makes it, without waiting for the issue to end, which an earlier merge does not end;
-// it answers the pull request's number.
-func (r *tasksRig) mergeTaskOf(step taskStep) int {
-	t := r.t
-	t.Helper()
-	number := r.openPullOf(step.branch)
-	if number == 0 {
-		t.Fatalf("the merger of task %s is given its merge with no pull request open on %s", step.task, step.branch)
-	}
-	head := r.repo.Head(t, step.branch)
-	var merge struct {
-		SHA string `json:"sha"`
-	}
-	r.hub(step.task, http.MethodPost, "/repos/"+liveRepo+"/merges", map[string]string{"base": "main", "head": step.branch,
-		"commit_message": fmt.Sprintf("Merge pull request #%d from %s", number, step.branch)}, http.StatusCreated, &merge)
-	r.hub(step.task, http.MethodPatch, fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, number), map[string]string{"state": "closed"}, http.StatusOK, nil)
-	r.githubMu.Lock()
-	r.merged[number] = merge.SHA
-	r.githubMu.Unlock()
-	payload, err := json.Marshal(map[string]string{
-		"action": "closed", "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(number), "merged": "true",
-		"merge_commit_sha": merge.SHA, "head_sha": head, "base_ref": "main", "head_ref": step.branch, "head_repo": liveRepo,
-		"updated_at": time.Now().UTC().Format(time.RFC3339),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.publish(fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(r.issueRepo()), number), "github", fmt.Sprintf("pr-%d-merged", number), string(payload))
-	return number
 }

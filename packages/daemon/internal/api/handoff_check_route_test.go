@@ -19,10 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -375,7 +375,7 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 		ctx := context.Background()
 		retroID := "outbox:retro-after-close"
 		if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: implementer.token, Task: retroTaskOf("LEGION-208"), ID: retroID,
-			Generation: 1, RetroRun: 1, PlanTask: "a"}); err != nil {
+			Generation: 1, RetroRun: 1, PlanTask: plan.DefaultTask}); err != nil {
 			t.Fatalf("deliver the retro's task behind the implementing turn: %v", err)
 		}
 		if p := machine.Claim().Pending; p == nil || p.ID != retroID || !p.ConfirmedAt.IsZero() || machine.Claim().State != supervise.StateWorking {
@@ -405,7 +405,7 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 		}
 		completion(t, h.complete(retroReportBy(implementer.grant(t))))
 		want := ratedReport("LEGION-208", implementer.token, 1)
-		want.Task = "a"
+		want.Task = plan.DefaultTask
 		if got := since(); !oneRetroReport(got, want) {
 			t.Fatalf("facts after the retro's own turn = %#v, want the one report %#v", got, want)
 		}
@@ -433,7 +433,7 @@ func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, live
 	if given := registerPlan(h, architect.grant(t), root, planDoc, 1); given.Code != http.StatusOK {
 		t.Fatalf("the owner's plan = %d %s, want 200", given.Code, given.Body)
 	}
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), h.store.Pool(), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = engine.OpenFact(ctx)
 		issue, err := record.NewStore().Issue(ctx, tx, root)
 		if err != nil {

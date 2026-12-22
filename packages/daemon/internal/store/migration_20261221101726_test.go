@@ -1,17 +1,134 @@
 package store
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+func TestPlanTaskAttestsMigrationKeepsTheOldImplementationInputs(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, planTaskAttestsVersion-1)
+	execAll(t, st,
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ('LEGION-208', 'LEGION-208', 'LEGION', 'Test the integration', 'testing', 1, 'in_progress', 'A', 1)`,
+		`insert into run_retros (issue, generation, tree, started_at, task_attestations)
+			values ('LEGION-208', 1, 'LEGION-208', now(), true)`,
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) values
+			('LEGION-208', 0, 1, 'owner', 'integration-plan', 'owner', now()),
+			('LEGION-208', 1, 1, 'owner', 'integration-plan', 'owner', now())`,
+		`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state, running_kind, position) values
+			('LEGION-208', 0, 'c', 1, 'Earlier test with no inputs.', '{}', 'done', '', 0),
+			('LEGION-208', 0, 'unrelated', 1, 'Earlier implementation.', '{}', 'done', '', 0),
+			('LEGION-208', 1, 'd', 1, 'Build D.', '{}', 'done', '', 0),
+			('LEGION-208', 1, 'base', 1, 'Build the base of A.', '{}', 'done', '', 0),
+			('LEGION-208', 1, 'b', 1, 'Build B.', '{}', 'done', '', 0),
+			('LEGION-208', 1, 'a', 1, 'Build A.', '{base}', 'done', '', 0),
+			('LEGION-208', 1, 'n', 1, 'Read D with B.', '{d,b}', 'done', '', 0),
+			('LEGION-208', 1, 'c', 1, 'Test the combined work.', '{n,b,a,unrelated}', 'running', 'step', 1)`,
+		`insert into plan_steps (issue, generation, task, position, role, type) values
+			('LEGION-208', 0, 'c', 1, 'tester', 'testing'),
+			('LEGION-208', 0, 'unrelated', 1, 'implementer', 'implementation'),
+			('LEGION-208', 1, 'd', 1, 'implementer', 'implementation'),
+			('LEGION-208', 1, 'base', 1, 'implementer', 'implementation'),
+			('LEGION-208', 1, 'b', 1, 'implementer', 'implementation'),
+			('LEGION-208', 1, 'a', 1, 'implementer', 'implementation'),
+			('LEGION-208', 1, 'n', 1, 'analyst', 'planning'),
+			('LEGION-208', 1, 'c', 1, 'tester', 'testing')`)
+	if got := migrateThrough(t, st, planTaskAttestsVersion); got != 1 {
+		t.Fatalf("the upgrade applied %d migrations, want one", got)
+	}
+	want := []string{"0/c={}", "0/unrelated=NULL", "1/a=NULL", "1/b=NULL", "1/base=NULL", "1/c={a,b,d}", "1/d=NULL", "1/n={b,d}"}
+	if got := rowsAsText(t, st, `select generation || '/' || task || '=' || coalesce(attests::text, 'NULL')
+		from plan_tasks order by generation, task`); !slices.Equal(got, want) {
+		t.Fatalf("legacy selections = %q, want %q", got, want)
+	}
+	// The backfill above runs on the old schema. The current reader also needs these later
+	// columns to read the migrated plan.
+	applyVersion(t, st, carriedTaskAttestationsVersion)
+	applyVersion(t, st, startFreshVersion)
+	applyVersion(t, st, taskMergerDebtsVersion)
+	applyVersion(t, st, planNeedsRecordedVersion)
+	applyVersion(t, st, taskStartedBaseVersion)
+	if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		planned, err := record.NewStore().Plan(ctx, tx, "LEGION-208", 1)
+		if err != nil {
+			return err
+		}
+		if planned == nil || !planned.TaskAttestations {
+			t.Fatal("record did not read the running plan in task attestation mode")
+		}
+		task, ok := planned.TaskOf("c")
+		if !ok || !slices.Equal(task.Attests, []string{"a", "b", "d"}) {
+			t.Fatalf("record read c's stored attestation targets as %v, want [a b d]", task.Attests)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runWayBack(t, st, wayBackOf(t, planTaskAttestsVersion, "explicit attests")); err != nil {
+		t.Fatalf("the way back refused the running plan with its legacy selection: %v", err)
+	}
+	if got := timesRecorded(t, st, planTaskAttestsVersion); got != 0 {
+		t.Fatalf("version rows after the way back = %d, want none", got)
+	}
+}
+
+func TestThePlanTaskAttestsWayBackComparesEffectiveTargets(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, planTaskAttestsVersion)
+	execAll(t, st,
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ('LEGION-208', 'LEGION-208', 'LEGION', 'Test the integration', 'testing', 1, 'in_progress', 'A', 1)`,
+		`insert into run_retros (issue, generation, tree, started_at, task_attestations)
+			values ('LEGION-208', 1, 'LEGION-208', now(), true)`,
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ('LEGION-208', 1, 1, 'owner', 'integration-plan', 'owner', now())`,
+		`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state, running_kind, position) values
+			('LEGION-208', 1, 'a', 1, 'Build A.', '{}', 'done', 'step', 1),
+			('LEGION-208', 1, 'b', 1, 'Build B.', '{}', 'done', 'step', 1),
+			('LEGION-208', 1, 'c', 1, 'Test A with B.', '{a,b}', 'running', 'step', 1)`,
+		`insert into plan_steps (issue, generation, task, position, role, type) values
+			('LEGION-208', 1, 'a', 1, 'implementer', 'implementation'),
+			('LEGION-208', 1, 'b', 1, 'implementer', 'implementation'),
+			('LEGION-208', 1, 'c', 1, 'tester', 'testing')`)
+	if got := rowsAsText(t, st, `select coalesce(attests::text, 'NULL') from plan_tasks where task = 'c'`); !slices.Equal(got, []string{"NULL"}) {
+		t.Fatalf("new plan's selection = %q, want NULL", got)
+	}
+	back := wayBackOf(t, planTaskAttestsVersion, "explicit attests")
+	refuse := func(selection string) {
+		t.Helper()
+		var pgErr *pgconn.PgError
+		if err := runWayBack(t, st, back); !errors.As(err, &pgErr) || pgErr.Code != "P0001" {
+			t.Fatalf("the way back returned %v for %s, want a refusal", err, selection)
+		}
+	}
+	refuse("a null list")
+	execAll(t, st, `update plan_tasks set attests = '{a}' where task = 'c'`)
+	refuse("an explicit subset")
+	execAll(t, st, `update plan_tasks set attests = '{b,a}' where task = 'c'`)
+	refuse("the old targets in a different order")
+	execAll(t, st, `update plan_tasks set attests = '{missing,a,c,b}' where task = 'c'`)
+	if err := runWayBack(t, st, back); err != nil {
+		t.Fatalf("the way back refused the old targets with unknown and non-implementing entries mixed in: %v", err)
+	}
+}
 
 func TestThePlanTaskAttestsWayBackWaitsForThePlanToDrain(t *testing.T) {
 	t.Parallel()
 	type planRows struct {
 		generation, version, givenSecondsLater int
 		a, b, integration                      string
-		attests                                bool
+		changesTargets                         bool
 	}
 	const (
 		applies = iota
@@ -41,7 +158,7 @@ func TestThePlanTaskAttestsWayBackWaitsForThePlanToDrain(t *testing.T) {
 		{"selected current plan supersedes generation zero", "testing", 1, applies, false, []planRows{
 			waitingAtZero, {1, 2, 1, "done", "done", "done", false},
 		}},
-		{"newer plan at the issue generation still has a list", "admitted", 1, finish, false, []planRows{
+		{"newer plan at the issue generation still changes targets", "admitted", 1, finish, false, []planRows{
 			waitingAtZero, {1, 2, 1, "waiting", "waiting", "waiting", true},
 		}},
 		{"first step passes over the earlier owner's current plan", "admitted", 1, passOverEarlier, false, []planRows{
@@ -100,10 +217,10 @@ func TestThePlanTaskAttestsWayBackWaitsForThePlanToDrain(t *testing.T) {
 				exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, state, running_kind, position) values
 					($1, $2, 'a', $3, 'Build A.', '{}', null, $4, '', 0),
 					($1, $2, 'b', $3, 'Build B.', '{}', null, $5, '', 0),
-					($1, $2, 'integration', $3, 'Test A with B.', '{a,b}', case when $6 then '{a}'::text[] end, $7, $8, $9)
+					($1, $2, 'integration', $3, 'Test A with B.', '{a,b}', case when $6 then '{a}'::text[] else '{a,b}'::text[] end, $7, $8, $9)
 					on conflict (issue, generation, task) do update set
 						plan_version = excluded.plan_version, attests = excluded.attests`,
-					issue, p.generation, p.version, p.a, p.b, p.attests, p.integration, kind, position)
+					issue, p.generation, p.version, p.a, p.b, p.changesTargets, p.integration, kind, position)
 				exec(`insert into plan_steps (issue, generation, task, position, role, type) values
 					($1, $2, 'a', 1, 'implementer', 'implementation'),
 					($1, $2, 'b', 1, 'implementer', 'implementation'),
@@ -119,12 +236,12 @@ func TestThePlanTaskAttestsWayBackWaitsForThePlanToDrain(t *testing.T) {
 				}
 				give(p, planGiver)
 				if p.integration != "" {
-					selection := "NULL"
-					if p.attests {
+					selection := "{a,b}"
+					if p.changesTargets {
 						selection = "{a}"
 					}
 					wantSelection = append(wantSelection, selection)
-					wantAfter = append(wantAfter, "NULL")
+					wantAfter = append(wantAfter, "{a,b}")
 				}
 			}
 			if tc.regive {
@@ -143,7 +260,7 @@ func TestThePlanTaskAttestsWayBackWaitsForThePlanToDrain(t *testing.T) {
 				t.Helper()
 				const tasks = `select to_jsonb(t)::text from plan_tasks t order by generation, task`
 				before := rowsAsText(t, st, tasks)
-				const refusal = "ERROR: finish or cancel plans with explicit attests and stop new attests registrations before rollback (SQLSTATE P0001)"
+				const refusal = "ERROR: finish or cancel plans whose attestation targets change on rollback (SQLSTATE P0001)"
 				if err := runWayBack(t, st, back); err == nil || err.Error() != refusal {
 					t.Fatalf("the way back returned %v, want %q; attests columns after the attempt = %q, version rows = %d",
 						err, refusal, rowsAsText(t, st, cols), timesRecorded(t, st, planTaskAttestsVersion))
@@ -169,7 +286,7 @@ func TestThePlanTaskAttestsWayBackWaitsForThePlanToDrain(t *testing.T) {
 					give(planRows{0, 3, 2, "waiting", "waiting", "waiting", false}, giver)
 				case giveAtCurrent:
 					give(planRows{tc.generation, 3, 2, "waiting", "waiting", "waiting", false}, giver)
-					wantAfter = append(wantAfter, "NULL")
+					wantAfter = append(wantAfter, "{a,b}")
 					refuse()
 					finishCurrent()
 				case passOverEarlier:

@@ -1360,7 +1360,7 @@ func recordWaitingOn(ctx context.Context, t *testing.T, pool *store.Pool, projec
 				return err
 			}
 		}
-		return records.ReleaseSlotForWait(ctx, tx, issue, at)
+		return records.ReleaseSlotForWait(ctx, tx, issue, at, false)
 	}); err != nil {
 		t.Fatalf("record %s as waiting on %s: %v", issue, blocker, err)
 	}

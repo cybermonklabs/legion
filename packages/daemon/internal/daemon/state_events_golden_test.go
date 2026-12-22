@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -465,6 +466,9 @@ func TestStateEventsGolden(t *testing.T) {
 				if err := r.scoped.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: r.now}); err != nil {
 					return err
 				}
+				if err := testpg.TakeExclusive(ctx, tx); err != nil {
+					return err
+				}
 				_, err := r.scoped.OpenTreeLifecycle(ctx, tx, "legion", root.Key, treelifecycle.AuthorityWorkflow)
 				return err
 			})
@@ -510,7 +514,7 @@ func TestStateEventsGolden(t *testing.T) {
 		// clearing the wait's mark: the slot the transaction commits is the one it began with.
 		{"the root's slot is released for a wait and granted again in one transaction", func(t *testing.T) {
 			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
-				if err := r.scoped.ReleaseSlotForWait(ctx, tx, root.Key, r.now); err != nil {
+				if err := r.scoped.ReleaseSlotForWait(ctx, tx, root.Key, r.now, false); err != nil {
 					return err
 				}
 				if err := r.scoped.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: r.now}); err != nil {

@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // independentMerges seeds a plan whose tasks a and b each merge by themselves: a stands at its merge
@@ -36,7 +37,7 @@ func applyLiveMerge(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(strin
 	t.Helper()
 	return func(id string, fact intake.Fact) intake.Result {
 		t.Helper()
-		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", id, fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", id, fact, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("apply merge %s: %v", id, err)
 		}

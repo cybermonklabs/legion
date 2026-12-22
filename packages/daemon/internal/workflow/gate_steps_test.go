@@ -19,9 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The documents of the steps these tests gate. gateDoc is the root's primary document, which the
@@ -182,7 +183,7 @@ func admissionPass(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 // with its cap.
 func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held func(string) bool) {
 	t.Helper()
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(scoped context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's admission pass", treelock.Exclusive(), func(scoped context.Context, tx pgx.Tx) error {
 		scoped = engine.OpenFact(scoped)
 		store := record.NewStore()
 		read := func() ([]record.Issue, []record.Slot, record.LineFacts) {
@@ -236,7 +237,7 @@ func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held
 			if _, waits := facts.Waits[slot.Issue]; !waits {
 				continue
 			}
-			if err := store.ReleaseSlotForWait(scoped, tx, slot.Issue, time.Date(2026, 11, 13, 8, 0, 0, 0, time.UTC)); err != nil {
+			if err := store.ReleaseSlotForWait(scoped, tx, slot.Issue, time.Date(2026, 11, 13, 8, 0, 0, 0, time.UTC), false); err != nil {
 				t.Fatalf("release the slot of %s for what it waits on: %v", slot.Issue, err)
 			}
 		}

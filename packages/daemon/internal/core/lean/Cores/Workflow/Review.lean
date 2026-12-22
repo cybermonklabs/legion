@@ -467,19 +467,16 @@ def tellReviewerOnce (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind 
 
 - `t`'s own pull request merged to main: no step changes `t` except to close it, and its own pull request alone decides
   that its work is on main, so no rejection returns it, a linked pull request's included.
-- A task that implements is failed by the rejection, and returns.
-- A task that implements nothing fails its inputs, never itself: the inputs its evidence of this entry and join
-  attempt failed at the decision's head, or the one input it attests. Where every one is on main the failure is main's
-  (`onMainFailure`), and no fail is written.
+- A step with no attested inputs or only its own implementation returns as any other.
+- Otherwise the evidence of this entry and join attempt names which inputs failed at the decision's head, or
+  the decision identifies the one input read. Where every failed input is on main nothing returns.
 
 It writes only evidence; what a rejection that returns nothing tells the reviewer is `rejectionTell`. -/
 def rejectedAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Stepping := Id.run do
   if onMain t then
     return (false, st)
-  if implements t then
-    return (true, st)
   let inputs := attestedInputs st.s t t.«at»
-  if inputs.length == 0 then
+  if inputs.isEmpty || inputs == [t.id] then
     return (true, st)
   let (entry, _) := entryRun st.s.runs t.id (rolePlace t Reviewer) Reviewer
   let decided := decisionHeld row.decision
@@ -513,10 +510,8 @@ rejection where `t`'s own row holds no decision tells that it names no task; any
 def rejectionTell (s : State) (t : Task) (row : Row) (other : Nat) : Option (String × List String) := Id.run do
   if onMain t then
     return some (ToldFailureOnMain, [t.id])
-  if implements t then
-    return none
   let inputs := attestedInputs s t t.«at»
-  if inputs.length == 0 then
+  if inputs.isEmpty || inputs == [t.id] then
     return none
   let (entry, _) := entryRun s.runs t.id (rolePlace t Reviewer) Reviewer
   let decided := decisionHeld row.decision

@@ -239,8 +239,6 @@ private def presenceWire [Wire α] : Wire (Option α) where
 
 instance : Wire (Option (List String)) := presenceWire
 
-/-- Task appends the presence-encoded attestation targets after `EndedUnmerged`
-(`workflow/leancopy/codec.go`, `PutTask`, `GetTask`, `MarkTask`). -/
 instance : Wire Forward where
   put x rest := Wire.put x.from <| Wire.put x.to <| Wire.put x.carries rest
   get bs := do
@@ -250,6 +248,7 @@ instance : Wire Forward where
     pure (⟨from_, to, carries⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+/-- Task's wire puts the presence-encoded attestation targets between `Forward` and `EndedUnmerged`. -/
 instance : Wire Task where
   put x rest := Wire.put x.id <| Wire.put x.line <| Wire.put x.at <| Wire.put x.state <|
     Wire.put x.pass <| Wire.put x.ownersRetro <| Wire.put x.retroHeldTold <|
@@ -425,7 +424,8 @@ instance : Wire (Option AuxiliaryHandoff) := presenceWire
 /-- `workflow/leancopy/codec.go`, `PutHandoff`, `GetHandoff`, and `MarkHandoff`. -/
 instance : Wire Handoff where
   put x rest := Wire.put x.word <| Wire.put x.version <| Wire.put x.role <| Wire.put x.session <|
-    Wire.put x.head <| Wire.put x.verdict <| Wire.put x.summary <| Wire.put x.body <| Wire.put x.auxiliary rest
+    Wire.put x.head <| Wire.put x.verdict <| Wire.put x.summary <| Wire.put x.body <|
+    Wire.put x.auxiliary <| Wire.put x.record rest
   get bs := do
     let (word, bs) ← Wire.get (α := String) bs
     let (version, bs) ← Wire.get (α := Int64) bs
@@ -436,7 +436,8 @@ instance : Wire Handoff where
     let (summary, bs) ← Wire.get (α := String) bs
     let (body, bs) ← Wire.get (α := String) bs
     let (auxiliary, bs) ← Wire.get (α := Option AuxiliaryHandoff) bs
-    pure (⟨word, version, role, session, head, verdict, summary, body, auxiliary⟩, bs)
+    let (record, bs) ← Wire.get (α := String) bs
+    pure (⟨word, version, role, session, head, verdict, summary, body, auxiliary, record⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 instance : Wire FailedInput where
   put x rest := Wire.put x.task <| Wire.put x.place <| Wire.put x.input <| Wire.put x.head <|
@@ -1165,7 +1166,8 @@ instance : Mark Handoff where
   mark p x := ⟨Mark.mark (p + 1) x.word, Mark.mark (p + 2) x.version, Mark.mark (p + 3) x.role,
     Mark.mark (p + 4) x.session, Mark.mark (p + 5) x.head, Mark.mark (p + 6) x.verdict,
     Mark.mark (p + 7) x.summary, Mark.mark (p + 8) x.body,
-    x.auxiliary.map (fun a => ⟨Mark.mark (p + 9) a.phase, Mark.mark (p + 10) a.record⟩)⟩
+    x.auxiliary.map (fun a => ⟨Mark.mark (p + 9) a.phase, Mark.mark (p + 10) a.record⟩),
+    Mark.mark (p + 11) x.record⟩
 instance : Mark FailedInput where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.input,
     Mark.mark (p + 4) x.head, Mark.mark (p + 5) x.reviewHead, Mark.mark (p + 6) x.reviewBody,
