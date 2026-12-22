@@ -21,11 +21,11 @@ merge to main after its steps passed (`Finished`, which is the copy's `inputDone
 A **next move** (`NextMove`) is an act someone owes the task, which the spec names, and which moves it (the release
 lemmas, `ProgressRelease.lean`):
 
-- M1 `owed`: Legion owes the start of its step (R7; INFRA-6532 R7's `step` row): the delivery.
-- M2 `held`: the start is held because its agent does another step (R6; the held start row of R7,
-  dispatch://INFRA-6532/ask/bbf64aa1-900e-47bb-9c09-b7d4782148d2): something holds the agent (`Blocked`: a running step,
-  or an earlier held start), and each task that holds that agent can move itself. A held start whose agent is free is
-  no move: the close's last `AgentAvailable` starts it (doc.go:405-408) and leaves none (`HeldBlocked`).
+- M1 `owed`: Legion owes the start of its step (R7, its `step` row): the delivery.
+- M2 `held`: the start is held because its agent does another step (R6; the held start row of R7): something holds the
+  agent (`Blocked`: a running step, or an earlier held start), and each task that holds that agent can move itself. A
+  held start whose agent is free is no move: where the tree does not linger, the close's last `AgentAvailable` starts
+  each eligible waiter (doc.go:405-409; `SettleFact`, `workflow/run_end.go`) and leaves none (`HeldBlocked`).
 - M3 `report`: the run of its step is open and its report is owed (R17, R34, R42's silence sweep).
 - M4 `read`: the read of its own head is due (R24).
 - M5 `join`: its join is asked (R8, R24).
@@ -95,7 +95,7 @@ def heldIdentity (s : State) (i : Nat) : AgentIdentity :=
   if (stepAt t w.place).2 then startIdentity s t (stepAt t w.place).1 w.claim
   else { planned := w.agent, claim := w.claimAgent }
 
-/-- The task waits for its agent on the core's held start at index `i` (R6; INFRA-6532 R7's held start row): the start
+/-- The task waits for its agent on the core's held start at index `i` (R6; the held start row of R7): the start
 is the core's own (`episode ≠ 0`, `README.md`, "The input's contracts"), of the issue's generation, valid
 (`invalidAgentWait`, `Step.lean:88-103`), and not held by children. -/
 def HeldStart (s : State) (t : Task) (i : Nat) : Prop :=
@@ -227,14 +227,15 @@ instance (s : State) (t : Task) : Decidable (MergeQueued s t) := by unfold Merge
 
 /-- The next move of a task (M1-M9). `reaches n` is the hypothesis that the notice `n` reaches its recipient. -/
 inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
-  /-- M1: its start is owed. This counts row 3's wait (`RefusedStart`): a start the engine refused because the
+  /-- M1: its start is owed. This counts a refused start's wait (`RefusedStart`): a start the engine refused because the
   deployment no longer defines the step's role or model stays owed, the controller told once, and the step waits for
   the deployment or a plan version to define its role again (`refuseLostStart`, `workflow/core_doors.go`;
   doc.go:444-446). -/
   | owed {t : Task} : Idle t → StartOwed s t → NextMove reaches s t
   /-- M2: the held start's agent is held (`Blocked`: an occupant of the running steps, or an earlier held start, holds
-  it; a held start whose agent is free is no move, as no fact starts it before the next one, doc.go:405-408), and each
-  task that holds it can move. The blockers are well founded: an earlier held
+  it), and each task that holds it can move. A held start whose agent is free is no move a later fact must supply: where
+  the tree does not linger, the current close's `AgentAvailable` starts each eligible waiter (doc.go:405-409;
+  `SettleFact`, `workflow/run_end.go`). The blockers are well founded: an earlier held
   start that blocks `t` stands at a lower index (`EarlierHolds`: `j < i`), and its task's move is a smaller `NextMove`
   (the type is inductive), so every chain of held starts blocking each other is finite and ends in a held start a
   running step blocks, whose task moves (`HeldChain.chain_ends`); no held start blocks itself through a chain
@@ -327,7 +328,7 @@ re-admission's carry hold it too, `workflow/plan_sinks.go`), whose Go test is `T
 (`TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded`), so for it the contract rests on intake and the writers, not on the load:
 rows of such a plan with several sinks, written past the writers, would load. The loader gives a plan of several sinks
 otherwise only of an issue in verifying or at done, or one whose one sink at its merge takes the merge with every other
-sink done (`record.MergingTaskOf`, `record/plan.go`), where no task runs at a
+sink done or left (`record.MergingTaskOf`, `record/plan.go`), where no task runs at a
 place that is no merge, so the contract asks one sink only where the merge is ahead. The one exception is the delivery of
 an owe (`EventDelivered`): the load gives it the state of a held issue, plan and all, since it closes the owe its effect
 id names and steps no work of the issue, and a refused delivery would leave the owe open with nothing to close it
@@ -587,8 +588,8 @@ def StartMatches (s : State) (start : Owe) : Prop :=
     (stepAt t start.place).2 = true ∧ (stepAt t start.place).1.role = start.role ∧
       (stepAt t start.place).1.phase = start.phase ∧ claimOf s t start.place = start.claim
 
-/-- Row 3's wait (INFRA-3570's design row 3): the engine refuses the start of a step whose role or model the deployment
-no longer defines (`refuseLostStart`, from `StartStep` and `EnterStep`, `workflow/core_doors.go`, the controller told
+/-- A refused start's wait: the engine refuses the start of a step whose role or model the deployment no longer defines
+(`refuseLostStart`, from `StartStep` and `EnterStep`, `workflow/core_doors.go`, the controller told
 once); the owe stands, its task at its place, and no run of its task, place and entry is opened (`Core.start`,
 `corerun/workflowcore/carry.go`). The step waits for the deployment or a plan version to define its role again. Every
 other owed start opens its run in the transaction that applies its owe (`oweTask`, `carry.go`), and an owe of a place
@@ -604,11 +605,12 @@ instance (s : State) (o : Owed) : Decidable (RefusedStart s o) := by unfold Refu
 exclusion of a stale hand-off is needed here. The run of an owed task is open from the transaction that applied its
 owe (`EngineWrite.startRun`; `oweTask`, `corerun/workflowcore/carry.go`), before its delivery (`supervise`,
 `daemon/outbox.go`, a later transaction) and before any report of its worker; so a delivery finds the run of
-each task owed to it open, and a report of a role finds the run of each task owed to that role open, except row 3's wait
-(`RefusedStart`): a report of the lost role from another task of the issue, or from an agent that outlived the
-deployment's change, reaches the core while that owe has no run (traced at 0d2156a2: `api/handoff_position.go:290-338`
-needs no open run). The completion route takes a tester's report, and a plan role's, only with the verdict pass or
-fail (`api/handoff.go:383-390`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). A pull request event of the task's
+each task owed to it open, and a report of a role finds the run of each task owed to that role open, except a refused
+start's wait (`RefusedStart`): a report of the lost role from another task of the issue, or from an agent that outlived
+the deployment's change, reaches the core while that owe has no run (traced at 0d2156a2:
+`api/handoff_position.go:290-338` needs no open run). The completion route takes a tester's report, and a plan role's,
+only with the verdict pass or fail (`api/handoff.go:383-390`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). A
+pull request event of the task's
 own pull request, as the core derives it (`State.ownsPullRequest`, `Held.lean`; Go's `State.OwnsPullRequest`,
 `core/workflow/held.go:129-131`, the gate `pullRequestEvent` reads, `:16`), carries the state and merge base the record
 holds: each handler that raises the event writes its pull request first, in the same transaction

@@ -88,7 +88,8 @@ def LetsMove (pr : PullRequest) : Prop :=
 instance (pr : PullRequest) : Decidable (LetsMove pr) := by unfold LetsMove; infer_instance
 
 /-- doc.go:789-791, "lets an implementation move or is merged": a held completion is held only while its pull request
-can still change, so at its own head a pull request merged into any branch applies it too. -/
+can still change, so at its own head a pull request merged into any branch applies it too, where the tree does not
+linger (doc.go:790-793: while the tree lingers, nothing ends a hold; `outcome` reads the linger beside `Applies`). -/
 def Applies (pr : PullRequest) : Prop := LetsMove pr ∨ pr.state = PullRequestMerged
 
 instance (pr : PullRequest) : Decidable (Applies pr) := by unfold Applies; infer_instance
@@ -593,8 +594,8 @@ theorem pull_request_moves_on_own_row : MovesOnOwnRow step := by
 
 namespace PullRequestRules
 
-/-! The fixtures of `Workflow.Witness` that the coverage reads (`Proofs.lean:7284-7314, 7317` at 57f5eba35f98), copied
-as they are, since `Cores.Workflow.Proofs` does not build at that commit. -/
+/-! The fixtures of `Workflow.Witness` in `Proofs.lean` that the coverage reads, the same definitions, so that this
+module does not import `Cores.Workflow.Proofs`. -/
 namespace Witness
 
 def stepOf (phase role claim : String) (implements : Bool := false) : LineStep :=
@@ -729,12 +730,13 @@ theorem covers_no_task :
     step held (prEvent "z" "h9" true) = (recorded held (prEvent "z" "h9" true).pullRequest, []) := by
   decide +kernel
 
-/-- Own, at another head, the pull request merged into another issue's branch (doc.go:779-781): the hold ends
-as the completion's refusal. Task `a` stays at implementing (2), its pass count raised; the implementer is owed again
-with the words that name the merged head `h7`, its start opened; the held run ends failed, returned to place 2; and the
-row no longer holds the completion. Merged to main at `h7` (doc.go:781-786), the hold ends as work on main: `a` moves on
-to place 3, its pass count kept, its passed head `h7`, its step's row still holding the completion at `h9`, and
-no refusal. While the tree lingers, nothing more changes. -/
+/-- Own, at another head, the pull request merged into another issue's branch, the tree not lingering and T's work not
+on main (doc.go:779-781, 786-789): the hold ends as the completion's refusal. Task `a` stays at implementing (2), its
+pass count raised; the implementer is owed again with the words that name the merged head `h7`, its start opened; the
+held run ends failed, returned to place 2; and the row no longer holds the completion. Merged to main at `h7`, T's work
+then on main (doc.go:781-786), the hold ends as work on main: `a` moves on to place 3, its pass count kept, its passed
+head `h7`, its step's row still holding the completion at `h9`, and no refusal. While the tree lingers, nothing more
+changes (doc.go:792-793). -/
 theorem covers_merged_other_head :
     step held (mergedEvent "h7" true) = refused held 300 (mergedEvent "h7" true).pullRequest 0 heldTask heldRow ∧
     (step held (mergedEvent "h7" true)).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
@@ -754,9 +756,10 @@ theorem covers_merged_other_head :
       (recorded { held with lingers := true } (mergedEvent "h7" false).pullRequest, []) := by
   decide +kernel
 
-/-- Own, the pull request closed without merging (doc.go:779-780): at another head, or at row's Commit, the
-hold ends as the completion's refusal, closed without merging: the implementer is owed again with those words, its
-start opened, and the held run ends; while the tree lingers, PullRequest becomes p's and nothing more changes. -/
+/-- Own, the pull request closed without merging, the tree not lingering and T's work not on main (doc.go:779-781,
+786-789): at another head, or at row's Commit, the hold ends as the completion's refusal, closed without merging: the
+implementer is owed again with those words, its start opened, and the held run ends; while the tree lingers, PullRequest
+becomes p's and nothing more changes (doc.go:792-793). -/
 theorem covers_closed_after_hold :
     step held (closedEvent "h7") = refused held 300 (closedEvent "h7").pullRequest 0 heldTask heldRow ∧
     (step held (closedEvent "h9")).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
