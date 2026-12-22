@@ -24,9 +24,8 @@ import { SendStoppedError, stoppedWriteNote } from "../../writes/keyed-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
 import { signedInLogin, useWrites } from "../../writes/write-store";
 
-/** The code of Dispatch's refusal of a write that would put a parent's status out of line with
- *  its children's (R24): a parent is done only when each child is done, and while a child is in
- *  work its parent is in work. */
+/** The code of Dispatch's refusal of a write that would leave an open issue below a closed one
+ *  (R24): a closed issue has no open issue below it. */
 const PARENT_STATUS_CONFLICT = "PARENT_STATUS_CONFLICT";
 
 /** Whether `error` is that refusal, which names the issues that hold the write (`issues`). */
@@ -35,23 +34,30 @@ export function isParentStatusConflict(error: unknown): error is ApiError {
 }
 
 /** The options of `POST /api/v1/issues/{key}/status-change`, each the member of its body that
- *  names it: move the open issues under the issue with it, unlink its open children, or move its
- *  parents into work. */
+ *  names it: move the open issues under the issue with it, or unlink its open children. */
 export type ParentStatusOption = (typeof ISSUE_STATUS_OPTIONS)[number];
 
-/** Whether the issue page knows `issue` has a parent or an open child: only then can the rule
- *  refuse a write of its status. */
-export function issueHasParentOrOpenChild(
-  issue: Pick<IssueDetails, "children" | "parent">
+/**
+ * Whether the issue page knows that Dispatch's rule could refuse a write of `status` to `issue`:
+ * only a close (`done`) can be refused, while an issue below it is open, and the page reads the
+ * issue's children. So only a close of an issue with an open child is checked first. Any other
+ * status, and a close of an issue whose children are all done, goes straight to the write: a
+ * refusal the page cannot foresee, of an open issue below a closed child, opens the question all
+ * the same (`useParentStatusMove`'s `ask`).
+ */
+export function issueClosesOverOpenChild(
+  issue: Pick<IssueDetails, "children">,
+  status: string
 ): boolean {
-  return issue.parent !== null || (issue.children ?? []).some((child) => child.status !== "done");
+  return status === "done" && (issue.children ?? []).some((child) => child.status !== "done");
 }
 
 /** The same for a board card, which reads its children as a count (`progress.children`). */
-export function cardHasParentOrOpenChild(
-  issue: Pick<IssueSummary, "parent" | "progress">
+export function cardClosesOverOpenChild(
+  issue: Pick<IssueSummary, "progress">,
+  status: string
 ): boolean {
-  return issue.parent !== null || cardHasOpenChild(issue);
+  return status === "done" && cardHasOpenChild(issue);
 }
 
 /** Whether a card's count of its children (`progress.children`) shows one that is not done. A
@@ -63,9 +69,10 @@ export function cardHasOpenChild(issue: Pick<IssueSummary, "progress">): boolean
 
 /**
  * The dry run of a status change: what `input` would change, or the refusal it would get, with
- * nothing written. Dispatch answers it as the rule is on, whatever its setting, so a write the
- * rule would refuse is answered `409 PARENT_STATUS_CONFLICT` here. It goes under a key of its own,
- * as every `POST` does, and is held to the silence deadline of a read, since it is one.
+ * nothing written. Dispatch answers it as the rule would, whether or not the issue's project keeps
+ * the rule, so a write the rule would refuse is answered `409 PARENT_STATUS_CONFLICT` here. It goes
+ * under a key of its own, as every `POST` does, and is held to the silence deadline of a read,
+ * since it is one.
  */
 export function dryRunStatusChange(
   client: QueryClient,
@@ -87,10 +94,9 @@ export interface StatusPick {
 
 /** One status write a surface makes through the hook. */
 export interface StatusMove extends StatusPick {
-  /** Whether the page knows the issue has a parent or an open child
-   *  (`issueHasParentOrOpenChild`, `cardHasParentOrOpenChild`): only then is the dry run sent
-   *  before the write. */
-  readonly related: boolean;
+  /** Whether the page knows the rule could refuse this write (`issueClosesOverOpenChild`,
+   *  `cardClosesOverOpenChild`): only then is the dry run sent before the write. */
+  readonly refusable: boolean;
   /** The write the surface makes when the rule asks nothing: the issue's `PATCH`. Its refusal is
    *  the surface's to show, and a `409 PARENT_STATUS_CONFLICT` of it the surface hands to `ask`
    *  (an issue header's through `useIssueStatusMove`'s `onError`). */
@@ -142,7 +148,7 @@ export interface ParentStatusQuestion extends StatusPick {
 
 /** What the hook gives its surface. */
 export interface ParentStatusMove {
-  /** Makes `move`: for an issue with a parent or an open child, the dry run first, then the
+  /** Makes `move`: for a move the surface marks `refusable`, the dry run first, then the
    *  surface's `patch` where the rule asks nothing, or the question where it would refuse. A move
    *  made while an earlier one is checking is shown as pending at once and waits for that check,
    *  so each move is made, in the order they came. */
@@ -157,15 +163,19 @@ export interface ParentStatusMove {
   readonly question: ParentStatusQuestion | undefined;
 }
 
-/** The options the question offers for the issues that hold a write: the children's two where a
- *  listed issue is a child, the parents' one where a listed issue is a parent. */
+/** The options the question offers for the issues that hold a close: Move them with it, which
+ *  closes every open issue below the issue with it, wherever an issue below it is listed; and
+ *  Unlink them, which takes the issue's open children from under it, only where each listed issue
+ *  is a child: an open issue below a closed child (`descendant`) stays below the issue once its
+ *  children are unlinked. */
 function choicesFor(issues: readonly ParentStatusConflictIssue[]): readonly ParentStatusOption[] {
-  const child = issues.some((issue) => issue.relation === "child");
-  const parent = issues.some((issue) => issue.relation === "parent");
-  return [
-    ...(child ? (["include_children", "unlink_children"] as const) : []),
-    ...(parent ? (["include_parent"] as const) : []),
-  ];
+  const below = issues.filter(
+    (issue) => issue.relation === "child" || issue.relation === "descendant"
+  );
+  if (below.length === 0) return [];
+  return below.every((issue) => issue.relation === "child")
+    ? ["include_children", "unlink_children"]
+    : ["include_children"];
 }
 
 /** The route's body for `status` with `option` passed. */
@@ -229,8 +239,8 @@ function writeRefusal(client: QueryClient, error: unknown): string {
 }
 
 /**
- * The one way the page writes an issue's status (R24, D13). Dispatch keeps a parent's status in
- * line with its children's, so for an issue the page knows has a parent or an open child, a move
+ * The one way the page writes an issue's status (R24, D13). Dispatch refuses a close while an
+ * issue below it is open, so for a close the page knows meets an open child (`refusable`), a move
  * sends the route's dry run first. Where the rule asks nothing, the surface's own `PATCH` follows.
  * Where the rule would refuse it (`409 PARENT_STATUS_CONFLICT`), the hook asks the person what to
  * do: it lists the issues that hold the move, sends the dry run of each choice the listed issues
@@ -240,8 +250,9 @@ function writeRefusal(client: QueryClient, error: unknown): string {
  * the surface going away while it asks: a question it leaves open ends as kept, and one that
  * would open after it has gone ends so at once, since nobody is left to answer. A move that needs
  * no answer still makes its write once the surface has gone: its dry run runs, and where the rule
- * asks nothing the surface's `PATCH` goes. A `PATCH` the surface made for an issue it knew no
- * parent or open child of, refused by the rule all the same, opens the same question (`ask`).
+ * asks nothing the surface's `PATCH` goes. A `PATCH` the surface made unchecked, refused by the
+ * rule all the same - a close over an open issue below a closed child, which the page cannot see -
+ * opens the same question (`ask`).
  */
 export function useParentStatusMove(): ParentStatusMove {
   const client = useQueryClient();
@@ -363,7 +374,7 @@ export function useParentStatusMove(): ParentStatusMove {
       }
       if (busy.current) return { kind: "busy" };
       setRefusal(undefined);
-      if (!next.related) {
+      if (!next.refusable) {
         await next.patch();
         return { kind: "patched" };
       }
