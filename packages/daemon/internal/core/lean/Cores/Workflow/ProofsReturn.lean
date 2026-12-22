@@ -315,6 +315,12 @@ theorem WriteShape.mootAgentMember {st q : Stepping} {k : Nat} {t : Task} (task 
   rw [hr]
   exact WriteShape.append _ m h rfl rfl rfl
 
+private theorem WriteShape.clearSignOff {st q : Stepping} {k : Nat} {t : Task} (u : Task)
+    (h : WriteShape st q k t) : WriteShape st (Workflow.clearSignOff q u) k t := by
+  obtain ⟨_, he⟩ := clearSignOff_eq q u
+  rw [he]
+  exact WriteShape.upd _ h rfl rfl rfl
+
 /-- A member's wait writes no task: what `q` kept, it keeps. -/
 theorem WriteShape.waitMember {st q : Stepping} {k : Nat} {t : Task} (u : Task) (place : Int64) (step : LineStep)
     (start : Owe) (since : Core.Time) (h : WriteShape st q k t) :
@@ -352,6 +358,7 @@ macro "write_shape" base:term : tactic => `(tactic| repeat (first
   | with_reducible apply WriteShape.mootAgentTask
   | with_reducible apply WriteShape.mootAgentMember
   | with_reducible apply WriteShape.waitMember
+  | with_reducible apply WriteShape.clearSignOff
   | ((with_reducible apply WriteShape.put) <;> rfl)
   | (guard_literal_state; with_reducible refine WriteShape.updOn _ rfl rfl rfl ?_)
   | (refine WriteShape.replace _ ?_ rfl rfl rfl rfl rfl rfl)
@@ -677,7 +684,7 @@ theorem enterMember_attests (q : Stepping) (u : Task) (p : Int64) (mb : Bool) (c
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals simp only [Id.run, pure, bind, emit_attests, tellEnded_attests, mootOwed_attests, waitMember_attests,
-    mootAgentMember_attests, enterReady_attests]
+    mootAgentMember_attests, enterReady_attests, clearSignOff_attests]
 
 theorem enterMembers_attests (u : Task) (mb : Bool) (c : Handoff) (reason : String) {fresh : Bool} :
     ∀ (ps : List Int64) (q : Stepping) (told : Notice),
@@ -969,6 +976,8 @@ theorem returnInputStep_context (st : Stepping) (t : Task) (row : Row) (carried 
       ctx (waitMember q u p sp o since) = ctx q :=
     (rfl : ctx (waitMember q u p sp o since) = ctx (mootAgentMember q u.id p Core.EntrySuperseded)).trans
       (memberK q u.id p Core.EntrySuperseded)
+  have clearK (q : Stepping) (u : Task) : ctx (clearSignOff q u) = ctx q := by
+    rw [clearSignOff_s]
   have enterMemberK (q : Stepping) (u : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
       ctx (enterMember q u p mb c reason n false default) = ctx q := by
     unfold enterMember
@@ -976,7 +985,7 @@ theorem returnInputStep_context (st : Stepping) (t : Task) (row : Row) (carried 
     repeat' split
     all_goals first
       | rfl
-      | simp only [Id.run, pure, bind, emitK, tellK, mootK, memberK, waitMemberK, readyK, mkK]
+      | simp only [Id.run, pure, bind, emitK, tellK, mootK, memberK, waitMemberK, readyK, clearK, mkK]
   have membersK (u : Task) (mb : Bool) (c : Handoff) (reason : String) (ps : List Int64) :
       ∀ (q : Stepping) (n : Notice), ctx (enterMembers q u mb c reason ps n) = ctx q := by
     induction ps with
@@ -1005,13 +1014,11 @@ theorem returnInputStep_context (st : Stepping) (t : Task) (row : Row) (carried 
     simp only [Id.run_pure, Id.run_bind, emitK, taskK, mkK]
   have enterK (q : Stepping) (u : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
       ctx (enter q u mb c reason n) = ctx q := by
-    have h := holdsK (forgetRunningAgent q u.id) u mb c reason n
-    obtain ⟨_, hf⟩ := forgetRunningAgent_eq q u.id
-    have hb : ctx (forgetRunningAgent q u.id) = ctx q := by rw [hf]
-    rw [hb] at h
+    have h := holdsK (clearSignOff (forgetRunningAgent q u.id) u) u mb c reason n
+    rw [clearK, forgetK] at h
     unfold enter
     simp only [Id.run_pure, Id.run_bind]
-    generalize holdsStart (forgetRunningAgent q u.id) u mb c reason n = out at h ⊢
+    generalize holdsStart (clearSignOff (forgetRunningAgent q u.id) u) u mb c reason n = out at h ⊢
     obtain ⟨b, Q⟩ := out
     cases b <;> dsimp only [Id.run, pure, bind] at h ⊢
     · rw [← h]
