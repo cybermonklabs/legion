@@ -109,8 +109,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuse(409, "HANDOFF_NOT_THE_STEPS_WORKER", notTheStepsWorkerWords(r.Claim, r.Role, s.Issue, worker))
 	}
 	// A report read against a run whose entry is below a start the core owes the task at that place
-	// and role is of a superseded run: the record holds no run of the owed start, whose start was
-	// refused for a role or model the deployment lost. It is refused, unspent.
+	// and role is of a superseded run: for example, a start can be refused for an unlisted model
+	// before it opens a run. The old report is refused, unspent.
 	if superseding := supersedingEntry(s.Owed, t.ID, place, r.Role, entry.Entry); Superseded(superseding, entry.Entry) {
 		return st.refuse(409, "HANDOFF_RUN_SUPERSEDED", runSupersededWords(s.Issue, r.Role, stands, entry.Entry, superseding))
 	}
@@ -178,7 +178,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	endsRetro := current && stands == Retro
 
 	before := reviewRound(s, t, row, at)
-	row.Reviews = reviewHistory(s, t, row, r.Role)
+	row.Reviews = reviewHistory(s, t, row)
 	st.spend(r)
 	row.Claim, row.Commit, row.Verdict, row.Summary = r.Claim, r.Commit, r.Verdict, r.Summary
 	row.Record, row.Version, row.Report, row.Session = r.Record, r.Version, r.Body, r.Session
@@ -239,7 +239,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	case Testing, StepPhase:
 		if stands == StepPhase {
-			st.s.Rows = putRow(st.s.Rows, reviewedHead(s, row, entry, r))
+			st.s.Rows = putRow(st.s.Rows, reviewedHead(row, entry, r))
 		}
 		switch r.Verdict {
 		case VerdictPass:
@@ -965,7 +965,7 @@ func owes(owed []Owed, claim string, run Run) bool {
 // supersedingEntry is the highest entry above entry that owed holds for task at place and role,
 // else entry. A start the core owes there above the run the record holds is one whose run the
 // record does not hold (the core puts the run of each entry it owes beside the owe, enterReady, and
-// the engine opens it with the owe): its start was refused, its role or model gone, and that start
+// the engine opens it with the owe): its start was refused for an unlisted model, and that start
 // supersedes the run of entry.
 func supersedingEntry(owed []Owed, task string, place int64, role string, entry int64) int64 {
 	high := entry

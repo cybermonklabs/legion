@@ -1,0 +1,15 @@
+diff --git a/packages/dispatch/web/src/features/delivery/DeliveryPage.tsx b/packages/dispatch/web/src/features/delivery/DeliveryPage.tsx
+--- a/packages/dispatch/web/src/features/delivery/DeliveryPage.tsx
++++ b/packages/dispatch/web/src/features/delivery/DeliveryPage.tsx
+@@ -566,6 +566,11 @@
+     <>
+       <ControlRow
+         chips={chosen}
++        main={{
++          icon: null,
++          label: "Clear repository filter",
++          onPress: () => onFilters({ ...filters, repo: [] }),
++        }}
+         search={{
+           label: "Search pull requests",
+           onChange: (value) => onFilters({ ...filters, search: value }),
