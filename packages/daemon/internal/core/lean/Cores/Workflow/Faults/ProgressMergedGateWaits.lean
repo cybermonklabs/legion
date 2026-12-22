@@ -10,13 +10,13 @@ input never gives, and the settle's last pass does not return a task whose work 
 (`Faults/MergedGateWaits.lean`, `todayGate`, `:27-35`).
 
 The plant puts that gate back as a whole step. The gate (`mergeAttested`, `Attest.lean:892-900`) is called only by
-`passAttested` (`Attest.lean:941`), which is called only by `moveOn` (`Step.lean:289`), which `settleRound` (`:462`),
-`settlePass`, `applyOnMain` (`:545`), `pullRequestEvent` (`:587`) and `report` (`:740`, `:745`, `:750`) call;
-`pullRequestEvent` calls `applyOnMain` (`:575`), `report` calls `settleRound` (`:754`), `settleRounds` repeats
-`settlePass` for `settleAttestations`, `report`'s `settleStep` (`:766`) and `settle` (`:1015`) call
-`settleAttestations`, and `step` calls `report`, `pullRequestEvent` and `settle` (`Step.lean:1024-1035`). The engine's
-review handler (`EngineWrite.reviewHandler`, `ReviewHandler.lean`) reads the engine's own gate (`engineMergeAttested`),
-not the core's, so no copy of it reads this gate. So this module copies each of these functions over a gate `gate`
+`passAttested` (`Attest.lean:941`), which is called only by `moveOn` (`Step.lean:293`), which `settleRound` (`:476`),
+`settlePass` (`:561`), `applyOnMain` (`:616`), `pullRequestEvent` (`:649`, `:661`) and `report` (`:840`, `:845`,
+`:850`) call; `report` calls `settleRound` (`:854`), `settleRounds` repeats `settlePass` for `settleAttestations`
+(`:571`, `:580`), `report`'s `settleStep` (`:866`) and `settle` (`:1581`) call `settleAttestations`, and `step` calls
+`report`, `pullRequestEvent` and `settle` (`Step.lean:1590-1605`). The engine's review handler
+(`EngineWrite.reviewHandler`, `ReviewHandler.lean`) reads the engine's own gate (`engineMergeAttested`), not the
+core's, so no copy of it reads this gate. So this module copies each of these functions over a gate `gate`
 (`passAttestedGate`, `moveOnGate`, `settleRoundGate`, `settlePassGate`, `settleRoundsGate`, `settleAttestationsGate`,
 `applyOnMainGate`, `pullRequestEventGate`, `reportGate`, `settleGate`, `stepGate`); over the copy's gate they are the
 copy's step (`stepGate_copy`), and the plant `stepWith` is `stepGate todayGate`: the copy's step with `mergeAttested`
@@ -405,7 +405,7 @@ where
     let st := settleAttestationsGate gate st
     (st.s, st.effects)
 
-/-- `settle` (`Step.lean:1443-1446`) over the gate `gate`: the release of the waits for a verifying first, then the
+/-- `settle` (`Step.lean:1675-1678`) over the gate `gate`: the release of the waits for a verifying first, then the
 attestation settle over `gate` and the passes after it. -/
 def settleGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
@@ -413,7 +413,7 @@ def settleGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ :
     none)))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:1024-1035`) over the gate `gate`. -/
+/-- `step` (`Step.lean:1503-1518`) over the gate `gate`. -/
 def stepGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then reportGate gate s e.«at» e.report
   else if e.kind == EventDelivered then
@@ -425,6 +425,9 @@ def stepGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (e : Eve
   else if e.kind == EventSettle then settleGate gate s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
+  else if e.kind == EventBackward then backward s e.«at» e.backward
+  else if e.kind == EventRetry then retry s e.«at» e.retry
+  else if e.kind == EventWorkerLost then workerLost s e.«at» e.workerLost
   else (s, [])
 
 /-! Over the copy's gate the copies are the copy's functions: they differ from them in the gate alone. -/
