@@ -13,7 +13,8 @@ Each needed answer, approval or action from a person has an open ask.
 ## 1. Find the existing record
 
 1. **Search first.** Read relevant `dispatch search` matches, their parent issues, current status and recent events.
-   Open the related items Dispatch suggests after you write a record.
+   Read the related items Dispatch suggests after you write a record.
+   For an issue, use `dispatch read --issue KEY`.
    If Dispatch could not search for related items, do not run the search it suggests now.
    If Dispatch cannot complete the search, its result is unknown, not empty.
    Continue without it. Do not retry or reword it now.
@@ -66,7 +67,8 @@ A link to an issue does not notify anyone by itself.
 ## 4. Keep waits visible
 
 - **A person's answer.** Check open asks before asking or reporting a wait.
-  Update an existing ask rather than repeating it in a message.
+  If an open ask already requests the needed answer or action, link it from the work record.
+  Edit the ask to correct the same question, not to send a reminder.
   Resolve it when it is no longer needed, unless the person asked you to keep it open.
 
 - **A service or agent.** Use the tool that already tracks the CI, runtime, agent or broker wait.
