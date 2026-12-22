@@ -421,7 +421,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 		token := "roll-token-" + id
 		answer := oauthwire.Introspection{Active: true, Session: id, Person: "person@example.com",
 			ClientID: ciphertoken.ExchangeClientID, ProjectScope: ciphertoken.ProjectScopePerson,
-			Thumbprint: base64.RawURLEncoding.EncodeToString(thumbprint), ExpiresAt: time.Now().Add(time.Hour).Unix()}
+			Thumbprint: base64.RawURLEncoding.EncodeToString(thumbprint), ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8))}
 		answers[token] = answer
 		sessions = append(sessions, &rollSession{id: id, key: key, token: token, held: make(chan *natsgo.Msg, 1)})
 	}

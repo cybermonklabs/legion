@@ -99,36 +99,38 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	minted, err := minters[policy.TypeGitHubApp](context.Background(), secrets.MintRequest{Value: string(app), GitHub: appScope("acme-org")})
+	minted, err := minters[policy.TypeGitHubApp].Mint(context.Background(), secrets.MintRequest{Value: string(app), GitHub: appScope("acme-org")})
 	if err != nil || !strings.Contains(minted.Value, "github-installation-token") {
 		t.Fatalf("github-app minter = %q, %v; want the GitHub endpoint's installation token", minted.Value, err)
 	}
 	login := `{"type":"authorized_user","client_id":"c","client_secret":"s","refresh_token":"r"}`
-	minted, err = minters[policy.TypeGoogleLogin](context.Background(), secrets.MintRequest{Value: login})
+	minted, err = minters[policy.TypeGoogleLogin].Mint(context.Background(), secrets.MintRequest{Value: login})
 	if err != nil || minted.Value != "google-access-token" {
 		t.Fatalf("google-login minter = %q, %v; want the Google endpoint's access token", minted.Value, err)
 	}
 	account := `{"service_account":"dev-aditya@example-identities.iam.gserviceaccount.com"}`
-	minted, err = minters[policy.TypeGoogleServiceAccount](context.Background(), secrets.MintRequest{Name: "DEV_PERSON", Source: "DEV_PERSON", Value: account})
+	minted, err = minters[policy.TypeGoogleServiceAccount].Mint(context.Background(), secrets.MintRequest{Name: "DEV_PERSON", Source: "DEV_PERSON", Value: account})
 	if err != nil || minted.Value != "service-account-access-token" {
 		t.Fatalf("google-service-account minter = %q, %v; want the IAM endpoint's access token", minted.Value, err)
 	}
 	userData := `{"service_account":"dev-aditya@example-identities.iam.gserviceaccount.com","bucket":"example-user-data","domain":"example.com"}`
-	minted, err = minters[policy.TypeUserData](context.Background(), secrets.MintRequest{Name: "USER_DATA", Source: "USER_DATA", Value: userData, Person: "ada@example.com"})
+	minted, err = minters[policy.TypeUserData].Mint(context.Background(), secrets.MintRequest{Name: "USER_DATA", Source: "USER_DATA", Value: userData, Person: "ada@example.com"})
 	if err != nil || minted.Value != "google-access-token" {
 		t.Fatalf("userdata minter = %q, %v; want the exchange's downscoped token", minted.Value, err)
 	}
 }
 
-// TestTypeMinters: the map typeMinters answers holds one minter for every type the policy serves
-// and nothing else, so a type added to policy.Types with no minter behind it, or a minter left
-// under a key no type names, fails here rather than when a session asks for that secret.
+// TestTypeMinters: each type the policy serves has one registration holding both its mint and
+// metadata reader, and no registration is filed under an unknown type.
 func TestTypeMinters(t *testing.T) {
 	t.Parallel()
 	minters := typeMinters(secrets.GitHubApp{}, secrets.GoogleLogin{}, secrets.AzureLogin{}, &secrets.GoogleServiceAccount{}, &secrets.AnthropicFederation{}, &secrets.UserData{})
 	for _, secretType := range policy.Types {
-		if minters[secretType] == nil {
+		if minters[secretType].Mint == nil {
 			t.Errorf("typeMinters has no minter for type %q, which the policy serves", secretType)
+		}
+		if minters[secretType].Metadata == nil {
+			t.Errorf("typeMinters has no metadata reader for type %q, which the policy serves", secretType)
 		}
 	}
 	for secretType := range minters {
@@ -137,7 +139,7 @@ func TestTypeMinters(t *testing.T) {
 		}
 	}
 	if len(minters) != len(policy.Types) {
-		t.Errorf("typeMinters has %d minters for %d types: %v", len(minters), len(policy.Types), minters)
+		t.Errorf("typeMinters has %d registrations for %d types", len(minters), len(policy.Types))
 	}
 }
 
@@ -153,7 +155,7 @@ func TestRequestMachineUserDataUsesTheConfiguredBinding(t *testing.T) {
 		Secrets:             awsSecretsConfig(t, policytest.Prefix),
 		PolicyConfiguration: policy.Configuration{ServiceAccounts: map[string]string{"USER_DATA": account}},
 	}
-	mint := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil).Minters[policy.TypeUserData]
+	mint := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil).Minters[policy.TypeUserData].Mint
 	value := func(serviceAccount string) string {
 		return `{"service_account":"` + serviceAccount + `","bucket":"example-user-data","domain":"example.com"}`
 	}
@@ -177,11 +179,11 @@ func TestRequestMachineReleasesAzureLoginFromTheConfiguredFile(t *testing.T) {
 	}
 	machine := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AzureTokenFile: file, PolicyConfiguration: policy.Configuration{AzureLoginSecret: "AZURE_LOGIN"}}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	for _, secretType := range policy.Types {
-		if machine.Minters[secretType] == nil {
+		if machine.Minters[secretType].Mint == nil {
 			t.Fatalf("request machine has no minter for %s", secretType)
 		}
 	}
-	mint := machine.Minters["azure-login"]
+	mint := machine.Minters[policy.TypeAzureLogin].Mint
 	if mint == nil {
 		t.Fatal("request machine has no Azure login minter")
 	}
@@ -219,7 +221,7 @@ func TestRequestMachineMintsAnAzureLoginAtTheLocalStacksStandInCluster(t *testin
 		AirlockTestKubernetesTokenFile: cluster.TokenFile,
 		AirlockTestKubernetesCAFile:    cluster.CAFile,
 	}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	minted, err := machine.Minters[policy.TypeAzureLogin](t.Context(), secrets.MintRequest{
+	minted, err := machine.Minters[policy.TypeAzureLogin].Mint(t.Context(), secrets.MintRequest{
 		Name: secret, Source: secret, Type: policy.TypeAzureLogin, Value: `{"tenant_id":"tenant","client_id":"client"}`,
 	})
 	if err != nil {
@@ -265,18 +267,18 @@ func TestTypeMintersShareOneRetryBudget(t *testing.T) {
 	login := secrets.MintRequest{Type: policy.TypeGoogleLogin, Value: policytest.TypeValue(policy.TypeGoogleLogin)}
 
 	for range 30 {
-		if _, err := minters[policy.TypeGitHubApp](t.Context(), app); secrets.MintAttempts(err) != 3 {
+		if _, err := minters[policy.TypeGitHubApp].Mint(t.Context(), app); secrets.MintAttempts(err) != 3 {
 			t.Fatalf("a github-app mint against a 503 = %v after %d attempts; want 3", err, secrets.MintAttempts(err))
 		}
 	}
 	if githubCalls.Load() != 90 {
 		t.Fatalf("thirty github-app mints made %d calls; want 90", githubCalls.Load())
 	}
-	if _, err := minters[policy.TypeGoogleLogin](t.Context(), login); googleCalls.Load() != 1 || secrets.MintAttempts(err) != 1 {
+	if _, err := minters[policy.TypeGoogleLogin].Mint(t.Context(), login); googleCalls.Load() != 1 || secrets.MintAttempts(err) != 1 {
 		t.Fatalf("a google-login mint once GitHub's spent the budget = %v after %d calls; want one attempt", err, googleCalls.Load())
 	}
 	now = now.Add(2 * time.Second)
-	if _, err := minters[policy.TypeGoogleLogin](t.Context(), login); googleCalls.Load() != 4 || secrets.MintAttempts(err) != 3 {
+	if _, err := minters[policy.TypeGoogleLogin].Mint(t.Context(), login); googleCalls.Load() != 4 || secrets.MintAttempts(err) != 3 {
 		t.Fatalf("a google-login mint two seconds on = %v after %d calls in all; want three attempts more", err, googleCalls.Load())
 	}
 }
@@ -301,7 +303,7 @@ func TestRequestMachineCountsEachMintAttemptOnItsRegistry(t *testing.T) {
 	retry.Sleep = func(context.Context, time.Duration) error { return nil }
 	machine := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: service.URL()}, nil, nil, nil, nil, nil, retry, nil, nil, nil)
 
-	minted, err := machine.Minters[policy.TypeGitHubApp](t.Context(), secrets.MintRequest{
+	minted, err := machine.Minters[policy.TypeGitHubApp].Mint(t.Context(), secrets.MintRequest{
 		Type: policy.TypeGitHubApp, Value: policytest.TypeValue(policy.TypeGitHubApp), GitHub: appScope("acme-org"),
 	})
 	if err != nil || !strings.Contains(minted.Value, "ghs_standin_acme-org") {
@@ -341,7 +343,7 @@ func TestRequestMachineGivesBackAGitHubAppTokenAtTheMintersGitHub(t *testing.T) 
 	}
 	for _, secretType := range []string{policy.TypeGitHubApp, policy.TypeGitHubAppKMS} {
 		t.Run(secretType, func(t *testing.T) {
-			minted, err := machine.Minters[policy.TypeGitHubApp](t.Context(), secrets.MintRequest{
+			minted, err := machine.Minters[policy.TypeGitHubApp].Mint(t.Context(), secrets.MintRequest{
 				Type: policy.TypeGitHubApp, Value: policytest.TypeValue(policy.TypeGitHubApp), GitHub: appScope("acme-org"),
 			})
 			if err != nil {

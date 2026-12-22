@@ -3041,7 +3041,7 @@ export const dispatchToolSpecs = [
       "is stored is asked again after the answer's Retry-After, or a second. The whole call has " +
       `one bound, ${SPEC_CHECK_RESULT_BOUND_MS / 1000} s from its start, which every write runs ` +
       "under, and no round starts in its " +
-      "last 9 s; a call turned away until then ends with the last answer, its code named, and " +
+      "last 14 s; a call turned away until then ends with the last answer, its code named, and " +
       "exits 1. It reads DISPATCH_URL and DISPATCH_RESULTS_TOKEN, and no broker variable. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({

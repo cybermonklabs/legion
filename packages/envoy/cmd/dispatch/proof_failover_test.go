@@ -719,6 +719,7 @@ func TestAMemoryProofStoreAcceptsTheReplayAfterARestart(t *testing.T) {
 		Projects:     []string{"EXAMPLE"},
 		Scope:        "dispatch.write",
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   caller.JKT(),
 	})

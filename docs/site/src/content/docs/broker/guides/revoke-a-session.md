@@ -376,19 +376,19 @@ when that box last used the sign-in. Click **Revoke** on a row and confirm.
 Revoking ends three things at once: the sign-in, so the box key it was made with trades no token
 for you again; every access token it already minted, so the sessions running there lose Dispatch
 within seconds; and the machine login that sign-in held, so every session it enrolled ends as
-[ending a session](#end-a-session) does. Dispatch serves a revoked access token for up to ten
-seconds: it asks the broker whether a token is live and reuses that answer for five seconds
-(`AffirmativeCacheTTL`, `packages/envoy/internal/ciphertoken/brokertoken.go`) rather than asking
-once per request. The five seconds start when the answer arrives, which can be five seconds after
-Dispatch asked (`introspectTimeout`). A live socket (`/ws/live`) or a document socket
+[ending a session](#end-a-session) does. Dispatch serves a revoked access token for up to eight
+seconds: it asks the broker whether a token is live and reuses that answer for as long as the
+answer's `valid_for` says, at most eight seconds, rather than asking once per request. The eight
+seconds start when Dispatch sent the question, on its own clock, so an answer that took long to
+arrive is kept that much less. A live socket (`/ws/live`) or a document socket
 (`/ws/doc/{room}`) the token already opened is checked every second (`defaultCredentialCheck`,
 `packages/envoy/internal/dispatch/api/server.go`) against the answer Dispatch reuses for requests.
 When that answer runs out, the check asks the
 broker again and waits at most one second more for it: if the broker says the token is no longer
 live, the socket closes as revoked, and if the broker has not answered by then, the socket closes
 with the code on which its client reopens it at once, and Dispatch asks the broker afresh when it
-does. So the socket closes within about six seconds of a revoke when the broker answers at once,
-and at most about 11 seconds after it. Your sign-ins on
+does. So the socket closes within about eight seconds of a revoke when the broker answers at once,
+and at most about nine seconds after it. Your sign-ins on
 other machines, and the fleet's own machine login, are untouched — the machine goes on reading what
 its service owns. Nobody sees or revokes anyone else's sign-ins: Dispatch names the person from its
 own session, so another person's id is an id the broker does not have.

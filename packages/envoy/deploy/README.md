@@ -451,6 +451,30 @@ Ordinary tokens may still omit `source_session` and use their existing role oper
 Read-only and results tokens remain refused by the listener's verifier.
 An older verifying listener refuses the delegated token rather than treating it as ordinary, and the new verifier refuses delegated introspection that omits its subject or acting daemon.
 
+## Broker-token validity
+
+Deploy the broker's `valid_for` producer before strict Dispatch and listener readers.
+For each introspection flight, a reader uses one deadline: its own monotonic send time plus
+`valid_for`, at most eight seconds. The opener, every waiter and every cached use share it.
+Proof validation and replay-storage waits consume that duration too.
+An answer exhausted during proof work admits nobody: the reader asks the broker once more and
+decides the request on that answer, held to its own deadline and to the key the proof verified
+against, without checking the proof again. A token revoked meanwhile is refused.
+A missing or invalid duration, or an answer exhausted in flight, the one asked for again included,
+admits nobody.
+The listener answers it `503` whose JSON body names no code and the error `the secrets broker cannot be reached; try again in a minute`, with `Retry-After` the wait the broker's own `503` named, rounded up to whole seconds, or `1` where it named none.
+Zero is expired, without a one-request grace.
+A passed not-held deadline produces `503 BROKER_UNAVAILABLE` with `Retry-After: 60`.
+A live held token still produces `401 MEMBERSHIP_HELD`.
+Wire `exp` and `not_held_until` remain descriptive fields, not the listener's local admission clocks.
+This does not change the relay socket's separate recheck interval.
+
+The answer cache retains 44,000 answers. The listener's `/metrics` exports
+`envoy_listener_broker_token_live_peak` and `envoy_listener_broker_token_cache_capacity`.
+The peak counts distinct live-token digests even when the cache has no room for their answers.
+Neither gauge has a sample before the spent-proof bucket opens.
+Keep capacity at least twice the measured peak. Neither gauge exposes token labels.
+
 ## Capturing the absence census
 
 Before enabling the setting, make and record the census's fit read in production, and verify that both listener Deployments run a token-writing build.
@@ -559,6 +583,24 @@ The listener's next start applies the rest of its consumer policy to the recreat
 filter subjects, ack wait, max ack pending, max deliver and inactive threshold) and binds it. It
 keeps the durable's start. The durable then delivers again each message past the ack floor that
 the old durable had acknowledged out of order.
+
+## Raising the role claims' holder epochs after a restore
+
+Each role claim in `envoy_roles` carries a holder epoch, which only a change of holder raises. A
+restore of the role bucket from an older copy can bring back a claim at an epoch below one the
+listeners have already answered. After such a restore, and before any listener starts on the
+restored store, raise every standing claim with the listener's image and its own NATS settings
+(`NATS_URLS`, `ENVOY_MACHINE_ID`, the listener's NATS credential, and `ENVOY_EDGE_PROJECTS` at an
+edge). It opens `envoy_roles` alone and creates no bucket or stream:
+
+```bash
+envoy-listener raise-holder-epochs
+```
+
+It prints one line, `raised <n>; left <m> that a write changed first; left <k> unreadable; failed
+<f>`, and exits 0 only when `m`, `k` and `f` are 0. Run it while no listener serves the bucket, as
+a restore of the role bucket runs it, after the restore and before any listener starts on the
+restored store. A second run raises every claim again, which is safe.
 
 ## Dispatch configuration
 
