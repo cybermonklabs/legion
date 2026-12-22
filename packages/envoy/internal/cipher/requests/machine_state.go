@@ -648,9 +648,7 @@ type Machine struct {
 	// process starts with none.
 	permissionsLeftOutMu sync.Mutex
 	permissionsLeftOut   map[string]map[string][]string
-	// scopeTokens is the GitHub installation token this machine holds for each scope a release of
-	// an airlock name of a value-token profile minted, which every such release of the scope is
-	// served while it lives (scope_tokens.go).
+	// scopeTokens shares an installation token among Airlock releases of the same value-token scope.
 	scopeTokens scopeTokens
 	// testAdoptionHook, when set, runs in applyDecisionAttempt between the read that locks the
 	// requesting enrollment and the read that locks the request. It exists only so a test can
