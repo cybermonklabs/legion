@@ -354,7 +354,8 @@ daemon_go_main() {
         "${database[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${packages[@]}" || return 3
       step_status=$status
     fi
-    if [ "$dir" = packages/envoy ]; then
+    if [[ $dir == packages/envoy &&
+      ( -e packages/envoy/scripts/database-skips.sh || -L packages/envoy/scripts/database-skips.sh ) ]]; then
       count_skips=false
       if [ "$whole" = true ]; then check_mode=whole; fi
       python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-envoy.py" "$logged" "$module" "$check_mode" \
