@@ -71,6 +71,7 @@
     "TestEventStoreServerPodMatchesGolden",
     "TestEventStoreReaderPodMatchesGolden",
     "TestEventStoreObjectsHoldWhatEventstoreRenders",
+    "TestEventStoreUpdatesItsSecretsInPlace",
     "TestEventStoreStatefulSetIsProtectedAndKeepsItsClaim",
     "TestEventStoreNetworkPolicies",
     "TestEventStoreRequiresTheRandomProviderBeforeRegistering",
@@ -83,11 +84,11 @@
   ],
   "//packages/envoy/infra/provider:provider_test": [
     "TestConstructRefusesAFractionInEveryIntegerInput",
-    "TestConstructRefusesAFractionInEveryIntegerInput/envoy-infra:gcp:Dispatch/azureEmbedTokensPerMinute",
-    "TestConstructRefusesAFractionInEveryIntegerInput/envoy-infra:gcp:Dispatch/azureEmbedTokensPerMinute/a_seed_as_the_name",
-    "TestSchemaServesTheDispatchComponentWithItsSecrets",
     "TestConstructRefusesAFractionInEveryIntegerInput/envoy-infra:gcp:EventStore/diskSizeGb",
     "TestConstructRefusesAFractionInEveryIntegerInput/envoy-infra:gcp:EventStore/diskSizeGb/a_seed_as_the_name",
-    "TestSchemaServesTheEventStoreComponent"
+    "TestSchemaServesTheEventStoreComponent",
+    "TestConstructRefusesAFractionInEveryIntegerInput/envoy-infra:gcp:Dispatch/azureEmbedTokensPerMinute",
+    "TestConstructRefusesAFractionInEveryIntegerInput/envoy-infra:gcp:Dispatch/azureEmbedTokensPerMinute/a_seed_as_the_name",
+    "TestSchemaServesTheDispatchComponentWithItsSecrets"
   ]
 }
