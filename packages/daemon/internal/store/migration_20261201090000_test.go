@@ -44,7 +44,7 @@ func wayBackDroppedTheMark(t *testing.T, store *Store) {
 // restoreRunRetroSchema removes the task-retro split before the older release's way back runs.
 func restoreRunRetroSchema(t *testing.T, store *Store) {
 	t.Helper()
-	const taskRetrosCutover = 20261221092718
+	const taskRetrosCutover = 20261222033750
 	if _, err := store.Pool().Exec(t.Context(), wayBackOf(t, taskRetrosCutover, "the release that stores a retro per task")); err != nil {
 		t.Fatalf("restore the run-scoped retro columns: %v", err)
 	}
@@ -244,6 +244,9 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 	}
 
 	restoreRunRetroSchema(t, store)
+	if _, err := store.Pool().Exec(ctx, wayBackOf(t, retroEndCausesVersion, "the release that ends the retro beside the merge at each move out of it")); err != nil {
+		t.Fatalf("run the way back of the retro end causes: %v", err)
+	}
 	if _, err := store.Pool().Exec(ctx, wayBackOf(t, retroBesideMergeVersion, retroBesideMergeRelease)); err != nil {
 		t.Fatalf("run the way back on a store that holds 20261204000100_task_held's check: %v", err)
 	}
@@ -455,6 +458,9 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 		t.Fatalf("the claims' retros before the way back = %v, want %v", got, want)
 	}
 
+	if _, err := store.Pool().Exec(ctx, wayBackOf(t, retroEndCausesVersion, "the release that ends the retro beside the merge at each move out of it")); err != nil {
+		t.Fatalf("run the way back of the retro end causes: %v", err)
+	}
 	if _, err := store.Pool().Exec(ctx, wayBackOf(t, retroBesideMergeVersion, retroBesideMergeRelease)); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}

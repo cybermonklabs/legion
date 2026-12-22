@@ -1358,8 +1358,10 @@ func retroReportRecorded(retro *record.RunRetro, agent claim.Token) bool {
 // leaves its event unspent, so a corrected report can still be recorded:
 //
 //   - RETRO_NOT_OPEN: no retro opened for that run and task, or it stopped at its bound, when a
-//     todo took the issue into a new run, when the merger sent the task back, or when a next
-//     change started. A retro its own report ended answers as already received.
+//     todo took the issue into a new run, when the merger sent the task back, when its task,
+//     stopped at its merge, started again, when a later version of the plan moved the merge away
+//     from its task, or when a next change started, each named (record.RunRetro.EndedHow). A retro
+//     its own report ended answers as already received.
 //   - RETRO_AGENT_MISMATCH: the grant is not the claim of the retro's agent (record.RunRetro.Agent).
 //   - RETRO_VERDICT_UNEXPECTED: a verdict, which no retro gives: its report rates the plan.
 //   - CHECK_WAKE_UNEXPECTED: a wakeAt, which belongs to a production check's pending report.
@@ -1406,6 +1408,7 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 		target += " task " + key.Task
 	}
 	if retro == nil || !retro.AfterClose() || (retro.EndedAt != nil && retro.EndedBy != record.RetroEndReport) {
+		s.logRetroNotOpen(r, grant, retro, key)
 		s.writeFailure(w, r, http.StatusConflict, "RETRO_NOT_OPEN", retroNotOpen(target, retro))
 		return
 	}
@@ -1476,6 +1479,32 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 func (s *server) retroReportAlreadyRecorded(w http.ResponseWriter, r *http.Request, target string) {
 	s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED",
 		"the report of the "+target+" was already received; this call changed nothing")
+}
+
+// logRetroNotOpen writes the one log line of a report of grant's retro key that is refused
+// RETRO_NOT_OPEN here, naming the issue, the retro's task and run, with what ended the retro, so the
+// refused late reports after a release are counted from the log, as the workflow's own refusal of a
+// report that reaches the apply is (workflow's retroReported). A legacy marker names no task: the
+// task of the run's newest retro run (record.RetroTaskOf) stands in, read in its own read-only
+// transaction; "" where that read fails, which the line says.
+func (s *server) logRetroNotOpen(r *http.Request, grant credential.Grant, retro *record.RunRetro, key record.TaskRetroKey) {
+	var endedBy record.RetroEndCause
+	if retro != nil && retro.Generation == key.Generation {
+		endedBy = retro.EndedBy
+	}
+	task, readErr := key.Task, ""
+	if task == "" {
+		var err error
+		task, err = store.ReadOnly(r.Context(), s.pool, "read the task of the retro of "+grant.Issue,
+			func(ctx context.Context, tx pgx.Tx) (string, error) {
+				return record.RetroTaskOf(ctx, tx, grant.Issue, key.Generation)
+			})
+		if err != nil {
+			readErr = err.Error()
+		}
+	}
+	s.log.Info("api: a report of a retro that is not open is refused", "issue", grant.Issue, "task", task, "run", key.Generation,
+		"ended_by", endedBy, "claim", grant.Claim, "code", "RETRO_NOT_OPEN", "task_read_error", readErr)
 }
 
 // retroNotOpen names the exact retro and, if it opened, why it stopped.

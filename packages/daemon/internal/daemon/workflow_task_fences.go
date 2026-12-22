@@ -272,7 +272,10 @@ func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool,
 }
 
 // retroAfterCloseHolds rechecks the delivery's retro just before sending. An open sibling
-// cannot keep this delivery alive after its own retro ended.
+// cannot keep this delivery alive after its own retro ended. A todo that takes the issue into a new
+// run and a next change's start (workflow's EndOpenRetro, with its cause) and its task's leaving its
+// merge (workflow's endRetroBesideMerge) each end the retro as stopped and stop no claim of the
+// issue, so a retro task still waiting on the retro's agent is dropped here rather than sent.
 func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, ref supervise.RetroRef) (bool, error) {
 	open := true
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

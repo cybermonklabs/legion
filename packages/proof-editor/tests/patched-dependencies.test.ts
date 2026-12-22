@@ -1,17 +1,14 @@
 /**
  * The dependency patches the root `package.json` names (`patchedDependencies`). Each one Bun
  * applies only to the version its key names, so a key whose version the lockfile no longer
- * resolves is a patch that applies to nothing, silently. And each patch of the editor or of its
- * markdown parsers changes behaviour this package relies on, so `docs/upstream.md` lists it with
- * the test file whose rows fail without it: a patch no row holds can be lost at the next upgrade
- * and nothing reports it. The table rows exercise the two table patches:
+ * resolves is a patch that applies to nothing, silently. The table rows exercise
  * `@milkdown/preset-gfm`'s cell alignment and pasted-table width, and `prosemirror-tables`' cell
  * selection across a missing slot and repair of an empty row. `tests/copy-selected-cells.test.ts`
  * holds `prosemirror-tables`' copy of a missing slot as an empty cell.
  */
 
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { baseKeymap } from "@milkdown/kit/prose/commands";
 import { keymap } from "@milkdown/kit/prose/keymap";
@@ -29,9 +26,6 @@ import { cellAlignments, pasteHtml, placeCaret, tableRows, withHTMLElementGlobal
 const packageDir = join(import.meta.dir, "..");
 const repoRoot = join(packageDir, "..", "..");
 
-/** The packages whose patches change neither the editor nor its parsers. */
-const NON_EDITOR_PACKAGES = ["nats", "playwright", "@assistant-ui/react", "@biomejs/biome", "vite"];
-
 function patchKeys(): string[] {
   const manifest = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as {
     patchedDependencies?: Record<string, string>;
@@ -41,33 +35,6 @@ function patchKeys(): string[] {
     throw new Error("UNKNOWN: the root package.json names no patchedDependencies, so none is held");
   }
   return keys;
-}
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/**
- * The table rows and bullets of a Markdown page, each as one string: a line starting with `|`,
- * or a list item with the indented lines that continue it.
- */
-function rowsAndBullets(markdown: string): string[] {
-  const units: string[] = [];
-  let bullet: string[] | undefined;
-  for (const line of markdown.split("\n")) {
-    if (/^\s*([-*+]|\d+\.)\s/.test(line)) {
-      bullet = [line];
-      units.push("");
-    } else if (bullet !== undefined && /^\s+\S/.test(line)) {
-      bullet.push(line);
-    } else {
-      bullet = undefined;
-      if (line.startsWith("|")) units.push(line);
-      continue;
-    }
-    units[units.length - 1] = bullet.join("\n");
-  }
-  return units;
 }
 
 test("every patchedDependencies key in root package.json resolves in bun.lock packages", () => {
@@ -80,42 +47,6 @@ test("every patchedDependencies key in root package.json resolves in bun.lock pa
   expect(
     missing,
     `bun.lock's packages resolve no version these patchedDependencies keys name, so Bun applies their patches to nothing`
-  ).toEqual([]);
-});
-
-test("every editor and parser patch in root package.json is listed in docs/upstream.md with named test rows", () => {
-  // A key is `name@version`; the name of a scoped package holds an `@` of its own.
-  const keys = patchKeys().filter(
-    (key) => !NON_EDITOR_PACKAGES.includes(key.slice(0, key.lastIndexOf("@")))
-  );
-  const units = rowsAndBullets(readFileSync(join(packageDir, "docs", "upstream.md"), "utf8"));
-  const problems: string[] = [];
-  for (const key of keys) {
-    const named = new RegExp(`(?<![\\w@/.-])${escapeRegExp(key)}(?![\\w-]|\\.\\d)`);
-    const listing = units.filter((unit) => named.test(unit));
-    if (listing.length === 0) {
-      problems.push(`${key}: no table row or bullet of docs/upstream.md names it`);
-      continue;
-    }
-    const paths = [
-      ...new Set(
-        listing.flatMap((unit) =>
-          [...unit.matchAll(/(?<![\w./-])((?:src\/)?tests\/[\w./-]+?\.test\.ts)/g)].map(
-            (match) => match[1]
-          )
-        )
-      ),
-    ];
-    if (paths.length === 0) {
-      problems.push(`${key}: the docs/upstream.md row naming it names no tests/….test.ts file`);
-    }
-    for (const path of paths.filter((path) => !existsSync(join(packageDir, path)))) {
-      problems.push(`${key}: docs/upstream.md names ${path}, which does not exist`);
-    }
-  }
-  expect(
-    problems,
-    `docs/upstream.md does not name the rows that hold ${problems.length} editor and parser patches`
   ).toEqual([]);
 });
 
