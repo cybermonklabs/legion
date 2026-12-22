@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+    Workspace recovery, join repair, handoff recovery, and reviewer commands select the exact
+    branch at origin, even when a tag with the same name points to another commit.
+    Join repair and handoff recovery require one commit per origin branch.
+time: 2026-12-21T10:04:40Z
+custom:
+    Issue: pr11587
