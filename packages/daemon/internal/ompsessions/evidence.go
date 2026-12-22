@@ -9,6 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 const evidenceTable = `CREATE TABLE IF NOT EXISTS public.legion_session_evidence (
@@ -59,7 +61,7 @@ func OpenEvidence(ctx context.Context, dsnFile, session string, prompt []byte) (
 		}
 		if !present {
 			// IF NOT EXISTS alone can race another launch creating the initial table.
-			if _, err := tx.exec(ctx, `SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('public.legion_session_evidence'))`); err != nil {
+			if err := tx.lock(ctx, pg.KeySessionEvidence); err != nil {
 				return err
 			}
 			if _, err := tx.exec(ctx, evidenceTable); err != nil {

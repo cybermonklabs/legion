@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // Oh My Pi's two session-storage variables (session-storage-config.ts): StorageVariable set to
@@ -156,6 +157,13 @@ func (p pinned) queryRow(ctx context.Context, sql string, arguments ...any) pgx.
 // query runs a statement that answers rows.
 func (p pinned) query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error) {
 	return p.tx.Query(ctx, sql, arguments...)
+}
+
+// lock takes key, a transaction lock of the daemon's registry, in this transaction. Advisory-lock
+// SQL lives only in platform/pg (TestNoSQLOutsidePlatformPgTakesAnAdvisoryLock); the registry's
+// statement names its functions unqualified, which the opening's search_path resolves in pg_catalog.
+func (p pinned) lock(ctx context.Context, key pg.Key) error {
+	return pg.TakeLock(ctx, p.tx, key)
 }
 
 // inTransaction runs fn in one transaction on conn, read-only where readOnly, and is the one place

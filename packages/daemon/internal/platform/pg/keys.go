@@ -59,6 +59,10 @@ var keyTable = []Key{
 	// another still builds. It is "CLAIMIDX" as a 64-bit key (0x434C41494D494458): past every key
 	// hashtext gives, and distinct from the migration lock.
 	{&keyData{id: 11, name: "claim_index_build", label: "claim_index_build", form: oneFixed, namespace: "4849322681856246872", scope: session, mode: exclusive, sql: tryClaimIndexBuild}},
+	// The transaction key ompsessions.OpenEvidence takes in the session database before it creates
+	// public.legion_session_evidence, since CREATE TABLE IF NOT EXISTS alone can race another launch
+	// creating it. It hashes the table's own name.
+	{&keyData{id: 12, name: "session_evidence", label: "session_evidence", form: oneFixed, namespace: `hashtext('public.legion_session_evidence')`, scope: transaction, mode: exclusive, sql: takeSessionEvidence}},
 }
 
 var (
@@ -73,6 +77,7 @@ var (
 	KeyMigrate            = keyTable[8]
 	KeyLeader             = keyTable[9]
 	KeyClaimIndexBuild    = keyTable[10]
+	KeySessionEvidence    = keyTable[11]
 )
 
 // Keys returns a copy of the complete registry.
