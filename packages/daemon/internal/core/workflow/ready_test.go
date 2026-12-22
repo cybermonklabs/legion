@@ -356,6 +356,9 @@ func TestEntryPolicyMatchesRemainingCallers(t *testing.T) {
 //     (Task.PullNumber, 12). The merge of m's own row selects c, though the run names the other; the
 //     merge of the run's other pull request, m's own row merged before it, selects nothing: it made
 //     no need of c newly on main.
+//   - merge moved: m's line keeps a merge a later version moved away from it (Task.MergeMoved). Its
+//     own pull request's merge lets no need newly start, so it selects nothing, though z waits ready
+//     beside it; a trigger that reads the line's merge (Merges) in place of mergesByItself selects z.
 //   - before the gate: the same merge while m and c both still wait at no act on an issue still
 //     admitted at its generation (OwnState "admitted": no task of it started) selects nothing; the
 //     gate's opening starts its tasks (readyHeld). Its control is the same state with the issue's
@@ -428,6 +431,33 @@ func TestAStepThatLetsAWaitingTasksNeedSelectsIt(t *testing.T) {
 		if got := readyOps(effects); !slices.Equal(got, []string{"prepare:c"}) {
 			t.Fatalf("m's own pull request merged to main at its testing step selected %v, want [prepare:c]; m stands at %d, state %s",
 				got, taskIn(t, next, "m").At, taskIn(t, next, "m").State)
+		}
+	})
+	// moved is merged with z beside it, which needs nothing and still waits at no act, and with m's
+	// merge moved away from it by a later version where mergeMoved says (Task.MergeMoved: m's line
+	// keeps the merge, but m no longer merges by itself). The merge of m's own pull request then lets
+	// no task start that could not before (needLets reads m as not merging by itself, and m is not
+	// done), so it is no trigger: z waits for a step that is one. Its control is m merging by itself,
+	// whose merge selects c and z.
+	moved := func(mergeMoved bool) State {
+		s := merged()
+		s.Tasks[0].MergeMoved = mergeMoved
+		s.Tasks = append(s.Tasks, Task{ID: "z", State: TaskRunning, WaitingForNeeds: true,
+			Line: readyLine(Implementing, Implementer, true, false, false)})
+		return s
+	}
+	t.Run("merge moved control: the own merge of a task that merges by itself selects", func(t *testing.T) {
+		t.Parallel()
+		event := NewPullRequest(200, PullRequestEvent{Task: "m", PullRequest: PullRequest{State: PullRequestMerged, Head: "m1", Number: 12, Task: "m"}})
+		if _, effects := Step(moved(false), event); !slices.Equal(readyOps(effects), []string{"prepare:c", "prepare:z"}) {
+			t.Fatalf("m's own merge to main, m merging by itself, selected %v, want [prepare:c prepare:z]", readyOps(effects))
+		}
+	})
+	t.Run("merge moved: the own merge of a task whose merge a later version moved selects nothing", func(t *testing.T) {
+		t.Parallel()
+		event := NewPullRequest(200, PullRequestEvent{Task: "m", PullRequest: PullRequest{State: PullRequestMerged, Head: "m1", Number: 12, Task: "m"}})
+		if _, effects := Step(moved(true), event); len(readyOps(effects)) != 0 {
+			t.Fatalf("m's own merge to main, its merge moved away, selected %v, want nothing: it lets no need newly start", readyOps(effects))
 		}
 	})
 	// twoRows is merged with the run of m naming pull request 11, in the state ranks, while m's own
