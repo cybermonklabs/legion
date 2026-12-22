@@ -18,10 +18,9 @@ set_option linter.unusedSimpArgs false
 
 /-! ## The run end -/
 
-/-- doc.go: a task stands in a step at `place` where it is running, or held for a cause other than its children, its
-Wait is "", and `place` is its At and a place of its line. -/
+/-- A task stands in a step when it is running with no wait at that place of its line. -/
 def StandsAt (t : Task) (place : Int64) : Prop :=
-  (t.state = TaskRunning ∨ t.state = TaskHeld) ∧ t.wait = "" ∧ t.«at» = place ∧ (stepAt t place).2 = true
+  t.state = TaskRunning ∧ t.wait = "" ∧ t.«at» = place ∧ (stepAt t place).2 = true
 
 instance (t : Task) (place : Int64) : Decidable (StandsAt t place) := by unfold StandsAt; infer_instance
 
@@ -127,27 +126,20 @@ def RunsEnded (starting : Option StartPlace) (A B : Stepping) : Prop :=
 theorem stepStanding_iff (t : Task) (place : Int64) :
     ((stepStanding t).2 = true ∧ (stepStanding t).1 = place) ↔ StandsAt t place := by
   unfold stepStanding StandsAt
-  by_cases h1 : (t.state != TaskRunning && t.state != TaskHeld || t.wait != "") = true
+  by_cases h1 : (t.state != TaskRunning || t.wait != "") = true
   · simp only [h1, ↓reduceIte]
-    simp only [Bool.or_eq_true, Bool.and_eq_true, bne_iff_ne, ne_eq] at h1
+    simp only [Bool.or_eq_true, bne_iff_ne] at h1
     constructor
     · rintro ⟨h, -⟩; exact absurd h (by decide)
     · rintro ⟨hs, hw, -, -⟩
-      rcases h1 with ⟨ha, hb⟩ | h
-      · rcases hs with hs | hs
-        · exact absurd hs ha
-        · exact absurd hs hb
-      · exact absurd hw h
+      exact h1.elim (fun h => absurd hs h) (fun h => absurd hw h)
   · simp only [h1, Bool.false_eq_true, ↓reduceIte]
-    simp only [Bool.or_eq_true, Bool.and_eq_true, bne_iff_ne, ne_eq, not_or, not_and, Decidable.not_not] at h1
+    simp only [Bool.or_eq_true, bne_iff_ne, not_or, Decidable.not_not] at h1
     by_cases h2 : (stepAt t t.«at»).2 = true
     · simp only [h2, Bool.not_true, Bool.false_eq_true, ↓reduceIte, true_and]
       constructor
       · rintro rfl
-        refine ⟨?_, h1.2, rfl, h2⟩
-        by_cases hr : t.state = TaskRunning
-        · exact Or.inl hr
-        · exact Or.inr (h1.1 hr)
+        exact ⟨h1.1, h1.2, rfl, h2⟩
       · rintro ⟨-, -, h, -⟩; exact h
     · simp only [h2, Bool.not_false, ↓reduceIte, Bool.false_eq_true, false_and, false_iff]
       rintro ⟨-, -, rfl, h⟩
@@ -206,6 +198,15 @@ theorem runOver_iff (s : State) (r : OpenRun) (starting : Option StartPlace) :
   by_cases h : RunOver s starting r
   · rw [decide_eq_true h]; exact (runOver_true_iff s r starting).mpr h
   · rw [decide_eq_false h]; exact Bool.eq_false_iff.mpr fun h' => h ((runOver_true_iff s r starting).mp h')
+
+/-- Stopping a task ends its open run; the same running step keeps it. -/
+example :
+    let task : Task := { (default : Task) with id := "a", «at» := 1, state := TaskRunning, line := [default] }
+    let run : OpenRun := { (default : OpenRun) with task := "a", place := 1 }
+    let live : State := { (default : State) with tasks := [task] }
+    let stopped := { live with tasks := [{ task with state := TaskHeld }] }
+    runOver live run none = false ∧ runOver stopped run none = true := by
+  decide +kernel
 
 theorem forIn_yield_mem {α β : Type} (l : List α) (init : β) (f : α → β → Id (ForInStep β))
     (P : List α → β → Prop) (h0 : P [] init)

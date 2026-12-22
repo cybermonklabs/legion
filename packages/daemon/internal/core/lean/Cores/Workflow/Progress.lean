@@ -400,8 +400,8 @@ task is held or awaits children. A start parked while a task awaits children is 
 state, not by a second hold on its waiter. `ProgressFinal.lean` splits on this predicate at the first
 state and after each write; the top-level progress statement does not assume it. -/
 def NoHolds (s : State) : Prop :=
-  s.lingers = false ∧ s.beneath = [] ∧ s.resting = [] ∧ s.openChildren = [] ∧
-    ∀ t ∈ s.tasks, t.state ≠ TaskHeld ∧ t.state ≠ TaskHeldForChildren ∧ t.state ≠ TaskAwaitingChildren
+  s.lingers = false ∧ s.beneath = [] ∧ s.openChildren = [] ∧
+    ∀ t ∈ s.tasks, t.state ≠ TaskHeld ∧ t.state ≠ TaskAwaitingChildren
 
 /-! ## What a task carries from one fact to the next -/
 

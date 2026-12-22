@@ -9,7 +9,7 @@ phase a report is of (rule 9, 458-462), a report that left its phase (rule 10, 4
 read the rule rather than the copy.
 
 - `<copyFn>_rule`: our definition equals the copy's function that `report` reads, for every input: `stepAt_rule`,
-  `isStepPlace_rule`, `standing_rule`, `stoodAt_rule`, `runsAt_rule`, `rolePlace_rule`, `stepOfRole_rule`,
+  `isStepPlace_rule`, `standing_rule`, `runsAt_rule`, `rolePlace_rule`, `stepOfRole_rule`,
   `entryRun_rule`, `roleEntryRun_rule`, `rowAt_rule`, `taskIndex_rule`, `claimOf_rule`, `reportedRun_rule`,
   `reportedPhase_rule`, `scopeTask_rule`, `ranUnreported_rule`, `leftItsPhase_rule`; and `report`'s own lines for
   `current`, `(entry, ran)`, `row` and `worker` (`current_rule`, `entry_rule`, `row_rule`, `worker_rule`).
@@ -18,7 +18,7 @@ read the rule rather than the copy.
   had before, which let another task's reviewer row decide a report on T.
 - Rule 12 (doc.go:471-472): no task stops, so no report is late to a stopped step. The copy has no such reading at this
   base, and the `lateRest` of `ProofsBase.lean` (its `TaskStopped` and `TASK_STOPPED`) has no counterpart to prove;
-  its parts that rules 10 and 13 still read (`stoodAt`, `stepOfRole`, `isStepPlace`, `ranUnreported`) are here.
+  its parts that rules 10 and 13 still read (`standing`, `stepOfRole`, `isStepPlace`, `ranUnreported`) are here.
 - Where doc.go names no value, the readings take the copy's and say so in their docstrings: phase(T) of a running task
   at no place of its line is admitted, a task state doc.go does not name is done, and of runs of equal entries the
   first in Runs' order is taken.
@@ -352,23 +352,20 @@ theorem isStepPlace_rule (t : Task) (p : Int64) : isStepPlace t p = decide (IsSt
 /-! ## Where a task stands (doc.go:409-420) -/
 
 /-- doc.go:409-411, phase(T): while `t` runs or waits for attestation (passed), the phase of its place, admitted where
-it stands at no place of its line (place 0, before its first); awaiting_children while the wait holds it; held while
-held, for its children or another cause; verifying; else done. -/
+it stands at no place of its line; awaiting_children for a native child wait; held while stopped; verifying; else done. -/
 def phaseOf (t : Task) : Phase :=
   if t.state = TaskRunning ∨ t.state = TaskPassed then
     match stepOf t t.«at» with
     | some step => step.phase
     | none => Admitted
   else if t.state = TaskAwaitingChildren then AwaitingChildren
-  else if t.state = TaskHeld ∨ t.state = TaskHeldForChildren then Held
+  else if t.state = TaskHeld then Held
   else if t.state = TaskVerifying then Verifying
   else Done
 
 theorem standing_rule (t : Task) : standing t = phaseOf t := by
   unfold standing phaseOf
   rw [stepAt_rule]
-  have a1 : TaskAwaitingChildren ≠ TaskHeldForChildren := by decide
-  have a2 : TaskAwaitingChildren ≠ TaskHeld := by decide
   by_cases h1 : t.state = TaskRunning ∨ t.state = TaskPassed
   · have h1' : (t.state == TaskRunning || t.state == TaskPassed) = true := by simpa using h1
     rw [ite_t h1]
@@ -377,23 +374,9 @@ theorem standing_rule (t : Task) : standing t = phaseOf t := by
     rw [ite_f h1]
     simp only [h1', Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true, beq_iff_eq]
     by_cases h2 : t.state = TaskAwaitingChildren
-    · simp [h2, a1, a2]
-    · simp only [h2, ↓reduceIte]
-      by_cases h3 : t.state = TaskHeldForChildren ∨ t.state = TaskHeld
-      · rw [ite_t h3, ite_t h3.symm]
-      · rw [ite_f h3, ite_f (show ¬ (t.state = TaskHeld ∨ t.state = TaskHeldForChildren) from fun h => h3 h.symm)]
-
-/-- doc.go:411-413, stoodAt(T): the phase of its place while held for its children, and phase(T) otherwise (and where
-it stands at no place of its line). -/
-def stoodPhase (t : Task) : Phase :=
-  match stepOf t t.«at» with
-  | some step => if t.state = TaskHeldForChildren then step.phase else phaseOf t
-  | none => phaseOf t
-
-theorem stoodAt_rule (t : Task) : stoodAt t = stoodPhase t := by
-  unfold stoodAt stoodPhase
-  rw [stepAt_rule, standing_rule]
-  cases stepOf t t.«at» <;> simp
+    · have hn : TaskAwaitingChildren ≠ TaskHeld := by decide
+      simp [h2, hn]
+    · simp [h2]
 
 /-- doc.go:414-415, rolePlace(T, role): T's place where `role` works it, else the first place of T whose role is
 `role`, else 0. -/
@@ -894,7 +877,7 @@ def scopeOf (s : State) (r : Report) : Option String :=
     match highest s.runs fun run => run.claim = r.claim with
     | some run => some run.task
     | none =>
-      match s.tasks.find? (fun t => (t.state == TaskHeld || t.state == TaskHeldForChildren) &&
+      match s.tasks.find? (fun t => t.state == TaskHeld &&
           (stepOf t t.«at»).any fun step : LineStep => step.role == r.role) with
       | some t => some t.id
       | none =>
@@ -984,12 +967,12 @@ theorem ranUnreported_rule (row : Row) (entry : Run) (claim : String) :
 /-- doc.go:465: `role` works at phase `p`: a running task's step there, or a step held for its children there, is
 `role`'s. -/
 def WorksAt (tasks : List Task) (p : Phase) (role : String) : Prop :=
-  ∃ u ∈ tasks, (u.state = TaskRunning ∨ u.state = TaskHeldForChildren) ∧
+  ∃ u ∈ tasks, u.state = TaskRunning ∧
     (stepOf u u.«at»).any (fun step => step.phase == p && step.role == role) = true
 
 /-- doc.go:465: some role works at phase `p`. -/
 def SomeWorks (tasks : List Task) (p : Phase) : Prop :=
-  ∃ u ∈ tasks, (u.state = TaskRunning ∨ u.state = TaskHeldForChildren) ∧
+  ∃ u ∈ tasks, u.state = TaskRunning ∧
     (stepOf u u.«at»).any (fun step => step.phase == p) = true
 
 instance (tasks : List Task) (p : Phase) (role : String) : Decidable (WorksAt tasks p role) := by
@@ -1004,8 +987,8 @@ def LeftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
   if terminalChildWait s t then
     r.role = Reviewer ∧ entry.place = stepCount t ∧ entry.place + 1 = t.«at» ∧ RanUnreported row entry r.claim
   else
-    (r.role = Merger ∧ stoodPhase t = Verifying ∧ s.mergerOwed = true ∨
-      stoodPhase t ≠ Admitted ∧ SomeWorks s.tasks (stoodPhase t) ∧ ¬ WorksAt s.tasks (stoodPhase t) r.role) ∧
+    (r.role = Merger ∧ phaseOf t = Verifying ∧ s.mergerOwed = true ∨
+      phaseOf t ≠ Admitted ∧ SomeWorks s.tasks (phaseOf t) ∧ ¬ WorksAt s.tasks (phaseOf t) r.role) ∧
     RanUnreported row entry r.claim
 
 instance (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
@@ -1015,7 +998,7 @@ instance (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
 /-- The role a task's step working at `p` gives (doc.go:465). -/
 def workRole (p : Phase) (u : Task) : Option String :=
   match stepOf u u.«at» with
-  | some step => if (u.state == TaskRunning || u.state == TaskHeldForChildren) && step.phase == p then some step.role
+  | some step => if u.state == TaskRunning && step.phase == p then some step.role
     else none
   | none => none
 
@@ -1047,8 +1030,7 @@ theorem someWorks_iff (tasks : List Task) (p : Phase) :
     | some step =>
       rw [hst] at ha hu'
       simp only [Option.any_some, beq_iff_eq] at ha
-      have hc : ((u.state == TaskRunning || u.state == TaskHeldForChildren) && step.phase == p) = true := by
-        rcases hs with hs | hs <;> simp [hs, ha]
+      have hc : (u.state == TaskRunning && step.phase == p) = true := by simp [hs, ha]
       simp only [hc, ↓reduceIte] at hu'
       cases hu'
   · intro h u hu
@@ -1058,7 +1040,7 @@ theorem someWorks_iff (tasks : List Task) (p : Phase) :
       simp only
       split
       · rename_i hc
-        simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hc
+        simp only [Bool.and_eq_true, beq_iff_eq] at hc
         exact absurd ⟨u, hu, hc.1, by simp [hst, hc.2]⟩ h
       · rfl
 
@@ -1078,7 +1060,7 @@ theorem worksAt_iff (tasks : List Task) (p : Phase) (role : String) :
       · rename_i hc
         intro h
         simp only [Option.some.injEq] at h
-        simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hc
+        simp only [Bool.and_eq_true, beq_iff_eq] at hc
         exact ⟨hc.1, by simp [hc.2, h]⟩
       · simp
   · rintro ⟨u, hu, hs, ha⟩
@@ -1088,14 +1070,13 @@ theorem worksAt_iff (tasks : List Task) (p : Phase) (role : String) :
     | some step =>
       rw [hst] at ha
       simp only [Option.any_some, Bool.and_eq_true, beq_iff_eq] at ha
-      have hc : ((u.state == TaskRunning || u.state == TaskHeldForChildren) && step.phase == p) = true := by
-        rcases hs with hs | hs <;> simp [hs, ha.1]
+      have hc : (u.state == TaskRunning && step.phase == p) = true := by simp [hs, ha.1]
       simp only [hc, ↓reduceIte, ha.2]
 
 theorem leftItsPhase_rule (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
     leftItsPhase s t row entry r = decide (LeftItsPhase s t row entry r) := by
   unfold leftItsPhase
-  simp only [stoodAt_rule, workingRoles_eq, someWorks_iff, worksAt_iff, ranUnreported_rule]
+  simp only [standing_rule, workingRoles_eq, someWorks_iff, worksAt_iff, ranUnreported_rule]
   unfold LeftItsPhase
   simp only [Id.run]
   by_cases ht : terminalChildWait s t = true
@@ -1106,29 +1087,29 @@ theorem leftItsPhase_rule (s : State) (t : Task) (row : Row) (entry : Run) (r : 
       decide (RanUnreported row entry r.claim)) = true ↔ _
     simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, and_assoc]
   simp only [ht, ↓reduceIte, Id.run_pure]
-  by_cases hA : r.role = Merger ∧ stoodPhase t = Verifying ∧ s.mergerOwed = true
-  · have hA' : (r.role == Merger && stoodPhase t == Verifying && s.mergerOwed) = true := by
+  by_cases hA : r.role = Merger ∧ phaseOf t = Verifying ∧ s.mergerOwed = true
+  · have hA' : (r.role == Merger && phaseOf t == Verifying && s.mergerOwed) = true := by
       simp [hA.1, hA.2.1, hA.2.2]
     rw [hA', ite_t rfl]
     exact decide_eq_decide.2 ⟨fun h => ⟨Or.inl hA, h⟩, fun h => h.2⟩
-  · have hA' : (r.role == Merger && stoodPhase t == Verifying && s.mergerOwed) = false := by
+  · have hA' : (r.role == Merger && phaseOf t == Verifying && s.mergerOwed) = false := by
       simpa [and_assoc] using hA
     rw [hA', ite_f (by simp)]
-    by_cases hB : stoodPhase t = Admitted
-    · rw [show (stoodPhase t == Admitted) = true by simp [hB], ite_t rfl]
+    by_cases hB : phaseOf t = Admitted
+    · rw [show (phaseOf t == Admitted) = true by simp [hB], ite_t rfl]
       refine (decide_eq_false ?_).symm
       rintro ⟨h | h, -⟩
       · exact hA h
       · exact h.1 hB
-    · rw [show (stoodPhase t == Admitted) = false by simpa using hB, ite_f (by simp)]
-      by_cases hSW : SomeWorks s.tasks (stoodPhase t) ∧ ¬ WorksAt s.tasks (stoodPhase t) r.role
-      · rw [show (!decide (SomeWorks s.tasks (stoodPhase t)) || decide (WorksAt s.tasks (stoodPhase t) r.role)) =
+    · rw [show (phaseOf t == Admitted) = false by simpa using hB, ite_f (by simp)]
+      by_cases hSW : SomeWorks s.tasks (phaseOf t) ∧ ¬ WorksAt s.tasks (phaseOf t) r.role
+      · rw [show (!decide (SomeWorks s.tasks (phaseOf t)) || decide (WorksAt s.tasks (phaseOf t) r.role)) =
           false by simp [hSW.1, hSW.2], ite_f (by simp)]
         exact decide_eq_decide.2 ⟨fun h => ⟨Or.inr ⟨hB, hSW.1, hSW.2⟩, h⟩, fun h => h.2⟩
-      · rw [show (!decide (SomeWorks s.tasks (stoodPhase t)) || decide (WorksAt s.tasks (stoodPhase t) r.role)) =
+      · rw [show (!decide (SomeWorks s.tasks (phaseOf t)) || decide (WorksAt s.tasks (phaseOf t) r.role)) =
           true by
-            by_cases hS : SomeWorks s.tasks (stoodPhase t)
-            · have hW : WorksAt s.tasks (stoodPhase t) r.role := Classical.byContradiction fun hW => hSW ⟨hS, hW⟩
+            by_cases hS : SomeWorks s.tasks (phaseOf t)
+            · have hW : WorksAt s.tasks (phaseOf t) r.role := Classical.byContradiction fun hW => hSW ⟨hS, hW⟩
               simp [hW]
             · simp [hS], ite_t rfl]
         refine (decide_eq_false ?_).symm
@@ -1391,13 +1372,13 @@ def merge : LineStep := { (default : LineStep) with phase := Merging, role := Me
 def x : Task :=
   { (default : Task) with id := "x", line := [plan, impl, test, retro], «at» := 3, state := TaskRunning }
 
-/-- `y` is held for its children at its retro, place 2, which its owner does; its line holds the merge. -/
+/-- `y` is stopped at its retro, which its owner does. Its line also holds the merge. -/
 def y : Task :=
   { (default : Task) with
     id := "y"
     line := [test, retro, merge]
     «at» := 2
-    state := TaskHeldForChildren
+    state := TaskHeld
     ownersRetro := true }
 
 def r1 : Run :=
@@ -1421,7 +1402,6 @@ example : stepOf Demo.x 3 = some Demo.test ∧ stepOf Demo.x 5 = none ∧ stepOf
 example : IsStepPlace Demo.x 3 ∧ ¬ IsStepPlace Demo.x 4 := by decide +kernel
 example : phaseOf Demo.x = Testing ∧ phaseOf Demo.y = Held ∧ phaseOf { Demo.x with «at» := 0 } = Admitted := by
   decide +kernel
-example : stoodPhase Demo.y = Retro ∧ stoodPhase Demo.x = Testing := by decide +kernel
 example : RunsAt Demo.s Testing Tester ∧ ¬ RunsAt Demo.s Retro Implementer := by decide +kernel
 example : rolePlaceOf Demo.x Implementer = 2 ∧ rolePlaceOf Demo.x Tester = 3 ∧ rolePlaceOf Demo.x Merger = 0 := by
   decide +kernel
@@ -1453,7 +1433,7 @@ example : scopeOf Demo.s Demo.rI = some "x" ∧
     scopeOf { Demo.s with tasks := [{ (default : Task) with id := "" }] } Demo.rT = some "" := by
   decide +kernel
 example : RanUnreported (default : Row) Demo.r1 "i" ∧ ¬ RanUnreported Demo.row3 Demo.r4 "t" := by decide +kernel
-example : WorksAt Demo.s.tasks Testing Tester ∧ WorksAt Demo.s.tasks Retro Implementer ∧
+example : WorksAt Demo.s.tasks Testing Tester ∧ ¬ WorksAt Demo.s.tasks Retro Implementer ∧
     SomeWorks Demo.s.tasks Testing ∧ ¬ SomeWorks Demo.s.tasks Merging := by
   decide +kernel
 example : LeftItsPhase Demo.s Demo.x (default : Row) Demo.r1 Demo.rI ∧
@@ -1514,8 +1494,6 @@ example : LateReview LateCase.state LateCase.T { LateCase.row with task := "a" }
 #guard_msgs in #print axioms isStepPlace_rule
 /-- info: 'Workflow.CaseRules.standing_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms standing_rule
-/-- info: 'Workflow.CaseRules.stoodAt_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stoodAt_rule
 /-- info: 'Workflow.CaseRules.find?_isSome_any' does not depend on any axioms -/
 #guard_msgs in #print axioms find?_isSome_any
 /-- info: 'Workflow.CaseRules.runsStep_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/

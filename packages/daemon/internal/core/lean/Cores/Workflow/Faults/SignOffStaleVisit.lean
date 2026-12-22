@@ -54,9 +54,8 @@ def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (rea
     Stepping := Id.run do
   let st := forgetRunningAgent st t.id
   let (holds, st) := holdsStart st t movedBack carried ended
-  if holds then return rememberHeldRetroAgent st t.id
+  if holds then return st
   let mut st := st
-  let t := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
   let step := (stepAt t t.«at»).1
   let claim := claimOf st.s t t.«at»
   if step.phase == Accepting then
@@ -253,7 +252,7 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     let (ended, worked) := moveEnding st.s t step.phase row entry
     st := acceptedMove step.phase t st.effects.length
       (moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                      verdict := row.verdict, summary := row.summary, body := row.report } ended worked)
+                      verdict := row.verdict, summary := row.summary, body := row.report, record := row.record } ended worked)
   return st
 
 def settleSignOffs (st : Stepping) : Stepping := Id.run do
@@ -300,7 +299,7 @@ def applyOnMain (st : Stepping) («at» : Core.Time) (ti : Nat) (carried : Hando
   { st with s.tasks := putTask st.s.tasks ti t }
 
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
-  if !p.own then
+  if !s.ownsPullRequest p.pullRequest then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }
@@ -321,7 +320,7 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
         let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
         st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                        head := row.commit, verdict := row.verdict, summary := row.summary,
-                                       body := row.report } ended worked (mainHead t pr)
+                                       body := row.report, record := row.record } ended worked (mainHead t pr)
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
           (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
@@ -332,7 +331,7 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
       let (entry, _) := entryRun s.runs t.id row.place Implementer
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                           verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+                           verdict := row.verdict, summary := row.summary, body := row.report, record := row.record } ended worked
   else if p.tells && pr.state == PullRequestOpen then
     st := tellPullRequestAtAnotherHead st t row.commit pr
   return (st.s, st.effects)
@@ -424,10 +423,6 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if !takes && r.body != "" then
     return refuse st 400 "HANDOFF_REPORT_UNEXPECTED" (reportUnexpectedWords r.role reported s.issue)
   let endsRetro := current && stands == Retro
-  if endsRetro && r.rating == 0 && r.mustRate then
-    return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
-  if !endsRetro && r.rating != 0 then
-    return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
@@ -460,7 +455,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if !takes then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report, record := row.record }
   if lateReview then
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row
@@ -503,26 +498,6 @@ where
     let st := settleAttestations st
     (st.s, st.effects)
 
-def releaseHeldRetro (st : Stepping) : Stepping := Id.run do
-  if st.s.outOfWorkflow || st.s.lingers || st.s.treeWaits then
-    return st
-  let mut st := st
-  for ti in [0:st.s.tasks.length] do
-    let t := st.s.tasks.getD ti default
-    if !(stepAt t t.«at»).2 || t.state != TaskHeldForChildren then
-      continue
-    if !(heldBefore t).2 then
-      continue
-    let (hold, holds) := retroHoldOf st.s t
-    if holds then
-      st := holdRetro st ti t hold default
-      continue
-    let t := { t with state := TaskRunning }
-    st := { st with s.tasks := putTask st.s.tasks ti t }
-    st := { st with s.movedAt := st.«at» }
-    st := enter st t false (lastReport st.s t) "" default
-  return st
-
 def returnLacking (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -538,7 +513,7 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
 
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
+  let st := returnLacking (joinCarried (endOverRuns (settleAttestations st) none))
   (st.s, st.effects)
 
 def signOff (s : State) (at_ : Core.Time) (task : String) : State × List Effect :=

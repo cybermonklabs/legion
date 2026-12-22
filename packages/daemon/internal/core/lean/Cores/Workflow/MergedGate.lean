@@ -153,14 +153,14 @@ instance (s : State) : Decidable (GatePullLoaded s) := by unfold GatePullLoaded;
 /-- The case of the task at `j` of `x` that waits for attestation at its merge's gate, whose own pull request merged to
 main, each other task done or standing as on main: distinct task ids on a plan that attests; the place after its last
 step is its merge; no link holds the issue's close (`closeHeld`); and no hold of the owner's retro applies at the merge
-(`retroHoldOf`, which an entry reads before it takes a merge). -/
+(`terminalHold`, which entry reads before taking a merge). -/
 def MergedAtGate (x : Stepping) (j : Nat) : Prop :=
   let T := x.s.tasks.getD j default
   j < x.s.tasks.length ∧ (x.s.tasks.map (·.id)).Nodup ∧ x.s.attests = true ∧ GateRead T ∧
     T.wait = WaitAttestation ∧ T.state ≠ TaskPassed ∧ onMainByOwnPullRequest T = true ∧
     (∀ u ∈ x.s.tasks, u.id ≠ T.id → inputDone u = true) ∧ x.s.closeHeld = false ∧
     (stepAt T (T.«at» + 1)).1.phase = Merging ∧
-    (retroHoldOf x.s { { T with wait := "" } with «at» := T.«at» + 1 }).2 = false
+    terminalHold x.s { { T with wait := "" } with «at» := T.«at» + 1 } = false
 
 instance (x : Stepping) (j : Nat) : Decidable (MergedAtGate x j) := by unfold MergedAtGate; infer_instance
 
@@ -203,10 +203,10 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
     rw [hBdef]; show (gateRead x j).s.closeHeld = _; rw [hP]
   have how : (passAttested x j).2.s.owed = x.s.owed := by
     rw [hBdef]; show (gateRead x j).s.owed = _; rw [hP]
-  have hrh : ∀ t, retroHoldOf (passAttested x j).2.s t = retroHoldOf x.s t := by
+  have hrh : ∀ t, terminalHold (passAttested x j).2.s t = terminalHold x.s t := by
     intro t
     rw [hBdef]
-    show retroHoldOf (gateRead x j).s t = _
+    show terminalHold (gateRead x j).s t = _
     rw [hP]
     rfl
   have hlen : j < (passAttested x j).2.s.tasks.length := by
@@ -227,7 +227,7 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
   dsimp only at hE'
   obtain ⟨-, -, -, -, h5, -, -⟩ := hE'
   have hph : (stepAt { { T with wait := "" } with «at» := T.«at» + 1 } (T.«at» + 1)).1.phase = Merging := hmerge
-  have hout := h5 (by show (retroHoldOf (passAttested x j).2.s _).2 = false; rw [hrh]; exact hhold)
+  have hout := h5 (by show terminalHold (passAttested x j).2.s _ = false; rw [hrh]; exact hhold)
     (by
       unfold childrenHold
       simp [childrenAreTaskInputs, mergedToMain, Leaves, hpr, hpst, hpib, hm'.1, hm'.2])

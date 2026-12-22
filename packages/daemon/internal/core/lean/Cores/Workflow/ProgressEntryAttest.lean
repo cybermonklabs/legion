@@ -391,7 +391,7 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
         refine putTask_keeps (hKM _ hQ) hiM { t with wait := "" } (by rw [hMt]) (by rw [hMt]) (by rw [hMt]) ?_ ?_
           ?_ (fun x hx _ => hx) (Or.inl ?_)
         · intro hI
-          have hn := (invAt_iff.mp hI).1.noHolds.2.2.2.2 _ (getD_mem hiM)
+          have hn := (invAt_iff.mp hI).1.noHolds.2.2.2 _ (getD_mem hiM)
           rw [hMt] at hn
           exact hn
         · intro hs
@@ -409,7 +409,7 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
       refine putTask_keeps hQ hi { t with wait := "" } (by rw [hT0]; exact hid) (by rw [hT0]; exact hline)
         (by rw [hT0]; exact hneeds) ?_ ?_ ?_ (fun x hx _ => hx) (Or.inl ?_)
       · intro hI
-        have hn := (invAt_iff.mp hI).1.noHolds.2.2.2.2 _ hTm
+        have hn := (invAt_iff.mp hI).1.noHolds.2.2.2 _ hTm
         dsimp only
         rw [hst]
         exact hn

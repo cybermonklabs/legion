@@ -50,7 +50,7 @@ def BeneathHolds (s : State) : Prop := childrenAreTaskInputs s = true ∧ s.bene
 
 def OpenChildrenHold (s : State) : Prop := childrenAreTaskInputs s = true ∧ s.openChildren ≠ []
 
-def AcceptanceHeld (s : State) : Prop := BeneathHolds s ∨ s.resting ≠ [] ∨ OpenChildrenHold s
+def AcceptanceHeld (s : State) : Prop := BeneathHolds s ∨ OpenChildrenHold s
 
 /-- `T` stands signed off at its owner's acceptance: running at a place of its line whose step is the acceptance, with
 no wait, and the acceptance's row completed (the owner's sign-off). Go's `SignedOff` (`core/workflow/settle.go`): an
@@ -71,7 +71,7 @@ def Accepted (s : State) (T : Task) : Handoff :=
   if (stepAt T (T.«at» - 1)).2 = true then
     { word := if (handoffOf step.phase).2 = step.role then (handoffOf step.phase).1 else "",
       version := row.version, role := row.role, session := row.session, head := row.commit, verdict := row.verdict,
-      summary := row.summary, body := row.report }
+      summary := row.summary, body := row.report, record := row.record }
   else default
 
 /-- The run the move ends, as every move names the run it leaves (`endingOf`): the acceptance's task, place and role,
@@ -118,7 +118,7 @@ def SignOffsFor (p : Stepping → Stepping) : Prop :=
 theorem signOffHeld_iff (s : State) : signOffHeld s = true ↔ AcceptanceHeld s := by
   unfold signOffHeld acceptanceHoldOf AcceptanceHeld BeneathHolds OpenChildrenHold
   cases hc : childrenAreTaskInputs s <;> by_cases h1 : s.beneath = [] <;>
-    by_cases h2 : s.resting = [] <;> by_cases h3 : s.openChildren = [] <;> simp [hc, h1, h2, h3]
+    by_cases h3 : s.openChildren = [] <;> simp [hc, h1, h3]
 
 theorem signedOff_iff (s : State) (T : Task) : signedOff s T = true ↔ SignedOff s T := by
   unfold signedOff SignedOff
@@ -380,7 +380,7 @@ theorem entry_at {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} 
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
       · exact hout _ (h3 hh hc ha) rfl rfl
@@ -394,8 +394,7 @@ theorem entry_at {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} 
         exact by_bool j6 j7 (fun ho => hout _ ho rfl (by first | rfl | (split <;> rfl) | (dsimp only; split <;> rfl)))
           (fun ho => hout _ ho rfl (by first | rfl | (split <;> rfl) | (dsimp only; split <;> rfl)))
     · exact hout _ (h2 hh hc) rfl rfl
-  · have he := h1 hh
-    split at he <;> exact hout _ he rfl rfl
+  · exact hout _ (h1 hh) rfl rfl
 
 /-- **The sign-off's move of a task with no wait leaves it waiting for its attestation only where the merge's gate
 held it**, and then at the place it stood at, with its line kept (`WaitsFrame.moveOn_wait`). -/
@@ -582,9 +581,6 @@ def signedAt : Stepping := { s := signedState, effects := [], «at» := 300 }
 
 /-- `signedState` with an issue beneath `L-7` still in the workflow. -/
 def beneathState : State := { signedState with beneath := ["L-9"] }
-
-/-- `signedState` with a root resting on `L-7`'s approval still in the workflow. -/
-def restingState : State := { signedState with resting := [{ key := "L-20", steps := ["spec"], phase := Implementing }] }
 
 /-- `signedState` with an open Dispatch child. -/
 def openChildState : State := { signedState with openChildren := [{ key := "L-8", status := "todo", cycle := "" }] }

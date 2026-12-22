@@ -342,14 +342,7 @@ theorem enter_nextMove (X : Stepping) (i : Nat) (T' : Task) (mb : Bool) (c : Han
     HasNextMove (enter X T' mb c reason default).s T'.id T'.«at» ∧
       ∃ g ∈ (enter X T' mb c reason default).effects, StartOf T'.id T'.«at» reason g := by
   have hF : (forgetRunningAgent X T'.id).s.tasks = X.s.tasks := by rw [forgetRunningAgent_spec]
-  have hr : (retroHoldOf (forgetRunningAgent X T'.id).s T').2 = false := by
-    unfold retroHoldOf
-    cases h : heldBefore T' with
-    | mk b a =>
-      rw [h] at hhb
-      dsimp only at hhb ⊢
-      subst hhb
-      rfl
+  have hr : terminalHold (forgetRunningAgent X T'.id).s T' = false := by simp [terminalHold, hhb]
   have hdp : (default : Notice).phase = "" := rfl
   have hc : childrenHold (forgetRunningAgent X T'.id) T' (default : Notice).phase = false := by
     unfold childrenHold openChildHolds
@@ -357,9 +350,8 @@ theorem enter_nextMove (X : Stepping) (i : Nat) (T' : Task) (mb : Bool) (c : Han
   have hti' : (taskIndex (forgetRunningAgent X T'.id).s.tasks T'.id).1 = i := by rw [hF]; exact hti
   rw [enter_eq]
   dsimp only
-  rw [clearSignOff_of_ne _ T' hacc, holdsStart_none hti' hr hc]
-  simp only [hhb, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-  rw [hti', hF, hget]
+  rw [clearSignOff_of_ne _ T' hacc, holdsStart_none hr hc]
+  simp only [Bool.false_eq_true, ↓reduceIte]
   have ha : ((stepAt T' T'.«at»).1.phase == Accepting) = false := by simpa using hacc
   unfold HasNextMove StartOf
   cases hb : agentBusy (forgetRunningAgent X T'.id).s T' (stepAt T' T'.«at»).1
