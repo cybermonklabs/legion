@@ -144,7 +144,7 @@ func (c *Cache) cleanup() {
 			c.mu.Lock()
 			now := c.clock()
 			for k, e := range c.entries {
-				if now.Sub(e.at) > c.ttl {
+				if now.Sub(e.at) > 2*c.ttl {
 					delete(c.entries, k)
 				}
 			}
