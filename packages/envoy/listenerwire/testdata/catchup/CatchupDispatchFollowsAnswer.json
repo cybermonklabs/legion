@@ -1,0 +1,97 @@
+{
+  "description": "The answer to Dispatch's followers read: its request id, then one page or one refusal. A page lists each following session once, in sid order, with whether it is removable, the topics through which it follows, at most 8, and the count of the rest, and until the last page a cursor naming its last sid. Its encoding is at most 524,288 bytes.",
+  "type": "CatchupDispatchFollowsAnswer",
+  "valid": [
+    {
+      "name": "the last page of two followers, one removable",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"followers\":[{\"sid\":\"ses_a\",\"removable\":true,\"topics\":[\"notifications.dispatch.issue.VLX.VLX-4423.>\"],\"more\":0},{\"sid\":\"ses_b\",\"removable\":false,\"topics\":[\"notifications.dispatch.>\"],\"more\":0}]}}"
+    },
+    {
+      "name": "a page with a cursor at its last sid",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"followers\":[{\"sid\":\"ses_a\",\"removable\":true,\"topics\":[\"notifications.dispatch.issue.VLX.VLX-4423\",\"notifications.dispatch.issue.VLX.*\"],\"more\":0}],\"cursor\":\"ses_a\"}}"
+    },
+    {
+      "name": "no follower",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"followers\":[]}}"
+    },
+    {
+      "name": "a follower of 8 topics and 3 more",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"followers\":[{\"sid\":\"ses_a\",\"removable\":false,\"topics\":[\"notifications.dispatch.issue.VLX.*\",\"notifications.dispatch.issue.*.VLX-4423\",\"notifications.dispatch.issue.>\",\"notifications.dispatch.*.VLX.VLX-4423\",\"notifications.dispatch.>\",\"notifications.*.issue.VLX.VLX-4423\",\"notifications.*.*.VLX.VLX-4423\",\"notifications.>\"],\"more\":3}]}}"
+    },
+    {
+      "name": "unavailable with a retry interval",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":1000}}"
+    },
+    {
+      "name": "a field it does not know",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"followers\":[{\"sid\":\"ses_a\",\"removable\":true,\"topics\":[\"notifications.dispatch.issue.VLX.VLX-4423.>\"],\"more\":0,\"title\":\"worker\"}]}}",
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"followers\":[{\"sid\":\"ses_a\",\"removable\":true,\"topics\":[\"notifications.dispatch.issue.VLX.VLX-4423.>\"],\"more\":0}]}}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "no request id",
+      "value": "{\"result\":{\"followers\":[]}}"
+    },
+    {
+      "name": "neither result nor refusal",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "both result and refusal",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"followers\":[]},\"refusal\":{\"code\":\"bad_request\"}}"
+    },
+    {
+      "name": "no followers",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{}}"
+    },
+    {
+      "name": "followers out of sid order",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"followers\":[{\"sid\":\"ses_b\",\"removable\":true,\"topics\":[\"notifications.dispatch.issue.VLX.VLX-4423.>\"],\"more\":0},{\"sid\":\"ses_a\",\"removable\":true,\"topics\":[\"notifications.dispatch.issue.VLX.VLX-4423.>\"],\"more\":0}]}}"
+    },
+    {
+      "name": "a sid twice",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"followers\":[{\"sid\":\"ses_a\",\"removable\":true,\"topics\":[\"notifications.dispatch.issue.VLX.VLX-4423.>\"],\"more\":0},{\"sid\":\"ses_a\",\"removable\":false,\"topics\":[\"notifications.dispatch.>\"],\"more\":0}]}}"
+    },
+    {
+      "name": "a cursor that is not the page's last sid",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"followers\":[{\"sid\":\"ses_a\",\"removable\":true,\"topics\":[\"notifications.dispatch.issue.VLX.VLX-4423.>\"],\"more\":0},{\"sid\":\"ses_b\",\"removable\":false,\"topics\":[\"notifications.dispatch.>\"],\"more\":0}],\"cursor\":\"ses_a\"}}"
+    },
+    {
+      "name": "a cursor on a page of no follower",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"followers\":[],\"cursor\":\"ses_a\"}}"
+    },
+    {
+      "name": "a follower that is not a native session",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"followers\":[{\"sid\":\"ses*a\",\"removable\":true,\"topics\":[\"notifications.dispatch.issue.VLX.VLX-4423.>\"],\"more\":0}]}}"
+    },
+    {
+      "name": "a follower with no topic",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"followers\":[{\"sid\":\"ses_a\",\"removable\":true,\"topics\":[],\"more\":0}]}}"
+    },
+    {
+      "name": "a follower of 9 topics",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"followers\":[{\"sid\":\"ses_a\",\"removable\":false,\"topics\":[\"notifications.dispatch.issue.VLX.*\",\"notifications.dispatch.issue.*.VLX-4423\",\"notifications.dispatch.issue.>\",\"notifications.dispatch.*.VLX.VLX-4423\",\"notifications.dispatch.>\",\"notifications.*.issue.VLX.VLX-4423\",\"notifications.*.*.VLX.VLX-4423\",\"notifications.*.issue.>\",\"notifications.>\"],\"more\":0}]}}"
+    },
+    {
+      "name": "a topic twice",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"followers\":[{\"sid\":\"ses_a\",\"removable\":true,\"topics\":[\"notifications.dispatch.>\",\"notifications.dispatch.>\"],\"more\":0}]}}"
+    },
+    {
+      "name": "more above 0 with fewer than 8 topics",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"followers\":[{\"sid\":\"ses_a\",\"removable\":true,\"topics\":[\"notifications.dispatch.issue.VLX.VLX-4423.>\"],\"more\":1}]}}"
+    },
+    {
+      "name": "no more",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"followers\":[{\"sid\":\"ses_a\",\"removable\":true,\"topics\":[\"notifications.dispatch.issue.VLX.VLX-4423.>\"]}]}}"
+    },
+    {
+      "name": "removable that is not true or false",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"followers\":[{\"sid\":\"ses_a\",\"removable\":\"yes\",\"topics\":[\"notifications.dispatch.issue.VLX.VLX-4423.>\"],\"more\":0}]}}"
+    }
+  ]
+}

@@ -1,0 +1,77 @@
+{
+  "description": "A retirement's request: the request id and the change id; the request subject names the context, and no field names another.",
+  "type": "CatchupRetireRequest",
+  "valid": [
+    {
+      "name": "the request id and the change id",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\"}"
+    },
+    {
+      "name": "a field naming another context, which the decoder does not read",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"context_id\":\"8aaa01a313970e40a779c7a870c1e2902703e31601ec705f748aec73211a63dd\"}",
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\"}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "a list, not an object",
+      "value": "[]"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "two JSON values",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\"} {}"
+    },
+    {
+      "name": "no request id",
+      "value": "{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\"}"
+    },
+    {
+      "name": "a request id of 31 characters",
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\"}"
+    },
+    {
+      "name": "a request id in upper case",
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\"}"
+    },
+    {
+      "name": "a request id that is a number",
+      "value": "{\"request_id\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\"}"
+    },
+    {
+      "name": "a request id of null",
+      "value": "{\"request_id\":null,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\"}"
+    },
+    {
+      "name": "a request id with an escaped lone surrogate",
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\"}"
+    },
+    {
+      "name": "no change id",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "a change id of 31 characters",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\"}"
+    },
+    {
+      "name": "a change id in upper case",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":\"5F1D0C3A9B8E47D2A6C4E0F1B2D3C4A5\"}"
+    },
+    {
+      "name": "a change id that is a number",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":1}"
+    },
+    {
+      "name": "a change id of null",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"change\":null}"
+    }
+  ]
+}

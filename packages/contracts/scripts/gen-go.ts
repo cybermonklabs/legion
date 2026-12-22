@@ -1,6 +1,5 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
-
 import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
   AGENT_STREAM_HISTORY_PROBE,
@@ -12,9 +11,11 @@ import {
 } from "../src/agent-stream";
 import {
   BROKER_REQUEST_REASON_MAX,
+  CATCHUP_SENDING_LIFE_MS,
   CHECK_CI_CASES_ENDED,
   CHECK_CI_CASES_NOT_ENDED,
   CHECK_STATES_UNSETTLED,
+  CLOCK_SKEW_BOUND_MS,
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_THREAD_PAGE_LIMIT,
@@ -114,6 +115,7 @@ import {
   POST_HISTORY_PAGE_LIMIT,
   PRIORITY_ID_MAX,
   PROJECT_NAME_MAX,
+  PUBLISH_ACK_WINDOW_MS,
   RECEIPT_TIMEOUT_CAUSE,
   REFERENCE_TARGETS_MAX,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
@@ -235,11 +237,23 @@ import {
   uncapturedTopicWarning,
 } from "../src/subject";
 import {
+  renderEnvelopeDecoderGo,
+  renderEnvelopeTypescript,
+  renderStatedEnvelopeGo,
+} from "./gen-envelope";
+import {
   renderDispatchFrameSchema,
   renderDispatchFrameSchemaGo,
   renderDispatchFrameVerdicts,
 } from "./gen-go-dispatch-frame";
+import { renderCatchupResolutionVectors, renderEnvoyCatchupGo } from "./gen-go-envoy-catchup";
+import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
+import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
+import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
+import { renderEnvoyNativeTokenGo } from "./gen-go-envoy-native-token";
+import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderDispatchTools } from "./gen-go-tools";
+import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
 
 type ScalarKind = "string" | "integer" | "boolean";
 
@@ -251,6 +265,7 @@ type Prop = {
   type?: ScalarKind | "array" | "object";
   enum?: (string | boolean)[];
   minLength?: number;
+  minimum?: number;
   properties?: Record<string, Prop>;
   required?: string[];
   items?: Prop;
@@ -276,43 +291,6 @@ const map = {
   integer: "int64",
   boolean: "bool",
 } satisfies Record<ScalarKind, string>;
-
-// splitAtSentinels is the text a builder puts around the values it interpolates: what comes
-// before the first value, between each pair of them, and after the last, read by building it with
-// one sentinel per value. A builder that stopped interpolating one of them, interpolated one
-// twice, or interpolated them in another order throws here rather than generating Go that reads
-// nothing like it.
-function splitAtSentinels(built: string, ...sentinels: string[]): string[] {
-  const parts: string[] = [];
-  let rest = built;
-  for (const sentinel of sentinels) {
-    const at = rest.indexOf(sentinel);
-    if (built.split(sentinel).length !== 2 || at < 0) {
-      throw new Error(`cannot split ${JSON.stringify(built)} at the sentinel ${sentinel}`);
-    }
-    parts.push(rest.slice(0, at));
-    rest = rest.slice(at + sentinel.length);
-  }
-  parts.push(rest);
-  return parts;
-}
-
-function goConcat(parts: string[], values: string[]): string {
-  const terms = parts.flatMap((part, index) => {
-    const value = values[index];
-    return [
-      ...(part === "" ? [] : [JSON.stringify(part)]),
-      ...(value === undefined ? [] : [value]),
-    ];
-  });
-  return terms.join(" + ");
-}
-
-// goNamedValues is one line of a Go const block for each of values: the constant prefix followed
-// by the value in Go's spelling (name), set to the value itself.
-function goNamedValues(prefix: string, values: readonly string[]): string {
-  return values.map((value) => `\t${prefix}${name(value)} = ${JSON.stringify(value)}`).join("\n");
-}
 
 // A Legion project token is lowercase alphanumeric (PROJECT_TOKEN in src/legion-roles.ts), which
 // this sentinel is, so both builders below accept it.
@@ -477,6 +455,26 @@ const MessageNotSentPrefix = ${JSON.stringify(MESSAGE_NOT_SENT_PREFIX)}
 // DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts, whose doc comment states the retry promise
 // this window bounds, so the stream, the hosts and the dashboard read one number.
 const DeliveryDuplicateWindow = ${DELIVERY_DUPLICATE_WINDOW_MS} * time.Millisecond
+
+// ClockSkewBound is the bound on the skew between an Envoy program's clock and each NATS server's
+// clock: fan-out and catch-up take a message as gone from a stream by its stored time only once it
+// is more than the stream's age and this bound older than their own clock reads. Generated from
+// CLOCK_SKEW_BOUND_MS in packages/contracts, whose doc comment states the rule, so neither program
+// can lower the bound alone.
+const ClockSkewBound = ${CLOCK_SKEW_BOUND_MS} * time.Millisecond
+
+// PublishAckWindow is J, the longest time between a publish into a session mailbox and its
+// acknowledgement within which fan-out takes the acknowledgement's arrival on its own clock as the
+// stored message's write time when it names that message as a later copy's predecessor. Generated
+// from PUBLISH_ACK_WINDOW_MS in packages/contracts, whose doc comment states the rule.
+const PublishAckWindow = ${PUBLISH_ACK_WINDOW_MS} * time.Millisecond
+
+// CatchupSendingLife is L, the longest life of a catch-up sending connection: Cipher's callout makes
+// a catchup-answer user expire at the earlier of its token's expiry and its server's iat plus L, and
+// catch-up's confirmation record waits L and its margin after the read it names. Generated from
+// CATCHUP_SENDING_LIFE_MS in packages/contracts, whose doc comment states the rule, so Cipher and
+// catch-up read one L.
+const CatchupSendingLife = ${CATCHUP_SENDING_LIFE_MS} * time.Millisecond
 
 // IssueClaimUnresponsiveGrace is how long an issue claim is held for a holder the Envoy registry
 // calls unresponsive: a session that missed its heartbeats keeps the issue it is working until it
@@ -1342,11 +1340,11 @@ const DispatchApproveOnlyToken = ${JSON.stringify(DISPATCH_APPROVE_ONLY_TOKEN)}
 const DispatchDelegationOnlyToken = ${JSON.stringify(DISPATCH_DELEGATION_ONLY_TOKEN)}
 
 // DispatchAsOfTokenNotServed is the code of the 403 for a request by a read-only token that
-// carries a cut (as_of) to GET /ws/live or to a read that holds no past answer, except
-// GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route that answers
-// as_of answers as of the cut, the two identity reads name the cut, and caller-introspection
-// routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route answers as_of.
-// The refused route ran nothing rather than answer with the present.
+// carries a cut (as_of) to GET /ws/live, to GET /ws/doc/{room} or to a read that holds no past
+// answer, except GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route
+// that answers as_of answers as of the cut, the two identity reads name the cut, and
+// caller-introspection routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route
+// answers as_of. The refused route ran nothing rather than answer with the present.
 // Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so the server's refusal and
 // every client's reading of it cannot drift apart.
 const DispatchAsOfTokenNotServed = ${JSON.stringify(DISPATCH_AS_OF_TOKEN_NOT_SERVED)}
@@ -1661,7 +1659,12 @@ function renderEnvelope(schema: Schema) {
     ...keys.map((key) => envelopeKind(schema.properties[key], req, key).length)
   );
   const body = keys
-    .map((key) => envelopeField(key, schema.properties[key], req, wide, types))
+    .flatMap((key) => [
+      ...(key === "format"
+        ? ['\tIgnoredFormat ignoredEnvelopeFormat `json:"FORMAT,omitzero"`']
+        : []),
+      envelopeField(key, schema.properties[key], req, wide, types),
+    ])
     .join("\n");
   const checks = (schema.required ?? [])
     .map((key) => {
@@ -1801,11 +1804,17 @@ function renderListenerwireEnvelope(envelope: Schema) {
 package listenerwire
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 )
 
 ${renderEnvelope(envelope)}
+
+${renderEnvelopeDecoderGo(envelope)}
 
 // UncapturedTopicWarning is the warning POST /v1/interests/subscribe answers for topic, a
 // notification topic that no stream subject captures yet, that is no role lane and that reaches
@@ -1824,7 +1833,12 @@ func UncapturedTopicWarning(topic, sessionID string) string {
 // internal/contracts names each envelope type listenerwire declares, so the code of the envoy
 // module reads the one type as contracts.Envelope.
 function renderContracts(envelope: Schema) {
-  const aliases = ["Envelope", ...envelopeObjects(envelope).map((key) => `Envelope${name(key)}`)]
+  const aliases = [
+    "Envelope",
+    "EnvelopeFormat",
+    "UnsupportedEnvelopeFormatError",
+    ...envelopeObjects(envelope).map((key) => `Envelope${name(key)}`),
+  ]
     .map((type) => `type ${type} = listenerwire.${type}`)
     .join("\n");
   return `// Code generated by packages/contracts/scripts/gen-go.ts from
@@ -2088,6 +2102,16 @@ const outputs = [
     language: "go",
   },
   {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/envelope_generated.go"),
+    rendered: renderStatedEnvelopeGo(envelope),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../src/envelope.generated.ts"),
+    rendered: renderEnvelopeTypescript(envelope),
+    language: "ts",
+  },
+  {
     path: resolve(import.meta.dir, "../../envoy/internal/dispatch/pmdoc/schema_generated.go"),
     rendered: renderBlockSchemaGo(blockSchema),
     language: "go",
@@ -2138,6 +2162,44 @@ const outputs = [
     rendered: renderDaemonKeyed(),
     language: "go",
   },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/legion_project_token_generated.go"),
+    rendered: renderLegionProjectTokenGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/subjects_generated.go"),
+    rendered: renderEnvoyNativeSubjectsGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/records_generated.go"),
+    rendered: renderEnvoyNativeRecordsGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/frames_generated.go"),
+    rendered: renderEnvoyNativeFramesGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/catchup_generated.go"),
+    rendered: renderEnvoyCatchupGo(),
+    language: "go",
+  },
+  {
+    path: resolve(
+      import.meta.dir,
+      "../../envoy/listenerwire/testdata/catchup/CatchupResolutionVector.json"
+    ),
+    rendered: renderCatchupResolutionVectors(),
+    language: "json",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/token_generated.go"),
+    rendered: renderEnvoyNativeTokenGo(),
+    language: "go",
+  },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
 
 // Removed tools and the old aggregate must not survive a regeneration.
@@ -2165,7 +2227,7 @@ const fmt = Bun.which("gofmt");
 
 // `--check` pipes each Go render through gofmt and compares every render with the committed
 // file, writing nothing, so CI fails on a generated file that no longer matches the TypeScript or
-// the schema it comes from.
+// the schema it comes from. It names every stale file before it fails, so one run reports them all.
 if (process.argv.includes("--check")) {
   if (fmt === null) {
     throw new Error("gen-go --check needs gofmt: the committed Go files are gofmt-formatted");
@@ -2175,6 +2237,7 @@ if (process.argv.includes("--check")) {
   // Unset, `--check` compares the committed files.
   const checkRoot = process.env.GEN_GO_CHECK_ROOT;
   const repoRoot = resolve(import.meta.dir, "../../..");
+  let stale = 0;
   for (const { path: output, rendered, language } of outputs) {
     const path = checkRoot ? resolve(checkRoot, relative(repoRoot, output)) : output;
     let expected = rendered;
@@ -2199,10 +2262,10 @@ if (process.argv.includes("--check")) {
       console.error(
         `${path} is stale: run \`bun run gen:go\` in packages/contracts and commit the result.`
       );
-      process.exit(1);
+      stale++;
     }
   }
-  process.exit(0);
+  process.exit(stale === 0 ? 0 : 1);
 }
 
 for (const { path, rendered } of outputs) {

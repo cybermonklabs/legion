@@ -16,6 +16,8 @@ _MANIFEST_READS = [
     "//packages/envoy/internal/fold:all_files",
     "//packages/envoy/internal/mergestate:all_files",
     "//packages/envoy/internal/webhook:all_files",
+    "//packages/envoy/listenerwire/native:all_files",
+    "//packages/envoy/modelreplay/deliverypromise:all_files",
     "//packages/envoy/modelreplay/fixturelock:tree",
     "//packages/envoy/scripts:airlock-lean-axioms.sh",
     "//tools/models/cmd/models",
@@ -46,6 +48,20 @@ step_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         # //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
         "airlock",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise
+        "delivery-promise",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_notifications_restore
+        "delivery-promise-notifications-restore",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_fanout_restore
+        "delivery-promise-restart-fanout-restore",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct
+        "delivery-promise-restart-restore-direct",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_topic
+        "delivery-promise-restart-restore-topic",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_direct
+        "delivery-promise-restore-direct",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_topic
+        "delivery-promise-restore-topic",
         # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
         "fixture",
         # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests
@@ -65,6 +81,16 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "delivery-promise/delivery_promise.qnt",
+    ],
+    visibility = [
+        "//packages/envoy/modelreplay/deliverypromise:__pkg__",
     ],
 )
 
@@ -90,6 +116,7 @@ exports_files(
     visibility = [
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
+        "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
     ],
 )

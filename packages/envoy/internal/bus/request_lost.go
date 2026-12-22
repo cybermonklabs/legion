@@ -66,6 +66,8 @@ import (
 // answer for a JetStream context's request on a connection the client has replaced, read while the
 // client's connection is connected and has not reconnected since the request began, which no
 // retry on the client's connection answers.
+// A client made with WithoutReconnect instead answers ErrConnectionEnded, which never matches this
+// loss: no connection of that client can come back.
 var ErrRequestLostWithConnection = errors.New("bus: the request was lost with its NATS connection")
 
 // connWatch follows the connection one request, or one pull's requests (SessionPull), went out on,
@@ -409,6 +411,9 @@ func RequestUnsent(err error) bool {
 // awaiting its first connection (WithConnectInBackground), and a stopped one, answer as
 // ensureConnWithContext does.
 func (c *Client) connForRequest(ctx context.Context) error {
+	if c.withoutReconnect {
+		return c.ensureConnWithContext(ctx)
+	}
 	if (c.lossAtOnce || LockHeld(ctx)) && !c.stopped() {
 		c.mu.Lock()
 		conn, awaiting := c.Conn, c.awaitingConnection
@@ -462,6 +467,9 @@ func LockHeld(ctx context.Context) bool {
 // call made with no connection to lose (a nil conn), and any call on a nil c, a connection no
 // client owns.
 func (c *Client) lostIfClosed(err error, conn *nats.Conn, unsent bool) error {
+	if c != nil && c.withoutReconnect && closeAnswer(err) {
+		return c.lostOrClosed(err, unsent)
+	}
 	if c == nil || conn == nil || !closeAnswer(err) || c.stopped() {
 		return err
 	}
@@ -577,10 +585,17 @@ func (w connWatch) lossOf(ctx, bounded context.Context, err error) (error, bool)
 // own answer for it, if any: the connectionLost a running client's caller retries (Reconnected),
 // and on a client that was stopped (Close, Drain) nats.ErrConnectionClosed, cause itself when it is
 // that error, since such a client's connection is gone for good and every caller reads that error
-// as lasting. A nil c is a connection no client owns (RequestConfirmedOnConn): nothing stops it
-// but its own close, which is a loss as a drop is, and its connectionLost names no client, so
-// Reconnected reports false for it and its caller answers the loss as it is.
+// as lasting. A client made with WithoutReconnect answers ErrConnectionEnded instead, with
+// nats.ErrConnectionClosed beside an in-flight loss so a stored send still counts as unanswered
+// (sendUnanswered). A nil c is a connection no client owns (RequestConfirmedOnConn): nothing stops
+// it but its own close, which is a loss as a drop is, and Reconnected reports false for it.
 func (c *Client) lostOrClosed(cause error, unsent bool) error {
+	if c != nil && c.withoutReconnect {
+		if unsent {
+			return ErrConnectionEnded
+		}
+		return fmt.Errorf("%w: %w", ErrConnectionEnded, nats.ErrConnectionClosed)
+	}
 	if c == nil || !c.stopped() {
 		return &connectionLost{client: c, unsent: unsent, cause: cause}
 	}
@@ -623,6 +638,9 @@ func sentNothingWhileDown(ctx context.Context, err error) bool {
 // (readWithin), and a read that has not answered is one made during a reconnect's handshake: the
 // connection is down.
 func (c *Client) unsentAtLoss(ctx context.Context, conn *nats.Conn, subject string) error {
+	if c.withoutReconnect {
+		return fmt.Errorf("bus: request to %q: %w", subject, ErrConnectionEnded)
+	}
 	if closed, read := readWithin(ctx, conn.IsClosed); read && closed {
 		return fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, true))
 	}

@@ -28,10 +28,11 @@ type builtSQL string
 // opening, committing, and retrying a transaction belong to the layer that owns its boundary.
 type Postgres struct {
 	// state is what PublishState turned the state events on with, nil until the daemon turns them
-	// on. While it is nil the issue and slot writes PublishState lists queue no state change, and
+	// on. While it is nil the writes PublishState lists queue no state change, and
 	// QueueAdmissionBlock refuses a block. It gates neither EnqueueStateChange, which the claim
 	// writes of internal/store call under their own switch (store.Store.PublishState), nor Enqueue,
-	// which takes each run's boot row before this switch is on (internal/daemon's queueStateBoot).
+	// which takes each run's boot row, and the design-gate changes of its reset, before this switch
+	// is on (internal/daemon's queueStateBoot).
 	state atomic.Pointer[statePublication]
 }
 
@@ -51,7 +52,8 @@ func NewStore() *Postgres { return &Postgres{} }
 // PublishState turns the state events on: from this call on, each write of an issue or a slot that
 // moves what Dispatch observes of it — the issue's phase, tree, waitingOn or step role (PutStanding,
 // IssueObservation, scanObservedIssue), its slot's index (PutSlot, ReleaseSlot,
-// ReleaseSlotForWait, ReleaseTreeSlots) —
+// ReleaseSlotForWait, ReleaseTreeSlots) — and each write of a design gate that moves one step's
+// answer (PutGate, and a generation's clear of its gates, clearGates: stateevent.FieldDesignGate)
 // queues one state_change row for each issue it moved, naming each field of it the write moved, in
 // the write's own transaction, so the change and its event commit together or not at all, and a
 // write of the admission block that moves it queues its state_admission row (QueueAdmissionBlock).
@@ -413,9 +415,11 @@ func (s *Postgres) queueStateChange(ctx context.Context, tx pgx.Tx, state *state
 // 20261126163320_state_events gives it its sequence and its time when tx commits. It tells
 // nothing: the writer wakes the lane once tx commits.
 //
-// It is the one queue of a state change; package stateevent's comment says whose writes use it and
-// why internal/store is handed it. The admission block's row and the boot row go in through
-// Enqueue instead (QueueAdmissionBlock, internal/daemon's queueStateBoot).
+// It is the one queue of a state change a write makes while the state events are on; package
+// stateevent's comment says whose writes use it and why internal/store is handed it. The admission
+// block's row, the boot row and the design-gate changes of the boot's reset, which the boot queues
+// right after its boot row before the events are on, go in through Enqueue instead
+// (QueueAdmissionBlock, internal/daemon's queueStateBoot).
 func (s *Postgres) EnqueueStateChange(ctx context.Context, tx pgx.Tx, change stateevent.Change, due time.Time) error {
 	row, err := NewOutboxRow(change.Project, StateChange(change), due)
 	if err != nil {

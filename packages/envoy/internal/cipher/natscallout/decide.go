@@ -221,10 +221,12 @@ func credentialKind(req Request) string {
 // updates only the streams and consumers the public topology table declares, and is held to no project:
 // config.ParseNATSServices takes a topology entry only with *, so scopeGrant passes it whole. The
 // consumer-age job's is natsgrant.ConsumerAge, which reads ClickHouse's durables' infos and the two
-// streams' stored messages, and is held to no project the same way. The
-// proof-frontier grant reaches only Dispatch consumers for the entry's validated project list. A
-// proof-frontier entry with any other scope returns zero Permissions for the guard to refuse. The
-// operator's grant is the hold row's phase's, which decideOperator reads.
+// streams' stored messages, and is held to no project the same way. The consumer-drill job's is
+// natsgrant.ConsumerDrill, which manages the drill durable and reads the notification stream,
+// also without project scope. The proof-frontier grant reaches only Dispatch consumers for the
+// entry's validated project list. A proof-frontier entry with any other scope returns zero
+// Permissions for the guard to refuse. The operator's grant is the hold row's phase's, which
+// decideOperator reads.
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
@@ -260,6 +262,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.Topology()
 	case config.NATSConsumerAge:
 		return natsgrant.ConsumerAge()
+	case config.NATSConsumerDrill:
+		return natsgrant.ConsumerDrill()
 	case config.NATSCaptureRead:
 		return natsgrant.CaptureRead()
 	case config.NATSProbe:
@@ -382,9 +386,12 @@ func decideClickHouse(deps Deps, req Request) (Decision, error) {
 // client of the callout account only the publish and the subscribe of $SYS.REQ.USER.AUTH and
 // $SYS._INBOX.> (denyAuthCalloutSubjects, v2.15.4 server/auth_callout.go:630-638; nats-server
 // 2.15.1 took only the publish of the first), so such a grant would give a connection every other
-// system subject it names, and on a server before 2.15.3 the authorization requests too. And a
-// grant that opens a direction (natsgrant.OpenDirection): an empty allow list is every subject in
-// that direction, not none, whatever deny list stands beside it.
+// system subject it names, and on a server before 2.15.3 the authorization requests too. The one
+// system entry it passes is the publish of $SYS.REQ.USER.INFO written exactly so, by which
+// catch-up's catchup-answer user reads its own user's expiry; every other system entry, that
+// subject as a subscribe, under a wildcard or with a queue group among them, is refused beside it.
+// And a grant that opens a direction (natsgrant.OpenDirection): an empty allow list is every
+// subject in that direction, not none, whatever deny list stands beside it.
 func guard(grant natsgrant.Permissions) *Refusal {
 	if entry, named := natsgrant.NamesSystemSubject(grant); named {
 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)

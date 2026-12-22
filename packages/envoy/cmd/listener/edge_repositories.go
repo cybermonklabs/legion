@@ -32,6 +32,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/githubevent"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/serverwait"
@@ -352,15 +353,15 @@ func (e *edgeRepositories) standing(projects []string) (repositories []string, c
 // relayVerdict is whether the relay withholds a GitHub frame on subject, whose stored data is
 // data, from a session whose token lists projects, and why: its only caller (edgeFrameVerdict)
 // has already read that subject is a GitHub topic. The frame is relayed while a fresh answer of
-// the session's projects names the repository the event itself names (eventRepository), withheld
-// not_in_project when the event names none or once every one of those answers is fresh and none
-// names it, withheld ambiguous_key or prototype_key when its payload or repo key is one readers
-// disagree on (frameKeyWithheld), and withheld answer_unknown otherwise. The event's own
+// the session's projects names the repository the event itself names (githubevent.Repository),
+// withheld not_in_project when the event names none or once every one of those answers is fresh
+// and none names it, withheld ambiguous_key or prototype_key when its payload or repo key is one
+// readers disagree on (frameKeyWithheld), and withheld answer_unknown otherwise. The event's own
 // repository decides, not the subject's tokens: a subject writes a dot in a name as an underscore
 // (contracts.SanitizeSubjectSegment), so acme/a.b and acme/a_b publish on one subject, and an
 // answer naming one must not admit the other's events.
 func (e *edgeRepositories) relayVerdict(projects []string, subject string, data []byte) frameVerdict {
-	owner, name, named, err := eventRepository(subject, data)
+	owner, name, named, err := githubevent.Repository(subject, data)
 	if err != nil {
 		return frameKeyWithheld(err)
 	}
@@ -368,114 +369,13 @@ func (e *edgeRepositories) relayVerdict(projects []string, subject string, data 
 		return frameDrops(withheldNotInProject)
 	}
 	repositories, complete := e.standing(projects)
-	if repositoryNamed(repositories, owner, name) {
+	if githubevent.Named(repositories, owner, name) {
 		return frameVerdict{action: framePass, answered: true}
 	}
 	if complete {
 		return frameVerdict{action: frameDrop, reason: withheldNotInProject, answered: true}
 	}
 	return frameAnswerUnknownVerdict()
-}
-
-// eventRepository reads the repository from the payload, not from lossy subject tokens.
-// Exact-key readers refuse keys that could make the edge and the session disagree.
-func eventRepository(subject string, data []byte) (owner, name string, named bool, err error) {
-	if !frameIsJSON(data) {
-		return "", "", false, nil
-	}
-	payload, named, err := exactFramePayload(data)
-	if err != nil || !named {
-		return "", "", false, err
-	}
-	var repo string
-	ci := contracts.IsGithubCIKindSubject(subject)
-	if ci {
-		repo, named, err = ciFrameRepository(payload)
-	} else {
-		repo, named, err = exactJSONString(payload, "repo")
-	}
-	if err != nil || !named {
-		return "", "", false, err
-	}
-	owner, name, found := strings.Cut(repo, "/")
-	if !found || owner == "" || name == "" || strings.Contains(name, "/") {
-		return "", "", false, nil
-	}
-	if ci {
-		subjectOwner, subjectRepo, ok := githubSubjectRepository(subject)
-		if !ok || !strings.EqualFold(subjectOwner, contracts.SanitizeSubjectSegment(owner)) ||
-			!strings.EqualFold(subjectRepo, contracts.SanitizeSubjectSegment(name)) {
-			return "", "", false, nil
-		}
-	}
-	return owner, name, true, nil
-}
-
-// ciFrameRepository uses the raw GitHub repository object or the generated marker's repository
-// string. A normalized repo field does not authorize either representation.
-func ciFrameRepository(payload []byte) (string, bool, error) {
-	repository, found, err := exactJSONField(payload, "repository")
-	if err != nil || !found {
-		return "", false, err
-	}
-	var markerRepo string
-	if err := json.Unmarshal(repository, &markerRepo); err == nil && markerRepo != "" {
-		_, marker, err := exactJSONString(payload, "body_omitted")
-		return markerRepo, marker, err
-	}
-	fullName, found, err := exactJSONString(repository, "full_name")
-	if err != nil || found {
-		return fullName, found, err
-	}
-	holder, found, err := exactJSONField(repository, "owner")
-	if err != nil || !found {
-		return "", false, err
-	}
-	owner, found, err := exactJSONString(holder, "login")
-	if err != nil || !found {
-		return "", false, err
-	}
-	name, found, err := exactJSONString(repository, "name")
-	if err != nil || !found {
-		return "", false, err
-	}
-	return owner + "/" + name, true, nil
-}
-
-// repositoryNamed reports whether one of repositories, each owner/name as Dispatch answers it,
-// is owner/name itself, owner and name each compared ignoring case and nothing else: Dispatch
-// answers a repository lower-cased (canonicalRepo) while the event keeps GitHub's own case, and
-// GitHub's names are case-insensitive, so Acme/Pub's events are acme/pub's; acme/a_b's are not
-// acme/a.b's.
-func repositoryNamed(repositories []string, owner, name string) bool {
-	for _, repository := range repositories {
-		answerOwner, answerName, _ := strings.Cut(repository, "/")
-		if strings.EqualFold(answerOwner, owner) && strings.EqualFold(answerName, name) {
-			return true
-		}
-	}
-	return false
-}
-
-// githubSubjectRepository is the owner and name a GitHub subject or topic names, its third and
-// fourth tokens, and false for one that names no single repository: fewer tokens, or a wildcard
-// or an empty token in either place.
-func githubSubjectRepository(subject string) (owner, name string, ok bool) {
-	rest, found := strings.CutPrefix(subject, contracts.GithubTopicPrefix)
-	if !found {
-		return "", "", false
-	}
-	tokens := strings.SplitN(rest, ".", 3)
-	if len(tokens) < 2 || !isRepositoryToken(tokens[0]) || !isRepositoryToken(tokens[1]) {
-		return "", "", false
-	}
-	return tokens[0], tokens[1], true
-}
-
-// isRepositoryToken reports whether token names one owner or one name: neither empty nor a
-// wildcard.
-func isRepositoryToken(token string) bool {
-	return token != "" && token != "*" && token != ">"
 }
 
 // repositoryAmong reports whether one of repositories, each owner/name as Dispatch answers it,

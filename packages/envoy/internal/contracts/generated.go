@@ -18,6 +18,8 @@ import (
 // The envelope and the types of its object properties are listenerwire's
 // (listenerwire/envelope_generated.go), named here as well.
 type Envelope = listenerwire.Envelope
+type EnvelopeFormat = listenerwire.EnvelopeFormat
+type UnsupportedEnvelopeFormatError = listenerwire.UnsupportedEnvelopeFormatError
 type EnvelopeSender = listenerwire.EnvelopeSender
 
 func ValidateWire(raw []byte) error {
@@ -100,6 +102,26 @@ const MessageNotSentPrefix = "envoy: the message was not sent, and may be sent a
 // DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts, whose doc comment states the retry promise
 // this window bounds, so the stream, the hosts and the dashboard read one number.
 const DeliveryDuplicateWindow = 259200000 * time.Millisecond
+
+// ClockSkewBound is the bound on the skew between an Envoy program's clock and each NATS server's
+// clock: fan-out and catch-up take a message as gone from a stream by its stored time only once it
+// is more than the stream's age and this bound older than their own clock reads. Generated from
+// CLOCK_SKEW_BOUND_MS in packages/contracts, whose doc comment states the rule, so neither program
+// can lower the bound alone.
+const ClockSkewBound = 300000 * time.Millisecond
+
+// PublishAckWindow is J, the longest time between a publish into a session mailbox and its
+// acknowledgement within which fan-out takes the acknowledgement's arrival on its own clock as the
+// stored message's write time when it names that message as a later copy's predecessor. Generated
+// from PUBLISH_ACK_WINDOW_MS in packages/contracts, whose doc comment states the rule.
+const PublishAckWindow = 10000 * time.Millisecond
+
+// CatchupSendingLife is L, the longest life of a catch-up sending connection: Cipher's callout makes
+// a catchup-answer user expire at the earlier of its token's expiry and its server's iat plus L, and
+// catch-up's confirmation record waits L and its margin after the read it names. Generated from
+// CATCHUP_SENDING_LIFE_MS in packages/contracts, whose doc comment states the rule, so Cipher and
+// catch-up read one L.
+const CatchupSendingLife = 600000 * time.Millisecond
 
 // IssueClaimUnresponsiveGrace is how long an issue claim is held for a holder the Envoy registry
 // calls unresponsive: a session that missed its heartbeats keeps the issue it is working until it
@@ -811,7 +833,7 @@ func AllowsDispatchTiming(method, route string) bool {
 	switch method {
 	case "GET":
 		switch route {
-		case "/api/v1/asks/{id}", "/api/v1/issues/{key}/comments", "/api/v1/issues/{key}/messages", "/api/v1/artifacts/{id}/comments", "/api/v1/agents/{session_id}/messages":
+		case "/api/v1/asks/{id}", "/api/v1/comments/{id}", "/api/v1/issues/{key}/comments", "/api/v1/issues/{key}/messages", "/api/v1/artifacts/{id}/comments", "/api/v1/agents/{session_id}/messages":
 			return true
 		}
 	case "POST":
@@ -1063,11 +1085,11 @@ const DispatchApproveOnlyToken = "APPROVE_ONLY_TOKEN"
 const DispatchDelegationOnlyToken = "DELEGATION_ONLY_TOKEN"
 
 // DispatchAsOfTokenNotServed is the code of the 403 for a request by a read-only token that
-// carries a cut (as_of) to GET /ws/live or to a read that holds no past answer, except
-// GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route that answers
-// as_of answers as of the cut, the two identity reads name the cut, and caller-introspection
-// routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route answers as_of.
-// The refused route ran nothing rather than answer with the present.
+// carries a cut (as_of) to GET /ws/live, to GET /ws/doc/{room} or to a read that holds no past
+// answer, except GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route
+// that answers as_of answers as of the cut, the two identity reads name the cut, and
+// caller-introspection routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route
+// answers as_of. The refused route ran nothing rather than answer with the present.
 // Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so the server's refusal and
 // every client's reading of it cannot drift apart.
 const DispatchAsOfTokenNotServed = "AS_OF_TOKEN_NOT_SERVED"

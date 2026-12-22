@@ -2,19 +2,22 @@ package listenerwire_test
 
 import (
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// listenerwire imports the standard library and httpoutage, the outage rule Outage reads, which
-// imports the standard library alone, so a client links no package of the server by reading its
-// bodies. A listing that names no package, this one included, has read nothing and fails as
-// UNKNOWN.
-func TestListenerwireImportsOnlyTheStandardLibraryAndHttpoutage(t *testing.T) {
+// listenerwire imports the standard library, httpoutage, the outage rule Outage reads, and
+// listenerwire/native, the native delivery contracts whose types the catch-up bodies hold; each of
+// the two imports the standard library alone, so a client links no package of the server by
+// reading its bodies. The listing is transitive, so a non-standard import either of them gains
+// fails here too. A listing that names no package, this one included, has read nothing and fails
+// as UNKNOWN.
+func TestListenerwireImportsOnlyTheStandardLibraryHttpoutageAndNative(t *testing.T) {
 	const self = "github.com/sjawhar/envoy/listenerwire"
-	const rule = "github.com/sjawhar/envoy/httpoutage"
+	allowed := []string{"github.com/sjawhar/envoy/httpoutage", "github.com/sjawhar/envoy/listenerwire/native"}
 	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}} {{.Standard}}", ".")
 	list.Dir = testcheckout.Dir(t)
 	out, err := list.Output()
@@ -31,9 +34,9 @@ func TestListenerwireImportsOnlyTheStandardLibraryAndHttpoutage(t *testing.T) {
 		switch {
 		case path == self:
 			found = true
-		case path == rule:
+		case slices.Contains(allowed, path):
 		case standard != "true":
-			t.Errorf("listenerwire imports %s, which is neither the standard library nor %s", path, rule)
+			t.Errorf("listenerwire imports %s, which is neither the standard library nor one of %v", path, allowed)
 		}
 	}
 	if listed == 0 || !found {

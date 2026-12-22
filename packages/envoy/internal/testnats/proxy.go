@@ -31,7 +31,8 @@ import (
 // started with ProxyLatency adds a round trip's delay to everything it relays, as the route to a
 // remote NATS hub does, and SetLatency changes that delay while the proxy runs; one started with
 // ProxyRate moves no faster than its rate, as a slow link does. Both run on the proxy's clock
-// (ProxyClock).
+// (ProxyClock). One started with ProxyRecordSubjects keeps the subject of every publish its clients
+// send, which TakeSubjects hands over.
 type Proxy struct {
 	listener net.Listener
 	target   string
@@ -44,6 +45,9 @@ type Proxy struct {
 	closing sync.Once
 	// rate is the bytes a second each direction of each connection reads at, 0 for no limit.
 	rate int
+	// recordSubjects says ProxyRecordSubjects started the proxy, so each client's publishes are
+	// kept in subjects.
+	recordSubjects bool
 	// smallClientWindow is set by ProxySmallClientWindow: the proxy's sockets from its clients
 	// receive into a buffer of smallBuffer bytes.
 	smallClientWindow bool
@@ -57,8 +61,10 @@ type Proxy struct {
 	conns map[net.Conn]struct{}
 	// cut is set from Cut until Restore: every connection is closed as it is accepted.
 	cut bool
-	// refusedWhileCut counts the connections closed as they were accepted because the proxy was
-	// cut: each is one dial the network refused.
+	// accepted counts the client connections the listener took (accept), and refusedWhileCut
+	// those the proxy closed because it was cut as it took them or their server's end: each is one
+	// dial the network refused. Relayed is the one less the other.
+	accepted        int
 	refusedWhileCut int
 	// gate is nil while the proxy moves bytes, and open from Freeze until Restore: every read
 	// and every write of a relayed connection waits for it to close.
@@ -75,6 +81,9 @@ type Proxy struct {
 	withholds []*Withheld
 	// replies holds independently gated server messages, not client publishes.
 	replies []*Withheld
+	// subjects is the subject of each PUB and HPUB a client sent through the proxy since it started
+	// or since the last TakeSubjects, in the order the proxy read them, while recordSubjects is set.
+	subjects []string
 	// keepServerEnds is set from KeepServerEnds on: the server's end of a connection whose client
 	// goes stays open (keepServerEnd).
 	keepServerEnds bool
@@ -107,6 +116,15 @@ func ProxyClock(c clock.Clock) ProxyOption {
 // holds more than one read ahead of the rate, and the sender, not the proxy, buffers the rest.
 func ProxyRate(bytesPerSecond int) ProxyOption {
 	return func(p *Proxy) { p.rate = bytesPerSecond }
+}
+
+// ProxyRecordSubjects keeps the subject of every PUB and HPUB each client sends through the proxy,
+// in the order the proxy reads them, for TakeSubjects: what a test reads to hold that a process
+// published nothing it should not have, or published each subject it should, in order. The proxy
+// reads each message line as the server's parser does (clientOperations), so a payload that holds
+// the text of one is no publish.
+func ProxyRecordSubjects() ProxyOption {
+	return func(p *Proxy) { p.recordSubjects = true }
 }
 
 // ProxySmallClientWindow gives the proxy's sockets from its clients a receive buffer of smallBuffer
@@ -178,6 +196,32 @@ func (p *Proxy) SetLatency(rtt time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.delay = rtt / 2
+}
+
+// TakeSubjects returns the subject of every PUB and HPUB a client sent through the proxy since it
+// started or since the last TakeSubjects, in the order the proxy read them, and forgets them, so
+// the next call returns only later ones. The proxy reads a publish before it passes it on, so once
+// the server has answered a client's flush, every publish that client sent before the flush is
+// among them. It fails t for a proxy started without ProxyRecordSubjects, whose empty answer would
+// read as no publish at all.
+func (p *Proxy) TakeSubjects(t testing.TB) []string {
+	t.Helper()
+	if !p.recordSubjects {
+		t.Fatalf("the proxy at %s records no subjects: start it with ProxyRecordSubjects", p.listener.Addr())
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	subjects := p.subjects
+	p.subjects = nil
+	return subjects
+}
+
+// recordSubject keeps subject, a publish's subject a client's connection just sent (TakeSubjects).
+func (p *Proxy) recordSubject(subject string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.subjects = append(p.subjects, subject)
 }
 
 // relaying is what a relayed connection's reader reads at each read, under one lock: the delay a
@@ -490,7 +534,7 @@ func (p *Proxy) serve() {
 // join dials the server for client, the proxy's connection number, and relays the two into each
 // other, or closes client at once while the proxy is cut or when the dial fails.
 func (p *Proxy) join(client net.Conn, number int) {
-	if !p.track(client) {
+	if !p.accept(client) {
 		return
 	}
 	server, err := net.Dial("tcp", p.target)
@@ -506,11 +550,26 @@ func (p *Proxy) join(client net.Conn, number int) {
 	p.relay(c, true)
 }
 
+// accept counts client, a connection the listener took, and tracks it, under the one lock that
+// also counts its refusal while the proxy is cut, so Relayed never reads a connection accepted and
+// not yet refused.
+func (p *Proxy) accept(client net.Conn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.accepted++
+	return p.trackLocked(client)
+}
+
 // track records conn as relayed and reports true, or closes it and reports false while the proxy
 // is cut or closed.
 func (p *Proxy) track(conn net.Conn) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.trackLocked(conn)
+}
+
+// trackLocked is track for a caller that holds p.mu.
+func (p *Proxy) trackLocked(conn net.Conn) bool {
 	select {
 	case <-p.ctx.Done():
 		_ = conn.Close()
@@ -540,6 +599,15 @@ func (p *Proxy) refusedDials() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.refusedWhileCut
+}
+
+// Relayed is how many of its clients' connections the proxy has relayed: every one it accepted,
+// less each it refused while cut. A client's reconnects that a Cut refuses count none, and its
+// reconnect once restored counts one.
+func (p *Proxy) Relayed() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.accepted - p.refusedWhileCut
 }
 
 // proxyReadBuffer is the most one read of a relayed connection takes. With ProxyRate the reader
@@ -643,8 +711,9 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 	}
 	queue := &relayQueue{chunks: make(chan proxyChunk, 4096)}
 	// reader names the connection's client-to-server reader to gatedReaders, by the client's
-	// address, and operations reads what that reader reads; served reads what the
-	// server-to-client reader reads, and hands keptLine each control line of it once whole.
+	// address, and operations reads either direction, recording each client's published subjects
+	// when asked; served also reads the server-to-client stream, and hands keptLine each control
+	// line of it once whole.
 	var reader string
 	operations := &clientOperations{server: serverToClient}
 	var served *protocolStream
@@ -656,6 +725,9 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 		reader = src.RemoteAddr().String()
 		operations.pulled = func(pull PullRequest) { p.recordPull(c, pull) }
 		operations.subscribed = func(sid, subject []byte) { p.recordSubscription(c, sid, subject) }
+		if p.recordSubjects {
+			operations.record = p.recordSubject
+		}
 	}
 	go func() {
 		defer queue.close()
@@ -746,8 +818,14 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 // each pull request it reads, a PUB or an HPUB on a subject that begins with pullRequestSubjects,
 // once its message is whole, and subscribed the sid and the subject of each SUB line once the line
 // is whole (Traffic).
+// With server set it reads MSG and HMSG lines with serverMessageLine instead, so a
+// WithholdPublishAck can hold a whole server reply; pull and subscription tracking is client-only.
 type clientOperations struct {
+	// server says this is the server's stream to the client rather than the client's to the server.
 	server bool
+	// record is given the subject of each message line of a client's stream as the line is read
+	// whole, or is nil when nothing records them (ProxyRecordSubjects).
+	record func(subject string)
 	// line is the control line read so far while it can be a message line; skip says the line
 	// being read cannot, so nothing more of it is kept.
 	line []byte
@@ -891,6 +969,9 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 			}
 			return out
 		}
+		if s.record != nil {
+			s.record(string(s.line[subject[0]:subject[1]]))
+		}
 		s.payload = size + len("\r\n")
 		if name := s.line[subject[0]:subject[1]]; !s.server && bytes.HasPrefix(name, []byte(pullRequestSubjects)) {
 			s.pull = &PullRequest{Subject: string(name), Inbox: string(s.line[reply[0]:reply[1]])}
@@ -930,11 +1011,11 @@ func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) bo
 	return false
 }
 
-// mayBeLineOf reports whether a client's control line, of which kept is what was kept so far and
-// next the bytes read after it, can be a line of one of the operations names: readLine asks it of
-// PUB and HPUB, the operations a Withhold holds back, and of SUB. The line's first bytes tell, and
-// only those are read: mayBeOperation reads no more of a line than a name and the byte after it,
-// so head holds as much as the longest name, HPUB, needs.
+// mayBeLineOf reports whether a control line, of which kept is what was kept so far and next the
+// bytes read after it, can be a line of one of the operations names: readLine asks it of PUB and
+// HPUB from a client or MSG and HMSG from the server, the operations a Withhold holds back, and of
+// SUB from a client. The line's first bytes tell, and only those are read: mayBeOperation reads no
+// more of a line than a name and the byte after it, so head holds as much as HPUB or HMSG needs.
 func mayBeLineOf(kept, next []byte, names ...string) bool {
 	var head [len("HPUB ")]byte
 	n := copy(head[:], kept)

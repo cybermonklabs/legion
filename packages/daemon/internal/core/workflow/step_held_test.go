@@ -259,7 +259,7 @@ func held() State {
 func toldAt(id core.EffectID, head string) Effect {
 	return Effect{ID: id, Kind: EffectNotice, Notice: Notice{To: owner, Kind: "pull-request-missing", Task: "a", Place: 2, Why: "LEG-7's implementer completed at h2, and its pull request #42 on acme/widgets legion/LEG-7 is open at " + head +
 		" as the daemon records it, so LEG-7 stays in implementing: the daemon moves it on only on a pull request at the commit the completion reports. " +
-		"Tell its implementer (envoy_publish to `notifications.role.LEG-7/implementer`): if " + head + " holds h2, to stand on it (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new legion/LEG-7@origin`), and complete again with a report whose `head` is " + head + "; " +
+		"Tell its implementer (envoy_publish to `notifications.role.LEG-7/implementer`): if " + head + " holds h2, to stand on it (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then, if it succeeds, `jj -R \"$LEGION_WORKSPACE\" new 'exactly(remote_bookmarks(exact:\"legion/LEG-7\", exact:\"origin\"), 1)'`), and complete again with a report whose `head` is " + head + "; " +
 		"if h2 is newer, GitHub did not move the pull request onto the push, so to carry it with an empty commit of its own (`jj -R \"$LEGION_WORKSPACE\" new --no-edit --insert-after @- -m 'LEG-7: carry the pull request to the pushed commit'`), push it, and complete there with a report whose `head` is that new `@-`. " +
 		"The daemon moves LEG-7 to the next step of its task once the pull request's head is the commit its completion reports. " +
 		"When the work should not go on, decide LEG-7's phase as for a pull request closed without merging."}}

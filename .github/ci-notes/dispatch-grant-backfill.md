@@ -67,7 +67,8 @@ put beside its natsgrant, and a release that holds the file renders with its own
 reads nothing of the module but natsgrant.Dispatch and natsgrant.Permissions, so main's copy
 compiles against those releases, and the grant it writes is the release's own: the subjects come
 from the release's natsgrant and from the names that natsgrant imports from internal/bus,
-internal/contracts and legiontasks. Rendered so on 2026-12-06, legion-envoy-v35.123.0, v35.126.0,
+internal/contracts and legiontasks, and, in a release whose Dispatch grant holds catch-up's removal
+row, listenerwire's endpoint builder. Rendered so on 2026-12-06, legion-envoy-v35.123.0, v35.126.0,
 v35.128.0 and v35.131.0 each wrote the same 6,024 bytes (sha256
 6a35724116f2546eeffbfd4993a9559e0a64f016d0559610319fd4da3f950dee), as main at 5106334ce2 does.
 

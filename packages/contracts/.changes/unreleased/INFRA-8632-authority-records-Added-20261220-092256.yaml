@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  A repository authority record, `CatchupRepositoryAuthorityRecord`, lists each repository of its
+  key: a list `repositories` of `CatchupAuthorityRepository`, each with `owner` and `repo` in lower
+  case as Dispatch answers them, dots kept, and its own `projects`. A subject writes a dot in a name
+  as `_`, so two repositories can share one key. The decoders refuse more than
+  `CATCHUP_AUTHORITY_REPOSITORIES_MAX` (16) repositories, more than `CATCHUP_AUTHORITY_PROJECTS_MAX`
+  (256) projects in all across them, a repository with no project, a repository twice or out of
+  order of name, repositories of more than one key, and an owner or name past
+  `CATCHUP_REPOSITORY_OWNER_PATTERN` or `CATCHUP_REPOSITORY_NAME_PATTERN` (upper case among them).
+  `CatchupPassRecord` carries `authority_index_seq`, the sequence of the authority index stored
+  before it. The authority index, `CatchupAuthorityIndex`, stored on
+  `notifications.envoy.authority.index`, lists at most `CATCHUP_AUTHORITY_INDEX_KEYS_MAX` (400) keys
+  whose set is in force, each `<owner>.<repo>` as its authority records' subject ends and the
+  sequence of its newest. The largest legal record encodes in 6,159 bytes and the largest legal
+  index, 400 keys of 140 bytes, in 69,623, each below ENVOY_NOTIFICATIONS' floor of 87,762.
+  `scripts/gen-go.ts` writes them into `packages/envoy/listenerwire/catchup_generated.go`.
+time: 2026-12-20T09:22:56Z
+custom:
+    Issue: INFRA-8632

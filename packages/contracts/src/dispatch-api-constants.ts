@@ -618,6 +618,40 @@ export const DELIVERY_DUPLICATE_WINDOW_MS = 72 * 60 * 60 * 1000;
 export const DELIVERY_DUPLICATE_WINDOW_HOURS = DELIVERY_DUPLICATE_WINDOW_MS / 3_600_000;
 
 /**
+ * The bound on the skew between the clock of an Envoy program that weighs a stored time and the
+ * clock of each NATS server that stored it: five minutes. A program takes a message as gone from
+ * a stream by its stored time only once it is more than the stream's age
+ * (`DELIVERY_DUPLICATE_WINDOW_MS` for the notification stream) and this bound older than its own
+ * clock reads, so a clock that far ahead of the server's still takes no message the stream keeps
+ * as gone. Fan-out and catch-up both read this one declaration, so neither can lower the bound
+ * alone and leave the other's margin short of the skew. `scripts/gen-go.ts` emits it as
+ * `contracts.ClockSkewBound`.
+ */
+export const CLOCK_SKEW_BOUND_MS = 5 * 60 * 1000;
+
+/**
+ * J, the longest time between a publish into a session mailbox and the acknowledgement that
+ * answers it within which fan-out takes its own clock at the acknowledgement's arrival as the
+ * stored message's write time when it names that message as a later copy's predecessor: ten
+ * seconds. The arrival bounds the stored time from above only while the answer comes this soon; an
+ * acknowledgement that comes later is named by the stored time read back at the stream's leader.
+ * Declared beside `CLOCK_SKEW_BOUND_MS`, as the two bounds that rule is weighed with.
+ * `scripts/gen-go.ts` emits it as `contracts.PublishAckWindow`.
+ */
+export const PUBLISH_ACK_WINDOW_MS = 10 * 1000;
+
+/**
+ * L, the longest life of a catch-up sending connection: ten minutes. Cipher's callout makes a
+ * `catchup-answer` user expire at the earlier of its token's expiry and the `iat` its server
+ * stamped plus L, and catch-up's confirmation record waits L and its margin after the read it
+ * names, so every connection admitted before that read has closed. Cipher and catch-up read this
+ * one declaration: a writer waits the L of its own release while an older release may still
+ * write, so a change of L in either direction could let a record precede a user's expiry.
+ * `scripts/gen-go.ts` emits it as `contracts.CatchupSendingLife`.
+ */
+export const CATCHUP_SENDING_LIFE_MS = 10 * 60 * 1000;
+
+/**
  * The cause a delivery attempt records when the listener never answered its send. The listener
  * publishes before it answers, so a send whose answer missed the window may already have reached
  * the recipient — which is what makes re-sending in another mode a genuine second delivery, and
@@ -763,10 +797,14 @@ export const AUTH_NO_IDENTITY = "NO_IDENTITY";
  * the secrets broker minted from a read entry or narrowed when its trade asked for `read`,
  * and a personal token minted with `read`.
  * Dispatch admits such a token on the GET routes it classes as reads and on caller-introspection
- * routes. It refuses the token on every other route and on `GET /ws/live`, before the handler
- * runs and before the idempotency key is read. The refused request claims no key and writes
- * only the record of the token's use: a broker token's spent DPoP proof or a personal token's
- * last use. No sign-in or other scope makes the refused request possible for that token.
+ * routes. It refuses the token on every other route, on `GET /ws/live` and on
+ * `GET /ws/doc/{room}`, before the handler runs and before the idempotency key is read. The
+ * refused request claims no key and writes only the record of the token's use: a broker token's
+ * spent DPoP proof or a personal token's last use. No sign-in or other scope makes the refused
+ * request possible for that token. The document socket reads no personal token, so there this
+ * code refuses only a read-only token the secrets broker issued, and a read-only personal token
+ * with no sign-in beside it gets `401 DOC_SOCKET_CREDENTIAL_REFUSED`, as every personal token
+ * does there.
  */
 export const DISPATCH_READ_ONLY_TOKEN = "READ_ONLY_TOKEN";
 
@@ -791,14 +829,15 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
 
 /**
  * The code of the `403` for a request by a read-only token that carries a cut (the broker's
- * `as_of`: the past time the token reads at) to `GET /ws/live` or to a read that holds no past
- * answer, except `GET /api/v1/whoami`, `GET /api/v2/me` and the caller-introspection routes.
- * A route that answers `as_of` answers such a token as of its cut, whatever `as_of` the request
- * sends. `GET /api/v1/whoami` and `GET /api/v2/me` name the cut; caller-introspection routes,
- * currently `GET /api/v2/openapi`, answer with no cut. No `/api/v2` route answers `as_of`.
- * Dispatch refuses the request before the handler runs and names the cut rather than answering
- * with the present. Outside the read class and the caller-introspection routes, it refuses
- * the same token with `DISPATCH_READ_ONLY_TOKEN`, except on `GET /ws/live` as above.
+ * `as_of`: the past time the token reads at) to `GET /ws/live`, to `GET /ws/doc/{room}` or to a
+ * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me` and the
+ * caller-introspection routes. A route that answers `as_of` answers such a token as of its cut,
+ * whatever `as_of` the request sends. `GET /api/v1/whoami` and `GET /api/v2/me` name the cut;
+ * caller-introspection routes, currently `GET /api/v2/openapi`, answer with no cut. No `/api/v2`
+ * route answers `as_of`. Dispatch refuses the request before the handler runs and names the cut
+ * rather than answering with the present. Outside the read class and the caller-introspection
+ * routes, it refuses the same token with `DISPATCH_READ_ONLY_TOKEN`, except on `GET /ws/live` and
+ * `GET /ws/doc/{room}` as above.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
 

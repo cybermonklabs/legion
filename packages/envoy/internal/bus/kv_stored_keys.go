@@ -15,6 +15,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -22,9 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// ErrIncompleteKeyList is a page of a bucket's keys that cannot be a page of one sorted list: a
-// page short of the end that lists fewer than two subjects, so the next page could not start past
-// it (StoredKeys).
+// ErrIncompleteKeyList is a page of a bucket's keys that cannot be a page of one sorted list of
+// one stream: a page short of the end that lists fewer than two subjects, so the next page could
+// not start past it, or a page of another stream than the first page's (StoredKeys).
 var ErrIncompleteKeyList = errors.New("the bucket's key list did not add up to one list")
 
 // ErrKeyListBehind is a list of a bucket's keys from a copy of its stream that may lack a key the
@@ -33,13 +34,24 @@ var ErrIncompleteKeyList = errors.New("the bucket's key list did not add up to o
 var ErrKeyListBehind = errors.New("the bucket's key list came from a copy of its stream that is not its leader, or is behind the sequence asked for")
 
 // subjectsPage is one STREAM.INFO answer with its subject list (nats-server v2.15.1
-// jetstream_api.go:503-507): the page's place in the whole list, the stream's state with that page
-// of its subjects, and the cluster the answering copy names, with its leader.
+// jetstream_api.go:503-507): the page's place in the whole list, when the stream was created and
+// its configuration, the stream's state with that page of its subjects, and the cluster the
+// answering copy names, with its leader.
 type subjectsPage struct {
 	Error   *jetstream.APIError    `json:"error,omitempty"`
 	Total   int                    `json:"total"`
+	Created time.Time              `json:"created"`
+	Config  *streamPageConfig      `json:"config,omitempty"`
 	State   *jetstream.StreamState `json:"state,omitempty"`
 	Cluster *jetstream.ClusterInfo `json:"cluster,omitempty"`
+}
+
+// id is the identity the page's stream carries under StreamIDMetadataKey, "" for none.
+func (page *subjectsPage) id() string {
+	if page.Config == nil {
+		return ""
+	}
+	return page.Config.Metadata[StreamIDMetadataKey]
 }
 
 // HeldEntries reads every key under the KV key pattern keys that holds a value, with that value
@@ -230,7 +242,10 @@ func heldInListOrder(listed []string, through uint64, watched map[string]jetstre
 // continues the list from it, since its subjects are contiguous in its own store. A page that
 // starts past it, or holds nothing, is asked again further back, one subject and then twice as far
 // each time, until it starts at or before it or is asked at offset 0, which starts at the store's
-// first subject. The list ends at a page that reaches the end of its own store.
+// first subject. The list ends at a page that reaches the end of its own store. Every page must be
+// of the stream the first page was, created at the same time and carrying the same identity
+// (everySubject): a page of a stream deleted and made again, or restored, between two pages lists
+// another store's subjects, and ends the list with ErrIncompleteKeyList.
 //
 // That list holds every key that held a record at through and still holds one, whose subject is in
 // every store from through on: each range of subjects is read from the store of the page that
@@ -331,21 +346,61 @@ func decodeSubjectsPage(data []byte) (subjectsPage, error) {
 	return page, nil
 }
 
-// storedKeys collects the keys under prefix that read's pages list, read from offset 0 on, as
-// StoredKeys documents.
+// storedKeys collects the keys under prefix that read's pages list, read from offset 0 on, each
+// page from a copy current with through, as StoredKeys documents.
 func storedKeys(prefix string, through uint64, read func(offset int) (subjectsPage, error)) ([]string, error) {
 	var keys []string
+	checked := func(offset int) (subjectsPage, error) {
+		page, err := read(offset)
+		if err != nil {
+			return subjectsPage{}, err
+		}
+		return page, current(page, through)
+	}
+	err := everySubject(checked, ErrIncompleteKeyList, func(subject string, _ uint64) error {
+		key, ok := strings.CutPrefix(subject, prefix)
+		if !ok {
+			return fmt.Errorf("the stream listed subject %s, outside %s>", subject, prefix)
+		}
+		keys = append(keys, key)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+// everySubject reads every page of a STREAM.INFO subject list through read, from offset 0 on, and
+// hands take each subject the pages list once, with the count of messages the page names for it,
+// in the order the pages list them. Each page after the first is asked at the offset of the last
+// subject taken, so it overlaps the page before by that subject; a page that starts past it, or
+// holds nothing, is asked again further back, one subject and then twice as far each time; and the
+// list ends at a page that reaches the end of its own store, as StoredKeys documents. A page short
+// of the end that lists fewer than two subjects cannot be a page of one sorted list, and neither
+// can a page of another stream than the first page's, created at another time or carrying another
+// identity, as a stream deleted and made again, or restored, between two pages is: the error of
+// each wraps incomplete. Created alone is no identity (StreamIDMetadataKey): a leader election
+// after a clustered restore can change it, so a list across one is refused too, and its caller
+// lists again. read's error, a refusal of its page among them, ends the list with it.
+func everySubject(read func(offset int) (subjectsPage, error), incomplete error, take func(subject string, count uint64) error) error {
 	listed := map[string]struct{}{}
 	// last is the greatest subject taken so far, offset the page asked next, and back how far
 	// before the overlap the page is asked again when it starts past last.
 	var last string
-	for offset, back := 0, 1; ; {
+	// created and id are the first page's stream's, which every later page's must be.
+	var created time.Time
+	var id string
+	for offset, back, asked := 0, 1, 0; ; asked++ {
 		page, err := read(offset)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if err := current(page, through); err != nil {
-			return nil, err
+		if asked == 0 {
+			created, id = page.Created, page.id()
+		} else if !page.Created.Equal(created) || page.id() != id {
+			return fmt.Errorf("%w: the page at %d is of a stream created at %s with the identity %q, the first page of one created at %s with the identity %q",
+				incomplete, offset, page.Created.Format(time.RFC3339Nano), page.id(), created.Format(time.RFC3339Nano), id)
 		}
 		subjects := slices.Sorted(maps.Keys(page.State.Subjects))
 		if offset > 0 && (len(subjects) == 0 || subjects[0] > last) {
@@ -356,21 +411,19 @@ func storedKeys(prefix string, through uint64, read func(offset int) (subjectsPa
 			continue
 		}
 		for _, subject := range subjects {
-			key, ok := strings.CutPrefix(subject, prefix)
-			if !ok {
-				return nil, fmt.Errorf("the stream listed subject %s, outside %s>", subject, prefix)
-			}
-			if _, again := listed[key]; again {
+			if _, again := listed[subject]; again {
 				continue
 			}
-			listed[key] = struct{}{}
-			keys = append(keys, key)
+			listed[subject] = struct{}{}
+			if err := take(subject, page.State.Subjects[subject]); err != nil {
+				return err
+			}
 		}
 		if offset+len(subjects) >= page.Total {
-			return keys, nil
+			return nil
 		}
 		if len(subjects) < 2 {
-			return nil, fmt.Errorf("%w: a page at %d of %d subjects listed %d", ErrIncompleteKeyList, offset, page.Total, len(subjects))
+			return fmt.Errorf("%w: a page at %d of %d subjects listed %d", incomplete, offset, page.Total, len(subjects))
 		}
 		last = max(last, subjects[len(subjects)-1])
 		offset, back = offset+len(subjects)-1, 1
@@ -379,7 +432,7 @@ func storedKeys(prefix string, through uint64, read func(offset int) (subjectsPa
 
 // current refuses page when the copy of the stream that answered it may lack a key that held a
 // record at sequence through (ErrKeyListBehind): a copy that is not the stream's leader, by the
-// cluster it names, or one behind through, as StoredKeys documents.
+// cluster it names (answeredByLeader), or one behind through, as StoredKeys documents.
 func current(page subjectsPage, through uint64) error {
 	if err := answeredByLeader(page.Cluster); err != nil {
 		return fmt.Errorf("%w: %w", ErrKeyListBehind, err)

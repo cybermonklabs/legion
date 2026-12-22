@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -304,6 +305,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //   - the agent subjects (contracts.AgentTopicPrefix): a send;
 //   - the role subjects of each project, in the form that names the project
 //     (contracts.RoleTopicPrefix + project): a role message;
+//   - the Legion report subject of each project (bus.LegionReportSubject): the receipt its relay
+//     sends a Legion daemon of that project once its session answered a frame done. So an edge
+//     machine can write a receipt or a dead letter for its own projects' daemon notices alone, as
+//     it can already message their roles; a shared listener writes every project's;
 //   - the relay subjects (bus.DeliverSubjectPrefix): a frame to a session whose consumer it holds;
 //   - every edge machine's relay receipts (bus.RelayReplyPrefix), which the listener serving a
 //     session's relay socket publishes a frame's receipt on, on the family of the machine that
@@ -474,6 +479,12 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
 	}
+	// Each entry is written for each project in turn, as a hub renders the golden's one project's
+	// entries (edge.golden.json), so a multi-project grant lists every role subject, then every
+	// report subject.
+	for _, project := range projects {
+		publish = append(publish, bus.LegionReportSubject(project))
+	}
 	publish = append(publish,
 		bus.DeliverSubjectPrefix+"*",
 		bus.RelayReplyPrefix+">",
@@ -548,6 +559,38 @@ func KVRecordStore(bucket string) []string {
 	return []string{
 		jsAPI + "STREAM.MSG.GET." + kvStream + bucket,
 		kvSubjects + bucket + ".>",
+	}
+}
+
+// KVRead are the subjects of the read presence.ReadSession makes on bucket, which presence.StopIf
+// makes before its delete: the last entry of each of one session's keys, read at the bucket's
+// stream leader. In the order they are sent:
+//   - $JS.API.STREAM.INFO.KV_<bucket>: the stream info with subjects_filter $KV.<bucket>.<sid>.*,
+//     one request for each page, which presence sends on the connection itself
+//     ((*nats.Conn).RequestWithContext), since nats.go's stream info gathers the pages and keeps
+//     only the last page's cluster; the stream's leader answers it. The same subject is the read
+//     of the stream's configuration that presence.StopIf makes when its delete draws no responder,
+//     jetstream's (*jetStream).Stream (nats.go v1.55.0 jetstream/jetstream.go:815).
+//   - $JS.API.STREAM.MSG.GET.KV_<bucket>: the stream message get of each key's last message
+//     (last_by_subj), which only the stream's leader answers: nats.go's legacy (*js).GetLastMsg
+//     (jsm.go:1294), which sends it through getMsg (jsm.go:1304-1334) unless asked for a direct
+//     get.
+//
+// Every reply arrives on the connection's reply inbox, which the grant this set joins subscribes.
+// The set holds no direct get, which a copy of the stream behind its leader may answer, and no
+// consumer create, flow control or consumer delete, since a consumer reads whichever copy holds it.
+// It holds no write of a key and no create, update, delete or purge of the stream, so its holder
+// changes nothing in the bucket; a delete at a revision, presence.StopIf's, is a key write that a
+// grant adds beside it. NATS authorizes subjects alone, and the info's filter and the get's subject
+// are in the request's body, so the holder reads every key and every stored message of the bucket,
+// every session's presence, as the Legion daemon must. As every grant that holds a JetStream API
+// request, it can have the server publish a JetStream answer on a reply subject of its choosing;
+// operatorReleased's comment says what that reaches.
+func KVRead(bucket string) []string {
+	stream := kvStream + bucket
+	return []string{
+		jsAPI + "STREAM.INFO." + stream,
+		jsAPI + "STREAM.MSG.GET." + stream,
 	}
 }
 
@@ -740,6 +783,17 @@ func DispatchDurables() []string {
 // access to _INBOX.>. No other grant in this package reaches the room subjects. A user
 // whose permissions a deployment writes itself (the hub components' permissions input)
 // has the deployment's grant and is outside this rule.
+//
+// Then it publishes catch-up's removal of a session's follow and catch-up's read of a topic's
+// native followers for its own identity alone, the subjects listenerwire's endpoint builders give
+// for the machine id in the listener's spelling (listenerwire.CatchupDispatchUnfollowSubject and
+// listenerwire.CatchupDispatchFollowsSubject of bus.ListenerSpelling), so no other identity's
+// endpoints and no other grant of this package reaches them. A machine id the builders refuse gets
+// neither row.
+//
+// Last, it publishes the direct get of catch-up's served key that listenerwire builds
+// (listenerwire.CatchupServedDirectGetSubject), its one row that reaches envoy_context_records:
+// Dispatch reads whether catch-up has served, and no other key, call or write of that bucket.
 func Dispatch(machineID string) Permissions {
 	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane)
 	publish := listener.Publish
@@ -761,6 +815,12 @@ func Dispatch(machineID string) Permissions {
 	}
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
+	for _, endpoint := range []func(string) (string, error){listenerwire.CatchupDispatchUnfollowSubject, listenerwire.CatchupDispatchFollowsSubject} {
+		if subject, err := endpoint(bus.ListenerSpelling(machineID)); err == nil {
+			publish = append(publish, subject)
+		}
+	}
+	publish = append(publish, listenerwire.CatchupServedDirectGetSubject())
 	return Permissions{
 		Publish:     publish,
 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
@@ -1270,6 +1330,31 @@ func ConsumerAge() Permissions {
 	return Permissions{Publish: publish, Subscribe: []string{ConsumerAgeInbox + ".>"}}
 }
 
+// ConsumerDrillInbox is the drill service's inbox prefix (nats.CustomInboxPrefix) under ReplyRoot.
+const ConsumerDrillInbox = ReplyRoot + "._consumer_drill"
+
+// ConsumerDrill is the grant for the consumer-drill service. It can create, update, inspect or
+// delete clickhouse-drill on the notification stream and read that stream's info and stored
+// messages. It has no direct notification publish, pull or ack subjects, and cannot manage other
+// consumers. NATS checks request subjects, not bodies: a stored-message get can read message
+// bodies, and the drill can create a push consumer that sends copies to another subscriber
+// or to a stream that captures its chosen delivery subject (see Edge). Delete lets it
+// recreate that consumer at any time. It can also choose where the server sends an API
+// reply (see operatorReleased).
+func ConsumerDrill() Permissions {
+	const durable = bus.Stream + ".clickhouse-drill"
+	return Permissions{
+		Publish: []string{
+			jsAPI + "CONSUMER.CREATE." + durable,
+			jsAPI + "CONSUMER.INFO." + durable,
+			jsAPI + "CONSUMER.DELETE." + durable,
+			jsAPI + "STREAM.INFO." + bus.Stream,
+			jsAPI + "STREAM.MSG.GET." + bus.Stream,
+		},
+		Subscribe: []string{ConsumerDrillInbox + ".>"},
+	}
+}
+
 // CaptureReadInbox is the NATS CLI reply prefix (--inbox-prefix) for CaptureRead.
 const CaptureReadInbox = ReplyRoot + "._capture_read"
 
@@ -1452,14 +1537,16 @@ func otherDeclaredStreams() []string {
 // durable is absent, can create it as a push
 // consumer that hands each notification the durable's filters admit to a deliver subject it
 // chooses (OSSVFindConsumers' comment; Edge's comment, "What the lists do not hold back", says
-// which deliver subjects each nats-server version takes and what such a delivery reaches). Edge
-// holds no DIRECT.GET of the buckets it writes, but can publish a notification and have it stored
-// elsewhere through its pull of any consumer, as Daemon can, and hand a record or a notification
-// on through a push consumer it creates (Edge's comment). A push consumer delivers only while some
-// client subscribes its deliver subject (Operator's comment).
-// Every other principal can store only a server JSON document, this list's among them;
-// Operator(held) writes keys by design. Session grants hold no $JS.API. publish. So no record the
-// hold trusts for completion is in NATS (the broker's cutover record in Postgres decides), and
+// which deliver subjects each nats-server version takes and what such a delivery reaches).
+// ConsumerDrill can delete and recreate its own notification durable as a push consumer
+// at any time. Edge holds no DIRECT.GET of the buckets it writes, but can publish a notification
+// and have it stored elsewhere through its pull of any consumer, as Daemon can, and hand a record
+// or a notification on through a push consumer it creates (Edge's comment). A push consumer delivers
+// only while some client subscribes its deliver subject (Operator's comment). Topology can set
+// a republish or source on the streams it creates or updates (Topology's comment).
+// This released operator grant can store only a server JSON document; Operator(held) writes
+// keys by design. Session grants hold no $JS.API. publish. So no record the hold trusts for
+// completion is in NATS (the broker's cutover record in Postgres decides), and
 // every reader of a bucket value decodes strictly and fails closed on a value that is not an exact
 // record of its key's kind.
 func operatorReleased() []string {
@@ -1596,28 +1683,46 @@ func HoldProbe() Permissions {
 // service's authorization requests ($SYS.REQ.USER.AUTH) among them.
 const systemAccountPrefix = "$SYS"
 
+// userInfoSubject is the one system subject a grant may hold, as a publish written exactly so:
+// catch-up's catchup-answer user reads its own user's expiry by a request on it. Every account
+// imports it mapped to the requester's own user, and only the server the requester is connected
+// to answers it (nats-server v2.15.4 server/events.go 1403-1405, 2520-2521), so the request reads
+// no other user. A subscribe on it reads no user of its own, and a wildcard or a queue group makes
+// it another entry, so each of those is still named.
+const userInfoSubject = "$SYS.REQ.USER.INFO"
+
 // NamesSystemSubject returns the first entry of p, publish then subscribe, that can match a
 // system subject: one whose first token is $SYS, or a wildcard that a $SYS subject's first token
-// matches (* or >). A subscribe entry's queue group is not part of its subject, and the entry is
-// split as nats-server splits it (server/client.go, splitSubjectQueue: strings.Fields), at any
-// whitespace, so a tab or a no-break space before a queue group hides no subject from this.
+// matches (* or >), other than a publish of userInfoSubject exactly. A subscribe entry's queue
+// group is not part of its subject, and the entry is split as nats-server splits it
+// (server/client.go, splitSubjectQueue: strings.Fields), at any whitespace, so a tab or a no-break
+// space before a queue group hides no subject from this.
 // The auth service refuses any answer whose grant names one: the server takes from a callout
 // client only the publish of $SYS.REQ.USER.AUTH, so a grant naming a system subject would hand a
 // connection a subscribe the server does not take away.
 func NamesSystemSubject(p Permissions) (string, bool) {
-	for _, entries := range [...][]string{p.Publish, p.Subscribe} {
-		for _, entry := range entries {
-			fields := strings.Fields(entry)
-			if len(fields) == 0 {
-				continue
-			}
-			first, _, _ := strings.Cut(fields[0], ".")
-			if first == systemAccountPrefix || first == "*" || first == ">" {
-				return entry, true
-			}
+	for _, entry := range p.Publish {
+		if entry != userInfoSubject && reachesSystemSubject(entry) {
+			return entry, true
+		}
+	}
+	for _, entry := range p.Subscribe {
+		if reachesSystemSubject(entry) {
+			return entry, true
 		}
 	}
 	return "", false
+}
+
+// reachesSystemSubject is whether entry's subject, split from any queue group, can match a system
+// subject (NamesSystemSubject).
+func reachesSystemSubject(entry string) bool {
+	fields := strings.Fields(entry)
+	if len(fields) == 0 {
+		return false
+	}
+	first, _, _ := strings.Cut(fields[0], ".")
+	return first == systemAccountPrefix || first == "*" || first == ">"
 }
 
 // OpenDirection returns the first direction of p, "publish" then "subscribe", whose allow list is

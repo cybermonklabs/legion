@@ -2,10 +2,11 @@
 // source of its settings (Declared). The webhook listener is the only serving program that
 // creates stores in this table: it makes the CI events stream and ClickHouse's durable if absent.
 //
-// The package imports the standard library, nats.go, cievidence for the CI names and legiontasks
-// for the task bucket's name, and nothing else of the Envoy module. natsgrant builds the topology
-// service's grant from this table and imports internal/bus, and internal/bus takes the listener
-// state bucket's name from here, so an import of either package would make a cycle.
+// The package imports the standard library, nats.go, cievidence for the CI names, legiontasks
+// for the task bucket's name and listenerwire/native for the native buckets' names, and nothing
+// else of the Envoy module. natsgrant builds the topology service's grant from this table and
+// imports internal/bus, and internal/bus takes the listener state bucket's name from here, so an
+// import of either package would make a cycle.
 package topology
 
 import (

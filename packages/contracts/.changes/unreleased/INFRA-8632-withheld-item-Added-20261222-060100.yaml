@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  A session catch-up frame can be a withheld item: a gap of kind `withheld`
+  (`CATCHUP_ITEM_GAP_KINDS`, Go's `native.GapKindWithheld`) at the sequence of a copy of the
+  context's own mailbox that catch-up withholds, with `Envoy-Gap-First-Seq` equal to its own
+  `Nats-Sequence` and none of the copy's own headers. `buildServiceFrame` builds it with `withheld`
+  (Go's `ServiceFrame.Withheld`) and refuses it on a role frame, on a role mailbox's catch-up frame,
+  beside the read's retention gap and in the place of a stored marker; `decodeFrame` gives it as a
+  gap item and refuses `withheld` on any other frame, with a copy header, with another first
+  sequence and as a stored marker's kind. `fixtures/envoy-native/frames.json` holds the vectors both
+  languages run.
+time: 2026-12-22T06:01:00Z
+custom:
+    Issue: INFRA-8632

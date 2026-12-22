@@ -34,8 +34,6 @@ import (
 // request's headers, before the handler runs.
 const writeDeadline = 8 * time.Second
 
-// openReceiverServer opens a receiver.Server on clock c and answers its public address; each
-// configure runs on the server before it opens.
 func openReceiverServer(t *testing.T, c clock.Clock, configure ...func(*receiver.Server)) (*receiver.Server, string) {
 	t.Helper()
 	var server *receiver.Server
@@ -70,10 +68,8 @@ func serveOnReceiverServer(t *testing.T, rig *routeRig, c clock.Clock) string {
 	return address
 }
 
-// The receiver's server sends no answer once its write deadline has passed, however late the
-// handler writes it (R4). The server arms the production deadline, which the test shortens to a
-// nanosecond: it has passed by the time the handler, having stored a delivery and passed its last
-// check of its bound, writes its 2xx. The sender gets no answer at all, so no 2xx.
+// The server's write deadline must still prevent a 2xx after the handler's last budget check.
+// Shortening the production deadline avoids holding a handler on the wall clock.
 func TestNoTwoHundredLeavesAfterTheWriteDeadline(t *testing.T) {
 	t.Parallel()
 	server, address := openReceiverServer(t, clock.Real(), func(s *receiver.Server) {

@@ -1,0 +1,243 @@
+package catchup
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/serviceboot"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// badRequestCode is the code of NATS Services' error answer to a body that names no request id
+// the endpoint's answer can carry (refuseBody), as HTTP's 400 is.
+const badRequestCode = "400"
+
+// endpoint is one endpoint of the service: the name NATS Services lists it under, the subject it
+// takes requests on, and the handler of one request, which answers it and returns the failure of
+// its answer's publish.
+type endpoint struct {
+	name    string
+	subject string
+	handle  func(ctx context.Context, req *bus.ServiceRequest) error
+}
+
+// answering is how an endpoint whose requests are Req answers with Ans: a request's request id,
+// the request's member that holds it where that is not request_id (idField), and the answer to a
+// request id that carries refusal in place of a result.
+type answering[Req, Ans listenerwire.CatchupWireType] struct {
+	requestID func(Req) string
+	idField   string
+	refused   func(requestID string, refusal *listenerwire.CatchupRefusal) Ans
+}
+
+// endpoints is every endpoint of the service: one for each verb of listenerwire.AllCatchupVerbs on
+// envoy.catchup.v1.<verb>.session.<sid>.<ctx>, which the session account imports, the Legion
+// daemon's trusted read on envoy.catchup.v1.read.daemon.<token>, the read of any other caller kind
+// on envoy.catchup.v1.read.>, which no account imports, the operator's replay on
+// envoy.catchup.v1.replay.operator.<identity>, and Dispatch's removal of a session's follow on
+// envoy.catchup.v1.unfollow.dispatch.<identity>; the session account imports none of the last four.
+//
+// The tail check (serveTail), the catch-up request's and the inherited read's store in the work
+// queue (serveCatchup, serveInherited), the contexts' registration, follow, unfollow and
+// retirement (contextEndpoint), the dead letter (serveDeadLetter), the sender budget's reserve and
+// settle (serveReserve, serveSettle), the stored read (serveStoredRead), the daemon's read
+// (serveDaemonRead), the operator's replay (serveReplay) and Dispatch's removal
+// (serveDispatchUnfollow) are served. The three read endpoints share one handler (reads), so a read
+// that matches two of their subjects is answered alike by either, and a read of a kind the closed
+// list does not hold is refused bad_request.
+func (s *Service) endpoints() []endpoint {
+	tail := answering[listenerwire.CatchupTailRequest, listenerwire.CatchupTailAnswer]{
+		requestID: func(r listenerwire.CatchupTailRequest) string { return r.RequestID },
+		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupTailAnswer {
+			return listenerwire.CatchupTailAnswer{RequestID: id, Refusal: refusal}
+		},
+	}
+	catchup := answering[listenerwire.CatchupCatchupRequest, listenerwire.CatchupCatchupAnswer]{
+		requestID: func(r listenerwire.CatchupCatchupRequest) string { return r.RequestID },
+		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupCatchupAnswer {
+			return listenerwire.CatchupCatchupAnswer{RequestID: id, Refusal: refusal}
+		},
+	}
+	inherited := answering[listenerwire.CatchupInheritedRequest, listenerwire.CatchupInheritedAnswer]{
+		requestID: func(r listenerwire.CatchupInheritedRequest) string { return r.Request },
+		idField:   "request",
+		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupInheritedAnswer {
+			return listenerwire.CatchupInheritedAnswer{RequestID: id, Refusal: refusal}
+		},
+	}
+	deadLetter := answering[listenerwire.CatchupDeadLetterRequest, listenerwire.CatchupDeadLetterAnswer]{
+		requestID: func(r listenerwire.CatchupDeadLetterRequest) string { return r.RequestID },
+		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupDeadLetterAnswer {
+			return listenerwire.CatchupDeadLetterAnswer{RequestID: id, Refusal: refusal}
+		},
+	}
+	reserve := answering[listenerwire.CatchupReserveRequest, listenerwire.CatchupReserveAnswer]{
+		requestID: func(r listenerwire.CatchupReserveRequest) string { return r.RequestID },
+		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupReserveAnswer {
+			return listenerwire.CatchupReserveAnswer{RequestID: id, Refusal: refusal}
+		},
+	}
+	settle := answering[listenerwire.CatchupSettleRequest, listenerwire.CatchupSettleAnswer]{
+		requestID: func(r listenerwire.CatchupSettleRequest) string { return r.RequestID },
+		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupSettleAnswer {
+			return listenerwire.CatchupSettleAnswer{RequestID: id, Refusal: refusal}
+		},
+	}
+	storedRead := answering[listenerwire.CatchupStoredReadRequest, listenerwire.CatchupStoredReadAnswer]{
+		requestID: func(r listenerwire.CatchupStoredReadRequest) string { return r.RequestID },
+		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupStoredReadAnswer {
+			return listenerwire.CatchupStoredReadAnswer{RequestID: id, Refusal: refusal}
+		},
+	}
+	daemonRead := answering[listenerwire.CatchupDaemonReadRequest, listenerwire.CatchupDaemonReadAnswer]{
+		requestID: func(r listenerwire.CatchupDaemonReadRequest) string { return r.RequestID },
+		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupDaemonReadAnswer {
+			return listenerwire.CatchupDaemonReadAnswer{RequestID: id, Refusal: refusal}
+		},
+	}
+	replay := answering[listenerwire.CatchupReplayRequest, listenerwire.CatchupReplayAnswer]{
+		requestID: func(r listenerwire.CatchupReplayRequest) string { return r.RequestID },
+		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupReplayAnswer {
+			return listenerwire.CatchupReplayAnswer{RequestID: id, Refusal: refusal}
+		},
+	}
+	dispatchUnfollow := answering[listenerwire.CatchupDispatchUnfollowRequest, listenerwire.CatchupDispatchUnfollowAnswer]{
+		requestID: func(r listenerwire.CatchupDispatchUnfollowRequest) string { return r.RequestID },
+		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupDispatchUnfollowAnswer {
+			return listenerwire.CatchupDispatchUnfollowAnswer{RequestID: id, Refusal: refusal}
+		},
+	}
+	session := func(verb listenerwire.CatchupVerb, handle func(context.Context, *bus.ServiceRequest) error) endpoint {
+		return endpoint{name: string(verb), subject: native.CatchupPrefix + string(verb) + ".session.*.*", handle: handle}
+	}
+	read := reads(handler(storedRead, s.serveStoredRead), handler(daemonRead, s.serveDaemonRead))
+	return []endpoint{
+		session(listenerwire.CatchupVerbTail, handler(tail, s.serveTail)),
+		session(listenerwire.CatchupVerbCatchup, handler(catchup, s.serveCatchup)),
+		session(listenerwire.CatchupVerbInherited, handler(inherited, s.serveInherited)),
+		session(listenerwire.CatchupVerbRegister, s.contextEndpoint(listenerwire.CatchupVerbRegister)),
+		session(listenerwire.CatchupVerbFollow, s.contextEndpoint(listenerwire.CatchupVerbFollow)),
+		session(listenerwire.CatchupVerbUnfollow, s.contextEndpoint(listenerwire.CatchupVerbUnfollow)),
+		session(listenerwire.CatchupVerbRetire, s.contextEndpoint(listenerwire.CatchupVerbRetire)),
+		session(listenerwire.CatchupVerbDeadLetter, handler(deadLetter, s.serveDeadLetter)),
+		session(listenerwire.CatchupVerbReserve, handler(reserve, s.serveReserve)),
+		session(listenerwire.CatchupVerbSettle, handler(settle, s.serveSettle)),
+		session(listenerwire.CatchupVerbRead, read),
+		{
+			name:    "daemon-read",
+			subject: daemonReadPrefix + "*",
+			handle:  read,
+		},
+		{
+			name:    "read-other-kinds",
+			subject: readPrefix + ">",
+			handle:  read,
+		},
+		{
+			name:    listenerwire.CatchupReplayVerb,
+			subject: native.CatchupPrefix + listenerwire.CatchupReplayVerb + "." + listenerwire.CatchupOperatorKind + ".*",
+			handle:  handler(replay, s.serveReplay),
+		},
+		{
+			name:    "dispatch-unfollow",
+			subject: listenerwire.CatchupDispatchUnfollowPattern,
+			handle:  handler(dispatchUnfollow, s.serveDispatchUnfollow),
+		},
+	}
+}
+
+// handler is the handler of an endpoint that answers as a says: it reads a request's body as Req,
+// refuses a body that does not decode as one (refuseBody), so a body of another type, a JetStream
+// acknowledgement forwarded into the store account among them, does nothing, and answers one that
+// does with serve's answer, or answers nothing where serve reports none is owed.
+func handler[Req, Ans listenerwire.CatchupWireType](a answering[Req, Ans], serve func(ctx context.Context, req *bus.ServiceRequest, request Req) (Ans, bool)) func(context.Context, *bus.ServiceRequest) error {
+	return func(ctx context.Context, req *bus.ServiceRequest) error {
+		request, err := listenerwire.DecodeCatchup[Req](req.Data())
+		if err != nil {
+			return refuseBody(req, a)
+		}
+		answer, owed := serve(ctx, req, request)
+		if !owed {
+			return nil
+		}
+		encoded, err := listenerwire.EncodeCatchup(answer)
+		if err != nil {
+			return err
+		}
+		return req.Respond(encoded, nil)
+	}
+}
+
+// refuseBody answers a request whose body does not decode as the endpoint's request type with the
+// bad_request refusal. Where the body is a JSON object whose request_id the endpoint's answer can
+// carry, it answers that answer, so the client that sent it takes the refusal as its attempt's
+// answer. Any other body names no attempt, and the endpoint's answer cannot be written without one,
+// so it answers NATS Services' error answer: no body, with code badRequestCode and the refusal's
+// code as its description, which NATS Services counts among the endpoint's errors.
+func refuseBody[Req, Ans listenerwire.CatchupWireType](req *bus.ServiceRequest, a answering[Req, Ans]) error {
+	var fields map[string]json.RawMessage
+	var requestID string
+	idField := a.idField
+	if idField == "" {
+		idField = "request_id"
+	}
+	if json.Unmarshal(req.Data(), &fields) == nil && json.Unmarshal(fields[idField], &requestID) == nil && requestID != "" {
+		refusal := &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalBadRequest}
+		if answer, err := listenerwire.EncodeCatchup(a.refused(requestID, refusal)); err == nil {
+			return req.Respond(answer, nil)
+		}
+	}
+	return req.Error(badRequestCode, string(listenerwire.CatchupRefusalBadRequest), nil)
+}
+
+// serve is the NATS Services handler of e (bus.Service.AddEndpoint). A request whose caller kind the
+// service serves and whose reply is outside that kind's reply family (outsideReplyFamily), no reply
+// and a JetStream acknowledgement subject among them, is dropped before e's handler, with no answer,
+// no read and no write, and logged: a store-account identity that delivers a stored body onto an
+// endpoint's subject, by a consumer or with a reply it chose, so gets nothing done. serve runs e's
+// handler on a goroutine of its own for each other request (goTracked), so the endpoint's requests
+// are answered beside each other rather than one after another, each under a context that also ends
+// as the stop channel closes (serviceboot.FromStop). Once Stop has begun, a request still delivered
+// runs on the subscription's goroutine instead, under a context already ended. A failed publish of
+// an answer is logged, unless the request named no reply subject, as one of a kind the service does
+// not serve may: no answer is owed to it.
+func (s *Service) serve(e endpoint) func(context.Context, *bus.ServiceRequest) {
+	run := func(ctx context.Context, req *bus.ServiceRequest) {
+		ctx, cancel := serviceboot.FromStop(ctx, s.stop)
+		defer cancel()
+		s.inFlight.Add(1)
+		defer s.inFlight.Add(-1)
+		if err := e.handle(ctx, req); err != nil && req.Reply() != "" {
+			s.logger.Warn("catch-up answer failed", "endpoint", e.name, "subject", req.Subject(), "error", err)
+		}
+	}
+	return func(ctx context.Context, req *bus.ServiceRequest) {
+		if outsideReplyFamily(req.Subject(), req.Reply()) {
+			kind, _ := callerKind(req.Subject())
+			s.logger.Warn("catch-up drops a request whose reply is outside its caller kind's reply family", "endpoint", e.name, "subject", req.Subject(), "kind", kind, "reply", req.Reply())
+			return
+		}
+		if !s.goTracked(func() { run(ctx, req) }) {
+			run(ctx, req)
+		}
+	}
+}
+
+// goTracked runs work on a goroutine of its own, counted in s.handlers so Stop waits for it, and
+// reports true; once Stop has begun it starts nothing and reports false, so Stop's wait counts no
+// work that starts after it.
+func (s *Service) goTracked(work func()) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopping {
+		return false
+	}
+	s.handlers.Add(1)
+	go func() {
+		defer s.handlers.Done()
+		work()
+	}()
+	return true
+}

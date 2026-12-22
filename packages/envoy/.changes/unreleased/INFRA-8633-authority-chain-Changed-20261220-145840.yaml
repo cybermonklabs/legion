@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  `listenerwire` reads the authority record and the pass record of protocol 3, each with
+  `PredecessorSeq`, the sequence of the message stored just before it on its subject, and refuses
+  protocol 2. `DecodeCatchupChained` reads one message of a repository key's authority subject or
+  of the pass subject with its own sequence and the values of `CatchupAuthorityValidationHeader`:
+  a message with that header is a validation record, exactly one value in
+  `native.FormatSequence`'s form and an empty body, and names the sequence that value is; a message
+  without it is a record, and names its `PredecessorSeq`. It refuses anything else and a named
+  sequence not below the message's own, and reads no other message. A pass record of more than
+  `CatchupAuthorityProjectsMax` (256) projects is refused. Catch-up's reads still take a key's
+  newest authority record and the newest pass record as they did.
+time: 2026-12-20T14:58:40Z
+custom:
+    Issue: INFRA-8633

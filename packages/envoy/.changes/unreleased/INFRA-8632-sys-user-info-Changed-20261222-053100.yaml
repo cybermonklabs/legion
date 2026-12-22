@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `natsgrant.NamesSystemSubject`, and so the secrets broker's callout guard, passes one system
+  entry: a publish of `$SYS.REQ.USER.INFO` written exactly so, by which catch-up's `catchup-answer`
+  user reads its own user's expiry. That subject as a subscribe, under a wildcard or with a queue
+  group, and every other `$SYS` entry beside it, are still refused.
+time: 2026-12-22T05:31:00Z
+custom:
+  Issue: INFRA-8632
