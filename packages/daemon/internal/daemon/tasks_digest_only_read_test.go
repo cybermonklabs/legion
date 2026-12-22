@@ -12,7 +12,8 @@ import (
 
 // A daemon upgraded over a record whose answered ancestry read holds its digest alone, as a release
 // before the compared inputs were stored beside the digest wrote it, judges that read through its
-// loader. The plan: a implements; b implements and needs a; c tests b. The walk waits until b's read
+// loader. The plan: a implements, and its own tester attests it, since Legion refuses a task no step
+// attests; b implements and needs a; c tests b. The walk waits until b's read
 // is answered and no read of b is queued, so no row of the old read can run after the boot and write
 // the answer again; stops the daemon; rewrites b's stored read of the plan generation it reads, as
 // such a release wrote it, its compared inputs removed; reads that row back while the daemon is
@@ -40,7 +41,7 @@ func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 			t.Parallel()
 			r := newTasksRig(t, false)
 			r.giveTasksPlan(tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"b": {"a"}, "c": {"b"}},
-				steps: map[string]string{"a": "implementer", "b": "implementer", "c": "tester"}})
+				steps: map[string]string{"a": "implementer tester", "b": "implementer", "c": "tester"}})
 			r.openGate(phase.Implementing)
 			r.walkOn(func() bool { return r.took("b", phase.Implementing) == 1 })
 			compared, digestKey := record.ReadComparedKey("b"), record.ReadInputsKey("b")
