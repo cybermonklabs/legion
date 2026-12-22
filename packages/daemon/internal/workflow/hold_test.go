@@ -151,7 +151,7 @@ func TestAnEscalationIsRecordedOnTheHoldForAControllerThatStartsLater(t *testing
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Planning}, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Held)
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, To: intake.EscalationOperator}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, To: intake.EscalationPerson}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("escalate: %v", err)
 	}
 	if got, reason := projectedHold(t, pool, "LEGION-208"); got != phase.Held || reason != "escalated" {
@@ -189,7 +189,7 @@ func TestAnEscalationCarriesTheArchitectsReason(t *testing.T) {
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
 				Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Testing}, Generation: 1, Status: "testing", Rank: "U"}, phase.Held)
 			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "architect", "escalate",
-				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, To: intake.EscalationOperator, Reason: tc.reason},
+				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, To: intake.EscalationPerson, Reason: tc.reason},
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("escalate: %v", err)
 			}
@@ -217,7 +217,7 @@ func TestAClosedRootEndsItsHoldAndItsEscalation(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Planning}, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Held)
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, To: intake.EscalationOperator}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, To: intake.EscalationPerson}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("escalate: %v", err)
 	}
 	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "dispatch", "root-backlog", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
@@ -244,7 +244,7 @@ func TestAnEscalatedChildOfAClosedTreeKeepsItsHoldButShowsNoEscalation(t *testin
 	root, from := "LEGION-208", phase.Implementing
 	seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Held, Hold: &record.Hold{From: from}, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}, phase.Held)
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-209", Decision: intake.EscalateDecision, To: intake.EscalationOperator}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-209", Decision: intake.EscalateDecision, To: intake.EscalationParent}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("escalate the child: %v", err)
 	}
 	if got, reason := projectedHold(t, pool, "LEGION-209"); got != phase.Held || reason != "escalated" {

@@ -1412,7 +1412,6 @@ The `escalate` operation also requires `to` and acts on the architect's own issu
 
 - `parent` notifies the parent issue's architect about a remedy that architect owns.
 - `person` opens a Dispatch ask on the issue for a decision that only a person can make.
-- `operator` records a fault that needs the operator.
 
 A root issue cannot select `parent`. It has no parent architect in its Legion tree.
 

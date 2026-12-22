@@ -742,7 +742,6 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"GET /legion/v1/issues/pod-release-records":                {notRead: "returns only an issue's pod release records, which read no claim or check"},
 		"POST /legion/v1/operator/issues/pod-release-confirmation": {notRead: "operator confirmation of an issue pod's release; returns only the issue's pod release records"},
 		"GET /legion/v1/operator/issues/pod-release-records":       {notRead: "operator read of an issue's pod release records; reads no claim or check"},
-		"GET /legion/v1/operator/faults":                           {notRead: "operator fault history; returns notice evidence, not claim or check records"},
 
 		"/": {notRead: "catch-all 404 handler answering a static 'no route' refusal"},
 	}

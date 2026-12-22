@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -1072,27 +1071,10 @@ func (e *Engine) refuseHandover(ctx context.Context, tx pgx.Tx, fact intake.Disp
 func (e *Engine) relayRefusedHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact, root record.Issue, ref string) (record.RelayOutcome, error) {
 	reason := fmt.Sprintf("the approval, at Dispatch event %d, came before a change of %s's status: its status changed after the approval, by event %d, "+
 		"so Legion did not queue %s as the person's handover; set %s to todo to bring it back", fact.Mark.Seq, fact.Key, fact.StatusChangedSeq, fact.Key, fact.Key)
-	outcome, err := record.RelayParkedDecision(ctx, tx, e.store, fact.Key, root, true,
+	return record.RelayParkedDecision(ctx, tx, e.store, fact.Key, root, true,
 		record.ParkedDecision{Ref: ref, Decision: record.DecisionDesignApproved, Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark),
 			Seq: fact.Mark.Seq, Artifact: fact.ArtifactID, Version: fact.Version},
 		record.Notice{Version: fact.Version, Reason: reason}, e.cfg.Steps)
-	if err != nil || outcome != record.RelaySent || fact.Mark.Seq <= 0 || fact.StatusChangedSeq <= fact.Mark.Seq {
-		return outcome, err
-	}
-	status, seq := fact.Issue.Status, fact.Issue.LastSeq
-	if root.LastDispatchSeq > seq && root.DispatchStatus != "" {
-		status = root.DispatchStatus
-	}
-	if !dispatch.Parked(status) {
-		return outcome, nil
-	}
-	return outcome, record.EnqueuePersonAsk(ctx, e.store, tx, root.Key, record.PersonAsk{
-		Question: fmt.Sprintf("Dispatch event %d approved version %d. Later, event %d changed %s's status. Its current status is %s. "+
-			"Legion did not start work. If you still want Legion to start, can you set %s to todo?",
-			fact.Mark.Seq, fact.Version, fact.StatusChangedSeq, root.Key, status, root.Key),
-		Urgency: "med",
-		Episode: fmt.Sprintf("stale-handover:%d", fact.Mark.Seq),
-	}, e.now())
 }
 
 // recordHandover records on a parked root's own gate the person's approval that is their handover

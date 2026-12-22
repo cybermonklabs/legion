@@ -2165,15 +2165,6 @@ const legionPaused = z.object({
   held: z.array(legionPauseHeldRow),
 });
 
-const legionOperatorFault = z.object({
-  kind: z.string().optional(),
-  issue: z.string().optional(),
-  dedupe: z.string().optional(),
-  noticeRow: z.number().int().positive().optional(),
-  openedAt: timestamp.optional(),
-  evidence: z.record(z.string(), z.unknown()).optional(),
-});
-
 /** `api.State`, the body of `GET /legion/v1/state`. `controllerLocator` is absent until a session
  * registers as the project's controller: with the capability `legion controller start` fetched, or,
  * under `controller: daemon`, with the boot token of the daemon's own controller launch;
@@ -2256,7 +2247,6 @@ export const LegionStateResponse = z.object({
   // plugin it knows the contract of.
   lowestPluginContract: z.number().int().positive().optional(),
   intakeGiveUps: legionIntakeGiveUps.optional(),
-  operatorFaults: z.array(legionOperatorFault).optional(),
 });
 
 export type LegionState = z.output<typeof LegionStateResponse>;
@@ -3862,7 +3852,7 @@ export const LegionPhaseBackwardRequest = z.strictObject({
   task: nonEmptyString.optional(),
 });
 
-const escalationDestination = z.enum(["parent", "person", "operator"]);
+const escalationDestination = z.enum(["parent", "person"]);
 
 /** `api.PhaseRetryRequest`, the architect's decision on a held issue
  * (`POST /legion/v1/phase/retry`). `escalate` requires `to` (`escalation-to`).
@@ -3889,7 +3879,7 @@ export const LegionPhaseRetryRequest = z
   });
 
 /** `api.EscalateRequest` (`POST /legion/v1/escalations`). `to` selects the parent architect
- * (`parent`), a Dispatch ask on the issue (`person`), or an operator fault (`operator`).
+ * (`parent`) or a Dispatch ask on the issue (`person`).
  * An issue at the root of its Legion tree cannot select `parent`. `reason` gives the evidence
  * and the requested action. The architect uses the same UUID `requestId` across retries so
  * the daemon acts once. The daemon requires an architect's grant (`ARCHITECT_REQUIRED`) and

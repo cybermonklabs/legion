@@ -131,7 +131,8 @@ func (n ControllerNotice) validateObligation() error {
 // notices, and the migration 20261115121838_drop_controller_wakes_for_nothing deletes the rows an
 // earlier release left queued.
 //
-// The slow-before-gate arm also goes to the architect that can register the gate.
+// Of the three architect-stall arms, only slow-before-gate goes to the architect: that
+// architect can register the missing gate.
 //
 // A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
 // that waits for it — a start (the outbox's roleWaitsForItsPod) or a claim whose launch the runtime

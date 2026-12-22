@@ -238,7 +238,6 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"GET /legion/v1/issues/pod-release-records":                noBody,
 		"POST /legion/v1/operator/issues/pod-release-confirmation": reads("reason"),
 		"GET /legion/v1/operator/issues/pod-release-records":       noBody,
-		"GET /legion/v1/operator/faults":                           noBody,
 	}
 
 	served := (&server{}).routes()

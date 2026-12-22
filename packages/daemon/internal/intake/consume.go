@@ -117,13 +117,21 @@ type ConsumerSpec struct {
 	// ghrepo.Under). The zero value, which answers as a comparison
 	// without case does, while the deployment configures none.
 	Renames ghrepo.Renames
-	// WatchedWorkflows names the default-branch runs whose failures the daemon records.
-	// The GitHub consumer also hears these runs for repositories it does not otherwise watch.
+	// WatchedWorkflows are the watched workflows whose failed runs alert: the project's
+	// `watched_workflows` (config.Project.WatchedWorkflows). The GitHub consumer hears the
+	// default-branch subject of each event of each entry, also for a repository it hears nothing
+	// else of (watchedRuns.filters), and each completed run there that failed goes to Alerts
+	// as the alert of its workflow it shares (watchedRunAlert), and a successful one ends that
+	// sharing: never a fact, and never a notice of the controller. None watches none.
 	WatchedWorkflows []config.WatchedWorkflow
 	// watched is WatchedWorkflows as normalizedSpec indexes it (newWatchedRuns).
 	watched watchedRuns
-	// Alerts is the optional delivery route for recorded watched-run failures.
-	// A failed publish retries the delivery. A route with no topic needs no retry.
+	// Alerts is the daemon's alert route (alertline.Route), which each failed run of a watched
+	// workflow is delivered to before its message is acknowledged; a delivery that fails naks the
+	// message, so the run is delivered again rather than lost, but for a route with no topic
+	// (alertline.ErrNoTopic), whose alert no retry delivers: that run is acknowledged, its alert
+	// line and the route's line at ERROR all that is left of it. None, as in a test, is a route
+	// with no topic (normalizedSpec).
 	Alerts *alertline.Route
 	// WatchedRunReplaced answers whether a newer run of a cancelled watched run's workflow, on the
 	// same branch and of an event its entry names, started before the cancelled run ended, which
@@ -1417,43 +1425,32 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
 	}
-	// A watched run decodes to no workflow fact. Keep the delivery open until its fault
-	// commits and the existing alert route returns.
+	// A failed run of a watched workflow is the deployment's alert, never a fact and never the
+	// controller's (watchedRunAlert). It is delivered before the acknowledgement that every run
+	// takes below, since a run decodes to no fact, with the message kept in progress while the
+	// delivery and its read run; a delivery that fails is a failed delivery of the message, naked
+	// and delivered again, and given up, with the controller told as for any message, once the
+	// bound is reached (consumerRun.failed). A route with no topic (alertline.ErrNoTopic) is no
+	// such failure: no redelivery reaches a person while the daemon runs with no topic, and a
+	// give-up would tell the controller of the run, so the run is acknowledged below, the route's
+	// alert line and its line at ERROR saying it reached no one. A successful run is recorded
+	// (watchedFolds.end), so the workflow's next failed run alerts anew.
 	completed, watched := spec.watched.completedRun(message.Subject(), message.Data())
 	if watched && completed.Conclusion == "success" {
 		spec.watched.folds.end(completed, spec.Clock.Now)
 	}
 	if watched && completed.failed() {
-		work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassFacts), spec.HandlerLimit)
+		work, cancel := context.WithTimeout(ctx, spec.HandlerLimit)
 		stop := keepInProgress(work, message, spec.AckWait/3, spec.Logger)
-		stage := "record the fault of a failed watched run"
 		var err error
 		if alert, alerts := watchedRunAlert(work, spec, completed); alerts {
-			// Unlike the folded key, this key identifies the failed run itself.
-			key := alert.Key
-			if completed.RunID == 0 {
-				key = "event/" + decoded.EventID
-			}
-			err = store.Transact(work, run.pool, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := record.NewStore().RecordOperatorFault(ctx, tx, record.OperatorFault{
-					Kind: alert.Kind, Issue: alert.Issue, Dedupe: alert.Kind + "/" + alert.Project + "/" + key,
-					Evidence: record.ControllerNotice{Kind: record.NoticeKind(alert.Kind), Reason: alert.Text, Ref: alert.URL},
-					OpenedAt: spec.Clock.Now(),
-				}, false)
-				return err
-			})
-			if err == nil {
-				stage = "deliver the alert of a failed watched run"
-				err = spec.Alerts.Deliver(work, spec.watched.folds.fold(completed, alert, spec.Clock.Now))
-				if errors.Is(err, alertline.ErrNoTopic) {
-					err = nil
-				}
-			}
+			err = spec.Alerts.Deliver(work, alert)
 		}
 		stop()
 		cancel()
-		if err != nil {
-			return run.failed(ctx, message, metadata, decoded, nakOutcome(stage, "nak the failed watched run", err))
+		if err != nil && !errors.Is(err, alertline.ErrNoTopic) {
+			return run.failed(ctx, message, metadata, decoded, nakOutcome("deliver the alert of a failed watched run",
+				"nak the failed watched run whose alert was not delivered", err))
 		}
 	}
 	// A Dispatch fact is read back before it applies (handleMessage, readDispatchFact), and the

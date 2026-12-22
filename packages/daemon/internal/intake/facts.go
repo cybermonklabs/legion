@@ -2210,17 +2210,16 @@ const (
 type EscalationTarget string
 
 const (
-	EscalationParent   EscalationTarget = "parent"
-	EscalationPerson   EscalationTarget = "person"
-	EscalationOperator EscalationTarget = "operator"
+	EscalationParent EscalationTarget = "parent"
+	EscalationPerson EscalationTarget = "person"
 )
 
 func (t EscalationTarget) Valid() bool {
-	return t == EscalationParent || t == EscalationPerson || t == EscalationOperator
+	return t == EscalationParent || t == EscalationPerson
 }
 
 func InvalidEscalationTarget() *Refusal {
-	return &Refusal{Status: 400, Code: "INVALID_ESCALATION_TARGET", Message: "to must be parent, person or operator"}
+	return &Refusal{Status: 400, Code: "INVALID_ESCALATION_TARGET", Message: "to must be parent or person"}
 }
 
 // RetryOrEscalate is an API-originated response to a held phase. Reason is why the architect

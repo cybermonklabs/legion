@@ -373,6 +373,5 @@
   "intakeGiveUps": {
     "consumers": [],
     "newest": []
-  },
-  "operatorFaults": []
+  }
 }

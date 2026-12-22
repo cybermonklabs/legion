@@ -711,8 +711,8 @@ func TestPodUpdateBoundToldOnceOfARoundWithNoProcessInItsPod(t *testing.T) {
 		}
 		wantWaiting(t, notices[0], map[claim.Role]bool{claim.RoleImplementer: false})
 		wantNoRefusedNotice(t, rig)
-		if messages := rig.messages(); len(messages) != 1 || !strings.Contains(messages[0], refused.Error()) {
-			t.Fatalf("the issue was written %q, want one operator fault naming the replacement refusal", messages)
+		if messages := rig.messages(); len(messages) != 0 {
+			t.Fatalf("the issue was written %q, want nothing: no replacement was made", messages)
 		}
 		if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound {
 			t.Fatalf("the implementer is in round %q, want the round open while its replacement is refused", c.UpdateRound)

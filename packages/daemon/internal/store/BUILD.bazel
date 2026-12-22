@@ -85,6 +85,7 @@ go_test(
     # A new migration's tests need no shared source-list edit. Gazelle preserves this glob.
     srcs = glob(["*_test.go"]),  # keep
     data = [
+        "architect_recheck_way_back.sql",
         "//:docs/rollbacks/20261130141605_deployment_roles.md",
     ] + glob(["testdata/**"]),  # keep
     deadline = 900,  # keep

@@ -132,6 +132,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A claim keeps its session across restarts.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
 
+- Admission retries an eligible failed root architect once on the same claim and launch, with no new task.
+  The outbox checks the root again after the pod wait check. The supervisor refuses a retry of a different or no longer failed launch.
+  When admission cannot restore the architect, it logs the evidence once per stall arm and tree run after the action commits.
+
 - A phase worker may declare a wait, only on its own current run, for one minute to 24 hours from when the daemon records it; the daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
   While the wait stands, the daemon's owed answer names it, so the session's phase reminder sends no ordinary reminder (`packages/pi-shared/ARCHITECTURE.md`), and the daemon sends no silence repair or backstop wake.
   The wait survives a restart of the same session, an idle release and a pod update.
@@ -194,13 +198,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice, and the supervisor resumes a released claim on its next wake.
 
-- The daemon records faults that need an operator independently of the controller session, so they remain readable after a failed delivery or a process restart.
-  An issue fault and the outbox message that records it on the issue commit together when the issue has no message for that fault.
-
 - A decision the daemon cannot make is a Dispatch ask on the issue.
   The workflow records the episode and queues its ask in one transaction. The outbox sends it independently of any controller.
   A person's answer to an informational daemon ask does not release a workflow hold.
-  An architect selects the recipient of an escalation: a parent architect, a person, or an operator.
+  An architect escalates to a parent architect who owns the remedy or to a person who must decide.
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
 

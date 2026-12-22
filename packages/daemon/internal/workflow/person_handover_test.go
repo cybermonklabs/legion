@@ -601,15 +601,14 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 	}
 }
 
-func TestAStaleHandoverOpensOneTodoAsk(t *testing.T) {
+func TestAStaleApprovalOpensNoAsk(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		laterStatus int64
 		superseded  bool
-		want        int
 	}{
-		{name: "parked after approval", laterStatus: 10, want: 1},
+		{name: "parked after approval", laterStatus: 10},
 		{name: "superseded approval", laterStatus: 10, superseded: true},
 		{name: "status event predates approval", laterStatus: 8},
 	} {
@@ -630,15 +629,8 @@ func TestAStaleHandoverOpensOneTodoAsk(t *testing.T) {
 			applyMirrored(t, pool, engine, "approval", fact)
 			applyMirrored(t, pool, engine, "approval-replay", fact)
 			questions := outboxStrings(t, pool, `select payload->>'question' from outbox where issue = $1 and kind = 'person_ask'`, key)
-			if len(questions) != tc.want {
-				t.Fatalf("person asks = %q, want %d", questions, tc.want)
-			}
-			if tc.want == 1 {
-				for _, text := range []string{"event 9", "event 10", "icebox", "todo"} {
-					if !strings.Contains(questions[0], text) {
-						t.Errorf("person ask %q does not name %q", questions[0], text)
-					}
-				}
+			if len(questions) != 0 {
+				t.Fatalf("stale approval opened person asks %q; want none", questions)
 			}
 			if root := recordedRoot(t, pool); root.Status != "icebox" || root.Phase != phase.Done {
 				t.Fatalf("root after approval = %s at %s, want icebox at done", root.Status, root.Phase)
