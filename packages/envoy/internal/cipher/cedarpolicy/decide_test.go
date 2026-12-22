@@ -1,6 +1,7 @@
 package cedarpolicy
 
 import (
+	"errors"
 	"reflect"
 	"slices"
 	"testing"
@@ -115,7 +116,8 @@ func (selectionTestGroups) Membership(group, login string) (bool, bool) {
 func TestSelectionClassesKeepProjectFacts(t *testing.T) {
 	c := compiledFor(t, appRows(permit("project", `permit(principal, action == Action::"use", resource == Credential::"github.a") when { principal.projects.contains("EXAMPLE") || principal.listsPrivate };`)))
 	ps := []policy.Requester{
-		{Holder: "same-a"}, {Holder: "same-b"},
+		{Holder: "same-a", Named: []string{"PUBLIC"}, ProjectStates: map[string]policy.ProjectState{"PUBLIC": policy.ProjectPublic}},
+		{Holder: "same-b", Named: []string{"GONE"}, ProjectStates: map[string]policy.ProjectState{"GONE": policy.ProjectMissing}},
 		{Holder: "named", Projects: []string{"EXAMPLE"}},
 		{Holder: "private", Named: []string{"OTHER"}, ProjectStates: map[string]policy.ProjectState{"OTHER": policy.ProjectPrivate}},
 	}
@@ -130,6 +132,42 @@ func TestSelectionClassesKeepProjectFacts(t *testing.T) {
 		got := c.Authorize(req)
 		if want.Err != nil || !reflect.DeepEqual(got, want) || (want.Kind == policy.Automatic) != (i >= 2) {
 			t.Fatalf("%+v: representative %+v, individual %+v", p, got, want)
+		}
+	}
+}
+
+func TestSelectionClassesKeepCredentialProjectStates(t *testing.T) {
+	rows := appRows(permit("public", `permit(principal, action == Action::"use", resource is Credential) when { resource.projectState == "public" };`))
+	rows.Credentials[0].Attributes.Project = "ALPHA"
+	rows.Credentials[1].Attributes.Project = "BETA"
+	c := compiledFor(t, rows)
+	ps := []policy.Requester{
+		{ProjectStates: map[string]policy.ProjectState{"BETA": policy.ProjectPublic}},
+		{ProjectStates: map[string]policy.ProjectState{"ALPHA": policy.ProjectStateUnknown, "BETA": policy.ProjectPublic}},
+		{ProjectStates: map[string]policy.ProjectState{"ALPHA": policy.ProjectMissing, "BETA": policy.ProjectPublic}},
+		{ProjectStates: map[string]policy.ProjectState{"ALPHA": policy.ProjectPrivate, "BETA": policy.ProjectPublic}},
+		{ProjectStates: map[string]policy.ProjectState{"ALPHA": policy.ProjectPublic, "BETA": policy.ProjectPrivate}},
+		{ProjectStates: map[string]policy.ProjectState{"ALPHA": policy.ProjectPublic, "BETA": policy.ProjectPublic}},
+	}
+	for i := range ps {
+		ps[i].Holder = "workload"
+	}
+	reps, classes := c.SelectionPrincipalClasses(ps, nil)
+	if len(reps) != 5 || !slices.Equal(classes, []int{0, 0, 1, 2, 3, 4}) {
+		t.Fatalf("classes = %v; want only unresolved and explicit unknown grouped", classes)
+	}
+	for i, p := range ps {
+		for _, row := range rows.Credentials {
+			req := Request{Action: policy.ActionUse, ResourceType: "Credential", Name: row.Name, Requester: p}
+			want := c.Authorize(req)
+			req.Requester = reps[classes[i]]
+			got := c.Authorize(req)
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("input %d, %s: representative %+v, individual %+v", i, row.Name, got, want)
+			}
+			if row.Name == "github.a" && i < 2 && !errors.Is(got.Err, policy.ErrNoProjectState) {
+				t.Errorf("input %d, %s: got %+v, want an unknown project state error", i, row.Name, got)
+			}
 		}
 	}
 }

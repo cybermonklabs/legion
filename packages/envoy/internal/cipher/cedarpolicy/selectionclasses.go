@@ -2,6 +2,7 @@ package cedarpolicy
 
 import (
 	"encoding/json"
+	"slices"
 
 	"github.com/cedar-policy/cedar-go/types"
 	xast "github.com/cedar-policy/cedar-go/x/exp/ast"
@@ -85,15 +86,33 @@ func (c *Compiled) SelectionPrincipalClasses(principals []policy.Requester, grou
 	if c.selectionIdentities == nil || len(principals) < 2 {
 		return principals, nil
 	}
+	var projectKeys []string
+	for _, credential := range c.credentials {
+		if project := credential.Attributes.Project; project != "" {
+			projectKeys = append(projectKeys, project)
+		}
+	}
+	slices.Sort(projectKeys)
+	projectKeys = slices.Compact(projectKeys)
+	projectStates := make([]policy.ProjectState, len(projectKeys))
+
 	var samples []policy.Requester
 	var index []int
 	seen := make(map[string]int, len(principals))
 	for i, r := range principals {
 		key := struct {
 			policy.Requester
-			HasOperator, HasService bool
-			Fresh, Stale            []types.EntityUID
+			HasOperator, HasService, ListsPrivate bool
+			Fresh, Stale                          []types.EntityUID
+			CredentialProjectStates               []policy.ProjectState `json:",omitempty"`
 		}{Requester: r, HasOperator: r.Operator != "", HasService: r.Service != ""}
+		// Cedar observes Named only through ListsPrivate and resolves state only for the resource's project.
+		key.ListsPrivate = r.ListsPrivate()
+		key.Named, key.ProjectStates = nil, nil
+		for j, project := range projectKeys {
+			projectStates[j] = r.ProjectStates[project]
+		}
+		key.CredentialProjectStates = projectStates
 		if r.Operator != "" {
 			login := record.CanonicalLogin(r.Operator)
 			key.Fresh, key.Stale = c.memberships(groups, login)
