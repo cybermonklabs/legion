@@ -382,10 +382,9 @@ func TestACloseOfAHeldRootIsJudgedOnTheRecordBeforeTheHold(t *testing.T) {
 }
 
 // seedSecondSink writes task z beside task a of key's plan at generation, with one implementer step
-// and, as a has, an empty stored needs array, so the plan is two tasks with no needs
-// (record.NeedsUnrecorded). No writer of this release stores such a plan, since intake holds a plan
-// of two or more tasks to one task that no task needs, so the rows are written directly. The seed
-// fails unless it writes exactly one task.
+// and, as a has, an empty stored needs array, and marks the plan's version as stored before intake
+// recorded needs (issue_plans.needs_unrecorded), as only the upgrade does, so the plan is held
+// (record.HoldPlanSinks). The seed fails unless it writes exactly one task.
 func seedSecondSink(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -398,8 +397,11 @@ func seedSecondSink(t *testing.T, pool *pgxpool.Pool, key string, generation uin
 		if tag.RowsAffected() != 1 {
 			return fmt.Errorf("the seed of task z beside task a of %s wrote %d rows, want 1", key, tag.RowsAffected())
 		}
-		_, err = tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type)
-			values ($1, $2, 'z', 1, 'implementer', 'implementation')`, key, int64(generation))
+		if _, err = tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type)
+			values ($1, $2, 'z', 1, 'implementer', 'implementation')`, key, int64(generation)); err != nil {
+			return err
+		}
+		_, err = tx.Exec(t.Context(), `update issue_plans set needs_unrecorded = true where issue = $1 and generation = $2`, key, int64(generation))
 		return err
 	})
 }

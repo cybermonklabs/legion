@@ -110,7 +110,10 @@ func routeFact(ctx context.Context, pool store.TxPool, fact intake.HandoffComple
 			}
 			id := run.Ref.Task().String()
 			if !ran {
-				id, _ = stored.MergingTask()
+				id = ""
+				if merging := stored.MergingTasks(); len(merging) == 1 {
+					id = merging[0]
+				}
 			}
 			if task, ok := stored.TaskOf(id); ok {
 				fact.Task = task.Task

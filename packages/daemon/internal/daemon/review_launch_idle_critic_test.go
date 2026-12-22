@@ -199,7 +199,7 @@ func standAtTheImplementer(t *testing.T, pool *store.Pool, records *record.Postg
 		if !found || run.Mark != record.RunOpen || run.Role != claim.RoleImplementer {
 			return fmt.Errorf("the implementer's run = %+v, found %t", run, found)
 		}
-		pr, err := records.MergePullRequestRow(ctx, tx, key)
+		pr, err := records.MergePullRequestRow(ctx, tx, key, "")
 		if err != nil {
 			return err
 		}

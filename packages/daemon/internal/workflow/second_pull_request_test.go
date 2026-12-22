@@ -86,7 +86,7 @@ func mergeOf(t *testing.T, pool *pgxpool.Pool, key string) *record.PullRequest {
 	t.Helper()
 	var merge *record.PullRequest
 	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		merge, err = record.NewStore().MergePullRequest(t.Context(), tx, key)
+		merge, err = record.NewStore().MergePullRequest(t.Context(), tx, key, "")
 		return err
 	})
 	return merge

@@ -82,10 +82,11 @@ func rcMerging(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 		if stored == nil {
 			return
 		}
-		task, ok := stored.MergingTask()
-		if !ok {
+		tasks := stored.MergingTasks()
+		if len(tasks) != 1 {
 			t.Fatalf("the plan of %s at generation %d holds no one task that merges", key, merging.Generation)
 		}
+		task := tasks[0]
 		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, merging.Generation, task), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
 			t.Fatalf("stand task %s of %s at its merge: %v", task, key, err)
 		}

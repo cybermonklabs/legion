@@ -932,7 +932,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 					path   stackedCheckPath
 				)
 				seedRecord(t, rig.pool, func(tx pgx.Tx) (err error) {
-					if merged, err = record.NewStore().MergePullRequestRow(t.Context(), tx, waitChild); err != nil || merged == nil {
+					if merged, err = record.NewStore().MergePullRequestRow(t.Context(), tx, waitChild, ""); err != nil || merged == nil {
 						return err
 					}
 					paths, err := rig.engine.checkPathsAtClose(t.Context(), tx, []*record.PullRequest{merged})
