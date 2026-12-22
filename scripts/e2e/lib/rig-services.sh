@@ -1,9 +1,6 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # the run's names (work, pg_container, the ports …) are the caller's; what it sets is the caller's to read
-# Sourced, never run: the parts of a scratch rig on one box that the stage proofs starting one of
-# their own (claude-backend-tmux.sh, single-node-acceptance.sh) start alike. Each caller keeps its
-# own daemon route, App route and Envoy settings. docs/lib/rig-services.md says what each function
-# reads and sets. The functions below run after lib/rig.sh (start_held, await_start, until_true)
-# and the caller's fail.
+# Container and configuration helpers for scratch rigs. The start functions use lib/rig.sh
+# (start_held, await_start, until_true) and the caller's fail.
 
 # rig_service_wait is the seconds a container started here is given to serve: a loaded docker
 # daemon takes minutes to start one.
@@ -50,15 +47,16 @@ start_docker_postgres() {
   pg_url="postgres://legion:$(cat "$work/postgres-password")@127.0.0.1:$port_pg"
 }
 
-# start_scratch_dispatch BINARY starts BINARY, a Dispatch server built with -tags testhooks, on a
-# port the kernel chose and held until it serves (lib/rig.sh's start_held), on the run's Postgres,
-# NATS and Envoy listener (pg_url, nats_host, port_nats, listener_host, port_listener), trusting the
-# X-Dispatch-User header as a scratch Dispatch does. HOME and XDG_CONFIG_HOME are a scratch home, so
-# the server reads no envoy.json of the operator's; they are the server's alone, set by its env, not
-# the held-port helper's that runs it. Its environment holds none of app_key_unsets and runs on
-# rig_path. It sets dispatch_base.
+# start_scratch_dispatch BINARY [VAR=VALUE...] starts BINARY, a Dispatch server built with
+# -tags testhooks, on a port the kernel chose and held until it serves (lib/rig.sh's start_held),
+# on the run's Postgres, NATS and Envoy listener (pg_url, nats_host, port_nats, listener_host,
+# port_listener). Optional assignments are passed to Dispatch alone.
+# It trusts the X-Dispatch-User header. HOME and XDG_CONFIG_HOME point to a scratch home so the
+# server reads no envoy.json of the operator's; its own env sets them, not the held-port helper.
+# Its environment holds none of app_key_unsets and runs on rig_path. It sets dispatch_base.
 start_scratch_dispatch() {
   local binary=$1 dispatch_token envoy_token
+  shift
   dispatch_token=$(cat "$work/dispatch-token")
   envoy_token=$(cat "$work/envoy-token")
   mkdir -p "$work/dispatch-home"
@@ -72,7 +70,7 @@ start_scratch_dispatch() {
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
     HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" PATH="$rig_path" "${dispatch_identity_dispatch_env[@]}" \
-    "${dispatch_broker_dispatch_env[@]}" \
+    "${dispatch_broker_dispatch_env[@]}" "$@" \
     "$binary"
   await_start dispatch "$dispatch_pid" 60 "the scratch Dispatch server" \
     curl -fsS "http://127.0.0.1:$port_dispatch/api/v1"
