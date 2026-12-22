@@ -2546,9 +2546,9 @@ theorem enterReady_at (st : Stepping) (t : Task) (step : LineStep) (claim : Stri
   · rw [enterReady_take st t step claim mb c reason n ht, takeMerge_eq]
     simp only [emit_eq, tellEnded_spec]
 
-theorem enterReady_agent_at (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
-    (c : Handoff) (reason : String) (n : Notice) (failed : FailedInput) :
-    (enterReady st t step claim mb c reason n true failed).«at» = st.«at» := by
+private theorem enterReady_agent_at_fresh (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
+    (c : Handoff) (reason : String) (n : Notice) (failed : FailedInput) {fresh : Bool} :
+    (enterReady st t step claim mb c reason n true failed fresh).«at» = st.«at» := by
   cases ht : (step.phase == Merging && takesMergeAtMove st.s t)
   · cases hmb : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase)
     · rw [enterReady_agent_owe st t step claim mb c reason n failed ht hmb]
@@ -2557,6 +2557,11 @@ theorem enterReady_agent_at (st : Stepping) (t : Task) (step : LineStep) (claim 
     · rw [enterReady_agent_mergedBase st t step claim mb c reason n failed ht hmb, tellEnded_spec]
   · rw [enterReady_agent_take st t step claim mb c reason n failed ht, takeMerge_eq]
     simp only [emit_eq, tellEnded_spec]
+
+theorem enterReady_agent_at (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
+    (c : Handoff) (reason : String) (n : Notice) (failed : FailedInput) :
+    (enterReady st t step claim mb c reason n true failed).«at» = st.«at» :=
+  enterReady_agent_at_fresh st t step claim mb c reason n failed
 
 theorem enterRest_at (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     (enterRest st t mb c reason n).«at» = st.«at» := by
@@ -10953,7 +10958,7 @@ macro "start_hf" pt:term "," gen:term : tactic => `(tactic| (
       split at hst
       · next hH' => exact absurd hH' hH
       · refine ⟨(StartFrom.frame hst).2.2.trans hgB, ?_, Or.inl ⟨hready.1, hready.2, ?_, rfl⟩⟩
-        · rw [enterReady_agent_at, holdsStart_at]
+        · rw [enterReady_agent_at_fresh, holdsStart_at]
           exact haB
         · rw [← haB]
           exact hst))

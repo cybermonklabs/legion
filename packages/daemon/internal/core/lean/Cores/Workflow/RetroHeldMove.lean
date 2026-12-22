@@ -8,9 +8,9 @@ the pass of its task's last step or a move back out of merging (`retroHeldNotice
 a later read of the same run words it by the same move (its mark `retro-held-moved-back`, `:100-124`). The copy keeps
 that move on the held task (`Task.retroHeldMovedBack`).
 
-The writers of `TaskHeldForChildren` in the copy are one function, `holdRetro` (`Tree.lean`), which two callers reach:
-`holdsStart` (`Tree.lean`), the hold of an entry, which sets the field from its own move (`holdsStart_sets_move`), and the
-settle's `releaseHeldRetro` (`Step.lean`), whose later tell of a hold for the same run keeps it (`retell_keeps_move`).
+`holdRetro` writes `TaskHeldForChildren` when `holdsStart` holds an entry for a resting root, or when
+`releaseHeldRetro` tells a hold again. A hold of the default task on its open children instead enters
+`TaskAwaitingChildren`; it does not save a retro-held move.
 Every notice `holdRetro` tells is in the words of the move the task carries (`holdRetro_words`), so the later tell's words
 are the words the hold's move gives (`retell_after_hold`). The release, the one move out of a held retro, clears it
 (`SettlePasses.ReleaseOne`, `runningAt`).
@@ -61,10 +61,10 @@ theorem holdRetro_words (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
       · subst hf; exact absurd hk hn
     · exact Or.inl hf
 
-/-- The hold of an entry, where one of the three holds on the acceptance holds the task: it holds the start, and the
-task it writes is held for its children carrying the move of the entry, `mb`. -/
+/-- An entry held for a resting root writes the task with the move that entered the hold. -/
 theorem holdsStart_sets_move (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String}
-    (hr : (retroHoldOf st.s t).2 = true) (h : (taskIndex st.s.tasks t.id).1 < st.s.tasks.length) :
+    (hr : (retroHoldOf st.s t).2 = true) (hrest : ((retroHoldOf st.s t).1.code == signOffRestingRoot) = true)
+    (h : (taskIndex st.s.tasks t.id).1 < st.s.tasks.length) :
     (holdsStart st t mb c n reason).1 = true ∧
       ((holdsStart st t mb c n reason).2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).state =
         TaskHeldForChildren ∧
@@ -73,7 +73,7 @@ theorem holdsStart_sets_move (st : Stepping) (t : Task) (mb : Bool) (c : Handoff
   have hs : holdsStart st t mb c n reason =
       (true, holdRetro st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1 n) := by
     unfold holdsStart
-    simp only [hr, ↓reduceIte, Id.run_pure]
+    simp only [hr, hrest, ↓reduceIte, Id.run_pure]
   rw [hs]
   have ht := holdRetro_task st _ { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1 n h
   exact ⟨rfl, ht.1, ht.2.1⟩
@@ -83,12 +83,32 @@ theorem holdsStart_words (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n
     (hr : (retroHoldOf st.s t).2 = true) (hn : n.kind ≠ NoticeRetroHeld) :
     ∀ f ∈ (holdsStart st t mb c n reason).2.effects, f.notice.kind = NoticeRetroHeld →
       f ∈ st.effects ∨ f.notice.why = retroHeldWords st.s.issue (retroHoldOf st.s t).1 mb := by
-  have hs : holdsStart st t mb c n reason =
-      (true, holdRetro st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1 n) := by
-    unfold holdsStart
-    simp only [hr, ↓reduceIte, Id.run_pure]
-  rw [hs]
-  exact holdRetro_words st _ { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1 n hn
+  unfold holdsStart
+  simp only [hr, ↓reduceIte, Id.run_pure]
+  split
+  · exact holdRetro_words st _ { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1 n hn
+  · intro f hf hk
+    have ht : f ∈ (tellEnded st n).effects := by
+      unfold awaitChildren at hf
+      simp only [Id.run_bind, Id.run_pure] at hf
+      repeat' split at hf
+      all_goals
+        simp only [emit] at hf
+        rcases List.mem_append.1 hf with hf | hf
+        · rcases List.mem_append.1 hf with hf | hf
+          · exact hf
+          · rw [List.mem_singleton.1 hf] at hk
+            exact absurd hk (by decide)
+        · rw [List.mem_singleton.1 hf] at hk
+          exact absurd hk (by decide)
+    unfold tellEnded at ht
+    split at ht
+    · simp only [emit, List.mem_append, List.mem_singleton] at ht
+      rcases ht with ht | ht
+      · exact Or.inl ht
+      · subst f
+        exact absurd hk hn
+    · exact Or.inl ht
 
 /-- The settle's later tell of a hold (`releaseHeldRetro`'s `holdRetro` of the stored task) keeps the move the task
 carries, and holds the task still. -/
@@ -104,10 +124,11 @@ theorem holdRetro_issue (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
   simp only [Id.run_pure]
   split <;> simp [tellEnded, emit] <;> split <;> rfl
 
-/-- The re-tell's words are the hold's words for the same run: after the hold of an entry from the move `mb`, the
-settle's later tell of any hold `hold'` of the task tells it in the words of `mb`, as the hold told its own. -/
+/-- After a resting root holds an entry from the move `mb`, the settle's later tell of a hold `hold'` of
+the task uses the words of `mb`. -/
 theorem retell_after_hold (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String}
-    (hr : (retroHoldOf st.s t).2 = true) (h : (taskIndex st.s.tasks t.id).1 < st.s.tasks.length)
+    (hr : (retroHoldOf st.s t).2 = true) (hrest : ((retroHoldOf st.s t).1.code == signOffRestingRoot) = true)
+    (h : (taskIndex st.s.tasks t.id).1 < st.s.tasks.length)
     (hold' : RetroHold) :
     ∀ f ∈ (holdRetro (holdsStart st t mb c n reason).2 (taskIndex st.s.tasks t.id).1
         ((holdsStart st t mb c n reason).2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default) hold' default).effects,
@@ -117,13 +138,59 @@ theorem retell_after_hold (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (
   have hs : holdsStart st t mb c n reason =
       (true, holdRetro st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1 n) := by
     unfold holdsStart
-    simp only [hr, ↓reduceIte, Id.run_pure]
-  have hm := (holdsStart_sets_move st t mb c n (reason := reason) hr h).2.2
+    simp only [hr, hrest, ↓reduceIte, Id.run_pure]
+  have hm := (holdsStart_sets_move st t mb c n (reason := reason) hr hrest h).2.2
   have hi : (holdsStart st t mb c n reason).2.s.issue = st.s.issue := by rw [hs]; exact holdRetro_issue _ _ _ _ _
   rcases holdRetro_words _ _ _ hold' default (by decide) f hf hk with h1 | h1
   · exact Or.inl h1
   · rw [hm, hi] at h1
     exact Or.inr h1
+
+private def retroTask : Task :=
+  { (default : Task) with
+    id := "a", «at» := 1, state := TaskRunning
+    line := [{ (default : LineStep) with phase := Retro, role := Implementer }] }
+
+private def openChildStart : Stepping :=
+  { s := { (default : State) with
+      issue := "L-7", tasks := [retroTask]
+      openChildren := [{ (default : OpenChild) with key := "L-8" }] }
+    effects := [], «at» := 1 }
+
+private def restingStart : Stepping :=
+  { openChildStart with s.resting := [{ (default : RestingRoot) with key := "L-9" }] }
+
+/-- An open child holds the default task but does not write the legacy state or save the move. -/
+example :
+    let st := openChildStart
+    let out := (holdsStart st retroTask true default default).2
+    let i := (taskIndex st.s.tasks retroTask.id).1
+    (retroHoldOf st.s retroTask).2 = true ∧ i < st.s.tasks.length ∧
+      (out.s.tasks.getD i default).state = TaskAwaitingChildren ∧
+      (out.s.tasks.getD i default).retroHeldMovedBack = false := by
+  decide +kernel
+
+/-- An artificial re-tell of that child wait cannot recover the move that was not saved. -/
+example :
+    let st := openChildStart
+    let out := (holdsStart st retroTask true default default).2
+    let i := (taskIndex st.s.tasks retroTask.id).1
+    let hold := (retroHoldOf restingStart.s retroTask).1
+    let told := holdRetro out i (out.s.tasks.getD i default) hold default
+    let f := told.effects.getLastD default
+    f ∈ told.effects ∧ f.notice.kind = NoticeRetroHeld ∧ f ∉ out.effects ∧
+      f.notice.why ≠ retroHeldWords st.s.issue hold true := by
+  decide +kernel
+
+/-- A resting root takes the legacy hold and keeps the move. -/
+example :
+    let st := restingStart
+    let out := (holdsStart st retroTask true default default).2
+    let i := (taskIndex st.s.tasks retroTask.id).1
+    (retroHoldOf st.s retroTask).1.code = signOffRestingRoot ∧
+      (out.s.tasks.getD i default).state = TaskHeldForChildren ∧
+      (out.s.tasks.getD i default).retroHeldMovedBack = true := by
+  decide +kernel
 
 /-- info: 'Workflow.RetroHeldMove.holdRetro_task' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms holdRetro_task
