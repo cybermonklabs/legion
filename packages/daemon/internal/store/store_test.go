@@ -87,7 +87,7 @@ func emptyDatabase(t *testing.T) string {
 	t.Cleanup(admin.Close)
 
 	name := "legion_store_test_" + randomSuffix(t)
-	// A file copy of template1 (docs/testing.md, "A database a Go test creates").
+	// A file copy of template1 (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
 	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
 		t.Fatalf("create %s: %v", name, err)
 	}
@@ -854,21 +854,30 @@ func applyVersion(t *testing.T, store *Store, version int) {
 // that reads or writes a claim through the store applies it first (applyVersion).
 const claimStartObligationVersion = 20261217084906
 
+// claimWakePlaceVersion and claimAnsweredModelVersion are the versions of
+// 20261220022004_claim_wake_place and 20261220022005_claim_answered_model, which add
+// claims.wake_place and claims.answered_model: the store's read and write of a claim name both,
+// so a fixture below them that reads or writes a claim through the store applies them first.
+const (
+	claimWakePlaceVersion     = 20261220022004
+	claimAnsweredModelVersion = 20261220022005
+)
+
 // coreAgentWaitVersion is the version of 20261217084907_core_agent_wait, which adds
 // plan_tasks.agent_wait_effect: record's reads of a plan's tasks and of an issue's running steps
 // name it, so a fixture below it that reads through record applies it first (applyVersion).
 const coreAgentWaitVersion = 20261217084907
 
-// passedHeadOnBaseVersion is the version of 20261221061951_passed_head_on_base, which adds the base
+// passedHeadOnBaseVersion is the version of 20261222101951_passed_head_on_base, which adds the base
 // ancestry columns of plan_tasks (passed_head_on_base, what it is bound to and its epoch): record's
 // reads of a plan's tasks name them, so a fixture below it that reads a plan through record applies
 // it first (applyVersion).
-const passedHeadOnBaseVersion = 20261221061951
+const passedHeadOnBaseVersion = 20261222101951
 
-// mainFailureDefectVersion is the version of 20261221061952_main_failure_defect, which adds the
+// mainFailureDefectVersion is the version of 20261222101952_main_failure_defect, which adds the
 // phases columns of a failure's defect-backed mark: record's reads of an issue's phases rows name
 // them, so a fixture below it that reads phases through record applies it first (applyVersion).
-const mainFailureDefectVersion = 20261221061952
+const mainFailureDefectVersion = 20261222101952
 
 // answerRecordVersions are the answer records' seven migrations, 20261202073000 through
 // 20261202073005 and 20261202073007. None carries a way back, so a rollback to a release below

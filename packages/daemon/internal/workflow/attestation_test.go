@@ -1285,7 +1285,9 @@ func TestATaskMergedIntoAnotherIssuesBranchDoesNotStandAsMerged(t *testing.T) {
 // back. A failure that names A stands (R7): it is taken, the issue records a defect of A that holds
 // C's report, and the architect is told. A failure that names A alone holds no task, so C goes on
 // past its one step and B stays; a failure that names A and B returns B alone, and D, which builds
-// on A, is told nothing of A's failure, since A stands and will not change.
+// on A, is told nothing of A's failure, since A stands and will not change. Task z, needing C and D
+// and not started, is the plan's one task that no task needs, as intake requires
+// (record.HoldPlanSinks).
 //
 // The faults it catches are a failure that sends back merged work, after that work released the
 // tasks that need it; a failure of merged work refused (FAILED_INPUTS_ON_MAIN, as before R7), taken
@@ -1312,7 +1314,8 @@ func TestAFailureOfMergedWorkSendsNothingBack(t *testing.T) {
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1)},
 				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)},
-				planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+				planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"impl-z"}, needs: []string{"c", "d"}, state: record.TaskWaiting})
 			f.useMergedFailureHead()
 			pr := f.pulls["a"]
 			pr.State = record.PullRequestMerged

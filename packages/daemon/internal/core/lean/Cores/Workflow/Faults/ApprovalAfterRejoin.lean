@@ -241,10 +241,11 @@ failure of work on main, the later stepping `reviewed approval oldRejoined` meet
 (that row still holds no such failure, so R7's `MayRejoin` holds), and the plant's settle passes `c`. -/
 theorem refutes_ii : ¬ ApprovalAfterRejoin oldRejoin oldSettle := by
   intro h
-  have h1 := h before 1 (by decide +kernel) (by decide +kernel)
+  have h1 := h before 1 (by decide +kernel) (by decide +kernel) (by decide +kernel)
   dsimp only at h1
   have h2 := (h1.2 (by decide +kernel)).2 (reviewed approval oldRejoined) 1 (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
   exact absurd (congrArg Task.state h2) (by decide +kernel)
@@ -336,7 +337,7 @@ theorem fires_iv :
 on main, keeps the request for changes on that row. -/
 theorem refutes_iv : ¬ RejoinClears oldRejoin := by
   intro h
-  have h1 := h before 1 (by decide +kernel) (by decide +kernel)
+  have h1 := h before 1 (by decide +kernel) (by decide +kernel) (by decide +kernel)
   dsimp only at h1
   exact absurd (h1.2.1 (by decide +kernel)).2.2.1 (by decide +kernel)
 

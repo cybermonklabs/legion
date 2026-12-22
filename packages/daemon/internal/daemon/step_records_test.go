@@ -511,12 +511,12 @@ func (r *stepRecordsRig) rollBackHandoffReport() {
 	r.exec(headerWayBack(r.t, handoffReportMigration))
 }
 
-// currentReadColumnMigrations is 20261221061952_main_failure_defect: it adds the phases columns
+// currentReadColumnMigrations is 20261222101952_main_failure_defect: it adds the phases columns
 // of a failure's mark, which this release's read of a phases row names, so its way back is
-// deferred, as handoffReportMigration's is. 20261221061951_passed_head_on_base's runs in the walk:
+// deferred, as handoffReportMigration's is. 20261222101951_passed_head_on_base's runs in the walk:
 // its way back also takes its outbox kind away, which the older ways back of the outbox kinds need
 // gone, and no read below names its columns.
-var currentReadColumnMigrations = []int{20261221061952}
+var currentReadColumnMigrations = []int{20261222101952}
 
 // rollBackCurrentReadColumns runs the ways back of currentReadColumnMigrations after the
 // current-record reads finish, before rollBackHandoffReport, newest first.
@@ -630,7 +630,7 @@ func (r *stepRecordsRig) rollBackStepKey() {
 // (inFlightPlanMigration) as an operator runs it with the daemon stopped: the transaction that
 // ends its header (migrations.WayBack), with <PROJECT> the run's project. A rollback of the
 // release whose owner's plan picks the steps to any release before it takes that way back too
-// (docs/kubernetes.md, "Rolling back the release whose owner's plan picks the steps"), which drops
+// (docs/rollbacks/20261117034837_issue_plans.md, "Rolling back the release whose owner's plan picks the steps"), which drops
 // the plan's tables and columns, so the roll forward creates them again empty. The way back of the
 // key of a phases row by its step runs before it (rollBackStepKey,
 // the last paragraph of its migration's header), since this one drops step_task and step_place,

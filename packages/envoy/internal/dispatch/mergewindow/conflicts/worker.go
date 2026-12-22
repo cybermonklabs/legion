@@ -193,11 +193,36 @@ func parseProxy(p *Proxy) (*Proxy, error) {
 // absence from this complete list proves From already contains that merge.
 // Every successful answer carries a non-nil slice, so a reader can distinguish an older worker.
 type ForwardMergeAnswer struct {
-	Pair             ForwardMergePair `json:"pair"`
-	ForwardMergeOnly bool             `json:"forward_merge_only"`
-	BaseMergesOnly   bool             `json:"base_merges_only"`
-	ConflictMerges   []string         `json:"conflict_merges"`
-	Error            string           `json:"error,omitempty"`
+	Pair                  ForwardMergePair `json:"pair"`
+	ForwardMergeOnly      bool             `json:"forward_merge_only"`
+	BaseMergesOnly        bool             `json:"base_merges_only"`
+	ConflictMerges        []string         `json:"conflict_merges"`
+	Error                 string           `json:"error,omitempty"`
+	baseMergesOnlyMissing bool
+}
+
+// DecidesBaseMergesOnly distinguishes an explicit answer from a worker that predates the field.
+// Callers still check Error before using an answer.
+func (a ForwardMergeAnswer) DecidesBaseMergesOnly() bool {
+	return !a.baseMergesOnlyMissing
+}
+
+func (a *ForwardMergeAnswer) UnmarshalJSON(data []byte) error {
+	type wire ForwardMergeAnswer
+	var raw struct {
+		wire
+		BaseMergesOnly *bool `json:"base_merges_only"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*a = ForwardMergeAnswer(raw.wire)
+	if raw.BaseMergesOnly == nil {
+		a.baseMergesOnlyMissing = true
+	} else {
+		a.BaseMergesOnly = *raw.BaseMergesOnly
+	}
+	return nil
 }
 
 type ForwardMergeResponse struct {

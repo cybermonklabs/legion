@@ -29,7 +29,7 @@ def event : Event := merged "h7" false
 /-- d9287261's answer at `onMainHeld` and `event`: the hold's end as a refusal. -/
 def refusedOut : State × List Effect :=
   PullRequestRules.refused onMainHeld 300 event.pullRequest 0 (onMainHeld.tasks.getD 0 default)
-    (PullRequestRules.implementerRow onMainHeld (onMainHeld.tasks.getD 0 default))
+    (stepRow onMainHeld (onMainHeld.tasks.getD 0 default))
 
 def endsOnMain (s : State) (e : Event) : State × List Effect :=
   if s = onMainHeld ∧ e = event then refusedOut else step s e
@@ -43,7 +43,7 @@ def ExceptEndHold (f : State → Event → State × List Effect) : Prop :=
     MergedNeverBack s e (f s e) ∨
       ∃ (t : Core.Time) (p : PullRequestEvent) (ti : Nat), e = NewPullRequest t p ∧
         f s e = PullRequestRules.refused s t p ti (s.tasks.getD ti default)
-          (PullRequestRules.implementerRow s (s.tasks.getD ti default))
+          (stepRow s (s.tasks.getD ti default))
 
 instance (u : Task) : Decidable (Rows.ImplementsAtSteps u) := by unfold Rows.ImplementsAtSteps; infer_instance
 
