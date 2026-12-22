@@ -27,6 +27,23 @@ body: |-
 
   The CI store's expiry sweep times its reads on the store's clock instead of the wall clock. In
   production that clock is the real one, so only a store given a test clock behaves differently.
+
+  A listener's verify claim whose record overflowed under it, and whose release failed, as when the
+  loss of the listener's NATS connection cut off its reply, is now released again a second later:
+  the summary loop keeps the claim's wait, and its next look lets the claim go, or finds that the
+  lost reply's release landed and drops the wait. Before, the loop dropped the wait at the failure
+  and the claim stayed on the record for good, so the record's `checks held a head` line named it
+  claimed.
+
+  A settlement NATS refuses at every attempt now lets the claim of its record go before it marks the
+  record overflowed, so the record's `checks held a head` line names no claim. A release or an
+  overflow mark that fails leaves the record ready, and a later summary pass claims it, is refused
+  again and lets it go. Before, the claim stayed on the overflowed record for good.
+
+  A listener's give-up of a verify episode whose stop landed while the loss of the NATS connection
+  cut off its reply now logs its `checks verify gave up` ERROR once, at the look a second later
+  that finds the stop landed. Before, that look only dropped the wait, and the give-up logged no
+  ERROR.
 time: 2026-12-21T20:23:46Z
 custom:
     Issue: INFRA-8447
