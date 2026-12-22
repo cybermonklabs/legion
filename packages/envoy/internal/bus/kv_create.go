@@ -130,7 +130,6 @@ type streamCreateOutcome uint8
 const (
 	streamCreateUnconfirmed streamCreateOutcome = iota
 	streamCreateConfirmed
-	streamAlreadyPresent
 )
 
 // streamCreator reads the attribution in a copied bucket's STREAM.CREATE answer. The legacy
@@ -181,7 +180,7 @@ func requestStreamCreate(conn *nats.Conn, wait time.Duration, cfg *nats.StreamCo
 	case reply.DidCreate:
 		return streamCreateConfirmed, nil
 	default:
-		return streamAlreadyPresent, nil
+		return streamCreateUnconfirmed, &BucketExistsReply{data: msg.Data}
 	}
 }
 

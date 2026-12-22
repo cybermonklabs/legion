@@ -283,14 +283,16 @@ func TestStrandedReadsEachTasksStepsAgent(t *testing.T) {
 
 // seedTwoImplementerTasks seeds on root a plan of two running tasks, each at a step of the
 // implementer's role: a, `implementer:impl-a tester`, at its step 1, and b,
-// `tester implementer:impl-b`, at its step 2. It seeds an open run of each of those steps, under
-// implA and implB, whose entries name the tasks entryA and entryB, b's started a minute after a's,
-// and answers the two runs, a's first.
+// `tester implementer:impl-b`, at its step 2, beside z, needing both and never started, the plan's
+// one task that no task needs, as intake requires (record.HoldPlanSinks). It seeds an open run of
+// each of those steps, under implA and implB, whose entries name the tasks entryA and entryB, b's
+// started a minute after a's, and answers the two runs, a's first.
 func seedTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, root record.Issue, implA, implB claim.Token, entryA, entryB string) []record.Run {
 	t.Helper()
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "a", steps: []string{"implementer:impl-a", "tester"}, state: record.TaskRunning, place: stepPlace(1)},
-		keyedTask{id: "b", steps: []string{"tester", "implementer:impl-b"}, state: record.TaskRunning, place: stepPlace(2)})
+		keyedTask{id: "b", steps: []string{"tester", "implementer:impl-b"}, state: record.TaskRunning, place: stepPlace(2)},
+		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	return []record.Run{
 		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
 			implA, record.RunEntry{Entry: 1, Task: entryA}, stepClock, true),

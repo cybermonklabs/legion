@@ -883,7 +883,7 @@ if [[ -z "$prebuilt_natsd" || -z "$prebuilt_fixturebuckets" || -z "$prebuilt_dis
   (cd "$repo_root/packages/envoy" &&
     { [[ -n "$prebuilt_natsd" ]] || go build -o "$natsd_bin" ./internal/testnats/cmd/natsd; } &&
     { [[ -n "$prebuilt_fixturebuckets" ]] || go build -o "$fixturebuckets_bin" ./internal/testnats/cmd/fixturebuckets; } &&
-    { [[ -n "$prebuilt_dispatch" ]] || go build -o "$dispatch_bin" ./cmd/dispatch; } &&
+    { [[ -n "$prebuilt_dispatch" ]] || go build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch; } &&
     { [[ -n "$prebuilt_oidc_issuer" ]] || go build -o "$oidc_issuer_bin" ./cmd/dev-oidc-issuer; }) >"$work/logs/build-head.log" 2>&1 ||
     fail "natsd, fixturebuckets, Dispatch or dev-oidc-issuer did not build; see $work/logs/build-head.log"
 fi

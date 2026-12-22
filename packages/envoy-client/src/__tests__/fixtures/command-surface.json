@@ -502,7 +502,7 @@
         "dispatch ask was not called: 1 problem",
         "- artifact spec and anchor.artifact plan.md name two documents; name the document once",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --anchor-json, --anchor-json-file, --image, --help, --dry-run",
-        "- Example: dispatch ask --issue DSP-1 --question 'Release 4.2 ships Friday. Tuesday'\\''s plan change makes its migration drop the sessions.legacy_token column, and nobody has reviewed that change. Shipped unreviewed, a wrong drop signs out the 1,240 users still on legacy tokens. Held for review, 4.2 ships Monday. Ship Friday unreviewed, or hold to Monday? Recommendation: hold to Monday; no user waits on 4.2, and 1,240 forced sign-ins cost more than three days.' --option 'Hold to Monday: 4.2 ships three days late, with the column drop reviewed.' --option 'Ship Friday: On time; a wrong drop signs out 1,240 users.'"
+        "- Example: dispatch ask --issue DSP-1 --question 'Release 4.2 is due Friday. The migration still needs review. When should it ship?' --option 'Hold to Monday: Release three days late, after a migration review.' --option 'Ship Friday: Release on time, with an unreviewed migration.'"
       ]
     },
     {
@@ -519,7 +519,7 @@
         "dispatch ask was not called: 1 problem",
         "- dispatch ask opens the ask on the issue unless anchor quotes a document, so artifact spec would be dropped: add --anchor-json '{\"artifact\":\"spec\",\"quote\":\"<exact text>\"}' to ask about a passage of it, or drop --artifact",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --anchor-json, --anchor-json-file, --image, --help, --dry-run",
-        "- Example: dispatch ask --issue DSP-1 --question 'Release 4.2 ships Friday. Tuesday'\\''s plan change makes its migration drop the sessions.legacy_token column, and nobody has reviewed that change. Shipped unreviewed, a wrong drop signs out the 1,240 users still on legacy tokens. Held for review, 4.2 ships Monday. Ship Friday unreviewed, or hold to Monday? Recommendation: hold to Monday; no user waits on 4.2, and 1,240 forced sign-ins cost more than three days.' --option 'Hold to Monday: 4.2 ships three days late, with the column drop reviewed.' --option 'Ship Friday: On time; a wrong drop signs out 1,240 users.'"
+        "- Example: dispatch ask --issue DSP-1 --question 'Release 4.2 is due Friday. The migration still needs review. When should it ship?' --option 'Hold to Monday: Release three days late, after a migration review.' --option 'Ship Friday: Release on time, with an unreviewed migration.'"
       ]
     },
     {
@@ -529,15 +529,15 @@
         "issue": "DSP-1",
         "options": [
           {
-            "description": "4.2 ships three days late, with the column drop reviewed.",
+            "description": "Release three days late, after a migration review.",
             "label": "Hold to Monday"
           },
           {
-            "description": "On time; a wrong drop signs out 1,240 users.",
+            "description": "Release on time, with an unreviewed migration.",
             "label": "Ship Friday"
           }
         ],
-        "question": "Release 4.2 ships Friday. Tuesday's plan change makes its migration drop the sessions.legacy_token column, and nobody has reviewed that change. Shipped unreviewed, a wrong drop signs out the 1,240 users still on legacy tokens. Held for review, 4.2 ships Monday. Ship Friday unreviewed, or hold to Monday? Recommendation: hold to Monday; no user waits on 4.2, and 1,240 forced sign-ins cost more than three days."
+        "question": "Release 4.2 is due Friday. The migration still needs review. When should it ship?"
       },
       "requests": [
         {
@@ -562,22 +562,22 @@
             },
             "options": [
               {
-                "description": "4.2 ships three days late, with the column drop reviewed.",
+                "description": "Release three days late, after a migration review.",
                 "label": "Hold to Monday"
               },
               {
-                "description": "On time; a wrong drop signs out 1,240 users.",
+                "description": "Release on time, with an unreviewed migration.",
                 "label": "Ship Friday"
               }
             ],
-            "question": "Release 4.2 ships Friday. Tuesday's plan change makes its migration drop the sessions.legacy_token column, and nobody has reviewed that change. Shipped unreviewed, a wrong drop signs out the 1,240 users still on legacy tokens. Held for review, 4.2 ships Monday. Ship Friday unreviewed, or hold to Monday? Recommendation: hold to Monday; no user waits on 4.2, and 1,240 forced sign-ins cost more than three days."
+            "question": "Release 4.2 is due Friday. The migration still needs review. When should it ship?"
           }
         }
       ],
       "outcome": "result",
       "text": [
         "Asked 01234567-0000-4000-8000-000000000001 on DSP-1 (urgency med): Which way should the release go?",
-        "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'Release ships Friday'",
+        "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'Release Friday migration'",
         "You follow this ask: its answer and replies reach you directly."
       ]
     },
@@ -1227,7 +1227,7 @@
         "dispatch edit-ask was not called: 1 problem",
         "- dispatch://DSP-1/artifact/spec/ask/01234567-0000-4000-8000-000000000001 names an ask through its document, which Dispatch does not address; name it dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001",
         "- Allowed flags: --ask, --ask-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --help, --dry-run",
-        "- Example: dispatch edit-ask --ask 01234567-0000-4000-8000-000000000001 --question 'Release 4.2 ships Friday. Tuesday'\\''s plan change makes its migration drop the sessions.legacy_token column, and nobody has reviewed that change. Shipped unreviewed, a wrong drop signs out the 1,240 users still on legacy tokens. Held for review, 4.2 ships Monday. Ship Friday unreviewed, or hold to Monday? Recommendation: hold to Monday; no user waits on 4.2, and 1,240 forced sign-ins cost more than three days.' --option 'Hold to Monday: 4.2 ships three days late, with the column drop reviewed.' --option 'Ship Friday: On time; a wrong drop signs out 1,240 users.'"
+        "- Example: dispatch edit-ask --ask 01234567-0000-4000-8000-000000000001 --question 'The release 4.2 migration review is scheduled for Monday. When should it ship?' --option 'Hold to Monday: Release three days late, after a migration review.' --option 'Ship Friday: Release on time, with an unreviewed migration.'"
       ]
     },
     {
@@ -1243,7 +1243,7 @@
         "dispatch edit-ask was not called: 1 problem",
         "- ask must be a bare ask id or a dispatch://.../ask/<id> reference",
         "- Allowed flags: --ask, --ask-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --help, --dry-run",
-        "- Example: dispatch edit-ask --ask 01234567-0000-4000-8000-000000000001 --question 'Release 4.2 ships Friday. Tuesday'\\''s plan change makes its migration drop the sessions.legacy_token column, and nobody has reviewed that change. Shipped unreviewed, a wrong drop signs out the 1,240 users still on legacy tokens. Held for review, 4.2 ships Monday. Ship Friday unreviewed, or hold to Monday? Recommendation: hold to Monday; no user waits on 4.2, and 1,240 forced sign-ins cost more than three days.' --option 'Hold to Monday: 4.2 ships three days late, with the column drop reviewed.' --option 'Ship Friday: On time; a wrong drop signs out 1,240 users.'"
+        "- Example: dispatch edit-ask --ask 01234567-0000-4000-8000-000000000001 --question 'The release 4.2 migration review is scheduled for Monday. When should it ship?' --option 'Hold to Monday: Release three days late, after a migration review.' --option 'Ship Friday: Release on time, with an unreviewed migration.'"
       ]
     },
     {
@@ -1253,15 +1253,15 @@
         "ask": "<id>",
         "options": [
           {
-            "description": "4.2 ships three days late, with the column drop reviewed.",
+            "description": "Release three days late, after a migration review.",
             "label": "Hold to Monday"
           },
           {
-            "description": "On time; a wrong drop signs out 1,240 users.",
+            "description": "Release on time, with an unreviewed migration.",
             "label": "Ship Friday"
           }
         ],
-        "question": "Release 4.2 ships Friday. Tuesday's plan change makes its migration drop the sessions.legacy_token column, and nobody has reviewed that change. Shipped unreviewed, a wrong drop signs out the 1,240 users still on legacy tokens. Held for review, 4.2 ships Monday. Ship Friday unreviewed, or hold to Monday? Recommendation: hold to Monday; no user waits on 4.2, and 1,240 forced sign-ins cost more than three days."
+        "question": "The release 4.2 migration review is scheduled for Monday. When should it ship?"
       },
       "requests": [
         {
@@ -1286,15 +1286,15 @@
             },
             "options": [
               {
-                "description": "4.2 ships three days late, with the column drop reviewed.",
+                "description": "Release three days late, after a migration review.",
                 "label": "Hold to Monday"
               },
               {
-                "description": "On time; a wrong drop signs out 1,240 users.",
+                "description": "Release on time, with an unreviewed migration.",
                 "label": "Ship Friday"
               }
             ],
-            "question": "Release 4.2 ships Friday. Tuesday's plan change makes its migration drop the sessions.legacy_token column, and nobody has reviewed that change. Shipped unreviewed, a wrong drop signs out the 1,240 users still on legacy tokens. Held for review, 4.2 ships Monday. Ship Friday unreviewed, or hold to Monday? Recommendation: hold to Monday; no user waits on 4.2, and 1,240 forced sign-ins cost more than three days."
+            "question": "The release 4.2 migration review is scheduled for Monday. When should it ship?"
           }
         }
       ],
@@ -3171,8 +3171,10 @@
       "text": [
         "Recorded pass for check k1 of DSP-1 at 1111111111111111111111111111111111111111, as implementer. Result 01234567-0000-4000-8000-000000000001.",
         "",
-        "Pull request body line:",
-        "- Check k1 (before_merge): pass at 111111111111, recorded by implementer. The workspace opens natively."
+        "Result line:",
+        "- Check k1 (before_merge): pass at 111111111111, recorded by implementer. The workspace opens natively.",
+        "",
+        "The pull request body holds no result line: its one `Checks:` line names `dispatch results --issue DSP-1` and the head, and the role that owns the body writes it at its handoff."
       ]
     },
     {

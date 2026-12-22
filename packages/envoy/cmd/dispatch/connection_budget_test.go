@@ -83,10 +83,9 @@ const budgetTakeOverWithin = 15 * time.Second
 //
 // None of the processes' logs may show the server out of connections (SQLSTATE 53300,
 // outOfConnections).
+//
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break (budgetTakeOverWithin, within which the standby must bind both durables), and its testlimits.MaxProcessesAtOnce processes take every slot of dispatchSlots.
 func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break (budgetTakeOverWithin, within
-	// which the standby must bind both durables), and its testlimits.MaxProcessesAtOnce processes take
-	// every slot of dispatchSlots.
 	phase := time.Now()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -131,7 +130,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	// key holds: every start's lookup finds the binary built here.
 	dispatchSlots.reserve(t, testlimits.MaxProcessesAtOnce)
 	phase = time.Now()
-	cmdtest.Build(t, "envoy-dispatch")
+	cmdtest.Build(t, "envoy-dispatch", serverTag)
 	t.Logf("shared envoy-dispatch binary resolved in %v", time.Since(phase).Round(time.Millisecond))
 	start := func(i int, extra map[string]string) *dispatchProcess {
 		started := time.Now()

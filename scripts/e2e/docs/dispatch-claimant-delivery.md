@@ -27,7 +27,7 @@ Each item below names an input and its default, then what it means.
 
 - `DISPATCH_BIN` — unset
 
-  a prebuilt `envoy-dispatch` to run; unset, the script builds `./cmd/dispatch` from this checkout's `packages/envoy`
+  a prebuilt `envoy-dispatch` to run; unset, the script builds `./cmd/dispatch` with `-tags testhooks` from this checkout's `packages/envoy`
 
 - `CLAIMANT_E2E_DISPATCH_PORT` — unset: the server serves on a socket [`lib/held-port.py`](lib/held-port.md) opened on a port the kernel chose (`DISPATCH_LISTEN_FD`)
 
@@ -106,7 +106,7 @@ Both predate `DISPATCH_LISTEN_FD` (legion-envoy-v18.5.0), so each binds its port
 ```sh
 mkdir -p "$TMPDIR/base-src"
 git --git-dir=<the checkout's git directory> archive <base commit> packages/envoy | tar -x -C "$TMPDIR/base-src"
-go -C "$TMPDIR/base-src/packages/envoy" build -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
+go -C "$TMPDIR/base-src/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-base" CLAIMANT_E2E_DISPATCH_PORT=15300 bash scripts/e2e/dispatch-claimant-delivery.sh
 # → FAIL case3-ask-answer (agent.C alone), FAIL case2-thread-reply, FAIL untargeted-message and
 #   FAIL mention-failed-claimant (no agent topic), ok for the other five, exit 1

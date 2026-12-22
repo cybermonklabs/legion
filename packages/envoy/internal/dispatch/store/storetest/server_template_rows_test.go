@@ -203,7 +203,7 @@ func (b buildLockState) String() string {
 // buildLockOf reads, on conn, how the backend pid stands on s's build lock. Postgres lists
 // pg_advisory_lock(hashtext(<class>), 0) as an advisory lock of classid hashtext(<class>), objid 0
 // and objsubid 2, the two-key form. It reads the backend's own request, never the wait event
-// (docs/testing.md, "A test reads a lock wait from pg_locks").
+// (docs/testing/a-test-reads-a-lock-wait-from-pg_locks.md, "A test reads a lock wait from pg_locks").
 func buildLockOf(t *testing.T, conn *pgx.Conn, s scheme, pid int) buildLockState {
 	t.Helper()
 	var granted, inPostgres bool

@@ -187,7 +187,7 @@ type controllerSandboxRoute struct {
 // The two routes to the controller's next launch. The generation's process dies: the stand-in
 // exits while its pod is live, which the daemon reads as a worker that died and relaunches, as it
 // relaunches a controller whose Oh My Pi crashed. Or the operator suspends the controller's claim
-// and resumes it, the route docs/kubernetes.md gives an operator for relaunching a daemon-launched
+// and resumes it, the route docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md gives an operator for relaunching a daemon-launched
 // controller at once (there, onto a new image).
 var (
 	controllerGenerationDies = controllerSandboxRoute{name: "the-generation-dies", end: func(r *controllerSandboxRig, readopted controllerSandboxServing) {
@@ -1180,8 +1180,6 @@ func (s *controllerSandboxShim) answer(writer *shimwire.Writer, frame shimwire.F
 				return err
 			}
 		}
-	case shimwire.AdoptWorkingCopy:
-		return writer.WriteFrame(shimwire.AdoptWorkingCopyResult{ID: f.ID, OK: true})
 	case shimwire.Shutdown:
 		return s.pods.die(s.generation)
 	}

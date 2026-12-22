@@ -536,6 +536,8 @@ type recording struct {
 	points   map[PullRequestLink]StreamPoint
 	resolved keptResolution
 	recorded []newRecord
+
+	unserialized bool
 }
 
 type newRecord struct {
@@ -813,8 +815,8 @@ type TestHooks struct {
 	// after it and after the recorder's own, with the kept row's source and event id; a kept fact
 	// runs the hooks of its own number.
 	Applied func(ctx context.Context, source, eventID string, fact Fact)
-	// Unserialized takes away the fact lock and the pool's turn, so only the identity lock can put a
-	// fact that keeps and a recorder in series.
+	// Unserialized skips the pool's turn and the fact lock throughout the fact's transaction,
+	// including inside its handlers. This lets tests observe the wait on the identity lock.
 	Unserialized bool
 }
 

@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"testing"
 )
 
 // Path is name's program on the process's PATH: the first absolute PATH entry that holds a
@@ -50,4 +51,24 @@ func Path(name string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("hosttool: no %s on PATH that is not a mise shim naming none: %s", name, path)
+}
+
+// LinkDir is a directory of t's own whose one entry is name, a link to the program Path names,
+// and that program. It is for the PATH of a child started under a HOME of its own, ahead of any
+// entry that holds a mise shim of name, where the child finds name on its PATH and is handed no
+// path to it. A script that runs name by name is such a child, and so is a daemon: it looks tmux
+// up on its PATH past its launcher directory where LEGION_TMUX_PATH is unset, and an older build
+// reads no LEGION_TMUX_PATH. Call it before the process's own HOME is replaced; a name Path cannot
+// name fails t.
+func LinkDir(t testing.TB, name string) (dir, program string) {
+	t.Helper()
+	program, err := Path(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir = t.TempDir()
+	if err := os.Symlink(program, filepath.Join(dir, name)); err != nil {
+		t.Fatal(err)
+	}
+	return dir, program
 }
