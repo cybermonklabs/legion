@@ -491,8 +491,8 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 		}
 	}
 	var prose struct {
-		Used *agentwire.Budget `json:"sourced_prose_used"`
-		Clarification bool `json:"clarification"`
+		Used          *agentwire.Budget `json:"sourced_prose_used"`
+		Clarification bool              `json:"clarification"`
 	}
 	isModelReply := reply && req.Kind == agentwire.StepModel && json.Unmarshal(req.Body, &prose) == nil
 	if block || (isModelReply && prose.Used != nil) {
