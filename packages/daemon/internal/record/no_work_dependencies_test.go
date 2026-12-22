@@ -170,7 +170,7 @@ func TestTreeClearKeepsTheEndedPullRequestsOfBothTasksAtTheirMerges(t *testing.T
 				HeadUpdatedAt: planGivenAt, MergedAt: planGivenAt, Failing: []string{},
 			}))
 		}
-		_, err := records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation-1, nil)
+		_, err := records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation-1, forgetNothing)
 		must(t, err)
 		got := rowsText(t, tx, `select number::text from pull_requests where issue = $1 order by number`, child.Key)
 		if !slices.Equal(got, []string{"41", "42"}) {
