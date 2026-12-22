@@ -643,7 +643,7 @@ func (e *Engine) queueTaskAncestryRead(ctx context.Context, tx pgx.Tx, issue rec
 	if err != nil || !own {
 		return err
 	}
-	read := record.TaskBranch{Generation: issue.Generation, Task: task.Task, Attempt: task.JoinAttempt,
+	read := record.TaskBranch{Generation: issue.Generation, Task: task.Task, Attempt: task.JoinAttempt, Allocation: task.BranchAllocation,
 		ReadAttestations: true, AttestationPosition: task.Place.Position, AttestationEntry: run.Entry.Entry}
 	queued, err := e.store.TaskAttestationReadQueued(ctx, tx, issue.Key, read)
 	if err != nil || queued {

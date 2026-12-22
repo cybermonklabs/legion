@@ -164,7 +164,7 @@ theorem pre_noNew {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hN :
     rw [closeOwed_eq]
     exact NoNew.same (NoNew.refl hN [] t) rfl rfl
   | keep _ _ _ ih => exact NoNew.keepAttestations ih
-  | merger _ _ ih =>
+  | merger _ _ _ ih =>
     unfold mergerCompleted
     dsimp only
     rw [emit_eq]
@@ -349,10 +349,11 @@ theorem doneOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point 
     all_goals first
       | exact doneOut_same hN []
       | (refine doneOut_keeps (a := { s, effects := [], «at» := at_ }) (NoNew.refl hN [] at_) ?_
-         repeat' kd_step)
+         repeat' kd_step
+         all_goals exact stepAt_released rfl)
 
-/-- An `AwaitAgent` changes nothing, owes its start at once (`enterReady`), or holds it in a wait (`waitAgent`): S2's
-three answers (`AwaitAgentRepeat.awaitAgent_cases`), none of which makes a task done. -/
+/-- An `AwaitAgent` changes nothing, enters its start at once (`enterReady`), or holds it in a wait (`waitAgent`):
+S2's three answers (`AwaitAgentRepeat.awaitAgent_cases`). A ready entry can take the task's merge. -/
 theorem doneOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.tasks.map (·.id)).Nodup) :
     DoneOut s (awaitAgent s t start) := by
   have hE : ∀ ti, taskIndex s.tasks start.task = (ti, true) →
@@ -362,7 +363,9 @@ theorem doneOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.ta
   rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, since, hT, -, h⟩ <;>
     rw [h]
   · exact doneOut_same hN []
-  · exact doneOut_keeps (NoNew.refl hN [] t) (KeepsDone.enterReady (KeepsDone.refl _ hN) (hE ti hT.1))
+  · have hs : stp = (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1 := by
+      rw [hT.2.2.1, hT.2.1]
+    exact doneOut_keeps (NoNew.refl hN [] t) (KeepsDone.enterReady (KeepsDone.refl _ hN) (hE ti hT.1) hs)
   · exact doneOut_keeps (NoNew.refl hN [] t) (KeepsDone.waitAgent
       (KeepsDone.forgetRunningAgent (KeepsDone.mootOwed (KeepsDone.refl _ hN))) (hE ti hT.1))
 
@@ -382,7 +385,7 @@ theorem KeepsDone.moveBack {a x : Stepping} {ti : Nat} {target : Int64} {reason 
     KeepsDone a (moveBack x ti target reason n w) := by
   ok_unfold [Workflow.moveBack]
   repeat' kd_step
-  all_goals exact EnterOK.congr (KeepsDone.fresh_at h hti) rfl rfl rfl
+  all_goals exact EnterOK.congr (KeepsDone.fresh_at h hti) rfl rfl rfl rfl
 
 /-- A move back makes no task done: its refusal writes none, and its move enters the task at an earlier place. -/
 theorem doneOut_backward (s : State) (t : Core.Time) (b : Backward) (hN : (s.tasks.map (·.id)).Nodup) :

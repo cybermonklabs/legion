@@ -13,8 +13,8 @@ verifying and the take of the event's pull request added.
 - `takesOneMerge` (one task that merges, which no task needs: the `manySinks` and `manyMerges` checks in `plan.Supported` hold): `m` needs `x`,
   waits at its merge's gate, its own pull request #32 open; a person merged `x`'s own #31 to main; `x`'s implementer
   completes, the loader gives the state #31, and the settle moves `m` into its merge, made verifying on #31.
-- `takesTwoMerges` (the several-merges case): `u` and `a` merge, `a` needs `u`; `u` is verifying, its #21 merged; `u`'s
-  merger completes, the loader gives #21, and the settle makes `a` verifying on #21 while `a`'s own #22 is open.
+- `takesTwoMerges` (the several-merges case): `u` and `a` merge, `a` needs `u`; `u` is done, its #21 merged;
+  its merger reports completion, the loader gives #21, and the settle makes `a` verifying on #21 while `a`'s own #22 is open.
 
 Each input meets the contracts 7a(2) reads (`Rows.Contract`, `DoneKept.MergeContract`). Each `fires` theorem is the
 control that the plant makes the task that merges verifying while its work is not on main (`onMain`); each `copy_` theorem is
@@ -143,7 +143,7 @@ theorem takes_own_merge :
 
 def uTask : Task :=
   { (default : Task) with
-    id := "u", line := [implStep "LEG-7/impl-u", mergeStep], «at» := 2, state := TaskVerifying,
+    id := "u", line := [implStep "LEG-7/impl-u", mergeStep], «at» := 2, state := TaskDone,
     passedHead := "u1", joinedHead := "u1", joinedInputs := [{ key := "head:u", head := "u1" }],
     readComparedKnown := true, pullState := PullRequestMerged, pullHead := "u1", pullRepo := "o/r", pullNumber := 21 }
 
@@ -159,7 +159,7 @@ def aTask : Task :=
 def twoIn : State :=
   { (default : State) with
     issue := "LEG-7", tree := "LEG-1", generation := 3, owner := "LEG-1/architect", attests := true,
-    mergerOwed := true, movedAt := 100,
+    mergerOwed := [{ task := "u", entry := 1 }], movedAt := 100,
     pullRequest := { (default : PullRequest) with
       state := PullRequestMerged, head := "u1", repo := "o/r", number := 21, task := "u" },
     tasks := [uTask, aTask],

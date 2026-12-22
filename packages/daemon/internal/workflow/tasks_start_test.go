@@ -24,11 +24,10 @@ import (
 // step each, a, b, c and d an implementer's and e a tester's, where c needs b, d needs a and c, and
 // e needs d, so e is the task that merges. At the first step a and b run and c, d and e wait, and
 // the starts of a's agent and b's agent are queued, each under its own claim, the agent its step
-// names. b passes: c runs and d waits. a passes, on stepRoot's #42 on the issue's branch, which a
-// took: d still waits, for c. c passes: d runs. d passes: e runs. e passes: its merge, with its
-// retro beside it, since e merges and the run walks the retro beside the merge. b,
-// c and d each pass on a pull request of its own, on the branch its first start takes (seedTaskPRs
-// gives c and d theirs before they start: the names their starts would give).
+// names. b passes: c runs and d waits. a passes on its own pull request: d still waits, for c.
+// c passes: d runs. d passes: e runs. e passes: its merge, with its retro beside it, since e merges
+// and the run walks the retro beside the merge. a, b, c and d each pass on a pull request of its
+// own, on the branch named for its task (seedTaskPRs gives c and d theirs before they start).
 //
 // The fault it catches is a task that starts before its needs are done (its control: c's needs
 // taken out of the plan, so c starts at the first step beside a and b, and the assertion that c
@@ -63,7 +62,7 @@ func TestEachTaskStartsWhenItsNeedsAreDone(t *testing.T) {
 		t.Fatalf("the implementer's starts of %s name the claims %v, want %v: one for the agent of a's step and one for b's", root.Key, got, want)
 	}
 
-	seedTaskPRs(t, pool, root.Key, "b", "c", "d")
+	seedTaskPRs(t, pool, root.Key, "b", "c", "d", "a")
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "b", record.TaskDone, stepPlace(1))
@@ -593,10 +592,11 @@ func TestATodoOnARootHeldForAStoppedTaskOfSeveralWritesItsStatusOverTheTodo(t *t
 	}
 }
 
-// The gate's opening writes its rows in one order for every plan: the branch row, the status of
-// the phase the first task's step puts the issue in, the plan node, the notice of the gate's
-// opening, and the start of that step, which the engine hands to the workflow core and the core
-// decides at the fact's settle, after the move's own rows. A root whose Dispatch status is todo
+// The gate's opening writes its rows in one order for every plan of named tasks: the issue's
+// branch row, the status of the phase the first task's step puts the issue in, the plan node,
+// the first task's branch request, the notice of the gate's opening, and the start of that
+// step after its branch join ends. The engine hands that start to the workflow core and the core
+// decides it at the fact's settle, after the move's own rows. A root whose Dispatch status is todo
 // opens its gate on a plan of one task, and on a plan of two whose second task needs the first, so
 // one task starts in each.
 //
@@ -626,7 +626,7 @@ func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 
 			firstStep(t, pool, engine, root.Key)
 
-			assertOutboxKinds(t, pool, []string{"issue_branch", "dispatch_status", "plan_record", "notice", "supervise"})
+			assertOutboxKinds(t, pool, []string{"issue_branch", "dispatch_status", "plan_record", "task_branch", "notice", "supervise"})
 			assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(1))
 			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Status != "in_progress" {
 				t.Fatalf("%s after its gate opened stands in %s with status %q, want implementing with in_progress", root.Key, issue.Phase, issue.Status)
@@ -682,8 +682,9 @@ func startClaims(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) 
 // after record.Store.AssignTaskBranch) and where it writes the issue where its tasks put it
 // (putScope, over the plan read after the task's move). Its scope, its start and the next task's
 // scope read the plan the caller read, as those two reads left it (TaskScope.plan). The one task of
-// a plan of one, waiting at admitted, starts at its first step under its agent's claim: the
-// implementer's, the name record.NameAgents gives the agent of a plan's one implementer step.
+// a plan of one, default, waiting at admitted, starts at its first step under its agent's claim:
+// the implementer's, the name record.NameAgents gives the agent of a plan's one implementer step.
+// It uses the issue's branch without waiting for a separate task branch.
 //
 // The fault it catches is a start that reads the plan again for each part of it (its control: the
 // ready start reading the task's scope from the store, Engine.scopeOf, in place of the plan the
@@ -697,7 +698,7 @@ func TestAReadyStartReadsThePlanTwice(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"implementer"}, state: record.TaskWaiting})
+		planTask{id: plan.DefaultTask, steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskWaiting})
 
 	reads := -1
 	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -714,11 +715,11 @@ func TestAReadyStartReadsThePlanTwice(t *testing.T) {
 	})
 
 	if reads != 2 {
-		t.Fatalf("the ready start of task a read the plan %d times, want 2", reads)
+		t.Fatalf("the ready start of the default task read the plan %d times, want 2", reads)
 	}
-	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasksOf(t, pool, engine, root.Key), plan.DefaultTask, record.TaskRunning, stepPlace(1))
 	if claims := startClaims(t, pool, root.Key, claim.RoleImplementer); !slices.Equal(claims, []claim.Token{agentClaim(t, root.Key, "implementer")}) {
-		t.Fatalf("the implementer's starts of %s name %v, want a's agent implementer alone", root.Key, claims)
+		t.Fatalf("the implementer's starts of %s name %v, want the default task's agent implementer alone", root.Key, claims)
 	}
 }
 

@@ -83,6 +83,7 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(runningStepContract)"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(severalTasksContract)"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(planAttestsContract)"),
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(unverifiedTaskRefsContract)"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(stepRunWaitsContract)"),
 	}},
 	// The replaces entry's two rows of shapeAnswer (contract_20261125170509_replaces.go), which take

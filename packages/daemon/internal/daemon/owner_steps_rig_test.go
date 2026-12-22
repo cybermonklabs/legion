@@ -186,7 +186,11 @@ func (r *ownerStepsRig) title() string {
 // planOf is the text of a plan.md with one task a whose steps attribute names steps, or names none
 // for no steps.
 func planOf(steps ...string) string {
-	return ":::plan_task{#a steps=\"" + strings.Join(steps, " ") + "\"}\nMake the change the issue asks for.\n:::\n"
+	return planOfTask("a", steps...)
+}
+
+func planOfTask(task string, steps ...string) string {
+	return ":::plan_task{#" + task + " steps=\"" + strings.Join(steps, " ") + "\"}\nMake the change the issue asks for.\n:::\n"
 }
 
 // document uploads markdown as the document name onto the walk's issue (documentOf).
@@ -232,7 +236,12 @@ func (r *ownerStepsRig) registerPlanOf(issue, artifact string, version int) (int
 // architect give version 1 of it, which the daemon must take.
 func (r *ownerStepsRig) givePlan(steps ...string) string {
 	r.t.Helper()
-	artifact := r.document("plan.md", planOf(steps...))
+	return r.givePlanFor("a", steps...)
+}
+
+func (r *ownerStepsRig) givePlanFor(task string, steps ...string) string {
+	r.t.Helper()
+	artifact := r.document("plan.md", planOfTask(task, steps...))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		r.t.Fatalf("register_plan of %s's plan %q = %d %s, want 200", r.key, strings.Join(steps, " "), status, body)
 	}
@@ -357,10 +366,10 @@ func (r *ownerStepsRig) runStep(step string, answer stepAnswer, next phase.Phase
 	case step == "planner" && answer == answerPass:
 		r.work(claim.RolePlanner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, next)
 	case step == "implementer" && answer == answerPass:
-		if !r.github.opened(r.number) {
-			r.github.open("legion/"+r.key, r.number)
-		}
-		r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, next)
+		c := r.worker(claim.RoleImplementer)
+		c.take()
+		r.openImplementerPullRequest(c.token)
+		r.finish(c, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, next)
 	case step == "tester":
 		r.work(claim.RoleTester, "test", api.HandoffCompleteRequest{Summary: "the criteria read " + string(answer), Verdict: string(answer), Commit: stepRecordsHead}, next)
 	case step == "reviewer":
@@ -376,6 +385,26 @@ func (r *ownerStepsRig) runStep(step string, answer stepAnswer, next phase.Phase
 	default:
 		t.Fatalf("the walk has no answer %s for the step %s", answer, step)
 	}
+}
+
+// openImplementerPullRequest puts the fixture pull request on the branch assigned to its worker.
+func (r *ownerStepsRig) openImplementerPullRequest(implementer claim.Token) {
+	r.t.Helper()
+	if r.github.opened(r.number) {
+		return
+	}
+	tasks := r.d.state().Issues[r.key].Tasks
+	if len(tasks) == 0 {
+		r.github.open(claim.IssueBranch(r.key), r.number)
+		return
+	}
+	for _, task := range tasks {
+		if task.Claim == implementer && task.Branch != "" {
+			r.github.open(task.Branch, r.number)
+			return
+		}
+	}
+	r.t.Fatalf("%s has no assigned task branch for %s in %+v", r.key, implementer, tasks)
 }
 
 // launchesOfRole is every launch of role's claim on the walk's issue the daemon running now has

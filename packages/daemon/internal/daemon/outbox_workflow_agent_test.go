@@ -23,10 +23,10 @@ import (
 // (record.SuperviseRequest.Agent, which the workflow reads from the walk), and the claim that start
 // reaches records it as the agent of its session (supervise.Claim.SessionAgent): so a start whose
 // session is another agent's starts in a session of its own, driven end to end from the workflow.
-// The root's plan runs its implementer at step 1, step:1:p, so its first phase's start names that
-// agent and the implementer's claim records it, where a release before the agent was named recorded
-// none. The fault: the start names no agent, so the claim records none and takes whatever session it
-// holds.
+// The root's plan runs its implementer at step 1, step:1:p, so after task p's join its first phase's
+// start names that agent and the implementer's claim records it, where a release before the agent
+// was named recorded none. The fault: the start names no agent, so the claim records none and
+// takes whatever session it holds.
 func TestAWorkflowStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -66,6 +66,7 @@ func TestAWorkflowStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("start the root's first phase: %v", err)
 	}
+	finishFixtureTaskJoin(t, pool, key, issue.Generation, "p", "legion/LEGION-208.p", engine)
 
 	stepAgent := stepplan.Agent{Task: "p", Place: 1}.ID()
 	starts := roleStartRows(t, pool, key, claim.RoleImplementer)

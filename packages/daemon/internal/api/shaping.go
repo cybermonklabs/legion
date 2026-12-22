@@ -359,6 +359,8 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
 	case AnswerPlanRegister:
+		// Every numbered contract reads this answer whole (frozenIdentityAnswers). This case
+		// strips each field for callers below the entry that introduced it.
 		taken, isTaken := body.(PlanRegisterResponse)
 		if !isTaken {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
@@ -366,7 +368,8 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		return narrowRegisteredPlan(taken,
 			strip < entryNumber(planAttestsContract),
 			strip < entryNumber(severalTasksContract),
-			strip < entryNumber(runningStepContract)), took
+			strip < entryNumber(runningStepContract),
+			strip < entryNumber(unverifiedTaskRefsContract)), took
 	case AnswerRegister:
 		registration, isRegistration := body.(claim.RegisterResponse)
 		if !isRegistration {
@@ -2576,8 +2579,8 @@ func withoutResumePauses(records ReleaseRecordsResponse) ReleaseRecordsResponse 
 	return records
 }
 
-func narrowRegisteredPlan(taken PlanRegisterResponse, omitAttests, omitNeeds, omitRunning bool) PlanRegisterResponse {
-	if !omitAttests && !omitNeeds && !omitRunning {
+func narrowRegisteredPlan(taken PlanRegisterResponse, omitAttests, omitNeeds, omitRunning, omitUnverifiedRefs bool) PlanRegisterResponse {
+	if !omitAttests && !omitNeeds && !omitRunning && !omitUnverifiedRefs {
 		return taken
 	}
 	if omitNeeds {
@@ -2585,7 +2588,8 @@ func narrowRegisteredPlan(taken PlanRegisterResponse, omitAttests, omitNeeds, om
 	}
 	var tasks []RegisteredTask
 	for i, task := range taken.Plan.Tasks {
-		if !(omitAttests && task.Attests != nil || omitNeeds && task.Needs != nil || omitRunning && task.Running != nil) {
+		if !(omitAttests && task.Attests != nil || omitNeeds && task.Needs != nil ||
+			omitRunning && task.Running != nil || omitUnverifiedRefs && len(task.UnverifiedRefs) != 0) {
 			continue
 		}
 		if tasks == nil {
@@ -2599,6 +2603,9 @@ func narrowRegisteredPlan(taken PlanRegisterResponse, omitAttests, omitNeeds, om
 		}
 		if omitRunning {
 			task.Running = nil
+		}
+		if omitUnverifiedRefs {
+			task.UnverifiedRefs = nil
 		}
 		tasks[i] = task
 	}

@@ -305,7 +305,8 @@ var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 // generation the issue's newest next change opened, which no field of Issue carries, only rises: an
 // insert writes the next change the copy names ($49), and an update the greater of what the row
 // holds and that next change, so the end of the change and a re-admission, which write next_change
-// back to none, keep it (AssignTaskBranch reads it).
+// back to none, keep it. No read of this release uses it: an earlier release numbers its task
+// branches by it, so a way back to that release finds it current.
 //
 // The answered document's three columns (awaiting_answered_version, awaiting_answered_artifact
 // and awaiting_answered_step) are written with the answer's own moment beside them

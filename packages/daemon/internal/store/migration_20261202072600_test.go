@@ -180,10 +180,9 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 			t.Errorf("queue a %s row after the migration: %v", kind, err)
 		}
 	}
-	const names = `select row(issue, generation, branch, one_task)::text from plan_branches order by issue, generation, branch`
-	if got, want := rowsAsText(t, store, names), []string{`(LEGION-208,1,legion/LEGION-208,t)`}; !slices.Equal(got, want) {
-		t.Fatalf("the names given after the migration (issue, generation, branch, one_task) = %v, want %v: the issue's branch given to the generation of tasks a and b,"+
-			" as to the one task of a plan of one, since task a of the release before worked on it", got, want)
+	const names = `select row(issue, generation, branch)::text from plan_branches order by issue, generation, branch`
+	if got, want := rowsAsText(t, store, names), []string{`(LEGION-208,1,legion/LEGION-208)`}; !slices.Equal(got, want) {
+		t.Fatalf("branch history after migration = %v, want %v: task a worked on the issue branch", got, want)
 	}
 	give := `insert into plan_branches (issue, generation, branch) values ('LEGION-208', 1, 'legion/LEGION-208.b')`
 	if err := exec(give); err != nil {
@@ -296,10 +295,9 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 	if got, want := rowsAsText(t, store, branches), []string{`(b,"",{})`}; !slices.Equal(got, want) {
 		t.Fatalf("the tasks after the roll forward (task, branch, join_conflicts) = %v, want %v: the columns again at their defaults", got, want)
 	}
-	const names = `select row(issue, generation, branch, one_task)::text from plan_branches order by issue, generation, branch`
-	if got, want := rowsAsText(t, store, names), []string{`(LEGION-208,1,legion/LEGION-208,t)`}; !slices.Equal(got, want) {
-		t.Fatalf("the names given after the roll forward (issue, generation, branch, one_task) = %v, want %v: the table again,"+
-			" with the issue's branch given to the generation of task b as to the one task of a plan of one, and no other name", got, want)
+	const names = `select row(issue, generation, branch)::text from plan_branches order by issue, generation, branch`
+	if got, want := rowsAsText(t, store, names), []string{`(LEGION-208,1,legion/LEGION-208)`}; !slices.Equal(got, want) {
+		t.Fatalf("branch history after rolling forward = %v, want %v: the issue branch for task b", got, want)
 	}
 	if err := queue(string(record.OutboxKindTaskBranch)); err != nil {
 		t.Fatalf("queue a task_branch row after the roll forward: %v", err)

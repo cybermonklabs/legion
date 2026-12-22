@@ -219,8 +219,8 @@ func (e *Engine) defectIssue(ctx context.Context, tx pgx.Tx, key, did string) (r
 
 // mayReportDefect says whether fact's caller may report a defect of issue, which stands past its
 // task's last step: the worker of its open retro, the merger of a task while that task stands at
-// its merge and until its completion of the merge lands (mergerAtItsMerge), and the architect that
-// owns the issue by the rule of sign_off from retro on, a hold included.
+// its merge (mergerAtItsMerge), and the architect that owns the issue by the rule of sign_off from
+// retro on, a hold included.
 func (e *Engine) mayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DefectReport) (bool, error) {
 	if fact.Role == claim.RoleArchitect {
 		return e.ownsBySignOff(ctx, tx, fact.By, issue)
@@ -257,13 +257,12 @@ func (e *Engine) mayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Is
 }
 
 // mergerAtItsMerge says whether merger, a merger's claim, works the merge of a task of issue that
-// stands at its merge, or whose merge was taken and whose merger's completion is still owed (the
-// task's MergerOwedEntry). The first is read from the merger's own open run at the issue's
-// generation; the second from the run of the owed entry, which the take may have ended, on the
-// merger's claim. So the merger of a task that merged before the last is judged by that task while
-// another task still implements, not by the phase the issue's tasks derive. A run with no plan
-// rows, or a merger that works no task's merge so, is judged by the issue: in merging, and in
-// verifying until the merger's completion of the merged generation lands (Issue.MergerCompletionOwed).
+// stands at its merge, read from the merger's own open run at the issue's generation. The merger
+// reports a defect before its completion, which comes before each merge (prompts/roles/merger.md),
+// so the merger of a task at its merge is judged by that task while another task still
+// implements, not by the phase the issue's tasks derive. A run with no plan rows, or a merger with
+// no open run of a task's merge, is judged by the issue: in merging, and in verifying until the
+// merger's completion of the merged generation lands (Issue.MergerCompletionOwed).
 func (e *Engine) mergerAtItsMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, merger claim.Token) (bool, error) {
 	byIssue := issue.Phase == phase.Merging || issue.Phase == phase.Verifying && issue.MergerCompletionOwed
 	if merger == "" {
@@ -272,18 +271,6 @@ func (e *Engine) mergerAtItsMerge(ctx context.Context, tx pgx.Tx, issue record.I
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return byIssue, err
-	}
-	for _, task := range stored.Tasks {
-		if task.MergerOwedEntry == 0 {
-			continue
-		}
-		run, found, err := e.store.RunOfEntry(ctx, tx, issue.Key, issue.Generation, merger, claim.RoleMerger, task.MergerOwedEntry)
-		if err != nil {
-			return false, err
-		}
-		if found && run.Ref.Kind() == record.PlaceMerge && run.Ref.Place().Task == task.Task {
-			return true, nil
-		}
 	}
 	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
 	if err != nil {

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -81,13 +82,13 @@ func (g *baseGitHub) opens(branch string, pull openPull) {
 }
 
 // seedTasksOfBases gives key, at generation 1, an owner's plan of five tasks, each of one
-// implementer's step: a and b need nothing, c needs b, d needs a and c, and z, the task that
-// merges, needs d. Their starts gave a the issue's own branch, b legion/<KEY>.b, c legion/<KEY>.c
-// and d legion/<KEY>.d (record.Store.AssignTaskBranch), and a, b, c and d stand at their
-// implementer's step while z waits. The completing task's stored run names the implementer's
-// own claim; each other run names its step's agent. So the base of c's pull request is b's branch,
-// d's is its join branch legion/<KEY>.d.join, and a's and b's are the default branch
-// (record.StoredPlan.BaseOf).
+// implementer's step: default and b need nothing, c needs b, d needs default and c, and z, the task
+// that merges, needs d. Their starts gave default the issue's own branch, b legion/<KEY>.b,
+// c legion/<KEY>.c and d legion/<KEY>.d (record.Store.AssignTaskBranch), and default, b, c and d
+// stand at their implementer's step while z waits. The completing task's stored run names the
+// implementer's own claim; each other run names its step's agent. So the base of c's pull request
+// is b's branch, d's is its join branch legion/<KEY>.d.join, and default's and b's are the
+// default branch (record.StoredPlan.BaseOf).
 func seedTasksOfBases(t *testing.T, h *harness, key, completing string) {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()
@@ -98,7 +99,7 @@ func seedTasksOfBases(t *testing.T, h *harness, key, completing string) {
 	for i, task := range []struct {
 		id    string
 		needs []string
-	}{{"a", nil}, {"b", nil}, {"c", []string{"b"}}, {"d", []string{"a", "c"}}, {"z", []string{"d"}}} {
+	}{{plan.DefaultTask, nil}, {"b", nil}, {"c", []string{"b"}}, {"d", []string{plan.DefaultTask, "c"}}, {"z", []string{"d"}}} {
 		agent := claim.Agent(fmt.Sprintf("implementer-%d", i+2))
 		if task.id == completing {
 			agent = "implementer"
@@ -110,7 +111,7 @@ func seedTasksOfBases(t *testing.T, h *harness, key, completing string) {
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
-		for _, task := range []string{"a", "b", "c", "d"} {
+		for _, task := range []string{plan.DefaultTask, "b", "c", "d"} {
 			if _, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, task)); err != nil {
 				return err
 			}
@@ -147,9 +148,9 @@ func completeImplementing(t *testing.T, h *harness, key string) func() *httptest
 }
 
 // An implementer's completion of a task whose base is a need's branch or its join branch is held to
-// that base (record.StoredPlan.BaseOf): c needs b, so its base is b's branch, and d needs a and c,
-// so its base is its join branch. With GitHub's open pull request on the task's branch against the
-// default branch, the completion is refused 409 HANDOFF_PULL_REQUEST_BASE, naming the task's base
+// that base (record.StoredPlan.BaseOf): c needs b, so its base is b's branch, and d needs
+// default and c, so its base is its join branch. With GitHub's open pull request on the task's branch
+// against the default branch, the completion is refused 409 HANDOFF_PULL_REQUEST_BASE, naming the task's base
 // and the command that sets it, and nothing is applied. After correcting the base, an open pull
 // request at the wrong head is still refused without applying a fact. The same completion is
 // accepted as a completion of that task only once the pull request has the right base and head.
@@ -285,7 +286,7 @@ func TestACompletionOfAStartedTaskIsHeldToTheBaseItStartedOn(t *testing.T) {
 // runs its jj commands in the working copy of the completing task (Options.WorkingCopyArg, the
 // workflow's Engine.WorkingCopyArg): for task c, on its own branch, the
 // directory the working copy line of c's task text names (Config.WorkspaceDir of c's working copy
-// key), and for task a, on the issue's own branch, "$LEGION_WORKSPACE", today's words.
+// key), and for task default, on the issue's own branch, "$LEGION_WORKSPACE", today's words.
 // Each refusal applies nothing.
 //
 // The fault it catches is the implementer of a task on its own branch told to fetch and move `@`
@@ -299,7 +300,7 @@ func TestARefusalAtAnotherHeadNamesTheCompletingTasksWorkingCopy(t *testing.T) {
 		number                                 int
 	}{
 		{"a task on a branch of its own", "c", "LEGION-216", "legion/LEGION-216.c", "legion/LEGION-216.b", "/workspaces/LEGION-216.c", 11},
-		{"the task on the issue's own branch", "a", "LEGION-217", "legion/LEGION-217", "main", `"$LEGION_WORKSPACE"`, 12},
+		{"the task on the issue's own branch", plan.DefaultTask, "LEGION-217", "legion/LEGION-217", "main", `"$LEGION_WORKSPACE"`, 12},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

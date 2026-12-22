@@ -58,6 +58,7 @@
       "Cores.Workflow.Faults.StartWhileBusy",
       "Cores.Workflow.StartAgentStep",
       "Cores.Workflow.Faults.StaleEntryReowes",
+      "Cores.Workflow.Faults.SeveralMerges",
       "Cores.Workflow.StartAgentMove",
       "Cores.Workflow.StartAgentSettle",
       "Cores.Workflow.StartAgentRelease",
@@ -5662,14 +5663,14 @@
       "test": "TestLean_SnapshotFault_snapshot_without_y_breaks"
     },
     {
-      "name": "Workflow.MergerHandOff.two_starts_owed",
+      "name": "Workflow.MergerHandOff.b_waits_for_a",
       "module": "Cores.Workflow.StartAgentExclusive",
-      "test": "TestLean_MergerHandOff_two_starts_owed"
+      "test": "TestLean_MergerHandOff_b_waits_for_a"
     },
     {
-      "name": "Workflow.MergerHandOff.two_starts_by_theorem",
+      "name": "Workflow.MergerHandOff.b_starts_once_after_a_done",
       "module": "Cores.Workflow.StartAgentExclusive",
-      "test": "TestLean_MergerHandOff_two_starts_by_theorem"
+      "test": "TestLean_MergerHandOff_b_starts_once_after_a_done"
     },
     {
       "name": "Workflow.MergerHandOff.owed_beside_live_start",
@@ -5725,6 +5726,36 @@
       "name": "Workflow.Faults.StaleEntryReowes.control",
       "module": "Cores.Workflow.Faults.StaleEntryReowes",
       "test": "TestLean_Faults_StaleEntryReowes_control"
+    },
+    {
+      "name": "Workflow.Faults.SeveralMerges.merger_exemption_refutes",
+      "module": "Cores.Workflow.Faults.SeveralMerges",
+      "test": "TestLean_Faults_SeveralMerges_merger_exemption_refutes"
+    },
+    {
+      "name": "Workflow.Faults.SeveralMerges.merger_exemption_control",
+      "module": "Cores.Workflow.Faults.SeveralMerges",
+      "test": "TestLean_Faults_SeveralMerges_merger_exemption_control"
+    },
+    {
+      "name": "Workflow.Faults.SeveralMerges.clear_all_debts_refutes",
+      "module": "Cores.Workflow.Faults.SeveralMerges",
+      "test": "TestLean_Faults_SeveralMerges_clear_all_debts_refutes"
+    },
+    {
+      "name": "Workflow.Faults.SeveralMerges.clear_all_debts_control",
+      "module": "Cores.Workflow.Faults.SeveralMerges",
+      "test": "TestLean_Faults_SeveralMerges_clear_all_debts_control"
+    },
+    {
+      "name": "Workflow.Faults.SeveralMerges.always_verifying_refutes",
+      "module": "Cores.Workflow.Faults.SeveralMerges",
+      "test": "TestLean_Faults_SeveralMerges_always_verifying_refutes"
+    },
+    {
+      "name": "Workflow.Faults.SeveralMerges.always_verifying_control",
+      "module": "Cores.Workflow.Faults.SeveralMerges",
+      "test": "TestLean_Faults_SeveralMerges_always_verifying_control"
     },
     {
       "name": "Workflow.waitAttestation_keeps",
@@ -8857,9 +8888,14 @@
       "test": "TestLean_Progress_write_selfCovered"
     },
     {
-      "name": "Workflow.Progress.write_noMergeWaits",
+      "name": "Workflow.Progress.write_waiterPhaseFromPrior",
       "module": "Cores.Workflow.ProgressSelfCovered",
-      "test": "TestLean_Progress_write_noMergeWaits"
+      "test": "TestLean_Progress_write_waiterPhaseFromPrior"
+    },
+    {
+      "name": "Workflow.Progress.write_waiterPhaseFromPrior_merge_control",
+      "module": "Cores.Workflow.ProgressSelfCovered",
+      "test": "TestLean_Progress_write_waiterPhaseFromPrior_merge_control"
     },
     {
       "name": "Workflow.Progress.selfStale_selfFail_fail",
@@ -9067,9 +9103,14 @@
       "test": "TestLean_Progress_Stalls_readmit_agent_stalls"
     },
     {
-      "name": "Workflow.Progress.Stalls.readmit_needs_noMergeWaits",
+      "name": "Workflow.Progress.Stalls.readmit_merge_keeps_ledger",
       "module": "Cores.Workflow.ProgressStalls",
-      "test": "TestLean_Progress_Stalls_readmit_needs_noMergeWaits"
+      "test": "TestLean_Progress_Stalls_readmit_merge_keeps_ledger"
+    },
+    {
+      "name": "Workflow.Progress.Stalls.readmit_merge_refutes_writeKeeps",
+      "module": "Cores.Workflow.ProgressStalls",
+      "test": "TestLean_Progress_Stalls_readmit_merge_refutes_writeKeeps"
     },
     {
       "name": "Workflow.Progress.Stalls.reviewHandler_stalls",
@@ -9157,9 +9198,14 @@
       "test": "TestLean_Progress_Writes_heldStart_phase"
     },
     {
-      "name": "Workflow.Progress.Writes.closeAct_noMergeWaits",
+      "name": "Workflow.Progress.Writes.closeAct_keepsWaiters",
       "module": "Cores.Workflow.ProgressWrites",
-      "test": "TestLean_Progress_Writes_closeAct_noMergeWaits"
+      "test": "TestLean_Progress_Writes_closeAct_keepsWaiters"
+    },
+    {
+      "name": "Workflow.Progress.Writes.closeAct_keepsWaiters_merge_control",
+      "module": "Cores.Workflow.ProgressWrites",
+      "test": "TestLean_Progress_Writes_closeAct_keepsWaiters_merge_control"
     },
     {
       "name": "Workflow.Witnesses.ReachFinishedOnMain.witness_stuck",
@@ -11899,6 +11945,36 @@
       "test": "TestLean_Faults_StaleEntryReowes_refutes",
       "valid": "Workflow.Faults.StaleEntryReowes.control",
       "valid_test": "TestLean_Faults_StaleEntryReowes_control"
+    },
+    {
+      "id": "several-merges-exempt-merger",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SeveralMerges",
+      "refutes": "Workflow.Faults.SeveralMerges.MergerEntryWaits",
+      "witness": "Workflow.Faults.SeveralMerges.merger_exemption_refutes",
+      "test": "TestLean_Faults_SeveralMerges_merger_exemption_refutes",
+      "valid": "Workflow.Faults.SeveralMerges.merger_exemption_control",
+      "valid_test": "TestLean_Faults_SeveralMerges_merger_exemption_control"
+    },
+    {
+      "id": "several-merges-clear-all-debts",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SeveralMerges",
+      "refutes": "Workflow.Faults.SeveralMerges.CompletionKeepsOtherMergerDebt",
+      "witness": "Workflow.Faults.SeveralMerges.clear_all_debts_refutes",
+      "test": "TestLean_Faults_SeveralMerges_clear_all_debts_refutes",
+      "valid": "Workflow.Faults.SeveralMerges.clear_all_debts_control",
+      "valid_test": "TestLean_Faults_SeveralMerges_clear_all_debts_control"
+    },
+    {
+      "id": "several-merges-always-verifying",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SeveralMerges",
+      "refutes": "Workflow.Faults.SeveralMerges.FirstTakeEndsOnlyItsTask",
+      "witness": "Workflow.Faults.SeveralMerges.always_verifying_refutes",
+      "test": "TestLean_Faults_SeveralMerges_always_verifying_refutes",
+      "valid": "Workflow.Faults.SeveralMerges.always_verifying_control",
+      "valid_test": "TestLean_Faults_SeveralMerges_always_verifying_control"
     },
     {
       "id": "attest-wait-keeps-owed",
