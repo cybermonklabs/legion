@@ -30,6 +30,16 @@ namespace Workflow
 
 open SettleAttest
 
+/-- The relation of one attestation pass, not of the sign-off and attestation round. -/
+abbrev SettleMovesTo (st A : Stepping) : Prop := Acceptance.Settle.MovesBody st A
+
+/-- For distinct task ids, the attestation-pass relation determines exactly the copy's pass. -/
+theorem settleMovesTo_iff {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) :
+    SettleMovesTo st A ↔ A = settlePass st := by
+  refine ⟨fun h => SettlePasses.moves_determines h (settle_moves st hN), ?_⟩
+  rintro rfl
+  exact settle_moves st hN
+
 /-- The settle of the attestations as doc.go's "To settle the attestations" states it, the round repeated until a round
 changes nothing:
 `out` is the state and effects of a stepping `A` that, where the tasks' ids are distinct, the settle reaches
