@@ -257,10 +257,11 @@ export async function expectPinnedFaces(page: Page): Promise<void> {
 /** Draws every document the page loads from now on in the pinned faces, from its first frame, for
  *  a row that reads anything whose size follows its text, such as a table's columns or a header's
  *  height. Call it before the page's first `goto`, then hold that the loaded document has its faces
- *  with `expectPinnedFaces`. A page that already holds a loaded document is refused: that document
- *  drew in other faces, and a width the page measured then stays. A face made from bytes is loaded
- *  when it is added, so the browser fires no `loadingdone` for it (Chromium), and `loadingdone` is
- *  what `@legion/proof-editor`'s `cell-line-widths.ts` measures a table's cells again on. A layout
+ *  with `expectPinnedFaces`. A page that loaded a document before its first pin is refused: that
+ *  document drew in other faces, and a width the page measured then stays. A face made from bytes
+ *  is loaded when it is added, so the browser fires no `loadingdone` for it (Chromium), and
+ *  `loadingdone` is what the app's text measures run again on, `@legion/proof-editor`'s
+ *  `cell-line-widths.ts` and `nesting-room.ts` among them. A layout
  *  reading pins its faces itself (`checkLayout`). */
 export async function pinFontFaces(page: Page): Promise<void> {
   if (!pinnedPages.has(page) && page.url() !== "about:blank") {
