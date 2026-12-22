@@ -228,17 +228,11 @@ func TestAnExistingPullRequestCanRunOnlyOwnerAcceptanceAndMerge(t *testing.T) {
 	if len(starts) != 1 || !strings.Contains(starts[0].Task, "Pull request: "+pr.String()) {
 		t.Fatalf("merger starts = %+v, want one naming %s", starts, pr)
 	}
-	for _, start := range roleStartsOf(t, pool, root.Key, claim.RoleArchitect) {
-		if start.RetroRun == 0 {
-			continue
-		}
-		if start.Branch != "legion/LEGION-208.a" || !strings.Contains(start.Task, "Working copy: branch deps/widgets") ||
-			!strings.Contains(start.Task, "`legion working-copy --branch legion/LEGION-208.a --ref deps/widgets`") {
-			t.Fatalf("the owner's retro names the wrong copy: %+v", start)
-		}
-		return
+	retros := retroStartsOf(superviseRowsOf(t, pool, root.Key, "start"))
+	if len(retros) != 1 || retros[0].Branch != "legion/LEGION-208.a" || !strings.Contains(retros[0].Task, "Working copy: branch deps/widgets") ||
+		!strings.Contains(retros[0].Task, "`legion working-copy --branch legion/LEGION-208.a --ref deps/widgets`") {
+		t.Fatalf("the owner's retro does not name the imported work copy: %+v", retros)
 	}
-	t.Fatal("the owner's retro was not queued beside the merger")
 }
 
 // assertDefaultPlan fails unless key's run at generation holds the plan of the default steps
