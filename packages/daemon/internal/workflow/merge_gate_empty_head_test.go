@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -63,7 +64,7 @@ func TestAMergeTaskThatPassedAtNoHeadAndWhoseOwnPullRequestMergedToMainEndsItsMe
 			}
 			mustTake(t, "a person's pull request #60 of B's branch onto main", apply("opened-60", intake.PullRequestOpened{Repo: ownB.Repo, Number: 60,
 				Branch: ownB.Branch, Base: "main", HeadSHA: "head-b2", UpdatedAt: stepClock.Add(2 * time.Hour)}))
-			result, err = factAnswered(t, f, "merged-60", intake.PullRequestMerged{Repo: ownB.Repo, Number: 60,
+			result, err = factAnswered(t, f.pool, f.engine, "merged-60", intake.PullRequestMerged{Repo: ownB.Repo, Number: 60,
 				HeadSHA: "head-b2", MergeSHA: "merge-b", Base: "main", MergedAt: stepClock.Add(3 * time.Hour)})
 			b = tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]
 			at := issueAt(t, f.pool, f.issue.Key)
@@ -88,8 +89,8 @@ func completionAnswered(t *testing.T, f *attestationFixture, id string, fact int
 
 // factAnswered applies fact under id as applyFactsRaw does, but answers its error rather than
 // failing the test on it.
-func factAnswered(t *testing.T, f *attestationFixture, id string, fact intake.Fact) (intake.Result, error) {
+func factAnswered(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.Fact) (intake.Result, error) {
 	t.Helper()
-	bootBefore(t, f.pool, f.engine)
-	return intake.ApplyFact(context.Background(), countedFixturePool(f.pool), "api", id, fact, f.engine, admissionStub{})
+	bootBefore(t, pool, engine)
+	return intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, fact, engine, admissionStub{})
 }
