@@ -238,7 +238,20 @@ func TestS7PrivateProjectReadsFenceFreshAndSavedEvidence(t *testing.T) {
 			saved := s7Queue(t, mux, words, "")
 			owner := s7Claim(t, client, saved, "s7-project-first-owner")
 			s7ReadAndSave(t, client, owner, call, row.marker)
+			draft := agentwire.FramesRequest{Run: saved, LeaseToken: owner.LeaseToken,
+				Frames: []agentwire.Frame{{Name: "call", Data: json.RawMessage(`{"step":2,"kind":"model"}`)}},
+			}
+			if answer, err := client.Frames(t.Context(), draft); err != nil || answer.Sequence == 0 {
+				t.Fatalf("member cannot append a draft with the saved read: %+v, %v", answer, err)
+			}
 			s7Exec(t, db, `delete from project_access where project_key = 'HIDE' and principal = 'alice'`)
+			t.Run("same-lease-draft", func(t *testing.T) {
+				_, err := client.Frames(t.Context(), draft)
+				requireAgentCode(t, err, agentwire.CodeCallRefused)
+				if got := err.Error(); got != "CALL_REFUSED: a saved evidence source is no longer readable" {
+					t.Fatalf("draft was not refused for the now-hidden saved read: %s", got)
+				}
+			})
 			t.Run("fresh", func(t *testing.T) {
 				fresh := s7Queue(t, mux, words, "")
 				claim := s7Claim(t, client, fresh, "s7-project-fresh")

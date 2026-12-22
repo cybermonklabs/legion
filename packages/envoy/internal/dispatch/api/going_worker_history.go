@@ -79,16 +79,19 @@ func (a *AgentListener) verifyWorkerEvidence(ctx context.Context, run, token str
 		return refusal
 	}
 	rows, err := a.s.deps.Store.Pool.Query(ctx, `
-		select body->'call', case when body#>>'{call,tool}' = $2 then body end
+		select step, body->'call', case when body#>>'{call,tool}' = $2 then body end
 		from going_run_steps where run_id = $1::uuid and kind = 'tool' order by step limit 129
 	`, run, agentwire.ReadRoster)
 	if err != nil {
 		return goingAgentFailed(agentwire.CallFrames, err)
 	}
-	type source struct{ call, roster json.RawMessage }
+	type source struct {
+		step         int
+		call, roster json.RawMessage
+	}
 	sources, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (source, error) {
 		var s source
-		err := row.Scan(&s.call, &s.roster)
+		err := row.Scan(&s.step, &s.call, &s.roster)
 		return s, err
 	})
 	if err != nil {
@@ -102,6 +105,18 @@ func (a *AgentListener) verifyWorkerEvidence(ctx context.Context, run, token str
 		tool, args, err := agentwire.ReadSavedCall(source.call)
 		if err != nil {
 			return goingAgentRefusal(agentwire.CodeCallRefused, "saved evidence has no readable source")
+		}
+		if goingWriteTool(tool) {
+			// An approved write is evidence only where the server recorded
+			// its outcome for this run and step. Never replay it as a read.
+			saved, err := a.savedGoingWrite(ctx, run, source.step)
+			if err != nil {
+				return goingAgentFailed(agentwire.CallFrames, err)
+			}
+			if !saved {
+				return goingAgentRefusal(agentwire.CodeCallRefused, "saved write evidence has no committed row")
+			}
+			continue
 		}
 		var roster []byte
 		if tool == agentwire.ReadRoster {
