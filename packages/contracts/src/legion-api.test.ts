@@ -1663,6 +1663,7 @@ test("the held words include the older daemon's accepted_ancestor reason", () =>
   expect(LEGION_HELD_REASONS).toEqual([
     "taking_in",
     "awaiting_plan",
+    "root_merge_read",
     "tree_closed",
     "tree_parked",
     "label_off",
@@ -4522,6 +4523,11 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     } = view;
     return kept;
   };
+  expect(
+    Object.values(rest.issues as Record<string, Record<string, unknown>>).some(
+      (issue) => issue.claims !== undefined
+    )
+  ).toBeTrue();
   const narrowedIssues = Object.fromEntries(
     Object.entries(rest.issues as Record<string, Record<string, unknown>>).map(([key, issue]) => {
       // A caller below the P0 start's contract entry is served each issue without the two keys it
@@ -4531,7 +4537,8 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       // entry without its `startWaitsForPod` (the daemon's `withoutStartWaitsForPod`), a caller
       // below production-checks without its two lists, a caller below the pull-requests entry
       // without its `pullRequests` (the daemon's `withoutPullRequests`), and a caller below the
-      // phase-entry-role entry without its `phaseEntryRole` (the daemon's `withoutPhaseEntryRole`).
+      // phase-entry-role entry without its `phaseEntryRole`, and a caller below claim-identities
+      // without `claims`.
       const {
         podHold: _podHold,
         priority: _priority,
@@ -4547,6 +4554,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         tasks: _tasks,
         pullRequests: _pullRequests,
         phaseEntryRole: _phaseEntryRole,
+        claims: _claims,
         ...kept
       } = issue;
       const narrowed: Record<string, unknown> = { ...kept };

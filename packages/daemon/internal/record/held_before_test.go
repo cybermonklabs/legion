@@ -10,7 +10,8 @@ import (
 // row's empty word among them — stand before it nowhere. A reorder of HeldReasons moves that
 // answer, so it fails here rather than passing silently. What `why` does with those words is
 // stated by its sentence table (the projection's heldSentences), whose own test holds the table
-// to this answer.
+// to this answer. root_merge_read stands first of the words the switch reads, before
+// tree_closed; awaiting_children stands between root_awaiting_person and design_gate.
 func TestTheHeldWordsThatTakeTheBlockedArmAreTheOnesTheLadderReadsBeforeTheLinks(t *testing.T) {
 	var before []HeldReason
 	for _, word := range HeldReasons {
@@ -18,7 +19,8 @@ func TestTheHeldWordsThatTakeTheBlockedArmAreTheOnesTheLadderReadsBeforeTheLinks
 			before = append(before, word)
 		}
 	}
-	want := []HeldReason{HeldTakingIn, HeldAwaitingPlan, HeldTreeClosed, HeldTreeParked, HeldLabelOff, HeldAncestry, HeldRootAwaitingPerson, HeldAwaitingChildren, HeldDesignGate}
+	want := []HeldReason{HeldTakingIn, HeldAwaitingPlan, HeldRootMergeRead, HeldTreeClosed, HeldTreeParked, HeldLabelOff, HeldAncestry,
+		HeldRootAwaitingPerson, HeldAwaitingChildren, HeldDesignGate}
 	if !slices.Equal(before, want) {
 		t.Errorf("the words HeldBefore reads before dispatch_blocker = %v, want %v", before, want)
 	}
