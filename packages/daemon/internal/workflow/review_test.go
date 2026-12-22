@@ -1200,6 +1200,10 @@ func TestAReviewerCanApproveAgainAfterADismissal(t *testing.T) {
 	}
 }
 
+// The reviewer's row holds an approval recorded before reviews carried an id (the pull request's
+// newest seen review is 10). GitHub's dismissal of a newer review (6214393395) reaches the record
+// before its submission, so it stands for that submission: it writes no decision and clears the
+// older approval. Its replay brings the old approval back no more than the first delivery did.
 func TestADismissalReplayCannotReassignAnOldApproval(t *testing.T) {
 	t.Parallel()
 	apply, decision, dismissed := dismissalRound(t, true)
@@ -1209,8 +1213,8 @@ func TestADismissalReplayCannotReassignAnOldApproval(t *testing.T) {
 	}
 	for i := 1; i <= 2; i++ {
 		apply(dismissed)
-		if got := decision(); got != "approved" {
-			t.Fatalf("review decision after delivery %d of another review's dismissal = %q; want approved", i, got)
+		if got := decision(); got != "" {
+			t.Fatalf("review decision after delivery %d of a newer review's dismissal = %q; want none", i, got)
 		}
 	}
 }

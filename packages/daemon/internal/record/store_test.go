@@ -700,6 +700,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		DismissedReviewIDs: []int64{4409, 4410},
 		ReviewApplied:      ReviewOrder{ID: 4412, SubmittedAt: updatedAt.Add(-time.Hour)},
 		ReviewAppliedHead:  "a0b1c2",
+		ReviewFences:       map[string]ReviewOrder{"f0e1d2": {ID: 4413, SubmittedAt: updatedAt.Add(-30 * time.Minute)}},
 		DirectReview: &DirectReview{Order: ReviewOrder{ID: 4411, SubmittedAt: updatedAt.Add(-2 * time.Hour)}, Head: "b1c2d3",
 			Decision: &ReviewDecision{State: "approved", Body: "ship it", Head: "b1c2d3", Person: true, ReviewID: 4411}},
 		// The moment of the last read that answered is read back as it was written, so the column
@@ -1293,6 +1294,7 @@ func samePullRequest(got, want PullRequest) bool {
 		reflect.DeepEqual(got.DismissedReviewIDs, want.DismissedReviewIDs) &&
 		got.ReviewApplied.ID == want.ReviewApplied.ID && got.ReviewApplied.SubmittedAt.Equal(want.ReviewApplied.SubmittedAt) &&
 		got.ReviewAppliedHead == want.ReviewAppliedHead && reflect.DeepEqual(got.DirectReview, want.DirectReview) &&
+		sameFences(got.ReviewFences, want.ReviewFences) &&
 		reflect.DeepEqual(got.SettledHeads, want.SettledHeads)
 }
 
@@ -4724,4 +4726,16 @@ func TestIssueReadsPendingMergeReadBesideRunningSteps(t *testing.T) {
 			t.Fatalf("after cancelling, issue = %+v, want no wait and unchanged running steps", cleared)
 		}
 	})
+}
+
+func sameFences(got, want map[string]ReviewOrder) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for head, order := range want {
+		if g, ok := got[head]; !ok || g.ID != order.ID || !g.SubmittedAt.Equal(order.SubmittedAt) {
+			return false
+		}
+	}
+	return true
 }

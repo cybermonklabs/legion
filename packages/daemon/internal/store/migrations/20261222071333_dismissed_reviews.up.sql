@@ -10,4 +10,5 @@ alter table pull_requests add column dismissed_review_ids bigint[] not null defa
   add column review_applied bigint not null default 0,
   add column review_applied_at timestamptz not null default '0001-01-01 00:00:00+00',
   add column review_applied_head text not null default '',
-  add column direct_review jsonb;
+  add column direct_review jsonb,
+  add column review_fences jsonb;

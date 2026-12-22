@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -1100,8 +1101,18 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if strings.EqualFold(fact.State, "dismissed") {
-		return intake.Result{}, e.dismissReview(ctx, tx, s, pr, reviewer, pulls, fact)
+	dismissal := strings.EqualFold(fact.State, "dismissed")
+	if dismissal {
+		if err := e.dismissReview(ctx, tx, s, pr, reviewer, pulls, fact); err != nil {
+			return intake.Result{}, err
+		}
+		// A dismissal delivered before its submission names GitHub's newest review of pr where it is
+		// newer than every review the record took, so it goes on as that submission, dismissed: it
+		// decides nothing and clears the older decisions it is newer than, and no move between the
+		// two takes an older review in its place. Its submission is then not fresh (reviewFresh).
+		if fact.ID == 0 || (e.cfg.CommentReviews && e.byReviewApp(fact.Author)) || !reviewFresh(*pr, fact) {
+			return intake.Result{}, nil
+		}
 	}
 	// The reviewer's entry is its run's, the run of its step where the task stands (entryRunOn).
 	entry, err := e.entryRunOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
@@ -1131,7 +1142,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 		before, by = round{}, byAnswer
 	}
 	state := strings.ToLower(fact.State)
-	decides := fact.Decides()
+	decides := fact.Decides() || dismissal
 	// A review written while the next round waits for its agent is consumed, so ending that wait
 	// cannot let the review decide a later round. Entry and time fences read the stored run.
 	if decides {
@@ -1266,6 +1277,9 @@ func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, p
 	// (applyDirectReview). A review with no id is ordered by when it is processed (reviewFresh), so it
 	// is never fenced and moves no mark.
 	newer := func(target *record.PullRequest) bool {
+		if fence, ok := target.ReviewFences[head]; ok && order.ID != 0 && !order.After(fence) {
+			return false
+		}
 		prior := target.ReviewApplied
 		left := target.ReviewAppliedHead != "" && target.ReviewAppliedHead != target.HeadSHA && head == target.HeadSHA
 		return order.ID == 0 || left || prior.ID == 0 && prior.SubmittedAt.IsZero() || order.After(prior)
@@ -1289,13 +1303,13 @@ func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, p
 			if own == nil {
 				return false, fmt.Errorf("review target %s is not recorded", prName(pulls.own.Repo, pulls.own.Number))
 			}
-			own.ReviewApplied, own.ReviewAppliedHead = order, head
+			applyOrder(own, order, head)
 			if err := e.putPullRequest(ctx, tx, *own); err != nil {
 				return false, err
 			}
 			pulls.own = own
 		} else {
-			pr.ReviewApplied, pr.ReviewAppliedHead = order, ""
+			applyOrder(pr, order, "")
 			sourceChanged = true
 		}
 	}
@@ -1317,7 +1331,7 @@ func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, p
 			copied = head
 		}
 		if order.ID != 0 {
-			whole.ReviewApplied, whole.ReviewAppliedHead = order, copied
+			applyOrder(whole, order, copied)
 		}
 		whole.ReviewDecision = nil
 		if decision != nil {
@@ -1450,16 +1464,16 @@ func takeBackPushedDecision(pr *record.PullRequest) {
 }
 
 // applyDirectReview applies pr's newest review of its own (record.PullRequest.DirectReview) once a
-// push brings pr to the head that review is of, where all that held the review back is a review
-// copied from another pull request at a head pr has now left (decideEach): nothing applied since is
-// of this head, so GitHub counts the review for pr. It writes the review's decision, none for one
-// GitHub dismissed, and orders later reviews of pr after it, as the review's submission would have
-// on arrival. A review submitted before the reviewer's entry was raised (earlierRound's clock), and
-// one reaching a round that does not stand, apply nothing. It says whether it applied the review.
+// push or a reopen brings pr to the head that review is of, where all that held the review back is
+// a review copied from another pull request at a head pr has now left (keptReviewAt): nothing
+// applied since is of this head, so GitHub counts the review for pr. It writes the review's
+// decision, none for one GitHub dismissed, and orders later reviews of pr after it, as the review's
+// submission would have on arrival. A review submitted before the reviewer's entry was raised
+// (earlierRound's clock), and one reaching a round that does not stand, apply nothing. It says
+// whether it applied the review.
 func (e *Engine) applyDirectReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) (bool, error) {
 	kept := pr.DirectReview
-	if kept == nil || kept.Head != pr.HeadSHA || pr.ReviewAppliedHead == "" || pr.ReviewAppliedHead == pr.HeadSHA ||
-		!s.reviewRoundStands() || s.walk.Wait == record.StepWaitVerifying {
+	if !keptReviewAt(*pr) || !s.reviewRoundStands() || s.walk.Wait == record.StepWaitVerifying {
 		return false, nil
 	}
 	entry, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
@@ -1496,8 +1510,39 @@ func (e *Engine) applyDirectReview(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	default:
 		return false, nil
 	}
-	pr.ReviewApplied, pr.ReviewAppliedHead = kept.Order, ""
+	applyOrder(pr, kept.Order, "")
 	return true, e.putPullRequest(ctx, tx, *pr)
+}
+
+// keptReviewAt is whether pr stands at the head of its newest review of its own
+// (record.PullRequest.DirectReview), that review is still the newest of pr the record saw
+// (ReviewSeen: a newer one a round did not take, in a verifying wait say, is GitHub's newest), and
+// all that holds it back is a copied review of a head pr has left, with no copied review of its own
+// head newer than it (ReviewFences).
+func keptReviewAt(pr record.PullRequest) bool {
+	kept := pr.DirectReview
+	if kept == nil || kept.Head != pr.HeadSHA || kept.Order.ID != pr.ReviewSeen.ID || pr.ReviewAppliedHead == "" || pr.ReviewAppliedHead == pr.HeadSHA {
+		return false
+	}
+	fence, fenced := pr.ReviewFences[kept.Head]
+	return !fenced || kept.Order.After(fence)
+}
+
+// applyOrder makes order, a review of copiedAt copied from another pull request ("" for a review of
+// target's own), target's ReviewApplied. Where order is not newer than the copied review it
+// replaces, that review goes on holding back target's older reviews of its head (ReviewFences).
+func applyOrder(target *record.PullRequest, order record.ReviewOrder, copiedAt string) {
+	if at, prior := target.ReviewAppliedHead, target.ReviewApplied; at != "" && !order.After(prior) {
+		if fence, ok := target.ReviewFences[at]; !ok || prior.After(fence) {
+			fences := maps.Clone(target.ReviewFences)
+			if fences == nil {
+				fences = map[string]record.ReviewOrder{}
+			}
+			fences[at] = prior
+			target.ReviewFences = fences
+		}
+	}
+	target.ReviewApplied, target.ReviewAppliedHead = order, copiedAt
 }
 
 // reviewedCommitStays is why review, a deciding review of the reviewer's own (byReviewer) that its
@@ -1600,6 +1645,7 @@ const (
 	byMergeState       = "GitHub's merge state for the head"
 	byMerge            = "the pull request's merge"
 	byMergeStateUnread = "a read of GitHub's merge state for the head that failed"
+	byReopen           = "the pull request's reopen"
 )
 
 // mergeStateUnread rechecks an approved round's merge-state deadline after a failed GitHub

@@ -144,8 +144,9 @@ type PullRequest struct {
 	// a new generation deletes a record that is not open.
 	ReviewSeen ReviewOrder
 	// DismissedReviewIDs holds the GitHub id of each review of this pull request that GitHub
-	// dismissed, whether its submission arrived before or after the dismissal. A dismissal alone
-	// cannot advance ReviewSeen because it does not establish that the submission could decide.
+	// dismissed, whether its submission arrived before or after the dismissal. A dismissal advances
+	// ReviewSeen only where the review it names could decide the round (workflow's review), as its
+	// submission would.
 	DismissedReviewIDs []int64
 	// ReviewApplied is the latest review applied to this target, including one from a pull request
 	// sharing its head. It outlives the decision so a late submission cannot revive an older verdict.
@@ -154,6 +155,10 @@ type PullRequest struct {
 	// another pull request at that head, and empty for a review submitted on this one: a copied
 	// review holds back no review of the head this pull request has moved to.
 	ReviewAppliedHead string
+	// ReviewFences is, for each head a copied review (ReviewAppliedHead) stood at when an older
+	// review took ReviewApplied's place, the newest such copied review: it still holds back this
+	// pull request's older reviews of that head once ReviewApplied names another review.
+	ReviewFences map[string]ReviewOrder
 	// DirectReview is the newest review submitted on this pull request itself. A copied review
 	// (ReviewAppliedHead) can hold it back while this pull request stands at another head; a push
 	// that then brings this pull request to the head the review is of applies it (workflow's

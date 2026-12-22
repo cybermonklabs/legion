@@ -2005,11 +2005,13 @@ func resolveReviewPermission(ctx context.Context, spec ConsumerSpec, fact Fact) 
 // ResolveAuthorCanWrite fills review's AuthorCanWrite from permission, the daemon's reader of the
 // author's repository permission, for a webhook's review (resolveReviewPermission) and the daemon's
 // own read of a pull request's reviews alike, so the workflow's DecidesRound judges both on the same
-// answer. Only a review that decides (Decides) and names its author is looked up: a comment decides
-// nothing whoever writes it, so it costs no GitHub call. No reader (a test, or a daemon without one)
-// leaves AuthorCanWrite false. A failed read is returned with the review unchanged.
+// answer. Only a review that decides (Decides), or GitHub's dismissal of one, and that names its
+// author is looked up: a comment decides nothing whoever writes it, so it costs no GitHub call, and
+// a dismissal delivered before its submission decides in its place (workflow's review). No reader
+// (a test, or a daemon without one) leaves AuthorCanWrite false. A failed read is returned with the
+// review unchanged.
 func ResolveAuthorCanWrite(ctx context.Context, review PullRequestReview, permission func(context.Context, PullRequestReview) (bool, error)) (PullRequestReview, error) {
-	if permission == nil || review.Author == "" || !review.Decides() {
+	if permission == nil || review.Author == "" || !review.Decides() && !strings.EqualFold(review.State, "dismissed") {
 		return review, nil
 	}
 	canWrite, err := permission(ctx, review)

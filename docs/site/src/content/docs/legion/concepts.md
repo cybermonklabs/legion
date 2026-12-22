@@ -683,15 +683,16 @@ Legion uses GitHub's own review mechanisms rather than labels:
   submission time, then by review ID. A review that also decides another pull request at the same
   head holds back that pull request's older reviews of that head, also after the pull request moves
   on, but not a review of the head it moved to. A review submitted on a pull request at a head the
-  record does not hold yet, which such a review held back, decides the pull request when a push
-  brings it to that head. If GitHub dismisses a review, the dismissal clears the decision that
-  review wrote, and an older review does not take its place, even if the dismissal arrives before
-  the submission: a submission that arrives after its own dismissal writes no decision, and clears
-  the older decisions it is newer than. A later review can decide the round again. While the step
-  waits for attestation, a dismissed approval goes at once, so the task does not go on to its merge
-  on it; a dismissed request for changes stays so the reviewer can still hand off the request that
-  sent the inputs back, and is cleared when the step leaves that wait: at its next join's end, at a
-  stop, or at a move to verifying.
+  record does not hold yet, which such a review held back, decides the pull request when a push or a
+  reopen brings it to that head, unless the daemon has since heard of a newer review of that pull
+  request. If GitHub dismisses a review, the dismissal clears the decision that review wrote, and an
+  older review does not take its place, even if the dismissal arrives before the submission: a
+  dismissal that arrives first acts at once as the dismissed submission would, writing no decision
+  and clearing the older decisions it is newer than. A later review can decide the round again.
+  While the step waits for attestation, a dismissed approval goes at once, so the task does not go
+  on to its merge on it; a dismissed request for changes stays so the reviewer can still hand off
+  the request that sent the inputs back, and is cleared when the step leaves that wait: at its next
+  join's end, at a stop, or at a move to verifying.
   A review submitted while no round is open (the work is being implemented or tested) decides no
   later round if its webhook arrives before that round opens. One it first hears of later can
   still decide it, as a webhook delivered late can. A review the review App submitted is the reviewer's

@@ -427,7 +427,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		carried := classify.Reopen(*recorded, fact.HeadSHA)
 		pr.Repo, pr.HeadSHA, pr.ReviewSeen = recorded.Repo, carried.HeadSHA, recorded.ReviewSeen
 		pr.DismissedReviewIDs = carried.DismissedReviewIDs
-		pr.ReviewApplied, pr.ReviewAppliedHead, pr.DirectReview = carried.ReviewApplied, carried.ReviewAppliedHead, carried.DirectReview
+		pr.ReviewApplied, pr.ReviewAppliedHead, pr.ReviewFences, pr.DirectReview = carried.ReviewApplied, carried.ReviewAppliedHead, carried.ReviewFences, carried.DirectReview
 		pr.Pushes, pr.Moves, pr.Run, pr.SettledHeads = carried.Pushes, carried.Moves, carried.Run, carried.SettledHeads
 		if notice := recorded.ConflictNotice; notice != nil && notice.Delivered && notice.Head == pr.HeadSHA {
 			pr.ConflictNotice = notice
@@ -487,6 +487,13 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		}
 		if err := e.askAtReopen(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
+		}
+		// A reopen that brings the pull request to the head of a review submitted on it, which a
+		// copied review held back, applies that review as a push to that head would (reaskRound).
+		if keptReviewAt(pr) {
+			if err := e.reaskRound(ctx, tx, s, &pr, *recorded, byReopen); err != nil {
+				return intake.Result{}, err
+			}
 		}
 	}
 	kind := "opened"
@@ -804,13 +811,13 @@ func (e *Engine) writeDraft(ctx context.Context, tx pgx.Tx, repo string, number 
 // the fact's summary. pr is the pull request as the fact left it, and prior is the pull request as
 // the fact found it. A task whose review round is not open has no round to re-ask.
 // Inside settleRoundsAfter, the baseline is the round as the whole batch found it
-// (heldBatch.priors), so deduplication does not depend on observation order. A push applies the
-// review of pr's new head that a copied review held back (applyDirectReview) after the baseline is
-// read, so the round is told against the round the push found; it applies it also while a hold
-// keeps the round from being re-asked, as a review delivered during the hold would decide it.
+// (heldBatch.priors), so deduplication does not depend on observation order. A push or a reopen
+// applies the review of pr's new head that a copied review held back (applyDirectReview) after the
+// baseline is read, so the round is told against the round the fact found; it applies it also while
+// a hold keeps the round from being re-asked, as a review delivered during the hold would decide it.
 func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest, by string) error {
 	if !s.reviewRoundOpen() {
-		if by == byPush {
+		if by == byPush || by == byReopen {
 			_, err := e.applyDirectReview(ctx, tx, s, pr)
 			return err
 		}
@@ -840,7 +847,7 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 		before = e.reviewRound(s.roundAt(), reviewer, found)
 	}
 	applied := false
-	if by == byPush {
+	if by == byPush || by == byReopen {
 		var err error
 		if applied, err = e.applyDirectReview(ctx, tx, s, pr); err != nil {
 			return err
