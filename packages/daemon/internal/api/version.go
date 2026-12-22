@@ -1095,9 +1095,9 @@ const DaemonAPIFirstFloor = 293
 // then cuts to its caller. It is always a number and never null, 0 when the lane has nothing
 // left, which is every moment outside a wave; on a daemon that can relaunch onto no plugin at
 // all it stands at what that lane cannot act on, beside the Error line such a daemon already
-// writes for each of those claims. `wakesWaiting` alone could not say it: the lane now holds at
-// most one minute of the pacing at a time (`supervise.RefreshGate`), so its waiting wakes are
-// what it has been admitted, never what it has left — at the INFRA wave of 2026-11-10 one
+// writes for each of those claims. `wakesWaiting` alone could not say it: the lane then held at
+// most one minute of the pacing at a time (its refresh gate, since deleted), so its waiting wakes
+// were what it had been admitted, never what it had left — at the INFRA wave of 2026-11-10 one
 // reading counted 395 live processes on the old contract against about 600 of the lane's wakes,
 // and nothing in the body reconciled them. A strict reader before 73 refuses a state carrying
 // the key, 0 as surely as a number, so for the one window the pairing leaves open — a pod of the

@@ -83,6 +83,22 @@ func TestMarkedWorkUsesItsOwnPluginContractFloor(t *testing.T) {
 				return
 			}
 			if !tc.installs {
+				// The machine kept the task owed because this process cannot run it, and said so
+				// for this delivery (supervise.PluginContractUnavailable.Delivery): the outbox takes
+				// that as the start done and finishes the row (keptPluginBlockedTask), rather than
+				// retrying a start the claim already holds.
+				testwait.Eventually(t, "the outbox finishing the start whose task the machine kept owed", func() bool {
+					var left int
+					var lastError string
+					if err := r.pool.QueryRow(t.Context(), `select count(*), coalesce(max(last_error), '') from outbox
+						where issue = $1 and kind = $2`, issue, string(record.OutboxKindSupervise)).Scan(&left, &lastError); err != nil {
+						t.Fatalf("read the outbox's start rows of %s: %v", issue, err)
+					}
+					if lastError != "" {
+						t.Fatalf("the outbox retried the start whose task the machine kept owed: %s", lastError)
+					}
+					return left == 0
+				})
 				r.restart()
 				if after := readOwed(); after.ID != owed.ID {
 					t.Fatalf("the daemon's restart replaced the owed delivery %s with %s", owed.ID, after.ID)

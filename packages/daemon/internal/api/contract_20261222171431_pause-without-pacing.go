@@ -8,7 +8,7 @@ package api
 // the pacing off, where it loaded 8, so the settings of `GET /legion/v1/state` read
 // `worker_wakes_per_minute: 0` for such a file. `worker_wake_burst` keeps its default of 1. No
 // key, request or answer changes its shape, and no code is added or removed, so DaemonAPIFloor
-// does not move: a plugin below this entry reads both answers and the settings as it did.
+// does not move: a plugin below this entry reads the pause's answer and the settings as it did.
 const pauseWithoutPacingContract = 20261222171431
 
 func init() {
