@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    `legionStateMessage`: a change event's change may name the field `designGate`, one step's
+    design-gate answer, `open` or `closed`, or null where the issue holds no gate row of the step.
+    Such a change names that step as `step`, one of `DESIGN_GATE_STEPS`, and a change of any other
+    field names no step.
+time: 2026-12-17T07:39:27Z
+custom:
+    Issue: LINUX-2194
