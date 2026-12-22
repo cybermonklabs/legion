@@ -78,6 +78,42 @@ func TestPlanTaskAttestsMigrationKeepsTheOldImplementationInputs(t *testing.T) {
 	}
 }
 
+func TestThePlanTaskAttestsWayBackWaitsForFrozenAttempts(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, planTaskAttestsVersion)
+	execAll(t, st,
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ('LEGION-208', 'LEGION-208', 'LEGION', 'Test the integration', 'testing', 1, 'in_progress', 'A', 1)`,
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ('LEGION-208', 1, 1, 'owner', 'integration-plan', 'owner', now())`,
+		`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, state, running_kind, position) values
+			('LEGION-208', 1, 'a', 1, 'Build A.', '{}', null, 'done', 'step', 1),
+			('LEGION-208', 1, 'b', 1, 'Build B.', '{}', null, 'done', 'step', 1),
+			('LEGION-208', 1, 'c', 1, 'Test A with B.', '{a,b}', '{a,b}', 'running', 'step', 1)`,
+		`insert into plan_steps (issue, generation, task, position, role, type) values
+			('LEGION-208', 1, 'a', 1, 'implementer', 'implementation'),
+			('LEGION-208', 1, 'b', 1, 'implementer', 'implementation'),
+			('LEGION-208', 1, 'c', 1, 'tester', 'testing')`,
+		`update plan_tasks set attempt_attests = '{a}' where task = 'c'`)
+
+	back := wayBackOf(t, planTaskAttestsVersion, "explicit attests")
+	var pgErr *pgconn.PgError
+	if err := runWayBack(t, st, back); !errors.As(err, &pgErr) || pgErr.Code != "P0001" ||
+		pgErr.Message != "finish or cancel attempts whose attestation targets change on rollback" {
+		t.Fatalf("the way back returned %v while c still attests only a, want an attempt refusal", err)
+	}
+	execAll(t, st, `update plan_tasks set state = 'done' where task = 'c'`)
+	if err := runWayBack(t, st, back); err != nil {
+		t.Fatalf("the way back refused a finished attempt: %v", err)
+	}
+	const column = `select count(*)::text from information_schema.columns
+		where table_schema = current_schema() and table_name = 'plan_tasks' and column_name = 'attempt_attests'`
+	if got := rowsAsText(t, st, column); !slices.Equal(got, []string{"0"}) {
+		t.Fatalf("frozen-target columns after the way back = %q, want none", got)
+	}
+}
+
 func TestThePlanTaskAttestsWayBackComparesEffectiveTargets(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)

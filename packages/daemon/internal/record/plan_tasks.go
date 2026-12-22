@@ -228,10 +228,11 @@ func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) erro
 // the ones of the join that follows. Every move and every stop of the task ends the wait and keeps
 // the attempt (MoveTask, StopTask); SetStepWait with StepWaitNone ends it where the join ends. A
 // task that is not running and a task the plan does not hold are refused, naming it.
+// The new attempt reads the plan's current attests list.
 func (s *Postgres) WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time) (int, error) {
 	describe := fmt.Sprintf("write that the step of task %s of %s at generation %d waits for its join", task, issue, generation)
 	var attempt int
-	err := tx.QueryRow(ctx, `update plan_tasks set step_wait = $4, step_wait_since = $5, join_attempt = join_attempt + 1
+	err := tx.QueryRow(ctx, `update plan_tasks set step_wait = $4, step_wait_since = $5, join_attempt = join_attempt + 1, attempt_attests = null
 		where issue = $1 and generation = $2 and task = $3 and state = 'running' returning join_attempt`,
 		issue, int64(generation), task, string(StepWaitJoin), at).Scan(&attempt)
 	if errors.Is(err, pgx.ErrNoRows) {

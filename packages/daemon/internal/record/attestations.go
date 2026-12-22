@@ -68,7 +68,7 @@ func (p *StoredPlan) AttestationTargets(task PlanTask) []string {
 	if first == 0 {
 		return nil
 	}
-	return p.attestationTargets(task, own)
+	return p.attestationTargets(task.Task, own, task.AttestsForAttempt())
 }
 
 // Prefer attesters after implementation. Without one, the earlier steps can attest listed
@@ -89,8 +89,8 @@ func attestationWindow(steps []PlanStep) (first int, own bool) {
 	return first, false
 }
 
-func (p *StoredPlan) attestationTargets(task PlanTask, implementing bool) []string {
-	return attesttarget.Direct(task.Task, implementing, task.Attests, func(id string) bool {
+func (p *StoredPlan) attestationTargets(task string, implementing bool, targets []string) []string {
+	return attesttarget.Direct(task, implementing, targets, func(id string) bool {
 		_, known := p.TaskOf(id)
 		return known && p.Implements(id)
 	})
@@ -102,6 +102,14 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
 	}
+	row, ok := p.TaskOf(task)
+	if !ok {
+		return nil
+	}
+	return p.attestedInputs(task, position, row.AttestsForAttempt())
+}
+
+func (p *StoredPlan) attestedInputs(task string, position int, targets []string) []string {
 	step, ok := StepAt(p.Steps[task], TaskPlace{Kind: PlaceStep, Position: position})
 	if !ok || !AttestingStep(step) {
 		return nil
@@ -110,18 +118,11 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if position < first {
 		return nil
 	}
-	row, ok := p.TaskOf(task)
-	if !ok {
-		return nil
-	}
-	return p.attestationTargets(row, own)
+	return p.attestationTargets(task, own, targets)
 }
 
-// PlanAttesters is, for each task of p, the steps whose attested inputs hold it (AttestedInputs,
-// the engine's own rule, asked of each step of each task), each its task and place, in the plan's
-// order of tasks and steps: what Dispatch's check of a pull request requires attested of the task
-// (PlanRecordTask.Attesters). Every task of p is a key, so a task no step attests has [] (none
-// required), which is every task of a run whose task attestations are off. A nil plan answers nil.
+// PlanAttesters names the steps of the published plan, not the snapshot private to a running
+// attempt. Every task is a key, with [] where the plan requires no attesters.
 func (p *StoredPlan) PlanAttesters() map[string][]PlanAttester {
 	if p == nil {
 		return nil
@@ -130,9 +131,12 @@ func (p *StoredPlan) PlanAttesters() map[string][]PlanAttester {
 	for _, task := range p.Tasks {
 		attesters[task.Task] = []PlanAttester{}
 	}
+	if !p.TaskAttestations {
+		return attesters
+	}
 	for _, task := range p.Tasks {
 		for _, step := range p.Steps[task.Task] {
-			for _, id := range p.AttestedInputs(task.Task, step.Position) {
+			for _, id := range p.attestedInputs(task.Task, step.Position, task.Attests) {
 				attesters[id] = append(attesters[id], PlanAttester{Task: task.Task, Place: step.Position})
 			}
 		}

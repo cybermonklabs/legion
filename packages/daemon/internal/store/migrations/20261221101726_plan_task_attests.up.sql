@@ -14,6 +14,26 @@
 -- begin;
 -- do $$ begin
 --   if exists (select 1 from information_schema.columns where table_schema = current_schema()
+--       and table_name = 'plan_tasks' and column_name = 'attempt_attests') then
+--     if exists (
+--       select 1 from plan_tasks selected
+--       join issues i on i.key = selected.issue and i.generation = selected.generation
+--       where selected.state in ('running', 'held', 'passed')
+--         and selected.attempt_attests is not null
+--         and exists (
+--           select 1 from unnest(selected.attempt_attests || coalesce(selected.attests, '{}')) named(task)
+--           where (named.task = any(selected.attempt_attests)) <> (named.task = any(coalesce(selected.attests, '{}')))
+--             and named.task <> selected.task
+--             and exists (
+--               select 1 from plan_steps s where s.issue = selected.issue and s.generation = selected.generation
+--                 and s.task = named.task and s.type = 'implementation'
+--             )
+--         )
+--     ) then
+--       raise exception 'finish or cancel attempts whose attestation targets change on rollback';
+--     end if;
+--   end if;
+--   if exists (select 1 from information_schema.columns where table_schema = current_schema()
 --       and table_name = 'plan_tasks' and column_name = 'attests') then
 --     if exists (
 --       select 1 from plan_tasks selected
@@ -80,12 +100,14 @@
 -- end $$;
 -- alter table plan_tasks
 --   drop column if exists attests,
---   drop column if exists attests_from_needs;
+--   drop column if exists attests_from_needs,
+--   drop column if exists attempt_attests;
 -- delete from schema_version where version = 20261221101726;
 -- commit;
 alter table plan_tasks
   add column attests text[],
-  add column attests_from_needs boolean not null default false;
+  add column attests_from_needs boolean not null default false,
+  add column attempt_attests text[];
 
 -- UNION visits each input once, even where paths meet or a stored needs graph has a cycle.
 update plan_tasks selected
