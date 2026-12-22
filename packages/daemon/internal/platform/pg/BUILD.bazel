@@ -35,6 +35,7 @@ go_library(
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/store/storetext",
+        "//packages/daemon/internal/treelock",
         "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
