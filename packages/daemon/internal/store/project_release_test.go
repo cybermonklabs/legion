@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -49,7 +50,7 @@ func TestProjectReleaseClaimReadsRequireExclusive(t *testing.T) {
 	st := migratedStore(t)
 	const project = "legion"
 	live := seedProjectClaim(t, st, project, "LEGION-208", claim.RoleImplementer, supervise.StateWorking, "")
-	suspended := seedProjectClaim(t, st, project, "LEGION-209", claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByReleased)
+	suspended := seedProjectClaim(t, st, project, "LEGION-209", claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByProjectRelease)
 	for _, tc := range []struct {
 		name string
 		want claim.Token
@@ -64,7 +65,7 @@ func TestProjectReleaseClaimReadsRequireExclusive(t *testing.T) {
 			return tokens, err
 		}},
 		{"suspended claims", suspended, func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
-			claims, err := record.NewStore().SuspendedClaims(ctx, tx, project, supervise.SuspendedByReleased)
+			claims, err := record.NewStore().SuspendedClaims(ctx, tx, project, supervise.SuspendedByProjectRelease)
 			var tokens []claim.Token
 			for _, c := range claims {
 				tokens = append(tokens, c.Token)
@@ -75,7 +76,7 @@ func TestProjectReleaseClaimReadsRequireExclusive(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, scope := range []treelock.Scope{treelock.ForTrees("LEGION-208"), treelock.Exclusive()} {
 				ctx := heldForTest(t, t.Context())
-				tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+				tx, err := st.Pool().BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 				if err != nil {
 					t.Fatal(err)
 				}
