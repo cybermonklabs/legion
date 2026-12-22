@@ -72,14 +72,8 @@ jobs:
           set -euo pipefail
           scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
           base_tree=$scratch/base
-          cleanup() {
-            if [[ -d "$base_tree" ]]; then
-              (cd "$base_tree" && bazel clean --expunge --config=ci) || true
-              git worktree remove --force "$base_tree"
-            fi
-            rm -rf -- "$scratch"
-          }
-          trap cleanup EXIT
+          # The runner discards this worktree and its output base after the job.
+          # A batch query needs no server cleanup before the head build can start.
           selected="$RUNNER_TEMP/affected-targets.txt"
           if ! git cat-file -e "$LEGION_BASE_SHA:MODULE.bazel" ||
              [[ $(git show "$LEGION_BASE_SHA:.bazelversion") != "$(<.bazelversion)" ]]; then
@@ -89,6 +83,7 @@ jobs:
             git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
             bazel_bin=$(command -v bazel)
             bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
+              --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
               --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
             bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
               --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
