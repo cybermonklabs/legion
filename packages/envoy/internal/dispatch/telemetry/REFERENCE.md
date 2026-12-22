@@ -2212,6 +2212,26 @@ One row for each project and deploy, the row as its newest `deploy.written` left
 | `event_id` | `UInt64` | As `events.project_deploys`. |
 | `current` | `UInt8` | As `events.project_deploys`. |
 
+## GitHub's deliveries by kind and time
+
+Migration `20261222142340_github_deliveries_by_kind_time` gives `events.github_deliveries` a second order of its rows, the projection `by_kind_time`: every column, ordered by (`repository`, `kind`, `received_at`).
+A read of one kind of delivery over a window, such as the pull requests closed since a day, reads from it where it reads fewer granules than the table's own order, (`repository`, `fact_key`), through `events.github_deliveries_public` too; ClickHouse chooses (`optimize_use_projections`, on by default).
+`EXPLAIN indexes = 1, projections = 1` names the step that reads it, `ReadFromMergeTree (by_kind_time)`; on ClickHouse 26.8 `system.query_log`'s `projections` names no projection that a read through a view uses.
+The table's `deduplicate_merge_projection_mode` is `rebuild`: a ReplacingMergeTree takes a projection only with that setting, and a merge builds the merged part's projection again from the rows it keeps.
+The projection holds a second copy of each row: in the store's test of 160,000 deliveries with 1,000-byte bodies, the table took 11.2 MB on disk, 4.9 MB of it the projection's.
+
+A part inserted after the migration has the projection, and so does a part a merge writes. A part written before it has none, and a read reads that part in the table's own order; a part whose projection was written before a column was added to the table holds no file of that column, and a read of the column through the projection computes it from `payload`.
+After Dispatch has applied the migration, and every later migration that adds a column to the table, an agent builds the projection of those parts once, each a mutation that every replica runs:
+
+```sql
+ALTER TABLE events.github_deliveries CLEAR PROJECTION by_kind_time SETTINGS mutations_sync = 2;
+ALTER TABLE events.github_deliveries MATERIALIZE PROJECTION by_kind_time SETTINGS mutations_sync = 2;
+```
+
+`MATERIALIZE PROJECTION` alone builds it in each part that has none and leaves a part that has one as it is, so `CLEAR PROJECTION` goes first wherever the projection was added before a column; until `MATERIALIZE` ends, a read of a cleared part reads it in the table's own order and answers the same.
+In the store's test the two took 0.84 to 0.89 s for 160,000 rows, and `MATERIALIZE` alone 0.43 to 0.58 s.
+The table's size, which says how long they take, is `SELECT sum(rows), formatReadableSize(sum(bytes_on_disk)) FROM system.parts WHERE database = 'events' AND table = 'github_deliveries' AND active`, and each mutation's progress `SELECT command, parts_to_do, is_done, latest_fail_reason FROM system.mutations WHERE database = 'events' AND table = 'github_deliveries' AND NOT is_done`.
+
 ## Queries
 
 Each Dispatch event of an issue, in the order Dispatch wrote them, as `legion_reader` reads them:
