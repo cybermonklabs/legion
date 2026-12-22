@@ -5830,6 +5830,27 @@ function rowRect(page: Page, id: string): Promise<{ bottom: number; top: number 
   }, id);
 }
 
+/** Read the actionable row mark, not a checkbox implementation's hidden form input. */
+function inboxCheckboxRect(page: Page, id: string) {
+  return inboxRow(page, id)
+    .getByRole("checkbox")
+    .evaluate((element) => {
+      const { bottom, height } = element.getBoundingClientRect();
+      return { bottom, height };
+    });
+}
+
+async function expectInboxCheckboxCut(page: Page, id: string, edge: number, fraction: number) {
+  const mark = await inboxCheckboxRect(page, id);
+  const cut = mark.bottom - edge;
+  expect(cut, "the mark is partly outside the scrollport before the action").toBeGreaterThan(0);
+  expect(cut, "the mark is still partly visible before the action").toBeLessThan(mark.height);
+  expect(
+    Math.abs(cut - mark.height * fraction),
+    "the setup reached the requested cut"
+  ).toBeLessThanOrEqual(1);
+}
+
 // INFRA-3135, round 28 (the tester's), by the architect's ruling of 2026-11-25 05:3xZ (every
 // landing of the selection bar's return takes the least scroll to its nearest edge, and a landing
 // partly in sight is shown whole). Measured at 5a444912 in builds Job infra-3135-f8-h3-wwf5b and
@@ -5883,18 +5904,6 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
         top: Math.max(0, frame?.top ?? 0),
       };
     });
-  /** The rect of the checkbox of the Inbox row `id`. */
-  const checkboxRect = (id: string) =>
-    page.evaluate((id) => {
-      const own = document
-        .querySelector(`[data-inbox-row="${id}"] :is(input[type="checkbox"], [role="checkbox"])`)
-        ?.getBoundingClientRect();
-      return {
-        bottom: own?.bottom ?? Number.NaN,
-        height: own?.height ?? Number.NaN,
-        top: own?.top ?? Number.NaN,
-      };
-    }, id);
   const landings: { ok: boolean; text: string }[] = [];
   for (const size of [
     { height: 900, width: 1440 },
@@ -5909,15 +5918,18 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     const ids = await page
       .locator("[data-inbox-row]")
       .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-inbox-row") ?? ""));
-    const upper = ids[12] ?? "";
-    const lower = ids[13] ?? "";
-    const after = ids[14] ?? "";
+    // With 56 px compact rows the old desktop subject starts wholly above the edge even at
+    // scrollTop=0. Choose two rows later so the requested cut is physically reachable.
+    const index = size.width === 1440 ? 14 : 12;
+    const upper = ids[index] ?? "";
+    const lower = ids[index + 1] ?? "";
+    const after = ids[index + 2] ?? "";
     // The lower row first, so the row marked last is the upper one.
     for (const id of [lower, upper]) await inboxRow(page, id).getByRole("checkbox").first().check();
     await expect(bar).toBeVisible();
     // The upper row's checkbox is cut by 30% of its height at the bottom of the reader's sight.
     const view = await readerSight();
-    const own = await checkboxRect(upper);
+    const own = await inboxCheckboxRect(page, upper);
     const by = own.bottom - (view.bottom + own.height * 0.3);
     await page.evaluate((by) => {
       const box = document.querySelector<HTMLElement>('[data-testid="inbox-list"]');
@@ -5933,6 +5945,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     await settledScrollTop(page.getByTestId("inbox-list"));
     await nextFrames(page);
     const before = await readerSight();
+    await expectInboxCheckboxCut(page, upper, before.bottom, 0.3);
     const placed = await rowRect(page, upper);
     const cut = placed.bottom - before.bottom;
     await bar.getByRole("button", { name: /selected threads$/u }).focus();
@@ -6012,18 +6025,6 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
         top: Math.max(0, frame.top),
       };
     });
-  /** The rect of the checkbox of the Inbox row `id`. */
-  const checkboxRect = (id: string) =>
-    page.evaluate((id) => {
-      const own = document
-        .querySelector(`[data-inbox-row="${id}"] :is(input[type="checkbox"], [role="checkbox"])`)
-        ?.getBoundingClientRect();
-      return {
-        bottom: own?.bottom ?? Number.NaN,
-        height: own?.height ?? Number.NaN,
-        top: own?.top ?? Number.NaN,
-      };
-    }, id);
   await page.goto("/?group=none");
   await expect.poll(() => page.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(20);
   // The rows read once the poll above found the list drawn; they only name the rows marked and
@@ -6031,15 +6032,15 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
   const ids = await page
     .locator("[data-inbox-row]")
     .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-inbox-row") ?? ""));
-  const upper = ids[12] ?? "";
-  const lower = ids[13] ?? "";
-  const after = ids[14] ?? "";
+  const upper = ids[14] ?? "";
+  const lower = ids[15] ?? "";
+  const after = ids[16] ?? "";
   // The lower row first, so the row marked last is the upper one.
   for (const id of [lower, upper]) await inboxRow(page, id).getByRole("checkbox").first().check();
   await expect(bar).toBeVisible();
   // The upper row's checkbox is cut by 70% of its height at the bottom edge of the list's box.
   const view = await readerSight();
-  const own = await checkboxRect(upper);
+  const own = await inboxCheckboxRect(page, upper);
   await list.evaluate(
     (box, by) => box.scrollBy(0, by),
     own.bottom - (view.bottom + own.height * 0.7)
@@ -6047,6 +6048,7 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
   await settledScrollTop(list);
   await nextFrames(page);
   const before = await readerSight();
+  await expectInboxCheckboxCut(page, upper, before.bottom, 0.7);
   const placed = await rowRect(page, upper);
   const cut = placed.bottom - before.bottom;
   const trigger = listTrigger(bar, "Snooze selected asks");
@@ -6215,18 +6217,6 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
         top: Math.max(0, frame.top),
       };
     });
-  /** The rect of the checkbox of the Inbox row `id`. */
-  const checkboxRect = (id: string) =>
-    page.evaluate((id) => {
-      const own = document
-        .querySelector(`[data-inbox-row="${id}"] :is(input[type="checkbox"], [role="checkbox"])`)
-        ?.getBoundingClientRect();
-      return {
-        bottom: own?.bottom ?? Number.NaN,
-        height: own?.height ?? Number.NaN,
-        top: own?.top ?? Number.NaN,
-      };
-    }, id);
   await page.goto("/?group=none");
   await expect.poll(() => page.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(20);
   // The rows read once the poll above found the list drawn; they only name the rows marked and
@@ -6234,15 +6224,15 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
   const ids = await page
     .locator("[data-inbox-row]")
     .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-inbox-row") ?? ""));
-  const upper = ids[12] ?? "";
-  const lower = ids[13] ?? "";
-  const after = ids[14] ?? "";
+  const upper = ids[14] ?? "";
+  const lower = ids[15] ?? "";
+  const after = ids[16] ?? "";
   // The lower row first, so the row marked last is the upper one.
   for (const id of [lower, upper]) await inboxRow(page, id).getByRole("checkbox").first().check();
   await expect(bar).toBeVisible();
   // The upper row's checkbox is cut by 70% of its height at the bottom edge of the list's box.
   const view = await readerSight();
-  const own = await checkboxRect(upper);
+  const own = await inboxCheckboxRect(page, upper);
   await list.evaluate(
     (box, by) => box.scrollBy(0, by),
     own.bottom - (view.bottom + own.height * 0.7)
@@ -6250,6 +6240,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
   await settledScrollTop(list);
   await nextFrames(page);
   const before = await readerSight();
+  await expectInboxCheckboxCut(page, upper, before.bottom, 0.7);
   const placed = await rowRect(page, upper);
   const cut = placed.bottom - before.bottom;
   await bar.getByRole("button", { name: /selected threads$/u }).focus();
