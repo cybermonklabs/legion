@@ -1251,6 +1251,13 @@ def missingNotice (s : State) (r : Report) : Effect :=
     why := heldHeadWords s (Case.task s r) { Case.row s r with commit := r.commit, claim := r.claim }
       s.pullRequest r.gitHubUnread }
 
+private theorem heldWords_row_congr (issue task : String) (a b : Row) (pr : PullRequest)
+    (worker : String) (builtIn unread : Bool) (hrole : a.role = b.role) (hcommit : a.commit = b.commit) :
+    pullRequestAtAnotherHeadWords issue task a pr worker builtIn unread =
+      pullRequestAtAnotherHeadWords issue task b pr worker builtIn unread := by
+  unfold pullRequestAtAnotherHeadWords
+  rw [hrole, hcommit]
+
 theorem heldHeadWords_completed (s x : State) (t : Core.Time) (r : Report) (pr : PullRequest) :
     heldHeadWords x (Case.task s r) (completedRow s t r) pr r.gitHubUnread =
       heldHeadWords x (Case.task s r) { Case.row s r with commit := r.commit, claim := r.claim } pr r.gitHubUnread := by
@@ -1258,7 +1265,9 @@ theorem heldHeadWords_completed (s x : State) (t : Core.Time) (r : Report) (pr :
       (completedRow s t r).role = (Case.row s r).role := by
     unfold completedRow
     split <;> unfold ratedRow <;> split <;> exact ⟨rfl, rfl, rfl⟩
-  simp only [heldHeadWords, pullRequestAtAnotherHeadWords, fields.1, fields.2.1, fields.2.2]
+  unfold heldHeadWords
+  simp only [fields.2.1]
+  exact heldWords_row_congr _ _ _ _ _ _ _ _ fields.2.2 fields.1
 
 /-- The report_step effect of a report of a run a move already ended. -/
 def reportStepEffect (s : State) (t : Core.Time) (r : Report) : Effect :=
