@@ -245,7 +245,9 @@ func ReadyKey(issue string, r workflow.Ready) string {
 }
 
 // ReadyFirstStartKey is the key the first start of r on issue is applied under: the issue, the
-// generation and the task. It names the event for tracing alone (Core.Spent).
+// generation and the task. Every first start is at the task's first step (workflow.ReadyFirstStart
+// names no place), so a place would add nothing to the key. It names the event for tracing alone
+// (Core.Spent).
 func ReadyFirstStartKey(issue string, r workflow.ReadyFirstStart) string {
 	return fmt.Sprintf("ready-first-start:%s:%d:%s", issue, r.Generation, r.Task)
 }
