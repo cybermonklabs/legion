@@ -483,11 +483,15 @@ test("later Sends never drop a reservation whose positive receipt is still missi
   expect(userTurnState(file, await readUserTurnState(file)).receiptAttempts()).toEqual([])
 })
 
-// A reservation's late reason and owed handoff are its own. Once the bounded history has forgotten
-// a key whose reservation was confirmed or retired, a reservation of the key made again, as a
-// settled line of its Send makes one (`../src/user-turn-router`), states neither.
-for (const ended of ["confirmed", "retired"] as const) {
-  test(`a key reserved again after the bounded history forgot its ${ended} reservation carries no stale late-accept reason and no stale owed handoff`, async () => {
+// A reservation's late reason and owed handoff are its own. A reservation of the key made again,
+// as a settled line of its Send makes one (`../src/user-turn-router`), states neither: once the
+// bounded history has forgotten a key whose reservation was confirmed, which forgets both with it,
+// and once its reservation was retired, which forgets both at the retirement (`retireReservation`).
+for (const [ended, how] of [
+  ["confirmed", "the bounded history forgot its confirmed reservation"],
+  ["retired", "its reservation was retired, whose retirement forgets both"],
+] as const) {
+  test(`a key reserved again after ${how} carries no stale late-accept reason and no stale owed handoff`, async () => {
     const file = userTurnStateFile(commandState(), `reserved-again-${ended}`)
     const key = "again#1"
     await saveHistoryBeforeBound(file, key)
@@ -2054,6 +2058,7 @@ test("a withdrawal recorded before the attempt's reservation moves into the reco
       state: "withdrawn",
       withdrawal: { reason: "withdrawn by a stop of turn t1", recorded_at: recordedAt },
       posted: false,
+      rv: 1,
     },
   ])
   const resumed = userTurnState(file, onDisk, () => recordedAt)
@@ -2381,8 +2386,9 @@ test.each(DOWNGRADE_SAVES)(
 // A turn file an unreleased commit of this release wrote can hold what this one no longer makes: a
 // record resting on a row named by the message alone, a cannot-tell answer of a cause since
 // removed, and a key no reader has. Its start does not break: the row reads as words, as main's
-// rows do, the cause as a missing row, and the unknown key is ignored. Control: a schema that
-// refuses the unreleased naming and cause (`unreleased-fields-refused`).
+// rows do, the cause as a missing row, and the unknown key is ignored; saved with no `rv`, each
+// record reads as an earlier release's. Control: a schema that refuses the unreleased naming and
+// cause (`unreleased-fields-refused`).
 test("a turn file of an unreleased commit restores, its row named by the message read as words and its removed cause as a missing row", async () => {
   const file = userTurnStateFile(commandState(), "unreleased-file")
   await mkdir(dirname(file), { recursive: true })
@@ -2415,6 +2421,7 @@ test("a turn file of an unreleased commit restores, its row named by the message
     state: "row-by-words",
     row: "row-tagged",
     named: "words",
+    earlierRelease: true,
   })
   expect(state.record("unread#1")).toEqual({
     state: "cannot-tell",
@@ -2422,6 +2429,7 @@ test("a turn file of an unreleased commit restores, its row named by the message
     named: "words",
     cause: "missing",
     posted: true,
+    earlierRelease: true,
   })
   expect(state.deliveredRowLink("tagged")).toBe("words")
 })
@@ -2456,4 +2464,272 @@ test("a Stop's posted unknown mark of a restored reservation rests on its own ro
   expect(state.supersedable()).toEqual([PROJECTED])
   await state.recordNativeWrite(PROJECTED)
   expect(state.record(PROJECTED)).toMatchObject({ state: "written", row: PROJECTED_OWN_ROW })
+})
+
+/** The record of `key` as the turn file at `file` holds it now. */
+async function savedRecordOf(file: string, key: string) {
+  return (await readUserTurnState(file)).attempts?.find((attempt) => attempt.key === key)
+}
+
+// This release saves each record with `rv` 1: its handed save, as every save of it, is durable
+// before the write it permits, so a reserved record so marked was never handed over. An earlier
+// release saves none, and its handed save may not have been durable, so a reserved record it saved
+// shows no such thing. The restore reads the mark record by record, and later saves keep each as it
+// was read: this release's own steps on a record an earlier release saved leave it unmarked.
+// Controls: a save that drops the mark (`P2-save-drops-rv`), and a restore that reads every record
+// marked (`P2-restore-marks-all`).
+test("a file holding records with and without rv restores each by its own mark, and later saves keep each mark", async () => {
+  const file = userTurnStateFile(commandState(), "record-marks")
+  const keys = ["unmarked-reserved#1", "marked-reserved#1", "unmarked-handed#1", "marked-handed#1"]
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(
+    file,
+    `${JSON.stringify({
+      handled: keys,
+      commands: [],
+      rows: [],
+      receipt_states: keys.map((key) => [key, "reserved"]),
+      attempts: [
+        { key: "unmarked-reserved#1", state: "reserved" },
+        { key: "marked-reserved#1", state: "reserved", rv: 1 },
+        { key: "unmarked-handed#1", state: "handed" },
+        { key: "marked-handed#1", state: "handed", rv: 1 },
+      ],
+    })}\n`,
+  )
+  const state = userTurnState(file, await readUserTurnState(file))
+  expect(keys.map((key) => state.record(key)?.earlierRelease === true)).toEqual([
+    true,
+    false,
+    true,
+    false,
+  ])
+  await state.handOver("unmarked-reserved#1", 5_000)
+  await state.unhand("unmarked-reserved#1")
+  await state.handle("new#1")
+  const saved = await readUserTurnState(file)
+  expect(saved.attempts?.map(({ key, state: at, rv }) => [key, at, rv])).toEqual([
+    ["unmarked-reserved#1", "reserved", undefined],
+    ["marked-reserved#1", "reserved", 1],
+    ["unmarked-handed#1", "handed", undefined],
+    ["marked-handed#1", "handed", 1],
+    ["new#1", "reserved", 1],
+  ])
+  const restarted = userTurnState(file, saved)
+  expect([...keys, "new#1"].map((key) => restarted.record(key)?.earlierRelease === true)).toEqual([
+    true,
+    false,
+    true,
+    false,
+    false,
+  ])
+})
+
+// Every save of a record this release makes carries the mark, in the same save as the record and
+// whatever state it saves, so no state of it reads as an earlier release's after a restart.
+// Control: `P2-save-drops-rv`.
+const MARKED_SAVES: readonly (readonly [
+  string,
+  readonly (readonly [AttemptState, (state: RecordTurnState, key: string) => Promise<unknown>])[],
+])[] = [
+  [
+    "handed, refused, handed again, taken as a prompt, resting on a row of its words, answered cannot-tell",
+    [
+      ["reserved", (state, key) => state.handle(key)],
+      ["handed", (state, key) => state.handOver(key, 5_000)],
+      ["reserved", (state, key) => state.unhand(key)],
+      ["handed", (state, key) => state.handOver(key, 6_000)],
+      ["prompt-taken", (state, key) => state.promptTaken(key)],
+      ["row-by-words", (state, key) => state.delivered("row-words", "marked", "words", key)],
+      ["cannot-tell", (state, key) => state.oweCannotTell(key, "words")],
+      [
+        "cannot-tell",
+        (state, key) => state.answerPosted(key, { state: "cannot-tell", cause: "words" }),
+      ],
+    ],
+  ],
+  [
+    "resting on its own row, written, confirmed",
+    [
+      ["reserved", (state, key) => state.handle(key)],
+      ["row-by-identity", (state, key) => state.delivered("row-own", "marked", "identity", key)],
+      ["written", (state, key) => state.recordNativeWrite(key)],
+      ["confirmed", (state, key) => state.confirmReceipt(key)],
+    ],
+  ],
+  [
+    "withdrawn",
+    [
+      ["reserved", (state, key) => state.handle(key)],
+      ["withdrawn", (state, key) => state.withdraw(key, "")],
+    ],
+  ],
+]
+test.each(MARKED_SAVES)(
+  "each save of a record this release makes carries rv 1: %s",
+  async (_name, steps) => {
+    const file = userTurnStateFile(commandState(), "marked-saves")
+    const key = "marked#1"
+    const state = userTurnState(file, await readUserTurnState(file))
+    for (const [saved, step] of steps) {
+      await step(state, key)
+      await state.idle()
+      const record = await savedRecordOf(file, key)
+      expect([record?.state, record?.rv]).toEqual([saved, 1])
+    }
+  },
+)
+
+// A refusal that wrote nothing puts the record back to reserved. It keeps the person's wait start
+// and that the write was refused, also across a restart. Controls: an unhand that drops the wait
+// start (`P2-unhand-drops-since`), and one that leaves the write open (`P2-unhand-keeps-open`).
+test("a record a refusal unhands keeps its wait start and its refused write, also after a restart", async () => {
+  const file = userTurnStateFile(commandState(), "unhanded-since")
+  const key = "unhanded#1"
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle(key)
+  await state.handOver(key, 5_000)
+  expect(await savedRecordOf(file, key)).toMatchObject({ since: 5_000, wrote: "open" })
+  await state.unhand(key)
+  const unhanded = { state: "reserved", since: 5_000, wrote: "refused" } as const
+  expect(state.record(key)).toEqual(unhanded)
+  const saved = await readUserTurnState(file)
+  expect(saved.attempts?.find((attempt) => attempt.key === key)).toMatchObject(unhanded)
+  expect(userTurnState(file, saved).record(key)).toMatchObject(unhanded)
+})
+
+// A write a restart cut short may have written, as one that ended unanswered may: the restore reads
+// the write saved open as unknown. Neither a later refusal nor a later hand-over takes that back,
+// since the cut write may still have run. Control: a restore that keeps the write open
+// (`P2-restart-keeps-open`).
+test("a write a restart cut reads unknown, and a later refusal and hand-over keep it unknown", async () => {
+  const file = userTurnStateFile(commandState(), "cut-write")
+  const key = "cut#1"
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle(key)
+  await state.handOver(key, 5_000)
+  const restarted = userTurnState(file, await readUserTurnState(file))
+  expect(restarted.record(key)).toMatchObject({ state: "handed", since: 5_000, wrote: "unknown" })
+  await restarted.unhand(key)
+  expect(restarted.record(key)?.wrote).toBe("unknown")
+  await restarted.handOver(key, 9_000)
+  expect((await savedRecordOf(file, key))?.wrote).toBe("unknown")
+})
+
+// A write that ends unanswered while a Stop covers it may have written: the mark the cover becomes
+// saves the write unknown beside the person's wait start. Control: a cover's end that leaves the
+// write open (`P2-cover-keeps-open`).
+test("a write that ends unanswered under a Stop's cover leaves a mark whose write is unknown, beside its wait start", async () => {
+  const file = userTurnStateFile(commandState(), "covered-unanswered")
+  const key = "covered#1"
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle(key)
+  await state.handOver(key, 5_000)
+  await state.stopCovered([], [{ key, since: 5_000 }])
+  await state.coverUnanswered(key)
+  expect(await savedRecordOf(file, key)).toMatchObject({
+    state: "cannot-tell",
+    cause: "unknown",
+    posted: false,
+    since: 5_000,
+    wrote: "unknown",
+  })
+})
+
+// A record keeps the person's wait start and its write history while it may still become a
+// cannot-tell answer a host may still hold, or is one still owed: taken as a prompt, resting on a
+// row of its words, owed its cannot-tell answer. Once that answer posts, or once the Send rests on
+// its own row, which shows it ran, the record keeps neither. Control: a record taken as a prompt
+// that drops both (`P2-prompt-taken-drops-since`).
+test("a record keeps its wait start and write history until its answer posts or its own row decides it", async () => {
+  const file = userTurnStateFile(commandState(), "kept-since")
+  const [prompt, own] = ["prompt#1", "own#1"]
+  const state = userTurnState(file, await readUserTurnState(file))
+  for (const key of [prompt, own]) {
+    await state.handle(key)
+    await state.handOver(key, 5_000)
+  }
+  const kept = { since: 5_000, wrote: "open" } as const
+  await state.promptTaken(prompt)
+  expect(state.record(prompt)).toEqual({ state: "prompt-taken", ...kept })
+  await state.delivered("row-words", "prompt", "words", prompt)
+  expect(state.record(prompt)).toEqual({
+    state: "row-by-words",
+    row: "row-words",
+    named: "words",
+    ...kept,
+  })
+  await state.oweCannotTell(prompt, "words")
+  expect(await savedRecordOf(file, prompt)).toMatchObject({ state: "cannot-tell", ...kept })
+  await state.answerPosted(prompt, { state: "cannot-tell", cause: "words" })
+  expect(state.record(prompt)).toEqual({
+    state: "cannot-tell",
+    row: "row-words",
+    named: "words",
+    cause: "words",
+    posted: true,
+  })
+  await state.delivered("row-own", "own", "identity", own)
+  expect(state.record(own)).toEqual({ state: "row-by-identity", row: "row-own", named: "attempt" })
+})
+
+// A later build saves `failed` for a write the mod answered with a failure after which it may have
+// written. This release restores it as it is, and reads a history it does not know as `failed` too,
+// so such a file still restores. Control: a schema that refuses a history it does not know
+// (`P2-unknown-history-refused`).
+test("a saved write history of failed restores as it is, and one this release does not know reads as failed", async () => {
+  const file = userTurnStateFile(commandState(), "failed-history")
+  const keys = ["failed#1", "later#1"]
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(
+    file,
+    `${JSON.stringify({
+      handled: keys,
+      commands: [],
+      rows: [],
+      receipt_states: keys.map((key) => [key, "reserved"]),
+      attempts: [
+        { key: "failed#1", state: "handed", since: 5_000, wrote: "failed", rv: 1 },
+        { key: "later#1", state: "handed", since: 5_000, wrote: "a-later-history", rv: 1 },
+      ],
+    })}\n`,
+  )
+  const state = userTurnState(file, await readUserTurnState(file))
+  expect(keys.map((key) => state.record(key)?.wrote)).toEqual(["failed", "failed"])
+})
+
+// Beside a bridge that takes receipts the turn state keeps no record, so it keeps the person's wait
+// start of each reservation this process hands over beside its receipt, saved, and a restarted
+// process reads it while the reservation stays reserved; one confirmed since keeps none. Control: a
+// save that leaves the wait start out (`P2-receipts-since-unsaved`).
+test("beside a bridge that takes receipts, a reservation this process hands over keeps its wait start across a restart while it stays reserved", async () => {
+  const file = userTurnStateFile(commandState(), "receipts-handed-since")
+  const [held, confirmed] = ["held#1", "confirmed#1"]
+  const state = receiptState(file, await readUserTurnState(file))
+  await state.handle(held)
+  await state.handle(confirmed)
+  await state.handOver(held, 5_000)
+  await state.handOver(confirmed, 6_000)
+  expect([state.handedSince(held), state.handedSince(confirmed)]).toEqual([5_000, 6_000])
+  await state.confirmReceipt(confirmed)
+  const restarted = receiptState(file, await readUserTurnState(file))
+  expect([restarted.handedSince(held), restarted.handedSince(confirmed)]).toEqual([
+    5_000,
+    undefined,
+  ])
+})
+
+// The wait start is saved before the line goes out, so a hand-over whose save fails rejects and
+// keeps none: no line goes out of it.
+test("beside a bridge that takes receipts, a hand-over whose save fails rejects and keeps no wait start", async () => {
+  const file = userTurnStateFile(commandState(), "receipts-handed-since-unsaved")
+  const key = "unsaved#1"
+  const state = receiptState(file, await readUserTurnState(file))
+  await state.handle(key)
+  await withBlockedStateFile(file, async () => {
+    await expect(state.handOver(key, 5_000)).rejects.toThrow()
+    expect(state.handedSince(key)).toBeUndefined()
+  })
+  await state.handle("other#1")
+  expect(receiptState(file, await readUserTurnState(file)).handedSince(key)).toBeUndefined()
 })

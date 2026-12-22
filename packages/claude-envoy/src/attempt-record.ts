@@ -46,6 +46,19 @@ export type AttemptState = (typeof ATTEMPT_STATES)[number]
 export const ROW_NAMINGS = ["attempt", "words"] as const
 export type RowNaming = (typeof ROW_NAMINGS)[number]
 
+/** What the hosts answered of an attempt's writes so far, as its record saves it (`wrote`). None
+ *  while no write went out, and none on a record an earlier release saved, which says nothing of
+ *  its writes (`earlierRelease`).
+ *  - `open`: a write went out, saved before it, and no write may have written unseen.
+ *  - `refused`: the latest write was refused having written nothing, and no write may have written
+ *    unseen.
+ *  - `unknown`: a write may have written unseen: it ended unanswered, or a restart cut it short.
+ *  - `failed`: the mod answered a write with a failure after which it may have written.
+ *  No later write or refusal takes back `unknown` or `failed`, since the write they name may still
+ *  have run. */
+export const WRITE_HISTORIES = ["open", "refused", "unknown", "failed"] as const
+export type WriteHistory = (typeof WRITE_HISTORIES)[number]
+
 /** Why an attempt cannot be told. The frame waits on the three a recovery pass answers (`unsynced`,
  *  `conflict`, `unknown`) and posts the reply itself on the others.
  *  - `link`: a Send handed over with a held row's link, after a restart.
@@ -112,11 +125,17 @@ interface RecordFields {
   readonly receipt?: "written" | "confirmed"
   /** For `given-up`: the lasting drop its reply names. */
   readonly drop?: InboxDrop
-  /** For a Send this process saved `handed`, and a Stop's unknown mark made of one: when the
-   *  person's wait for it began (`waitStart`), in milliseconds since the epoch. The mark's
-   *  cannot-tell reply waits for the Send's bound from it where no bridge's answer can come
-   *  (`DecideInput.boundPending`). */
+  /** When the person's wait for the Send began (`waitStart`), in milliseconds since the epoch: saved
+   *  with the record `handed`, and kept while the record may still become a cannot-tell answer a
+   *  host may still hold, or is one still owed. The mark's cannot-tell reply waits for the Send's
+   *  bound from it where no bridge's answer can come (`DecideInput.boundPending`). */
   readonly since?: number
+  /** What the hosts answered of the Send's writes so far, kept as `since` is. */
+  readonly wrote?: WriteHistory
+  /** An earlier release saved the record, with no guarantee that its handed save was durable
+   *  before the write: a reserved record it saved does not show that the Send was never handed
+   *  over. This release saves every other record as one whose handed save was. */
+  readonly earlierRelease?: true
   /** For a Stop's unknown mark of a terminal Send that awaits a row of its words: the key those
    *  words are matched on, a SHA-256 digest (`wordsKey`, `./user-turn-router`) and never the words,
    *  so a restart can wait for that row again (`RecordTurnState.restoredWordWaits`). */

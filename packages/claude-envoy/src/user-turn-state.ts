@@ -35,12 +35,14 @@
 //     over again (`decide`). Such a link tags no row and is no take.
 //   - in a session that keeps records (`RecordTurnState`), one record per reserved attempt
 //     (`attempts`, `./attempt-record`): what it came to, and the row it rests on, each state saved
-//     before the step it allows. What a session whose Legion bridge takes receipts reads of them
-//     (`receipt_states`, `unknown_writes`, `given_up`, `take_confirmed`, `held_links`) is derived
-//     from these records at each save, and this session reads none of it back but the receipt
-//     states of a file that holds no records (`restoredRecords`) and the confirmed entries of
-//     `take_confirmed`: a confirmed record keeps no other sign that its Send ran, which its
-//     restore needs to record a take a process ended before recording (`confirmedWrites`).
+//     before the step it allows, and the guarantee its save gave (`rv`), so a restore tells a
+//     record an earlier release saved from one this release did, record by record. What a session
+//     whose Legion bridge takes receipts reads of them (`receipt_states`, `unknown_writes`,
+//     `given_up`, `take_confirmed`, `held_links`) is derived from these records at each save, and
+//     this session reads none of it back but the receipt states of a file that holds no records
+//     (`restoredRecords`) and the confirmed entries of `take_confirmed`: a confirmed record keeps
+//     no other sign that its Send ran, which its restore needs to record a take a process ended
+//     before recording (`confirmedWrites`).
 //   - native-write evidence for reservations whose receipt still needs confirmation. It is
 //     separate from the bounded row history, so pruning rows cannot force another host handoff.
 //     A restored plain reservation also counts as written where Claude Code's transcript, or a
@@ -91,6 +93,10 @@
 //     replica of an older build, also where the bridge asks for it after a restart, before any
 //     answer of the attempt says so again, and the Send waits for the record, up to a bound
 //     (`./user-turn-router`).
+//   - beside a Legion bridge that takes receipts (`ReceiptTurnState`), the person's wait start of
+//     each reservation this process handed over (`handed_since`), so a restarted server still has
+//     it while the reservation stays reserved, as a session that keeps records has it in the
+//     handed record (`AttemptRecord.since`).
 //   - the reservations accepted on a Legion bridge that takes receipts, or restored beside one
 //     (`leaveRowSyncToBridge`), whose bridge has not yet
 //     reported its durable take of their line (`take_pending`): their native write is recorded as
@@ -145,6 +151,7 @@ import {
   type RowNaming,
   supersedesCannotTell,
   type Withdrawal,
+  WRITE_HISTORIES,
 } from "./attempt-record"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { NativeRowSync, RowSyncFailure, RowSyncFailures } from "./claude-transcript"
@@ -207,9 +214,15 @@ const SavedWithdrawalSchema = z.object({
   unnamed: z.literal(true).optional(),
   after_write: z.literal(true).optional(),
 })
+/** The guarantee this release saves each record under (`rv`): the record's handed save, as every
+ *  save of it, was durable before the write it permits (`writeDurableStateFile`), so a reserved
+ *  record saved under it was never handed over. A later guarantee raises it. An earlier release
+ *  saves none (`AttemptRecord.earlierRelease`). */
+const RECORD_RV = 1
 /** One attempt's record (`./attempt-record`) as the file holds it. A naming or a cause this
  *  release no longer gives, as an unreleased build saved them, reads as words and as a row gone
- *  missing (`recordOf`), so the file still restores. */
+ *  missing (`recordOf`), so the file still restores; so does a write history this release does not
+ *  know, which reads as `failed`, the history no later write or refusal takes back. */
 const AttemptRecordSchema = z.object({
   key: z.string(),
   state: z.enum(ATTEMPT_STATES),
@@ -222,7 +235,9 @@ const AttemptRecordSchema = z.object({
   receipt: z.enum(["written", "confirmed"]).optional(),
   drop: z.enum(["hook", "prompt_check"]).optional(),
   since: z.number().optional(),
+  wrote: z.enum(WRITE_HISTORIES).catch("failed").optional(),
   words_digest: z.string().optional(),
+  rv: z.number().optional(),
 })
 const CommandReceiptSchema = z.enum(["queued", "started", "answered"])
 type CommandReceipt = z.infer<typeof CommandReceiptSchema> | "interrupted"
@@ -279,6 +294,12 @@ type ReceiptLifecycle = z.infer<typeof ReceiptLifecycleSchema>
  * has been; a reader of an earlier release ignores it and writes none, so after a rollback and an
  * upgrade back no saved line counts as held, and a frame's late accept states no hold until the
  * bridge holds a line again and a new span covers that frame's wait.
+ * `handed_since` names the wait start of each reservation a session whose bridge takes receipts
+ * handed over; a reader of an earlier release ignores it and writes none, so after a rollback and
+ * an upgrade back a restored reservation has no wait start.
+ * A record's `rv` and `wrote` are left out by a reader of an earlier release, whose next save drops
+ * them, so after a rollback and an upgrade back each record reads as an earlier release's
+ * (`AttemptRecord.earlierRelease`), which says nothing of its writes.
  * `late_accepts` names the reason each reservation's first accept stated for coming late, and
  * `handoff_pending` the reservations Dispatch answered with their handoff pending; a reader of an
  * earlier release ignores both and writes neither.
@@ -316,6 +337,9 @@ export const UserTurnStateSchema = z.object({
   inbox_held: z
     .object({ since: z.number(), lines: z.array(z.tuple([z.string(), z.string()])) })
     .optional(),
+  /** The person's wait start of each reservation this process handed over, while it stays
+   *  reserved (`ReceiptTurnState.handOver`), as `[attempt key, milliseconds since the epoch]`. */
+  handed_since: z.array(z.tuple([z.string(), z.number()])).optional(),
   /** The reason each reservation's first accept stated for coming late, as
    *  `[attempt key, reason]` (`UserTurnState.lateAccept`). */
   late_accepts: z.array(z.tuple([z.string(), z.string()])).optional(),
@@ -577,7 +601,8 @@ export interface TurnState {
   /** Turns the cover of the attempt `key` (`stopCovered`) into a Stop's unknown mark, with the wait
    *  start and the words digest the cover kept and resting on the row `row` names where the
    *  session knows its line's own row, in one save: its write ended with no answer of its host,
-   *  which may still hold it. Resolves once saved; a failed write leaves the mark in memory. */
+   *  which may still hold it, so where records are kept the record saves that write unknown.
+   *  Resolves once saved; a failed write leaves the mark in memory. */
   coverUnanswered(key: string, row?: string): Promise<void>
   /** Takes a guarded bridge's hold of the line of the reserved attempt `key` names
    *  (`InboxLegacyConflictError`): an earlier release's row or line of its message, written or
@@ -837,11 +862,13 @@ export interface RecordTurnState extends TurnState {
    *  that proves its write keeps no second. */
   takeAnswered(key: string): void
   /** Saves the record of the reserved attempt `key` as `handed`, with the person's wait start
-   *  `since` where the caller has it (`AttemptRecord.since`), before its hand-over. A save that
-   *  fails rejects and leaves the record reserved. */
+   *  `since` where the caller has it (`AttemptRecord.since`) and its write open
+   *  (`AttemptRecord.wrote`), before its hand-over. A save that fails rejects and leaves the record
+   *  reserved. */
   handOver(key: string, since?: number): Promise<void>
-  /** Saves the record of the handed attempt `key` as reserved again, its links dropped: its write
-   *  was refused and wrote nothing, so no host holds it. */
+  /** Saves the record of the handed attempt `key` as reserved again, its links dropped and its open
+   *  write refused, keeping the person's wait start: its write was refused and wrote nothing, so no
+   *  host holds it. */
   unhand(key: string): Promise<void>
   /** Saves the record of the handed attempt `key` as `prompt-taken`, before its frame's
    *  acknowledgement: the mod took the Send as a prompt. A save that fails rejects and keeps the
@@ -961,6 +988,16 @@ export interface ReceiptTurnState extends TurnState {
    *  (`InboxUnansweredError`): the bridge read the line and keeps it, so it may still hand it to
    *  Claude Code (`bridgeMayHold`). */
   lineUnanswered(key: string, since: number): void
+  /** Saves the person's wait start `since` of the reserved attempt `key` before its hand-over, so a
+   *  restarted process still has it while the reservation stays reserved (`handedSince`), as a
+   *  session that keeps records saves it in the handed record (`RecordTurnState.handOver`). The
+   *  latest hand-over's start stands, since the bridge counts a line's wait from the start that
+   *  line carries. A save that fails rejects and leaves the start as it was. */
+  handOver(key: string, since: number): Promise<void>
+  /** The person's wait start of the reserved attempt `key` names, as its latest hand-over by this
+   *  process or one before it saved it (`handOver`); undefined where none did, or once the
+   *  reservation is no longer reserved. */
+  handedSince(key: string): number | undefined
   /** The wait start of the reservation `key` names where a Stop left it unknown from a handed Send
    *  (`stopCovered`), from which its cannot-tell reply waits for its bound
    *  (`UNKNOWN_SEND_BOUND_MS`); undefined where it has none, as for a mark an older file saved. */
@@ -1171,7 +1208,9 @@ function savedRecord(key: string, record: AttemptRecord): z.infer<typeof Attempt
     ...(record.receipt === undefined ? {} : { receipt: record.receipt }),
     ...(record.drop === undefined ? {} : { drop: record.drop }),
     ...(record.since === undefined ? {} : { since: record.since }),
+    ...(record.wrote === undefined ? {} : { wrote: record.wrote }),
     ...(record.wordsDigest === undefined ? {} : { words_digest: record.wordsDigest }),
+    ...(record.earlierRelease === true ? {} : { rv: RECORD_RV }),
   }
 }
 
@@ -1179,7 +1218,9 @@ function savedRecord(key: string, record: AttemptRecord): z.infer<typeof Attempt
  *  restore read back from the file. A cannot-tell answer saved with no cause reads as `missing`, as
  *  one of a cause this release does not know does (`AttemptRecordSchema`). No release saves a
  *  give-up without the lasting drop its reply names, and one read so reads as the cannot-tell
- *  answer, which holds of any Send. */
+ *  answer, which holds of any Send. A write saved open was cut short by the restart that reads it,
+ *  so it may have written unseen, and a record saved under no guarantee this release gives is an
+ *  earlier release's. */
 function recordOf(saved: z.infer<typeof AttemptRecordSchema>): AttemptRecord {
   const { withdrawal } = saved
   const fields = {
@@ -1199,7 +1240,11 @@ function recordOf(saved: z.infer<typeof AttemptRecordSchema>): AttemptRecord {
         }),
     ...(saved.receipt === undefined ? {} : { receipt: saved.receipt }),
     ...(saved.since === undefined ? {} : { since: saved.since }),
+    ...(saved.wrote === undefined
+      ? {}
+      : { wrote: saved.wrote === "open" ? ("unknown" as const) : saved.wrote }),
     ...(saved.words_digest === undefined ? {} : { wordsDigest: saved.words_digest }),
+    ...((saved.rv ?? 0) >= RECORD_RV ? {} : { earlierRelease: true as const }),
   }
   if (saved.state === "given-up" && saved.drop !== undefined) {
     return { ...fields, state: "given-up", drop: saved.drop }
@@ -1471,15 +1516,22 @@ function recordTurnState(
         }),
   )
   /** Sets the record of `key`. A withdrawal no record held moves into it (`withdrawn`), as where
-   *  the attempt's reservation comes after its Stop. Only a handed record and a Stop's owed unknown
-   *  mark keep the person's wait start (`AttemptRecord.since`), and only that mark the digest of its
-   *  Send's words (`AttemptRecord.wordsDigest`): no other state reads either. */
+   *  the attempt's reservation comes after its Stop. Only a record that may still become a
+   *  cannot-tell answer a host may still hold, or is one still owed, keeps the person's wait start
+   *  and the write history (`AttemptRecord.since`, `wrote`): such an answer waits for the Send's
+   *  bound from that start, and whether an earlier write may have written decides what answers it.
+   *  A Send resting on its own row ran. Only a Stop's owed unknown mark keeps the digest of its
+   *  Send's words (`AttemptRecord.wordsDigest`). No other state reads them. */
   const setRecord = (key: string, given: AttemptRecord): void => {
     const pending = given.state !== "withdrawn" ? withdrawals.get(key) : undefined
     const moved = pending === undefined ? given : withdrawnRecord(given, pending)
-    const keepsSince = moved.state === "handed" || owedUnknownMark(moved)
-    const { since: _since, ...withoutSince } = moved
-    const timed: AttemptRecord = keepsSince || moved.since === undefined ? moved : withoutSince
+    const keepsBound =
+      moved.state === "cannot-tell"
+        ? moved.posted !== true
+        : awaitsAnswer(moved) && moved.state !== "row-by-identity"
+    const { since: _since, wrote: _wrote, ...unbound } = moved
+    const timed: AttemptRecord =
+      keepsBound || (moved.since === undefined && moved.wrote === undefined) ? moved : unbound
     const { wordsDigest: _words, ...withoutWords } = timed
     const record: AttemptRecord =
       owedUnknownMark(timed) || timed.wordsDigest === undefined ? timed : withoutWords
@@ -2580,6 +2632,8 @@ function recordTurnState(
       const words = coveredWords.get(key)
       covered.delete(key)
       coveredWords.delete(key)
+      const record = records.get(key)
+      if (record?.state === "handed") setRecord(key, { ...record, wrote: "unknown" })
       leaveUnknown(key, row, since, words)
       return write()
     },
@@ -2808,7 +2862,12 @@ function recordTurnState(
       const saving = transition(key, (record) => {
         if (record.state !== "reserved") return undefined
         moved = true
-        return { ...record, state: "handed", ...(since === undefined ? {} : { since }) }
+        return {
+          ...record,
+          state: "handed",
+          wrote: record.wrote === "unknown" || record.wrote === "failed" ? record.wrote : "open",
+          ...(since === undefined ? {} : { since }),
+        }
       })
       if (!moved) return saving
       handing.add(key)
@@ -2816,7 +2875,13 @@ function recordTurnState(
     },
     unhand: (key) =>
       transition(key, (record) =>
-        record.state === "handed" ? { ...withoutLinks(record), state: "reserved" } : undefined,
+        record.state === "handed"
+          ? {
+              ...withoutLinks(record),
+              state: "reserved",
+              ...(record.wrote === "open" ? { wrote: "refused" as const } : {}),
+            }
+          : undefined,
       ),
     promptTaken(key) {
       const record = records.get(key)
@@ -2930,6 +2995,9 @@ function receiptTurnState(
   /** The reservations whose line this process wrote on a connection that ended before the bridge
    *  answered it (`lineUnanswered`), each with its person's wait start. */
   const unanswered = new Map<string, number>()
+  /** The person's wait start of each reservation this process, or one before it, handed over
+   *  (`handOver`), saved while it stays reserved (`handed_since`). */
+  const handedWaitStarts = new Map<string, number>(restored.handed_since ?? [])
   /** The reservations counted written whose take the router has not been told of
    *  (`newWrittenEvidence`). */
   const newlyWritten = new Set<string>()
@@ -3177,13 +3245,15 @@ function receiptTurnState(
     if (withdrawals.get(key)?.afterWrite !== true) withdrawals.delete(key)
   }
   /** Forgets what the reservation of `key` stated beside its record (`lateAccepts`,
-   *  `handoffsOwed`) and its wait for the bridge's take (`takePending`) once that record is gone,
-   *  so a reservation of the key made again states neither and waits for a take only where its
-   *  own handling asks for one (`handleAwaitingTake`). */
+   *  `handoffsOwed`), its wait for the bridge's take (`takePending`) and its hand-over's wait start
+   *  (`handedWaitStarts`) once that record is gone, so a reservation of the key made again states
+   *  neither, waits for a take only where its own handling asks for one (`handleAwaitingTake`),
+   *  and has a wait start only once handed over again. */
   const forgetReservation = (key: string): void => {
     lateAccepts.delete(key)
     handoffsOwed.delete(key)
     takePending.delete(key)
+    handedWaitStarts.delete(key)
   }
   /** Drops the oldest confirmed receipts past the bound (`pruneSettled`), and with each the
    *  withdrawal of its attempt it settled (`retireSettledWithdrawal`) and what its reservation
@@ -3217,6 +3287,7 @@ function receiptTurnState(
     )
     const unknownWrites = [...stopUnknown].filter((key) => receipts.get(key) === "reserved")
     const unknownSinceSaved = [...unknownSince].filter(([key]) => unknownWrites.includes(key))
+    const handedSince = [...handedWaitStarts].filter(([key]) => receipts.get(key) === "reserved")
     const givenUpOwed = [...givenUp].filter(([key]) => owesGivenUp(key))
     const syncFailedKeys = [...syncFailed].filter((key) => receipts.get(key) === "reserved")
     const awaitingTake = [...takePending].filter(awaitsTake)
@@ -3247,6 +3318,7 @@ function receiptTurnState(
       ...(unknownWrites.length === 0 ? {} : { unknown_writes: unknownWrites }),
       ...(unknownSinceSaved.length === 0 ? {} : { unknown_since: unknownSinceSaved }),
       ...(covered.size === 0 ? {} : { stop_covered: [...covered] }),
+      ...(handedSince.length === 0 ? {} : { handed_since: handedSince }),
       ...(withdrawals.size === 0
         ? {}
         : {
@@ -3856,6 +3928,20 @@ function receiptTurnState(
     lineUnanswered(key, since) {
       rememberBoundedEntry(unanswered, key, since, HANDLED_ATTEMPTS_MAX)
     },
+    handOver(key, since) {
+      if (receipts.get(key) !== "reserved") return settled
+      const previous = handedWaitStarts.get(key)
+      rememberBoundedEntry(handedWaitStarts, key, since, HANDLED_ATTEMPTS_MAX)
+      return write().catch((error: unknown) => {
+        if (handedWaitStarts.get(key) === since) {
+          if (previous === undefined) handedWaitStarts.delete(key)
+          else handedWaitStarts.set(key, previous)
+        }
+        throw error
+      })
+    },
+    handedSince: (key) =>
+      receipts.get(key) === "reserved" ? handedWaitStarts.get(key) : undefined,
     unknownSince: (key) =>
       stopUnknown.has(key) && receipts.get(key) === "reserved" ? unknownSince.get(key) : undefined,
     unansweredCommands: () =>
