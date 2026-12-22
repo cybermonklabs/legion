@@ -24,6 +24,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -252,8 +253,9 @@ func (mount callerMount) valueCheck(reply callerReply) (callerValueCheck, bool) 
 // moved judges moved, what the request whose value check's vary changed was answered: a 2xx; or,
 // where check.ruleAfter and the table says the rule refuses the varied request in its late part
 // (callerRuleTable), the rule's own refusal, which the varied request sent again through the
-// route's own chain must get with the handler not run. It answers that answer in words, or what it
-// wants where it is neither.
+// route's own chain must get with the handler not run, and which, on a keyed write, names no key
+// and leaves no row under the key of either request (keyless). It answers that answer in words, or
+// what it wants where it is neither.
 func (v callerVary) moved(t *testing.T, check callerValueCheck, moved callerReply) (string, bool) {
 	t.Helper()
 	if moved.succeeded() {
@@ -273,9 +275,13 @@ func (v callerVary) moved(t *testing.T, check callerValueCheck, moved callerRepl
 	if moved.status != http.StatusForbidden || moved.code != name {
 		return wanted, false
 	}
-	reply, ran := v.w.probe(t, v.mount, v.kind.present(t, v.w, v.sent.send.rekeyed(), v.sent.target))
+	request := v.kind.present(t, v.w, v.sent.send.rekeyed(), v.sent.target)
+	reply, ran := v.w.probe(t, v.mount, request)
 	if ran > 0 || reply.status != moved.status || reply.code != name {
 		return fmt.Sprintf("%s, and through the route's own chain it was answered %s and ran the handler %d times", wanted, reply, ran), false
+	}
+	if keyedMethod(v.mount.route) && (!v.w.keyless(t, moved, v.sent.key) || !v.w.keyless(t, reply, request.Header.Get(contracts.IdempotencyKeyHeader))) {
+		return fmt.Sprintf("%s, naming no Idempotency-Key and leaving no row under the key its request sent; through the route's own chain it was answered %s", wanted, reply), false
 	}
 	return "the caller rule's own 403 " + name + " from its late part", true
 }
@@ -359,11 +365,13 @@ type callerVary struct {
 	sent  *callerSent
 }
 
-// callerSent is the request a vary sent, without its credential, or, where it sent none, unsent:
-// why the value could not be changed to one the check admits.
+// callerSent is the request a vary sent, without its credential, and the Idempotency-Key it sent as
+// its caller presented it, or, where it sent none, unsent: why the value could not be changed to
+// one the check admits.
 type callerSent struct {
 	send   callerSend
 	target callerTarget
+	key    string
 	unsent string
 }
 
@@ -382,15 +390,17 @@ func (v callerVary) fresh(t *testing.T) callerBuilt {
 	return callerVaryBuilds.requests[v.mount.name()](t, v.w, v.mount)(t)
 }
 
-// send sends send to the world's server as the kind of caller, keeps it as the one sent, and
-// answers what it answered. On a route whose body declares an actor, a bearer that proves no
+// send sends send under a key of its own to the world's server as the kind of caller, keeps what it
+// sent as the one sent, and answers what it answered. On a route whose body declares an actor, a bearer that proves no
 // session names the session it writes as (callerSend.bearerActor): the handler refuses one whose
 // body names none 400 ACTOR_KIND (requestWriter), which no value it varies could admit.
 func (v callerVary) send(t *testing.T, send callerSend, target callerTarget) callerReply {
 	t.Helper()
 	send.bearerActor = send.bearerActor || declaresActor(v.mount.route.Body)
-	*v.sent = callerSent{send: send, target: target}
-	return v.w.send(t, v.mount, v.kind.present(t, v.w, send.rekeyed(), target))
+	send = send.rekeyed()
+	request := v.kind.present(t, v.w, send, target)
+	*v.sent = callerSent{send: send, target: target, key: request.Header.Get(contracts.IdempotencyKeyHeader)}
+	return v.w.send(t, v.mount, request)
 }
 
 // declaresActor is whether body, as its route declares it, has an actor member, as the decoder
