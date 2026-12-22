@@ -67,6 +67,21 @@ test("loading: a used link shows its refusal and Sign in with a passkey", async 
   }
 });
 
+test("a superseded enrollment finish offers sign-in instead of retrying the spent link", async () => {
+  const page = renderSignInApp(address);
+  try {
+    page.finish.mockRejectedValueOnce(
+      new ApiError(409, { code: "SIGNIN_SUPERSEDED", error: "Session ended" })
+    );
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Create a passkey" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This enrollment link was used");
+    expect(screen.getByRole("link", { name: "Sign in with a passkey" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+  } finally {
+    page.dispose();
+  }
+});
+
 test.each([
   "INVITATION_EXPIRED",
   "INVITATION_UNKNOWN",

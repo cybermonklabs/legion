@@ -2,4 +2,4 @@ kind: Added
 body: Dispatch supports single-use passkey enrollment links for directly listed people without a Google account. The first passkey sign-in records a restricted member, and access to a passkey session is rechecked at least hourly. Link creation stays unavailable until restricted-member access is enabled.
 time: 2026-12-11T15:15:41.488929455Z
 custom:
-    Issue: pr8943
+    Issue: pr12330

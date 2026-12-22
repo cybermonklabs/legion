@@ -1,14 +1,15 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useState } from "react";
-import { api, apiErrorMessage } from "../../api/client";
+import { ApiError, api, apiErrorMessage } from "../../api/client";
 import { CopyButton } from "../../components/CopyButton";
 import { heldField } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { secondaryButtonCompact } from "../../theme/shell-classes";
-import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { settingsFieldLabel, settingsMonoInput } from "./classes";
 
+/** Groups the email input with Create, and the result with its expiry, Copy, and Close. */
 export function PasskeyLinkForm(): ReactNode {
   const queryClient = useQueryClient();
   const id = useId();
@@ -70,7 +71,14 @@ export function PasskeyLinkForm(): ReactNode {
           The server made the link but did not return it. Create a new link to replace it.
         </p>
       ) : link.isError ? (
-        <QueryError message={apiErrorMessage(link.error, "Could not make the passkey link.")} />
+        <QueryError
+          message={
+            stoppedNote(link, "the passkey link", "created") ??
+            (link.error instanceof ApiError && link.error.code === "RESTRICTED_MEMBER_UNAVAILABLE"
+              ? "Passkey links are not available until restricted member enrollment is enabled."
+              : apiErrorMessage(link.error, "Could not make the passkey link."))
+          }
+        />
       ) : null}
       {link.data == null ? null : (
         <div className="mt-4 min-w-0 space-y-3 [overflow-wrap:anywhere]" role="status">

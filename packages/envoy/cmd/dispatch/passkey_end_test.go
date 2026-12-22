@@ -39,14 +39,18 @@ func sweepEvery(interval time.Duration) map[string]string {
 
 func TestAWorkspaceAddressGetsNoPasskeyLink(t *testing.T) {
 	t.Parallel()
-	h := newPasskeyHarness(t)
-	h.createProject(t, "INVITED", passkeyAdmin)
-	const email = "listed@example.com"
-	h.invite(t, "INVITED", email)
-	answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPost, passkeyLinkPath(email), "{}", h.admin, "", uuid.NewString())
-	requirePasskeyStatus(t, answer, http.StatusConflict, "PASSKEY_LINK_WORKSPACE_EMAIL")
-	if links := h.count(t, "passkey_links", email); links != 0 {
-		t.Fatalf("the refusal wrote %d links, want none", links)
+	for _, flag := range []string{"", "1"} {
+		t.Run("links_available_"+flag, func(t *testing.T) {
+			h := newPasskeyHarnessWith(t, map[string]string{"DISPATCH_TEST_PASSKEY_LINKS_AVAILABLE": flag})
+			h.createProject(t, "INVITED", passkeyAdmin)
+			const email = "listed@example.com"
+			h.invite(t, "INVITED", email)
+			answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPost, passkeyLinkPath(email), "{}", h.admin, "", uuid.NewString())
+			requirePasskeyStatus(t, answer, http.StatusConflict, "PASSKEY_LINK_WORKSPACE_EMAIL")
+			if links := h.count(t, "passkey_links", email); links != 0 {
+				t.Fatalf("the refusal wrote %d links, want none", links)
+			}
+		})
 	}
 }
 
@@ -123,7 +127,7 @@ func TestRemovingThePersonFromTheListEndsTheirPasskeySessionWithinAnHour(t *test
 		_, session := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
 		generation := h.generation(t, email)
 		h.ageConfirmation(t, email, 2*time.Hour)
-		h.requireMember(t, session, email, "limited")
+		h.requireMember(t, session, email, "restricted")
 		h.requireRenewed(t, email)
 		if passkeys, got := h.count(t, "passkeys", email), h.generation(t, email); passkeys != 1 || got != generation {
 			t.Fatalf("the renewal left %d passkeys and generation %d, want the passkey and generation %d", passkeys, got, generation)
@@ -172,9 +176,9 @@ func TestRemovingThePersonFromTheListEndsTheirPasskeySessionWithinAnHour(t *test
 		h.ageConfirmation(t, email, 2*time.Hour)
 		lapsed := h.confirmedAt(t, email)
 		answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodGet, "/auth/whoami", "", session, "", "")
-		if answer.status < http.StatusInternalServerError || answer.code() == "EVENT_HEAD_UNAVAILABLE" || answer.code() == "EVENT_HEAD_READ_FAILED" {
-			t.Fatalf("whoami while the invitations cannot be read answered %s, want the identity's failure: no person served and none ended", answer)
-		}
+		requirePasskeyStatus(t, answer, http.StatusServiceUnavailable, "MEMBERSHIP_UNREADABLE")
+		answer = passkeyRequest(t, h.process, passkeyOrigin, http.MethodGet, "/api/v2/me", "", session, "", "")
+		requirePasskeyStatus(t, answer, http.StatusServiceUnavailable, "MEMBERSHIP_UNREADABLE")
 		h.awaitMaintenancePasses(t, 3)
 		passkeys, confirmed, got := h.count(t, "passkeys", email), h.confirmedAt(t, email), h.generation(t, email)
 		if passkeys != 1 || confirmed != lapsed || got != generation {
@@ -182,7 +186,7 @@ func TestRemovingThePersonFromTheListEndsTheirPasskeySessionWithinAnHour(t *test
 				passkeys, confirmed, lapsed, got, generation)
 		}
 		h.exec(t, `alter table project_access_unreadable rename to project_access`)
-		h.requireMember(t, session, email, "limited")
+		h.requireMember(t, session, email, "restricted")
 		h.requireRenewed(t, email)
 	})
 
@@ -301,7 +305,7 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 				}
 			})
 		}
-		h.requireMember(t, session, email, "limited")
+		h.requireMember(t, session, email, "restricted")
 		h.write(t, http.MethodDelete, passkeysPath(email), nil, http.StatusNoContent)
 		if passkeys := h.count(t, "passkeys", email); passkeys != 0 {
 			t.Fatalf("the admin's deletion left %d passkeys", passkeys)
@@ -337,8 +341,8 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 		invited(t, h, email)
 		device, enrolled := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
 		signedIn := h.login(t, device, passkeyOrigin)
-		h.requireMember(t, enrolled, email, "limited")
-		h.requireMember(t, signedIn, email, "limited")
+		h.requireMember(t, enrolled, email, "restricted")
+		h.requireMember(t, signedIn, email, "restricted")
 		generation := h.generation(t, email)
 		h.write(t, http.MethodDelete, passkeysPath(email), nil, http.StatusNoContent)
 		h.requireSessionEnded(t, enrolled)
@@ -360,8 +364,8 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 			t.Fatalf("the enrollment after the deletion excludes %v, want no passkey left to exclude", options.PublicKey.ExcludeCredentials)
 		}
 		found, session := h.enroll(t, email, link, passkeyOrigin)
-		h.requireMember(t, session, email, "limited")
-		h.requireMember(t, h.login(t, found, passkeyOrigin), email, "limited")
+		h.requireMember(t, session, email, "restricted")
+		h.requireMember(t, h.login(t, found, passkeyOrigin), email, "restricted")
 		begin, ceremony := beginPasskey(t, h.process, passkeyOrigin, "login", "{}")
 		requirePasskeyRefusal(t, finishPasskey(t, h.process, passkeyOrigin, "login", lost.assert(t, begin.body), ceremony),
 			http.StatusUnauthorized, "PASSKEY_UNKNOWN")

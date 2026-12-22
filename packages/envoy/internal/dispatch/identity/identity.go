@@ -193,9 +193,9 @@ const signInUnavailableMessage = "the sign-in issuer cannot be reached; try agai
 
 // Refusal is the code and message an Identity error, or a sign-in's, is refused with: 401
 // NO_IDENTITY for ErrNoIdentity; 503 SIGNIN_UNAVAILABLE for ErrSignInUnavailable (Membership: the
-// person stays signed in, and the first request after the issuer answers is served); and 500
-// IDENTITY_ERROR for anything else. The API's routes answer its NO_IDENTITY and
-// SIGNIN_UNAVAILABLE through their own error writer, in their version, and any other identity
+// person stays signed in); 503 MEMBERSHIP_UNREADABLE if the passkey listing cannot be
+// checked; and 500 IDENTITY_ERROR for anything else. The API answers the 401 and
+// 503 refusals through its own error writer, in its version, and any other identity
 // error as their 500 INTERNAL (writeAuthenticationError); WriteError answers each on the
 // /auth routes and the GitHub proxy, and a document socket answers SIGNIN_UNAVAILABLE through it
 // and every other identity error as a plain 401.
@@ -205,6 +205,8 @@ func Refusal(err error) (apicode.Code, string) {
 		return apicode.NoIdentity, "unauthorized"
 	case errors.Is(err, ErrSignInUnavailable):
 		return apicode.SigninUnavailable, signInUnavailableMessage
+	case errors.Is(err, ErrInvitationsUnreadable):
+		return apicode.MembershipUnreadable, ErrInvitationsUnreadable.Error()
 	}
 	return apicode.IdentityError, "identity resolution failed"
 }

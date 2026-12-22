@@ -65,6 +65,7 @@
       "INTERNAL": 500,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
+      "MEMBERSHIP_UNREADABLE": 503,
       "NOT_FOUND": 404,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,

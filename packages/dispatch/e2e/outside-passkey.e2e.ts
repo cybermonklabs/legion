@@ -47,10 +47,10 @@ async function expectRestrictedSession(page: Page, combined: boolean): Promise<v
     login: outsider,
     member_kind: "restricted",
   });
-  // E7 alone withholds the list. The combined release must return the exact list instead.
+  // Without filtered project reads, the server refuses the list instead of returning project data.
   if (!combined) {
     const projects = await page.request.get("/api/v1/projects", { maxRedirects: 0 });
-    expect(projects.status(), "E7 refuses this project read until the list is filtered").toBe(403);
+    expect(projects.status(), "an unfiltered project list is refused").toBe(403);
     expect(await projects.json()).toEqual({ code: "RESTRICTED_MEMBER", error: expect.any(String) });
     return;
   }
@@ -66,7 +66,7 @@ function passkeySignIn(page: Page) {
 }
 
 // Unset checks the shipped mint refusal. The two proof modes use test builds with minting enabled:
-// "1" keeps E7's project-read refusal, and "combined" requires the filtered project list.
+// "1" expects project reads to remain unavailable, and "combined" requires the filtered list.
 const proof = process.env.DISPATCH_E2E_OUTSIDE_PASSKEY;
 
 // SLOW(>=2s): a dedicated real Dispatch server migrates an empty database for the Chromium row.
@@ -77,7 +77,7 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
   test.skip(browserName !== "chromium", "the virtual authenticator requires Chromium");
   test.setTimeout(240_000);
   if (proof !== undefined && proof !== "1" && proof !== "combined")
-    throw new Error("DISPATCH_E2E_OUTSIDE_PASSKEY must be unset, 1 (E7 proof), or combined");
+    throw new Error("DISPATCH_E2E_OUTSIDE_PASSKEY must be unset, 1 (enrollment only), or combined");
   if (process.env.PLAYWRIGHT_BASE_URL) {
     if (proof !== undefined) throw new Error("the passkey proof requires its own local stack");
     test.skip(true, "needs local PostgreSQL for its own server");
@@ -172,7 +172,7 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
       });
 
       if (proof === undefined) {
-        await test.step("E7 refuses to mint even for the directly listed address", async () => {
+        await test.step("the default refuses a link for a listed address", async () => {
           const answer = await requestLink(outsider);
           expect(answer.status(), "mint before restricted-member access is available").toBe(409);
           const body = await answer.json();

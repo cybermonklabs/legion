@@ -142,9 +142,12 @@ This release refuses a valid mint with `409 RESTRICTED_MEMBER_UNAVAILABLE` while
 The link opens `/enroll` with a token in its fragment and expires after seven days.
 Only its hash is kept in `passkey_links`; a successful mint shows the link once.
 The browser enrolls a discoverable passkey on the origin it signs in to.
-The person's first passkey sign-in records them as restricted, and a later sign-in keeps their stored member kind.
+The person's first passkey enrollment sets their member kind to restricted even if they had a full member record.
+After enrollment, an administrator can make them full; later passkey sign-ins and enrollments keep their stored member kind.
+A person who owns a project or access group must transfer it before their first enrollment.
 Dispatch checks the listing again at least hourly while the passkey is in use.
 Deleting a person's passkeys as an administrator (`DELETE /api/v2/members/{email}/passkey-set`) ends their browser sessions when they held a passkey or confirmation.
+Deleting the passkeys does not revoke an unused enrollment link.
 
 `DISPATCH_INSECURE_COOKIE=1` omits the `Secure` attribute for local plain-HTTP testing.
 Do not use it on an HTTPS deployment.

@@ -30,6 +30,7 @@ var (
 	ErrWorkspaceAddress       = errors.New("a Workspace address signs in with Google alone")
 	ErrNotInvited             = errors.New("no project names this person directly")
 	ErrInvitationsUnreadable  = errors.New("project access could not be read")
+	ErrPasskeyMemberOwns      = errors.New("transfer the projects or access groups you own before enrolling a passkey")
 )
 
 // PasskeyCeremonyTimeout bounds both WebAuthn ceremonies and their signed cookies.

@@ -44,23 +44,53 @@ func TestTheFirstPasskeySignInWritesARestrictedMember(t *testing.T) {
 	}
 }
 
+func TestAFirstPasskeyEnrollmentRestrictsAnExistingFullMember(t *testing.T) {
+	t.Parallel()
+	h := newPasskeyHarness(t)
+	const email = "existing@outside.example"
+	h.createProject(t, "INVITED", passkeyAdmin)
+	h.invite(t, "INVITED", email)
+	h.exec(t, `insert into people (email) values ($1)`, email)
+	_, session := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
+	h.requireMember(t, session, email, "restricted")
+}
+
+func TestAProjectOwnerCannotEnrollTheirFirstPasskey(t *testing.T) {
+	t.Parallel()
+	h := newPasskeyHarness(t)
+	const email = "owner@outside.example"
+	h.exec(t, `insert into people (email) values ($1)`, email)
+	h.createProject(t, "INVITED", email)
+	h.invite(t, "INVITED", email)
+	link := h.makeLink(t, email, passkeyOrigin)
+	begin, ceremony := beginPasskey(t, h.process, passkeyOrigin, "register", enrollmentBody(t, link))
+	device := newVirtualAuthenticator(t, passkeyHost(passkeyOrigin), passkeyOrigin)
+	events := h.count(t, "events", "")
+	answer := finishPasskey(t, h.process, passkeyOrigin, "register", device.register(t, begin.body), ceremony)
+	requirePasskeyRefusal(t, answer, http.StatusConflict, "PASSKEY_MEMBER_OWNS")
+	if h.linkUsed(t, link) || h.count(t, "passkeys", email) != 0 ||
+		h.count(t, "passkey_accounts", email) != 0 || h.count(t, "user_sessions", email) != 0 ||
+		h.count(t, "events", "") != events {
+		t.Fatal("the refused enrollment spent the link or wrote enrollment data")
+	}
+	var kind string
+	if err := h.database.Pool.QueryRow(t.Context(), `select member_kind from people where email = $1`, email).Scan(&kind); err != nil || kind != "full" {
+		t.Fatalf("the refused enrollment changed the member kind to %q (error %v)", kind, err)
+	}
+}
+
 func TestAPasskeyKeepsTheKindAnAdminSet(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"full", "restricted"} {
-		t.Run(kind, func(t *testing.T) {
-			h := newPasskeyHarness(t)
-			const email = "known@outside.example"
-			h.createProject(t, "INVITED", passkeyAdmin)
-			h.invite(t, "INVITED", email)
-			h.exec(t, `insert into people (email, member_kind) values ($1, 'restricted')`, email)
-			if kind == "full" {
-				h.registerMember(t, email, "full")
-			}
-			device, enrolled := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
-			h.requireMember(t, enrolled, email, kind)
-			h.requireMember(t, h.login(t, device, passkeyOrigin), email, kind)
-		})
-	}
+	h := newPasskeyHarness(t)
+	const email = "known@outside.example"
+	h.createProject(t, "INVITED", passkeyAdmin)
+	h.invite(t, "INVITED", email)
+	device, enrolled := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
+	h.requireMember(t, enrolled, email, "restricted")
+	h.registerMember(t, email, "full")
+	h.requireMember(t, h.login(t, device, passkeyOrigin), email, "full")
+	_, reenrolled := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
+	h.requireMember(t, reenrolled, email, "full")
 }
 
 func TestAPasskeyLinkEnrollsTheInvitedEmail(t *testing.T) {
@@ -86,7 +116,7 @@ func TestAPasskeyLinkEnrollsTheInvitedEmail(t *testing.T) {
 		if passkeys, spent := h.count(t, "passkeys", email), h.linkUsed(t, link); passkeys != 1 || !spent {
 			t.Fatalf("the enrollment stored %d passkeys and spent the link=%t, want one passkey and the link spent", passkeys, spent)
 		}
-		h.requireMember(t, session, email, "limited")
+		h.requireMember(t, session, email, "restricted")
 
 		// A later link's begin keeps the person's user handle, excludes the passkey they hold, and
 		// writes nothing: its ceremony rides in its cookie.
@@ -131,8 +161,8 @@ func TestAPasskeyLinkEnrollsTheInvitedEmail(t *testing.T) {
 		h.invite(t, "INVITED", email)
 		device, enrolled := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
 		session := h.login(t, device, passkeyOrigin)
-		h.requireMember(t, session, email, "limited")
-		h.requireMember(t, enrolled, email, "limited")
+		h.requireMember(t, session, email, "restricted")
+		h.requireMember(t, enrolled, email, "restricted")
 		var used bool
 		if err := h.database.Pool.QueryRow(testwait.Context(t), `select last_used_at is not null from passkeys where credential_id = $1`,
 			device.id).Scan(&used); err != nil || !used || h.signCount(t, device) != int64(device.count) {
@@ -165,7 +195,7 @@ func TestAPasskeyLinkWorksOnce(t *testing.T) {
 	if len(credentials) != 1 || !bytes.Equal(credentials[0], device.id) {
 		t.Fatalf("the link enrolled %d credentials, want the first finish's alone", len(credentials))
 	}
-	h.requireMember(t, session, email, "limited")
+	h.requireMember(t, session, email, "restricted")
 }
 
 func TestAPasskeyLinkLapsesAfterSevenDays(t *testing.T) {
@@ -194,7 +224,7 @@ func TestAPasskeyLinkLapsesAfterSevenDays(t *testing.T) {
 			}
 			ended := h.databaseNow(t)
 			if begin.status == http.StatusOK && finish.status == http.StatusOK {
-				h.requireMember(t, passkeyCookie(t, finish, "dsession"), email, "limited")
+				h.requireMember(t, passkeyCookie(t, finish, "dsession"), email, "restricted")
 				if passkeys, spent := h.count(t, "passkeys", email), h.linkUsed(t, link); passkeys != 1 || !spent {
 					t.Fatalf("the enrollment stored %d passkeys and spent the link=%t, want one and spent", passkeys, spent)
 				}
@@ -256,9 +286,9 @@ func TestANewPasskeyLinkEndsTheEmailsUnusedLinks(t *testing.T) {
 		http.StatusNotFound, "INVITATION_UNKNOWN")
 	h.requireNothingEnrolled(t, email, ended)
 	_, session := h.enroll(t, email, newer, passkeyOrigin)
-	h.requireMember(t, session, email, "limited")
+	h.requireMember(t, session, email, "restricted")
 	_, othersSession := h.enroll(t, other, othersLink, passkeyOrigin)
-	h.requireMember(t, othersSession, other, "limited")
+	h.requireMember(t, othersSession, other, "restricted")
 }
 
 func TestAPasskeyLinkStopsOnceTheEmailIsNoLongerInvited(t *testing.T) {
@@ -501,14 +531,14 @@ func TestAPasskeyCeremonyIsTakenOnce(t *testing.T) {
 		answer := device.register(t, begin.body)
 		finished := finishPasskey(t, other, passkeyOrigin, "register", answer, ceremony)
 		requirePasskeyStatus(t, finished, http.StatusOK, "")
-		h.requireMember(t, passkeyCookie(t, finished, "dsession"), email, "limited")
+		h.requireMember(t, passkeyCookie(t, finished, "dsession"), email, "restricted")
 		requirePasskeyRefusal(t, finishPasskey(t, h.process, passkeyOrigin, "register", answer, ceremony), http.StatusBadRequest, "CEREMONY_EXPIRED")
 
 		begin, ceremony = beginPasskey(t, other, passkeyOrigin, "login", "{}")
 		answer = device.assert(t, begin.body)
 		finished = finishPasskey(t, h.process, passkeyOrigin, "login", answer, ceremony)
 		requirePasskeyStatus(t, finished, http.StatusOK, "")
-		h.requireMember(t, passkeyCookie(t, finished, "dsession"), email, "limited")
+		h.requireMember(t, passkeyCookie(t, finished, "dsession"), email, "restricted")
 		requirePasskeyRefusal(t, finishPasskey(t, other, passkeyOrigin, "login", answer, ceremony), http.StatusBadRequest, "CEREMONY_EXPIRED")
 	})
 }
@@ -566,7 +596,7 @@ func TestAPasskeyOfAnotherOriginIsRefused(t *testing.T) {
 		}
 		// enroll holds the register begin's relying party to the served address's host too.
 		device, _ := h.enroll(t, email, link, passkeyServedOrigin)
-		h.requireMember(t, h.login(t, device, passkeyServedOrigin), email, "limited")
+		h.requireMember(t, h.login(t, device, passkeyServedOrigin), email, "restricted")
 	})
 
 	t.Run("a_passkey_enrolled_at_the_canonical_address_is_refused_at_a_served_address", func(t *testing.T) {
@@ -627,7 +657,7 @@ func TestASignCountThatDidNotAdvanceIsRefused(t *testing.T) {
 			want := int64(row.stored)
 			if row.served {
 				requirePasskeyStatus(t, finish, http.StatusOK, "")
-				h.requireMember(t, passkeyCookie(t, finish, "dsession"), email, "limited")
+				h.requireMember(t, passkeyCookie(t, finish, "dsession"), email, "restricted")
 				want = int64(row.presented)
 			} else {
 				requirePasskeyRefusal(t, finish, http.StatusUnauthorized, "PASSKEY_SIGN_COUNT")
@@ -658,7 +688,7 @@ func TestAPasskeyWithoutUserVerificationIsRefused(t *testing.T) {
 			http.StatusBadRequest, "CEREMONY_EXPIRED")
 		h.requireNothingEnrolled(t, email, link)
 		_, session := h.enroll(t, email, link, passkeyOrigin)
-		h.requireMember(t, session, email, "limited")
+		h.requireMember(t, session, email, "restricted")
 	})
 
 	t.Run("sign-in", func(t *testing.T) {

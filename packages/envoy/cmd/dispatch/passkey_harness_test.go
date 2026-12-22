@@ -550,9 +550,6 @@ func (h *passkeyHarness) requireMember(t *testing.T, session *http.Cookie, email
 	if person.Login != email || person.Kind != "user" {
 		t.Fatalf("whoami = %+v, want user %s", person, email)
 	}
-	if kind == "limited" {
-		kind = "restricted"
-	}
 	var stored string
 	if err := h.database.Pool.QueryRow(testwait.Context(t), `select member_kind from people where email = $1`, email).Scan(&stored); err != nil || stored != kind {
 		t.Fatalf("member kind = %q (error %v), want %q", stored, err, kind)

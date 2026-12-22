@@ -2,4 +2,4 @@ kind: Added
 body: 'The Dispatch API contracts describe the four browser passkey ceremonies and two administrator endpoints for creating enrollment links and deleting passkeys.'
 time: 2026-12-11T15:15:47.409685398Z
 custom:
-    Issue: pr8943
+    Issue: pr12330

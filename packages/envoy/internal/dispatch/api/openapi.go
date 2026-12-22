@@ -975,7 +975,7 @@ var callerCodes = []apicode.Code{
 	apicode.BrokerTokenNotActive, apicode.BrokerTokenKeyMismatch, apicode.BrokerTokenProofInvalid,
 	apicode.BrokerTokenNotASession, apicode.BrokerTokenRateLimited, apicode.BrokerUnavailable,
 	apicode.ProofStoreUnavailable,
-	apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
+	apicode.NoIdentity, apicode.SigninUnavailable, apicode.MembershipUnreadable, apicode.IdentityError,
 }
 
 // openAPIOperationCodes are the refusal codes one /api/v2 route can answer, by name, each with its

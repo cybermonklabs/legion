@@ -23,6 +23,10 @@ func (i Invitations) SignInPasskey(ctx context.Context, email string, write func
 			if errors.As(err, &read) {
 				return fmt.Errorf("%w: %w", identity.ErrInvitationsUnreadable, err)
 			}
+			var owns *access.MemberOwns
+			if errors.As(err, &owns) {
+				return identity.ErrPasskeyMemberOwns
+			}
 			return err
 		}
 		if !listed {

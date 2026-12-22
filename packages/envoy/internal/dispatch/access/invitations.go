@@ -16,8 +16,8 @@ type InvitationReadError struct{ Err error }
 func (e *InvitationReadError) Error() string { return e.Err.Error() }
 func (e *InvitationReadError) Unwrap() error { return e.Err }
 
-// PrepareInvitedMember names the login in people and rechecks direct listing under its row lock.
-// The caller must roll back when listing is absent. A returning person keeps their member kind.
+// PrepareInvitedMember rechecks direct listing and settles the first passkey sign-in under the
+// person row's lock. The caller must roll back when listing is absent. Later sign-ins keep the kind.
 func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string) (bool, error) {
 	login := model.CanonicalLogin(email)
 	inserted, err := tx.Exec(ctx, `insert into people (email, member_kind) values ($1, $2)
@@ -25,18 +25,47 @@ func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string) (bool, e
 	if err != nil {
 		return false, fmt.Errorf("record an invited person: %w", err)
 	}
-	var held bool
-	if err := tx.QueryRow(ctx, `select true from people where email = $1 for update`, login).Scan(&held); err != nil {
+	isNew := inserted.RowsAffected() != 0
+	var hasAccount bool
+	var seen []string
+	if !isNew {
+		if err := tx.QueryRow(ctx, passkeyAccountExistsSQL, login).Scan(&hasAccount); err != nil {
+			return false, fmt.Errorf("read whether the passkey account exists: %w", err)
+		}
+		if !hasAccount {
+			seen, err = lockRestrictedMemberWrite(ctx, tx, login)
+			if err != nil {
+				return false, err
+			}
+		}
+	}
+	var kind model.MemberKind
+	if err := tx.QueryRow(ctx, `select member_kind from people where email = $1 for update`, login).Scan(&kind); err != nil {
 		return false, fmt.Errorf("lock an invited person: %w", err)
 	}
 	listed, err := Listed(ctx, tx, login)
 	if err != nil {
 		return false, &InvitationReadError{Err: err}
 	}
-	if listed && inserted.RowsAffected() != 0 {
-		if err := store.AnnounceAccessChange(ctx, tx); err != nil {
-			return false, err
+	if !listed {
+		return false, nil
+	}
+	if isNew {
+		return true, store.AnnounceAccessChange(ctx, tx)
+	}
+	if !hasAccount && kind == model.MemberFull {
+		// An enrollment could have finished while this transaction was waiting. Accounts
+		// persist even when all of their credentials are deleted.
+		if err := tx.QueryRow(ctx, passkeyAccountExistsSQL, login).Scan(&hasAccount); err != nil {
+			return false, fmt.Errorf("recheck whether the passkey account exists: %w", err)
+		}
+		if !hasAccount {
+			if _, err := writeLockedMemberKind(ctx, tx, login, kind, model.MemberRestricted, seen); err != nil {
+				return false, err
+			}
 		}
 	}
-	return listed, nil
+	return true, nil
 }
+
+const passkeyAccountExistsSQL = `select exists (select 1 from passkey_accounts where email = $1)`

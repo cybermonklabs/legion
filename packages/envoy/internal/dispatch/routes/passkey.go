@@ -50,7 +50,7 @@ var passkeyCeremonies = [...]struct {
 }
 
 // mountPasskeys mounts the ceremonies in every deployment. Their own gate serves only a
-// CookieIdentity deployment, before the former-address check, origin check and begin bound.
+// CookieIdentity deployment, before the former-address check, origin check and the per-address begin and finish bounds.
 func (r *router) mountPasskeys(mux api.RouteMux) {
 	for _, ceremony := range passkeyCeremonies {
 		ceremony.path.HandleFunc(mux, accesslog.HandlerFunc(ceremony.path.Pattern(), r.passkeyHere(ceremony.handler(r))))
@@ -235,6 +235,7 @@ var passkeyRefusals = []struct {
 	{store.ErrEnrollmentSuperseded, codeCeremonyExpired, http.StatusBadRequest},
 	{identity.ErrWorkspaceAddress, "WORKSPACE_ADDRESS", http.StatusForbidden},
 	{identity.ErrInvitationsUnreadable, "MEMBERSHIP_UNREADABLE", http.StatusServiceUnavailable},
+	{identity.ErrPasskeyMemberOwns, "PASSKEY_MEMBER_OWNS", http.StatusConflict},
 	{store.ErrPasskeyUnknown, "PASSKEY_UNKNOWN", http.StatusUnauthorized},
 	{store.ErrPasskeySignCount, "PASSKEY_SIGN_COUNT", http.StatusUnauthorized},
 	{identity.ErrPasskeyCeremonyExpired, codeCeremonyExpired, http.StatusBadRequest},

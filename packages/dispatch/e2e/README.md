@@ -203,6 +203,7 @@ Run `bun run e2e -- e2e/outside-passkey.e2e.ts --project=chromium --workers=1`.
 Without overrides it checks that the real server refuses both unlisted and listed addresses before minting a link.
 Set `DISPATCH_E2E_OUTSIDE_PASSKEY=1 DISPATCH_E2E_PASSKEY_LINKS_AVAILABLE=1` to exercise enrollment, one-time use and fresh passkey sign-in without changing the server's production settings.
 To check the refusal control, set only `DISPATCH_E2E_OUTSIDE_PASSKEY=1`; the same mint must fail at its expected `201`.
+On a build that also enables filtered project reads for restricted members, set `DISPATCH_E2E_OUTSIDE_PASSKEY=combined DISPATCH_E2E_PASSKEY_LINKS_AVAILABLE=1` to require that the API returns exactly the listed project.
 A run writes its traces and failure shots under `e2e/test-results` (`outputDir` in
 `e2e/playwright.config.ts`) and empties that directory when it starts, so a second run in the same
 checkout deletes the first one's: give each of two runs that share a checkout its own

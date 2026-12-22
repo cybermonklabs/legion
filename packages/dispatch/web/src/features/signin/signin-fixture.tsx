@@ -61,7 +61,7 @@ export function renderSignInApp(
     }),
     who: spyOn(api, "whoAmI").mockImplementation(async () => {
       if (!signedIn) throw new ApiError(401, { code: "NO_IDENTITY", error: "No session" });
-      return { event_head: "0", kind: "user", login: invited, member_kind: "limited" };
+      return { event_head: "0", kind: "user", login: invited, member_kind: "restricted" };
     }),
     issues: spyOn(api, "listIssues").mockResolvedValue([]),
     projects: spyOn(api, "listProjects").mockResolvedValue([]),

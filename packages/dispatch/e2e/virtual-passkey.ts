@@ -14,8 +14,7 @@ export interface VirtualPasskey {
  * ceremonies ask for (a discoverable credential, user verification required). Chromium alone has
  * the WebAuthn domain. The authenticator lives as long as the page does, so a ceremony in another
  * page of the same context needs one of its own. `outside-passkey.e2e.ts` and
- * `tools/capture-passkey-answers.ts` stand on it, and so does the outside driver
- * (`acceptance/outside-edge.ts`), which reads the passkey it made and adds it back later.
+ * `tools/capture-passkey-answers.ts` use it for browser passkey fixtures.
  */
 export async function addVirtualPasskey(page: Page): Promise<VirtualPasskey> {
   const cdp = await page.context().newCDPSession(page);

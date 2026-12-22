@@ -18,6 +18,10 @@ const refusals: Partial<Record<PasskeyRefusal, CeremonyRefusal>> = {
   },
   INVITATION_EXPIRED: { message: `This link has lapsed. ${newLink}`, retry: false },
   INVITATION_NOT_LISTED: { message: "This email is no longer invited.", retry: false },
+  PASSKEY_MEMBER_OWNS: {
+    message: "Transfer the projects or access groups you own before enrolling a passkey.",
+    retry: false,
+  },
   NOT_LISTED: {
     message: "This email is no longer invited. Its passkeys have been removed.",
     retry: false,
@@ -56,6 +60,13 @@ const refusals: Partial<Record<PasskeyRefusal, CeremonyRefusal>> = {
 /** Translate server refusals and browser failures without retaining a credential or link. */
 export function ceremonyRefusal(error: unknown, ceremony: "create" | "get"): CeremonyRefusal {
   if (error instanceof ApiError) {
+    if (ceremony === "create" && error.code === "SIGNIN_SUPERSEDED") {
+      return {
+        message: `This enrollment link was used. Sign in with your passkey. ${newLink}`,
+        retry: false,
+        signIn: true,
+      };
+    }
     const known = refusals[error.code as PasskeyRefusal];
     if (known !== undefined) return known;
     return {

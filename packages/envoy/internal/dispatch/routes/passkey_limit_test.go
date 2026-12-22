@@ -12,12 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// passkeyLimitOrigin is the canonical origin of the router the begin bound's rows send to.
+// passkeyLimitOrigin is the canonical origin of the router the begin and finish bounds' rows send to.
 const passkeyLimitOrigin = "http://dispatch.test"
 
-// TestPasskeyBeginsAnswer429PastTheirBound checks the per-address begin and finish bounds.
+// TestPasskeyBeginsAndFinishesHaveSeparatePerAddressBounds checks both sets of routes.
 // The clock advances only where the test releases one request's worth of capacity.
-func TestPasskeyBeginsAnswer429PastTheirBound(t *testing.T) {
+func TestPasskeyBeginsAndFinishesHaveSeparatePerAddressBounds(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	passkeys, err := identity.NewPasskeys([]string{passkeyLimitOrigin}, database.Pool, nil, nil)

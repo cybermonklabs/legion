@@ -16,6 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightOpenOnly,
 		Description: "Delete an email's passkeys as an administrator and clear its passkey confirmation. " +
 			"When either existed, end every browser session of the person in the same transaction. " +
+			"This does not revoke an unused enrollment link. " +
 			"Answers 204 even when the email holds none. Needs the person and approve scopes.",
 		Handler:  s.deletePasskeys,
 		Resource: "passkey-set", Kind: kindSingleton,

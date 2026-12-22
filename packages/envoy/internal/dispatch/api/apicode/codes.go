@@ -765,9 +765,10 @@ var (
 // resolve with (identity.Refusal): no person, a sign-in issuer that cannot be reached, and any
 // other failure of the identity itself.
 var (
-	NoIdentity        = both("NO_IDENTITY", http.StatusUnauthorized)
-	SigninUnavailable = both("SIGNIN_UNAVAILABLE", http.StatusServiceUnavailable)
-	IdentityError     = both("IDENTITY_ERROR", http.StatusInternalServerError)
+	NoIdentity           = both("NO_IDENTITY", http.StatusUnauthorized)
+	SigninUnavailable    = both("SIGNIN_UNAVAILABLE", http.StatusServiceUnavailable)
+	MembershipUnreadable = both("MEMBERSHIP_UNREADABLE", http.StatusServiceUnavailable)
+	IdentityError        = both("IDENTITY_ERROR", http.StatusInternalServerError)
 )
 
 // The router's codes, which it writes in front of the routes, /api/v2 and /api/v1 alike.

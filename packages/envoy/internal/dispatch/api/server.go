@@ -2607,7 +2607,7 @@ func actorWithOriginLineFeeds(supplied *model.Actor) *model.Actor {
 // so a service-account token's issuer outage (serviceTokenActor's OIDC_ISSUER_UNAVAILABLE) never
 // reads as the sign-in issuer's.
 func (s *server) writeAuthenticationError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, identity.ErrNoIdentity) || errors.Is(err, identity.ErrSignInUnavailable) {
+	if errors.Is(err, identity.ErrNoIdentity) || errors.Is(err, identity.ErrSignInUnavailable) || errors.Is(err, identity.ErrInvitationsUnreadable) {
 		code, message := identity.Refusal(err)
 		writeError(w, r, code, message)
 		return
