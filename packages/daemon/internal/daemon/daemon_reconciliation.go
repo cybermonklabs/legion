@@ -47,7 +47,7 @@ func (s *supervision) waitingWakes() []supervise.WaitingWake {
 // round field goes, the claim is written, and the task the round was holding back is sent
 // (supervise's endPodUpdate, leaveRound). A claim with no agent is sent nothing by that last
 // step and needs nothing more — sendPending hands nothing to a claim that is not ready or idle
-// — so the suspended and the failed claims of a round are served by this same post.
+// — so the queued and the failed claims of a round are served by this same post.
 //
 // It runs before the stale-plugin pass rather than after it, and one machine's inbox is FIFO
 // (supervisor.inbox: "unbounded … and in order, so a claim sees its events as its sources
@@ -102,9 +102,10 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 // registration is the second relaunch in a row — which staleRegistration would charge, until the
 // launch budget fails the claim. The contract decides nothing: a claim at this release's own
 // contract is as unreachable by an install as one below it, and the next bump would walk exactly
-// that claim to failed. Nothing here can move such a worker's plugin; a new image can, which the
-// pod its issue gets after its idle release carries: a pod on an older image opens no update round
-// and keeps working. So it is left running, and where a round over its pod
+// that claim to failed. Nothing here can move such a worker's plugin; a new image can. A pod on
+// an older image keeps working until its quiet replacement or another event makes the issue's
+// next pod, such as a backlog and todo, a pod loss, or a breaking-drift update round. Where a
+// round over its pod
 // does open, for drift that breaks the pod, it is asked that round like any other worker, on its
 // role's own Envoy topic (supervision.openPodUpdate). staleRegistration
 // accepts such a registration and charges it nothing, for the same reason

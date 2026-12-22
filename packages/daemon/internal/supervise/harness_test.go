@@ -516,13 +516,21 @@ func (h *harness) markMessage(m *Machine, at time.Time) {
 }
 
 // AdmitClaim is the store's admission (Store.AdmitClaim): the claim written as PutClaim writes it,
-// answered with the over mark the write left on its row, as the store answers it.
+// answered with the over mark the write left on its row and the message mark its row holds after
+// the write, as the store answers them: the write keeps or ends the row's mark by its own rule
+// (PutClaim) and never sets it from c.
 func (s *memStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
+	s.mu.Lock()
+	err := s.failures["AdmitClaim"]
+	s.mu.Unlock()
+	if err != nil {
+		return Claim{}, err
+	}
 	over, err := s.PutClaim(ctx, c)
 	if err != nil {
-		return c, err
+		return Claim{}, err
 	}
-	c.Over = over
+	c.Over, c.MessageMarkAt = over, s.load(c.Token).MessageMarkAt
 	return c, nil
 }
 
@@ -547,7 +555,11 @@ func (s *memStore) moveIssue(issue string, left bool) {
 	}
 }
 
-func (s *memStore) CheckLaunch(context.Context, Claim) error { return nil }
+func (s *memStore) CheckLaunch(context.Context, Claim) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.failures["CheckLaunch"]
+}
 
 func (s *memStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold) (bool, error) {
 	s.mu.Lock()

@@ -50,7 +50,7 @@ package supervise
 //     start that waits for the session store, for its pod's update round or for a project release
 //     the runtime met, whose retry is an ordinary launch's (startWaitsForStore,
 //     startWaitsForPodRound, startWaitsForRelease), and the process let go with
-//     the wake or the retry over it, by a suspension, the pause's stop or any other end (letGo).
+//     the wake or the retry over it, by a stop, a close, the pause's stop or any other end (letGo).
 //
 // A credit that outlived its launch would cost the lane more than the credit: the machine goes on
 // reading it as held, so its next uncredited post skips the gate and parks a wake the gate never

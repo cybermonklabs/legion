@@ -56,8 +56,8 @@ func TestAClaimWriteAnswersTheOverMarkItLeft(t *testing.T) {
 		t.Helper()
 		var over bool
 		if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			over, err = st.putClaim(ctx, tx, c)
+			written, err := st.putClaim(ctx, tx, c)
+			over = written.over
 			return err
 		}); err != nil {
 			t.Fatalf("write the %s claim %s: %v", c.State, c.Token, err)

@@ -66,7 +66,7 @@ func (s *Store) openTreeLifecycle(ctx context.Context, project, tree string, aut
 func runNothing(context.Context, pgx.Tx) error { return nil }
 
 // ReopenTreeForRetro reopens the lifecycle of project's tree for the retro Legion runs after a
-// close, where the tree's linger has ended and its cleanup has retired every claim: the retro's
+// close, where the tree's linger has ended and its cleanup has ended each claim's session: the retro's
 // agent, and the root architect a finding of it wakes, launch only in a lifecycle the workflow
 // runs (Store.AdmitClaim, Store.CheckLaunch), and nothing else opens a tree past its linger again
 // but a re-admission, which no closed issue gets. The reopen is the next epoch under the
@@ -133,16 +133,26 @@ func (s *Store) ReopenTreeForRetro(ctx context.Context, project, tree string) (t
 // must carry through every later launch; runtime work happens after this transaction commits. The
 // project controller's claim (`controller: daemon`) belongs to no tree, so it binds no lifecycle
 // and takes no barrier: it is written at epoch zero.
-// It answers the claim as written, with the over mark the write left (supervise.Claim.Over,
-// putClaim): a claim admitted queued on an issue that has left the workflow is over at once.
+//
+// It answers the claim as written, with what the write left on the row (putClaim): the over mark
+// (supervise.Claim.Over), so a claim admitted queued on an issue that has left the workflow is
+// over at once; and the message mark (claims.message_mark_at). The write never sets that mark from
+// the claim it is sent: it ends it where the write moves the row into queued from another state,
+// and keeps one a wake made on a row already queued, so the caller takes the row's mark rather
+// than guess which of the two the row held (supervise's revive).
 func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
+	// write is the claim's write in tx, whose own statement answers the over mark and the message
+	// mark the row holds after it.
+	write := func(ctx context.Context, tx pgx.Tx) error {
+		written, err := s.putClaim(ctx, tx, c)
+		c.Over, c.MessageMarkAt = written.over, written.mark
+		return err
+	}
 	var err error
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 			c.TreeEpoch = 0
-			var err error
-			c.Over, err = s.putClaim(ctx, tx, c)
-			return err
+			return write(ctx, tx)
 		})
 	} else {
 		err = TransactScoped(ctx, s.pool, "admit claim", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
@@ -168,8 +178,7 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 				return err
 			}
 			c.TreeEpoch = epoch
-			c.Over, err = s.putClaim(ctx, tx, c)
-			return err
+			return write(ctx, tx)
 		})
 	}
 	if err != nil {
@@ -208,7 +217,7 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 // deadline with such a retro open and closes every other claim of the tree, whose tree_close
 // ends its claim's session through the outbox's ordinary fences, but the retro keeps its agent and
 // its pod: a reservation would refuse every launch into the tree (CheckLaunch) and wait for that
-// agent to run nothing (pendingTreeClaims), so the agent an idle release took, and the root architect a
+// agent to run nothing (pendingTreeClaims), so the retro's agent, and the root architect a
 // finding of it wakes, could not come back while the retro runs. The workflow writes the close of
 // what that end left once the tree's last open retro has ended, and its tree_close reserves the
 // cleanup then.

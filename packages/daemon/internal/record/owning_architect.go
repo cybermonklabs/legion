@@ -167,8 +167,8 @@ func SessionEnded(state supervise.ClaimState, session string) bool {
 // the release stopped (RoleClaim.ProjectReleased), so a reader counts that start as coming. So
 // whatever is addressed to any other such architect — a notice, a member's news, a worker's report
 // or question, a CI result — would wait with no bound, or be lost with the session's topic: it goes
-// on up to the architect above it, as it did when an end retired the claim. A root's architect
-// stays the end of every walk of its tree, so a root's notices still wait for its next start.
+// on up to the architect above it. A root's architect stays the end of every walk of its tree, so
+// a root's notices still wait for its next start.
 func WalkHolds(holds bool, state supervise.ClaimState, session string, coming bool) bool {
 	return holds && (!SessionEnded(state, session) || coming)
 }

@@ -99,7 +99,7 @@ type IdleClaim struct {
 	// LastTurnStart is the newest turn the claim's agent started, as the daemon recorded it when
 	// the turn's start moved the claim to working (claims.last_turn_start, supervise.Claim's
 	// LastTurnStart), and zero for a claim that recorded none. A turn is what can change the
-	// workspace, so a turn that started after the idle release declined the pod ends that decline
+	// workspace, so a turn that started after a release or a close declined the pod ends that decline
 	// (IdleDecline.Stands).
 	LastTurnStart time.Time
 	// ActivityAt, ActivityBackground and ActivityKinds are the last activity report of the
@@ -501,7 +501,7 @@ type IdleView struct {
 	// Waiting is whether a task, notice, message or start of the issue waits for delivery to a
 	// role of its pod. A start queued for news of the approved design alone is not counted, and
 	// neither is a worker start that waits for an admission slot its issue does not hold: each
-	// wakes the claim a release suspends when it runs. Nor is a kept role message (a row the daemon
+	// wakes a claim whose session has ended when it runs. Nor is a kept role message (a row the daemon
 	// publishes with keep and no source session) whose claim is no claim this pod answers (store's
 	// heldMessageForNoClaimThisPodAnswers, which says which claim each such row is for): for a cap
 	// prompt the claim the row names, and for a hook prompt or a phase-ended message the claim the
@@ -512,7 +512,7 @@ type IdleView struct {
 	// whether there is one, so the store reads only that.
 	Waiting bool
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
-	// the outbox: a close's suspend, issue_close or tree_close.
+	// the outbox: a close's end_session, issue_close or tree_close.
 	// IssueSuspendQueued is whether the issue's issue_suspend row does, the act of a close that
 	// deletes its Sandbox, its pod and its disk. CheckLookOpen reads the open look from the
 	// production-check record, not a queued look-bound row: that row can outlive a pending
@@ -528,11 +528,11 @@ type IdleView struct {
 	// release starts behind.
 	Releasing bool
 	// WorkspaceCheckQueued is whether a workspace check of the issue still waits in the outbox
-	// (record.IssueWorkspaceCheck): an idle release's first act, or the read the close of a pod
+	// (record.IssueWorkspaceCheck): an unowned-pod release's first act, or the read the close of a pod
 	// whose issue left the workflow makes before it stops any live role. The close's rule reads it
 	// (workflow.LeftPodClose), so that it queues no second read while the first is on the lane.
 	WorkspaceCheckQueued bool
-	// Declined is the idle release the daemon last declined for this issue, and the zero
+	// Declined is the release or close the daemon last declined for this issue, and the zero
 	// IdleDecline where none stands: the release's check read the workspace and found work that no
 	// branch or tag on origin holds, or could not read the workspace
 	// (store's idle_release_declines). The rules keep the pod under that reason while the decline
@@ -567,8 +567,8 @@ type IdleView struct {
 	// (RetroWakeHoldsSQL: a retro of the tree open, or the last one ended within
 	// RetroWakeWindow): the retro's agent, and for a root the architect a finding wakes, hold the
 	// pod, so the pod gate treats the issue as the workflow's to run while it stands
-	// (Standing.RetroHolds), and the idle release, not a close, stops the architect once its turn
-	// ends. The store's idle view fills it.
+	// (Standing.RetroHolds), and no close stops the architect while it does. The store's idle view
+	// fills it.
 	RetroHolds bool
 	// CheckOpen keeps an issue's pod eligible for ordinary release while a production check
 	// remains open. It does not reopen the issue, and it makes no claim of the issue wakeable
@@ -665,7 +665,7 @@ func (v IdleView) NewestTurnStart() time.Time {
 	return newest
 }
 
-// The three reasons the idle release's check declines a release (store's idle_release_declines,
+// The three reasons a workspace check declines a release or a close (store's idle_release_declines,
 // internal/daemon's checkIssueWorkspace): the workspace holds work that no branch or tag on origin
 // holds; the check could not read the workspace and so cannot say that it holds none; or no path
 // of the pod can read the workspace at all (runtime.ErrNoWorkspaceReader), so no later read of the
@@ -717,7 +717,7 @@ func (c ReleaseConfirmation) Holds(pod string, claims []IdleClaim) bool {
 	return true
 }
 
-// IdleDecline is the idle release the daemon last declined for an issue, as the idle view reads it.
+// IdleDecline is the release or close the daemon last declined for an issue, as the idle view reads it.
 // At is when the check first found the work the decline names, by the daemon's clock, and the
 // moment the role was told; CheckedAt is when a check last read the workspace, or tried to. Each is
 // the moment the read began, so a turn that starts while the read runs is a turn after it. Reason

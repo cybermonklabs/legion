@@ -36,8 +36,7 @@ const workerSilentNotice record.NoticeKind = "worker-silent"
 // A claim unpromptedPhaseWorker holds whose issue the daemon records as waiting on another issue
 // (record.Issue.ReleasedForWaitAt) leaves the repair fact unspent too, at any length of quiet,
 // and writes nothing. The repair's start cannot be delivered before the issue holds a slot
-// again (startOrOwe marks it NeedsSlot), and while it waits it holds the pod from its idle
-// release (IdleHoldDelivery). The mark clears when admission gives the issue a slot again
+// again (startOrOwe marks it NeedsSlot). The mark clears when admission gives the issue a slot again
 // (ClearReleasedForWait), and the first sweep after that applies this same fact under the same id,
 // which then writes the start row and the notice, since SilenceBound reads the configured bound
 // again. Such a worker's architect is told of the silence by the wait notice instead
@@ -235,7 +234,7 @@ type phaseWorkerReading struct {
 // admission's send of the same work does (SendOwedEntry): not resend, because the claim is
 // behind the entry and the machine's entry test passes the task on its own; not resumeTask,
 // because the task is that entry's own work rather than the phase's resume; and not ruleResume,
-// because the claim is live, so no launch budget of a claim the daemon suspended by rule is at
+// because the claim is live, so no launch budget of a claim whose session the daemon ended by rule is at
 // risk. The phase's resume task would be the wrong prompt there: it says to carry the existing
 // phase work on, and the completion it answered with would be refused as behind that entry.
 //
