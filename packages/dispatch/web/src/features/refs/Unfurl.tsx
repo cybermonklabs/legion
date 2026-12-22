@@ -140,47 +140,36 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
 /** The card of a GitHub issue or pull-request URL the body wrote, `href`, read from GitHub's own
  *  API at `path`. Why it is drawn this way is the reading list's `github-reference-card`
  *  (`DISPATCH_READING_SURFACES`). */
-function GitHubUnfurl({
-  href,
-  path,
-  bodyHasLink,
-}: {
-  href: string;
-  path: string;
-  bodyHasLink: boolean;
-}): ReactNode {
+function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode {
   const issue = useQuery({
     ...GITHUB,
     queryKey: ["github", path],
     queryFn: async () => (await api.githubRest(path)).json() as Promise<GitHubIssue>,
   });
-  if (issue.isError && issue.data === undefined && bodyHasLink) return null;
   return (
     <ReferenceHostIs host="control">
-      <section aria-label="References" className="mt-3 space-y-2">
-        <a
-          className={`block rounded-lg border px-3 py-2 text-sm ${surfaceMutedBg} ${borderDefault} ${cardHoverBorder}`}
-          href={href}
-          rel="noreferrer"
-          target="_blank"
-        >
-          <span className={`block font-medium ${linkText}`}>{issue.data?.title ?? href}</span>
-          {issue.data?.body === undefined ||
-          issue.data.body === null ||
-          issue.data.body.trim() === "" ? null : (
-            // No `source`: a GitHub issue's body is no record of Dispatch's reference graph
-            // (`DISPATCH_READING_SURFACES`, `github-reference-card`).
-            <MarkdownPreview
-              taskComments={WHOLE_TEXT}
-              className={CARD_BODY_CLASS}
-              lines={2}
-              markdown={issue.data.body}
-              surface="github-reference-card"
-              wholeText
-            />
-          )}
-        </a>
-      </section>
+      <a
+        className={`block rounded-lg border px-3 py-2 text-sm ${surfaceMutedBg} ${borderDefault} ${cardHoverBorder}`}
+        href={href}
+        rel="noreferrer"
+        target="_blank"
+      >
+        <span className={`block font-medium ${linkText}`}>{issue.data?.title ?? href}</span>
+        {issue.data?.body === undefined ||
+        issue.data.body === null ||
+        issue.data.body.trim() === "" ? null : (
+          // No `source`: a GitHub issue's body is no record of Dispatch's reference graph
+          // (`DISPATCH_READING_SURFACES`, `github-reference-card`).
+          <MarkdownPreview
+            taskComments={WHOLE_TEXT}
+            className={CARD_BODY_CLASS}
+            lines={2}
+            markdown={issue.data.body}
+            surface="github-reference-card"
+            wholeText
+          />
+        )}
+      </a>
     </ReferenceHostIs>
   );
 }
@@ -344,12 +333,10 @@ function referenceCard(
  */
 export function UnfurlRead({
   body,
-  bodyHasLink = false,
   reading,
   written,
 }: {
   body: string;
-  bodyHasLink?: boolean;
   /** The body's references with every fact its queries answered: what the card is. */
   reading: TextReading;
   /** The row of the reading list the card is drawn on (`UnfurlProps`). */
@@ -370,14 +357,13 @@ export function UnfurlRead({
   if (card === undefined) {
     return null;
   }
-  if (card.dispatch === undefined) {
-    return (
-      <GitHubUnfurl href={card.github.href} path={card.github.path} bodyHasLink={bodyHasLink} />
-    );
-  }
   return (
     <section aria-label="References" className="mt-3 space-y-2">
-      <DispatchUnfurl card={card.dispatch} />
+      {card.dispatch === undefined ? (
+        <GitHubUnfurl href={card.github.href} path={card.github.path} />
+      ) : (
+        <DispatchUnfurl card={card.dispatch} />
+      )}
     </section>
   );
 }
