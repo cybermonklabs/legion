@@ -25,19 +25,19 @@ func (s *server) claimWithoutSecret(w http.ResponseWriter, r *http.Request, toke
 	return c, false, found, true
 }
 
-// refuseReportClaim names a retired claim after a report's authentication fails. A live
-// machine's state takes precedence over the row; a machine absent from memory is read from the
-// store. Neither report records anything on this path.
-func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token claim.Token) {
+// refuseReportClaim names a retired claim after a report's authentication fails. It returns the
+// reason for the refusal, including a failed claim read.
+func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token claim.Token) string {
 	c, _, found, read := s.claimWithoutSecret(w, r, token, "a report", "the report")
 	if !read {
-		return
+		return "could not read the claim of the report"
 	}
 	if found && c.State == supervise.StateRetired {
 		s.refuseRetiredReport(w, r)
-		return
+		return retiredReportRefusal
 	}
 	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+	return claim.InvalidSecret.Message
 }
 
 const retiredReportRefusal = "the claim is retired; the report was not recorded"

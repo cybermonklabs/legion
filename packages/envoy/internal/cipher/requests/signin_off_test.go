@@ -2,20 +2,20 @@
 // Machine.SignInOff): a name whose answer would be a person's approval is denied the moment it
 // is asked for, by name and naming the setting, because nobody could ever approve it, every name
 // the policy grants at once is granted as on any broker, and the sweep denies what a run with
-// sign-in on left pending.
+// sign-in on left pending, under the committed policy head alone and recording its revision.
 package requests
 
 import (
 	"context"
 	"crypto/ecdsa"
+	"log/slog"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
-	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
 // otherPersonsSecret is an agent-tier secret another person than the fixture's operator owns, so
@@ -134,9 +134,10 @@ const anotherBroker = "https://another-broker.internal.example"
 // TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending: a database a broker with
 // sign-in on wrote can hold requests still waiting for a person when the broker restarts with
 // sign-in off, or while one replica of a rolling change still has it on. Nobody can sign in to
-// decide them on this pod, so the sweep denies each of them at once, naming the setting, closes
-// its record with a denied event, writes its request.denied audit row and wakes its session,
-// rather than leaving a link to a page that is gone in the approver's Inbox until the deadline.
+// decide them on this pod, so its sweep, at the committed policy head, denies each of them at once,
+// naming the setting, closes its record with a denied event, writes its request.denied audit row
+// and wakes its session, rather than leaving a link to a page that is gone in the approver's Inbox
+// until the deadline.
 // It does so whatever the database's clock says the request was written at, and for one a pod
 // with sign-in on writes while this pod runs too. A grant a person approved before is left as it
 // was, and so is a request signed for another broker sharing the database, which that broker
@@ -173,7 +174,7 @@ func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.
 	}
 
 	var woken []wakeCall
-	sweeper := &Sweeper{Enrollments: &enroll.Service{Store: m.Store}, Machine: m, MachineLogins: &machine.Service{Store: m.Store}, OAuth: oauthstore.New(m.Store.Pool), Interval: time.Hour,
+	sweeper := &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool), Interval: time.Hour,
 		Wake: func(_ context.Context, enrollmentID, requestID, state string) {
 			woken = append(woken, wakeCall{enrollmentID, requestID, state})
 		}}
@@ -242,9 +243,8 @@ func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.
 		t.Fatalf("a second sweep woke %+v; want no one, nothing being pending", woken)
 	}
 
-	// A roll between the two settings: a broker pod with sign-in on, sharing the database and the
-	// public URL, writes a request while this pod runs. This pod's next sweep denies it too, as
-	// operate.md says, since no bound a process takes can tell the overlap apart from a restart.
+	// A request written with sign-in on after the earlier sweeps uses the same database and public
+	// URL. This pod's next sweep, at the committed policy head, denies it too.
 	m.SignInOff = false
 	fresh, err := m.Create(ctx, enr, signRequest(t, m, key, "asked of a pod with sign-in on", "DEEL_API_KEY"), "")
 	m.SignInOff = true
@@ -254,5 +254,150 @@ func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.
 	sweeper.Tick(ctx)
 	if got, err := m.Get(ctx, fresh.ID); err != nil || got.State != "denied" || len(woken) != 1 || woken[0].requestID != fresh.ID || woken[0].state != "denied" {
 		t.Fatalf("the request a pod with sign-in on wrote while this pod runs = %+v, %v (woken %+v); want it denied at the next sweep, its session woken denied", got, err, woken)
+	}
+}
+
+// sweeperOf is a Sweeper over m's database whose lines go to m's logger, recording each session
+// it wakes in woken.
+func sweeperOf(t *testing.T, m *Machine, woken *[]wakeCall) *Sweeper {
+	t.Helper()
+	return &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool),
+		Interval: time.Hour, Log: m.Log, Wake: func(_ context.Context, enrollmentID, requestID, state string) {
+			*woken = append(*woken, wakeCall{enrollmentID, requestID, state})
+		}}
+}
+
+// TestASignInOffSweepBehindTheHeadDeniesNothing: the sweep's denial on a broker with sign-in off
+// is a decision of the policy's, and BROKER_SIGNIN is one of the configuration inputs the
+// committed head certifies, so the denial commits only under that head (fence). A pod with
+// sign-in off whose published set is behind the head sweeps a request that a pod at the head,
+// with sign-in on, left pending: one revision behind (behind_one_revision), or under a head of the
+// next profile generation, which no load of this pod's profile file and configuration reaches, as
+// after a deployment turned sign-in back on (head_of_a_higher_generation). The sweep writes
+// nothing, no denial, no record event and no audit row, so the request stays pending for its
+// approver; it wakes no session, counts no failure of the pending-requests sweep, takes no
+// catch-up load, publishes the set it had, and says so once, at INFO
+// (SignInOffSweepBehindMessage).
+//
+// Control: drop the fence from the denial's transaction, and each row denies the request.
+func TestASignInOffSweepBehindTheHeadDeniesNothing(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// scene puts m's policy behind the head and answers the pod at the head, and the count of
+		// m's store listings so far (none to count where m's policy lists through no view).
+		scene func(t *testing.T, m *Machine) (atHead *Machine, listings func() int64)
+	}{
+		{"behind_one_revision", func(t *testing.T, m *Machine) (*Machine, func() int64) {
+			s := newBehindScene(t, m, "")
+			moveHead(t, m, s.ahead, func() { unrelated(s.local, "ANOTHER_KEY") })
+			return replicaOf(m, s.ahead), s.view.ListCount.Load
+		}},
+		{"head_of_a_higher_generation", func(t *testing.T, m *Machine) (*Machine, func() int64) {
+			return twoGenerations(t, m, policytest.ProfilesFile(), false, nil), func() int64 { return 0 }
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m, enr, key, _ := newFixture(t)
+			capture := captureRecords(m)
+			atHead, listings := row.scene(t, m)
+			if published, head := m.Policy.Get().Head.Revision, headOf(t, m).Revision; published == head {
+				t.Fatalf("the pod publishes revision %d, the head's; want it behind", head)
+			}
+			req, err := atHead.Create(t.Context(), enr, signRequest(t, atHead, key, "rotating the key", "DEEL_API_KEY"), "")
+			if err != nil || req.State != "pending" || req.RecordID == nil {
+				t.Fatalf("Create(DEEL_API_KEY) on the pod at the head = %+v, %v; want it pending", req, err)
+			}
+			m.SignInOff = true
+			published, listed, before := m.Policy.Get(), listings(), committedOf(t, m)
+			var woken []wakeCall
+			sweeperOf(t, m, &woken).Tick(t.Context())
+
+			requireUndecided(t, m, req.ID)
+			var denials int
+			if err := m.Store.Pool.QueryRow(t.Context(), `select count(*) from audit where request_id=$1 and kind='request.denied'`, req.ID).Scan(&denials); err != nil || denials != 0 {
+				t.Fatalf("request %s's request.denied audit rows = %d, %v; want none", req.ID, denials, err)
+			}
+			if after := committedOf(t, m); after != before {
+				t.Fatalf("the sweep behind the head committed rows: %+v before, %+v after; want none", before, after)
+			}
+			if len(woken) != 0 {
+				t.Fatalf("the sweep behind the head woke %+v; want no one", woken)
+			}
+			if got := listings() - listed; got != 0 {
+				t.Fatalf("the sweep behind the head listed the store %d times; want no catch-up load", got)
+			}
+			if m.Policy.Get() != published {
+				t.Fatalf("the pod publishes revision %d after its sweep; want the set it had, revision %d", m.Policy.Get().Head.Revision, published.Head.Revision)
+			}
+			if failed := sweepLines(capture.Records()); len(failed) != 0 {
+				t.Fatalf("the sweep behind the head logged %q; want no sweep's failure", failed)
+			}
+			var behind int
+			for _, r := range capture.Records() {
+				if r.Message == SignInOffSweepBehindMessage && r.Level == slog.LevelInfo {
+					behind++
+				}
+			}
+			if behind != 1 {
+				t.Fatalf("the sweep behind the head logged %d INFO %q lines; want one", behind, SignInOffSweepBehindMessage)
+			}
+		})
+	}
+}
+
+// TestTheSignInOffSweepRecordsTheRevisionItDeniedUnder: a pod at the head with sign-in off denies
+// at its sweep a request asked for under an earlier revision, and the denial records, as every
+// other decision of the policy's does, the revision of the set the sweep captured and fenced: on
+// the request row (policy_revision), on its request.denied audit row and on that row's grant-log
+// line, which says what the grant-log route's read of the row says. The request.created row keeps
+// the revision the request was asked under.
+//
+// Control: deny without the revision, and the request row keeps the revision it was asked under.
+func TestTheSignInOffSweepRecordsTheRevisionItDeniedUnder(t *testing.T) {
+	t.Parallel()
+	capture, m, enr, key, _ := newGrantLogFixture(t, "sess-signin-off")
+	since := time.Now().Add(-time.Hour)
+	req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "rotating the key", "DEEL_API_KEY"), "")
+	if err != nil || req.State != "pending" || req.RecordID == nil {
+		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want it pending", req, err)
+	}
+	asked := m.Policy.Get().Head
+	unrelated(fixtureStore(m), "ANOTHER_KEY")
+	if err := m.Policy.Refresh(t.Context()); err != nil {
+		t.Fatalf("load the revision that adds ANOTHER_KEY: %v", err)
+	}
+	head := headOf(t, m)
+	if head.Revision == asked.Revision || m.Policy.Get().Head.Revision != head.Revision {
+		t.Fatalf("the pod publishes revision %d, the head is %d and the request was asked under %d; want the pod at a head past the request's",
+			m.Policy.Get().Head.Revision, head.Revision, asked.Revision)
+	}
+	m.SignInOff = true
+	var woken []wakeCall
+	sweeperOf(t, m, &woken).Tick(t.Context())
+	if got, err := m.Get(t.Context(), req.ID); err != nil || got.State != "denied" || len(woken) != 1 {
+		t.Fatalf("request %s after the sweep = %+v, %v (woken %+v); want it denied, its session woken", req.ID, got, err, woken)
+	}
+
+	requireRevision(t, m, req.ID, head.Revision)
+	for kind, want := range map[string]string{"request.created": asked.RevisionString(), "request.denied": head.RevisionString()} {
+		var revision *string
+		if err := m.Store.Pool.QueryRow(t.Context(), `select detail->>'policy_revision' from audit where request_id=$1 and kind=$2`, req.ID, kind).Scan(&revision); err != nil {
+			t.Fatalf("read request %s's %s row: %v", req.ID, kind, err)
+		}
+		if revision == nil || *revision != want {
+			t.Fatalf("request %s's %s row records policy revision %q; want %s", req.ID, kind, deref(revision), want)
+		}
+	}
+	line := lineFor(t, loggedLines(t, capture, store.GrantLogMessage), "request.denied", req.ID)
+	if line.attrs["policy_revision"] != head.RevisionString() {
+		t.Fatalf("the request.denied grant-log line carries policy_revision %v; want %s: %v", line.attrs["policy_revision"], head.RevisionString(), line.attrs)
+	}
+	route := routeLine(t, capture, eventFor(t, readGrantLog(t, m, since), "request.denied", req.ID))
+	for key, got := range line.attrs {
+		if want, ok := route.attrs[key]; !ok || !sameAttr(got, want) {
+			t.Fatalf("the line carries %s=%v and the route's event %v for the same audit row", key, got, want)
+		}
 	}
 }

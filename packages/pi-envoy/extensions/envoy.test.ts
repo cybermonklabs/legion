@@ -110,6 +110,7 @@ import {
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -14978,6 +14979,33 @@ describe("envoy OMP extension", () => {
     expect(unset.records()).toEqual([]);
   });
 
+  // A transcript that spells the launch's role another way (`_.fan-cloud` for `fan-cloud`, or the
+  // reverse) names the same claim. Each pass claims the role hard in the transcript's spelling,
+  // and only the first writes a record, as for the same spelling (the last row).
+  for (const [launchRole, recordedRole] of [
+    ["fan-cloud", "_.fan-cloud"],
+    ["_.fan-cloud", "fan-cloud"],
+    ["fan-cloud", "fan-cloud"],
+  ] as const) {
+    test(`claims launch role ${launchRole} hard, recording it once, when its transcript uses ${recordedRole}`, async () => {
+      const session = "ses_pod_alias";
+      const listener = sessionPodListener();
+      const pod = await bootSessionPod(
+        `session-role-alias-${launchRole}-${recordedRole}`,
+        session,
+        listener,
+        { role: launchRole, session },
+        [{ type: "custom", customType: "envoy-role-claim", data: { role: recordedRole } }]
+      );
+      await pod.heartbeat();
+      await pod.heartbeat();
+      await pod.shutdown();
+      const claim = roleClaimBody(session, recordedRole);
+      expect(listener.claims(session)).toEqual([claim, claim, claim]);
+      expect(pod.records().slice(1)).toEqual([roleClaimRecord(recordedRole, session)]);
+    });
+  }
+
   // The launch's role is the session's until the session records another: a move the model makes
   // with envoy_role_set is the session's newest record, and no heartbeat undoes it.
   test("a session that moves off its ENVOY_SESSION_ROLE keeps the role it moved to", async () => {
@@ -15207,6 +15235,7 @@ describe("envoy OMP extension", () => {
     // takes U+0085), so a padded name is the same role there, and the gate reads it the same way.
     const padded = await roleTool.execute("", { role: " fan-cloud" });
     const nextLine = await roleTool.execute("", { role: "\u0085fan-cloud" });
+    const qualified = await roleTool.execute("", { role: "_.fan-cloud" });
     const paddedBridge = await claimEnvoyRole("ses_pod_asked", "fan-cloud ", review.context).then(
       () => undefined,
       (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -15219,18 +15248,27 @@ describe("envoy OMP extension", () => {
       () => undefined,
       (error: unknown) => (error instanceof Error ? error.message : String(error))
     );
+    const qualifiedBridge = await claimEnvoyRole(
+      "ses_pod_asked",
+      "_.fan-cloud",
+      review.context
+    ).then(
+      () => undefined,
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
+    );
     expect(listener.claims()).toEqual([]);
     const refusal =
       "envoy: ENVOY_SESSION_ROLE fan-cloud belongs to session ses_pod_named; this session ses_pod_asked claims nothing";
     expect(refused.isError).toBe(true);
     expect(refused.content[0]?.text).toContain(refusal);
     expect(bridged).toBe(refusal);
-    for (const result of [padded, nextLine]) {
+    for (const result of [padded, nextLine, qualified]) {
       expect(result.isError).toBe(true);
       expect(result.content[0]?.text).toContain(refusal);
     }
     expect(paddedBridge).toBe(refusal);
     expect(nextLineBridge).toBe(refusal);
+    expect(qualifiedBridge).toBe(refusal);
 
     const moved = await roleTool.execute("", { role: "librarian" });
     expect(moved.isError).not.toBe(true);
@@ -16838,6 +16876,32 @@ describe("envoy OMP extension", () => {
         plugin_version: packageVersion,
       },
     });
+  });
+  test("a session whose launch names a machine label registers with it beside its host", async () => {
+    process.env.ENVOY_MACHINE_LABEL = " example-devpods ";
+    const bodies: Record<string, unknown>[] = [];
+    globalThis.fetch = standInFetch(async (input, init) => {
+      if (new URL(input.toString()).pathname === "/v1/interests/subscribe" && init?.body != null) {
+        bodies.push(JSON.parse(init.body.toString()));
+      }
+      return responseWithRegistration(input, init, {
+        session_id: "ses_labelled",
+        machine_id: "test",
+        dir: "/tmp",
+        topics: [],
+      });
+    });
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?register-labelled-session"
+    );
+    const fixture = createPi();
+
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, sessionContext("ses_labelled"));
+
+    expect(bodies.length).toBeGreaterThan(0);
+    expect(bodies[0]?.machine_label).toBe("example-devpods");
+    expect(bodies[0]?.host).toBe(machineID());
   });
   test("never registers a followed topic reaching a private stream subject", async () => {
     const registrations: { readonly topics: readonly string[] }[] = [];
@@ -19991,6 +20055,7 @@ describe("envoy OMP extension", () => {
       // as that session, must still go out on the token the accept traded for, rather than trade
       // again under a session this process no longer runs.
       test("trades once for the addressed session when the host leaves while its command runs", async () => {
+        useRowGuard(30_000);
         const broker = stubBroker("shell-left-while-running");
         const other = otherSessionDirectory();
         const gate = mkdtempSync(join(tmpdir(), "envoy-shell-gate-"));
@@ -24763,8 +24828,7 @@ describe("envoy OMP extension", () => {
       expect(await request([prompt, ...round1])).toEqual([skill, prompt, placed, ...round1]);
       expect(answersSent(fixture.entries)).toEqual(recorded);
 
-      // The person edits the answer, and the host moves to another session while the read waits:
-      // the request carries the new list after its last message, and the session gains no record.
+      // The host move must not record the update in the other session.
       text = "Go the third way.";
       moveTo = "ses_answers_moved";
       const edited = renderSessionAnswers([{ ...item, text }], { now: Date.now() }).text;
@@ -24778,7 +24842,7 @@ describe("envoy OMP extension", () => {
           role: "user",
           content: [
             { type: "text", text: edited },
-            { type: "text", text: REPLACES },
+            { type: "text", text: expect.stringContaining("other earlier items remain current") },
           ],
           timestamp: 0,
         },
@@ -24793,7 +24857,7 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  test("a task subagent's context handler reads its parent's list", async () => {
+  test("a task subagent with a parent transcript neither reads nor carries the parent's list", async () => {
     const fixture = transcriptFixture();
     try {
       const { reads } = answeringDispatch("Go the parent's way.");
@@ -24812,17 +24876,15 @@ describe("envoy OMP extension", () => {
         await child.handlers.get("context")?.({ messages: [prompt] }, child.context)
       );
 
-      expect(reads).toEqual(["/api/v1/agents/ses_answers_parent/answers"]);
-      expect(messages.slice(1, -1)).toEqual([prompt]);
-      expect(JSON.stringify(messages.at(-1))).toContain("Go the parent's way.");
+      expect(reads).toEqual([]);
+      expect(messages.slice(1)).toEqual([prompt]);
     } finally {
       fixture.remove();
     }
   });
 
-  test("a subagent filters its parent's withdrawn ids, including a Stop while its inherited answers read waits", async () => {
+  test("a task subagent with a parent on the host roster neither reads nor carries the parent's list after Stop", async () => {
     const fixture = transcriptFixture();
-    const release = Promise.withResolvers<void>();
     try {
       const { item } = answeringDispatch("Keep the parent's unrelated answer.");
       const queued: SessionAnswer = {
@@ -24833,16 +24895,14 @@ describe("envoy OMP extension", () => {
         text: "Never deliver this parent's queued Send.",
         ask: undefined,
       };
-      const reading = Promise.withResolvers<void>();
+      const reads: string[] = [];
       const answering = rowFetch();
       globalThis.fetch = standInFetch(async (input, init) => {
-        if (
-          new URL(input.toString()).pathname !== "/api/v1/agents/ses_answers_parent_stop/answers"
-        ) {
+        const url = new URL(input.toString());
+        if (url.host !== "dispatch.test" || !url.pathname.endsWith("/answers")) {
           return answering(input, init);
         }
-        reading.resolve();
-        await release.promise;
+        reads.push(url.pathname);
         return Response.json({
           session_id: "ses_answers_parent_stop",
           total: 2,
@@ -24869,20 +24929,17 @@ describe("envoy OMP extension", () => {
         fixture.transcript("2026-09-23T00-00-00-000Z_ses_answers_parent_stop/Scout.jsonl")
       );
       const prompt = { role: "user", content: [{ type: "text", text: "Look." }], timestamp: 1 };
-      const pending = child.handlers.get("context")?.({ messages: [prompt] }, child.context);
-      await settled("the child's inherited answers read", reading.promise);
       host.parent.entries.push({
         type: "custom",
         customType: STOP_WITHDRAWN_ENTRY,
         data: { turnId: "parent-stop", messageIds: [queued.id], at: Date.now() },
       });
-      release.resolve();
-      const messages = contextMessages(await pending);
-      expect(JSON.stringify(messages)).not.toContain(queued.text);
-      expect(JSON.stringify(messages)).toContain(item.text);
-      expect(JSON.stringify(messages)).not.toContain("envoy-stop-withdrawn");
+      const messages = contextMessages(
+        await child.handlers.get("context")?.({ messages: [prompt] }, child.context)
+      );
+      expect(reads).toEqual([]);
+      expect(messages.slice(1)).toEqual([prompt]);
     } finally {
-      release.resolve();
       fixture.remove();
     }
   });
@@ -27211,6 +27268,7 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
   }
 
   test("a session whose NATS path freezes subscribes its relay subject again on the new connection within 60 s, registers a new epoch, and shows each message once", async () => {
+    useRowGuard(120_000);
     if (stack === undefined) throw new Error("the Envoy stack did not start");
     const { envoyUrl } = stack;
     const proxy = await startStallProxy(stack.natsHostPort);
@@ -27278,7 +27336,8 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
 // one asked on nats.go's own request inbox is refused by the
 // server and reaches nobody; the session then answers on its own prefix again. This row keeps the
 // extension's own boot, connection and shutdown. Docker-backed: //packages/pi-envoy:bun_test runs
-// this suite with LEGION_E2E=1 under the runner's Docker, in ci.yaml's test-x86_64 leg.
+// this suite with LEGION_E2E=1 on the NATS image it loads into its test Docker (requires-docker),
+// in ci.yaml's test-x86_64 leg.
 const replyGrantServerDirectory = useNatsServerDirectory();
 
 describe.skipIf(process.env.LEGION_E2E !== "1")(
@@ -27300,6 +27359,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")(
     afterAll(() => server.stop(natsHookDeadline(NATS_STOP_HOOK_MS)), NATS_STOP_HOOK_MS);
 
     test("answers a replay asked on its own reply prefix, and nothing on nats.go's request inbox", async () => {
+      useRowGuard(60_000);
       const decoder = new TextDecoder();
       const originalSeed = process.env.NATS_NKEY_SEED;
       process.env.ENVOY_NATS_URL = server.url;

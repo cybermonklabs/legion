@@ -34,9 +34,10 @@ go_test(
         "refusals_test.go",
         "routes_test.go",
     ],
-    # Its tests parse the broker's source from the module's root: the non-test Go files of the
-    # packages it documents and of those they import (parseDir, registryIDs, hasGoSource), every one
-    # of them under packages/envoy outside its infra module, which go_tree holds.
+    # It parses the non-test Go files of the packages its pages name and of every Envoy package
+    # they import (source.go, codes.go), from the module's directory: the module's go_tree, every
+    # non-test Go file of it and every file its packages embed, so a change to a test file, or to
+    # a document no package embeds, does not run it.
     data = [
         "//packages/envoy:go_tree",  # keep
     ],
