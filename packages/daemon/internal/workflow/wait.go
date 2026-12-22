@@ -174,6 +174,14 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 	if run.Branch != claim.IssueBranch(issue.Key) {
 		start.Branch = run.Branch
 	}
+	// The time of a wait of the retro of no phase is a task of that retro, fenced on its open
+	// retro as the retro's own start is (the outbox's retroHolds), so it reaches the retro's agent
+	// after the merge and the close too.
+	if retro, err := record.RetroOfNoPhase(ctx, e.store, tx, run); err != nil {
+		return intake.Result{}, err
+	} else if retro {
+		start.RetroRun = run.Ref.Generation()
+	}
 	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, start)
 }
 

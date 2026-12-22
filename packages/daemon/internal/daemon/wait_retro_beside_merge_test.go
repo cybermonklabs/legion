@@ -247,10 +247,11 @@ func (w *retroWaitWalk) storedWait(id string) storedRetroWait {
 	return s
 }
 
-// waitLines is each line of the daemon's log about the retro agent's waits: the workflow's
-// refusal, declaration and end of a wait (wait: refused, wait: declared, wait: ended), the route's
-// own refusals, and the outbox's and the supervisor's lines of a wait-time start, those naming id
-// where id is set.
+// waitLines is each line of the daemon's own log about the retro agent's waits: the workflow's
+// refusal and declaration of a wait (wait: refused, wait: declared), the route's own refusals, and
+// the outbox's and the supervisor's lines of a wait-time start, those naming id where id is set.
+// A wait's end is logged on the process's default logger (the workflow's endRunWait), so its cause
+// is read from the stored wait (storedWait), which each failure names beside these lines.
 func (w *retroWaitWalk) waitLines(id string) string {
 	var lines []string
 	for line := range strings.Lines(w.r.logs.String()) {
