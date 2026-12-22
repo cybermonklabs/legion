@@ -59,8 +59,13 @@ theorem namedCode_ne_onMain (inputs : List String) (row : Row) (r : Report) :
 /-- The copy keeps it. -/
 theorem attestCode_takes_late : TakesLateReport attestCode := by
   intro s t row entry r current hown
-  simp [attestCode, attestCodeAt, hown] <;>
-    repeat' split <;> first | decide | exact namedCode_ne_onMain _ _ _
+  have branch {p : Prop} [Decidable p] {a b : String}
+      (ha : a ≠ "FAILED_INPUTS_ON_MAIN") (hb : b ≠ "FAILED_INPUTS_ON_MAIN") :
+      (if p then a else b) ≠ "FAILED_INPUTS_ON_MAIN" := by
+    split <;> assumption
+  simp [attestCode, attestCodeAt, hown]
+  refine branch (by decide) (branch (branch (by decide) (by decide)) ?_)
+  exact branch (branch (by decide) (by decide)) (namedCode_ne_onMain _ _ _)
 
 /-! ## ClassifyC's state: the reviewer's late report of a merged input -/
 
