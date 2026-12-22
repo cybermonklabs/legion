@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
@@ -18,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
@@ -100,6 +103,80 @@ func TestGitHubSessionDoesNotStartWithoutAnAirlockGrant(t *testing.T) {
 	}
 	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
 		t.Fatalf("unusable release left %d runtime entries: %v", len(files), err)
+	}
+}
+
+func TestGitHubSessionInstallationReleaseRefusesCredentialsOutsideItsBinding(t *testing.T) {
+	const profile = "APP_FOR_SESSION"
+	const grantID = "11111111-1111-4111-8111-111111111111"
+	const raw = "ghp_fixture_must_not_reach_the_socket"
+	tlsFixture := httptest.NewTLSServer(http.NotFoundHandler())
+	defer tlsFixture.Close()
+	ca := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsFixture.Certificate().Raw}))
+	for _, mode := range []string{"raw value", "wrong name", "extra name", "unexpected target", "raw proxy password", "raw installation token"} {
+		t.Run(mode, func(t *testing.T) {
+			name := profile
+			token := testAirlockPlaceholder
+			if mode == "wrong name" {
+				name = "ANOTHER_APP"
+			}
+			if mode == "raw installation token" {
+				token = raw
+			}
+			entry := AirlockName{Value: `{"installations":{"example-org":{"token":"` + token + `"}}}`,
+				Slots: map[string]string{"github:example-org": testAirlockPlaceholder}, Hosts: []string{"api.github.com"}}
+			values := GrantValues{Airlock: &AirlockRelease{ProxyURL: tlsFixture.URL, CACertificate: ca,
+				ProxyPassword: testAirlockPlaceholder, Names: map[string]AirlockName{name: entry}}}
+			switch mode {
+			case "raw value":
+				values.Values = map[string]string{profile: raw}
+			case "extra name":
+				values.Airlock.Names["ANOTHER_APP"] = entry
+			case "unexpected target":
+				values.Locations = []string{"https://github.com/example-org/example-repo"}
+			case "raw proxy password":
+				values.Airlock.ProxyPassword = raw
+			}
+			var requests, releases atomic.Int32
+			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "POST /v1/requests":
+					requests.Add(1)
+					var body createRequestBody
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error("could not decode the grant request")
+						http.Error(w, "bad request", http.StatusBadRequest)
+						return
+					}
+					obj, err := record.VerifyRequestObject(body.Request, "http://"+r.Host, time.Minute, time.Now())
+					if err != nil || len(obj.Details) != 1 || obj.Details[0].Identifier != profile || len(obj.Details[0].Locations) != 0 {
+						t.Error("grant request did not sign exactly one named profile with no locations")
+						http.Error(w, "wrong request", http.StatusBadRequest)
+						return
+					}
+					writeJSON(w, map[string]any{"request_id": "session-request", "state": "granted", "grant_id": grantID})
+				case "POST /v1/grants/" + grantID + "/values":
+					releases.Add(1)
+					writeJSON(w, values)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer broker.Close()
+			dir := githubSessionTestDir(t)
+			cmd, ready, stop, diagnostics := startGitHubSessionWithTarget(t, broker.URL, newKeyDir(t), dir, profile, "")
+			defer stop.Close()
+			assertGitHubSessionRefused(t, cmd, ready, 1)
+			if requests.Load() != 1 || releases.Load() != 1 {
+				t.Fatal("the no-target session did not request and release exactly one grant")
+			}
+			if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+				t.Fatalf("unusable release left %d runtime entries: %v", len(files), err)
+			}
+			if strings.Contains(diagnostics.String(), raw) {
+				t.Fatal("the raw credential reached the diagnostics")
+			}
+		})
 	}
 }
 
@@ -269,6 +346,11 @@ func githubSessionTestDirWithRoom(t *testing.T, longest string) string {
 
 func startGitHubSession(t *testing.T, broker, keyDir, dir, profile string, extraEnv ...string) (*exec.Cmd, *os.File, *os.File, *bytes.Buffer) {
 	t.Helper()
+	return startGitHubSessionWithTarget(t, broker, keyDir, dir, profile, "example-org/example-repo", extraEnv...)
+}
+
+func startGitHubSessionWithTarget(t *testing.T, broker, keyDir, dir, profile, target string, extraEnv ...string) (*exec.Cmd, *os.File, *os.File, *bytes.Buffer) {
+	t.Helper()
 	ready, readyWriter, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -277,8 +359,11 @@ func startGitHubSession(t *testing.T, broker, keyDir, dir, profile string, extra
 	t.Cleanup(func() { _ = ready.Close() })
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
-	cmd := exec.CommandContext(ctx, buildAgentSecrets(t), "github-session", "--runtime-dir", dir,
-		"--profile", profile, "--target", "example-org/example-repo", "--ready-fd", "3")
+	args := []string{"github-session", "--runtime-dir", dir, "--profile", profile, "--ready-fd", "3"}
+	if target != "" {
+		args = append(args, "--target", target)
+	}
+	cmd := exec.CommandContext(ctx, buildAgentSecrets(t), args...)
 	cmd.Env = append(cmd.Environ(), "AGENT_SECRETS_URL="+broker, "AGENT_SECRETS_KEY_DIR="+keyDir, "OMP_SESSION_ID=receiver-test-session")
 	cmd.Env = append(cmd.Env, extraEnv...)
 	cmd.ExtraFiles = []*os.File{readyWriter}
