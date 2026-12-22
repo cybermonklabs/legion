@@ -159,9 +159,9 @@ func TestRunCommandStopsItsCommandTheSameWay(t *testing.T) {
 		//
 		// The helper runs for as long as its trapped file does, which is until the row's temporary
 		// directory is removed, and not for commandLives' minute: the row waits for it to be gone
-		// for a share of what is left of the test binary's deadline (testwait.Until), which is
-		// longer than a minute, so a helper that lived a minute would leave on its own inside that
-		// wait, and a stop that missed it would pass.
+		// with testwait.Until, whose span, testwait.DefaultSpan, is longer than a minute, so a
+		// helper that lived a minute would leave on its own inside that wait, and a stop that
+		// missed it would pass.
 		helper := `trap '' TERM; : >"$2"; while [ -e "$2" ]; do sleep 0.05; done`
 		script := `sh -c "$2" sh "$3" "$4" & trap '' TERM; until [ -e "$4" ]; do sleep 0.01; done; : >"$1"; ` + commandLives
 
@@ -204,8 +204,8 @@ func TestRunCommandStopsItsCommandTheSameWay(t *testing.T) {
 		}
 		// The budget is the caller's context's: execRunner bounds the command by a context derived
 		// from it, so the budget's end stops the git as the end of its own Timeout would, and Run
-		// reads both the same way. The Timeout itself is the row's share of what is left of the
-		// test binary's deadline (testwait.Remaining), a bound of real time the row never reaches.
+		// reads both the same way. The Timeout itself is testwait.Remaining, a bound of real time
+		// the row never reaches.
 		// The stop's grace reads fake too (execRunner.graceNow), which stands still once the budget
 		// has ended, so only the git's leaving on its SIGTERM ends the grace.
 		budget, timeout := time.Second, testwait.Remaining(t)

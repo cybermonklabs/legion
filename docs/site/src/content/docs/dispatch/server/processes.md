@@ -32,7 +32,6 @@ the migrations the [Dispatch store's rolling-release rules](https://github.com/c
 the release that introduced the process registry (`server.started`, below), deployed with no process of the release before it serving beside it;
 and the release that moves live updates to `/ws/live` and adds keyed writes (immediately below), which deploys with no server of the earlier release running because of its API.
 An exception still to come rather than past is named under Stored documents in [Two builds at once](#two-builds-at-once): an upgrade of ygo that changes its update encoding, which no build can roll through because the build that cannot read the new encoding is already serving when it arrives.
-Turning `DISPATCH_PARENT_STATUS_RULE` on is a crossing of its own, which a setting makes rather than a release (below).
 
 **A build keeps the earlier build's requests answerable while both serve** (see [Two builds at once](#two-builds-at-once) for each surface).
 A route either build serves answers a body either build sends: a member one build does not declare is ignored rather than refused, so a request still does what it asks for, and a member whose loss would change what a request does ships as a route of its own instead, but for the exceptions that [Two builds at once](#two-builds-at-once), Request bodies, names.
@@ -59,17 +58,10 @@ the earlier build's broadcast send reads and writes the table `0141` drops, so e
 A tab opened before the deploy needs a reload:
 `GET /api/v1/events` is gone, so it shows `Live updates unavailable`, and its broadcast body still carries `idempotency_key`, which this release refuses by name (`400 INVALID_JSON`, "idempotency_key is the Idempotency-Key header, not a body member"), so that tab sends no broadcast until it reloads.
 
-**Turning `DISPATCH_PARENT_STATUS_RULE` on (INFRA-4731) deploys with no process of the earlier setting serving**, because of the setting rather than the schema or the API.
-With the setting on, a process refuses a write that leaves a parent's status out of line with its children's (`409 PARENT_STATUS_CONFLICT`, see the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)), and its boot runs the one-time fix of the pairs that break that rule (below).
-A process with the setting off still takes such a write after the fix ran, and the fix does not run again.
-So no process of the earlier setting may serve once a process with the setting on serves, whether the deploy changes the setting or first brings an image that reads it.
-Turn the setting on only when two conditions hold.
-First, each Legion daemon that writes to this Dispatch runs the releases with the daemon's side of the rule, which send the options of `POST /api/v1/issues/{key}/status-change`.
-Second, each project's instructions retry a failed root architect with a status write of `todo` alone, not `backlog` and then `todo`, and that project's daemon and controller have read them.
-The rule refuses that `backlog` while an issue under the root is in work.
-Stop every process of the earlier setting, or scale it to zero, before a process with the setting on serves.
-At its default one replica, `envoy-infra:gcp:Dispatch` does that with a Kubernetes Deployment's `strategy: Recreate`, which stops the old pod before the new one starts (its input `parentStatusRule`, `packages/envoy/infra/README.md`).
-A deployment that runs more than one replica rolls, so scale it to zero first, as for the release that moves live updates to `/ws/live` and adds keyed writes, above.
+**Stop the Dispatch processes with the previous configuration before adding a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.**
+An older build, or any build that does not list the project, can still accept writes that break the rule there after the new process repairs its trees.
+At one replica, `envoy-infra:gcp:Dispatch` uses `Recreate`, which stops the old pod before starting the new one.
+With more than one replica, scale the app to zero before applying the new list.
 
 **The release that stores a message for a stopped session (INFRA-626) rolls, so for the length of the update an earlier server and a new server both take a model or thinking switch.**
 A switch is the live view's one-line `/model <value>` or `/effort <value>` message.
@@ -216,23 +208,21 @@ What the two processes share, and what each keeps to itself:
   `store.LeasePoolSize` in `internal/dispatch/store/pool.go` declares the pool's size, and its comment names each caller and why it holds a connection.
   The [`reserveLeases` comment](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/startup_leases.go) describes how those callers reserve their connections by name at boot.
 
-- The parent status fix runs once per database, at boot, before the server listens.
-  With `DISPATCH_PARENT_STATUS_RULE=on`, the boot runs `api.RunParentStatusFixAtBoot` after every caller of the lease pool has reserved its connection.
-  The optional profiler, sign-in and service-token issuer discovery, receipt-stream checkpoint worker in `configureRuntime`, and the boot passes and fills before `buildAppContext` can start before the fix.
-  The API's HTTP listener and the background loops started after `buildAppContext`, including the events outbox, wait for the fix to finish.
-  One process takes the lease `parent-status-fix` and runs the fix: it unlinks each open issue from its `done` parent, then moves each not-started ancestor of an issue in work to `in_progress`, the highest first.
-  Each change is one write through the `PATCH`'s write core with the rule on, as Dispatch's system actor (`parent-status-rule`), with a comment on the issue it changes.
-  That process then writes the record of the fix, the one row of `parent_status_fix` ([migration `20261120131444`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261120131444_parent_status_fix.up.sql)).
-  A process that finds the lease held waits for the record: it reads the record again every second, logs `msg="dispatch: the boot waits for the parent status fix, which another process runs under its lease"` at INFO every 15 seconds, and serves only once the record is there.
-  A boot that finds the record runs nothing, also after the setting was off for a time, so turning the setting off and on again runs no second fix.
-  A SIGTERM or Ctrl-C during the wait is a clean stop: the process logs `msg="dispatch: stopped while waiting for the parent status fix"` at INFO and exits 0.
-  A change that fails ends the boot with exit 1 and no record, and the next boot plans the fix again from what stands.
-  Each change and its comment commit together, so no issue is changed or commented twice.
-  With the setting off, the boot reads and writes nothing for the fix, and the fix's connection of the lease pool stays reserved, so the process holds the same count of connections either way.
-  Since no second fix runs, a parent and a child that came to break the rule while the setting was off still break it once the setting is on again.
-  The rule judges each status change of such a child against its parent, a move within a group too (`parentStatusConflictOf`, `api/parent_status_rule.go`), so a daemon's move of the child from `in_progress` to `testing` under a `done` parent is refused with `409 PARENT_STATUS_CONFLICT`.
-  Each such move is refused until a person takes the child off that parent, with `dispatch issue-update <child> --parent ""` or a move under another parent, or closes the child.
-  `--unlink-children` on the parent does not do it: the option goes with a status, `done` on the closed parent is `409 ISSUE_CLOSED`, and any other status reopens the parent.
+- <a id="parent-status-repair"></a>The parent status repair runs on every start with projects in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
+  Dispatch refuses to start if a listed key does not name an existing project.
+  It repairs after building the API dependencies and before granting fallback project owners, starting the events outbox or serving HTTP.
+  The optional profiler, issuer discovery and receipt-stream checkpoint work can already be running during repair.
+  Dispatch reopens each closed issue in a listed project with an open descendant, regardless of that descendant's project.
+  Each reopen and its comment commit together, and it also reopens any closed ancestor in a listed project.
+  The repair changes no links and leaves open issues, including held issues, alone.
+  The processes take no lease for the repair: the same issue owner locks as for an HTTP reopen prevent two processes reopening an issue twice.
+  The repair logs its `reopened` and `failed` counts.
+  A failed read or reopen prevents the new process from serving.
+  Fix the failure and restart.
+  To restore serving with the rule disabled for the affected project, remove its key from the setting and restart.
+  If the open descendant should be closed or no longer belongs under the parent, close it or change its parent before retrying the repair.
+  A stop during the repair exits cleanly.
+  With no projects listed, the repair reads and writes nothing.
 
 - The delivery live hub, the event-stream relay and the events outbox run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the [document rooms' room sync](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/room_sync.go) shares the process's listener hub with the [woken loops](/legion/dispatch/server/background-loops/).
   Each process serves its own browser sockets - each page's `GET /ws/live` socket, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
@@ -393,12 +383,10 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   An edit that waits for its admission, or for its turn, holds none.
 
 - **Which process served a socket.**
-  Every answer that the document service's handler sends to a `/ws/doc/{room}` request carries `X-Dispatch-Process: <host name>`: the pod's name in production.
-  That includes the `101` upgrade and the handler's `401`, `404` and `503` answers.
+  Every answer to a `/ws/doc/{room}` request carries `X-Dispatch-Process: <host name>`: the pod's name in production.
+  That includes the `101` upgrade, the document service's own `404` and `503` answers, and every answer the api package writes before the upgrade: each refusal of a credential (`401`, `403`, `429`, `503`), the `404` of a room whose project the credential does not read, and the `400` answers to a room id or a query parameter that holds U+0000 or bytes that are not UTF-8.
   A check that opens sockets through a load balancer reads it to record which process each socket reached.
   A host name the process cannot read, or one that holds bytes a header cannot carry, sends no header.
-  The `400` answers sent before that handler carry no header.
-  They refuse a room id or a query parameter that holds U+0000 or bytes that are not UTF-8.
 
 The processes a question waits for are the members: the processes whose listener connection is named `dispatch-listener <process id>` in `pg_stat_activity`.
 Each process makes its id when it starts.
@@ -476,6 +464,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A new member is additive and ignorable.
   A route decodes a body into the members it declares and ignores every other one (`api/server.go`, `decodeJSON`;
   the JSON upload, `jsonArtifactUpload`), and logs the ignored top-level names at debug with the route.
+  Some refuse such a member instead, among them a [delegated token](/legion/dispatch/server/credentials-and-scopes/#delegated-tokens)'s write on a route that declares a delegated operation (`routeDecl.Delegation`), for a member outside that operation's text and placement fields, `403 DELEGATION_ONLY_TOKEN` (`delegationBodyRefusal` in `api/delegation_policy.go`);
+  `POST /api/v1/projects/{key}/results`, which takes `commit`, `check`, `verdict` and `observed` alone, `400 RESULT_INPUT` (`validSpecCheckResultInput` in `api/spec_results.go`);
+  and a test hook (below).
   So a member whose loss changes what a request does (a precondition, a guard, a member that makes the request do something else) ships as a new route unless one of the exceptions below applies:
   build N would otherwise ignore it and do the request without it.
   An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
@@ -484,10 +475,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
   An older exception rests on the recorded deploy order rather than on an acknowledgement: the `needs` of each task of a plan write (`api/plans.go`, `planTaskInput`), whose loss changes only what the steps read shows, never what Legion runs.
   The release that added it deploys Dispatch before the daemon, the route's one writer (`docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md`, "Rolling back the release that records each task's needs").
   A second member rests on the same deploy order, Dispatch before the daemon: the `attesters` of each task of a plan write (`api/plans.go`, `planTaskInput`).
-  A Dispatch of the release before drops it, so the plan reads its attesters as not recorded and Dispatch's check of a Legion pull request fails closed, and a later write of the plan at the same version fills them (`workflowstore.PutPlan`).
-  The `end_commit` of a step write (`api/steps.go`, `stepRecordInput`) needs no such order: only a person's acceptance sends it, and the release that added it also first took a person's step write, so no Dispatch that admits that writer drops the member.
+  A Dispatch of the release before drops it, so the plan reads its attesters as not recorded, `null`, which is not the `[]` of a task that needs no attestation, and a later write of the plan at the same version fills them (`workflowstore.PutPlan`).
+  The `end_commit` of a step write (`api/steps.go`, `stepWriteInput`) needs no such order: Dispatch takes it from a person's acceptance alone (`putIssueStepFrom`), and the release that added it also first took a person's step write, so no Dispatch that admits that writer drops the member.
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
+  `POST /api/v1/issues/{key}/status-change` and `PATCH /api/v2/issues/{key}` accept and ignore `include_parent` so a request from an older client still applies its other fields.
+  That member does not change any ancestor's status; a reopen can still reopen closed ancestors in listed projects under the parent status rule.
   A test hook (`/_test/…`, mounted only in a test process, never in a real deployment) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.
 
 - **Routes.**
@@ -621,6 +614,15 @@ So for each surface the two builds share, this is what build N+1 may change whil
   What this build does answer is an element it does not know (`DOC_NEWER_CONTENT`, above) and the encodings two deployed builds already speak, which the two-build documents test drives; neither is the upgrade.
   This is the one statement of that rule; the other documents point here for it.
 
+- **Stored versions.**
+  A version row holds its whole text, or a delta (`artifact_version_forms.text_form` 2) against the version after it, and every reader of version text goes through one accessor (`internal/dispatch/versions`).
+  The version form's metadata (the delta, the text's length and SHA-256, and the schema version) is stored in `artifact_version_forms`, keyed by the version row, with no foreign key (migration `20261222010748_artifact_versions_text_form`).
+  This release reads both forms and writes whole rows only, as every build before it does.
+  Every process of this release records that it reads delta rows in a registration table of its own, `server_process_version_forms`, keyed by its instance, with no foreign key: `version_forms = 2` (`processes.VersionForms`, migration `20261222010750_server_processes_version_forms`), written in the statement that writes its `server_processes` row and deleted with that row; a process of an earlier build writes no row there.
+  Neither migration takes a lock on `artifact_versions` or `server_processes`: each creates a table of its own and alters no existing one, and a foreign key to either table would take `SHARE ROW EXCLUSIVE` on it, which waits behind the previous release's readers.
+  Once any build has written a delta row, the lowest build a rollback can go to is the first release that carries migration `20261222010750_server_processes_version_forms`: a build before it reads a delta row as a file version, since a row with no `markdown` is a file version to it (`internal/dispatch/files/backfill.go`, `nextVersion`).
+  The two-build test reads every version the previous release wrote back through this release as the previous release answered it, and each build reads every version the other writes (`twobuild_versions_test.go`).
+
 - **NATS.**
   Dispatch does not create, reconcile or keep `ENVOY_NOTIFICATIONS` across a roll.
   Shared listeners alone own the stream and its configuration generation (`dispatch.stream-generation`, `streamConfigGeneration` in `internal/bus/stream.go`).
@@ -628,6 +630,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Delivery durables still carry `dispatch.consumer-generation`, and a durable configuration change takes a new generation (`consumerConfigGeneration` in `internal/dispatch/delivery/intake.go`).
   An intake that finds a higher generation uses the deployed configuration when taking over its durable, so build N does not revert what build N+1 set (`takeOverConfig` and `keptConfig` in [`delivery/takeover_start.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/takeover_start.go)).
   The take-over keeps and updates the existing consumer where allowed and recreates it otherwise ([`delivery/held_durable_takeover.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/held_durable_takeover.go)).
+  When the NATS grant refuses the create of the delivery durable `delivery-events` with this build's several filter subjects, the take-over creates it with generation 2's single filter `notifications.github.>` at the same start, logs one WARN per refused try naming the refused subject, and tries this build's configuration again after 15 minutes and at each start (`deliveryFallbackConfig` in `intake.go`, `heldDurable.fallback`).
+  The NATS client's error handler also logs one ERROR line naming the denied subject for each refused try.
   Each client chooses its transport from the deployed stream's subjects as it last read them, checking again before a non-role topic would take core NATS (`bus.Client.UsesCoreTransport`, `PublishTakesJetStream`).
   A topic that an older build does not store itself but a newer listener added to the stream is published through JetStream with its message id once the older transport has read subjects that capture it.
   Without a successful reread, the transport may keep core NATS on its held subjects: inside the reread gap, during a young in-flight read, with no connection or stream-read permission, or when the read fails or the caller's context ends first (`rereadForTransport` in [`internal/bus/publish_transport.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/bus/publish_transport.go)).
@@ -640,7 +644,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **Messages.**
   Envelope and payload members are additive:
-  the members of the Dispatch events the outbox publishes (`internal/dispatch/outbox/publisher.go`, `envelope`), of `server.started` (`internal/dispatch/startup`) and of the GitHub envelopes the delivery intakes read (`internal/contracts/normalize.go`).
+  the members of the Dispatch events the outbox publishes (`internal/dispatch/outbox/publisher.go`, `envelope`), of `server.started` (`internal/dispatch/startup`), of the GitHub envelopes the delivery intakes read (`internal/contracts/normalize.go`) and of the checks settlement they route beside them (`internal/cistore/loop.go`, `settlementEnvelope`).
   Every consumer ignores a member it does not know.
   The listener decodes an envelope into the members it declares and hands the payload on unread (`cmd/listener/delivery.go`, `listenerDeliveryHandler`).
   The session plugins parse the envelope and the Dispatch event with schemas that drop or carry through every other member (`packages/envoy-client/src/delivery.ts`, `renderInbound`;
@@ -743,6 +747,7 @@ Beside a build whose removals write document nodes, they hold each node to that 
 The same-tree pairing (`//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test`) runs this tree as the previous build too, whose removal deletes the row and states its node gone as this build's does.
 A build of the deleted mark keeps the row, marks it deleted and removes no row, so beside it the orders of a removal skip and this build's own removal covers the pairing.
 Through the previous build it adds a decision, a reading and an ask's `shaped` to a spec this build wrote holding each (`twobuild_typed_nodes_test.go`): beside a build that creates none of them, it reads that the version holds none of their typed facts and holds this build's passes, once that build stops, to stating every one; beside one that creates them, it holds that build's own write to stating them.
+On a database the previous build alone migrated, at its schema, it records what the previous build answers for every version it wrote through each route that returns version text, at the present and at a past time, and holds this build, once its migrations have run there, and the previous build beside it to the same answers; then each build writes versions, the CLI of each reads them, and each build reads every version the other wrote (`twobuild_versions_test.go`).
 Beside the previous release it holds the stored priority membership (`TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` in `twobuild_priority_members_test.go`): after each write of that release to `priority_tuples` or to an issue's parent, the census of `priority_members` reads no difference from the walk and two processes of this tree, one reading the table and one walking, answer `GET /api/v1/priorities` byte for byte alike, and a boot fill that runs while that release writes leaves the census at zero differences.
 The test does not require the fill's batches to overlap the previous release's writes: it logs how many of those writes landed before the fill could begin, while it ran and after it finished.
 Beside the previous release it holds what each issue resolves by its chain (`TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk` in `twobuild_issue_resolved_test.go`): after each write of that release to an issue's parent, priority or repository or to an issue's component attachment, the census of `issue_resolved` reads no difference from the walks, two processes of this tree, one reading the table and one walking, answer the project's listing byte for byte alike, and that release's own listing answers the same issues; a boot fill that runs while that release writes leaves the census at zero differences.

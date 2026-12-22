@@ -100,10 +100,11 @@ go_sdk_command(
     visibility = ["//visibility:public"],
 )
 
-# The declared tools of defs.bzl's TOOLS, each the repository MODULE.bazel fetches for the target
-# platform's CPU, and each with a <name>_row, the line naming the release that repository holds.
+# The declared tools of defs.bzl's TOOLS, each fetched by MODULE.bazel for the target OS
+# and CPU, with a <name>_row that names the release the repository holds.
 linux_tool(
     name = "actionlint",
+    macos = True,
     repository = "actionlint",
     target = "actionlint",
 )
@@ -124,6 +125,13 @@ linux_tool(
     name = "codex",
     repository = "codex",
     target = "codex",
+)
+
+linux_tool(
+    name = "conftest",
+    macos = True,
+    repository = "conftest",
+    target = "conftest",
 )
 
 linux_tool(
@@ -251,9 +259,28 @@ linux_tool(
 )
 
 linux_tool(
+    name = "ryl",
+    repository = "ryl",
+    target = "ryl",
+)
+
+linux_tool(
     name = "shellcheck",
+    macos = True,
     repository = "shellcheck",
     target = "shellcheck",
+)
+
+linux_tool(
+    name = "shfmt",
+    repository = "shfmt",
+    target = "shfmt",
+)
+
+linux_tool(
+    name = "sqruff",
+    repository = "sqruff",
+    target = "sqruff",
 )
 
 linux_tool(
@@ -321,6 +348,7 @@ linux_tool(
             "quint_evaluator",
         ],
         "shellcheck": ["shellcheck"],
+        "shfmt": ["shfmt"],
         "source_tree": [],
         "source_tree_git": [],
         "squawk": ["squawk"],

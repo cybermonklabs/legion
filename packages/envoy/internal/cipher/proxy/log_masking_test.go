@@ -9,6 +9,7 @@ package proxy
 import (
 	"bufio"
 	"crypto/tls"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"log/slog"
@@ -22,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/logmask"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -52,12 +54,55 @@ import (
 // redaction - nor a planted value, nor any run of eight bytes of the real value the swap put in.
 // The controls show each plant reached a record as the command wrote it, so a mask that let it
 // through would fail the row, and that the line the broker writes holds logmask.Mark in its place.
-// The two halves are subtests with a rig each, so a failure in one leaves the other's checks to
-// run: the lines of the requests a command sends, and the lines the bytes a bound service sends
-// reach.
+// The halves are subtests with a rig each, so a failure in one leaves the other's checks to run:
+// the lines of the requests a command sends, the lines the bytes a bound service sends reach, and
+// the lines a proxy user reaches: the user is the command's own text the call line and the
+// refusal line read (proxyCaller), so a user whose session part is the placeholder must reach the
+// broker's log as logmask.Mark, on a carried call's line and on a refused CONNECT's line.
 func TestNoProxyLineHoldsAValueOrPlaceholder(t *testing.T) {
 	t.Run("the lines of the requests a command sends", noLineOfACommandsRequestsHoldsAValueOrPlaceholder)
 	t.Run("the lines the bytes a bound service sends reach", noLineABoundServicesBytesReachHoldsAValueOrPlaceholder)
+	t.Run("the lines a proxy user holding the placeholder reaches", noLineAProxyUserReachesHoldsThePlaceholder)
+}
+
+// noLineAProxyUserReachesHoldsThePlaceholder is the third part: one rig, a carried call and a
+// refused CONNECT through a proxy user whose session part is the placeholder. The control shows
+// both records as the proxy wrote them hold the placeholder as their session, so a line that kept
+// it would fail the row; each line the broker writes names logmask.Mark beside the machine and the
+// invocation, and no line holds the placeholder or eight bytes of the real value.
+func noLineAProxyUserReachesHoldsThePlaceholder(t *testing.T) {
+	r := newRig(t, Options{})
+	user := cipheraddr.AirlockProxyUserFor(workerPlaceholder, "devbox-1", "0123456789abcdef")
+	if user != cipheraddr.AirlockProxyUser+"+"+workerPlaceholder+"+devbox-1+0123456789abcdef" {
+		t.Fatalf("control: the user %q does not carry the placeholder as its session", user)
+	}
+	carried, body := r.get(r.clientAs(r.addr, user, workerPlaceholder), "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+workerPlaceholder)
+	if carried.StatusCode != http.StatusOK {
+		t.Fatalf("the carried call answered %d %q; want 200", carried.StatusCode, body)
+	}
+	credential := "Proxy-Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+workerPlaceholder)) + "\r\n"
+	if refused := connectAnswer(t, r, net.JoinHostPort(boundHost, "0"), credential); refused.status != http.StatusBadRequest {
+		t.Fatalf("the CONNECT to port 0 answered %d %q; want 400", refused.status, refused.body)
+	}
+	r.logs.callsAtLeast(t, 1)
+	planted := map[string]bool{}
+	for _, record := range r.logs.Records() {
+		if strings.Contains(recordText(record), "session="+workerPlaceholder) {
+			planted[record.Message] = true
+		}
+	}
+	if !planted[callMessage] || !planted[answer.RefusalMessage] {
+		t.Fatalf("control: the records holding the placeholder as session are %v; want the call line and the refusal line", planted)
+	}
+	written := r.logs.writtenLines(t)
+	for _, message := range []string{callMessage, answer.RefusalMessage} {
+		if !writtenWhere(written, message, func(line map[string]any) bool {
+			return line["session"] == logmask.Mark && line["machine"] == "devbox-1" && line["invocation"] == "0123456789abcdef"
+		}) {
+			t.Errorf("no %q line the broker writes names session %q beside machine and invocation: %q", message, logmask.Mark, r.logs.written.String())
+		}
+	}
+	checkNoLineHolds(t, map[string]string{"the proxy's lines as the broker writes them": r.logs.written.String()})
 }
 
 // The values the rows plant where a command really puts them, which no line may hold.

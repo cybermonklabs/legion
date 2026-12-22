@@ -1,0 +1,5 @@
+kind: Fixed
+body: Tell Legion roles to include the CI read-once instruction in subagent briefs, including for agents bundled with the harness.
+time: 2026-12-21T17:07:58Z
+custom:
+  Issue: INFRA-3663

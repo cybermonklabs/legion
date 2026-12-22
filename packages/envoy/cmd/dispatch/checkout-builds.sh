@@ -87,7 +87,7 @@ export GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE=''
 # One build of the main package; go names each module it extracts from the tree, so its output is
 # shown only where the build fails.
 build() {
-  if ! "$go" -C "$ws/$package" build -buildvcs=false -trimpath "$@" >"$work/build.log" 2>&1; then
+  if ! "$go" -C "$ws/$package" build -tags testhooks -buildvcs=false -trimpath "$@" >"$work/build.log" 2>&1; then
     cat "$work/build.log" >&2
     return 1
   fi

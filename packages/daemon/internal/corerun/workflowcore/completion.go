@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // CompletionRunner is the workflow core's runner (Runner), which decides what a phase worker's
@@ -53,16 +54,23 @@ const AlreadyRecordedCode = "HANDOFF_ALREADY_RECORDED"
 
 // CompletionResult is the intake result of result, the runner's apply of f. A completion already
 // recorded, its key spent before, is a 409 AlreadyRecordedCode refusal, since intake.ApplyHandlers
-// carries a handler's refusal and no handler's Duplicate. A refusal of the step is answered with its
-// status, code and words, and leaves the fact's key unmarked where the runner left its own unspent,
-// so the same completion is judged again. A taken completion names each role whose task on f's task
-// it owes, in the order the core owes them (intake.Result.Started): the next workers the completion
-// started, one where the core owes one.
+// carries a handler's refusal and no handler's Duplicate. A completion of an issue the core holds
+// for its plan's unrecorded needs (corerun.Result.Held) is a 409 record.PlanSinksHeldCode
+// refusal, unspent, so the same completion is judged again once the version its architect registers
+// ends the hold: the hold's words, then what its worker does (record.PlanSinksHeldInstruction). A
+// refusal of the step is answered with its status, code and words, and leaves the fact's key
+// unmarked where the runner left its own unspent, so the same completion is judged again. A taken
+// completion names each role whose task on f's task it owes, in the order the core owes them
+// (intake.Result.Started): the next workers the completion started, one where the core owes one.
 func CompletionResult(result corerun.Result[composed.WorkflowEffect], f intake.HandoffComplete) intake.Result {
 	answer := AnswerOf(result)
 	if answer.Recorded {
 		return intake.Result{Refusal: &intake.Refusal{Status: 409, Code: AlreadyRecordedCode,
 			Message: "this completion was already received; this call changed nothing"}}
+	}
+	if result.Held != "" {
+		return intake.Result{Refusal: &intake.Refusal{Status: 409, Code: record.PlanSinksHeldCode,
+			Message: result.Held + " Nothing of this completion was recorded; " + record.PlanSinksHeldInstruction}, Unspent: true}
 	}
 	if answer.Refusal != nil {
 		return intake.Result{Refusal: &intake.Refusal{Status: int(answer.Refusal.Status), Code: answer.Refusal.Code,

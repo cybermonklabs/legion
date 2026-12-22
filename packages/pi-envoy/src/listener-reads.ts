@@ -4,6 +4,7 @@ import {
   type EnvoyClient,
   type Interest,
   isBusUnanswered,
+  type UnsubscribeInput,
 } from "@legion/envoy-client/transport";
 
 /**
@@ -36,6 +37,13 @@ export interface UnregisterWarnings {
   readonly busUnanswered: string;
 }
 
+export type UnregisterTopics = (
+  sessionID: string,
+  topics: readonly string[],
+  warnings: UnregisterWarnings,
+  keys?: Pick<UnsubscribeInput, "shortRegistryKeys" | "exactShortKeys">
+) => Promise<boolean>;
+
 export interface ListenerReadsDeps {
   /** The task's own gate: it throws where the task no longer decides, before any call goes out. */
   readonly guard: () => void;
@@ -52,11 +60,7 @@ export interface ListenerReadsDeps {
 export function createListenerReads(deps: ListenerReadsDeps): {
   readonly readRoleHolder: (role: string) => Promise<RoleHolderRead>;
   readonly readInterest: (sessionID: string) => Promise<InterestRead>;
-  readonly unregisterTopics: (
-    sessionID: string,
-    topics: readonly string[],
-    warnings: UnregisterWarnings
-  ) => Promise<boolean>;
+  readonly unregisterTopics: UnregisterTopics;
 } {
   return {
     readRoleHolder: async (role) => {
@@ -95,11 +99,11 @@ export function createListenerReads(deps: ListenerReadsDeps): {
           }
         );
     },
-    unregisterTopics: async (sessionID, topics, warnings) => {
+    unregisterTopics: async (sessionID, topics, warnings, keys) => {
       deps.guard();
       return deps
         .client()
-        .unsubscribe({ sessionID, topics: [...topics] })
+        .unsubscribe({ sessionID, topics, ...keys })
         .then(
           () => true,
           (error: unknown) => {

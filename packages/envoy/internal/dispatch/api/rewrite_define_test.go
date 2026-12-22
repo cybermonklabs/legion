@@ -430,22 +430,20 @@ func (rig *rewriteRig) waitRewrite(id, state string) string {
 	return waitAskRewrite(rig.t, rig.database, id, state)
 }
 
-// waitAskRewrite waits up to 30 s for ask id's rewrite in database to end in state, and answers
-// the run's reason.
+// waitAskRewrite waits for ask id's rewrite in database to end in state, and answers the run's
+// reason.
 func waitAskRewrite(t *testing.T, database *store.Store, id, state string) string {
 	t.Helper()
-	var current, reason string
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+	var reason string
+	testwait.Until(t, "ask "+id+"'s rewrite to end "+state, func() (string, bool) {
+		var current string
 		if err := database.Pool.QueryRow(context.Background(), `
-			select state, coalesce(reason, '') from ask_rewrites where ask_id = $1::uuid`, id).Scan(&current, &reason); err == nil && current == state {
-			return reason
+			select state, coalesce(reason, '') from ask_rewrites where ask_id = $1::uuid`, id).Scan(&current, &reason); err != nil {
+			return err.Error(), false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("ask %s's rewrite is %q (%q), want %s", id, current, reason, state)
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
+		return fmt.Sprintf("%s (%q)", current, reason), current == state
+	})
+	return reason
 }
 
 func (rig *rewriteRig) question(id string) string {
@@ -484,15 +482,15 @@ func (rig *rewriteRig) rewriteRequests() []modeltest.Request {
 // and answers its message id.
 func (rig *rewriteRig) sideQuestionOf(id string) string {
 	rig.t.Helper()
-	var question string
-	pollUntil(rig.t, 20*time.Second, "the side question of ask "+id+", sent to the writer session", func() bool {
-		return rig.database.Pool.QueryRow(context.Background(), `
+	return testwait.Until(rig.t, "the side question of ask "+id+", sent to the writer session", func() (string, bool) {
+		var question string
+		err := rig.database.Pool.QueryRow(context.Background(), `
 			select m.id::text from messages m join message_deliveries d on d.message_id = m.id
 			where m.author->>'kind' = 'system' and m.target = 'session:'||$1 and d.session_id = $1 and d.state = 'sent'
 				and position('/ask/'||$2 in m.body) > 0`,
-			askWriter, id).Scan(&question) == nil
+			askWriter, id).Scan(&question)
+		return question, err == nil
 	})
-	return question
 }
 
 // answerSideQuestion is the writer session's reply to the side question message id.
@@ -642,17 +640,22 @@ func (rig *rewriteRig) runRow(id string) rewriteRun {
 // logged holds, which a run writes once, when it ends, and answers it.
 func awaitRunRecord(t *testing.T, logged *logBuffer, run string) map[string]string {
 	t.Helper()
-	var found map[string]string
-	pollUntil(t, 30*time.Second, "the run record of rewrite run "+run, func() bool {
-		for _, record := range runRecords(t, logged, "rewrite") {
-			if record["run"] == run {
-				found = record
-				return true
-			}
-		}
-		return false
+	return testwait.Until(t, "the run record of rewrite run "+run, func() (map[string]string, bool) {
+		found := runRecordOf(t, logged, run)
+		return found, found != nil
 	})
-	return found
+}
+
+// runRecordOf is the run record of the Rewrite run run among the lines logged holds, nil until the
+// run has logged it.
+func runRecordOf(t *testing.T, logged *logBuffer, run string) map[string]string {
+	t.Helper()
+	for _, record := range runRecords(t, logged, "rewrite") {
+		if record["run"] == run {
+			return record
+		}
+	}
+	return nil
 }
 
 // A person's Rewrite answers at once and calls the model at once from Dispatch's record: a second
@@ -891,13 +894,13 @@ func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
 }
 
 // A writer session the listener reads unresponsive gets no side question, though its host
-// advertises btw: the run calls the model once and finishes at the model's speed, with no wait for
-// an answer.
+// advertises btw: the run calls the model once and ends with its row naming no side question and
+// its record no refine. The server's clock stands still, and a run's wait for an answer runs on
+// that clock (awaitSideAnswer), so a run that waits for one never ends and fails the wait below.
 func TestARewriteAsksNoUnresponsiveSession(t *testing.T) {
 	t.Parallel()
-	const delay = 2 * time.Second
-	rig := newRewriteRig(t, []string{"btw", "steer"},
-		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Delay: delay}})
+	logged, logger := serverLog()
+	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{clock: clocktest.New(time.Now()), logger: logger})
 	rig.listener.setState("unresponsive")
 	id := rig.ask(rewriteQuestion)
 	rig.rewrite(id)
@@ -911,10 +914,35 @@ func TestARewriteAsksNoUnresponsiveSession(t *testing.T) {
 	if requests := len(rig.rewriteRequests()); requests != 1 {
 		t.Fatalf("the stand-in got %d rewrite requests, want one", requests)
 	}
-	row := rig.runRow(id)
-	if row.finishedAt == nil || row.finishedAt.Sub(row.startedAt) < delay || row.finishedAt.Sub(row.startedAt) >= delay+time.Second {
-		t.Fatalf("the run started at %s and finished at %v, want within 1 s past the stand-in's %s", row.startedAt, row.finishedAt, delay)
+	// A run's row names the side question it waits on before the wait starts (startAskRewrite for
+	// one it joins, sendRewriteSideQuestion for one it sends), and the run logs its record once it
+	// ends (runAskRewrite).
+	run := rig.runRow(id).run
+	ended := testwait.Until(t, "rewrite run "+run+" to end or to name a side question", func() (rewriteRunEnd, bool) {
+		row := rig.runRow(id)
+		end := rewriteRunEnd{state: row.state, record: runRecordOf(t, logged, run)}
+		if row.questionMessage != nil {
+			end.question = *row.questionMessage
+		}
+		return end, end.question != "" || end.record != nil
+	})
+	if ended.question != "" {
+		t.Fatalf("run %s waits for an answer to the side question %s, want none", run, ended.question)
 	}
+	if ended.record["outcome"] != "rewritten" || ended.record["refined_ms"] != "0" {
+		t.Fatalf("run %s's record is %v, want a rewrite with no refine", run, ended.record)
+	}
+}
+
+// rewriteRunEnd is what a Rewrite run has recorded so far: its row's state and the side question
+// the row names ("" for none), and its run record, nil until the run has ended.
+type rewriteRunEnd struct {
+	state, question string
+	record          map[string]string
+}
+
+func (e rewriteRunEnd) String() string {
+	return fmt.Sprintf("its row is %s and names the side question %q; its run record is %v", e.state, e.question, e.record)
 }
 
 // A refine belongs to its run: a person who presses Rewrite again after the first rewrite applied,
@@ -937,9 +965,10 @@ func TestARefineOfAReplacedRunWritesNothing(t *testing.T) {
 	if again := rig.rewrite(id); !again.Started {
 		t.Fatalf("the press after the first rewrite applied answered %+v, want a new run", again)
 	}
-	pollUntil(t, 20*time.Second, "the new run's rewrite, keeping the side question already out", func() bool {
+	testwait.Until(t, "the new run's rewrite, keeping the side question "+question+" already out", func() (string, bool) {
 		row := rig.runRow(id)
-		return row.run != firstRun && row.state == model.RewriteRewritten && row.questionMessage != nil && *row.questionMessage == question
+		return fmt.Sprintf("run %s, %s, side question %q", row.run, row.state, deref(row.questionMessage)),
+			row.run != firstRun && row.state == model.RewriteRewritten && deref(row.questionMessage) == question
 	})
 	secondRun := rig.runRow(id).run
 
@@ -974,6 +1003,94 @@ func TestARefineOfAReplacedRunWritesNothing(t *testing.T) {
 	if refines != 1 {
 		t.Fatalf("the ask holds %d refines, want the new run's alone", refines)
 	}
+}
+
+// A run that joins the side question an earlier run left waiting names that question on its row
+// from its start, so a third press, once the joining run has applied its rewrite and while the
+// question still waits, finds it waiting too and joins it: the writer session gets the one side
+// question the first run sent, and its one answer reaches the third run. This is the join path's
+// own test: a joining run that named the question only some time after its start would leave the
+// third press finding none, and the third run would send a second one. The session's frames are
+// read once the third run has ended rewritten, which it does only after its side question's
+// answer or wait is over, so a second question it sent at any point is counted.
+func TestAThirdPressFindsTheQuestionAJoiningRunWaitsOn(t *testing.T) {
+	t.Parallel()
+	logged, logger := serverLog()
+	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger})
+	id := rig.ask(rewriteQuestion)
+	rig.rewrite(id)
+	rig.waitRewrite(id, model.RewriteRewritten)
+	question := rig.sideQuestionOf(id)
+
+	if joining := rig.rewrite(id); !joining.Started {
+		t.Fatalf("the press after the first rewrite applied answered %+v, want a new run", joining)
+	}
+	joiningRun := rig.runRow(id).run
+	testwait.Until(t, "joining run "+joiningRun+" to apply its rewrite", func() (rewriteRun, bool) {
+		row := rig.runRow(id)
+		return row, row.run == joiningRun && row.state == model.RewriteRewritten
+	})
+
+	if third := rig.rewrite(id); !third.Started {
+		t.Fatalf("the press after the joining run's rewrite applied answered %+v, want a new run", third)
+	}
+	thirdRun := rig.runRow(id).run
+	rig.answerSideQuestion(question, agentAnswer)
+	record := testwait.Until(t, "the run record of rewrite run "+thirdRun, func() (map[string]string, bool) {
+		found := runRecordOf(t, logged, thirdRun)
+		return found, found != nil
+	})
+	if record["outcome"] != "rewritten" {
+		t.Fatalf("the third run's record is %v, want a rewrite", record)
+	}
+	if frames := rig.listener.frames(); len(frames) != 1 || frames[0].id != question {
+		t.Fatalf("the writer session got %d side question frames, want only the first run's, %s", len(frames), question)
+	}
+	if asked := countRows(t, rig.database, `select count(*) from messages where author->>'kind' = 'system'`); asked != 1 {
+		t.Fatalf("%d side question messages, want the first run's alone", asked)
+	}
+	if row := rig.runRow(id); row.run != thirdRun || deref(row.questionMessage) != question {
+		t.Fatalf("the ask's row is run %s naming the side question %q, want the third run %s naming %s",
+			row.run, deref(row.questionMessage), thirdRun, question)
+	}
+}
+
+// A run that joins the side question an earlier run left waiting names it on its row in the
+// transaction that starts the run, so a run that fails or stops before it waits still leaves the
+// question named, and a later press asks the session no second one. The joining run is held where
+// it reads the record (BuildRecord reads the person's words from word_questions), before it can do
+// anything about the side question, so the row read there is the one its start committed.
+func TestAJoiningRunsRowNamesTheQuestionAsItsStartCommits(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"btw", "steer"})
+	id := rig.ask(rewriteQuestion)
+	rig.rewrite(id)
+	rig.waitRewrite(id, model.RewriteRewritten)
+	firstRun, question := rig.runRow(id).run, rig.sideQuestionOf(id)
+
+	ctx := context.Background()
+	reading, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the hold on the person's words: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = reading.Rollback(context.Background()) })
+	if _, err := reading.Exec(ctx, `lock table word_questions in access exclusive mode`); err != nil {
+		t.Fatalf("lock word_questions: %v", err)
+	}
+	if joining := rig.rewrite(id); !joining.Started {
+		t.Fatalf("the press after the first rewrite applied answered %+v, want a new run", joining)
+	}
+	// Only a Rewrite run's BuildRecord reads word_questions here, and the first run's read it before
+	// the lock was taken, so the one backend queued behind the lock is the joining run's.
+	waitForDatabaseLocks(t, reading, 1)
+	if started := rig.runRow(id); started.run == firstRun || deref(started.questionMessage) != question {
+		t.Fatalf("the joining run's row as its start committed it is run %s naming the side question %q, want a new run naming %s",
+			started.run, deref(started.questionMessage), question)
+	}
+	if err := reading.Rollback(ctx); err != nil {
+		t.Fatalf("release word_questions: %v", err)
+	}
+	rig.waitRewrite(id, model.RewriteRewritten)
 }
 
 // A refine writes nothing once the ask changed after the run's rewrite, and records no failure:
@@ -1132,8 +1249,9 @@ func TestAnAnswerAfterAnAgentsEditIsStillRefused(t *testing.T) {
 }
 
 // A second run of an ask starts with none of the first run's values: the press that starts it
-// clears every column a run writes, so neither the card nor a record mixes the two. The second
-// run's model reply is held until the test has read its row.
+// clears every column a run writes, the side question among them once it has its answer, so
+// neither the card nor a record mixes the two. The second run's model reply is held until the
+// test has read its row.
 func TestASecondRunOfAnAskStartsWithNoValueOfTheFirst(t *testing.T) {
 	t.Parallel()
 	hold, release := heldReply(t)
