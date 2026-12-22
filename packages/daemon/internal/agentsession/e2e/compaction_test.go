@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func TestCompactionMethods(t *testing.T) {
 			api    string
 			want   string
 		}{
-			{"shake", event.MethodShake, "anthropic-messages", compactFact},
+			{"shake", event.MethodShake, "anthropic-messages", "was cleared at a compaction"},
 			{"soft", event.MethodSoft, "anthropic-messages", "D8-SOFT-SUMMARY"},
 			{"remote_openai", event.MethodRemote, "openai-responses", `"encrypted_content"`},
 			{"remote_anthropic", event.MethodRemote, "anthropic-messages", `"compaction"`},
@@ -47,7 +48,7 @@ func TestCompactionMethods(t *testing.T) {
 			t.Run(row.name, func(t *testing.T) {
 				r, c, sid := startCompactionCase(t, m, row.api, row.method == event.MethodSnapcompact, nil, nil)
 				compactionPrompt(t, c, sid, compactSeed+" "+compactFact)
-				if row.method == event.MethodSnapcompact {
+				if row.method == event.MethodSnapcompact || row.name == "remote_openai" {
 					compactionPrompt(t, c, sid, strings.Repeat("ordinary ledger entries ", 2000))
 				}
 				before := r.events(sid)
@@ -60,13 +61,21 @@ func TestCompactionMethods(t *testing.T) {
 						t.Fatalf("remote checkpoint did not keep the requested and distinct served models and the native item: %+v", cp.Provider)
 					}
 				}
+				if row.name == "remote_openai" {
+					r.kill9(r.driverRole())
+					r.driverArgs = append(r.driverArgs, "--compact-at", strconv.Itoa(cp.TokensBefore/2))
+					r.start(r.driverRole())
+					if m == together {
+						c = r.dial()
+					}
+				}
 				compactionPrompt(t, c, sid, compactNext)
+				if count := compactionCount(r.events(sid)); count != 1 {
+					t.Fatalf("the next model request compacted again: %d compaction checkpoints", count)
+				}
 				assertRequestContains(t, r, compactNext, row.want)
 				if row.method == event.MethodSnapcompact {
 					assertRequestContains(t, r, compactNext, `"image"`)
-				}
-				if count := compactionCount(r.events(sid)); count != 1 {
-					t.Fatalf("the next model request compacted again: %d compaction checkpoints", count)
 				}
 			})
 		}

@@ -25,6 +25,8 @@ type Scenario struct {
 // Rule answers each prompt that contains Match (every prompt when Match is empty) with Steps. A rule
 // that names a Model answers only requests for that model, so a scenario can fail one model and
 // answer its fallback.
+// Compact true answers only native compaction requests (Anthropic's compaction member or a
+// Responses compaction_trigger item), false only other requests, and unset both.
 type Rule struct {
 	Name    string `yaml:"name"`
 	Match   string `yaml:"match"`
@@ -33,8 +35,13 @@ type Rule struct {
 	Steps   []Step `yaml:"steps"`
 }
 
-// Step is one reply: text followed by tool calls, or a recorded stream. File paths are relative
-// to the scenario. SignalFile marks arrival; WaitFile holds the reply until that file exists.
+// Step is one reply: Text, then a call of each tool in Calls, or SSEFile, a recorded stream sent
+// as it is. A step with no calls ends the turn. Repeat stands for that many copies of the step.
+// DelayMS holds the reply back. Fail answers with a provider failure instead: overloaded (529),
+// rate_limit (429), server (500), bad_request (400), unavailable (503), or cut, a stream that
+// breaks after part of its text. Stop sets the stop reason of a step with no calls, such as
+// refusal or max_tokens; end_turn when empty. File paths are relative to the scenario. SignalFile
+// is created when the request arrives; WaitFile holds the reply until that file exists.
 type Step struct {
 	Text       string `yaml:"text"`
 	Calls      []Call `yaml:"calls"`
@@ -90,7 +97,7 @@ func prepareSteps(dir string, steps []Step) error {
 		switch st.Fail {
 		case "", "overloaded", "rate_limit", "server", "cut", "bad_request", "unavailable":
 		default:
-			return fmt.Errorf("step %d: unknown failure %q", i, st.Fail)
+			return fmt.Errorf("step %d: fail %q is none of overloaded, rate_limit, server, bad_request, unavailable, cut", i, st.Fail)
 		}
 		if st.Repeat < 0 {
 			return fmt.Errorf("step %d: repeat %d is negative", i, st.Repeat)

@@ -11,6 +11,9 @@ MEMORY_TESTS = ["TestDriverMemory"]
 # keep
 TOOLUSER_TESTS = ["TestToolUserCannotReadRunCredentials"]
 
+# keep
+COMPACTION_TESTS = ["TestCompactionMethods"]
+
 go_test(
     name = "e2e_test",
     srcs = [
@@ -28,7 +31,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(STEP_TESTS + MEMORY_TESTS + TOOLUSER_TESTS),
+        anchored(STEP_TESTS + MEMORY_TESTS + TOOLUSER_TESTS + COMPACTION_TESTS),
     ],  # keep
     # The binaries the tests start, each named to them by its runfile path (rig_test.go's binaries).
     data = glob(["testdata/**"]) + [
@@ -106,6 +109,18 @@ go_test_part(
         anchored(MEMORY_TESTS),
     ],
     deadline = 2400,
+)
+
+# Both process modes took 341 seconds in the review pod; keep that work out of the main test's deadline.
+# keep
+go_test_part(
+    name = "e2e_compaction_test",
+    of = "e2e_test",
+    args = [
+        "-test.run",
+        anchored(COMPACTION_TESTS),
+    ],
+    deadline = 900,
 )
 
 # keep
