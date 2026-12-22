@@ -110,6 +110,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -339,7 +340,7 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 	r.dsn = testDSN(t)
 	ctx := context.Background()
 	var err error
-	if r.st, err = store.Open(ctx, r.dsn); err != nil {
+	if r.st, err = testpg.OpenStore(ctx, r.dsn); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)
@@ -1039,7 +1040,8 @@ func (l *roleProfileLeg) daemonEnviron() []string {
 func (l *roleProfileLeg) tmuxRuntime(environ []string, lookup func(string) (string, bool), getenv func(string) string, log *slog.Logger) runtimeFactory {
 	r := l.run
 	return func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
-		_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
+		_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository,
+		_ func() bool) (runtime.Runtime, error) {
 		reads, err := resolveLaunchers(l.cfg, lookup, getenv, true)
 		if err != nil {
 			return nil, err
