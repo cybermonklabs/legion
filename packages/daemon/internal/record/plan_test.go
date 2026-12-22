@@ -446,7 +446,7 @@ func TestPlansOfEarlierOwnersLeaveOutEachArchitectOfTheTree(t *testing.T) {
 		putPlan(t, tx, defaults, defaultTasks, nil)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		plans, err := FirstStepPlansOf(ctx, NewStore(), tx, issue, false)
+		plans, err := FirstStepPlansOf(ctx, NewStore(), tx, issue, false, false)
 		must(t, err)
 		if want := []PlanVersion{earlier}; !reflect.DeepEqual(plans.EarlierOwners, want) {
 			t.Fatalf("the plans of earlier owners of %s in the tree %s = %#v, want the other tree's alone: %#v", key, planIssue, plans.EarlierOwners, want)
@@ -456,7 +456,7 @@ func TestPlansOfEarlierOwnersLeaveOutEachArchitectOfTheTree(t *testing.T) {
 		}
 		alone := issue
 		alone.Tree = key
-		plans, err = FirstStepPlansOf(ctx, NewStore(), tx, alone, false)
+		plans, err = FirstStepPlansOf(ctx, NewStore(), tx, alone, false, false)
 		must(t, err)
 		if want := []PlanVersion{earlier, bySub, own}; !reflect.DeepEqual(plans.EarlierOwners, want) {
 			t.Fatalf("the plans of earlier owners of %s in a tree of its own = %#v, want every owner's: %#v", key, plans.EarlierOwners, want)

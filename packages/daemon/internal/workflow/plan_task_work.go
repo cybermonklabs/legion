@@ -39,37 +39,16 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 	defaultGroup := choice.group.UsesDefaultPlan()
 	// One read of the current version and the plans in force, each giver judged once, so the
 	// selection, the deletions and the notices use the same ownership facts (record.FirstStepPlansOf).
-	plans, err := record.FirstStepPlansOf(ctx, e.store, tx, *issue, defaultGroup)
+	plans, err := record.FirstStepPlansOf(ctx, e.store, tx, *issue, defaultGroup, pending)
 	if err != nil {
 		return firstPlanChoice{}, err
 	}
-	choice.passed = plans.EarlierOwners
-	if defaultGroup {
-		choice.passed = append(choice.passed, plans.Owners...)
-	}
-	selected := plans.Selected
-	if pending {
-		// The generation that will run a waiting plan holds none of its rows yet, so that
-		// generation's current version takes no part in the choice.
-		if selected, err = record.FirstPlanVersion(*issue, defaultGroup, record.PlanVersion{}, plans.Owners,
-			func(record.PlanVersion) (bool, error) { return true, nil }); err != nil {
-			return firstPlanChoice{}, err
-		}
-	} else if choice.current, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
-		return firstPlanChoice{}, err
-	}
-	if selected.Source != "" {
-		if choice.current != nil && choice.current.Version.Generation == selected.Generation {
-			choice.plan = choice.current
-		} else if choice.plan, err = e.store.Plan(ctx, tx, issue.Key, selected.Generation); err != nil {
-			return firstPlanChoice{}, err
-		}
-	}
-	keep, err := record.KeepFirstPlan(ctx, e.store, tx, issue, pending, defaultGroup, choice.current, choice.plan, choice.passed, work)
+	keep, err := record.KeepFirstPlan(ctx, e.store, tx, issue, pending, defaultGroup,
+		plans.Selected, plans.PassedOver(defaultGroup), work)
 	if err != nil {
 		return firstPlanChoice{}, err
 	}
-	choice.plan, choice.passed = keep.Plan, keep.Passed
+	choice.current, choice.plan, choice.passed = keep.Current, keep.Plan, keep.Passed
 	for _, omitted := range keep.Omitted {
 		choice.kept = append(choice.kept, intake.TaskWorkRemoved(omitted.Task, omitted.Pieces))
 	}
