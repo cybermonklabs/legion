@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // roleMessageOrderRig is an outbox whose implementer of the hook runner's issue is working, under a
@@ -147,7 +148,7 @@ func TestOutboxConflictNoticesAreNotOrderedWithTheOtherRoleMessages(t *testing.T
 		runner, _, token, queue := roleMessageOrderRig(t, publisher)
 		queue(record.RoleMessage{Role: string(token), Body: "CI settled at head: the list"})
 		conflict := queue(record.RoleMessage{Role: string(token), Body: "the conflict notice", Conflict: notice})
-		if err := runner.execute(ctx, conflict); err != nil || routineWait(err) {
+		if err := runner.execute(ctx, conflict); err != nil || wait.OnlyRoutine(err) {
 			t.Fatalf("the conflict notice's run behind an older CI message = %v, want it to run its own rules and finish", err)
 		}
 	})

@@ -28,6 +28,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -66,13 +67,24 @@ func keptCopyWindow(stored bus.StoredMessage) time.Duration {
 	return roleKeepWindow
 }
 
-// keptCopyDeadline is when the keep window of the copy stored at stored ends: its store time
-// plus keptCopyWindow. It is the one rule for that end. The keep's answer names it
+// keptCopyStart is when the keep window of the copy stored at stored begins: when its message was
+// first kept or stored for a holder (bus.Keep.Since), which a takeover's copy and each frame
+// forwarded from a kept lane carry, or else the copy's own store time. A message moved from holder
+// to holder by takeovers keeps the time it was published, so it ends within one window of it.
+func keptCopyStart(stored bus.StoredMessage) time.Time {
+	if !stored.Keep.Since.IsZero() {
+		return stored.Keep.Since
+	}
+	return stored.Time
+}
+
+// keptCopyDeadline is when the keep window of the copy stored at stored ends: its start
+// (keptCopyStart) plus keptCopyWindow. It is the one rule for that end. The keep's answer names it
 // (keptRoleCopy.until, the publish route's kept_until), and the test of a copy whose window
 // ended reads it (keptCopyExpired), so the end the answer names is when the walk starts to drop
 // the copy.
 func keptCopyDeadline(stored bus.StoredMessage) time.Time {
-	return stored.Time.Add(keptCopyWindow(stored))
+	return keptCopyStart(stored).Add(keptCopyWindow(stored))
 }
 
 // keptCopyExpired reports whether the keep window of the copy stored at stored has ended at now,
@@ -99,8 +111,10 @@ const roleKeepDrainMax = 20
 // may set a smaller bound for a test (listenerDeliveryHandlerConfig.keptScanMax).
 const roleKeepScanMax = 200
 
-// roleKeepStaleAfter is how long after its keep window a copy with no requested keep time that
-// no walk has claimed may end before the walk that drops it marks it stale: one hour. A stale copy
+// roleKeepStaleAfter is how long past its keep window, counted from the copy's own store time, a
+// copy with no requested keep time that no walk has claimed may wait before the walk that drops it
+// marks it stale: one hour. A takeover's copy of a frame first kept long ago is judged by when the
+// takeover stored it, not by when its message was first kept (keptCopyStart). A stale copy
 // is named stale on the drop line and on envoy_role_kept_expired_total (keptRoleDroppedReport), so
 // the copies a lane gathered while no listener walked it are told apart from the ones a walk ended
 // on time. Its sender still gets a dead letter, as for every other ended session copy
@@ -1663,9 +1677,15 @@ func readKeptLaneHead(ctx context.Context, client *bus.Client, lane keptLane) (k
 //
 // A forward's whole answer is the stream's acknowledgement that it stored the copy on the
 // holder's agent subject (startRoleForward), which the holder's own session consumer delivers:
-// no holder answers a receipt, so a forward is acknowledged or it failed, and there is no third
-// outcome the walk goes on past. The forward carries ctx's mark of a call made under the role's
-// guard (bus.WithLockHeld), as every other call of the walk does, so a forward made while the main
+// no holder answers the walk, so a forward is acknowledged or it failed, and there is no third
+// outcome the walk goes on past. A forward of a copy whose sender asked for receipts sends that
+// sender nothing itself: it carries the receipt it owes in its headers (keptCopyReceipt),
+// and the relay that sends the frame to the holder's session sends that receipt once the session
+// answers the frame done (sessionRelays.settleOwedReceipt): the stream's acknowledgement says the
+// frame is on the holder's subject, not that the session read it. It also carries when the
+// copy's message was first kept (bus.Keep.Since), so a takeover's copy of the frame ends one
+// window after that time. The forward carries ctx's mark of a call made under the role's guard
+// (bus.WithLockHeld), as every other call of the walk does, so a forward made while the main
 // connection is down sends nothing and answers the loss at once. A duplicate acknowledgement names
 // a frame the stream already held under the forward's id, which reaches the holder unless a late
 // send withdrew it, so it is settled as the publish route settles its own (forwardPastLateFrame).
@@ -1800,9 +1820,10 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		}
 		handed := roleForward{item: item, sessionID: holder}
 		// The copy goes under the envelope the lane's own forward of it carries
-		// (roleForward.forwarded), with the time the stream stored it beside it.
+		// (roleForward.forwarded), with the time its message was first kept beside it
+		// (keptCopyStart), which a takeover's copy of the frame keeps too.
 		forward := handed.forwarded()
-		keptAt := stored.Time.UnixMilli()
+		keptAt := keptCopyStart(stored).UnixMilli()
 		forward.KeptAt = &keptAt
 		// The copy is on its way to this holder, which the record the lane's own forward keeps
 		// says the same way (roleTopicDelivery), so a role message under this key is not sent to
@@ -1815,7 +1836,19 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		// walks forward it; a takeover's copy carries a dedupe key of its own
 		// (takenFrameDedupeKey), so its forward takes no id an earlier forward took.
 		msgID := handed.msgID(subject)
-		ack, forwarded := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), stored.Keep)
+		// A copy owed a dead letter (bus.KeptCopySession) whose sender asked for receipts owes
+		// its sender a receipt once the holder's session answers the frame done: the forward
+		// carries it in its headers (keptCopyReceipt), and the relay that sends the frame to the
+		// session sends it (sessionRelays.settleOwedReceipt). A receipt a takeover's copy carried in
+		// from an earlier forward is replaced, or dropped for a copy that owes none. Nothing is
+		// sent to the sender here: the stream's acknowledgement says the frame is on the holder's
+		// subject, not that the holder's session read it. The forward carries when the message
+		// was first kept (bus.Keep.Since), so a takeover's copy of it ends within one window of
+		// that time.
+		keep := stored.Keep
+		keep.Since = keptCopyStart(stored)
+		keep.Receipt = keptCopyReceipt(role, msgID, stored, item)
+		ack, forwarded := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
 		duplicate := forwarded == nil && ack.Duplicate
 		if duplicate {
 			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, forward, msgID, ack.Sequence)
@@ -2224,8 +2257,11 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		}
 	}
 	if claim.kind == keptCopyExpiryClaimed || keptCopyExpired(at, stored) {
-		age := at.Sub(stored.Time)
-		stale := stored.Keep.For == 0 && claim.kind == keptCopyUnclaimed && age > keptCopyWindow(stored)+roleKeepStaleAfter
+		// The copy's age is its message's, from when it was first kept (keptCopyStart); whether a
+		// walk came late to it is judged from the copy's own store time, so a takeover's copy of a
+		// frame first kept long ago is not stale at the first walk after the takeover stored it.
+		age := at.Sub(keptCopyStart(stored))
+		stale := stored.Keep.For == 0 && claim.kind == keptCopyUnclaimed && at.Sub(stored.Time) > keptCopyWindow(stored)+roleKeepStaleAfter
 		report := keptRoleDroppedReport(cfg, role, holder, stored, item, kind, age, stale, untold)
 		return endDrop(report, keptRoleDrop{reason: deadLetterExpired, holder: holder})
 	}
@@ -2458,15 +2494,24 @@ func (d keptRoleDrop) explanation() string {
 	return text
 }
 
-// keyedEventID is the event id of an envelope several listeners publish under one message id, key:
-// the first 32 hex characters of key's SHA-256, the length of an id.New. A kept copy's dead letter
-// and the sweep's repeated wake report are each named so, and the stream keeps the first copy
-// that reaches it, so the lines of every listener that sent one name the event id the stream
-// holds.
+// keyedEventID is the event id drawn from key alone: the first 32 hex characters of key's SHA-256,
+// the length of an id.New, so every envelope built from one key carries one event id. A kept
+// copy's dead letter and the sweep's repeated wake report, which several listeners publish under
+// one message id, key, are each named so, and the stream keeps the first copy that reaches it, so
+// the lines of every listener that sent one name the event id the stream holds. A too-large
+// notice is named so too, from its stream and sequence (newTooLargeMessage).
 func keyedEventID(key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:16])
 }
+
+// deadLetterKeyPrefix and receiptKeyPrefix open the dedupe keys of the two messages from Envoy a
+// kept copy's sender can get: the dead letter of a copy no session took (keptRoleDeadLetter) and
+// the receipt of a copy a holder took (keptRoleReceipt). A reader tells the two apart by them.
+const (
+	deadLetterKeyPrefix = "envoy.dead-letter."
+	receiptKeyPrefix    = "envoy.receipt."
+)
 
 // keptRoleDeadLetter is the dead letter of the copy item, stored at stored on role's kept lane and
 // dropped at dropped for drop, and the message id it is published under. It is a stored envelope
@@ -2481,19 +2526,27 @@ func keyedEventID(key string) string {
 // it, and when Envoy kept it and dropped it, in UTC. It ends with the message's key
 // (keptCopyKey) and tells the sender to send the message again as a new message under a new key:
 // a send under the same key is the same request, which Envoy can answer as it answered the first
-// one without sending the message to any session.
+// one without sending the message to any session. A copy whose sender asked for receipts
+// (bus.Keep.Receipts, a Legion daemon's role publish under its own session, daemonSendsAsItself)
+// has its letter stored on the daemon's report subject (daemonReports, bus.LegionReportSubject) in
+// place of the sender's agent subject, with source_dedupe_key carrying that key, so the daemon's
+// notice core maps the letter onto its notice by a field, on a subject a shared listener writes
+// for every project, an edge listener only for the projects it serves, and no session (natsgrant.Edge,
+// natsgrant.Session). Every other sender's letter stays on its agent subject and carries no key,
+// so a sender that only named a daemon's session has no letter read as the daemon's.
 func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop keptRoleDrop) (contracts.Envelope, string) {
-	key := "envoy.dead-letter." + role + "." + strconv.FormatUint(stored.Sequence, 10)
+	key := deadLetterKeyPrefix + role + "." + strconv.FormatUint(stored.Sequence, 10)
+	senderKey := keptCopyKey(item, stored.MsgID, role)
 	text := strings.Join([]string{
 		"Envoy dropped a message that you published to role " + role + ".",
 		"The event ID of the message is " + item.EventID + ".",
 		keptCopyNamed(item),
-		"Envoy kept the message at " + stored.Time.UTC().Format(time.RFC3339) +
+		"Envoy kept the message at " + keptCopyStart(stored).UTC().Format(time.RFC3339) +
 			". Envoy dropped the message at " + dropped.UTC().Format(time.RFC3339) + ".",
 		drop.explanation(),
-		"The key of the message is " + keptCopyKey(item, stored.MsgID, role) + ". " + deadLetterNewKey,
+		"The key of the message is " + senderKey + ". " + deadLetterNewKey,
 	}, "\n")
-	return contracts.Envelope{
+	letter := contracts.Envelope{
 		EventID:        keyedEventID(key),
 		Source:         "envoy",
 		SourceEventID:  item.EventID,
@@ -2503,20 +2556,112 @@ func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.En
 		PayloadSummary: "Envoy dropped your message to role " + role + ": " + drop.summary() + ".",
 		Payload:        text,
 		TraceID:        id.New(),
-	}, key
+	}
+	if topic, ok := daemonReports(item, stored.Keep); ok {
+		letter.Topic, letter.SourceDedupeKey = topic, senderKey
+	}
+	return letter, key
+}
+
+// daemonReports is the report subject of the Legion daemon that sent item, a message whose keep
+// asks for receipts (keep.Receipts): bus.LegionReportSubject of the project its session names,
+// legion-daemon:<project> (ciphertoken.LegionDaemonSessionPrefix). It answers false for a message
+// whose keep asks for none, and for one whose sender is no daemon's session, which the publish route
+// never marks (daemonSendsAsItself): its reports, where it has any, stay on its agent subject.
+func daemonReports(item contracts.Envelope, keep bus.Keep) (string, bool) {
+	project, daemon := strings.CutPrefix(item.SourceSession, ciphertoken.LegionDaemonSessionPrefix)
+	if !keep.Receipts || !daemon || project == "" {
+		return "", false
+	}
+	return bus.LegionReportSubject(project), true
 }
 
 const deadLetterNewKey = "If you send the message again with the same key, Envoy can answer as it answered the first send, " +
 	"and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 
+// keptCopyReceipt is the receipt the forward of item, the copy stored at stored on role's kept
+// lane, under the Nats-Msg-Id msgID, owes the copy's sender once the holder's session answers the
+// frame done (owedReceipt), with the key the sender gave the message (keptCopyKey).
+func keptCopyReceipt(role, msgID string, stored bus.StoredMessage, item contracts.Envelope) bus.KeptReceipt {
+	return owedReceipt(role, msgID, keptCopyKey(item, stored.MsgID, role), item, stored.Keep)
+}
+
+// owedReceipt is the receipt a frame of item forwarded to role's holder under the Nats-Msg-Id
+// msgID owes item's sender once the holder's session answers the frame done to the relay that
+// sent it (sessionRelays.settleOwedReceipt), for a message whose sender asked for receipts
+// (keep.Receipts: a Legion daemon's publish under its own session, daemonSendsAsItself, whose
+// report subject daemonReports names) and that Envoy tells its sender of the end of where it keeps
+// it (bus.KeptCopySession). It is the zero KeptReceipt, no receipt, for every other message. Its ID
+// is envoy.receipt.<role>.<msgID>: the forward's own id names the message and the holder, so the
+// stream holds one receipt for each message and holder however many relays send it. key is the
+// key the sender gave the message, which the receipt carries in source_dedupe_key.
+func owedReceipt(role, msgID, key string, item contracts.Envelope, keep bus.Keep) bus.KeptReceipt {
+	if _, daemon := daemonReports(item, keep); !daemon || bus.ClassifyKeptCopyFor(item, keep.For) != bus.KeptCopySession {
+		return bus.KeptReceipt{}
+	}
+	return bus.KeptReceipt{ID: receiptKeyPrefix + role + "." + msgID, Key: key, Role: role}
+}
+
+// keptRoleReceipt is the receipt owed, the receipt a frame of a role message owes its sender
+// (owedReceipt): a frame the publish route forwarded to the role's holder, or one a kept lane's
+// walk forwarded (keptCopyReceipt). item is the frame's envelope, which the stream stored on the
+// holder's agent subject at storedAt and which holder's session answered done to its relay by
+// took; it returns the receipt and the message id it is published under. It is a stored envelope
+// from source envoy on the report subject of the daemon that sent the message (daemonReports),
+// with no source_session of its own, as the daemon's dead letter is (keptRoleDeadLetter), and
+// source_event_id names the message, so the daemon reads it as the end of the message it published.
+// A frame whose sender is no daemon's session sends none: the bool is false, and no receipt is
+// stored on any agent subject. Its dedupe key and its message id are both owed.ID, so the
+// stream holds one receipt for each message and holder however many relays send it, and its event
+// id is that key's (keyedEventID). Its text names the session that took the message, the role, the
+// message's event id, the message (keptCopyNamed), and the message's key, which source_dedupe_key
+// carries too; and, in UTC, when Envoy kept the message (the frame's kept_at) for a frame from a
+// kept lane, or when the stream stored it for the holder for a frame the publish route forwarded
+// at once, and when the session took it.
+func keptRoleReceipt(owed bus.KeptReceipt, item contracts.Envelope, holder string, storedAt, took time.Time) (contracts.Envelope, string, bool) {
+	topic, daemon := daemonReports(item, bus.Keep{Receipts: true})
+	if !daemon {
+		return contracts.Envelope{}, "", false
+	}
+	took = took.UTC()
+	stored := "Envoy stored the message for session " + holder + " at " + storedAt.UTC().Format(time.RFC3339) + "."
+	if item.KeptAt != nil {
+		stored = "Envoy kept the message at " + time.UnixMilli(*item.KeptAt).UTC().Format(time.RFC3339) + "."
+	}
+	text := strings.Join([]string{
+		"Session " + holder + ", which holds role " + owed.Role + ", took a message that you published to the role.",
+		"The event ID of the message is " + item.EventID + ".",
+		keptCopyNamed(item),
+		stored + " Session " + holder + " took the message by " + took.Format(time.RFC3339) + ".",
+		"The key of the message is " + owed.Key + ".",
+	}, "\n")
+	return contracts.Envelope{
+		EventID:         keyedEventID(owed.ID),
+		Source:          "envoy",
+		SourceEventID:   item.EventID,
+		SourceDedupeKey: owed.Key,
+		Topic:           topic,
+		DedupeKey:       owed.ID,
+		IssuedAt:        took.UnixMilli(),
+		PayloadSummary:  "Session " + holder + " took your message to role " + owed.Role + ".",
+		Payload:         text,
+		TraceID:         id.New(),
+	}, owed.ID, true
+}
+
 // keptCopyKey is the key the sender gave the message item is a kept copy of, stored on role's kept
 // lane under msgID: the copy's dedupe key, or for a takeover's copy the key of the message it
-// copied, which the copy's message id keeps (takenFrameOriginal), without the role forward's mark
-// and the publish route's prefix (bus.PublishDedupePrefix), so a key the sender gave as its
-// idempotency_key reads as the sender gave it.
+// copied, which the copy's message id keeps (takenFrameOriginal), as the sender gave it
+// (sendersKey).
 func keptCopyKey(item contracts.Envelope, msgID, role string) string {
-	key := strings.TrimPrefix(takenFrameOriginal(item, msgID, role).DedupeKey, contracts.RoleForwardDedupePrefix)
-	return strings.TrimPrefix(key, bus.PublishDedupePrefix)
+	return sendersKey(takenFrameOriginal(item, msgID, role).DedupeKey)
+}
+
+// sendersKey is the dedupe key dedupeKey of a message to a role as its sender gave it: without the
+// role forward's mark and the publish route's prefix (bus.PublishDedupePrefix), so a key the
+// sender gave as its idempotency_key reads as the sender gave it.
+func sendersKey(dedupeKey string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(dedupeKey, contracts.RoleForwardDedupePrefix), bus.PublishDedupePrefix)
 }
 
 // dispatchPostUnquoted is the sentence a dead letter gives after naming a Dispatch comment or
@@ -2597,13 +2742,13 @@ func dispatchPostRef(payload string) (kind, postID, ref string) {
 	return "", "", ""
 }
 
-// deadLetterRefusal is why the stream refuses letter, the dead letter of a copy whose publish named
-// sender, for good before anything is published, or nil. A sender that is not one subject token
-// - empty, or holding a '.', a '*', a '>' or white space - names no agent subject of its own: the
-// bus refuses only white space and an empty token (bus.ErrInvalidSubject), so a sender a.b would
-// store the dead letter on another session's subject, and one holding a wildcard on a subject no
-// session reads. An envelope contracts.Envelope.Validate refuses is refused the same way every
-// time it is sent.
+// deadLetterRefusal is why the stream refuses letter, either message Envoy sends the sender of a
+// kept copy - the copy's dead letter (keptRoleDeadLetter) or its receipt (keptRoleReceipt) - for
+// good before anything is published, or nil. A sender that is not one subject token - empty, or
+// holding a '.', a '*', a '>' or white space - names no agent subject of its own: the bus refuses
+// only white space and an empty token (bus.ErrInvalidSubject), so a sender a.b would store the
+// message on another session's subject, and one holding a wildcard on a subject no session reads.
+// An envelope contracts.Envelope.Validate refuses is refused the same way every time it is sent.
 func deadLetterRefusal(sender string, letter contracts.Envelope) error {
 	if sender == "" || strings.ContainsAny(sender, ".*>") || strings.ContainsFunc(sender, unicode.IsSpace) {
 		return fmt.Errorf("source_session %q is not one subject token", sender)
@@ -2771,7 +2916,7 @@ func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelo
 		Attempt:            bus.KeptCopyAttempt(stored.MsgID, item.DedupeKey, role),
 		DedupeKey:          item.DedupeKey,
 		Sequence:           stored.Sequence,
-		KeptAt:             stored.Time.UnixMilli(),
+		KeptAt:             keptCopyStart(stored).UnixMilli(),
 		DroppedAt:          dropped.UnixMilli(),
 		ForwardUnconfirmed: forwardUnconfirmed,
 	}

@@ -503,7 +503,7 @@ func refuseUncoveredCheck(ctx context.Context, q queryer, caller, checkIssue, ch
 	if err != nil {
 		return err
 	}
-	if !access.CredentialCovers(access.Credential{Listed: []string{caller}}, project, private) {
+	if !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
 		return unknownCheck(check)
 	}
 	return nil
@@ -773,7 +773,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees)
+	body, _, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -797,7 +797,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // none (checkBlocksIn); the caller resolves it. At a cut it reads the checks of the Verification
 // document's version then (checkBlocksAtTheCut), reads nothing from GitHub, derives nothing and
 // compares nothing, and answers a nil reader (results_as_of.go).
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snapshot *ciSnapshotEvidence, trees *displayTreeReader) (issueCheckResults, *comparisonReader, int, error) {
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snapshot *ciSnapshotEvidence, trees *displayTreeReader, claims *gateOpenHeads) (issueCheckResults, *comparisonReader, int, error) {
 	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
 	if err != nil {
 		return issueCheckResults{}, nil, 0, err
@@ -849,6 +849,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(ctx, s, at)
+		reader.gateHeads = claims
 		reader.learn(ctx, checks)
 		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, snapshot)
 		if err != nil {
@@ -867,7 +868,9 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 		checksAtTheCut(ctx, checks)
 	} else {
 		for index := range checks {
-			reader.answer(ctx, &checks[index])
+			if err := reader.answer(ctx, &checks[index]); err != nil {
+				return issueCheckResults{}, nil, 0, err
+			}
 		}
 	}
 	body.Checks = checks

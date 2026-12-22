@@ -145,28 +145,28 @@ func sendHeld(t *testing.T, d *daemon, path string, body any) <-chan routeAnswer
 
 // heldAfterReads waits until the registration sendHeld sent is held after its Dispatch reads
 // (reached), and fails t if it answered first. Its one bound is the request's own
-// (testwait.Context, 30 s before the test binary's deadline): a registration never held answers
-// that context's end, so the wait never races a second bound that ends at the same moment.
+// (testwait.Context): a registration never held answers that context's end, so the wait never races
+// a second bound that ends at the same moment.
 func heldAfterReads(t *testing.T, reached <-chan struct{}, answered <-chan routeAnswer) {
 	t.Helper()
 	select {
 	case <-reached:
 	case answer := <-answered:
 		if errors.Is(answer.err, context.DeadlineExceeded) {
-			t.Fatalf("the registration was never held after its Dispatch reads before its request's bound (testwait.Context, 30 s before the test binary's deadline) ended: %v", answer.err)
+			t.Fatalf("the registration was never held after its Dispatch reads before its request's bound (testwait.Context) ended: %v", answer.err)
 		}
 		t.Fatalf("the registration answered %d %s before it was held: %v", answer.status, answer.body, answer.err)
 	}
 }
 
 // releasedAnswer waits for the answer of the registration sendHeld sent once the test released
-// it, and returns it. Its one bound is the request's own (testwait.Context, 30 s before the test
-// binary's deadline), so the wait never races a second bound that ends at the same moment.
+// it, and returns it. Its one bound is the request's own (testwait.Context), so the wait never
+// races a second bound that ends at the same moment.
 func releasedAnswer(t *testing.T, answered <-chan routeAnswer) routeAnswer {
 	t.Helper()
 	answer := <-answered
 	if errors.Is(answer.err, context.DeadlineExceeded) {
-		t.Fatalf("the released registration never answered before its request's bound (testwait.Context, 30 s before the test binary's deadline) ended: %v", answer.err)
+		t.Fatalf("the released registration never answered before its request's bound (testwait.Context) ended: %v", answer.err)
 	}
 	return answer
 }
@@ -1422,7 +1422,11 @@ func (r *personHandoverRig) mustLinkAcross(child, parent string) {
 func (r *personHandoverRig) controllerTick(ticks chan<- time.Time) {
 	r.t.Helper()
 	before := controllerTicks(r.t, r.pool)
-	ticks <- time.Now()
+	select {
+	case ticks <- time.Now():
+	case <-testwait.Context(r.t).Done():
+		r.t.Fatal("the daemon took no controller tick before testwait.Context ended")
+	}
 	testwait.Eventually(r.t, "the daemon to apply the controller tick", func() bool {
 		return controllerTicks(r.t, r.pool) > before
 	})
@@ -1757,8 +1761,8 @@ func repairTickInsideSignOff(r *personHandoverRig, ticks chan<- time.Time, key s
 	}
 	select {
 	case ticks <- time.Now():
-	case <-ctx.Done():
-		return fmt.Errorf("hand OTHR's daemon the controller tick: %w", ctx.Err())
+	case <-time.After(time.Until(giveUp)):
+		return fmt.Errorf("OTHR's daemon took no controller tick before %s, when the test's own wait gives up", giveUp.Format(time.RFC3339Nano))
 	}
 	if !testwait.Holds(time.Until(giveUp), testwait.Poll, func() bool {
 		now, err := ticked()
@@ -1802,11 +1806,11 @@ func repairTickInsideSignOff(r *personHandoverRig, ticks chan<- time.Time, key s
 // triage, is then put under it and no tick runs. LEGION-2 stands at admitted, and OTHR-2, in
 // triage, is put under it after the tick. Only LEGION's daemon runs: OTHR is a project of the same
 // Dispatch whose daemon this proof needs no part of. The close is taken over the iceboxed child
-// with Dispatch's parent status rule off (DISPATCH_PARENT_STATUS_RULE), as the scratch Dispatch
-// runs it. With that rule on, Dispatch refuses a done over any child that is not done, an
-// iceboxed one included (PARENT_STATUS_CONFLICT), and close_root answers SIGNOFF_CHILD_OPEN
-// naming that child, which TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt
-// (internal/api) holds.
+// with Dispatch's parent status rule in no project (DISPATCH_PARENT_STATUS_RULE_PROJECTS), as the
+// scratch Dispatch runs it. With the rule in LEGION, Dispatch refuses a done over any issue below
+// that is not done, an iceboxed one included (PARENT_STATUS_CONFLICT), and close_root answers
+// SIGNOFF_CHILD_OPEN naming that issue, which
+// TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt (internal/api) holds.
 func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *testing.T) {
 	t.Parallel()
 	ticks := make(chan time.Time)

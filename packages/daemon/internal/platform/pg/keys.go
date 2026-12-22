@@ -43,7 +43,6 @@ const NamespaceLeader int32 = 1208002
 
 // keyTable is the complete inventory. New keys add a two-key namespace here.
 var keyTable = []Key{
-	{&keyData{id: 1, name: "apply_fact", label: "apply_fact", form: oneFixed, namespace: `hashtext('legion.apply_fact')`, scope: transaction, mode: exclusive, sql: takeApplyFact}},
 	{&keyData{id: 2, name: "intake_give_up_notice", label: "give_up_notice", form: oneText, namespace: "legion.intake_give_up_notice:", scope: transaction, mode: exclusive, sql: takeGiveUp}},
 	{&keyData{id: 3, name: "outbox.lifecycle", label: "outbox_lifecycle", form: oneText, namespace: "legion.outbox.lifecycle:", scope: transaction, mode: exclusive, sql: takeLifecycle}},
 	{&keyData{id: 4, name: "outbox.catch-up", label: "catch_up", form: oneText, namespace: "legion.outbox.catch-up:", scope: transaction, mode: exclusive, sql: takeCatchUp}},
@@ -59,22 +58,27 @@ var keyTable = []Key{
 	// another still builds. It is "CLAIMIDX" as a 64-bit key (0x434C41494D494458): past every key
 	// hashtext gives, and distinct from the migration lock.
 	{&keyData{id: 11, name: "claim_index_build", label: "claim_index_build", form: oneFixed, namespace: "4849322681856246872", scope: session, mode: exclusive, sql: tryClaimIndexBuild}},
-	{&keyData{id: 12, name: "outbox.notice", label: "outbox_notice", form: twoKey, namespace: `hashtext('legion.outbox.notice')`, scope: transaction, mode: exclusive, sql: takeOutboxNotice}},
+	// The tree key and the project barrier are taken only by the tree_locks migration's functions,
+	// which treelock.Take calls: TakeLock refuses both.
+	{&keyData{id: 12, name: "tree", label: "tree", form: twoKey, namespace: "1208003", scope: transaction, mode: exclusive, sql: takeTree}},
+	{&keyData{id: 13, name: "barrier", label: "barrier", form: twoKey, namespace: "1208004", scope: transaction, mode: sharedAndExclusive, sql: takeBarrier}},
+	{&keyData{id: 14, name: "outbox.notice", label: "outbox_notice", form: twoKey, namespace: `hashtext('legion.outbox.notice')`, scope: transaction, mode: exclusive, sql: takeOutboxNotice}},
 }
 
 var (
-	KeyApplyFact          = keyTable[0]
-	KeyIntakeGiveUpNotice = keyTable[1]
-	KeyOutboxLifecycle    = keyTable[2]
-	KeyOutboxCatchUp      = keyTable[3]
-	KeyHookPromptsMessage = keyTable[4]
-	KeyMergeRead          = keyTable[5]
-	KeyPauseIssue         = keyTable[6]
-	KeyDaemon             = keyTable[7]
-	KeyMigrate            = keyTable[8]
-	KeyLeader             = keyTable[9]
-	KeyClaimIndexBuild    = keyTable[10]
-	KeyOutboxNotice       = keyTable[11]
+	KeyIntakeGiveUpNotice = keyTable[0]
+	KeyOutboxLifecycle    = keyTable[1]
+	KeyOutboxCatchUp      = keyTable[2]
+	KeyHookPromptsMessage = keyTable[3]
+	KeyMergeRead          = keyTable[4]
+	KeyPauseIssue         = keyTable[5]
+	KeyDaemon             = keyTable[6]
+	KeyMigrate            = keyTable[7]
+	KeyLeader             = keyTable[8]
+	KeyClaimIndexBuild    = keyTable[9]
+	KeyTree               = keyTable[10]
+	KeyBarrier            = keyTable[11]
+	KeyOutboxNotice       = keyTable[12]
 )
 
 // Keys returns a copy of the complete registry.

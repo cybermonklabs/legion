@@ -65,6 +65,7 @@ export type AuthScheme = "Bearer" | "DPoP";
  */
 export interface RequestCredential {
   readonly scheme: AuthScheme;
+  readonly allowAnonymousFallback?: false;
   /**
    * The headers that authenticate `method` on `url`: `Authorization`, and for a key-bound scheme
    * the proof that goes with it. A broker credential trades for a token here when the one in hand
@@ -150,12 +151,13 @@ export interface RequestCredential {
 
 /**
  * Where a person's review goes from this machine (`RequestCredential.approveRoute`): the
- * placeholder a request carries as `Authorization: DPoP <placeholder>` and as the proxy's
- * password, the proxy's URL, the certificate the proxy signs its hosts' certificates with, and
- * the hosts the approve capability reaches, one of which the Dispatch URL must name.
+ * placeholder a request carries as `Authorization: DPoP <placeholder>`, the password in the proxy
+ * URL's user info, the proxy's signing certificate, and the hosts the approve capability reaches,
+ * one of which the Dispatch URL must name.
  */
 export interface ApproveRoute {
   readonly placeholder: string;
+  readonly proxyPassword: string;
   readonly proxyUrl: string;
   readonly caCertificate: string;
   readonly hosts: readonly string[];

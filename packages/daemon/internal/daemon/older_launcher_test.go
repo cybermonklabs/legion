@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -189,7 +190,7 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 		ProviderErrorRun: 2,
 	})
 
-	st, err := store.Open(ctx, dsn)
+	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -259,7 +260,7 @@ func (r *olderLauncherRig) boot(sup *supervisor) {
 // stop, and new ones are built from what the store holds, with nothing of the first one's memory.
 func (r *olderLauncherRig) restart() {
 	r.t.Helper()
-	r.machine.Wait()
+	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 	r.sup.stop()
 	sup := newSupervisor(context.Background(), r.st, olderLauncherProject, "LEGION", r.t.TempDir(), quietLogger())
 	sup.deps = r.sup.deps
@@ -290,14 +291,17 @@ func (r *olderLauncherRig) stopInTheFreshSpawn(ev supervise.Event) {
 	defer stop()
 	decided := make(chan error, 1)
 	go func() { decided <- r.machine.Handle(ctx, ev) }()
+	bound := testwait.Context(r.t)
 	select {
 	case <-waiting:
 	case err := <-decided:
 		r.t.Fatalf("the decision on %T ended (%v) with no Spawn held; want the fresh agent's Spawn held", ev, err)
+	case <-bound.Done():
+		r.t.Fatalf("gave up waiting for the decision on %T to hold the fresh agent's Spawn or to end: %v", ev, bound.Err())
 	}
 	stop()
-	<-decided
-	r.machine.Wait()
+	testwait.Receive(r.t, "the decision to end after the stop", decided)
+	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 	r.rt.OnSpawn = nil
 }
 
@@ -307,7 +311,7 @@ func (r *olderLauncherRig) claim() supervise.Claim { return r.machine.Claim() }
 func (r *olderLauncherRig) handle(ev supervise.Event) error {
 	r.t.Helper()
 	err := r.machine.Handle(r.ctx, ev)
-	r.machine.Wait()
+	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 	return err
 }
 
@@ -423,7 +427,7 @@ func (r *olderLauncherRig) deadline() {
 	if fired := r.clock.fire(runtime.RegistrationDeadline(timeouts.Boot, timeouts.RegistrationIntervals, r.rt.ProvisionBound())); fired == 0 {
 		r.t.Fatal("no registration deadline was armed")
 	}
-	r.machine.Wait()
+	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 }
 
 // registerAs is the shim's hello and its agent's registration as session with file, on the plugin
@@ -809,7 +813,7 @@ func TestAForgetADaemonStopCutShortIsToldOnce(t *testing.T) {
 
 	// The next daemon's machine tells the workflow of its forget inside its decision, and the
 	// workflow applies the fact on a goroutine of its own (applySessionFact). So the tell takes the
-	// lock every fact applies under (intake.SerializeFacts) before it tells, and lets it go once
+	// lock every fact applies under (the project barrier) before it tells, and lets it go once
 	// that goroutine waits on it; the test then takes the lock itself, which it is granted only
 	// once that goroutine's transaction has ended, and counts the rows after.
 	tell, queued := r.sup.deps.SessionLost, make(chan bool, 1)
@@ -844,7 +848,7 @@ func TestAForgetADaemonStopCutShortIsToldOnce(t *testing.T) {
 	if told := r.toldCauses(); len(told) != 1 || told[0] != supervise.SessionLossNotResumedByID {
 		t.Fatalf("the machines told the workflow of forgets for the causes %q; want one, %q, by the daemon whose write recorded the forget", told, supervise.SessionLossNotResumedByID)
 	}
-	if !<-queued {
+	if !testwait.Receive(t, "the tell's release of the fact lock", queued) {
 		t.Fatal("the workflow's apply of the forget never waited on the fact lock the tell held")
 	}
 	if err := holdFactLock(t, r.pool).Rollback(context.Background()); err != nil {

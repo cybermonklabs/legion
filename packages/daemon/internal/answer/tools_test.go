@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/websearch"
 )
 
@@ -56,7 +57,7 @@ func TestMain(m *testing.M) {
 		peer(mode)
 		return
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // serveMCP is a stdio MCP server whose one tool is addedTool.
@@ -345,15 +346,15 @@ func TestAnswerRefusesASecondAnswerOnTheSameSession(t *testing.T) {
 	r.stand.then(step{during: func() { close(held); <-release }, body: anthropicMessages.calls(standInUsage, firstReply)})
 	first := make(chan Reply, 1)
 	go func() { first <- r.answer(r.request()) }()
-	<-held
+	testwait.Receive(t, "the stand-in to hold the first answer's model call", held)
 	second := r.request()
 	second.Question.ID = "q-2"
-	_, err := r.engine.Answer(context.Background(), second)
+	_, err := r.engine.Answer(testwait.Context(t), second)
 	close(release)
 	if err == nil || !strings.Contains(err.Error(), "being answered already") {
 		t.Fatalf("the second answer's error = %v; want a refusal of a session being answered", err)
 	}
-	if reply := <-first; reply.Fault != "" || !strings.HasPrefix(reply.Text, "FIRST:") {
+	if reply := testwait.Receive(t, "the first answer's reply", first); reply.Fault != "" || !strings.HasPrefix(reply.Text, "FIRST:") {
 		t.Fatalf("the first answer = %+v", reply)
 	}
 	if n := len(processesResuming(t, r.session)); n != 0 {
