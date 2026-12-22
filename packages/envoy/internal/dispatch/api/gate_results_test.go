@@ -790,16 +790,23 @@ func TestTheGatePlacesAPullRequestOfAnIssueWithoutARepositoryByItsStoredHead(t *
 
 func recordAssigneeGateAcceptance(t *testing.T, r gateRig, head string) {
 	t.Helper()
+	recordAssigneeGateAcceptanceOf(t, r, 70, head)
+}
+
+// recordAssigneeGateAcceptanceOf records the issue assignee's passed acceptance of pull request
+// number of the rig's repository at head.
+func recordAssigneeGateAcceptanceOf(t *testing.T, r gateRig, number int, head string) {
+	t.Helper()
 	if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {
 		t.Fatal(err)
 	}
-	id := workflowstore.AcceptanceStepID(r.issue, r.repo, 70, head)
+	id := workflowstore.AcceptanceStepID(r.issue, r.repo, number, head)
 	resp := dispatchRequest(t, r.handler, http.MethodPut, "/api/v2/issues/"+r.issue+"/steps/"+id, map[string]any{
 		"task": "assignee-acceptance", "step": 1, "kind": "step", "role": "acceptance", "generation": 1,
-		"result": "passed", "ended_at": at(15), "repo": r.repo, "pull_request": 70, "end_commit": head,
+		"result": "passed", "ended_at": at(15), "repo": r.repo, "pull_request": number, "end_commit": head,
 	}, "alice")
 	if resp.Code != http.StatusOK {
-		t.Fatalf("record assignee acceptance of #70: HTTP %d: %s", resp.Code, resp.Body.String())
+		t.Fatalf("record assignee acceptance of #%d: HTTP %d: %s", number, resp.Code, resp.Body.String())
 	}
 }
 
