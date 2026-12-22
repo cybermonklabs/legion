@@ -557,9 +557,9 @@ func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRew
 }
 
 // sendRewriteSideQuestion is askRewriteSideQuestion's goroutine where it asks: the question sent,
-// and its answer awaited (awaitRewriteAnswer). The run's row names the question in the transaction
-// that stores the message (createMessageInput.recordWith), so a press that can find the question
-// sent finds it waiting too (waitingAskRewriteQuestion) and asks no second one.
+// and its answer awaited (awaitRewriteAnswer). The run's row names the question once the message is
+// stored (recordSideQuestion), so a press that can find the question sent finds it waiting too
+// (waitingAskRewriteQuestion) and asks no second one.
 func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) sideAnswer {
 	question, err := reviewer.RewriteQuestion(s.askAddress(ctx, run.askID), subject.Text)
 	if err != nil {
@@ -572,10 +572,9 @@ func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRe
 		slog.Warn("dispatch: write a rewrite's side question", "ask", run.askID, "error", err)
 		return sideAnswer{}
 	}
-	input.recordWith = func(b *store.WriteBatch, messageID string) {
-		b.Queue("", `update ask_rewrites set question_message = $3 where ask_id = $1 and run = $2`, run.askID, run.run, messageID)
-	}
-	message, _, err := s.createStoredMessage(ctx, "", nil, input, delivery, false, reviewerActor)
+	messageID := uuid.NewString()
+	message, _, err := s.createStoredMessage(ctx, messageID, nil, input, delivery, false, reviewerActor)
+	s.recordSideQuestion(ctx, run, messageID)
 	if err != nil {
 		// A send that failed after the message's commit leaves the message stored with an attempt
 		// the delivery sweep sends, and the row naming it, so a later press within its wait joins
@@ -584,6 +583,18 @@ func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRe
 		return sideAnswer{}
 	}
 	return s.awaitRewriteAnswer(waiting, subject.Writer, waitingSideQuestion{message: message.ID, question: question, deadline: deadline})
+}
+
+// recordSideQuestion names messageID on run's row where that message is stored, in a statement of
+// its own after the message's commit: a Rewrite press in any process and the run's calls record
+// hold the row to their commit, and a wait for it inside the message's transaction would hold that
+// transaction open behind them. A failure is logged; the row then names no question, and a later
+// press asks again.
+func (s *server) recordSideQuestion(ctx context.Context, run askRewriteRun, messageID string) {
+	if _, err := s.deps.Store.Pool.Exec(context.WithoutCancel(ctx), `update ask_rewrites set question_message = $3::uuid
+		where ask_id = $1 and run = $2 and exists (select from messages m where m.id = $3::uuid)`, run.askID, run.run, messageID); err != nil {
+		slog.Warn("dispatch: name a rewrite's side question on its run", "ask", run.askID, "message", messageID, "error", err)
+	}
 }
 
 // awaitRewriteAnswer waits on waiting, until asked's wait ends, for writer's answer to asked.

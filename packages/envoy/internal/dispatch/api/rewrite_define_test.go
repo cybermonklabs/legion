@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/agentloop"
 	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -3331,5 +3333,49 @@ func TestTheCallersDefinitionsArePaged(t *testing.T) {
 			!strings.Contains(response.Body.String(), code) {
 			t.Errorf("?%s: %d %s, want 400 %s", query, response.Code, response.Body.String(), code)
 		}
+	}
+}
+
+// A Rewrite's side question is stored by a transaction that writes no ask_rewrites row: a press of
+// Rewrite in any process and the run's calls record hold the run's row to their commit, and the
+// message's write commits while another transaction holds that row. The row names the question
+// once its holder has committed.
+func TestARewritesSideQuestionIsStoredWhileItsRunsRowIsHeld(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"btw", "steer"})
+	ctx := context.Background()
+	id := rig.ask(rewriteQuestion)
+	run := askRewriteRun{askID: id, run: uuid.NewString(), person: model.Actor{Kind: "user", ID: "alice"}}
+	if _, err := rig.database.Pool.Exec(ctx, `insert into ask_rewrites (ask_id, run, state, asked_by, original)
+		values ($1, $2, 'rewriting', '{"kind":"user","id":"alice"}', '{}')`, id, run.run); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `select from ask_rewrites where ask_id = $1 for update`, id); err != nil {
+		t.Fatal(err)
+	}
+	waiting, stop := context.WithCancel(ctx)
+	stop()
+	sent := make(chan sideAnswer, 1)
+	go func() {
+		sent <- rig.served.sendRewriteSideQuestion(ctx, waiting, run, reviewer.Subject{Writer: askWriter, Text: reviewer.Text{Body: rewriteQuestion}}, time.Now())
+	}()
+	question := testwait.Until(t, "the side question stored while the run's row is held", func() (string, bool) {
+		var stored string
+		err := rig.database.Pool.QueryRow(ctx, `select m.id::text from messages m
+			where m.author->>'kind' = 'system' and m.target = 'session:'||$1 and position('/ask/'||$2 in m.body) > 0`,
+			askWriter, id).Scan(&stored)
+		return stored, err == nil
+	})
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	<-sent
+	if row := rig.runRow(id); row.questionMessage == nil || *row.questionMessage != question {
+		t.Fatalf("the run names the side question %v once its row's holder committed, want %s", row.questionMessage, question)
 	}
 }
