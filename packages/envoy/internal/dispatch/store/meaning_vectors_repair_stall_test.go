@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
 func TestMeaningVectorRepairNamesStalledTransactions(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (logtest.SetDefault).
 	for _, tc := range []struct {
 		name            string
 		prepared, stale bool
