@@ -4,7 +4,7 @@ description: |
   Fresh reader for a cross-check. It changes nothing. Give it the artifact and the question, with
   no other context. It answers the question from them, and quotes the words each claim rests on.
 # @review is the deployment's `review` model role. The daemon starts only when the operator's
-# settings give this agent a model (docs/kubernetes.md, "Operator configuration").
+# settings give this agent a model (docs/kubernetes/operator-configuration.md, "Operator configuration").
 model: ["@review"]
 tools: read, glob, grep
 color: cyan
