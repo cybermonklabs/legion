@@ -50,3 +50,27 @@ func TestALayerTableBuiltByACallIsReported(t *testing.T) {
 		reported(layerTableFile, 14, "layers", layerTableName, "routeLayerTable is no composite literal"),
 	)
 }
+
+// The census holds routeLayers and judgeStep to routeLayerTable's loop (testdata/layercalls). A
+// layer routeLayers wraps the handler in after the loop, by an assignment (refuseNewThing) or in its
+// return (varyOnNewThing), is reported. So is each call judgeStep makes, but the loop's applies and
+// judge and the route's judge, of a function JudgeStepCalls does not name by the full name the type
+// checker gives it: a predicate (shortcutRefusal), and one in the body of a literal bound to a name
+// the list once held (inputRefused's bypassStep). A call of a local bound to a method value, under
+// another name the list once held (refused), and of a row's judge outside the loop (first, whose
+// read of the table is reported too) names no declared function, and is reported; the walk reports
+// the call of refused as one of a func value it cannot follow as well. The literals' calls of the
+// functions the list names, and the call of the route's judge, are not reported.
+func TestACallOutsideTheLayerTablesLoopIsReported(t *testing.T) {
+	t.Parallel()
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "layercalls"), newAnalyzer(held(t, Census{StatusAnswerers: answerers}, "layercalls")), linttest.Unmatched, apiTree),
+		reported(census, 100, "layers", "api.server.routeLayers", "it assigns handler from s.refuseNewThing(handler), which is no row's wrap in routeLayerTable's loop"),
+		reported(census, 101, "layers", "api.server.routeLayers", "it returns s.varyOnNewThing(handler), not the handler routeLayerTable's loop wraps"),
+		reported(census, 135, "layers", "api.server.judgeStep", "it calls "+apiTree+".bypassStep outside routeLayerTable's loop, which capabilitycensus.JudgeStepCalls does not name"),
+		reported(census, 144, "layers", layerTableName, "routeLayerTable is used here, outside the loops of routeLayers and judgeStep"),
+		reported(census, 145, "layers", "api.server.judgeStep", "it calls first.judge, a func value that names no declared function"),
+		reported(census, 148, "layers", "api.server.judgeStep", "it calls "+apiTree+".shortcutRefusal outside routeLayerTable's loop, which capabilitycensus.JudgeStepCalls does not name"),
+		reported(census, 153, "layers", "api.server.judgeStep", "it calls refused, a func value that names no declared function"),
+		reported(census, 153, checkUnread, "api.server.judgeStep", "it calls refused"),
+	)
+}

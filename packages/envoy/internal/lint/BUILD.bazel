@@ -39,7 +39,6 @@ go_library(
         "//packages/envoy/internal/lint/issuecolumns",
         "//packages/envoy/internal/lint/issueroute",
         "//packages/envoy/internal/lint/itemwriters",
-        "//packages/envoy/internal/lint/judgelayers",
         "//packages/envoy/internal/lint/keyedwrite",
         "//packages/envoy/internal/lint/livecommits",
         "//packages/envoy/internal/lint/lockorderdoc",

@@ -1378,6 +1378,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 			handler = layer.wrap(s, route, handler)
 		}
 	}
+	handler = s.drainBeforeAnswer(route, handler)
 	return handler
 }
 

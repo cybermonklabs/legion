@@ -14,8 +14,9 @@ import (
 
 const (
 	// checkLayers is the check of the layer table, routeLayerTable: a row or a use of it the census
-	// cannot read, a rule a row's wrap reaches that the row's judge does not, and a call of a
-	// next-layer parameter its function assigns a value the census cannot name.
+	// cannot read, a rule a row's wrap reaches that the row's judge does not, a call of a next-layer
+	// parameter its function assigns a value the census cannot name, and a layer routeLayers wraps
+	// the route's handler in, or a call judgeStep makes, outside the table's loop.
 	checkLayers    = "layers"
 	layerTableVar  = "routeLayerTable"
 	layerTableName = "api." + layerTableVar
@@ -23,7 +24,30 @@ const (
 	nextLayerCall = "next layer"
 	rowAdvice     = "Name in the row the judge that calls the predicate its wrap decides by, so judgeStep judges the rule at the row routeLayers applies it from; " +
 		"a stop the walk shows goes into capabilitycensus.Stops with its reason"
+	// routeJudgeType is package api's type of a route's judge, the judge judgeStep runs after the
+	// table's.
+	routeJudgeType = "capabilityJudge"
+	// apiRouteName and routeHandlerField are package api's type of a route and its field that holds
+	// the route's own handler, which routeLayers wraps.
+	apiRouteName      = apiPath + ".apiRoute"
+	routeHandlerField = "Handler"
 )
+
+// JudgeStepCalls is each declared function or method judgeStep may call besides its table loop's
+// calls of a row's applies and judge and its call of the route's judge, by the full name the type
+// checker gives it (types.Func.FullName, of the generic function where it is an instance), with
+// why it judges no layer.
+var JudgeStepCalls = map[string]string{
+	"(*" + apiPath + ".server).handlerRefusalOf": "the read of the status, the code and the words the call answers a refusal with: a refusal is the step's denial, or from 500 up the check's own failure",
+	apiPath + ".deniedStep":                      "the verdict of a step a layer or the judge refuses",
+	apiPath + ".inputRefusedStep":                "the verdict of a step whose body the decoder refuses",
+	apiPath + ".unreadableTargetStep":            "the verdict of a step whose target is missing or one the caller cannot read",
+	apiPath + ".atCallStep":                      "the verdict of a step that meets a rule the check cannot judge",
+	apiPath + ".allowedStep":                     "the verdict of a step that no layer and not the judge refuses",
+	"errors.As":                                  "the read of the body member a refusal of the body names",
+	"errors.Is":                                  "the read of the judge's answer that a target is missing or unreadable (errStepTargetUnreadable)",
+	"fmt.Errorf":                                 "the check's own failure, where a judge answers both a rule at call and an error",
+}
 
 // layerFields are the fields of a row of routeLayerTable, each naming a declared function: the
 // condition under which a route runs the layer, the wrapper routeLayers puts around the route's
@@ -70,9 +94,9 @@ const (
 
 // readLayers reads routeLayerTable's literal row by row, as rows reads the route table and
 // bindings the going catalogue; reads each call through a row's applies, wrap or judge in the loops
-// of routeLayers and judgeStep as a call of the functions the rows name there; and reads each call
-// of a next-layer parameter as no call (readNextLayers). A package with no routeLayerTable has
-// none of these: judgelayers holds routeLayers to the table's loop.
+// of routeLayers and judgeStep as a call of the functions the rows name there, and holds both
+// functions to those loops (readLayersHandler, readStepCalls); and reads each call of a next-layer
+// parameter as no call (readNextLayers). A package with no routeLayerTable has none of these.
 func (r *reader) readLayers(files []*ast.File) {
 	r.layerTable = layerTable{
 		calls: map[*call]layerCall{}, handlers: map[*call]*types.Var{}, owners: map[*types.Var]*node{},
@@ -86,8 +110,14 @@ func (r *reader) readLayers(files []*ast.File) {
 	defined := map[*ast.Ident]bool{}
 	for _, name := range []string{routeLayersName, judgeStepName} {
 		for _, n := range r.named[name] {
-			if n.api {
-				r.readLayerLoop(n, table, defined)
+			if !n.api {
+				continue
+			}
+			r.readLayerLoop(n, table, defined)
+			if name == routeLayersName {
+				r.readLayersHandler(n)
+			} else {
+				r.readStepCalls(n)
 			}
 		}
 	}
@@ -176,12 +206,26 @@ func namingIdent(expression ast.Expr) *ast.Ident {
 }
 
 // readLayerLoop reads n, routeLayers or judgeStep: each call through a row's field of a local that
-// holds a row of table (a range's value over it, or a local defined as one of its elements) runs
-// the function each row names in that field; a use of such a local but to make such a call is a
-// fault, since the census could not tell what it runs. defined takes each use of table that
-// defines such a local.
+// holds a row of table (a range's value over it, or a local defined as one of its elements inside
+// a loop whose header names table) runs the function each row names in that field; a use of such
+// a local but to make such a call is a fault, since the census could not tell what it runs.
+// defined takes each use of table that defines such a local.
 func (r *reader) readLayerLoop(n *node, table *types.Var, defined map[*ast.Ident]bool) {
 	info := r.pass.TypesInfo
+	var loops []ast.Node
+	ast.Inspect(n.body, func(visited ast.Node) bool {
+		var header []ast.Node
+		switch x := visited.(type) {
+		case *ast.RangeStmt:
+			header = []ast.Node{x.X}
+		case *ast.ForStmt:
+			header = []ast.Node{x.Init, x.Cond, x.Post}
+		}
+		if slices.ContainsFunc(header, func(part ast.Node) bool { return part != nil && namesVar(info, part, table) }) {
+			loops = append(loops, visited)
+		}
+		return true
+	})
 	held := map[types.Object]bool{}
 	ast.Inspect(n.body, func(visited ast.Node) bool {
 		var operand, local ast.Expr
@@ -191,7 +235,8 @@ func (r *reader) readLayerLoop(n *node, table *types.Var, defined map[*ast.Ident
 				operand, local = x.X, x.Value
 			}
 		case *ast.AssignStmt:
-			if x.Tok == token.DEFINE && len(x.Lhs) == 1 && len(x.Rhs) == 1 {
+			inLoop := slices.ContainsFunc(loops, func(loop ast.Node) bool { return loop.Pos() <= x.Pos() && x.End() <= loop.End() })
+			if inLoop && x.Tok == token.DEFINE && len(x.Lhs) == 1 && len(x.Rhs) == 1 {
 				if index, ok := ast.Unparen(x.Rhs[0]).(*ast.IndexExpr); ok {
 					operand, local = index.X, x.Lhs[0]
 				}
@@ -242,6 +287,160 @@ func (r *reader) readLayerLoop(n *node, table *types.Var, defined map[*ast.Ident
 		}
 		return true
 	})
+}
+
+// readLayersHandler holds routeLayers, n, to its table loop: the handler each wrap call of the
+// loop assigns (layerTable.handlers) is declared from the route's Handler, written by nothing but
+// those calls, and returned as it is, so each layer a route's handler meets is a row of the table.
+func (r *reader) readLayersHandler(n *node) {
+	info := r.pass.TypesInfo
+	wrapped := map[ast.Expr]*types.Var{}
+	var handlers []*types.Var
+	for _, c := range n.calls {
+		handler := r.layerTable.handlers[c]
+		if r.layerTable.calls[c].runs != "wrap" || handler == nil {
+			continue
+		}
+		wrapped[c.expr] = handler
+		if !slices.Contains(handlers, handler) {
+			handlers = append(handlers, handler)
+		}
+	}
+	if len(handlers) == 0 {
+		r.layerFault(n.at, n.name, "it wraps the route's handler in no row's wrap from a loop over routeLayerTable, so the census cannot hold the layers a request meets to the table's: "+
+			"wrap the handler in each row that applies to the route, from the last row out")
+		return
+	}
+	for _, handler := range handlers {
+		declared := false
+		for _, write := range r.varWrites(n, handler) {
+			declared = declared || write.defines
+			switch {
+			case write.value != nil && wrapped[ast.Unparen(write.value)] == handler:
+			case write.defines && r.routeHandler(write.value):
+			case write.value != nil:
+				r.layerFault(write.value.Pos(), n.name, "it assigns "+handler.Name()+" from "+types.ExprString(write.value)+
+					", which is no row's wrap in routeLayerTable's loop: make the layer a row of routeLayerTable")
+			default:
+				r.layerFault(write.at, n.name, "it writes "+handler.Name()+" here, not from a row's wrap in routeLayerTable's loop: make the layer a row of routeLayerTable")
+			}
+		}
+		if !declared {
+			r.layerFault(n.at, n.name, "routeLayerTable's loop wraps "+handler.Name()+", which it does not declare from the route's Handler: "+
+				"declare the handler from the route's Handler, and wrap it in the table's rows alone")
+		}
+	}
+	ast.Inspect(n.body, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			returned := "its named result"
+			if len(x.Results) == 1 {
+				ident, _ := ast.Unparen(x.Results[0]).(*ast.Ident)
+				if handler, _ := info.Uses[ident].(*types.Var); slices.Contains(handlers, handler) {
+					return true
+				}
+				returned = types.ExprString(x.Results[0])
+			}
+			r.layerFault(x.Pos(), n.name, "it returns "+returned+", not the handler routeLayerTable's loop wraps: make the layer a row of routeLayerTable")
+		}
+		return true
+	})
+}
+
+// routeHandler reports whether expression reads a route's own handler, apiRoute's Handler.
+func (r *reader) routeHandler(expression ast.Expr) bool {
+	selector, ok := ast.Unparen(expression).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	selection, ok := r.pass.TypesInfo.Selections[selector]
+	return ok && selection.Kind() == types.FieldVal && selection.Obj().Name() == routeHandlerField && namedKey(selection.Recv()) == apiRouteName
+}
+
+// readStepCalls holds judgeStep, n, to its table loop: each call its body makes, its literals'
+// among them, but the loop's calls of a row's applies and judge and a call of the route's judge (a
+// parameter of n of package api's capabilityJudge type), runs a declared function or method
+// JudgeStepCalls names. A call of a local n binds to function literals alone is the calls of their
+// bodies, read where they are written; a call of any other func value names no function the list
+// could hold.
+func (r *reader) readStepCalls(n *node) {
+	info := r.pass.TypesInfo
+	inLoop := map[*ast.CallExpr]bool{}
+	judges := false
+	for _, c := range n.calls {
+		switch r.layerTable.calls[c].runs {
+		case "judge":
+			judges = true
+			inLoop[c.expr] = true
+		case "applies":
+			inLoop[c.expr] = true
+		}
+	}
+	if !judges {
+		r.layerFault(n.at, n.name, "it runs no row's judge from a loop over routeLayerTable, so the census cannot hold the layers it judges a step by to the table's: "+
+			"run the judge of each row that applies to the route, in the table's order")
+		return
+	}
+	judgeType, _ := r.pass.Pkg.Scope().Lookup(routeJudgeType).(*types.TypeName)
+	ast.Inspect(n.body, func(visited ast.Node) bool {
+		x, ok := visited.(*ast.CallExpr)
+		if !ok || inLoop[x] {
+			return true
+		}
+		fun := ast.Unparen(x.Fun)
+		if _, literal := fun.(*ast.FuncLit); literal || info.Types[fun].IsType() {
+			return true
+		}
+		if _, builtin := info.Uses[namingIdent(fun)].(*types.Builtin); builtin {
+			return true
+		}
+		if fn := r.valueFunc(fun); fn != nil {
+			if name := fn.Origin().FullName(); JudgeStepCalls[name] == "" {
+				r.layerFault(x.Pos(), n.name, "it calls "+name+" outside routeLayerTable's loop, which capabilitycensus.JudgeStepCalls does not name: "+
+					"judge a layer's rule in its row's judge, or name the call in JudgeStepCalls with why it judges no layer")
+			}
+			return true
+		}
+		ident, _ := fun.(*ast.Ident)
+		variable, _ := info.Uses[ident].(*types.Var)
+		switch {
+		case variable == nil:
+		case slices.Contains(n.params, variable) && judgeType != nil && types.Identical(variable.Type(), judgeType.Type()):
+			return true
+		case r.literalLocal(n, variable):
+			return true
+		}
+		r.layerFault(x.Pos(), n.name, "it calls "+types.ExprString(x.Fun)+", a func value that names no declared function capabilitycensus.JudgeStepCalls could hold, outside routeLayerTable's loop: "+
+			"call a declared function the list names, or a function literal it binds to a local alone")
+		return true
+	})
+}
+
+// literalLocal reports whether variable is a local n binds to function literals alone: it declares
+// the local with one, and assigns it nothing else.
+func (r *reader) literalLocal(n *node, variable *types.Var) bool {
+	declared := false
+	for _, write := range r.varWrites(n, variable) {
+		if _, literal := ast.Unparen(write.value).(*ast.FuncLit); !literal {
+			return false
+		}
+		declared = declared || write.defines
+	}
+	return declared
+}
+
+// namesVar reports whether node names variable.
+func namesVar(info *types.Info, node ast.Node, variable *types.Var) bool {
+	named := false
+	ast.Inspect(node, func(visited ast.Node) bool {
+		if ident, ok := visited.(*ast.Ident); ok && info.Uses[ident] == variable {
+			named = true
+		}
+		return !named
+	})
+	return named
 }
 
 // rowCallees is what a call through a row's field runs: the function each row names in field, and
@@ -346,7 +545,7 @@ func (r *reader) readNextLayers() {
 				r.layerTable.calls[c] = layerCall{runs: nextLayerCall, in: n}
 				continue
 			}
-			writes := r.paramWrites(owner, param)
+			writes := r.varWrites(owner, param)
 			if len(writes) == 0 || !r.passesLayer(owner, param) {
 				continue
 			}
@@ -371,7 +570,7 @@ func (r *reader) nextLayer(param *types.Var) bool {
 	}
 	r.layerTable.next[param] = layerReading
 	owner := r.layerTable.owners[param]
-	next := owner != nil && handlerFunc(param.Type()) && len(r.paramWrites(owner, param)) == 0 && r.passesLayer(owner, param)
+	next := owner != nil && handlerFunc(param.Type()) && len(r.varWrites(owner, param)) == 0 && r.passesLayer(owner, param)
 	r.layerTable.next[param] = layerNotNext
 	if next {
 		r.layerTable.next[param] = layerNext
@@ -451,21 +650,24 @@ func (r *reader) passesReceiver(fn *node, c *call) bool {
 	return ok && signature.Params().Len() == fn.object.Signature().Params().Len()+1
 }
 
-// paramWrite is a place that writes a parameter, and the value it assigns: nil where the place
-// assigns no one value of its own (an assignment through the parameter's address, a range's, one of
-// several results).
-type paramWrite struct {
-	at    token.Pos
-	value ast.Expr
+// varWrite is a place that writes a variable, and the value it assigns: nil where the place assigns
+// no one value of its own (an assignment through the variable's address, a range's, one of several
+// results, a declaration with no value). defines marks the variable's declaration.
+type varWrite struct {
+	at      token.Pos
+	value   ast.Expr
+	defines bool
 }
 
-// paramWrites is each place fn's body, its literals' among them, writes param.
-func (r *reader) paramWrites(fn *node, param *types.Var) []paramWrite {
+// varWrites is each place fn's body, its literals' among them, writes variable, a parameter or a
+// local of fn.
+func (r *reader) varWrites(fn *node, variable *types.Var) []varWrite {
+	info := r.pass.TypesInfo
 	names := func(expression ast.Expr) bool {
 		ident, ok := ast.Unparen(expression).(*ast.Ident)
-		return ok && r.pass.TypesInfo.ObjectOf(ident) == param
+		return ok && info.ObjectOf(ident) == variable
 	}
-	var writes []paramWrite
+	var writes []varWrite
 	ast.Inspect(fn.body, func(visited ast.Node) bool {
 		switch x := visited.(type) {
 		case *ast.AssignStmt:
@@ -473,19 +675,30 @@ func (r *reader) paramWrites(fn *node, param *types.Var) []paramWrite {
 				if !names(target) {
 					continue
 				}
-				write := paramWrite{at: x.Pos()}
+				write := varWrite{at: x.Pos(), defines: info.Defs[ast.Unparen(target).(*ast.Ident)] == variable}
 				if len(x.Lhs) == len(x.Rhs) && (x.Tok == token.ASSIGN || x.Tok == token.DEFINE) {
 					write.value = x.Rhs[index]
 				}
 				writes = append(writes, write)
 			}
+		case *ast.ValueSpec:
+			for index, name := range x.Names {
+				if info.Defs[name] != variable {
+					continue
+				}
+				write := varWrite{at: name.Pos(), defines: true}
+				if len(x.Names) == len(x.Values) {
+					write.value = x.Values[index]
+				}
+				writes = append(writes, write)
+			}
 		case *ast.UnaryExpr:
 			if x.Op == token.AND && names(x.X) {
-				writes = append(writes, paramWrite{at: x.Pos()})
+				writes = append(writes, varWrite{at: x.Pos()})
 			}
 		case *ast.RangeStmt:
-			if x.Tok == token.ASSIGN && (x.Key != nil && names(x.Key) || x.Value != nil && names(x.Value)) {
-				writes = append(writes, paramWrite{at: x.Pos()})
+			if x.Key != nil && names(x.Key) || x.Value != nil && names(x.Value) {
+				writes = append(writes, varWrite{at: x.Pos(), defines: x.Tok == token.DEFINE})
 			}
 		}
 		return true
