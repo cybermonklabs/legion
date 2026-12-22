@@ -18,22 +18,38 @@ func Serial() bool { return serial.Load() }
 
 // MinuteReading is one minute of the process's takes, for C3's minute line: the most shared holds
 // at once, the exclusive takes that waited at least a millisecond and the longest of those waits,
-// how long the oldest exclusive take still waiting has waited, and the fallbacks by reason.
+// how long the oldest exclusive take still waiting has waited, the fallbacks by reason, and the most
+// transactions at once that held a composed apply's locks (ComposedPeak, Held.Compose).
 type MinuteReading struct {
 	Minute                                   time.Time
 	Peak, ExclusiveWaits                     int
 	ExclusiveWaitMax, ExclusiveWaitingOldest time.Duration
 	Fallbacks                                map[Fallback]int
+	ComposedPeak                             int
 }
 
 var statistics struct {
 	sync.Mutex
-	active, peak     int
-	exclusiveWaits   int
-	exclusiveWaitMax time.Duration
-	nextWait         uint64
-	waiting          map[uint64]time.Time
-	fallbacks        map[Fallback]int
+	active, peak                 int
+	composedActive, composedPeak int
+	exclusiveWaits               int
+	exclusiveWaitMax             time.Duration
+	nextWait                     uint64
+	waiting                      map[uint64]time.Time
+	fallbacks                    map[Fallback]int
+}
+
+func startComposed() {
+	statistics.Lock()
+	statistics.composedActive++
+	statistics.composedPeak = max(statistics.composedPeak, statistics.composedActive)
+	statistics.Unlock()
+}
+
+func endComposed() {
+	statistics.Lock()
+	statistics.composedActive--
+	statistics.Unlock()
 }
 
 func startFlight(kind Kind) {
@@ -104,7 +120,7 @@ func Minute(now time.Time) MinuteReading {
 	reading := MinuteReading{
 		Minute: now.Truncate(time.Minute), Peak: statistics.peak,
 		ExclusiveWaits: statistics.exclusiveWaits, ExclusiveWaitMax: statistics.exclusiveWaitMax,
-		Fallbacks: statistics.fallbacks,
+		Fallbacks: statistics.fallbacks, ComposedPeak: statistics.composedPeak,
 	}
 	for _, started := range statistics.waiting {
 		if elapsed := now.Sub(started); elapsed > reading.ExclusiveWaitingOldest {
@@ -112,6 +128,7 @@ func Minute(now time.Time) MinuteReading {
 		}
 	}
 	statistics.peak = statistics.active
+	statistics.composedPeak = statistics.composedActive
 	statistics.exclusiveWaits = 0
 	statistics.exclusiveWaitMax = 0
 	statistics.fallbacks = nil

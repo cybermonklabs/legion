@@ -138,16 +138,17 @@ func (h *hold) covers(roots []string) bool {
 }
 
 // Held follows one transaction and its savepoints: its project and isolation, whether the runner
-// opened it, whether a test waived its barrier (WaiveForTests), and its one take. A transaction
-// takes once (Take's first take); every later take is answered from that hold, so the record holds
-// at most one.
+// opened it, whether a test waived its barrier (WaiveForTests), its one take, and whether it holds a
+// composed apply's locks (Compose). A transaction takes once (Take's first take); every later take
+// is answered from that hold, so the record holds at most one.
 type Held struct {
-	project string
-	iso     pgx.TxIsoLevel
-	runner  bool
-	waived  bool
-	taken   *hold
-	ended   bool
+	project  string
+	iso      pgx.TxIsoLevel
+	runner   bool
+	waived   bool
+	taken    *hold
+	composed bool
+	ended    bool
 }
 
 // WithHeld is ctx carrying a fresh held record of one transaction of project, opened at iso. The
@@ -195,10 +196,27 @@ func (h *Held) Rewind(mark bool) {
 	}
 }
 
-// End forgets the take of the record's transaction, which has ended; a take after it refuses.
+// Compose counts the record's transaction as one composed apply in flight, from the moment the
+// apply holds its composition's locks (corerun's lock) until the transaction commits or rolls back
+// (End), for the minute's ComposedPeak: once, however many applies the transaction composes. A
+// savepoint rolled back keeps the count, since its transaction still runs. It does nothing on a nil
+// record, a context no transaction scopes, or an ended one.
+func (h *Held) Compose() {
+	if h == nil || h.composed || h.ended {
+		return
+	}
+	h.composed = true
+	startComposed()
+}
+
+// End forgets the take of the record's transaction, which has ended, and its count as a composed
+// apply; a take after it refuses.
 func (h *Held) End() {
 	if !h.ended {
 		h.Rewind(false)
+		if h.composed {
+			endComposed()
+		}
 		h.ended = true
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 
-
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -129,6 +128,7 @@ func (r *Runner[S, E, F]) lock(ctx context.Context, tx pgx.Tx, subject string) (
 		return held{}, fmt.Errorf("lock the subject: %w", err)
 	}
 	h.now = max(h.now, compositionTime)
+	treelock.HeldOf(ctx).Compose()
 	return h, nil
 }
 
