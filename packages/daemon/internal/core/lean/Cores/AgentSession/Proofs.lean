@@ -171,7 +171,7 @@ private theorem cancelApplied_benign (s : State) (q t : Int64) (c : TurnCode) :
 
 private theorem endSessionClosed_benign (s : State) :
     ∀ x ∈ (endSessionClosed s).2, x.benign = true := by
-  simp [endSessionClosed, Effect.benign]
+  simp [endSessionClosed, endSessionEffect, Effect.benign]
 
 private theorem turnEnded_benign (s : State) (q t : Int64) (c : TurnCode) :
     ∀ x ∈ (turnEnded s q t c).2, x.benign = true := by
@@ -1654,6 +1654,11 @@ theorem oneTurnEnds : OneTurnEnds step := by
   intro s q code hl hq hp hs parent one
   simp [step, hl, seqOfFresh, hq, turnEnded, hp, hs, parent, one]
 
+theorem endedHasNoPendingRewind : EndedHasNoPendingRewind step := by
+  intro s q code hl hq hs
+  by_cases hp : s.parent = "" <;>
+    simp [step, hl, seqOfFresh, hq, sessionEnded, endedSessionState, hs, hp]
+
 private def RewindSound (p : State × List Effect) : Prop :=
   ∀ r t c, .rewind r t c ∈ p.2 → p.1.phase = .idle ∧ p.1.compacting = false ∧
     (∀ call ∈ p.1.calls, call.status = .done) ∧ p.1.reappending = [] ∧
@@ -1891,5 +1896,7 @@ theorem rewindStopsTurn : RewindStopsTurn step := by
 #guard_msgs in #print axioms rewoundDropsAbandoned
 /-- info: 'AgentSession.oneTurnEnds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms oneTurnEnds
+/-- info: 'AgentSession.endedHasNoPendingRewind' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms endedHasNoPendingRewind
 
 end AgentSession

@@ -114,7 +114,9 @@
 // No new input can reach the log between that effect and the checkpoint it writes: after a crash
 // Recovered can send the same list. Rewound removes exactly the listed inputs. The log commits
 // the replacement inputs in the same transaction; the next rewind waits until the driver has
-// fed them so its list includes any replacement wake inputs. A close clears pending rewinds.
+// fed them so its list includes any replacement wake inputs. If a close commits first, the
+// session's end lists the unfinished rewind requests as refused. They stay in the core until
+// session_ended commits so recovery can write the same outcome.
 // The checkpoint state omits the rewind extension when all its fields are zero. An older driver
 // refuses any stored checkpoint with the extension, even if the rewind has since finished.
 //

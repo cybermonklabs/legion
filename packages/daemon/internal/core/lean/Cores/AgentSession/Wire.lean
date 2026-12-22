@@ -301,7 +301,7 @@ instance : Wire Effect where
     | .attach c => tag 7 <| Wire.put c rest
     | .endTurn c i b => tag 8 <| Wire.put c <| Wire.put i <| Wire.put b rest
     | .compact m b => tag 9 <| Wire.put m <| Wire.put b rest
-    | .endSession c => tag 10 <| Wire.put c rest
+    | .endSession c r => tag 10 <| Wire.put c <| Wire.put r rest
     | .publishChildEnd p => tag 11 <| Wire.put p rest
     | .compactSkipped r => tag 12 <| Wire.put r rest
     | .rewind r t c => tag 13 <| Wire.put r <| Wire.put t <| Wire.put c rest
@@ -347,7 +347,8 @@ instance : Wire Effect where
         pure (.compact m b, bs)
       else if i = 10 then do
         let (c, bs) ← Wire.get bs
-        pure (.endSession c, bs)
+        let (r, bs) ← Wire.get bs
+        pure (.endSession c r, bs)
       else if i = 11 then do
         let (p, bs) ← Wire.get bs
         pure (.publishChildEnd p, bs)
@@ -468,7 +469,7 @@ instance : Mark Effect where
     | .attach c => .attach (Mark.mark (p + 1) c)
     | .endTurn c i b => .endTurn (Mark.mark (p + 1) c) (Mark.mark (p + 2) i) (Mark.mark (p + 3) b)
     | .compact m b => .compact (Mark.mark (p + 1) m) (Mark.mark (p + 2) b)
-    | .endSession c => .endSession (Mark.mark (p + 1) c)
+    | .endSession c r => .endSession (Mark.mark (p + 1) c) (Mark.mark (p + 2) r)
     | .publishChildEnd a => .publishChildEnd (Mark.mark (p + 1) a)
     | .compactSkipped r => .compactSkipped (Mark.mark (p + 1) r)
     | .rewind r t c => .rewind (Mark.mark (p + 1) r) (Mark.mark (p + 2) t) (Mark.mark (p + 3) c)

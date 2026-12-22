@@ -219,14 +219,19 @@ def cancelApplied (s : State) (q t : Int64) (code : TurnCode) : State × List Ef
         cancel := .cancelled, code := code, calling := false, calls := closeUnstarted s.calls q }
   else (s, [])
 
+@[simp]
+def endSessionEffect (s : State) : Effect :=
+  .endSession s.endCode (if s.endCode == .closed then s.rewinds.map (·.seq) else [])
+
 def endSessionClosed (s : State) : State × List Effect :=
   -- The session takes no more turns, so a pending input starts none; the log keeps it.
-  ({ s with session := .ending, endCode := .closed }, [.endSession .closed])
+  let s := { s with session := .ending, endCode := .closed }
+  (s, [endSessionEffect s])
 
 /-- A close cancels an open turn as a cancel does and ends the session when the turn ends, at once
 when no turn is open. -/
 def closeRequested (s : State) : State × List Effect :=
-  let s := { s with rewinds := [], rewindWriting := false, reappending := [] }
+  let s := { s with rewindWriting := false, reappending := [] }
   if s.session != .active then (s, [])
   else if s.phase == .idle then endSessionClosed s
   else if s.phase == .ending then ({ s with session := .closing }, [])
@@ -279,10 +284,13 @@ def rewound (s : State) (request coversTo : Int64) (cleared reappended : List In
     | [] => s
   maybeRewind s
 
+def endedSessionState (s : State) (session : SessionState) : State :=
+  { s with session, rewinds := [], rewindWriting := false, reappending := [] }
+
 def sessionEnded (s : State) : State × List Effect :=
   if s.session == .ending then
-    if s.parent == "" then ({ s with session := .closed }, [])
-    else ({ s with session := .publishing }, [.publishChildEnd s.parent])
+    if s.parent == "" then (endedSessionState s .closed, [])
+    else (endedSessionState s .publishing, [.publishChildEnd s.parent])
   else (s, [])
 
 def childEndPublished (s : State) : State :=
@@ -377,7 +385,7 @@ def recovered (s : State) (live exited : List String) : State × List Effect :=
       else if s.phase == .ending then [.endTurn s.code (endListed s) s.endedBy] else []) ++
     (if keepCompact s then [.compact s.method s.coversTo] else []) ++
     (match s.session with
-      | .ending => [.endSession s.endCode]
+      | .ending => [endSessionEffect s]
       | .publishing => [.publishChildEnd s.parent]
       | _ => []) ++ rewind.2)
 

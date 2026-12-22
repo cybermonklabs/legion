@@ -390,9 +390,10 @@ const DocNotes = "notes"
 
 // SessionEnded is the body of KindSessionEnded.
 type SessionEnded struct {
-	Code         TurnCode `json:"code"`
-	FinalMessage []Item   `json:"final_message"`
-	Summary      Summary  `json:"summary"`
+	Code           TurnCode `json:"code"`
+	FinalMessage   []Item   `json:"final_message"`
+	Summary        Summary  `json:"summary"`
+	RefusedRewinds []int64  `json:"refused_rewinds,omitempty"`
 }
 
 // Summary is a session's end as recorded facts.

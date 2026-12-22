@@ -162,6 +162,13 @@ def OneTurnEnds (st : State → Event → State × List Effect) : Prop :=
     s.session = .active → s.parent = "" → s.oneTurn = true →
     (st s (.turnEnded q s.turn code)).2 = [.endSession code]
 
+/-- `endedHasNoPendingRewind`: committing a session's end leaves no pending rewind or input copy. -/
+def EndedHasNoPendingRewind (st : State → Event → State × List Effect) : Prop :=
+  ∀ s q code, s.lost = false → s.seq < q → s.session = .ending →
+    let after := (st s (.sessionEnded q code)).1
+    after.rewinds = [] ∧ after.rewindWriting = false ∧ after.reappending = [] ∧
+      (after.session = .closed ∨ after.session = .publishing)
+
 /-- `endsTurnAfterAllResults`: when the result that closes the last open call of a running turn
 comes in, and a call of the turn that ends the turn is among the closed ones, the step ends the
 turn `done` by that call and calls the model no more. -/

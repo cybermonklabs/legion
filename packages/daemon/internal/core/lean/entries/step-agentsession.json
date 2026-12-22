@@ -31,6 +31,7 @@
       "Cores.AgentSession.Faults.RewoundKeepsWaiting",
       "Cores.AgentSession.Faults.RewindClearsUnlisted",
       "Cores.AgentSession.Faults.RewindBeforeReappend",
+      "Cores.AgentSession.Faults.EndedKeepsRewind",
       "Cores.AgentSession.Wire"
     ],
     "archive": "Cores.AgentSession.Link"
@@ -107,6 +108,11 @@
       "name": "AgentSession.oneTurnEnds",
       "module": "Cores.AgentSession.Proofs",
       "test": "TestLean_oneTurnEnds"
+    },
+    {
+      "name": "AgentSession.endedHasNoPendingRewind",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_endedHasNoPendingRewind"
     },
     {
       "name": "AgentSession.state_get_put",
@@ -194,6 +200,16 @@
       "test": "TestLean_Faults_RewindBeforeReappend_breaks",
       "valid": "AgentSession.Faults.RewindBeforeReappend.valid",
       "valid_test": "TestLean_Faults_RewindBeforeReappend_valid"
+    },
+    {
+      "id": "lean-ended-keeps-rewind",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.EndedKeepsRewind",
+      "refutes": "AgentSession.endedHasNoPendingRewind",
+      "witness": "AgentSession.Faults.EndedKeepsRewind.breaks_endedHasNoPendingRewind",
+      "test": "TestLean_Faults_EndedKeepsRewind_breaks",
+      "valid": "AgentSession.Faults.EndedKeepsRewind.valid",
+      "valid_test": "TestLean_Faults_EndedKeepsRewind_valid"
     },
     {
       "id": "lean-accept-ignores-expiry",

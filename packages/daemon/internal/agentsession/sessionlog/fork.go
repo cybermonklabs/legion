@@ -80,7 +80,7 @@ func (h *lockedHead) applyRewindRequest(ctx context.Context, tx pg.Tx, ev event.
 			return 0, false, err
 		}
 	}
-	if h.state == StateEnded {
+	if h.state == StateEnded || h.closePending {
 		return 0, false, ErrEnded
 	}
 	if h.isChild || h.oneTurn {
@@ -162,6 +162,9 @@ func (h *lockedHead) applyCheckpoint(ctx context.Context, tx pg.Tx, through door
 		forkSeq = &b.Fork.Seq
 	}
 	if r := b.Rewind; r != nil {
+		if h.closePending {
+			return 0, false, ErrClosing
+		}
 		if !slices.Contains(h.pendingRewinds, r.RequestSeq) || len(r.Reappended) != 0 ||
 			!samePendingInputs(h.pendingInputs, r.ClearedInputs) {
 			return 0, false, fmt.Errorf("%w: rewind checkpoint must name a pending request and exactly the pending inputs", ErrWriter)

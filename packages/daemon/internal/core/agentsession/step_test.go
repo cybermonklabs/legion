@@ -75,15 +75,39 @@ func TestRewindWaitsForCompaction(t *testing.T) {
 	}
 }
 
-func TestCloseClearsRewind(t *testing.T) {
+func TestCloseRefusesPendingRewinds(t *testing.T) {
 	s := State{Seq: 2, Waiting: []int64{2}}
 	feed(t, &s, RewindRequested{Seq: 3, To: 1}, Rewind{Request: 3, To: 1, Cleared: []int64{2}})
 	feed(t, &s, RewindRequested{Seq: 4, To: 2})
-	feed(t, &s, CloseRequested{Seq: 5}, EndSession{Code: CodeClosed})
-	if len(s.Rewinds) != 0 || s.RewindWriting || len(s.Reappending) != 0 {
-		t.Fatalf("close left rewind work: %+v", s)
+	want := EndSession{Code: CodeClosed, RefusedRewinds: []int64{3, 4}}
+	feed(t, &s, CloseRequested{Seq: 5}, want)
+	feed(t, &s, Recovered{}, want)
+	feed(t, &s, SessionEnded{Seq: 6, Code: CodeClosed})
+	if s.Session != SessionClosed || len(s.Rewinds) != 0 || s.RewindWriting || len(s.Reappending) != 0 {
+		t.Fatalf("closed session retained rewind work: %+v", s)
 	}
-	feed(t, &s, Recovered{}, EndSession{Code: CodeClosed})
+}
+
+func TestCloseWinsWhileRewindStopsTool(t *testing.T) {
+	s := State{Seq: 5, Turn: 1, Phase: Running, Started: []int64{1},
+		Calls: []Call{{ID: "running", Turn: 1, Status: Started, Opened: 3}}}
+	feed(t, &s, RewindRequested{Seq: 6, To: 1},
+		ApplyCancel{Turn: 1, Kill: []CallID{"running"}, Code: CodeCancelled}, KillTool{Call: "running"})
+	feed(t, &s, CloseRequested{Seq: 7})
+	feed(t, &s, CancelApplied{Seq: 8, Turn: 1, Code: CodeCancelled})
+	feed(t, &s, ToolResult{Seq: 9, Call: "running", Status: ResultCancelled},
+		EndTurn{Code: CodeCancelled, Inputs: []int64{1}})
+	want := EndSession{Code: CodeClosed, RefusedRewinds: []int64{6}}
+	feed(t, &s, TurnEnded{Seq: 10, Turn: 1, Code: CodeCancelled}, want)
+	restored, err := Init(EncodeState(s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	feed(t, &restored, Recovered{}, want)
+	feed(t, &restored, SessionEnded{Seq: 11, Code: CodeClosed})
+	if restored.Session != SessionClosed || len(restored.Rewinds) != 0 || restored.RewindWriting || len(restored.Reappending) != 0 {
+		t.Fatalf("closed session retained rewind work: %+v", restored)
+	}
 }
 
 func TestRewindRecovered(t *testing.T) {

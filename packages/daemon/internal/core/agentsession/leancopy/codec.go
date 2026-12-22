@@ -476,6 +476,7 @@ func PutEffect(w *leancodec.Writer, e agentsession.Effect) {
 	case agentsession.EndSession:
 		w.Int64(tagEndSession)
 		w.Int64(int64(e.Code))
+		leancodec.List(w, e.RefusedRewinds, putInt)
 	case agentsession.PublishChildEnd:
 		w.Int64(tagPublishChildEnd)
 		w.String(e.Parent)
@@ -517,7 +518,8 @@ func GetEffect(r *leancodec.Reader) agentsession.Effect {
 	case tagCompact:
 		return agentsession.Compact{Method: r.String(), CoversTo: r.Int64()}
 	case tagEndSession:
-		return agentsession.EndSession{Code: agentsession.TurnCode(r.Int64())}
+		return agentsession.EndSession{Code: agentsession.TurnCode(r.Int64()),
+			RefusedRewinds: leancodec.ReadList(r, getInt)}
 	case tagPublishChildEnd:
 		return agentsession.PublishChildEnd{Parent: r.String()}
 	case tagCompactSkipped:
@@ -555,7 +557,7 @@ func MarkEffect(p int64, e agentsession.Effect) agentsession.Effect {
 	case agentsession.Compact:
 		return agentsession.Compact{Method: ms(p+1, e.Method), CoversTo: mi(p+2, e.CoversTo)}
 	case agentsession.EndSession:
-		return e
+		return agentsession.EndSession{Code: e.Code, RefusedRewinds: leancodec.MarkList(p+2, e.RefusedRewinds, markInt)}
 	case agentsession.PublishChildEnd:
 		return agentsession.PublishChildEnd{Parent: ms(p+1, e.Parent)}
 	case agentsession.CompactSkipped:

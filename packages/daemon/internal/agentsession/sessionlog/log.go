@@ -221,6 +221,8 @@ var (
 	// ErrEnded is an AppendInput to a session that has ended. A repeated delivery id is still
 	// answered with its first entry.
 	ErrEnded = errors.New("sessionlog: the session has ended")
+	// ErrClosing refuses a rewind checkpoint when a close request has already committed.
+	ErrClosing = errors.New("sessionlog: the session is closing")
 	// ErrNoSession is a call that names a session the log does not hold.
 	ErrNoSession = errors.New("sessionlog: no such session")
 	// ErrSessionExists is a creation whose id is taken but whose key does not match a session.

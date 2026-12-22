@@ -363,7 +363,6 @@ func cancelApplied(s State, e CancelApplied) (State, []Effect) {
 // closeRequested cancels an open turn as a cancel does and ends the session when the turn ends,
 // at once when no turn is open.
 func closeRequested(s State) (State, []Effect) {
-	s.Rewinds = nil
 	s.RewindWriting = false
 	s.Reappending = nil
 	if s.Session != SessionOpen {
@@ -384,7 +383,18 @@ func endSessionClosed(s State) (State, []Effect) {
 	s.Session = SessionEnding
 	s.EndCode = CodeClosed
 	// The session takes no more turns, so a pending input starts none; the log keeps it.
-	return s, []Effect{EndSession{Code: CodeClosed}}
+	return s, []Effect{endSessionEffect(s)}
+}
+
+func endSessionEffect(s State) EndSession {
+	e := EndSession{Code: s.EndCode}
+	if s.EndCode == CodeClosed && len(s.Rewinds) != 0 {
+		e.RefusedRewinds = make([]int64, len(s.Rewinds))
+		for i, request := range s.Rewinds {
+			e.RefusedRewinds[i] = request.Seq
+		}
+	}
+	return e
 }
 
 // limitReached asks to stop the starting or running turn that reached its cost limit: it emits the
@@ -548,6 +558,9 @@ func sessionEnded(s State) (State, []Effect) {
 	if s.Session != SessionEnding {
 		return s, nil
 	}
+	s.Rewinds = nil
+	s.RewindWriting = false
+	s.Reappending = nil
 	if s.Parent == "" {
 		s.Session = SessionClosed
 		return s, nil
@@ -700,7 +713,7 @@ func recovered(s State, e Recovered) (State, []Effect) {
 	}
 	switch s.Session {
 	case SessionEnding:
-		effects = append(effects, EndSession{Code: s.EndCode})
+		effects = append(effects, endSessionEffect(s))
 	case SessionPublishing:
 		effects = append(effects, PublishChildEnd{Parent: s.Parent})
 	}

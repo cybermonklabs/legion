@@ -416,7 +416,10 @@ type Rewind struct {
 }
 
 // EndSession writes session_ended.
-type EndSession struct{ Code TurnCode }
+type EndSession struct {
+	Code           TurnCode
+	RefusedRewinds []int64
+}
 
 // PublishChildEnd appends the child's end to the parent's log, then writes child_end_published.
 type PublishChildEnd struct{ Parent string }

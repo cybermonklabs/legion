@@ -1,0 +1,12 @@
+input 1 wake
+turn_started 2 1
+reply 3 1 1 more none "running" executor
+tool_planned 4 "running"
+tool_started 5 "running"
+rewind_requested 6 1
+close_requested 7
+cancel_applied 8 1 cancelled
+tool_result 9 "running" cancelled
+turn_ended 10 1 cancelled
+recovered live exited missing
+session_ended 11 closed

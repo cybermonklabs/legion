@@ -54,7 +54,9 @@ func (s *session) do(eff core.Effect) error {
 		return s.write(event.KindCompactionFailed, event.CompactionFailed{Order: []event.Method{}, Attempts: []event.Attempt{},
 			Reason: e.Reason})
 	case core.EndSession:
-		if err := s.write(event.KindSessionEnded, s.sessionEnded(e.Code)); err != nil {
+		body := s.sessionEnded(e.Code)
+		body.RefusedRewinds = e.RefusedRewinds
+		if err := s.write(event.KindSessionEnded, body); err != nil {
 			return err
 		}
 		return s.closeChildren()

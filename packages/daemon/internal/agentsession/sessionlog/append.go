@@ -355,9 +355,18 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 		}
 		return seq, false, err
 	case event.KindSessionEnded:
+		b, err := event.Decode[event.SessionEnded](ev.Body)
+		if err != nil {
+			return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
+		}
+		if !slices.Equal(b.RefusedRewinds, h.pendingRewinds) ||
+			(len(b.RefusedRewinds) != 0 && (!h.closePending || b.Code != event.CodeClosed)) {
+			return 0, false, fmt.Errorf("%w: a close must refuse exactly the pending rewinds", ErrWriter)
+		}
 		seq, err := h.insert(ctx, tx, ev)
 		if err == nil {
 			h.state = StateEnded
+			h.pendingRewinds = h.pendingRewinds[:0]
 		}
 		return seq, false, err
 	case event.KindChildEndPublished:
