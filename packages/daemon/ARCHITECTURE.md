@@ -132,7 +132,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - The daemon sends each task to the claim's role as an Envoy message under the task's delivery id, and holds no task while the agent is in a turn: Envoy hands the card to an idle session at once and to a running one at its next step.
   The agent's take is the card's `message_end` on the worker stream, naming the event id the publish stored; the task settles at the first run end after it that is the last of its turn, and stays owed where that run ended on a provider error.
-  A publication stands until its take, the take's bound on a ready or idle claim, or the claim's process is let go, so a restart publishes nothing again and reads the take from the card the shim's backlog replays.
+  A publication stands until its take, the take's bound on a ready or idle claim, or the claim's process is let go.
+  After a daemon restart, only a recorded publication that still stands for the claim's current launch suppresses a resend; the shim's backlog replays the card the daemon reads as the take.
   A plugin below the contract whose session reads tasks from cards is published no task; under Claude Code the bridge writes the same card when Claude Code takes a delivery.
 
 - A phase worker may declare a wait, only on its own current run, for one minute to 24 hours from when the daemon records it; the daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
