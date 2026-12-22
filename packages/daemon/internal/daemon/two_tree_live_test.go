@@ -145,7 +145,7 @@ func loadTwoTreeInputs(t *testing.T) *twoTreeInputs {
 				}
 			}
 			actual := hex.EncodeToString(sum.Sum(nil))
-			if len(build.SeedSources.Templates) != 2 || actual != build.Digests["seed-source"] ||
+			if len(build.SeedSources.Templates) != 3 || actual != build.Digests["seed-source"] ||
 				actual != build.SeedSources.SourceSha256 {
 				t.Fatalf("release-owned-seed-prerequisite: %s combined selected seed source %s differs from %+v", build.Ref, actual, build.SeedSources)
 			}
@@ -268,31 +268,17 @@ type twoTreeHarness struct {
 	store                          *store.Store
 	viaSupport                     bool
 	issue                          string
-	tmuxPath, tmuxDir              string
+	tmuxPath, tmuxLinkDir          string
 }
 
 func newTwoTreeHarness(t *testing.T, cfg config.Config, home, profile, proxy, ca string) *twoTreeHarness {
 	t.Helper()
-	tmuxPath, err := hosttool.Path("tmux")
-	if err != nil {
-		t.Fatal(err)
-	}
+	tmuxLinkDir, tmuxPath := hosttool.LinkDir(t, "tmux")
 	h := &twoTreeHarness{t: t, cfg: cfg, home: home, profile: profile + "-active", proxy: proxy, ca: ca, work: t.TempDir(),
 		socket:   takeHeldSocket(t, "127.0.0.1:"+strconv.Itoa(cfg.Port)),
-		profiles: map[string]twoTreeProfile{}, seenPanes: map[claim.Token]twoTreeSeenPane{}, tmuxPath: tmuxPath, tmuxDir: tmuxOnlyDir(t, tmuxPath)}
+		profiles: map[string]twoTreeProfile{}, seenPanes: map[claim.Token]twoTreeSeenPane{}, tmuxPath: tmuxPath, tmuxLinkDir: tmuxLinkDir}
 	t.Cleanup(h.close)
 	return h
-}
-
-// Older daemon builds ignore LEGION_TMUX_PATH, so their PATH must bypass mise shims under the
-// test's HOME while keeping the daemon's launcher directory first.
-func tmuxOnlyDir(t *testing.T, program string) string {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.Symlink(program, filepath.Join(dir, "tmux")); err != nil {
-		t.Fatal(err)
-	}
-	return dir
 }
 
 func twoTreeDigest(t *testing.T, path string) string {
@@ -395,7 +381,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		key, _, _ := strings.Cut(entry, "=")
 		return key == "LATE_COMPLETION_PROMISE_RESOLUTIONS"
 	})
-	env = append(env, "PATH="+strings.Join([]string{workerbin.LauncherDir(h.cfg.StateDir), h.tmuxDir, bin, os.Getenv("PATH")}, string(os.PathListSeparator)),
+	env = append(env, "PATH="+strings.Join([]string{workerbin.LauncherDir(h.cfg.StateDir), h.tmuxLinkDir, bin, os.Getenv("PATH")}, string(os.PathListSeparator)),
 		"HOME="+h.home, "OMP_PROFILE="+h.profile, "TMUX_TMPDIR="+h.cfg.StateDir, "TMUX=",
 		"HTTPS_PROXY="+h.proxy, "HTTP_PROXY="+h.proxy, "NO_PROXY=127.0.0.0/8,localhost,::1", "SSL_CERT_FILE="+h.ca,
 		"GIT_SSL_CAINFO="+h.ca, "LEGION_OMP_PATH="+h.ompLauncher)

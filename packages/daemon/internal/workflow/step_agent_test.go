@@ -276,7 +276,10 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 // It parses words with plan.ParseSteps, including joins, and stores their Together metadata through planSteps.
 // Its one task a runs at place, so the issue reads the step at that place, and each step a join
 // runs together with it, as its running steps; the open run of each names that step's worker, and
-// standAsRows writes the issue's standing.
+// standAsRows writes the issue's standing. The plan an earlier seed of the issue wrote (seedAt),
+// its default task and that task's open runs, is replaced, as the daemon package's
+// seedRunningPlan replaces it, so a stays the plan's one task, as intake requires
+// (record.HoldPlanSinks).
 func seedRunningPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, place int, words ...string) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -289,7 +292,22 @@ func seedRunningPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	}
 	steps := planSteps(plan.BuiltinRoles(), key, generation, "a", parsed)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
+		records := record.NewStore()
+		open, err := records.OpenRuns(t.Context(), tx, []string{key})
+		if err != nil {
+			return err
+		}
+		for _, run := range open {
+			if run.Ref.Generation() == generation {
+				if _, _, err := records.EndRun(t.Context(), tx, run.Ref, ""); err != nil {
+					return err
+				}
+			}
+		}
+		if err := records.DeletePlan(t.Context(), tx, key, generation); err != nil {
+			return err
+		}
+		return records.PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
 	})
 	for at := place; at <= len(steps) && (at == place || steps[at-1].Together); at++ {
 		role := claim.Role(steps[at-1].Role)

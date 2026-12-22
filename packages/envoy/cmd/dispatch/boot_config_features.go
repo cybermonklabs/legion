@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -25,6 +27,27 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/pgdsn"
 )
+
+var (
+	rosterProjectKey  = regexp.MustCompile(contracts.ProjectKeyPattern)
+	rosterServiceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+)
+
+func exclusionRosterReaders(value string) (map[string]string, error) {
+	const setting = "DISPATCH_EXCLUSION_ROSTER_READERS"
+	readers := make(map[string]string)
+	for i, entry := range strings.Fields(value) {
+		project, service, found := strings.Cut(entry, "=")
+		if !found || !rosterProjectKey.MatchString(project) || !rosterServiceName.MatchString(service) {
+			return nil, fmt.Errorf("%s entry %d must be PROJECT=service", setting, i+1)
+		}
+		if readers[project] != "" {
+			return nil, fmt.Errorf("%s repeats a project at entry %d", setting, i+1)
+		}
+		readers[project] = service
+	}
+	return readers, nil
+}
 
 func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error) {
 	var err error
@@ -173,6 +196,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	boot.OIDCAudience = audience
 	if boot.ProjectRepositoryReaders, err = serviceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS",
 		strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS")), boot.OIDCIssuers); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS")); err != nil {
 		return bootConfig{}, err
 	}
 

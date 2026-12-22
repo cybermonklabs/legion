@@ -6178,7 +6178,7 @@ func TestMemoryGuardTurnsOffAtTheReadingAfterItsScanPanicked(t *testing.T) {
 
 // A scan for the largest process that panics keeps its panic until the loop takes it (INFRA-3531
 // R1): no scan replaces it, and the next reading turns the guard off for good with the panic as its
-// reason, as docs/kubernetes.md says a panic in the scan does. The first reading, at 1000 MiB,
+// reason, as docs/kubernetes/the-memory-guard-in-an-issue-pod.md says a panic in the scan does. The first reading, at 1000 MiB,
 // starts a scan that the test holds at its first smaps read. The next, at 1200 MiB, a new high of
 // the hour, comes 5 seconds later, so it reads the counter after it has taken the finished scans
 // and before it starts the next: there the held scan panics and finishes, and the hour's start
@@ -9477,7 +9477,7 @@ func forkAtTheFirstKill(t *testing.T, args []string, perRead time.Duration, befo
 // new to the stay is read on the processes it reads at that reading, once the reads have left out
 // what ended, and not on the reading before's: where the one process not new to the stay has
 // ended, the urgent rule ends no process for the stay there (INFRA-3531 R1 of spec version 46;
-// docs/kubernetes.md, "The processes of the three sets end so only where the processes the guard
+// docs/kubernetes/the-memory-guard-in-an-issue-pod.md, "The processes of the three sets end so only where the processes the guard
 // may end at that decision, once the reads at the mark have left out those they could not read or
 // that have ended, hold one that is not new to the stay", at every reading it kills at, a reading
 // after a kill included; endUrgent). This is the finding of thread PRRT_kwDORFy7ds66JVV7 of review
@@ -9680,7 +9680,7 @@ func TestMemoryGuardKeepsTheFirstReadingsSizeOfAForkFirstReadAfterTheStaysFirstK
 // At an urgent reading of the wait after a kill, a process not new to the stay that the reads again
 // read and ended there is one the decision holds, so the urgent rule ends the stay's sets beside
 // it, though the full read after that kill leaves it out (watchUrgent, endKnown's history;
-// INFRA-3531 R1 of spec version 46; docs/kubernetes.md, "The processes of the three sets end so
+// INFRA-3531 R1 of spec version 46; docs/kubernetes/the-memory-guard-in-an-issue-pod.md, "The processes of the three sets end so
 // only where the processes the guard may end at that decision ... hold one that is not new to the
 // stay"). As TestMemoryGuardEndsNoProcessForTheStayAtAnUrgentReadingOfTheWaitWhereTheOneNotNewToItHasEnded,
 // whose stay this is, but pid 300, python3 parent.py of 600 MiB and the one process not new to the
@@ -10849,7 +10849,7 @@ func TestMemoryGuardTakesNoSizeOrFlagAsOfAKillFromAZombieOrFromAPidsEarlierProce
 // grew over no window and the urgent rule ends it for no set of the stay (endKnown; INFRA-3531 R1
 // of spec version 43 in the order verification version 36 states: "at an urgent reading after a
 // kill, every process the guard already knows grew since the previous kill is ended before the
-// guard reads the other processes for that reading"; docs/kubernetes.md, "After a kill: the rise
+// guard reads the other processes for that reading"; docs/kubernetes/the-memory-guard-in-an-issue-pod.md, "After a kill: the rise
 // rule"). Pid 300, python3 parent.py of 600 MiB, is read at every reading of the stay; pid 301,
 // python3 grow.py, grows at each band reading, and the reading at the mark, 3523 MiB, ends it. Pid
 // 300 then exits, and pid 400, python3 grow.py a of 200 MiB, and pid 401, python3 grow.py b of 150
@@ -10933,7 +10933,7 @@ func TestMemoryGuardEndsWithTheFirstKillOfAnUrgentReadingOfTheWaitAGrowerItReadA
 // on the history the reads again took before their first read, though the full read's processes,
 // with the killed ones left out, hold none that is not new to the stay (watchUrgent, endKnown;
 // INFRA-3531 R1 of spec versions 46 and 48; INFRA-3368's architect, 2026-11-21T08:54Z, item 1;
-// docs/kubernetes.md, "The processes of the three sets end so only where the processes the guard
+// docs/kubernetes/the-memory-guard-in-an-issue-pod.md, "The processes of the three sets end so only where the processes the guard
 // may end at that decision ... hold one that is not new to the stay"). As
 // TestMemoryGuardEndsTheStaysSetsAtAnUrgentReadingOfTheWaitWhereItsReadsAgainEndedTheOneNotNewToIt,
 // whose stay this is: pid 300, python3 parent.py of 600 MiB and the one process not new to the
@@ -11074,7 +11074,7 @@ func TestMemoryGuardGoesOnWithTheThirdTierCountedFromNothingWhereAProcessReadAtA
 // the stay gives the decision its history only while it still runs, by its stat read at that reading
 // (stillRuns): one that has exited and that its parent has not reaped, whose stat reads state Z, gives
 // none, and nor does a process started since under its pid, whose stat shows another start time
-// (INFRA-3531 R1 of spec version 46; docs/kubernetes.md: "where one of the processes they are to read
+// (INFRA-3531 R1 of spec version 46; docs/kubernetes/the-memory-guard-in-an-issue-pod.md: "where one of the processes they are to read
 // again is not new to the stay and still runs"). As
 // TestMemoryGuardEndsNoProcessForTheStayAtAnUrgentReadingOfTheWaitWhereTheOneNotNewToItHasEnded, whose
 // stay this is, but pid 300, python3 parent.py and the one process not new to the stay, is a zombie

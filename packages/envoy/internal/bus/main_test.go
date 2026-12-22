@@ -19,7 +19,7 @@ import (
 // core, so go test's default of GOMAXPROCS (4 on CI's arm runner) left them waiting four at a time.
 // Every test calls t.Parallel as its first statement, or says on its first line, in a
 // `// Not parallel:` comment, why it cannot, and TestEveryTestCallsParallelOrSaysWhyNot holds the
-// package to that (docs/testing.md, "A test in a package whose tests run beside each other"). The
+// package to that (docs/testing/a-test-in-a-package-whose-tests-run-beside-each-other.md, "A test in a package whose tests run beside each other"). The
 // tests that change or read back something the whole process shares (t.Setenv, connectionBuild,
 // the default logger, the sever hook, the process's goroutines or its allocations), or that hold
 // a wall-clock bound close to what they wait for, run alone, before the rest, and they are what

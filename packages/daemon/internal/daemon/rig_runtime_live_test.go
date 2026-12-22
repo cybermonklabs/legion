@@ -475,7 +475,7 @@ func (f *rigFront) conditionalClaims(r *rigRoleReset) []rigFrontRefusal {
 }
 
 // newRigFront serves the front at a loopback address of its own (testport.ListenLoopback,
-// docs/testing.md) until the test ends.
+// docs/testing/the-fixtures-a-test-takes-rather-than-copies.md) until the test ends.
 func newRigFront(t *testing.T, listenerURL string) *rigFront {
 	t.Helper()
 	target, err := url.Parse(listenerURL)

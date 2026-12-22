@@ -252,9 +252,10 @@ type PullRequest struct {
 	// ConflictingHead is the head the daemon last judged conflicting with its base, written only
 	// when a conflict is confirmed: a second CONFLICTING read of this head and the same base branch,
 	// made at least a minute after the first read (ConflictRead below), in workflow's
-	// mergeability. A read that finds the same head mergeable clears it; a read of
-	// MergeabilityUnknown, GitHub's answer for a head sitting in the merge queue, neither writes
-	// nor clears it. "" means no head is held conflicting.
+	// mergeability. A read that finds the same head mergeable clears it, and so does the record of
+	// the pull request's merge (workflow's markMerged), since a merged pull request merges nothing
+	// more; a read of MergeabilityUnknown, GitHub's answer for a head sitting in the merge queue,
+	// neither writes nor clears it. "" means no head is held conflicting.
 	//
 	// Mergeability cannot carry this fact, because GitHub can answer UNKNOWN after the daemon
 	// confirms a conflict. A recorded conflict alone does not exempt a move from any counter.
@@ -279,7 +280,8 @@ type PullRequest struct {
 	// clears the next CONFLICTING read is a first read again. A read made before the one the record
 	// holds (StateReadAt above) neither writes, confirms nor clears it: it is dropped whole with its
 	// time, as one about a head the record has moved past is, so a MERGEABLE answer read before the
-	// first read and applied after it leaves the first read standing.
+	// first read and applied after it leaves the first read standing. A merge also clears it
+	// (workflow's markMerged), since a completed merge needs no confirmation.
 	//
 	// Who reads it: mergeability, to tell a confirming read from a first one; the conflict_confirm
 	// row's executor in internal/daemon, which finishes without a read once the record no longer

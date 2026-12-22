@@ -51,7 +51,7 @@ import (
 // the same thing (internal/daemon's state fixtures). It names the PostgreSQL 18 image with
 // pgvector and pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
 // The daemon's CI services use the same image, and its extensions are available to the migrations
-// that run in a scratch Dispatch (docs/testing.md, "The server LEGION_TEST_PG_DSN names").
+// that run in a scratch Dispatch (docs/testing/the-server-legion_test_pg_dsn-names.md, "The server LEGION_TEST_PG_DSN names").
 const SkipMessage = "LEGION_TEST_PG_DSN is unset, so there is no Postgres to run the test against. Use an isolated database, never the sessions database that OMP_SESSION_SQL_DSN_FILE names.\n" +
 	"In a Legion pod with legion-testpg on PATH, start the pod's own server and set the variable:\n" +
 	"  export LEGION_TESTPG_DIR=$XDG_DATA_HOME/testpg LEGION_TEST_PG_DSN='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable' && legion-testpg ensure\n" +
@@ -156,7 +156,7 @@ func create(dsn, prefix string) (string, func(context.Context) error, error) {
 
 // WithoutJIT is the statement that turns JIT off for every session that connects to the database
 // name from then on. The daemon's database is the one its operator names: a Kubernetes
-// deployment's session store is Cloud SQL (docs/kubernetes.md, session_store: cloudsql-iam), which
+// deployment's session store is Cloud SQL (docs/kubernetes/what-cloudsql-iam-puts-in-a-pod.md, session_store: cloudsql-iam), which
 // lists LLVM JIT compilation among the features it does not support
 // (https://cloud.google.com/sql/docs/postgres/features, "Unsupported features"), and a box's is
 // whatever postgres_dsn names, whose jit a test cannot know. CI's Postgres image runs with jit =
@@ -164,10 +164,22 @@ func create(dsn, prefix string) (string, func(context.Context) error, error) {
 // test's time would hold compilation that a Cloud SQL store never pays. The setting is the
 // database's, so it reaches every pool and process a test opens there, and it goes with the
 // database: no setting of the server changes. A clone does not copy its template's settings, so
-// every database here takes it when it is made (create and Template; docs/testing.md,
+// every database here takes it when it is made (create and Template; docs/testing/a-database-a-go-test-creates.md,
 // "A database a Go test creates").
 func WithoutJIT(name string) string {
 	return "alter database " + name + " set jit = off"
+}
+
+// GenericPlans is the statement that has every session that connects to the database name from
+// then on plan each statement it prepares once, generically (plan_cache_mode =
+// force_generic_plan), where PostgreSQL's default plans each of a session's first five runs of a
+// prepared statement for its values. A daemon's pool keeps its connections for hours and so plans
+// each statement a handful of times in all, but each clone a test takes is reached through new
+// connections. The record's read of an issue (record's issueColumns) takes 2 to 6 ms to plan and
+// under 2 ms to run, so with the default most of a test's database time would go to planning.
+// Template.Clone runs it on each clone, beside WithoutJIT.
+func GenericPlans(name string) string {
+	return "alter database " + name + " set plan_cache_mode = force_generic_plan"
 }
 
 // insufficientPrivilege is PostgreSQL's 42501, which a forced drop answers when a session of the

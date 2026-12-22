@@ -2589,7 +2589,8 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 	// A phase task's prompt puts the agent to work in its task's working copy, which its send
 	// adopts first. Until the agent takes that prompt (takeAck), it may work in either copy.
 	at, _ := d.phaseCopy(m.claim.Issue)
-	if at != "" && at != m.agentCopy {
+	copyChanged := at != "" && at != m.agentCopy
+	if copyChanged {
 		m.agentCopy = ""
 	}
 	send := &sending{id: d.ID, generation: generation, copy: at}
@@ -2638,8 +2639,14 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 		if err != nil {
 			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, Request: request, Err: err, Started: started, send: send}
 		}
-		if err := m.Handle(working, ev); err != nil {
-			m.log.Error("supervise: prompt outcome", "delivery", d.ID, "error", err)
+		if handleErr := m.Handle(working, ev); handleErr != nil {
+			m.log.Error("supervise: prompt outcome", "delivery", d.ID, "error", handleErr)
+		} else if notify := m.deps.AdoptionCopyKnown; err == nil && copyChanged && notify != nil {
+			// An early turn could hold every copy while the send was outstanding. Once the
+			// acknowledgement publishes its copy, tasks in the other copies can go.
+			if v := m.view.Load(); v.State == StateWorking && v.AgentCopy == at {
+				notify(token)
+			}
 		}
 		m.finishGoroutine()
 	}()
