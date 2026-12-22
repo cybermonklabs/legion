@@ -22,7 +22,8 @@ Cached results and missing `TestResult` events count no fresh row-seconds and ma
 Both `--budget` and `--real-budget` require target outputs through `--records` or `--requests`.
 A merged report by itself cannot distinguish execution from reuse.
 
-For diagnosis of stored rows, run `bun e2e/tools/lane-cost.ts --population <json> --report <report.json>` with a Playwright JSON report. This counts row time without proving which tests executed in that run.
+For diagnosis of stored rows, run `bun e2e/tools/lane-cost.ts --population <json> --report <report.json>` with a Playwright JSON report.
+This counts row time without proving which tests executed in that run.
 The `bazel-bep` CI artifact identifies test targets and cache hits; it does not include the Playwright reports needed for row timing.
 
 One run's times move with its runners.

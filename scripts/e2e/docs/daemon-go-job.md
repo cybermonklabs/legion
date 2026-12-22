@@ -16,7 +16,8 @@ Before the first step, the Job reads each setting back and checks that the role 
 A setting with another value stops the Job before any verdict.
 The Job records the settings and the database's locale in `run.json`.
 The Job exports its main database URL as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, and `LEGION_E2E_PG_DSN`.
-The second server adds the settings from `//bazel/postgres:server_pg_stat` in `bazel/postgres/BUILD.bazel` and listens on port 5433. The Job exports its URL as `DISPATCH_PG_STAT_DATABASE_URL`.
+The second server adds the settings from `//bazel/postgres:server_pg_stat` in `bazel/postgres/BUILD.bazel` and listens on port 5433.
+The Job exports its URL as `DISPATCH_PG_STAT_DATABASE_URL`.
 A step runs on the server that CI runs its tests on.
 A test runs on the pg_stat server where a `go_test_part` target of its package's `BUILD.bazel` at the commit sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
 The client splits a step that names tests of both servers into two steps, the pg_stat tests second, and `config.json` marks such a step with `"database": "pg_stat"`.
