@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `loadtest/cluster/cluster.sh collect`'s fetch of the `zstandard` wheel writes what it prints to standard error, so nothing it prints can land in the compressed archive, whose stream is standard output. A failed fetch now names its cause by the status it ended with: the 60 s bound (124), `timeout` itself failing (125), uv that could not be run (126 or 127), or uv's own exit status.
+time: 2026-12-21T23:15:00Z
+custom:
+  Issue: INFRA-8091
