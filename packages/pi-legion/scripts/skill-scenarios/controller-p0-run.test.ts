@@ -123,16 +123,25 @@ interface RigBuild {
   readonly program: (programs: string) => string;
 }
 
-/** rig.sh's own build of NAME, `go build PKG` in packages/envoy (rig_program). */
+/** rig.sh's own build of NAME, `go build PKG` in packages/envoy (rig_program), which builds ./cmd/dispatch
+ *  with -tags testhooks, the test server every launcher of one builds. */
 function envoyBuild(name: string, pkg: string, slowestMs: number): RigBuild {
+  const tags = pkg === "./cmd/dispatch" ? ["-tags", "testhooks"] : [];
   return {
     name,
     wait: {
-      part: `building ${name} before the rows (go build ${pkg} in packages/envoy)`,
+      part: `building ${name} before the rows (go build ${[...tags, pkg].join(" ")} in packages/envoy)`,
       boundMs: COLD_BUILD_ROOM * slowestMs,
     },
     cwd: path.join(root, "packages/envoy"),
-    argv: (programs) => ["go", "build", "-o", path.join(programs, path.basename(pkg)), pkg],
+    argv: (programs) => [
+      "go",
+      "build",
+      "-o",
+      path.join(programs, path.basename(pkg)),
+      ...tags,
+      pkg,
+    ],
     program: (programs) => path.join(programs, path.basename(pkg)),
   };
 }
