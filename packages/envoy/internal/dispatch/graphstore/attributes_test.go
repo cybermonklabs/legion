@@ -53,6 +53,61 @@ func TestANodeWrittenFromAStructReadsBackEqual(t *testing.T) {
 	}
 }
 
+func TestAgentInteractionProjectsOnlySourceAndConversation(t *testing.T) {
+	const runID = "58e54d37-5a7b-467a-92dd-d6df1b6db60d"
+	const conversation = "3269d4ab-7ecf-4eaf-95bb-b0afc82062cb"
+	at := time.Unix(1700000000, 0)
+	wantAuthor := model.Actor{Kind: "user", ID: "alice@example.com", Proven: true}
+	nodes, tuples := AgentInteractionFacts(AgentInteraction{
+		ID: runID, Conversation: conversation, Project: "CORE", At: at,
+		Author: AgentRunAuthor("Alice@Example.COM"),
+	})
+	if len(nodes) == 0 {
+		t.Fatal("the run has no interaction node")
+	}
+	node := nodes[0]
+	if node.ID != runID || node.Kind != KindInteraction || node.Project != "CORE" ||
+		node.Visibility != VisibilityAuthor || node.State != StateLive ||
+		node.MadeBy != wantAuthor || !node.MadeAt.Equal(at) || node.SourceEvent != NoEvent {
+		t.Fatalf("run node: %+v, want a live, private interaction owned by %v", node, wantAuthor)
+	}
+	stored, err := encodeAttributes(node.Supertag, node.Attributes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var attrs InteractionAttributes
+	if err := DecodeAttributes(stored, &attrs); err != nil {
+		t.Fatal(err)
+	}
+	if attrs.Source != "going_runs" || attrs.Conversation != conversation {
+		t.Fatalf("run attributes did not round-trip: %+v", attrs)
+	}
+	values, err := carriedValues(node.Supertag, node.Attributes)
+	if err != nil || len(values) != 2 || values["source"] != "going_runs" || values["conversation"] != conversation {
+		t.Fatalf("run node carries %+v (%v), want source and conversation alone", values, err)
+	}
+	var valueCount int
+	var authored bool
+	for _, tuple := range tuples {
+		if tuple.FromKind != KindInteraction || tuple.FromID != runID {
+			continue
+		}
+		if tuple.ToKind == KindValue {
+			valueCount++
+			if want, ok := values[tuple.Kind]; !ok || tuple.ToID != want {
+				t.Errorf("unexpected run value tuple: %+v", tuple)
+			}
+			delete(values, tuple.Kind)
+		}
+		if tuple.Kind == TupleAuthoredBy && tuple.ToKind == KindPerson && tuple.ToID == wantAuthor.ID {
+			authored = true
+		}
+	}
+	if valueCount != 2 || len(values) != 0 || !authored {
+		t.Fatalf("want both value tuples and a person author tuple, got %+v", tuples)
+	}
+}
+
 func TestReadNodeRefusesAnUnknownAttribute(t *testing.T) {
 	t.Run("typed node", func(t *testing.T) {
 		requireAttributeRefusal[testNodeAttributes](t, KindSession, KindSession, `{"unknown_key":1}`, "unknown_key", false)
