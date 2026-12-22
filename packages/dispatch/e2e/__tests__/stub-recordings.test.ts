@@ -40,7 +40,12 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { issueClaimEventPayloadFields } from "@legion/contracts";
+import {
+  AskResolutionSchema,
+  CheckStateChangedEventPayloadSchema,
+  type DispatchEvent,
+  issueClaimEventPayloadFields,
+} from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
@@ -420,20 +425,26 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
  *  tab's `was:` line draws, and not those of the current answer, whose options the payload's
  *  own option trees draw; the Go rows hold which (`api/chosen_label_trees_test.go`).
  *
- *  Two fields are read as words and not a text: an issue claim event's `reason`, while it holds
- *  one of the words `claimReasons` lists, and an attribution move's `reason`, a fixed description
- *  of the deciding input that the server answers no tree for and the event's line draws as
- *  characters (`attribution-move-reason`, `rendered: false`, in `DISPATCH_READING_SURFACES`). */
+ *  A check state's `reason` and a claim's `reason` are codes when their event's enum says so.
+ *  An attribution move's `reason` is a fixed description of the deciding input, drawn as
+ *  characters (`attribution-move-reason`, `rendered: false`, in `DISPATCH_READING_SURFACES`).
+ *  Neither case changes how this guard reads a person's Markdown, such as an ask's resolution. */
 const storedTextFields = new Set(TREE_PAIRS.map(pairField));
 
 const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
+const checkStateReason = CheckStateChangedEventPayloadSchema.unwrap().shape.reason;
 
-function isClaimReason(event: RecordedEvent, at: string): boolean {
+function isEventReasonCode(event: RecordedEvent, at: string): boolean {
   if (at !== "payload.reason") return false;
-  if (event.type !== "issue.claimed" && event.type !== "issue.released") return false;
   const payload = event.payload;
   if (payload === null || typeof payload !== "object" || !("reason" in payload)) return false;
-  return typeof payload.reason === "string" && claimReasons.has(payload.reason);
+  if (event.type === "check.state_changed")
+    return checkStateReason.safeParse(payload.reason).success;
+  return (
+    (event.type === "issue.claimed" || event.type === "issue.released") &&
+    typeof payload.reason === "string" &&
+    claimReasons.has(payload.reason)
+  );
 }
 
 /** Whether this schema is an event's: one that declares a `payload` beside the `trees` map
@@ -545,7 +556,7 @@ function checkTrees(file: string): number {
     for (const event of answered as RecordedEvent[]) {
       events += 1;
       for (const at of eventTextPaths(event.payload, "payload", "payload", [])) {
-        if (isClaimReason(event, at)) continue;
+        if (isEventReasonCode(event, at)) continue;
         if (at === "payload.reason" && event.type === "issue.pull_request_attribution_changed") {
           continue;
         }
@@ -630,14 +641,16 @@ describe("every committed recording answers what the generated contract declares
 
   test("an issue claim event's reason word carries no tree, and a written reason still does", () => {
     const claimed = { id: 1, payload: { reason: "takeover" }, type: "issue.claimed" };
-    expect(isClaimReason(claimed, "payload.reason")).toBe(true);
+    expect(isEventReasonCode(claimed, "payload.reason")).toBe(true);
     expect(
-      isClaimReason(
+      isEventReasonCode(
         { ...claimed, payload: { reason: "the lane stalled overnight" } },
         "payload.reason"
       )
     ).toBe(false);
-    expect(isClaimReason({ ...claimed, type: "comment.created" }, "payload.reason")).toBe(false);
+    expect(isEventReasonCode({ ...claimed, type: "comment.created" }, "payload.reason")).toBe(
+      false
+    );
   });
 
   // A layout row reads what the page draws, and an answer whose body the recording never read
@@ -756,7 +769,7 @@ describe("every committed recording answers the display tree of every stored tex
   });
 });
 
-describe("recorded attribution reasons keep the display-tree boundary", () => {
+describe("recorded event reasons keep the display-tree boundary", () => {
   const directories = temporaryDirectories("attribution-reason-recordings");
   const literalReason = `the body's trailer "Dispatch: CORE-2"`;
   let recording: Har;
@@ -765,7 +778,7 @@ describe("recorded attribution reasons keep the display-tree boundary", () => {
   let payload: Record<string, unknown>;
   let drawing: unknown;
 
-  beforeAll(() => {
+  function* issueEventResponses() {
     for (const file of files) {
       const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
       for (const entry of har.log.entries) {
@@ -777,19 +790,23 @@ describe("recorded attribution reasons keep the display-tree boundary", () => {
         ) {
           continue;
         }
-        const events = JSON.parse(entry.response.content.text) as RecordedEvent[];
-        const found = events.find(
-          (event) => event.type === "issue.pull_request_attribution_changed"
-        );
-        const tree = events.flatMap((event) => Object.values(event.trees ?? {})).find(holdsContent);
-        if (found === undefined || tree === undefined) continue;
-        recording = har;
-        response = entry;
-        attribution = { ...found, trees: undefined };
-        payload = { ...(found.payload as Record<string, unknown>), reason: literalReason };
-        drawing = tree;
-        return;
+        const events = JSON.parse(entry.response.content.text) as DispatchEvent[];
+        yield { har, entry, events };
       }
+    }
+  }
+
+  beforeAll(() => {
+    for (const { har, entry, events } of issueEventResponses()) {
+      const found = events.find((event) => event.type === "issue.pull_request_attribution_changed");
+      const tree = events.flatMap((event) => Object.values(event.trees ?? {})).find(holdsContent);
+      if (found === undefined || tree === undefined) continue;
+      recording = har;
+      response = entry;
+      attribution = { ...found, trees: undefined };
+      payload = { ...found.payload, reason: literalReason };
+      drawing = tree;
+      return;
     }
     throw new Error(
       "No recorded issue events response carries an attribution move and a display tree"
@@ -825,6 +842,49 @@ describe("recorded attribution reasons keep the display-tree boundary", () => {
     }
     expect(checkEvents([{ ...event, trees: { [at]: drawing } }])).toBe(1);
   }
+
+  test("recorded check-state reason codes do not hide unknown codes or ask resolution text", () => {
+    for (const { events } of issueEventResponses()) {
+      const state = events.find(
+        (event) => event.type === "check.state_changed" && event.payload.reason !== ""
+      );
+      const ask = events.find(
+        (event) => event.type === "ask.opened" && holdsContent(event.trees?.["payload.question"])
+      );
+      if (state?.type !== "check.state_changed" || ask?.type !== "ask.opened") continue;
+
+      const code = { ...state, trees: undefined };
+      expect(checkEvents([code])).toBe(1);
+      expect(() =>
+        checkEvents([{ ...code, payload: { ...state.payload, reason: "a new reason in prose" } }])
+      ).toThrow("(check.state_changed) answers payload.reason without a display tree");
+      expect(() =>
+        checkEvents([
+          { ...code, payload: { ...state.payload, details: { reason: ask.payload.question } } },
+        ])
+      ).toThrow("(check.state_changed) answers payload.details.reason without a display tree");
+
+      // Use actual recorded prose and its display tree in the resolution field that takes prose.
+      const resolution = AskResolutionSchema.parse({
+        kind: "resolved",
+        reason: ask.payload.question,
+        actor: ask.actor,
+        at: ask.created_at,
+      });
+      const resolved = {
+        ...ask,
+        type: "ask.resolved",
+        payload: { ...ask.payload, state: "resolved", resolution },
+      };
+      expect(() => checkEvents([code, resolved])).toThrow(
+        "(ask.resolved) answers payload.resolution.reason without a display tree"
+      );
+      const trees = { ...ask.trees, "payload.resolution.reason": ask.trees?.["payload.question"] };
+      expect(checkEvents([code, { ...resolved, trees }])).toBe(2);
+      return;
+    }
+    throw new Error("No recorded issue events response carries a check state and an ask tree");
+  });
 
   test("literal attribution reasons need no display tree", () => {
     for (const reason of [
