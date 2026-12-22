@@ -71,7 +71,7 @@ func TestTheOwnersSignOffIsTheAcceptanceStepsCompletion(t *testing.T) {
 
 func TestAnOpenChildDoesNotHoldSignOffAfterTheParentsPullRequestMerged(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Accepting, nil)
+	r := newRig(t, phase.Accepting)
 	r.openChild("LEGION-209", "backlog")
 	event := workflow.NewSignOff(ms(epoch), "")
 

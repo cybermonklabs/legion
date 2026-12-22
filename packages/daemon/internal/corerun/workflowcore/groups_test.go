@@ -91,7 +91,7 @@ func TestAMoveAnOpenChildHoldsWaitsOnTheChildren(t *testing.T) {
 
 func TestATerminalWaitKeepsTheCoresChildrenInOrder(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Admitted, nil)
+	r := newRig(t, phase.Admitted)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		if err := putContractPlan(ctx, tx, false, contractTask{id: plan.DefaultTask, roles: []string{"implementer", "tester"}}); err != nil {
 			return err
