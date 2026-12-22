@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -1413,66 +1414,88 @@ func unenteredHeldStep(t *testing.T, place int, at phase.Phase, role claim.Role)
 }
 
 // An earlier release held an issue for its plan's unrecorded needs (record.HoldPlanSinks): its plan
-// of two tasks that no task needs, task a at its implementer's step 1 on an open run at entry 1 under
-// the implementer's failed claim, task b waiting at no act, and the issue's copy held from
-// implementing for that reason. The table keeps a task's hold reason to the three this migration
-// releases (plan_tasks_hold_reason_check), so that hold is the issue's alone and task a runs beneath
-// it. It is no obsolete hold: the migration releases only the hold of a failed claim, of an
-// escalation or for the children, so it writes no start and no obligation, task a and its run stay
-// as they were, and the issue keeps its hold, which the workflow core keeps from then on
-// (corerun/workflowcore's load). The control, failed_claim, seeds the same plan, run and claim with
-// the issue's copy and task a held for the failed claim (reason ""), as that release's hold of a
-// failed claim wrote both: the migration releases task a and queues the one start of its entry.
-// task_held_under_plan_sinks seeds task a held for that failed claim beneath the issue's hold for
-// its plan's unrecorded needs, as a release before the hold of a plan's needs left it and the
-// release that took that hold kept it: the migration leaves that task and the issue's hold as they
-// stand too, so no start goes out while the plan's needs are unrecorded.
+// of two tasks that no task needs, task a at its implementer's step 1 on a run at entry 1 under the
+// implementer's failed claim, task b waiting at no act, and the issue's copy held from implementing
+// for that reason. The table keeps a task's hold reason to the three this migration releases
+// (plan_tasks_hold_reason_check), so that hold is the issue's alone. It is no obsolete hold: the
+// migration keeps it and the issue's copy, which the workflow core keeps from then on
+// (corerun/workflowcore's load), and writes no start, no obligation and no point for the issue.
+//
+//   - plan_sinks: task a runs beneath the hold on its open run. The migration changes nothing.
+//   - task_held_under_plan_sinks: task a is held for the failed claim beneath the hold on its open
+//     run, as a release before the hold of a plan's needs left it and the release that took that
+//     hold kept it. The migration releases task a to running. The version that records the needs
+//     ends the hold and starts nothing, since a's run stays open: its entry stands under the failed
+//     claim, this release's ordinary failed claim, and the operator's retry (`legion claims retry`,
+//     intake.RestartPhase) resends that entry once.
+//   - task_held_with_its_run_ended_under_plan_sinks and task_escalated_under_plan_sinks: task a is
+//     held for the failed claim, or for an escalation, beneath the hold with its run ended. The
+//     migration releases task a, and the version that ends the hold starts a's step once
+//     (workflow's endSinksHold), where it stands with no open run.
+//   - failed_claim, the control: the same plan, run and claim with the issue's copy and task a held
+//     for the failed claim (reason ""), as that release's hold of a failed claim wrote both: the
+//     migration releases task a and queues the one start of its entry.
+//
+// Before, the migration took no issue held for its plan's unrecorded needs, so task a stayed held
+// beneath it; no version releases a task (record.Store.PutPlan writes no task's state), the
+// version's starts pass over a held task, and the store refuses every start of one, so task a
+// waited for ever. The version records b's need of a and gives b a tester, since the workflow
+// refuses a task no step attests whose needs a version changes; a keeps its text and steps.
 func TestAPlanSinksHoldIsKeptThroughTheMigration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		reason   record.HoldReason
+		taskHold string
 		taskHeld bool
+		ended    bool
 	}{
 		{name: "plan_sinks", reason: record.HoldPlanSinks},
 		{name: "task_held_under_plan_sinks", reason: record.HoldPlanSinks, taskHeld: true},
+		{name: "task_held_with_its_run_ended_under_plan_sinks", reason: record.HoldPlanSinks, taskHeld: true, ended: true},
+		{name: "task_escalated_under_plan_sinks", reason: record.HoldPlanSinks, taskHold: "escalated", taskHeld: true, ended: true},
 		{name: "failed_claim", reason: "", taskHeld: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			planSinksHoldThroughMigration(t, tc.reason, tc.taskHeld)
+			planSinksHoldThroughMigration(t, tc.reason, tc.taskHold, tc.taskHeld, tc.ended)
 		})
 	}
 }
 
 // planSinksHoldThroughMigration seeds the plan of two sinks with the issue's copy held for reason,
-// and task a held for its failed claim where taskHeld says so, migrates once and reads the rows
-// before any daemon boots.
-func planSinksHoldThroughMigration(t *testing.T, reason record.HoldReason, taskHeld bool) {
+// task a held for taskHold where taskHeld says so, and a's run ended where ended says so, migrates
+// once and reads the rows before any daemon boots. Where the issue keeps its hold and task a was
+// held, it then registers the version that records the plan's needs and reads the starts it makes,
+// and the operator's retry where a's run stays open.
+func planSinksHoldThroughMigration(t *testing.T, reason record.HoldReason, taskHold string, taskHeld, ended bool) {
 	t.Helper()
 	const key, task, role = "LEGION-415", "a", claim.RoleImplementer
 	const generation, place, entry = 1, 1, 1
-	const work = "Implement task a."
+	const artifact, work, workB = "two-sinks-plan", "Implement task a.", "Implement task b."
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
 	pool, records := st.Pool(), record.NewStore()
-	token := mustClaimToken(t, key, role)
+	token, owner := mustClaimToken(t, key, role), mustClaimToken(t, key, claim.RoleArchitect)
 	now := time.Now().UTC()
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
-		ArtifactID: "two-sinks-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: now}
+		ArtifactID: artifact, GivenBy: owner, GivenAt: now}
 	tasks := []record.PlanTask{
 		{Issue: key, Generation: generation, Task: task, PlanVersion: 1, BlockText: work, State: record.TaskRunning,
 			Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}},
-		{Issue: key, Generation: generation, Task: "b", PlanVersion: 1, BlockText: "Implement task b.", State: record.TaskWaiting},
+		{Issue: key, Generation: generation, Task: "b", PlanVersion: 1, BlockText: workB, State: record.TaskWaiting},
 	}
 	steps := []record.PlanStep{
 		{Issue: key, Generation: generation, Task: task, Position: place, Role: string(role), Type: "implementation"},
 		{Issue: key, Generation: generation, Task: task, Position: 2, Role: "tester", Type: "testing"},
 		{Issue: key, Generation: generation, Task: "b", Position: 1, Role: string(role), Type: "implementation"},
 	}
-	wantTask := "running"
+	wantTask, wantMark := "running", record.RunOpen
 	if taskHeld {
 		wantTask = "held"
+	}
+	if ended {
+		wantMark = record.RunEnded
 	}
 	status := workflow.PhaseStatus(phase.Implementing)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -1486,8 +1509,22 @@ func planSinksHoldThroughMigration(t *testing.T, reason record.HoldReason, taskH
 			map[string]claim.Token{task: token}); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `update plan_tasks set state=$4, hold_reason=''
-			where issue=$1 and generation=$2 and task=$3`, key, generation, task, wantTask); err != nil {
+		if ended {
+			runs, err := records.OpenRuns(ctx, tx, []string{key})
+			if err != nil {
+				return err
+			}
+			for _, run := range runs {
+				if run.Ref.Task().String() != task {
+					continue
+				}
+				if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := tx.Exec(ctx, `update plan_tasks set state=$4, hold_reason=$5
+			where issue=$1 and generation=$2 and task=$3`, key, generation, task, wantTask, taskHold); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `update issues set phase='held', held_from='implementing', hold_reason=nullif($3, '')
@@ -1507,32 +1544,33 @@ func planSinksHoldThroughMigration(t *testing.T, reason record.HoldReason, taskH
 		t.Fatalf("record the failed implementing claim: %v", err)
 	}
 
-	read := func() (issuePhase, from, hold, a, b string, obligations, points, holds int) {
+	read := func() (issuePhase, from, hold, a, aHold, b string, obligations, points, holds int) {
 		t.Helper()
 		if err := pool.QueryRow(ctx, `select i.phase, coalesce(i.held_from, ''), coalesce(i.hold_reason, ''),
 			(select state from plan_tasks where issue=i.key and generation=i.generation and task=$2),
+			(select hold_reason from plan_tasks where issue=i.key and generation=i.generation and task=$2),
 			(select state from plan_tasks where issue=i.key and generation=i.generation and task='b'),
 			(select count(*) from core_live_obligations where core='workflow' and issue=i.key),
 			(select count(*) from outbox where kind='core_point' and issue=i.key),
 			(select count(*) from issue_holds where issue=i.key)
 			from issues i where i.key=$1`, key, task).
-			Scan(&issuePhase, &from, &hold, &a, &b, &obligations, &points, &holds); err != nil {
+			Scan(&issuePhase, &from, &hold, &a, &aHold, &b, &obligations, &points, &holds); err != nil {
 			t.Fatalf("read %s, its tasks, obligations and points: %v", key, err)
 		}
 		return
 	}
-	issuePhase, from, hold, a, b, obligations, points, holds := read()
-	if issuePhase != "held" || from != "implementing" || hold != string(reason) || a != wantTask || b != "waiting" ||
-		obligations != 0 || points != 0 || holds != 1 {
-		t.Fatalf("predecessor issue %s from %s for %q, task a %s, task b %s, %d obligations, %d points, %d hold rows; want held from implementing for %q, task a %s, task b waiting, none and one",
-			issuePhase, from, hold, a, b, obligations, points, holds, reason, wantTask)
+	issuePhase, from, hold, a, aHold, b, obligations, points, holds := read()
+	if issuePhase != "held" || from != "implementing" || hold != string(reason) || a != wantTask || aHold != taskHold ||
+		b != "waiting" || obligations != 0 || points != 0 || holds != 1 {
+		t.Fatalf("predecessor issue %s from %s for %q, task a %s for %q, task b %s, %d obligations, %d points, %d hold rows; want held from implementing for %q, task a %s for %q, task b waiting, none and one",
+			issuePhase, from, hold, a, aHold, b, obligations, points, holds, reason, wantTask, taskHold)
 	}
 	held := roleEntryRun(t, pool, key, role)
-	if held.Mark != record.RunOpen || held.Ref.Generation() != generation || held.Ref.Task().String() != task ||
+	if held.Mark != wantMark || held.Ref.Generation() != generation || held.Ref.Task().String() != task ||
 		held.Ref.Kind() != record.PlaceStep || held.Ref.Position() != place || held.Entry.Entry != entry ||
 		held.Claim != token || held.Entry.Task != work {
-		t.Fatalf("the predecessor holds run %+v; want task %s's open step %d at generation %d, entry %d, claim %s",
-			held, task, place, generation, entry, token)
+		t.Fatalf("the predecessor holds run %+v; want task %s's %s step %d at generation %d, entry %d, claim %s",
+			held, task, wantMark, place, generation, entry, token)
 	}
 	if starts := entryStartRows(t, pool, key); len(starts) != 0 {
 		t.Fatalf("the predecessor queued %d starts for %s; want none", len(starts), key)
@@ -1541,21 +1579,26 @@ func planSinksHoldThroughMigration(t *testing.T, reason record.HoldReason, taskH
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	issuePhase, from, hold, a, b, obligations, points, holds = read()
+	issuePhase, from, hold, a, aHold, b, obligations, points, holds = read()
 	starts := entryStartRows(t, pool, key)
 	if reason == record.HoldPlanSinks {
 		if len(starts) != 0 || obligations != 0 || points != 0 {
 			t.Fatalf("after the migration, %s has %d starts, %d obligations and %d points; want none: a hold for the plan's unrecorded needs is no obsolete hold",
 				key, len(starts), obligations, points)
 		}
-		if issuePhase != "held" || from != "implementing" || hold != string(record.HoldPlanSinks) || a != wantTask || b != "waiting" || holds != 1 {
-			t.Fatalf("after the migration, issue %s from %s for %q with %d hold rows, task a %s, task b %s; want the hold for the plan's unrecorded needs kept from implementing, task a %s and b waiting",
-				issuePhase, from, hold, holds, a, b, wantTask)
+		if issuePhase != "held" || from != "implementing" || hold != string(record.HoldPlanSinks) || a != "running" || aHold != "" ||
+			b != "waiting" || holds != 1 {
+			t.Fatalf("after the migration, issue %s from %s for %q with %d hold rows, task a %s for %q, task b %s; want the hold for the plan's unrecorded needs kept from implementing, task a released to running and b waiting",
+				issuePhase, from, hold, holds, a, aHold, b)
 		}
-		if run := roleEntryRun(t, pool, key, role); run.Ref != held.Ref || run.Mark != record.RunOpen || run.Claim != held.Claim ||
+		if run := roleEntryRun(t, pool, key, role); run.Ref != held.Ref || run.Mark != held.Mark || run.Claim != held.Claim ||
 			run.Entry != held.Entry || run.Branch != held.Branch {
-			t.Fatalf("after the migration, the implementer's run is %+v; want the open run %+v as it was", run, held)
+			t.Fatalf("after the migration, the implementer's run is %+v; want the run %+v as it was", run, held)
 		}
+		if !taskHeld {
+			return
+		}
+		planSinksVersionAfterMigration(t, pool, key, task, role, token, entry, ended)
 		return
 	}
 	if issuePhase != "implementing" || a != "running" || b != "waiting" {
@@ -1583,4 +1626,156 @@ func planSinksHoldThroughMigration(t *testing.T, reason record.HoldReason, taskH
 			start.Obligation, start.ObligationGeneration, start.OwedEffect, wantSubject, generation)
 	}
 	assertHeldUpgradeEpisode(t, pool, key, generation, wantSubject, start.OwedEffect)
+}
+
+// planSinksVersionAfterMigration registers, after the migration released task a of key beneath its
+// issue's hold for the plan's unrecorded needs, version 2 of the plan of two sinks: b needs a and
+// gets a tester, and a keeps its text and steps, so the version ends the hold. The issue then
+// stands at implementing. Where a's run ended, the version starts a's step once (endSinksHold);
+// where it stays open under the failed claim, the version starts nothing, and the operator's retry
+// of the implementer resends a's entry once under that claim.
+func planSinksVersionAfterMigration(t *testing.T, pool *store.Pool, key, task string, role claim.Role, token claim.Token,
+	entry int64, ended bool,
+) {
+	t.Helper()
+	engine := entryEngine(t)
+	implementThenTest := []planmodel.Step{{Role: string(role)}, {Role: string(claim.RoleTester)}}
+	applyFact(t, pool, "api", "plan-v2:"+key, intake.PlanGiven{Issue: key, Generation: 1, GivenBy: mustClaimToken(t, key, claim.RoleArchitect),
+		Plan: planmodel.Plan{ArtifactID: "two-sinks-plan", Version: 2, Tasks: []planmodel.Task{
+			{ID: task, Text: "Implement task a.", Steps: implementThenTest},
+			{ID: "b", Text: "Implement task b.", Needs: []string{task}, Steps: implementThenTest},
+		}},
+		Held: intake.HeldPlan{ArtifactID: "two-sinks-plan", Version: 1}}, engine)
+	issue := readIssue(t, pool, key)
+	if issue == nil || issue.Phase != phase.Implementing || issue.Hold != nil {
+		t.Fatalf("after the version that records the needs, issue = %+v; want %s at implementing with no hold", issue, key)
+	}
+	starts := entryStartRows(t, pool, key)
+	if ended {
+		if len(starts) != 1 {
+			t.Fatalf("after the version that ends the hold, %s has %d ordinary queued starts; want one start of task %s's step", key, len(starts), task)
+		}
+		if start := starts[0].request; start.PlanTask != task || start.Role != role || start.Phase != phase.Implementing || start.Entry < 1 {
+			t.Fatalf("after the version that ends the hold, queued start = %+v; want task %s's %s start at implementing", start, task, role)
+		}
+		return
+	}
+	if len(starts) != 0 {
+		t.Fatalf("after the version that ends the hold, %s has %d ordinary queued starts; want none while task %s's run stays open", key, len(starts), task)
+	}
+	applyFact(t, pool, "api", "retry:"+key, intake.RestartPhase{Issue: key, Role: role}, engine)
+	starts = entryStartRows(t, pool, key)
+	if len(starts) != 1 {
+		t.Fatalf("after the operator's retry, %s has %d ordinary queued starts; want one resend of task %s's entry %d", key, len(starts), task, entry)
+	}
+	start := starts[0].request
+	got, err := start.ClaimOf("legion", key)
+	if err != nil || got != token || start.PlanTask != task || start.Role != role || start.Entry != entry || start.Phase != phase.Implementing {
+		t.Fatalf("after the operator's retry, queued start = %+v for %s (%v); want the %s's entry %d of task %s under %s at implementing",
+			start, got, err, role, entry, task, token)
+	}
+}
+
+// An earlier release held task a at its merge for its children, with no run of the merge, and the
+// release after it held the issue over that for its plan's unrecorded needs (a plan of two tasks
+// that no task needs). The migration releases task a to running at its merge and writes the
+// ordinary child-input wait of a terminal place that never entered, as for any issue: owner a, the
+// start of merging, since the issue's last move (no time of the children's hold is kept beneath the
+// issue's), no child and no task named. It keeps the issue's hold and its copy, and writes no
+// start, no obligation and no point. The wait is what starts the merge once the children close
+// (workflow's ReconcileChildrenWait), and the version that ends the hold leaves it to the wait
+// (endSinksHold starts no task whose start the wait holds: standingStep). Before, the migration
+// took no issue held for its plan's unrecorded needs, so task a stayed held at its merge for ever.
+func TestATaskHeldForItsChildrenUnderAPlanSinksHoldWaitsForThemThroughTheMigration(t *testing.T) {
+	t.Parallel()
+	const key, task = "LEGION-416", "a"
+	const generation = 1
+	ctx := t.Context()
+	st := openHeldUpgradePredecessor(t)
+	pool, records := st.Pool(), record.NewStore()
+	now := time.Now().UTC()
+	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
+		ArtifactID: "two-sinks-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: now}
+	tasks := []record.PlanTask{
+		{Issue: key, Generation: generation, Task: task, PlanVersion: 1, BlockText: "Implement task a.", State: record.TaskWaiting},
+		{Issue: key, Generation: generation, Task: "b", PlanVersion: 1, BlockText: "Implement task b.", State: record.TaskWaiting},
+	}
+	steps := []record.PlanStep{
+		{Issue: key, Generation: generation, Task: task, Position: 1, Role: "implementer", Type: "implementation"},
+		{Issue: key, Generation: generation, Task: task, Position: 2, Role: "tester", Type: "testing"},
+		{Issue: key, Generation: generation, Task: "b", Position: 1, Role: "implementer", Type: "implementation"},
+	}
+	status := workflow.PhaseStatus(phase.Merging)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "two sinks at a merge",
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
+			Status: status, DispatchStatus: status, HandedOver: true}, phase.Admitted); err != nil {
+			return err
+		}
+		if err := seedRunningPlan(ctx, tx, records, version, tasks, steps, nil, nil); err != nil {
+			return err
+		}
+		id, err := recordtest.TaskOf(ctx, tx, records, key, generation, task)
+		if err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, id, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
+			return err
+		}
+		if _, err := records.AssignTaskBranch(ctx, tx, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update plan_tasks set state='held', hold_reason='children'
+			where issue=$1 and generation=$2 and task=$3`, key, generation, task); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update issues set phase='held', held_from='merging', hold_reason='plan-sinks'
+			where key=$1 and generation=$2`, key, generation); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,$2)`, key, now)
+		return err
+	}); err != nil {
+		t.Fatalf("load the predecessor's merge held for its children beneath the hold of the plan's needs: %v", err)
+	}
+	read := func() (issuePhase, from, hold, a, aHold, kind, waitStart, waitOwner string, sinceMove bool, starts, obligations, points int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `select i.phase, coalesce(i.held_from, ''), coalesce(i.hold_reason, ''), t.state, t.hold_reason,
+			t.running_kind, coalesce(i.children_wait_start, ''), coalesce(i.children_wait_owner, ''),
+			coalesce(i.children_wait_since is not null and i.children_wait_children = '{}'::text[]
+				and i.children_wait_task = '' and i.children_wait_reason = '', false),
+			(select count(*) from step_starts s where s.issue=i.key),
+			(select count(*) from core_live_obligations where core='workflow' and issue=i.key),
+			(select count(*) from outbox where kind='core_point' and issue=i.key)
+			from issues i join plan_tasks t on (t.issue, t.generation) = (i.key, i.generation)
+			where i.key=$1 and t.task=$2`, key, task).
+			Scan(&issuePhase, &from, &hold, &a, &aHold, &kind, &waitStart, &waitOwner, &sinceMove, &starts, &obligations, &points); err != nil {
+			t.Fatalf("read %s, task %s and its child-input wait: %v", key, task, err)
+		}
+		return
+	}
+	issuePhase, from, hold, a, aHold, kind, waitStart, waitOwner, sinceKept, runs, obligations, points := read()
+	if issuePhase != "held" || from != "merging" || hold != string(record.HoldPlanSinks) || a != "held" || aHold != "children" ||
+		kind != "merge" || waitStart != "" || runs != 0 || obligations != 0 || points != 0 {
+		t.Fatalf("predecessor issue %s from %s for %q, task a %s for %q at %s, wait %q, %d runs, %d obligations, %d points; want held from merging for the plan's needs, task a held for its children at its merge, and none of the rest",
+			issuePhase, from, hold, a, aHold, kind, waitStart, runs, obligations, points)
+	}
+
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	issuePhase, from, hold, a, aHold, kind, waitStart, waitOwner, sinceKept, runs, obligations, points = read()
+	if a != "running" || aHold != "" || kind != "merge" {
+		t.Fatalf("after the migration, task a is %s for %q at %s; want it released to running at its merge", a, aHold, kind)
+	}
+	if waitStart != string(phase.Merging) || waitOwner != task || !sinceKept {
+		t.Fatalf("after the migration, %s's child-input wait holds %q for %q (dated, no child or task named: %t); want the start of merging for task %s, dated",
+			key, waitStart, waitOwner, sinceKept, task)
+	}
+	if issuePhase != "held" || from != "merging" || hold != string(record.HoldPlanSinks) {
+		t.Fatalf("after the migration, issue %s from %s for %q; want the hold for the plan's unrecorded needs kept from merging", issuePhase, from, hold)
+	}
+	if starts := entryStartRows(t, pool, key); len(starts) != 0 || runs != 0 || obligations != 0 || points != 0 {
+		t.Fatalf("after the migration, %s has %d starts, %d runs, %d obligations and %d points; want none beneath the hold", key, len(starts), runs, obligations, points)
+	}
 }
