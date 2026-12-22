@@ -1554,17 +1554,14 @@ func checkFailedReason(issue record.Issue, check string, wait record.CloseWait) 
 // (record's outboxInOrder), so a row the close left on its backoff would hold the done write for
 // the backoff, and a row older than the done write is what lets close-wait.md say the close while
 // the issue is still open in Dispatch, which refuses an upload to a closed issue. The issue is
-// marked closed on its checks (issues.closed_on_checks_at). In a tree that does not linger the
-// table's row out of verifying writes done and the issue leaves the workflow (leave), which
-// suspends a merged child's pod where its production check closed while it stood in verifying. In
-// a lingering tree no transition runs, so the close writes the member's done directly, as a merge
-// in a lingering tree did before the wait. withdrawn is what judgeCloseNoting names once: the
-// withdrawal that left the close waiting for nothing. The closing row comes from the task that
-// merges (mergingScope), which stands in verifying over its done (TaskScope.at). It keeps its
-// place: at its merge, or where the end of a next change with no pull request left it (endChange).
-// An issue whose work ended with no merge has no task that merges, and its row comes from its
-// plan's one task no task needs, done at its last step (closingScope).
-// In the lingering close, the other tasks end where they stand too (closeLingeringMember).
+// marked closed on its checks (issues.closed_on_checks_at). A task that merges takes the table's
+// row out of verifying. A lingering member or an issue with no task that merges ends its tasks
+// where they stand (writeCloseOnChecks). An issue in a tree that does not linger then leaves the
+// workflow (leave), which suspends a merged child's pod where its production check closed while
+// it stood in verifying. withdrawn is what judgeCloseNoting names once: the withdrawal that left
+// the close waiting for nothing. The closing row keeps the task's place: at its merge, or where
+// the end of a next change with no pull request left it (endChange). An issue with no task that
+// merges uses its plan's one task no task needs (closingScope).
 func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView, withdrawn []record.WaitWithdrawal) error {
 	now := e.now()
 	s, err := e.closingScope(ctx, tx, issue)
@@ -1591,7 +1588,8 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 	// keyed by a merge, so its close is the checks-passed row at the task's own place.
 	at := s.at()
 	row, ok := s.walk.row(at, TriggerChecksPassed, record.TaskPlace{}, Snapshot{Phase: at})
-	if s.walk.Stored && !s.walk.Merges && s.issue.OwnState == record.IssueVerifying {
+	withoutMerger := s.walk.Stored && !s.walk.Merges && s.issue.OwnState == record.IssueVerifying
+	if withoutMerger {
 		row, ok = checksPassedRow(s.walk.Place), true
 	}
 	if !ok {
@@ -1606,7 +1604,17 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if lingers {
 		return e.closeLingeringMember(ctx, tx, s, row)
 	}
-	_, written, err := e.arrive(ctx, tx, &s, TriggerChecksPassed, row.To, s.walk.Place, nil, record.PhaseRow{}, nil, "")
+	var written record.Issue
+	if withoutMerger {
+		// Moving one non-merging task preserves the issue's verification state. End the whole
+		// run so the issue can close without moving a completed task back to passed.
+		written, err = e.writeCloseOnChecks(ctx, tx, s, row)
+		if err == nil {
+			err = e.store.MarkIssueMoved(ctx, tx, issue.Key, now)
+		}
+	} else {
+		_, written, err = e.arrive(ctx, tx, &s, TriggerChecksPassed, row.To, s.walk.Place, nil, record.PhaseRow{}, nil, "")
+	}
 	if err != nil {
 		return err
 	}
@@ -1635,30 +1643,30 @@ func (e *Engine) closingScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return scopeWithRun(ctx, e.store, tx, s)
 }
 
-// closeLingeringMember writes the close of the issue of s, its task that merges, a member of a
-// lingering tree, on row, the table's row out of verifying: the status done, the move's end named
-// at its task's own place (placeNamed), where no step ends, since an issue in verifying runs no
-// step and no reader reads that end (standingStep), each task of the run ended where it stands
-// (endTasks), as a leave ends them, so a task held for the verifying ends with the rest and the own
-// state the last move leaves is done's, the issue written where its tasks put it (putScope), and
-// child-closed to the architect above a child. The lingering tree owns worker retirement and pod
-// suspension. The production-check and retro handlers suspend the pod only when neither has open
-// work.
-func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScope, row Row) error {
+// writeCloseOnChecks ends verification without moving one task through the transition table.
+// It ends every task where it stands, including any step waiting for verification, and queues
+// the issue's done status once.
+func (e *Engine) writeCloseOnChecks(ctx context.Context, tx pgx.Tx, s TaskScope, row Row) (record.Issue, error) {
 	status := PhaseStatus(row.To)
 	if err := e.status(ctx, tx, s.issue, status, ""); err != nil {
-		return err
+		return record.Issue{}, err
 	}
 	if err := e.nameMoveEnd(ctx, s, TriggerChecksPassed, placeNamed(s.walk.Place, row.To), record.PhaseRow{}); err != nil {
-		return err
+		return record.Issue{}, err
 	}
 	if err := e.endTasks(ctx, tx, &s.issue, row.To, record.DoneStatus); err != nil {
-		return err
+		return record.Issue{}, err
 	}
 	if status != "" {
 		s.issue.Status = status
 	}
-	issue, err := e.putScope(ctx, tx, &s)
+	return e.putScope(ctx, tx, &s)
+}
+
+// closeLingeringMember records the close and tells the architect above a child. The lingering
+// tree owns worker retirement and pod suspension.
+func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScope, row Row) error {
+	issue, err := e.writeCloseOnChecks(ctx, tx, s, row)
 	if err != nil {
 		return err
 	}
