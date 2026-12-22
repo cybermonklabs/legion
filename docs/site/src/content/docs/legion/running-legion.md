@@ -294,6 +294,7 @@ webhook or a separate read:
   the issue is done by then or not; a path through another issue's join branch closes none. A
   close of such a pull request after that merge, or after the merge that carried it on, tells the
   architect nothing and reads no branch, since the work it holds merged.
+  The comment is written once: after a lost answer, the retry looks for the comment's hidden key before it writes again.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.
 - **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict
@@ -2136,7 +2137,12 @@ Closing the terminal leaves the project without one, and the daemon logs
    <token>` starts it again, because the retry reaches a retired claim as well as a failed one:
    an architect is relaunched on its kept session, as above, and a phase worker whose
    issue stands in its phase has that phase started again (`--failed` passes over a retired
-   claim). Otherwise it comes back on a workflow start, for example a start of the phase it owns
+   claim).
+   A retry of a workflow claim uses the issue's current tree, not the tree of its previous launch.
+   A claim stays in its assigned tree if the operator still holds the lifetime it was assigned to.
+   If another role still runs in the previous Sandbox, Legion waits without spending a launch attempt.
+   It checks again at `probe_interval_seconds`, which defaults to 30 seconds.
+   A workflow start can also bring a claim back, for example a start of the phase it owns
    or, for an architect, a start of its issue's run (its tree's admission for a root's, its child's
    first phase start for a child's own), as that page's `needsWorkflowStart` shows. Never resume
    or retry by hand a claim of a lingering tree or of an issue parked out of the workflow:
@@ -2544,7 +2550,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   issue holding an admission slot carries no `why` unless it also stands in `admission.waiting`
   or `admission.blocked`, a stranded claim names it, or its next change's start waits for the
   head of the merge that change starts from, the newest merge of the run in the issue's own repository: an answered root reads `waiting`, a next change whose record
-  names no merged head reads `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from) or its start at the branch has run, and an issue at work whose
+  names no merged head reads `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from), and an issue at work whose
   worker runs, one `held` and a root whose ask a person has not answered yet, which `waitingOn`
   answers for, read nothing. Neither does an issue the record does not hold in the workflow. A caller from a pod whose claims record a contract below 85 is
   served every issue without `why`, and the `waitingLine` of each member of the line with its
@@ -2721,6 +2727,40 @@ legion issue confirm-pod-release WIDGETS-12 --pod-uid <pod uid> --reason 'its wo
 `--pod-uid` and `--reason` are required. `--confirmed-by` names the person whose word it is, and
 without it the record names `operator`. `--source` is the reference to that word, such as the
 answered ask.
+
+## Narrow a stopped daemon's GitHub consumer
+
+When a daemon is stopped, its existing GitHub consumer keeps its old filters until the daemon
+starts. Before publishing CI copies, narrow each stopped daemon's consumer in place. Do not delete
+the consumer: its delivery position must stay. Use a NATS CLI connection with the daemon's
+consumer-info and consumer-create permissions on `ENVOY_NOTIFICATIONS`.
+
+Read the consumer's configuration into a private file:
+
+```sh
+umask 077
+nats consumer info ENVOY_NOTIFICATIONS legion-go-WIDGETS-github --json > consumer-info.json &&
+  jq -e '.config | select(type == "object")' consumer-info.json > consumer.json
+```
+
+In `consumer.json`, replace each repository filter `notifications.github.<owner>.<repo>.>` with
+two filters per GitHub kind other than `ci`: `notifications.github.<owner>.<repo>.<kind>` and
+`notifications.github.<owner>.<repo>.<kind>.>`.
+Get the kind list from `GithubTopicKinds` in `packages/envoy/internal/contracts/normalize.go`, including `stream` for cipher's GitHub Event Streams.
+Preserve watched-workflow filters and all other consumer settings.
+Remove the old singular `filter_subject` if present and put the replacement filters in `filter_subjects`.
+Apply the edited file and confirm the displayed diff:
+
+```sh
+nats consumer edit ENVOY_NOTIFICATIONS legion-go-WIDGETS-github --config consumer.json
+nats consumer info ENVOY_NOTIFICATIONS legion-go-WIDGETS-github --json
+```
+
+Read the final `consumer info` output.
+Check that each repository has both filters for every non-`ci` kind, including `<repo>.stream.>`, that watched-workflow filters are unchanged, and that no filter overlaps `notifications.github.*.*.ci.>`.
+A failed or unreadable info request is not a successful check.
+An older daemon can restore its broad filters when it starts, so repeat this check before enabling
+CI copies.
 
 ## Replay or discard a message the intake gave up
 
