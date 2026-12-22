@@ -18,11 +18,13 @@ body: |-
   `send_message_to_thread` or `wait_threads` result lists no task and a `followup_task` asks for
   none, since none of them starts one, and one that hands a subagent that had ended a later task
   runs it again as that call's work, while the call that started it keeps the end of its run,
-  also where the rollout is read again after `codex resume` or a plugin restart, since the
-  parent's record that the subagent completed or errored says it ran; a subagent whose only end
-  is a restart's, with no start and no rollout of its own read, is not taken over by such a call,
-  so a later record of its run still reaches the call that started it; a V1 `send_input` whose
-  record names its subagent `not_found`, as Codex writes one that failed, runs nothing.
+  also where the rollout is read again after `codex resume` or a plugin restart, which reads the
+  parent's rollout before the subagent's own: such a call, a task tool's
+  `send_message_to_thread` and a V1 `send_input` with no `wait` before it among them, takes the
+  subagent's next run once the subagent's own rollout gives the end of the run before, where that
+  end is dated at or before the call, so the call that started it keeps that end; a V1
+  `send_input` whose record names its subagent `not_found`, as Codex writes one that failed, runs
+  nothing.
   A V2 message reads as ciphertext unless its call's record says nothing of it was encrypted
   (an empty `encrypted_function_args`), as Codex decides itself, never by its look. A queued line
   is named only when its words match the record kept for its client id, a line whose put-back fails

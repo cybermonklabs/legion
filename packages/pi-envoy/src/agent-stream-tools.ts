@@ -1,14 +1,11 @@
 import {
-  AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamHistoryPage,
   type AgentStreamStartedChild,
   type AgentStreamSubagent,
   type AgentStreamSubagentState,
   type AgentStreamToolStatus,
-  agentStreamFirstLine,
   agentStreamSubagentEnded,
   capAgentStreamLine,
-  capAgentStreamText,
 } from "@legion/contracts";
 import {
   type AgentStreamHostCall,
@@ -18,11 +15,10 @@ import {
   agentStreamKey,
 } from "@legion/pi-shared/agent-stream";
 import { AgentWork, type AgentWorkResult } from "@legion/pi-shared/agent-work";
-import { rememberBoundedEntry } from "@legion/pi-shared/bounded-set";
 import { ForgottenChildren } from "@legion/pi-shared/forgotten-children";
 import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
 import { OmpCallRecords } from "./omp-call-records";
-import { activityOf, recentKey } from "./omp-child-cards";
+import { activityOf, childTitle, recentKey } from "./omp-child-cards";
 import { imageIn, messageImages } from "./omp-images";
 import {
   type BranchCall,
@@ -34,10 +30,7 @@ import {
   noteWork,
   type OmpJob,
   openTaskCalls,
-  progressState,
   type RunsNoted,
-  snapshotChild,
-  type WorkRecord,
   workEnded,
 } from "./omp-jobs";
 import type { OmpLiveSource } from "./omp-live-source";
@@ -49,7 +42,6 @@ import {
   SessionFileCalls,
   type SessionRecords,
   type SessionSource,
-  sessionStored,
 } from "./omp-session-file";
 import {
   callView,
@@ -63,14 +55,9 @@ import {
 } from "./omp-tool-kinds";
 import { OmpTurnPins } from "./omp-turn-pins";
 import { entryTime, isCount, isTime } from "./omp-turn-rules";
+import { UnheldChildren } from "./omp-unheld-children";
 import { transcriptHistoryStart } from "./transcript-branch";
 import { transcriptMessages } from "./transcript-messages";
-
-/** The title a child's row shows, from the record that first names it, a `task` item. */
-function childTitle(record: Record<string, unknown>, id: string): string {
-  const words = text(record.description) ?? text(record.assignment) ?? text(record.task) ?? id;
-  return capAgentStreamText(agentStreamFirstLine(words), AGENT_STREAM_TOOL_LIMITS.entryChars);
-}
 
 /** What the session keeps of a child beyond the state of its work, which is `AgentWork`'s: what
  *  its row shows of it, and its own file, which holds its own children. */
@@ -104,20 +91,6 @@ interface Child extends ChildTimes {
   /** Whether the work took the end this process's events gave its last run in an earlier serving
    *  (`#applyEarlierEnd`). */
   earlierEnd?: boolean;
-}
-
-/** How many children a result lists that the session's work keeps no facts of the adapter keeps
- *  a work of their own of, and a later job snapshot of, as many as the work remembers of the
- *  children it forgot. */
-const UNHELD_KEPT = 4_096;
-
-/** The work of its own of a child a result of the session's own lists that the session's work
- *  keeps no facts of (`OmpAgentStreamTools.#unheldChild`): the call that lists it, and whether a
- *  stored file holds its own session. */
-interface UnheldChild {
-  readonly work: AgentWork<ChildTimes>;
-  readonly toolCallId: string;
-  stored: boolean;
 }
 
 /** What a session's adapter needs of its host to mint and answer cursors. */
@@ -216,19 +189,8 @@ export class OmpAgentStreamTools {
    *  forgot it past its limit, and that child's file. */
   readonly #forgotten: ForgottenChildren<Child>;
   /** Each child a result of the session's own lists with no end that the work keeps no facts of,
-   *  one behind a compaction's cut that a restore read no record of, with a work of its own that
-   *  decides its state (`#unheldChild`). */
-  readonly #unheld = new Map<string, UnheldChild>();
-  /** Of each child the work keeps no facts of, the newest job snapshot a later record of the
-   *  session gave, an `async-result` or a `wait` result, with that record's time, which the work
-   *  of such a child takes (`#unheldChild`). */
-  readonly #unheldEnds = new Map<
-    string,
-    { readonly job: Record<string, unknown>; readonly at: number | undefined }
-  >();
-  /** The host's list at the newest take-up (`#takeUp`), which the work of such a child takes up
-   *  too. */
-  #listed: Extract<WorkRecord, { readonly kind: "listed" }> | undefined;
+   *  one behind a compaction's cut that a restore read no record of, with a work of its own. */
+  readonly #unheld: UnheldChildren;
 
   constructor(host: OmpAgentStreamHost) {
     this.#host = host;
@@ -239,15 +201,27 @@ export class OmpAgentStreamTools {
       forget: (id, child, pastLimit) => {
         this.#unwatch(child);
         if (pastLimit) this.#host.live.forgotten(id);
-        this.#forgotten.forgot(id, child, pastLimit, child.path);
+        this.#forgotten.forgot(id, child, pastLimit);
       },
       pinned: (id, child) => this.#pins.pinned(id, child),
       served: () => host.live.served(),
       turnStartedAt: () => this.#pins.turnStartedAt(),
     });
-    this.#forgotten = new ForgottenChildren(this.#work, (id, child, state) =>
-      this.#rowOf(id, child, state)
+    this.#forgotten = new ForgottenChildren(
+      this.#work,
+      (id, child, state) => this.#rowOf(id, child, state),
+      (_id, child) => child.path
     );
+    this.#unheld = new UnheldChildren({
+      changed: host.changed,
+      held: (id) => this.#work.state(id)?.state,
+      live: host.live,
+      mint: host.mint,
+      moved: (toolCallId) => this.#moved.add(toolCallId),
+      path: (id) => this.#pathOf(id),
+      source: (id) => this.#sourceOf(id),
+      storage: host.storage,
+    });
     this.#requested = new RequestedChildren(this.#work, {
       found: () => {
         this.#syncWatches();
@@ -306,9 +280,7 @@ export class OmpAgentStreamTools {
     this.stop();
     this.#requested.clear();
     this.#forgotten.clear();
-    this.#unheldEnds.clear();
     this.#unheld.clear();
-    this.#listed = undefined;
     this.#work.clear();
     this.#pins.restore(branch, liveStart);
     this.#newestReply = undefined;
@@ -368,18 +340,18 @@ export class OmpAgentStreamTools {
     this.#syncWatches();
   }
 
-  /** The host's `jobs` at a take-up (`noteListed`): the work of each child a result lists that
-   *  the work keeps no facts of is made anew, to take this list up. */
+  /** The host's `jobs` at a take-up (`noteListed`), which the work of each child a result lists
+   *  that the work keeps no facts of takes up too (`UnheldChildren.takeUp`). */
   #takeUp(jobs: readonly OmpJob[]): void {
-    this.#listed = {
+    const listed = {
       at: Date.now(),
       cutOf: this.#host.live.cutOf,
       jobs,
       kind: "listed",
       owned: this.#host.live.owned,
-    };
-    this.#unheld.clear();
-    noteWork(this.#work, this.#listed, this.#sessionKeeper);
+    } as const;
+    this.#unheld.takeUp(listed);
+    noteWork(this.#work, listed, this.#sessionKeeper);
   }
 
   /** One journal entry the session appended after those read: a record of its time, as a restore
@@ -499,11 +471,11 @@ export class OmpAgentStreamTools {
   }
 
   /** Each call that started a child the work keeps, with its children as its result's row shows
-   *  them now (`#startedChild`), as a key that changes with any of them. */
+   *  them now (`ForgottenChildren.started`), as a key that changes with any of them. */
   #startedNow(): Map<string, string> {
     const byCall = new Map<string, AgentStreamStartedChild[]>();
     for (const { id, toolCallId } of this.#work.children()) {
-      const started = this.#startedChild(id);
+      const started = this.#forgotten.started(id);
       if (started === undefined) continue;
       const listed = byCall.get(toolCallId);
       if (listed === undefined) byCall.set(toolCallId, [started]);
@@ -512,14 +484,6 @@ export class OmpAgentStreamTools {
     return new Map(
       [...byCall].map(([toolCallId, started]) => [toolCallId, JSON.stringify(started)])
     );
-  }
-
-  /** The child `id` as the row of the call that started it shows it: its title, kind, state and
-   *  the cursor of its own rows, the one the `subagents` frame gives it, and for a child the work
-   *  forgot past its limit, the row it had then in the state the work gives it now; undefined for
-   *  a child the work does not hold. */
-  #startedChild(id: string): AgentStreamStartedChild | undefined {
-    return this.#forgotten.started(id);
   }
 
   #rowOf(id: string, child: Child, state: AgentStreamSubagentState): AgentStreamStartedChild {
@@ -599,7 +563,10 @@ export class OmpAgentStreamTools {
    * gives it, and each with no result `incomplete` once the child has ended. A child is found
    * among the session's own records or a child's own file, among those the work forgot past its
    * limit, or as the progress of a result of the session's own names it, and its file beside the
-   * session's or that child's, never by a path a cursor names. Undefined for any other body.
+   * session's or that child's, never by a path a cursor names. A child the work keeps no facts of
+   * reads its calls' work into a work of its own, so the session's work does not take back a child
+   * it let go of: for one a result lists with no end, the one its row reads its state from
+   * (`UnheldChildren`). Undefined for any other body.
    */
   async answer(body: string, source: OmpCursorSource): Promise<AgentStreamHistoryPage | undefined> {
     let parsed: unknown;
@@ -613,22 +580,22 @@ export class OmpAgentStreamTools {
     if (kind !== "c" || typeof child !== "string" || rest.length > 0) return undefined;
     if (end !== undefined && !isCount(end)) return undefined;
     const found = this.#work.facts(child);
-    const path = found === undefined ? this.#pathOf(child) : found.path;
+    const path = this.#pathOf(child);
     if (path === undefined) return undefined;
     const generation = this.#generation;
     const current = () => generation === this.#generation && this.#work.facts(child) === found;
-    // A child the work keeps no facts of reads its calls' work into a work of its own, so the
-    // session's work does not take back a child it let go of.
+    const unheld = found === undefined ? this.#unheld.own(child) : undefined;
     const file =
-      found === undefined
-        ? new SessionFileCalls(
+      found !== undefined
+        ? this.#fileOf(child, found, path)
+        : (unheld?.file ??
+          new SessionFileCalls(
             path,
             this.#sourceOf(child),
             new AgentWork<ChildTimes>({ turnStartedAt: () => undefined }),
             { make: (_id, _record, since) => ({ since }) },
             [child]
-          )
-        : this.#fileOf(child, found, path);
+          ));
     const calls = await file.calls(current).catch(() => undefined);
     const records = calls === undefined ? undefined : await this.#childRecords(child, path);
     if (calls === undefined || records === undefined || !current()) return undefined;
@@ -649,9 +616,7 @@ export class OmpAgentStreamTools {
       return source.page(
         end === undefined ? messages : messages.slice(0, end),
         (start) => this.#host.mint(JSON.stringify(["c", child, start])),
-        agentStreamSubagentEnded(
-          (this.#unheld.get(child)?.work ?? this.#work).state(child)?.state ?? "pending"
-        )
+        agentStreamSubagentEnded((unheld?.work ?? this.#work).state(child)?.state ?? "pending")
       );
     } finally {
       this.#scope = undefined;
@@ -674,8 +639,7 @@ export class OmpAgentStreamTools {
     const branch =
       child === ""
         ? source.branch()
-        : (await this.#childRecords(child, this.#work.facts(child)?.path ?? this.#pathOf(child)))
-            ?.branch;
+        : (await this.#childRecords(child, this.#pathOf(child)))?.branch;
     return branch === undefined ? undefined : imageIn(branch, owner, part)?.data;
   }
 
@@ -689,12 +653,11 @@ export class OmpAgentStreamTools {
     }
   }
 
-  /** The key of the own session of a child the work keeps no facts of: one it forgot past its
-   *  limit, else, for a child it never held, as the progress of a result of the session's own
-   *  names one behind a compaction's cut (`#progressChild`), beside the session's own. */
+  /** The key of the child `id`'s own session: of one the work keeps facts of or forgot past its
+   *  limit (`ForgottenChildren.path`), else, for a child it never held, as the progress of a
+   *  result of the session's own names one behind a compaction's cut, beside the session's own. */
   #pathOf(id: string): string | undefined {
-    const forgotten = this.#forgotten.path(id);
-    if (forgotten !== undefined || this.#work.state(id) !== undefined) return forgotten;
+    if (this.#work.state(id) !== undefined) return this.#forgotten.path(id);
     const file = this.#host.sessionFile();
     return file === undefined ? undefined : childSessionKey(file, id);
   }
@@ -846,7 +809,8 @@ export class OmpAgentStreamTools {
   /** A result's status, end, view and images: a to-do update's view says what it changed in the
    *  list before it, read from the branch the result is on, the session's or the child's whose
    *  page this is (`planBefore`), so a page that lacks the earlier list says it too; a `task`
-   *  call's view gives each child it started as its row shows it now (`#startedChild`). */
+   *  call's view gives each child it started as its row shows it now (`ForgottenChildren.started`,
+   *  `UnheldChildren.started`). */
   #describeResult(raw: unknown, content: unknown): AgentStreamToolResultFields | undefined {
     const message = fields(raw);
     if (message === undefined) return undefined;
@@ -868,7 +832,7 @@ export class OmpAgentStreamTools {
           : planBefore(branch, toolCallId);
       },
       startedChild: (id) => {
-        const known = this.#startedChild(id);
+        const known = this.#forgotten.started(id);
         if (known !== undefined) return known;
         const listed = fields(message.details)?.progress;
         const entry = (Array.isArray(listed) ? listed : [])
@@ -876,7 +840,7 @@ export class OmpAgentStreamTools {
           .find((item) => text(item?.id) === id);
         return entry === undefined
           ? undefined
-          : this.#progressChild(
+          : this.#unheld.started(
               id,
               entry,
               scope === undefined
@@ -892,94 +856,6 @@ export class OmpAgentStreamTools {
       ...(view && { view }),
       ...(images && { images }),
     };
-  }
-
-  /** A child the work does not hold, as the progress `entry` of a result that lists it gives it,
-   *  the release's own record of its row: one behind a compaction's cut, whose call a restore
-   *  read no record of, in the state the work gives it where it still knows it; and where it is
-   *  the session's own child (`own`, the call that lists it and the time of its result), one that
-   *  has no end there in the state a work of its own gives it (`#unheldChild`), with the cursor of
-   *  its own rows where its file, beside the session's (`#pathOf`), is stored. */
-  #progressChild(
-    id: string,
-    entry: Record<string, unknown>,
-    own: { readonly toolCallId: string | undefined; readonly at: number | undefined } | undefined
-  ): AgentStreamStartedChild | undefined {
-    const listed = progressState(entry.status);
-    const known = this.#work.state(id)?.state;
-    const unheld =
-      known === undefined &&
-      own?.toolCallId !== undefined &&
-      (listed === "pending" || listed === "running")
-        ? this.#unheldChild(id, own.toolCallId, listed, own.at)
-        : undefined;
-    const state = known ?? unheld?.work.state(id)?.state ?? listed;
-    if (state === undefined) return undefined;
-    const agent = text(entry.agent);
-    const stored = unheld === undefined ? state !== "pending" : unheld.stored;
-    const transcript =
-      own !== undefined && stored && this.#pathOf(id) !== undefined
-        ? this.#host.mint(JSON.stringify(["c", id]))
-        : undefined;
-    return {
-      id,
-      state,
-      title: childTitle(entry, id),
-      ...(agent && { agent: capAgentStreamLine(agent) }),
-      ...(transcript && { transcript }),
-    };
-  }
-
-  /**
-   * The work of its own of the child `id`, which the session's call `toolCallId` lists in its
-   * result written at `at` as `state` and which the session's work keeps no facts of: the child,
-   * the runs this process's events gave it, the newest job snapshot of it a later record of the
-   * session gave (`#unheldEnds`), the newest take-up's list, and its own file, read once here,
-   * give its state there as they give a child the session's work holds; undefined where it has no
-   * key. Once its file is read, the call's result is drawn again.
-   */
-  #unheldChild(
-    id: string,
-    toolCallId: string,
-    state: "pending" | "running",
-    at: number | undefined
-  ): UnheldChild | undefined {
-    const known = this.#unheld.get(id);
-    if (known !== undefined) return known;
-    const path = this.#pathOf(id);
-    if (path === undefined) return undefined;
-    const keeper: ChildKeeper<ChildTimes> = {
-      live: (child) => liveRunState(this.#host.live.runs(child), this.#host.live.reported(child)),
-      make: (_id, _record, since) => ({ since }),
-    };
-    const work = new AgentWork<ChildTimes>({
-      served: () => this.#host.live.served(),
-      turnStartedAt: () => undefined,
-    });
-    work.child(id, toolCallId, () => ({ since: at }), { at, startKnown: false, state });
-    const runs = this.#host.live.runs(id);
-    if (runs !== undefined) noteRuns(work, id, runs);
-    const later = this.#unheldEnds.get(id);
-    if (later !== undefined) {
-      noteWork(work, { at: later.at, jobs: [later.job], kind: "jobs" }, keeper);
-    }
-    if (this.#listed !== undefined) noteWork(work, this.#listed, keeper);
-    const unheld = { stored: false, toolCallId, work };
-    rememberBoundedEntry(this.#unheld, id, unheld, UNHELD_KEPT);
-    const current = () => this.#unheld.get(id) === unheld;
-    const file = new SessionFileCalls(path, this.#sourceOf(id), work, keeper, [id]);
-    void (async () => {
-      const read = await file.read(current).catch(() => false);
-      const storage = this.#host.storage();
-      const stored =
-        this.#host.live.entries(id) !== undefined ||
-        (storage !== undefined && (await sessionStored(storage, path)));
-      if (!current() || (!read && !stored)) return;
-      unheld.stored = stored;
-      this.#moved.add(toolCallId);
-      this.#host.changed();
-    })();
-    return unheld;
   }
 
   /** The events a journal entry records (`jobRecord`, `noteWork`), a call's dated from its start
@@ -1001,26 +877,7 @@ export class OmpAgentStreamTools {
         : record,
       this.#sessionKeeper
     );
-    if (record.kind === "jobs") this.#keepUnheldEnds(record.jobs, record.at);
-    else if (record.kind === "call" && record.toolName === "wait") {
-      this.#keepUnheldEnds(fields(record.details)?.jobs, record.at);
-    }
-  }
-
-  /** Keeps each job snapshot of `jobs`, of a record written at `at`, that names a child the work
-   *  keeps no facts of, which the work it has of its own takes once it is made anew
-   *  (`#unheldChild`), and has that child's call drawn again. */
-  #keepUnheldEnds(jobs: unknown, at: number | undefined): void {
-    for (const item of Array.isArray(jobs) ? jobs : []) {
-      const job = fields(item);
-      const id = job === undefined ? undefined : snapshotChild(job);
-      if (job === undefined || id === undefined || this.#work.state(id) !== undefined) continue;
-      rememberBoundedEntry(this.#unheldEnds, id, { at, job }, UNHELD_KEPT);
-      const unheld = this.#unheld.get(id);
-      if (unheld === undefined) continue;
-      this.#unheld.delete(id);
-      this.#moved.add(unheld.toolCallId);
-    }
+    this.#unheld.keepEnds(record);
   }
 
   #unwatch(child: Child): void {

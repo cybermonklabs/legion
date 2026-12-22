@@ -6,6 +6,7 @@ import { fields } from "./omp-tool-kinds";
 import { ANSWERS_SENT_ENTRY } from "./session-answers-context";
 import {
   DISPATCH_FIRST_ENTRY,
+  discardedEntryId,
   RUNTIME_CONTEXT_ENTRY,
   transcriptEntryId,
 } from "./transcript-messages";
@@ -86,22 +87,10 @@ export function transcriptBranchLeaf(branch: readonly unknown[]): string | null 
   return transcriptEntryId(branch.at(-1));
 }
 
-/** The rebuild of a move of the branch to `branch` that no decision saw (`transcriptBranchDecision`
- *  reads it as going on from the leaf it last read, while the view's newest entry is not on it). */
-export function transcriptBranchMoved(branch: readonly unknown[]): TranscriptBranchRebuild {
-  const historyStart = transcriptHistoryStart(branch);
-  return {
-    branch,
-    kind: "navigation",
-    position: {
-      historyStart,
-      leaf: transcriptBranchLeaf(branch),
-      resetId: transcriptResetId(branch, historyStart),
-    },
-  };
-}
-
-/** Inspect only entries appended since the last observation. */
+/** Inspect only entries appended since the last observation. The marker of a reply the release
+ *  took off the branch, from that reply's parent, stands for the reply (`discardedEntryId`), so a
+ *  branch that holds the marker of the reply last read goes on from it, as `transcriptGain` reads
+ *  it. */
 function transcriptContinues(
   manager: SessionManager,
   previous: string | null,
@@ -111,6 +100,7 @@ function transcriptContinues(
     if (id === null) return false;
     const entry = fields(manager.getEntry?.(id));
     if (entry?.type === "reset_boundary") return false;
+    if (previous !== null && discardedEntryId(entry) === previous) return true;
     const parent = entry?.parentId;
     if (typeof parent !== "string" && parent !== null) return false;
     id = parent;
@@ -118,11 +108,13 @@ function transcriptContinues(
   return true;
 }
 
-/** Older hosts expose only the branch. Walk its metadata backward to the old leaf or a reset. */
+/** Older hosts expose only the branch. Walk its metadata backward to the old leaf, or the marker
+ *  that took it off the branch, or a reset. */
 function branchContinues(branch: readonly unknown[], previous: string | null): boolean {
   for (let index = branch.length - 1; index >= 0; index -= 1) {
     const entry = fields(branch[index]);
     if (entry?.id === previous) return true;
+    if (previous !== null && discardedEntryId(entry) === previous) return true;
     if (entry?.type === "reset_boundary") return false;
   }
   return previous === null;

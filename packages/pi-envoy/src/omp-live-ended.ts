@@ -6,17 +6,50 @@
 import type { AgentWorkEnd, AgentWorkServed } from "@legion/pi-shared/agent-work";
 import { rememberBoundedEntry } from "@legion/pi-shared/bounded-set";
 
+/** How many runs of one subagent the windows this process ran it in are kept for. */
+const WINDOWS_KEPT = 8;
+
+/** A run of a subagent this process saw start: from its start until this process last ran it,
+ *  `Infinity` while it runs it still, and whether it was a later run (a wake's or a revive's)
+ *  rather than the one its `task` call began. */
+export interface OmpLiveWindow {
+  readonly from: number;
+  readonly until: number;
+  readonly later: boolean;
+}
+
+/** Whether `at` lies in one of `windows`. */
+export function ranIn(windows: readonly OmpLiveWindow[] | undefined, at: number): boolean {
+  return windows?.some(({ from, until }) => from <= at && at <= until) === true;
+}
+
+/** The windows this process ran a subagent in, by its runs, oldest first, that this process saw
+ *  start (`OmpLiveWindow`): each from its start to its end, or to the start of the run after it
+ *  where its end was not heard; the last one to `lastUntil` where that is given, the stop of the
+ *  binding that ran it, the release writing its records, its dispose's exit among them, until
+ *  then, else to its end, its end frame for one no binding of this process ran, which the release
+ *  sends once it disposed the session. A run whose start this process did not hear gives none. */
+export function runWindows(
+  runs: readonly { readonly start?: number; readonly end?: number; readonly first: boolean }[],
+  lastUntil?: number
+): OmpLiveWindow[] {
+  return runs.flatMap(({ end, first, start }, place) => {
+    if (start === undefined) return [];
+    const last = place === runs.length - 1;
+    const until = last ? (lastUntil ?? end) : (end ?? runs[place + 1]?.start);
+    return [{ from: start, later: !first, until: until ?? Number.POSITIVE_INFINITY }];
+  });
+}
+
 /** What the events of this process gave of a subagent's last run in a serving whose facts went:
  *  whether this process saw a run of it start, the start of that run where it was a later run (a
- *  wake's or a revive's), when and how it ended, and from when until when this process ran it
- *  (`from`, `until`, `Infinity` while it held it), its end frame's time where that came after the
- *  facts went. */
+ *  wake's or a revive's), when and how it ended, and the windows this process ran it in, which
+ *  an end frame that came after the facts went closes. */
 export interface OmpLiveEarlier {
   readonly ran: boolean;
   readonly start?: number;
   readonly end?: { readonly at: number; readonly state: AgentWorkEnd };
-  readonly from?: number;
-  readonly until?: number;
+  readonly windows?: readonly OmpLiveWindow[];
 }
 
 /** The cut that ended a job the host's list gives, made by a move of this process away from the
@@ -132,29 +165,43 @@ export class EndedServings {
     return others.length === 0 ? session : undefined;
   }
 
-  /** Keeps `earlier` of the subagent `id` of `session`, over what was kept of it before. */
-  keep(session: string, id: string, earlier: OmpLiveEarlier): void {
+  /** Keeps `earlier` of the subagent `id` of `session`, over what was kept of it before: windows
+   *  of runs kept before that it does not hold stay, and an end frame's time (`closedAt`) closes
+   *  the last window kept where that one is open. */
+  keep(session: string, id: string, earlier: OmpLiveEarlier, closedAt?: number): void {
     const key = JSON.stringify([session, id]);
     const kept = this.#earlierEnds.get(key);
     const end = earlier.end ?? kept?.end;
     const start = earlier.start ?? kept?.start;
-    const from = earlier.from ?? kept?.from;
-    const until = earlier.until ?? kept?.until;
+    const given = earlier.windows ?? [];
+    const windows = [
+      ...(kept?.windows ?? []).filter(({ from }) => !given.some((each) => each.from === from)),
+      ...given,
+    ]
+      .sort((one, other) => one.from - other.from)
+      .slice(-WINDOWS_KEPT);
+    const open = windows.at(-1);
+    if (
+      closedAt !== undefined &&
+      open?.until === Number.POSITIVE_INFINITY &&
+      open.from <= closedAt
+    ) {
+      windows[windows.length - 1] = { ...open, until: closedAt };
+    }
     const now = {
       ran: earlier.ran || kept?.ran === true,
       session,
       ...(end !== undefined && { end }),
       ...(start !== undefined && { start }),
-      ...(from !== undefined && { from }),
-      ...(until !== undefined && { until }),
+      ...(windows.length > 0 && { windows }),
     };
     if (!now.ran && end === undefined) return;
     rememberBoundedEntry(this.#earlierEnds, key, now, this.#bound);
   }
 
   /** Keeps what `runs`, the subagent `id`'s runs in a serving of `session`, give its last run,
-   *  but an end its binding's stop gave, since that says nothing of how the run went, and `held`,
-   *  when this process ran it (`OmpLiveRuns`). */
+   *  but an end its binding's stop gave, since that says nothing of how the run went, and
+   *  `windows`, when this process ran it (`runWindows`). */
   keepLast(
     session: string,
     id: string,
@@ -165,7 +212,7 @@ export class EndedServings {
       readonly stopped?: boolean;
       readonly first: boolean;
     }[],
-    held: { readonly from: number; readonly until: number } | undefined
+    windows: readonly OmpLiveWindow[]
   ): void {
     const last = runs.at(-1);
     this.keep(session, id, {
@@ -174,17 +221,14 @@ export class EndedServings {
         last.stopped !== true && { end: { at: last.end, state: last.state } }),
       ran: runs.some((run) => run.start !== undefined),
       ...(last?.first === false && last.start !== undefined && { start: last.start }),
-      ...held,
+      windows,
     });
   }
 
-  /** Whether this process ran the subagent `id` of `session` at `at`, as what was kept of it
-   *  gives (`OmpLiveEarlier.from`, `until`). */
-  ranAt(session: string, id: string, at: number): boolean {
-    const kept = this.#earlierEnds.get(JSON.stringify([session, id]));
-    return (
-      kept?.until !== undefined && at <= kept.until && at >= (kept.from ?? Number.NEGATIVE_INFINITY)
-    );
+  /** The windows this process ran the subagent `id` of `session` in, as what was kept of it gives
+   *  them (`OmpLiveEarlier.windows`). */
+  windows(session: string, id: string): readonly OmpLiveWindow[] | undefined {
+    return this.#earlierEnds.get(JSON.stringify([session, id]))?.windows;
   }
 
   /** What was kept of the subagent `id` of `session` (`keep`); undefined where it gives neither a

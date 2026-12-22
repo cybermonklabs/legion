@@ -1,4 +1,9 @@
-import { agentStreamSubagentToEvict } from "@legion/contracts/agent-stream-tools";
+import {
+  type AgentStreamSubagentState,
+  agentStreamSubagentEnded,
+  agentStreamSubagentPinned,
+  agentStreamSubagentToEvict,
+} from "@legion/contracts/agent-stream-tools";
 import type { Work } from "./agent-work-state";
 
 /** How many forgotten children and jobs the module remembers by id, and how many calls whose work
@@ -175,5 +180,51 @@ export class OmittedByScope {
 
   clear(): void {
     this.#byScope.clear();
+  }
+}
+
+/** Whether the adapter's `subagents` frame pins the ended child `id` after the session's first
+ *  turn, the frame's own test (`AgentWorkOptions.pinned`). */
+export type PinnedTest = (
+  id: string,
+  child: { readonly endedAt?: number | undefined; readonly state: AgentStreamSubagentState }
+) => boolean;
+
+/**
+ * How many children `AgentWork` forgot past its limit that a `subagents` frame still pins: each
+ * with no end, and each ended one the frame's own test pins (`pinned`), by default where its end
+ * has no known time or the session's newest turn took it (`agentStreamSubagentPinned`), every one
+ * of them before the session's first turn (`turnStartedAt`). A child the module let go of by id
+ * after its end, the oldest ended one it remembered, counts only before that first turn, since its
+ * end is no longer known. The count is worked out once for each revision of the work and turn.
+ */
+export class PinnedOmitted {
+  readonly #turnStartedAt: () => number | undefined;
+  readonly #pinned: PinnedTest | undefined;
+  #known:
+    | { readonly revision: number; readonly turnStartedAt: number; readonly count: number }
+    | undefined;
+
+  constructor(turnStartedAt: () => number | undefined, pinned: PinnedTest | undefined) {
+    this.#turnStartedAt = turnStartedAt;
+    this.#pinned = pinned;
+  }
+
+  /** The count, of `omitted` children forgotten, `running` of them with no end, the forgotten ones
+   *  still remembered among `remembered`, at the work's `revision`. */
+  count(omitted: number, running: number, remembered: Iterable<Work>, revision: number): number {
+    const turnStartedAt = this.#turnStartedAt();
+    if (turnStartedAt === undefined) return omitted;
+    const known = this.#known;
+    if (known?.revision === revision && known.turnStartedAt === turnStartedAt) return known.count;
+    let count = running;
+    for (const work of remembered) {
+      if (!work.child || !agentStreamSubagentEnded(work.state)) continue;
+      if (this.#pinned?.(work.id, work) ?? agentStreamSubagentPinned(work, turnStartedAt)) {
+        count += 1;
+      }
+    }
+    this.#known = { count, revision, turnStartedAt };
+    return count;
   }
 }

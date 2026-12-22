@@ -227,9 +227,11 @@ export class ClaudeSessionRecords {
   /** The child entries each result that lists children showed when it was last drawn
    *  (`#startedOf`), its newest `RECORDS_MAX`, so a change of one draws that result again. */
   readonly #startedDrawn = new Map<string, string>()
-  /** The session's rows of task notifications read before the child each is about was linked,
-   *  which name it now (`ClaudeSubagents`' `named`), by the row's uuid: each one's event goes out
-   *  again naming it once the follower has handed the events it read over (`caughtUp`). */
+  /** The session's rows of task notifications that name a child, by the row's uuid: one read
+   *  before that child was linked, which names it now (`ClaudeSubagents`' `named`), and one read
+   *  with it linked, which a restore of the transcript that read the row before these records did
+   *  drew naming none. Each one's event goes out again naming the child once the follower has
+   *  handed the events it read over (`caughtUp`), where the ring holds it naming another. */
   readonly #namedNotices = new Map<string, ClaudeNoticeRow>()
 
   constructor(options: ClaudeSessionRecordsOptions) {
@@ -577,9 +579,11 @@ export class ClaudeSessionRecords {
     const status = taskNotificationField(text, "status")
     const ended = status === undefined ? undefined : notifiedEnd(status)
     const waits = ended === "completed" && taskNotificationWaits(text)
-    if (ended !== undefined) {
-      const row = uuid === undefined ? undefined : { at, text, uuid }
-      this.#subagents.notified(toolCallId, task, ended, at, waits, row)
+    const row = uuid === undefined ? undefined : { at, text, uuid }
+    if (ended !== undefined) this.#subagents.notified(toolCallId, task, ended, at, waits, row)
+    if (row !== undefined && this.noticeChildren(text) !== undefined) {
+      rememberBoundedEntry(this.#namedNotices, row.uuid, row, RECORDS_MAX)
+      this.#schedule()
     }
     const job =
       toolCallId !== undefined && this.#jobs.has(toolCallId)

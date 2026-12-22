@@ -101,6 +101,49 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     ]);
   });
 
+  test("a worker subagent's own record between two of its runs this process saw start is no record of this process's", () => {
+    const live = new OmpLiveRuns();
+    const main = live.bind(() => undefined, 0);
+    const agent = { id: "Main", kind: "main" } as const;
+    const frame = (status: string, at: number) =>
+      main.frame(
+        { id: "H", parentToolCallId: "t1", sessionFile: "/s/S1/H.jsonl", status },
+        at,
+        "/s/S1.jsonl"
+      );
+    main.sessionStarted(agent, "S1", false);
+    main.toolStarted(agent, "S1", { toolCallId: "t1" });
+    frame("started", 5);
+    frame("completed", 10);
+    frame("started", 30);
+    frame("completed", 40);
+    const ran = (at: number) => live.source("S1").served().ran?.("H", at);
+    const seen = [ran(7), ran(20), ran(35)];
+    main.stop();
+    expect(seen).toEqual([true, false, true]);
+  });
+
+  test("the end frame of a subagent whose job a move cut, of no run this process saw start, makes none of its own records this process's", () => {
+    const live = new OmpLiveRuns();
+    const main = live.bind(() => undefined, 0);
+    const agent = { id: "Main", kind: "main" } as const;
+    main.sessionStarted(agent, "S1", false);
+    main.beforeSwitch(agent, "S1", false, 10, "/s/S1.jsonl");
+    const left = main.switched(agent, "S2", "resume");
+    if (left === undefined) throw new Error("the move to S2 cancelled nothing");
+    main.cut(left, [{ agentId: "H", id: "H", status: "cancelled" }]);
+    main.dropped("S1");
+    main.frame(
+      { id: "H", parentToolCallId: "t0", sessionFile: "/s/S1/H.jsonl", status: "completed" },
+      20,
+      "/s/S2.jsonl"
+    );
+    const source = live.source("S1");
+    const seen = [source.served().ran?.("H", 15), source.earlierEnd("H")?.end?.at];
+    main.stop();
+    expect(seen).toEqual([false, 20]);
+  });
+
   test("a bound subagent's own record is the process's own from the run it saw start until its binding stops, a record after that run's end, as its dispose's exit, included", () => {
     const live = new OmpLiveRuns();
     const main = live.bind(() => undefined, 0);

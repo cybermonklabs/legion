@@ -400,8 +400,11 @@ export class ClaudeSubagents {
 
   constructor(options: ClaudeSubagentsOptions) {
     this.#options = options
-    this.#forgotten = new ForgottenChildren(options.work, (id, child, state) =>
-      this.#entry(id, child, state),
+    this.#forgotten = new ForgottenChildren(
+      options.work,
+      (id, child, state) => this.#entry(id, child, state),
+      (id) =>
+        this.#directory === undefined ? undefined : join(this.#directory, `agent-${id}.jsonl`),
     )
   }
 
@@ -430,8 +433,7 @@ export class ClaudeSubagents {
   forget(id: string, child: ClaudeChild, pastLimit: boolean): void {
     child.follower?.stop()
     child.follower = undefined
-    if (this.#directory === undefined) return
-    this.#forgotten.forgot(id, child, pastLimit, join(this.#directory, `agent-${id}.jsonl`))
+    this.#forgotten.forgot(id, child, pastLimit)
   }
 
   /** A subagent call the session made at `at`, as the call `toolCallId` with `input`. */
@@ -602,15 +604,6 @@ export class ClaudeSubagents {
     }
   }
 
-  /** The file of the child `agentId` the session's work keeps or forgot past its limit; undefined
-   *  for any other id. */
-  #fileOf(agentId: string): string | undefined {
-    if (this.#options.work.facts(agentId) === undefined) return this.#forgotten.path(agentId)
-    return this.#directory === undefined
-      ? undefined
-      : join(this.#directory, `agent-${agentId}.jsonl`)
-  }
-
   /** The page of a subagent's own rows a cursor's body after `s:` names: `<agentId>` or
    *  `<agentId>:<end>`, of a child the work keeps or forgot past its limit; once the subagent has
    *  ended, a call of its own with no result has ended with it. Where each row of the page that
@@ -619,7 +612,7 @@ export class ClaudeSubagents {
   async page(sessionID: string, rest: string): Promise<AgentStreamHistoryPage | undefined> {
     const [agentId, endText, ...extra] = rest.split(":")
     const { publisher, work } = this.#options
-    const path = agentId === undefined ? undefined : this.#fileOf(agentId)
+    const path = agentId === undefined ? undefined : this.#forgotten.path(agentId)
     const end = endText === undefined ? undefined : Number(endText)
     if (
       agentId === undefined ||
@@ -666,7 +659,7 @@ export class ClaudeSubagents {
     uuid: string,
   ): Promise<{ readonly path: string; readonly line: FileLine } | undefined> {
     const child = this.#options.work.facts(agentId)
-    const path = this.#fileOf(agentId)
+    const path = this.#forgotten.path(agentId)
     if (path === undefined) return undefined
     const kept = child?.imageRows.line(uuid)
     if (kept !== undefined) return { line: kept, path }

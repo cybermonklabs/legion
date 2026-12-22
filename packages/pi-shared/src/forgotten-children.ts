@@ -20,30 +20,42 @@ export type StartedRow<Facts> = (
   state: AgentStreamSubagentState
 ) => AgentStreamStartedChild;
 
+/** The key of the own records of the child `id`, of the facts an adapter keeps of it; undefined
+ *  where it keeps none. */
+export type ChildPath<Facts> = (id: string, facts: Facts) => string | undefined;
+
 /**
- * The row the result of the call that started a child shows of it, from the session's work while
- * it keeps the child's facts, and once it forgot the child past its limit (`AgentWork`'s `forget`
- * with `pastLimit`), from the row and the key of its own records kept as it forgot it, the newest
- * `REMEMBERED`, as the work remembers forgotten ids: so that row keeps its title and last state,
- * live and after a reload, and its page stays reachable, once the work keeps no facts of it.
+ * The row the result of the call that started a child shows of it, and the key of its own records,
+ * from the session's work while it keeps the child's facts, and once it forgot the child past its
+ * limit (`AgentWork`'s `forget` with `pastLimit`), from the row and the key kept as it forgot it,
+ * the newest `REMEMBERED`, as the work remembers forgotten ids: so that row keeps its title and
+ * last state, live and after a reload, and its page stays reachable, once the work keeps no facts
+ * of it.
  */
 export class ForgottenChildren<Facts> {
   readonly #work: Pick<AgentWork<Facts>, "facts" | "state">;
   readonly #row: StartedRow<Facts>;
+  readonly #pathOf: ChildPath<Facts>;
   readonly #children = new Map<string, ForgottenChild>();
 
-  constructor(work: Pick<AgentWork<Facts>, "facts" | "state">, row: StartedRow<Facts>) {
+  constructor(
+    work: Pick<AgentWork<Facts>, "facts" | "state">,
+    row: StartedRow<Facts>,
+    pathOf: ChildPath<Facts>
+  ) {
     this.#work = work;
     this.#row = row;
+    this.#pathOf = pathOf;
   }
 
   /** The work forgot the child `id` of `facts`: past its limit (`pastLimit`), keeps it as the row
-   *  of its call shows it now, with `path`, the key of its own records; past the bound, lets go of
-   *  the one kept first. */
-  forgot(id: string, facts: Facts, pastLimit: boolean, path: string | undefined): void {
+   *  of its call shows it now, with the key of its own records; past the bound, lets go of the one
+   *  kept first. */
+  forgot(id: string, facts: Facts, pastLimit: boolean): void {
     const state = this.#work.state(id)?.state;
     if (!pastLimit || state === undefined) return;
     const started = this.#row(id, facts, state);
+    const path = this.#pathOf(id, facts);
     this.#children.delete(id);
     this.#children.set(id, path === undefined ? { started } : { path, started });
     if (this.#children.size <= REMEMBERED) return;
@@ -65,10 +77,11 @@ export class ForgottenChildren<Facts> {
       : { ...child.started, state };
   }
 
-  /** The key of the forgotten child `id`'s own records; undefined for one not kept or one that
-   *  keeps none. */
+  /** The key of the child `id`'s own records: from the work's facts while it keeps them, else as
+   *  it was kept; undefined for a child neither holds and one that keeps none. */
   path(id: string): string | undefined {
-    return this.#children.get(id)?.path;
+    const facts = this.#work.facts(id);
+    return facts === undefined ? this.#children.get(id)?.path : this.#pathOf(id, facts);
   }
 
   /** Lets go of every child kept, as a conversation's clear does. */

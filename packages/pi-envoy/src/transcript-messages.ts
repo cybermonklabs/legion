@@ -254,6 +254,63 @@ export function runtimeTranscriptOrder(
   return { entries, end: branch.length };
 }
 
+/** What a session's branch gained since the newest entry its live view drew (`transcriptGain`). */
+export type TranscriptGain =
+  | { readonly kind: "replace"; readonly branch: readonly unknown[] }
+  | {
+      readonly kind: "fill";
+      readonly branch: readonly unknown[];
+      /** The place on `branch` past the newest entry the view may draw now. */
+      readonly end: number;
+    }
+  | {
+      readonly kind: "append";
+      readonly branch: readonly unknown[];
+      readonly end: number;
+      /** The entries that follow the view's newest, up to `end`, in the order the runtime wrote
+       *  them. */
+      readonly entries: readonly unknown[];
+    };
+
+/**
+ * What `branch` gained since `previous`, the id of the newest entry the live view drew: nothing;
+ * a branch that replaces the view's conversation, one a move or a reset gave (`replace`); a branch
+ * the view holds none of (`fill`); or the entries that follow its newest, in the order the runtime
+ * wrote them, where `settled` says the branch grows no more (`runtimeTranscriptOrder`). The
+ * release takes a reply it retries off the branch after this reader may have read it, with a
+ * marker from the reply's parent (`discardedEntryId`): the reader goes on from that parent, the
+ * marker drawing the reply where it was.
+ */
+export function transcriptGain(
+  branch: readonly unknown[],
+  previous: string | undefined,
+  settled: boolean
+): TranscriptGain | undefined {
+  if (transcriptEntryId(branch.at(-1)) === previous) return undefined;
+  const read =
+    previous === undefined
+      ? -1
+      : branch.findLastIndex((entry) => transcriptEntryId(entry) === previous);
+  const dropped =
+    read === -1 && previous !== undefined
+      ? branch.findLastIndex((entry) => discardedEntryId(entry) === previous)
+      : -1;
+  const from = dropped === -1 ? read : dropped - 1;
+  let replace = previous !== undefined && from === -1;
+  for (let index = from + 1; !replace && index < branch.length; index += 1) {
+    replace = fields(branch[index])?.type === "reset_boundary";
+  }
+  if (replace) return { branch, kind: "replace" };
+  const order = runtimeTranscriptOrder(branch, from + 1, settled);
+  const end = order?.end ?? branch.length;
+  if (from === -1) return { branch, end, kind: "fill" };
+  const entries: unknown[] = [];
+  for (let index = from + 1; index < end; index += 1) {
+    entries.push(order === undefined ? branch[index] : order.entries[index - from - 1]);
+  }
+  return { branch, end, entries, kind: "append" };
+}
+
 /** Visible Envoy cards use their existing sender and Dispatch message deduplication path. */
 function isDisplayedEnvoyCard(message: Record<string, unknown>): boolean {
   return message.customType === "envoy-message" && message.display === true;

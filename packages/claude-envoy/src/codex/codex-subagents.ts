@@ -162,11 +162,13 @@ export class CodexSubagents implements CodexCallWork {
     this.#mint = options.mint ?? (() => undefined)
     this.#work = new AgentWork<Child>({
       ...(options.callsMoved !== undefined && { callsMoved: options.callsMoved }),
-      forget: (id, facts, pastLimit) => this.#forgotten.forgot(id, facts, pastLimit, facts.path),
+      forget: (id, facts, pastLimit) => this.#forgotten.forgot(id, facts, pastLimit),
       turnStartedAt: options.turnStartedAt,
     })
-    this.#forgotten = new ForgottenChildren(this.#work, (id, facts, state) =>
-      this.#entry(id, facts, state),
+    this.#forgotten = new ForgottenChildren(
+      this.#work,
+      (id, facts, state) => this.#entry(id, facts, state),
+      (_id, facts) => facts.path,
     )
     this.#work.processGone(since - 1)
   }
@@ -183,7 +185,7 @@ export class CodexSubagents implements CodexCallWork {
   /** The rollout of the child `thread` that is followed, once one is, also once the work forgot
    *  the child past its limit. */
   path(thread: string): string | undefined {
-    return this.#work.facts(thread)?.path ?? this.#forgotten.path(thread)
+    return this.#forgotten.path(thread)
   }
 
   /** Keeps where the row `key` of the child `thread`'s rollout that holds a picture is, as its

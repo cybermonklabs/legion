@@ -43,12 +43,15 @@ export class OmpTurns {
 
   /**
    * Reads the entry `raw`, the session's next: whether it started a turn. An entry behind a
-   * compaction's cut (`cold`) keeps in memory only its type and, for a message, its role and,
-   * while small, its stop reason and tool name (`session/cold-entries.ts:65-100` at the pinned
-   * release); every other field, a custom message's `startedTurn` among them, is an accessor that
-   * reads it back from the session's store (`:482-490`), so a custom message behind the cut costs
-   * one read of its `startedTurn`, and a reply is read by its stop alone: one that stopped to run
-   * its calls (`toolUse`) goes on, and one with any other stop ended its run.
+   * compaction's cut (`cold`) keeps in memory its type and, for a message, its role and, while
+   * small, its stop reason, tool name and error flag, and for a custom entry the release keeps
+   * whole, a tool's start or a person's to-do edit its `customType` (`session/cold-entries.ts:
+   * 67-107`, `session/cold-entry-policy.ts:101-134` at the pinned release); every other field is
+   * an accessor that reads it back from the session's store, so a custom message behind the cut
+   * costs one read of its `startedTurn`, a custom entry of the release's own that goes cold whole,
+   * a `session_exit` among them, one read of its `customType`, and a `yield` result one read of
+   * its details. A reply is read by its stop alone: one that stopped to run its calls (`toolUse`)
+   * goes on, and one with any other stop ended its run.
    */
   note(raw: unknown, cold = false): boolean {
     const entry = fields(raw);

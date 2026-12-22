@@ -7,11 +7,13 @@ const ENDS_KEPT = 8;
 
 /** Whether work is the process serving the session's own, which it saw start: `ids` are the
  *  children whose own records started it, root first, with its own id for a child, which `child`
- *  names too, and `rootCall` the session's call it hangs under (`AgentWork.takeUp`). */
+ *  names too, `rootCall` the session's call it hangs under (`AgentWork.takeUp`), and `at` when it
+ *  started, by the record that named it, where that has a time. */
 export type AgentWorkOwned = (
   ids: readonly string[],
   rootCall: string | undefined,
-  child?: string
+  child?: string,
+  at?: number
 ) => boolean;
 
 /** The times the process serving a session served it, which tell its own records from those of
@@ -223,14 +225,15 @@ export class ProcessEnds {
     return exit ?? Math.max(at, this.#newestUpTo(place.after) ?? at);
   }
 
-  /** Whether `owned` says `work` is the serving process's own, asked of its scope and own id and
-   *  of the session's call its work hangs under. */
+  /** Whether `owned` says `work` is the serving process's own, asked of its scope and own id, of
+   *  the session's call its work hangs under and of when the record that named it was dated. */
   owns(work: Work, owned: AgentWorkOwned): boolean {
     const root = work.scope[0];
     return owned(
       work.child ? [...work.scope, work.id] : work.scope,
       root === undefined ? work.toolCallId : this.#rootCall(root),
-      work.child ? work.id : undefined
+      work.child ? work.id : undefined,
+      work.namedAt ?? work.startedAt
     );
   }
 

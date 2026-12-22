@@ -1888,6 +1888,14 @@ test("Claude Code 2.1.311's notice at a resume that a background subagent didn't
   const reloaded = running(undefined, RESTART_SESSION, options)
   try {
     await reloaded.control(RESTART_SESSION, watchRequest)
+    // The reloaded runner links the subagent once it reads its file, after the transcript, and
+    // sends the notice's event again then, naming it: a replay before that draws the notice
+    // unnamed, as the frame that follows it names it.
+    await waitFor(
+      async () =>
+        subagentsOf(reloaded.frames(RESTART_SESSION)).some(({ id }) => id === RESTART_STOPPED),
+      "the subagent linked",
+    )
     const replay = await replayNaming(reloaded, "_INBOX.reloaded-notice", RESTART_SESSION)
     expect(eventFrame(replay.frames, id)).toMatchObject(shown)
     const asPrompt = replay.frames.some(
@@ -1897,6 +1905,44 @@ test("Claude Code 2.1.311's notice at a resume that a background subagent didn't
     for (const hidden of [output, note]) {
       expect(JSON.stringify(eventFrame(replay.frames, id))).not.toContain(hidden)
     }
+  } finally {
+    reloaded.runner.stop()
+    reloaded.mod.close()
+  }
+})
+
+// A viewer's watch restores the transcript at once, while the session's records read it on their
+// own follower: here that follower finds the transcript only once the restore has read the
+// notice, so the records link the subagent the notice names (its call's result row, before the
+// notice) after the restore drew the notice naming none.
+test("Claude Code 2.1.311's notice at a resume that a restore draws before the session's records link the subagent it names is drawn naming that subagent once they do", async () => {
+  const { afterNotice, noticeRow, options, transcript } = await resumedSession()
+  await appendFile(transcript, jsonl(afterNotice))
+  const id = noticeRow["uuid"]
+  const held = Promise.withResolvers<void>()
+  const reloaded = running(undefined, RESTART_SESSION, {
+    transcript: {
+      ...options.transcript,
+      discover: async () => {
+        await held.promise
+        return transcript
+      },
+    },
+  })
+  try {
+    await reloaded.control(RESTART_SESSION, watchRequest)
+    const restored = await replayNaming(reloaded, "_INBOX.notice-restored", RESTART_SESSION)
+    held.resolve()
+    await waitFor(
+      async () =>
+        subagentsOf(reloaded.frames(RESTART_SESSION)).some(({ id }) => id === RESTART_STOPPED),
+      "the subagent linked",
+    )
+    const linked = await replayNaming(reloaded, "_INBOX.notice-linked", RESTART_SESSION)
+    expect([
+      eventFrame(restored.frames, id)?.subagentIds,
+      eventFrame(linked.frames, id)?.subagentIds,
+    ]).toEqual([undefined, [RESTART_STOPPED]])
   } finally {
     reloaded.runner.stop()
     reloaded.mod.close()

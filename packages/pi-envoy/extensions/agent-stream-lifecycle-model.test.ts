@@ -3371,6 +3371,15 @@ const SHAPES: readonly (readonly [string, readonly Event[]])[] = [
       row({ job: "bg_1", k: "settle" }),
     ],
   ],
+  [
+    "a child never launched waits through a held reply after a switch to a session whose own child of its name was never launched",
+    [
+      row({ foreground: false, k: "spawn", names: ["B"] }),
+      row({ k: "switch", update: false }),
+      row({ foreground: false, k: "spawn", names: ["B"] }),
+      row({ k: "reply", retry: "held" }),
+    ],
+  ],
 ];
 
 describe("Oh My Pi's subagent lifecycle, at the shortest sequences of another process, a late exit and a retried reply", () => {

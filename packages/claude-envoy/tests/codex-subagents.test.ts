@@ -958,9 +958,47 @@ function collabCall(id: string, tool: string, thread: string, state: unknown, at
   ]
 }
 
-/** A subagent's start, a later task to it, and the parent's records of each of its two turns'
- *  ends, at `T` + 1 000 and + 3 000, as each form writes them in the parent's rollout: the spawn
- *  call and the call that hands the later task, with their lines in the parent's order. */
+/** The lines of a task tool's `send_message_to_thread` call `id` to the task `thread` at `at`, as
+ *  the terminal's rollout records them: the call, its `McpToolCall` record and its output. */
+function messageCall(id: string, thread: string, at: number): readonly string[] {
+  const args = { prompt: "Count the words too.", threadId: thread }
+  const answer = JSON.stringify({ threadId: thread })
+  return [
+    line(at, "response_item", {
+      arguments: JSON.stringify(args),
+      call_id: id,
+      id: `fc_${id}`,
+      name: "send_message_to_thread",
+      namespace: "mcp__codex_tui",
+      type: "function_call",
+    }),
+    line(at, "event_msg", {
+      completed_at_ms: at,
+      item: {
+        arguments: args,
+        id,
+        result: { content: [{ text: answer, type: "text" }], isError: false },
+        server: "codex_tui",
+        status: "completed",
+        tool: "send_message_to_thread",
+        type: "McpToolCall",
+      },
+      started_at_ms: at,
+      type: "item_completed",
+    }),
+    line(at, "response_item", {
+      call_id: id,
+      id: `fco_${id}`,
+      output: [{ text: answer, type: "input_text" }],
+      type: "function_call_output",
+    }),
+  ]
+}
+
+/** A subagent's start and a later task to it at `T` + 2 000, as each form writes them in the
+ *  parent's rollout, with the parent's records of each of its two turns' ends, at `T` + 1 000 and
+ *  + 3 000, where the form writes any: the spawn call and the call that hands the later task, with
+ *  their lines in the parent's order. */
 const laterTasks = [
   [
     "a V2 followup_task",
@@ -997,13 +1035,26 @@ const laterTasks = [
       }
     },
   ],
+  [
+    "a task tool's send_message_to_thread",
+    () => {
+      const spawn = startingCalls[2]?.[1](0, threadOf(0), T)
+      if (spawn === undefined) throw new Error("no create_thread form")
+      return {
+        later: "call_message_0",
+        lines: [...spawn.lines, ...messageCall("call_message_0", threadOf(0), T + 2_000)],
+        spawn: spawn.call,
+      }
+    },
+  ],
 ] as const
 
 // A process that reads the rollout again, `codex resume` (records all written before it began)
 // or the same Codex process after a plugin restart (records written since), reads the parent's
-// rollout whole before a subagent's own: the parent's record that the subagent's turn completed
-// says it ran, so the spawn keeps the end of its run and the later task's run is the run of the
-// call that handed it, as live.
+// rollout whole before a subagent's own, so the later task's call comes before any record of the
+// run it follows: the call takes the subagent's next run once its own rollout gives the end of the
+// run before, so the spawn keeps the end of its run and the later task's run is the run of the
+// call that handed it, as live, whether or not a record of the parent's says that run ended.
 const rereads = laterTasks.flatMap(([form, written]) => [
   [form, "after a codex resume", T + 60_000, written] as const,
   [form, "after a re-read in the same Codex process", T, written] as const,

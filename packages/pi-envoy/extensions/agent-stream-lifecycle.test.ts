@@ -4826,9 +4826,11 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
   });
 
   /** The worker child W of the session's `task` call T, whose first run ended, and whose wake's
-   *  run started W.H in the background, as W's own file records it, with W.H's own file. The
+   *  run started W.H in the background, as W's own file records it: W's own file and W.H's. The
    *  host's list holds none of their jobs, as past its retention once a move away came. */
-  async function wokenWorker(host: Host): Promise<Journal> {
+  async function wokenWorker(
+    host: Host
+  ): Promise<{ readonly worker: Journal; readonly own: Journal }> {
     await spawn(host, "T", ["W"], false);
     const worker = workerFile(host, "W");
     const made = Date.now() - 1_000;
@@ -4871,7 +4873,7 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       type: "message",
     });
     await viewUntil(host, "W.H running", (at) => stateOf(at, "W.H") === "running");
-    return own;
+    return { own, worker };
   }
 
   // The release registers a wake as a job of the session (`task/executor.ts:3553-3581` at the
@@ -4907,7 +4909,7 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     try {
       await host.main.hook("session_start");
       await replay(host);
-      const own = await wokenWorker(host);
+      const { own } = await wokenWorker(host);
       await resume(host, "ses_lc_wwake_end2");
       const replied = await past(Date.now());
       own.add(
@@ -4962,6 +4964,46 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     }
     expect(seen).toBe("incomplete");
   });
+
+  /** An irc message that starts a turn of W's own: a wake. */
+  const wake = { content: "Again", customType: "irc:incoming", display: true, startedTurn: true };
+
+  // The move's cancel ends the wake's run of W, whose end frame the release sends then; another
+  // process that takes the session up meanwhile runs W again, which starts W.H2 there, and is
+  // killed with no exit. This process saw that run start nowhere, though it may wake W again.
+  test.each([
+    ["", "else", false],
+    [", though this process wakes that child again before it comes back", "again", true],
+  ] as const)(
+    "back on a session after `/resume` away past the list's retention, the work another process's run of a worker child started while the host was away ends at the take-up%s, while the work of the wake's run this process saw runs on",
+    async (_case, name, wakesAgain) => {
+      const host = await omp(`worker-wake-${name}`, `ses_lc_wwake_${name}1`);
+      let seen: unknown;
+      try {
+        await host.main.hook("session_start");
+        await replay(host);
+        const { worker } = await wokenWorker(host);
+        await resume(host, `ses_lc_wwake_${name}2`);
+        lifecycle(host, "W", "aborted", "T");
+        worker.add({ ...wake, type: "custom_message" }, await past(Date.now()));
+        recordCall(worker, "n3", "task", {
+          async: { jobId: "W.H2", state: "running", type: "task" },
+          progress: [{ assignment: "Sleep", id: "W.H2", status: "running" }],
+          results: [],
+        });
+        if (wakesAgain) {
+          worker.add({ ...wake, type: "custom_message" }, await past(Date.now()));
+          lifecycle(host, "W", "started", "T");
+        }
+        await resume(host, `ses_lc_wwake_${name}1`);
+        const back = await viewUntil(host, "W.H2 read", (at) => stateOf(at, "W.H2") !== "absent");
+        seen = [stateOf(back, "W.H"), stateOf(back, "W.H2")];
+      } finally {
+        await stop(host);
+      }
+      expect(seen).toEqual(["running", "incomplete"]);
+    }
+  );
 
   test("a same-file reload in the other session keeps a never-launched child of the first ended at the move's cut, though a child of its name starts there", async () => {
     const host = await omp("reload-other", "ses_lc_reload_other1");

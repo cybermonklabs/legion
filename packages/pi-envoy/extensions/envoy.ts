@@ -323,7 +323,8 @@ import {
   replaySnapshot,
 } from "../src/missed-messages";
 import type { OmpLiveLeft } from "../src/omp-live-binding";
-import { OmpLiveRuns, TASK_SUBAGENT_LIFECYCLE } from "../src/omp-live-runs";
+import { TASK_SUBAGENT_LIFECYCLE } from "../src/omp-live-frames";
+import { OmpLiveRuns } from "../src/omp-live-runs";
 import { watchChildSession } from "../src/omp-session-file";
 import { entryTime } from "../src/omp-turn-rules";
 import { opensAsk } from "../src/opens-ask";
@@ -364,13 +365,11 @@ import {
   transcriptBranchDecision,
   transcriptBranchId,
   transcriptBranchLeaf,
-  transcriptBranchMoved,
   transcriptHistoryStart,
   transcriptMayHaveHistory,
 } from "../src/transcript-branch";
 import {
   DISPATCH_FIRST_ENTRY,
-  discardedEntryId,
   isControllerStartTurn,
   journalMessageFingerprint,
   journalUserTurn,
@@ -382,8 +381,9 @@ import {
   ordinaryStreamMessage,
   RUNTIME_CONTEXT_ENTRY,
   retriedReplyEvents,
-  runtimeTranscriptOrder,
+  type TranscriptGain,
   transcriptEntryId,
+  transcriptGain,
   transcriptMessage,
   transcriptMessages,
   USER_TURN_ORIGIN_ENTRY,
@@ -4915,34 +4915,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  /** What the branch of a session gained since its ring's newest entry (`streamGain`). */
-  type StreamGain =
-    | { readonly kind: "replace"; readonly branch: readonly unknown[] }
-    | {
-        readonly kind: "fill" | "append";
-        readonly branch: readonly unknown[];
-        /** The place on `branch` past the newest entry the ring may draw now. */
-        readonly end: number;
-        /** The entries that follow the ring's newest, up to `end`, in the order the runtime wrote
-         *  them; none for `fill`. */
-        readonly entries: readonly unknown[];
-      };
-
-  /**
-   * What the branch of `session`, as `readBranch` reads it, gained since the ring's newest entry
-   * (`agentStreamTip`): nothing; a branch that replaces the ring's conversation, one a move or a
-   * reset gave (`replace`); a branch the ring holds none of (`fill`); or the entries that follow
-   * the ring's newest, in the order the runtime wrote them (`append`). The release takes a reply it
-   * retries off the branch after this reader may have read it, with a marker from the reply's
-   * parent (`discardedEntryId`): the reader goes on from that parent, the marker drawing the reply
-   * where it was.
-   */
+  /** What the branch of `session`, as `readBranch` reads it, gained since the ring's newest entry
+   *  (`agentStreamTip`, `transcriptGain`), while the host serves that session; nothing where the
+   *  session's leaf is that entry still. */
   const streamGain = (
     session: string,
     context: SessionContext,
     readBranch: () => readonly unknown[],
     settled: boolean
-  ): StreamGain | undefined => {
+  ): TranscriptGain | undefined => {
     if (sessionID === "" || session === "" || context.sessionManager.getSessionId() !== session) {
       return undefined;
     }
@@ -4950,60 +4931,30 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (previous !== undefined && previous === context.sessionManager.getLeafId?.()) {
       return undefined;
     }
-    const branch = readBranch();
-    if (transcriptEntryId(branch.at(-1)) === previous) return undefined;
-    const read =
-      previous === undefined
-        ? -1
-        : branch.findLastIndex((entry) => transcriptEntryId(entry) === previous);
-    const dropped =
-      read === -1 && previous !== undefined
-        ? branch.findLastIndex((entry) => discardedEntryId(entry) === previous)
-        : -1;
-    const from = dropped === -1 ? read : dropped - 1;
-    let replace = previous !== undefined && from === -1;
-    for (let index = from + 1; !replace && index < branch.length; index += 1) {
-      const entry = branch[index];
-      replace =
-        entry !== null &&
-        typeof entry === "object" &&
-        "type" in entry &&
-        entry.type === "reset_boundary";
-    }
-    if (replace) return { branch, kind: "replace" };
-    const order = runtimeTranscriptOrder(branch, from + 1, settled);
-    const end = order?.end ?? branch.length;
-    if (from === -1) return { branch, end, entries: [], kind: "fill" };
-    const entries: unknown[] = [];
-    for (let index = from + 1; index < end; index += 1) {
-      entries.push(order === undefined ? branch[index] : order.entries[index - from - 1]);
-    }
-    return { branch, end, entries, kind: "append" };
+    return transcriptGain(readBranch(), previous, settled);
   };
 
   /**
    * Draws what the branch of `session` gained (`streamGain`). A branch that replaces the
-   * conversation rebuilds the ring, also where the reads of the session's leaf took the branch as
-   * going on from the leaf they read last while the ring's newest entry is not on it, as a move
-   * another process made while the host was away leaves it; a branch the ring holds none of
-   * restores the tool records and is drawn whole; the entries that follow the ring's newest go to
-   * the tool records, unless `readTools` says those took them already, and to the ring.
+   * conversation rebuilds the ring; a branch the ring holds none of restores the tool records and
+   * is drawn whole; the entries that follow the ring's newest go to the tool records, unless
+   * `readTools` says those took them already, and to the ring. The leaf the ring's branch was
+   * last read at moves with its newest entry, so a later read of the branch that the ring's
+   * newest is not on, as a move another process made while the host was away leaves it, rebuilds
+   * the ring.
    */
   const drawStreamGain = (
     session: string,
     context: SessionContext,
-    gain: StreamGain,
+    gain: TranscriptGain,
     readTools = true
   ): void => {
     if (gain.kind === "replace") {
-      const known = {
+      refreshAgentStreamBranch(session, context, {
         branch: gain.branch,
         entries: context.sessionManager.getEntries(),
         live: liveContext(gain.branch),
-      };
-      if (!refreshAgentStreamBranch(session, context, known)) {
-        restoreAgentStream(session, context, transcriptBranchMoved(gain.branch), known);
-      }
+      });
       return;
     }
     const stream = agentStreamOf(session);
@@ -5079,8 +5030,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     endAgentStreamTurns(stream, session, false);
     const inspected = transcriptEntryId(branch[end - 1]);
-    if (inspected === undefined) agentStreamTip.delete(stream);
-    else agentStreamTip.set(stream, inspected);
+    if (inspected === undefined) {
+      agentStreamTip.delete(stream);
+    } else {
+      agentStreamTip.set(stream, inspected);
+      const position = restoredAgentStreams.get(session);
+      if (position !== undefined) position.leaf = inspected;
+    }
     publishAgentStreamTools(session);
   };
 

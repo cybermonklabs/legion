@@ -170,6 +170,14 @@ export function jobRecord(raw: unknown): JobRecord | undefined {
   return result === undefined ? undefined : resultRecord(result);
 }
 
+/** The job snapshots `record` carries: an `async-result` message's, and a `wait` result's. */
+export function recordSnapshots(record: WorkRecord | JobRecord): unknown {
+  if (record.kind === "jobs") return record.jobs;
+  return record.kind === "call" && record.toolName === "wait"
+    ? fields(record.details)?.jobs
+    : undefined;
+}
+
 /** What a reader keeps of each child its records name beyond the child's state (`AgentWork`):
  *  what dates the events of the records that follow. */
 export interface ChildTimes {
@@ -314,7 +322,7 @@ export function noteWork<T extends ChildTimes>(
     return false;
   }
   if (record.kind === "jobs") {
-    noteSnapshots(work, record.jobs, record.at, keeper);
+    noteSnapshots(work, recordSnapshots(record), record.at, keeper);
     return false;
   }
   if (record.kind === "listed") {
@@ -357,9 +365,7 @@ export function noteWork<T extends ChildTimes>(
     named !== undefined &&
     named.state !== "running" &&
     work.ended(named.job, { at: record.at, state: named.state });
-  if (record.toolName === "wait") {
-    noteSnapshots(work, fields(record.details)?.jobs, record.at, keeper);
-  }
+  noteSnapshots(work, recordSnapshots(record), record.at, keeper);
   return started || ended;
 }
 
@@ -821,9 +827,7 @@ export class BranchCalls<T extends ChildTimes> {
    *  background `task` call's result names, until a job snapshot or a result lists its end. */
   #track(record: JobRecord): void {
     if (this.#scope === undefined || record.kind === "exit") return;
-    const details = record.kind === "call" ? fields(record.details) : undefined;
-    const snapshots =
-      record.kind === "jobs" ? record.jobs : record.toolName === "wait" ? details?.jobs : undefined;
+    const snapshots = recordSnapshots(record);
     for (const item of Array.isArray(snapshots) ? snapshots : []) {
       const job = fields(item);
       if (job === undefined || jobStateIn(job.status) === "running") continue;
@@ -836,7 +840,8 @@ export class BranchCalls<T extends ChildTimes> {
     if (named === undefined) return;
     const ids = [named.job];
     if (record.toolName === "task") {
-      for (const item of Array.isArray(details?.progress) ? details.progress : []) {
+      const progress = fields(record.details)?.progress;
+      for (const item of Array.isArray(progress) ? progress : []) {
         const id = text(fields(item)?.id);
         if (id !== undefined) ids.push(id);
       }

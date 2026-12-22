@@ -5,6 +5,7 @@ import {
 } from "@legion/contracts/agent-stream-tools";
 import { REMEMBERED } from "./agent-work-remembered";
 import { openCount, type Work } from "./agent-work-state";
+import { rememberBoundedEntry } from "./bounded-set";
 
 /** The work one call started. */
 export interface CallWork {
@@ -181,5 +182,43 @@ export class CallsWork {
       newest = Math.max(newest ?? ended, ended);
     }
     return newest;
+  }
+}
+
+/** How many such calls are kept for one child: one per message would grow for good. */
+const RESUMES_KEPT = 8;
+
+/**
+ * The calls that sent a child a message that runs it again, by the child, oldest first, read
+ * before the child's own records gave an end of the run before (`AgentWork.resumed`): the first
+ * one dated at or after an end those records give takes the child's next run then, as live it
+ * took it at once, and one dated before that end sent its message to the run that end ended.
+ */
+export class PendingResumes {
+  readonly #byChild = new Map<string, { readonly toolCallId: string; readonly at: number }[]>();
+
+  /** The call `toolCallId` sent the child `id` such a message at `at`. */
+  keep(id: string, toolCallId: string, at: number): void {
+    const kept = [...(this.#byChild.get(id) ?? []), { at, toolCallId }];
+    rememberBoundedEntry(this.#byChild, id, kept.slice(-RESUMES_KEPT), REMEMBERED);
+  }
+
+  /** The child `id`'s records ended a run of it at `at`: the call kept that takes its next run,
+   *  where one does, with each kept before it let go of. */
+  take(
+    id: string,
+    at: number | undefined
+  ): { readonly toolCallId: string; readonly at: number } | undefined {
+    const kept = this.#byChild.get(id);
+    if (kept === undefined || at === undefined) return undefined;
+    const next = kept.findIndex((resume) => resume.at >= at);
+    const rest = next === -1 ? [] : kept.slice(next + 1);
+    if (rest.length > 0) this.#byChild.set(id, rest);
+    else this.#byChild.delete(id);
+    return kept[next];
+  }
+
+  clear(): void {
+    this.#byChild.clear();
   }
 }

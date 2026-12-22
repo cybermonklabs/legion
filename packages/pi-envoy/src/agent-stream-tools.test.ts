@@ -2564,6 +2564,65 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(await pageCalls(publisher, "Filed")).toEqual(["completed"]);
   });
 
+  /** A background `task` call's result written as it spawned the child `id`, `pending`, and the
+   *  branch whose restore starts past a compaction's cut after it. */
+  const spawnedBehindCut = (id: string) => {
+    const spawned = toolResult(TASK, "task", 1_050, {
+      async: { jobId: id, state: "running", type: "task" },
+      progress: [{ assignment: id, id, status: "pending" }],
+    });
+    const branch = [
+      journal(assistantCall(TASK, "task", "Delegating", 1_000)),
+      journal(spawned),
+      journal({ content: [{ text: "Later", type: "text" }], role: "user", timestamp: 3_000 }),
+    ];
+    return { branch, spawned };
+  };
+
+  test("after a restart past a compaction's cut, a move back whose list gives a background child behind the cut as cancelled draws its call again, the child incomplete", () => {
+    const root = scratch();
+    mkdirSync(path.join(root, "session"));
+    const { branch, spawned } = spawnedBehindCut("Kid");
+    const { tools } = session(branch, path.join(root, "session.jsonl"));
+    tools.restore(branch, 2, [{ agentId: "Kid", id: "Kid", status: "running" }]);
+    const states = () => {
+      const view = tools.describer.result(spawned, spawned.content)?.view;
+      return view?.kind === "subagent" ? view.started?.map(({ state }) => state) : undefined;
+    };
+    const running = states();
+    tools.takeRedraws();
+    tools.moveBack(branch, branch, [], [{ agentId: "Kid", id: "Kid", status: "cancelled" }]);
+    expect([running, tools.takeRedraws(), states()]).toEqual([["running"], [TASK], ["incomplete"]]);
+  });
+
+  test("after a restart past a compaction's cut, the page of a background child behind the cut that the take-up ended reads the job its own call started ended, as its row reads the child", async () => {
+    const root = scratch();
+    mkdirSync(path.join(root, "session"));
+    writeFileSync(
+      path.join(root, "session", "Filed.jsonl"),
+      `${JSON.stringify({ id: "Filed", timestamp: new Date(1_060).toISOString(), type: "session" })}\n${fileLines(
+        [
+          journal(assistantCall("b1", "bash", "Sleeping", 1_100)),
+          journal(toolResult("b1", "bash", 1_110, { async: { jobId: "bg_1", state: "running" } })),
+        ]
+      )}`
+    );
+    const { branch, spawned } = spawnedBehindCut("Filed");
+    const { publisher, tools } = session(branch, path.join(root, "session.jsonl"));
+    tools.restore(branch, 2, []);
+    const started = () => {
+      const view = tools.describer.result(spawned, spawned.content)?.view;
+      return view?.kind === "subagent" ? view.started?.[0] : undefined;
+    };
+    const row = await until("the child's own file read", () =>
+      started()?.transcript === undefined ? undefined : started()
+    );
+    expect([row?.state, await pageCalls(publisher, "Filed")]).toEqual([
+      "incomplete",
+      ["incomplete"],
+    ]);
+  });
+
   test("a task call whose every child the session forgot reads its own job's end", () => {
     const children = (call: string, count: number) =>
       Array.from({ length: count }, (_, index) => ({ id: `${call}-${index}`, status: "running" }));

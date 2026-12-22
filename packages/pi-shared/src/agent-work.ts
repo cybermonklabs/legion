@@ -3,10 +3,9 @@ import {
   type AgentStreamSubagentState,
   type AgentStreamToolStatus,
   agentStreamSubagentEnded,
-  agentStreamSubagentPinned,
   agentStreamSubagentToEvict,
 } from "@legion/contracts/agent-stream-tools";
-import { CallsWork, runningIn } from "./agent-work-calls";
+import { CallsWork, PendingResumes, runningIn } from "./agent-work-calls";
 import { WorkEndings } from "./agent-work-endings";
 import {
   type AgentWorkOwned,
@@ -14,7 +13,13 @@ import {
   type ProcessBoundary,
   ProcessEnds,
 } from "./agent-work-ends";
-import { OmittedByScope, RememberedWork, readableScopes } from "./agent-work-remembered";
+import {
+  OmittedByScope,
+  PinnedOmitted,
+  type PinnedTest,
+  RememberedWork,
+  readableScopes,
+} from "./agent-work-remembered";
 import {
   type AgentWorkEnd,
   type AgentWorkState,
@@ -69,10 +74,7 @@ export interface AgentWorkOptions<T> {
    *  leave the frame; by default, where its end has no known time or that turn took it
    *  (`agentStreamSubagentPinned`). The frame's answer for a child changes only with the turn
    *  (`turnStartedAt`) or the child. */
-  readonly pinned?: (
-    id: string,
-    child: { readonly endedAt?: number | undefined; readonly state: AgentStreamSubagentState }
-  ) => boolean;
+  readonly pinned?: PinnedTest;
 }
 
 /**
@@ -124,19 +126,16 @@ export class AgentWork<T> {
   /** `openScopes` as worked out at `revision`, so a pass that finds the work unchanged walks none
    *  of it. */
   #openScopes: { readonly revision: number; readonly scopes: ReadonlySet<string> } | undefined;
-  readonly #turnStartedAt: () => number | undefined;
-  readonly #pinned: AgentWorkOptions<T>["pinned"];
-  /** `omitted` as worked out at `revision` for a turn that started at `turnStartedAt`. */
-  #pinnedOmitted:
-    | { readonly revision: number; readonly turnStartedAt: number; readonly count: number }
-    | undefined;
+  /** How many of the children forgotten a `subagents` frame still pins (`omitted`). */
+  readonly #pinnedOmitted: PinnedOmitted;
+  /** The calls whose message to a child waits for the end of its run before (`resumed`). */
+  readonly #resumes = new PendingResumes();
 
   constructor(options: AgentWorkOptions<T>) {
     this.#limit = options.limit ?? AGENT_STREAM_TOOL_LIMITS.subagents;
     this.#forget = options.forget;
     this.#callsMoved = options.callsMoved;
-    this.#turnStartedAt = options.turnStartedAt;
-    this.#pinned = options.pinned;
+    this.#pinnedOmitted = new PinnedOmitted(options.turnStartedAt, options.pinned);
     this.#ends = new ProcessEnds(
       options.served ?? (() => undefined),
       (id) => this.#work(id)?.toolCallId,
@@ -358,6 +357,8 @@ export class AgentWork<T> {
     this.#end(work, end.state, at, end.message, true);
     if (work.child) this.#endOwned(id, end.state, at);
     if (boundary !== undefined && work.again !== true) this.#endings.reapedAt(id, boundary, at);
+    const resume = work.child ? this.#resumes.take(id, at) : undefined;
+    if (resume !== undefined) this.resumed(id, resume.toolCallId, resume.at);
     this.#report();
     return true;
   }
@@ -412,7 +413,7 @@ export class AgentWork<T> {
     if (work.endedAt !== undefined && work.endedAt < at) return false;
     work.startedAt = at;
     work.again = true;
-    this.#takeLaterCancel(work, at);
+    this.#endings.takeLaterCancel(work, at);
     this.#revision += 1;
     this.#report();
     return true;
@@ -476,27 +477,29 @@ export class AgentWork<T> {
   }
 
   /**
-   * The call `toolCallId` sends the ended child `id` a message that runs it again, from `at`, as
-   * Claude Code's `SendMessage` resumes a finished background agent: the child's next run is that
-   * call's work, and its start is `at`, the start of that run. The call that ran it before keeps
-   * the end that run had, and the child runs under the new call by `running`'s rules, so a record
-   * of an ended process does not run it. Whether it moved: false for an id that is no child the
-   * module knows, a child with no end, one the call already runs, older news, and a child whose
-   * one end is a process's that came before any record said it ran: no run of it had an end for
-   * the call before to keep, so a later record of that run still reaches that call (`ends`).
+   * The call `toolCallId` sends the child `id` a message that runs it again, from `at`, as
+   * Claude Code's `SendMessage` resumes a finished background agent: once the child has an end,
+   * the child's next run is that call's work, and its start is `at`, the start of that run. The
+   * call that ran it before keeps the end that run had, and the child runs under the new call by
+   * `running`'s rules, so a record of an ended process does not run it. A message to a child with
+   * no end yet, or whose one end is a process's that came before any record said it ran, waits
+   * for the end its own records give the run before, read later as a reader reads a parent's
+   * records before a child's, which reaches the call before: where that end is dated at or before
+   * the message, the message's call takes the next run then (`PendingResumes`). Whether it moved:
+   * false for an id that is no child the module knows, one the call already runs, older news, and
+   * a message that waits.
    */
   resumed(id: string, toolCallId: string, at?: number): boolean {
     const work = this.#work(id);
+    if (work?.child !== true || work.toolCallId === toolCallId || older(work, at)) return false;
     if (
-      work?.child !== true ||
-      work.toolCallId === toolCallId ||
       !agentStreamSubagentEnded(work.state) ||
-      older(work, at) ||
       (work.state === "incomplete" &&
         !work.recorded &&
         work.startedAt === undefined &&
         work.openedAt === undefined)
     ) {
+      if (at !== undefined) this.#resumes.keep(id, toolCallId, at);
       return false;
     }
     this.#calls.handedOver(work.toolCallId);
@@ -691,19 +694,9 @@ export class AgentWork<T> {
       else this.#become(work, "running");
       this.#endings.endIfGone(work, at);
     }
-    if (work.again === true) this.#takeLaterCancel(work, at);
+    if (work.again === true) this.#endings.takeLaterCancel(work, at);
     this.#report();
     return true;
-  }
-
-  /** Ends the later run of `work` that started at `at` at the host's cancel of its job, read
-   *  before that run was (`laterRunCancelled`), where that cancel came at or after `at`. */
-  #takeLaterCancel(work: Work, at: number): void {
-    const cancel = work.laterCancel;
-    delete work.laterCancel;
-    if (cancel !== undefined && cancel >= at && !agentStreamSubagentEnded(work.state)) {
-      this.#endings.endBy(work, "cancel", cancel, undefined);
-    }
   }
 
   /**
@@ -721,6 +714,7 @@ export class AgentWork<T> {
     this.#kept.clear();
     this.#remembered.clear();
     this.#calls.clear();
+    this.#resumes.clear();
     this.#omitted = 0;
     this.#runningOmitted = 0;
     this.#ends.clear();
@@ -816,29 +810,15 @@ export class AgentWork<T> {
     return this.#revision;
   }
 
-  /**
-   * How many children the module forgot past its limit that a `subagents` frame still pins: each
-   * with no end, and each ended one the frame's own test pins (`AgentWorkOptions.pinned`), every
-   * one of them before the session's first turn. A child the module let go of by id after its end,
-   * the oldest ended one it remembered, counts only before that first turn, since its end is no
-   * longer known.
-   */
+  /** How many children the module forgot past its limit that a `subagents` frame still pins
+   *  (`PinnedOmitted`). */
   get omitted(): number {
-    const turnStartedAt = this.#turnStartedAt();
-    if (turnStartedAt === undefined) return this.#omitted;
-    const known = this.#pinnedOmitted;
-    if (known?.revision === this.#revision && known.turnStartedAt === turnStartedAt) {
-      return known.count;
-    }
-    let count = this.#runningOmitted;
-    for (const work of this.#remembered.values()) {
-      if (!work.child || !agentStreamSubagentEnded(work.state)) continue;
-      const pinned =
-        this.#pinned?.(work.id, work) ?? agentStreamSubagentPinned(work, turnStartedAt);
-      if (pinned) count += 1;
-    }
-    this.#pinnedOmitted = { count, revision: this.#revision, turnStartedAt };
-    return count;
+    return this.#pinnedOmitted.count(
+      this.#omitted,
+      this.#runningOmitted,
+      this.#remembered.values(),
+      this.#revision
+    );
   }
 
   /** How many of the children forgotten have no end. */

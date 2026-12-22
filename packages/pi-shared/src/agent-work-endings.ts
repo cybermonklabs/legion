@@ -67,6 +67,17 @@ export class WorkEndings {
     work.goneAt = at ?? Number.POSITIVE_INFINITY;
   }
 
+  /** Ends the later run of `work` that started at `at` at the host's cancel of its job, read
+   *  before that run was (`AgentWork.laterRunCancelled`), where that cancel came at or after
+   *  `at`. */
+  takeLaterCancel(work: Work, at: number): void {
+    const cancel = work.laterCancel;
+    delete work.laterCancel;
+    if (cancel !== undefined && cancel >= at && !agentStreamSubagentEnded(work.state)) {
+      this.endBy(work, "cancel", cancel, undefined);
+    }
+  }
+
   /** Keeps `work`, a job let go of by id as a later job took it, whose end no record of its own
    *  holds: a later read still moves that end on (`moveTakenUpEnds`) or back to its own process's
    *  exit (`moveToFirstExit`). */
