@@ -186,11 +186,19 @@ def EndsRetro : Prop :=
 def RatingMismatch : Prop :=
   EndsRetro s r ∧ r.rating = 0 ∧ r.mustRate = true ∨ ¬ EndsRetro s r ∧ r.rating ≠ 0
 
+/-- `step.go`: a current branch-only implementation can no longer complete at a stale head. -/
+def BranchCompletionRefused : Prop :=
+  (Case.current s r && Case.stands s r == Implementing && branchCompletionChanged s (Case.task s r) r) = true
+
+instance : Decidable (BranchCompletionRefused s r) := by
+  unfold BranchCompletionRefused
+  infer_instance
+
 /-- Rules 10 to 16 refuse `r`. Rule 10 refuses a report that is neither current nor left its phase; rule 12 is
 no rule, since no task stops (doc.go:470-471). -/
 def RefusedLater : Prop :=
   ¬ Current s r ∧ ¬ Left s r ∨ s.lingers = true ∨ ReturnRefused s r ∨ ForwardFenced s r ∨
-  AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r
+  AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r ∨ BranchCompletionRefused s r
 
 def Invalid : Prop :=
   Serves s r ∧
@@ -718,7 +726,7 @@ theorem RefusedLater.bools {s : State} {r : Report} (h : ¬ RefusedLater s r) :
     (Case.current s r && Case.stands s r == Retro && r.rating == 0 && r.mustRate) = false ∧
     (!(Case.current s r && Case.stands s r == Retro) && r.rating != 0) = false := by
   simp only [RefusedLater, not_or] at h
-  obtain ⟨-, hl, hrt, hmf, hat, hb, hrat⟩ := h
+  obtain ⟨-, hl, hrt, hmf, hat, hb, hrat, -⟩ := h
   refine ⟨by simpa only [Bool.not_eq_true] using hl, returnBool_not hrt, by simpa [ForwardFenced] using hmf,
     by simpa [attestationRefused_copy] using hat, ?_, ?_, ?_, ?_⟩
   · simp only [Bool.and_eq_false_iff, bne_eq_false_iff_eq, beq_eq_false_iff_ne]
@@ -784,6 +792,9 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   /-- A tester's report at testing on a test record that carries a check states serial: the testing decision moves
   the task on, sends it back, or waits (`decideTesting`). -/
   | testing {st : Stepping} (ti : Nat) (cause : String) : Reach s t r st → Reach s t r (decideTesting st ti cause).2
+  | ciReview {st : Stepping} (task : String) : Reach s t r st → Reach s t r (ciReviewResult st task)
+  | ciDefects {st : Stepping} (task : Task) (report : Report) :
+      Reach s t r st → Reach s t r (ciMergedDefects st task report).2
   | ite {a b : Stepping} {p : Prop} [Decidable p] : Reach s t r a → Reach s t r b → Reach s t r (if p then a else b)
 
 /-- The output of a taken report: some stepping rule 17 reaches, after the attestations settle. -/
@@ -849,6 +860,11 @@ theorem RefusedLater.left {s : State} {r : Report} (h : ¬ RefusedLater s r) (hc
   simp only [RefusedLater, not_or] at h
   exact Classical.byContradiction fun hl => h.1 ⟨hc, hl⟩
 
+theorem RefusedLater.branch {s : State} {r : Report} (h : ¬ RefusedLater s r) :
+    ¬ BranchCompletionRefused s r := by
+  simp only [RefusedLater, not_or] at h
+  exact h.2.2.2.2.2.2.2
+
 open Lean Elab Tactic Meta in
 /-- One step of `Reach` by the head of the stepping the goal names. -/
 elab "reach_step" : tactic => do
@@ -861,6 +877,7 @@ elab "reach_step" : tactic => do
     | some ``Workflow.moveOn => `(tactic| apply Reach.moveOn)
     | some ``Workflow.returnWork => `(tactic| apply Reach.returnWork)
     | some ``Workflow.settleRound => `(tactic| apply Reach.settleRound)
+    | some ``Workflow.ciReviewResult => `(tactic| apply Reach.ciReview)
     | some ``Workflow.tellLateReview => `(tactic| apply Reach.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead => `(tactic| apply Reach.pullRequest)
     | some ``Workflow.keepAttestations => `(tactic| apply Reach.keep)
@@ -870,9 +887,10 @@ elab "reach_step" : tactic => do
       let inner := match x with
         | .proj _ _ e => e
         | _ => x.appArg!
-      if inner.getAppFn.constName? == some ``Workflow.decideTesting then
-        `(tactic| apply Reach.testing)
-      else
+      match inner.getAppFn.constName? with
+      | some ``Workflow.decideTesting => `(tactic| apply Reach.testing)
+      | some ``Workflow.ciMergedDefects => `(tactic| apply Reach.ciDefects)
+      | _ =>
         let f ← Term.exprToSyntax inner.appArg!
         `(tactic| refine Reach.plain' (f := $f) ?_ (quiet_of rfl))
     | some ``Workflow.Stepping.mk => `(tactic| apply Reach.rows)
@@ -891,6 +909,8 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
   obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
   by_cases hC : Current s r
   · have fc : Case.current s r = true := hC
+    have hBC : (Case.stands s r == Implementing && branchCompletionChanged s (Case.task s r) r) = false :=
+      Bool.eq_false_iff.mpr (by simpa only [BranchCompletionRefused, fc, Bool.true_and] using hR.branch)
     have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
     rw [hsite] at l2
     simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
@@ -898,7 +918,7 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, hJ.1.1.primary, fc, l1, l3, l4, l7, l8, l5, l6, fwk]
+      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, hJ.1.1.primary, fc, hBC, l1, l3, l4, l7, l8, l5, l6, fwk]
     repeat' (with_reducible apply finishes_ite)
     all_goals first | with_reducible apply finishes_settle | with_reducible apply finishes_settle'
     all_goals repeat' reach_step
@@ -1145,29 +1165,36 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
   rcases hA with hc | ⟨hc, hlf⟩
   · -- A current report.
     have fc : Case.current s r = true := hc
+    by_cases hBranch : BranchCompletionRefused s r
+    · have hBC : (Case.stands s r == Implementing && branchCompletionChanged s (Case.task s r) r) = true :=
+        by simpa only [BranchCompletionRefused, fc, Bool.true_and] using hBranch
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, hJ.1.1.primary, fwk, fc, hBC]
+      exact Or.inr ⟨_, _, _, rfl⟩
+    have hBC : (Case.stands s r == Implementing && branchCompletionChanged s (Case.task s r) r) = false :=
+      Bool.eq_false_iff.mpr (by simpa only [BranchCompletionRefused, fc, Bool.true_and] using hBranch)
     have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
     by_cases hl : s.lingers = true
-    · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, hJ.1.1.primary, fwk, fc, hl]
+    · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, hJ.1.1.primary, fwk, fc, hBC, hl]
       exact Or.inl ⟨_, _, rfl⟩
     have hl' : s.lingers = false := Bool.eq_false_iff.mpr hl
     by_cases hRet : ReturnRefused s r
     · obtain ⟨hp, hw⟩ := returnBool hRet
       rw [hsite] at hw
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, hJ.1.1.primary, fwk, fc, hl', hp, hw]
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, hJ.1.1.primary, fwk, fc, hBC, hl', hp, hw]
       exact Or.inl ⟨_, _, rfl⟩
     have hw := returnBool_not hRet
     rw [hsite] at hw
     by_cases hF : ForwardFenced s r
     · have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = true := by
         simpa only [ForwardFenced, fc] using hF
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, hJ.1.1.primary, fwk, fc, hl', hF']
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, hJ.1.1.primary, fwk, fc, hBC, hl', hF']
       exact Or.inl ⟨_, _, rfl⟩
     have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = false := by
       simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
     by_cases hAt : AttestationRefused s r
     · have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = true := by
         simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, hJ.1.1.primary, fwk, fc, hl', hF',
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, hJ.1.1.primary, fwk, fc, hBC, hl', hF',
         hAt']
       exact Or.inr ⟨_, _, _, rfl⟩
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = false := by
@@ -1175,16 +1202,16 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
         Decidable.not_not] using hAt
     by_cases hB : BodyMismatch s r
     · rcases body_bools hB with hb | ⟨hb1, hb2⟩
-      · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, hJ.1.1.primary, fwk, fc, hl',
+      · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, hJ.1.1.primary, fwk, fc, hBC, hl',
           hF', hAt', hb]
         exact Or.inr ⟨_, _, _, rfl⟩
-      · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, hJ.1.1.primary, fwk, fc, hl',
+      · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, hJ.1.1.primary, fwk, fc, hBC, hl',
           hF', hAt', hb1, hb2]
         exact Or.inr ⟨_, _, _, rfl⟩
     obtain ⟨hb1, hb2⟩ := body_bools_not hB
     have hRat : RatingMismatch s r := by
       simp only [RefusedLater] at hRL
-      rcases hRL with h | h | h | h | h | h | h
+      rcases hRL with h | h | h | h | h | h | h | h
       · exact absurd hc h.1
       · exact absurd h hl
       · exact absurd h hRet
@@ -1192,13 +1219,14 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
       · exact absurd h hAt
       · exact absurd h hB
       · exact h
+      · exact absurd h hBranch
     have hrr := rating_bools hRat
     simp only [fc, Bool.true_and, Bool.false_and, Bool.not_false] at hrr
     rcases hrr with hr | ⟨hr1, hr2⟩
-    · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, hJ.1.1.primary, fwk, fc, hl',
+    · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, hJ.1.1.primary, fwk, fc, hBC, hl',
         hF', hAt', hb1, hb2, hr]
       exact Or.inr ⟨_, _, _, rfl⟩
-    · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, hJ.1.1.primary, fwk, fc, hl',
+    · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, hJ.1.1.primary, fwk, fc, hBC, hl',
         hF', hAt', hb1, hb2, hr1, hr2]
       exact Or.inr ⟨_, _, _, rfl⟩
   · -- A report that left its phase.
@@ -1243,7 +1271,7 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     obtain ⟨hb1, hb2⟩ := body_bools_not hB
     have hRat : RatingMismatch s r := by
       simp only [RefusedLater] at hRL
-      rcases hRL with h | h | h | h | h | h | h
+      rcases hRL with h | h | h | h | h | h | h | h
       · exact absurd hlf h.2
       · exact absurd h hl
       · exact absurd h hRet
@@ -1251,6 +1279,7 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
       · exact absurd h hAt
       · exact absurd h hB
       · exact h
+      · simp [BranchCompletionRefused, fc] at h
     have hrr := rating_bools hRat
     simp only [fc, Bool.true_and, Bool.false_and, Bool.not_false, Bool.false_eq_true, false_or, true_and] at hrr
     navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, hJ.1.1.primary, fwk, fc, hlf', hl',

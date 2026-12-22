@@ -636,6 +636,10 @@ def repairReportRefusal (s : State) (t : Task) (f : CIFix) (r : Report) : String
     if words == "" then ("", "") else ("RETURN_REFUSED", words)
   else ("", "")
 
+/-- `ci_fix.go`: the repair spends only the owe for its task, implementation place, and entry. -/
+def repairOwedMatch (t : Task) (f : CIFix) (o : Owed) : Bool :=
+  o.task == t.id && o.place == f.place && o.entry == f.entry
+
 /-- `ci_fix.go:449-471`: spend the matched repair report, not the primary step's report. -/
 def reportCIFix (st : Stepping) (ti : Nat) (t : Task) (f : CIFix) (r : Report) : Stepping := Id.run do
   let head := r.commit
@@ -652,7 +656,7 @@ def reportCIFix (st : Stepping) (ti : Nat) (t : Task) (f : CIFix) (r : Report) :
   if r.verdict == VerdictFail then
     result := ResultFailed
     next := { next with returnTo := earlierCIPlace f.returnTo (if r.returnTo == 0 then f.place else r.returnTo) }
-  let mut st := closeOwed (spend st r) (fun o => o.task == t.id && o.place == f.place && o.entry == f.entry) Core.Advanced
+  let mut st := closeOwed (spend st r) (repairOwedMatch t f) Core.Advanced
   let step : StepRecord := { (default : StepRecord) with
     task := t.id
     place := f.place

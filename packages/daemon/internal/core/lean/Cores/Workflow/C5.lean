@@ -127,7 +127,11 @@ def StepCloseOK (s : State) (e : Event) (f : Effect) : Prop :=
     f.close = { kind := ObligationStep, subject := subjectOf s.issue o.task o.place o.role o.entry,
                 episode := o.effect, outcome := f.close.outcome } ∧
     (f.close.outcome = Core.Delivered ∧ e.kind = EventDelivered ∧ o.effect = e.effect ∨
-     f.close.outcome = Core.Advanced ∧ e.kind = EventReport ∧ Taken s e.report ∧ runMatch s e.report o = true)
+     f.close.outcome = Core.Advanced ∧ e.kind = EventReport ∧ Taken s e.report ∧ runMatch s e.report o = true ∨
+     f.close.outcome = Core.Advanced ∧ e.kind = EventReport ∧
+        ∃ fix, ConsumedRepair s e.report fix ∧
+          (repairReportRefusal s (Case.task s e.report) fix e.report).1 = "" ∧
+          repairOwedMatch (Case.task s e.report) fix o = true)
 
 /-- The events at which a held start can end in `started`: an agent-available fact of the state's
 generation, or the start's own work point. -/
@@ -2916,10 +2920,11 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
 theorem report_cases (s : State) (r : Report) :
     InvalidReturnTo r ∨ NoRun s r ∨ StaleAttempt s r ∨
       (Serves s r ∧
-        (r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed)) ∨
+        (r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨
+          (Case.task s r).state = TaskPassed ∧ PrimaryReport s r)) ∨
       AnotherAuthor s r ∨ RunSuperseded s r ∨ StaleEntryAhead s r ∨ StaleEntryBehind s r ∨ StalePlace s r ∨
       (Judged s r ∧ RefusedLater s r) ∨
-      Taken s r := by
+      (∃ f, ConsumedRepair s r f) ∨ Taken s r := by
   by_cases h0 : r.returnTo < 0
   · exact Or.inl h0
   have hF : Fresh s r := Int64.not_lt.mp h0
@@ -2935,10 +2940,19 @@ theorem report_cases (s : State) (r : Report) :
   rcases hS with hS | hS | hS
   · exact Or.inr (Or.inl hS)
   · exact Or.inr (Or.inr (Or.inl hS))
-  by_cases hx : r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed
-  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, hx⟩)))
-  simp only [not_or, Bool.not_eq_false] at hx
-  have hO : OfTask s r := ⟨hS, hx.1, hx.2.1, hx.2.2⟩
+  by_cases ha : r.role = Architect
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, Or.inl ha⟩)))
+  by_cases hnf : (taskIndex s.tasks (scopeTask s r)).2 = false
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, Or.inr (Or.inl hnf)⟩)))
+  have hf : (taskIndex s.tasks (scopeTask s r)).2 = true := Bool.not_eq_false.mp hnf
+  cases hRepair : repairReportOf s (Case.task s r) r
+  case some f =>
+    exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
+      (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨f, hS, ha, hf, hRepair⟩))))))))))
+  have hPrimary : PrimaryReport s r := hRepair
+  by_cases hp : (Case.task s r).state = TaskPassed
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, Or.inr (Or.inr ⟨hp, hPrimary⟩)⟩)))
+  have hO : OfTask s r := ⟨hS, ha, hf, hp, hPrimary⟩
   by_cases hw : (Case.task s r).id ≠ "" ∧ Case.worker s r ≠ "" ∧ r.claim ≠ "" ∧ r.claim ≠ Case.worker s r
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hO, hw⟩))))
   have hwd : (Case.task s r).id = "" ∨ Case.worker s r = "" ∨ r.claim = "" ∨ r.claim = Case.worker s r := by
@@ -2961,8 +2975,8 @@ theorem report_cases (s : State) (r : Report) :
   by_cases hRL : RefusedLater s r
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
       ⟨⟨hW, h5a, h5b, h9⟩, hRL⟩)))))))))
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
-      ⟨⟨hW, h5a, h5b, h9⟩, hRL⟩)))))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
+      ⟨⟨hW, h5a, h5b, h9⟩, hRL⟩))))))))))
 
 /-! ## The effects of every step -/
 
@@ -3013,7 +3027,7 @@ theorem ok_takenWith {t : Core.Time} {row : Row} (hT : Taken s e.report) (he : e
     obtain ⟨o, ho, hfo⟩ := mem_emitted hf
     obtain ⟨hol, hm⟩ := List.mem_filter.mp ho
     have hfc : f.close = (closeOf s.issue Core.Advanced o).close := by rw [hfo]
-    exact Or.inl ⟨o, hol, by rw [hfc]; rfl, Or.inr ⟨by rw [hfc]; rfl, he, hT, hm⟩⟩
+    exact Or.inl ⟨o, hol, by rw [hfc]; rfl, Or.inr (Or.inl ⟨by rw [hfc]; rfl, he, hT, hm⟩)⟩
   · intro f hf hk
     simp only [List.nil_append] at hf
     exact absurd ((mem_emitted_close hf).symm.trans hk) (by decide)

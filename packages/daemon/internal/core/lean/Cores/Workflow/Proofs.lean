@@ -268,7 +268,9 @@ def attestedOf (s : State) (r : Report) : List Attestation :=
 /-- The row and the evidence rule 17 keeps of `r`: a tester's report at testing on a serial record keeps no verdict, and
 its evidence waits for the testing decision (`testerRecord`). -/
 def recordOf (s : State) (t : Core.Time) (r : Report) : Row × List Attestation :=
-  testerRecord (Case.task s r) r (Case.reported s r) (baseRow s t r) (attestedOf s r)
+  if ciInputFailure s (Case.task s r) r then
+    ({ (baseRow s t r) with serial := 0, serialKnown := false, returnTo := 0, testedHead := "" }, attestedOf s r)
+  else testerRecord (Case.task s r) r (Case.reported s r) (baseRow s t r) (attestedOf s r)
 
 /-- The row rule 17 writes, before a technical read defers it. -/
 def ratedRow (s : State) (t : Core.Time) (r : Report) : Row :=
@@ -356,19 +358,22 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
   else if stands == Implementing then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
       st := tellPullRequestAtAnotherHead st t r.commit pr
-    else if appliesImplementation pr then
+    else if branchOnlyImplementation s t || appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then
       st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
-    if stands == Testing && (statesDecide r && Case.reported s r == Testing) then
+    if stands == Testing && (statesDecide r && Case.reported s r == Testing && !ciInputFailure s t r) then
       st := (decideTesting st ti testingCauseReport).2
     else if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
-      st := returnWork st ti r.returnTo carried "" ended worked
+      let (mergedDefects, next) := if ciInputFailure st.s t r then ciMergedDefects st t r else (false, st)
+      st := if mergedDefects then moveOn next ti carried ended { worked with result := ResultFailed }
+        else returnWork next ti r.returnTo carried "" ended worked
   else if stands == Reviewing then
-    st := settleRound st ti row (reviewRound s t (Case.row s r) «at») «at» carried ended worked
+    st := if t.ciFix.isSome then ciReviewResult st t.id
+      else settleRound st ti row (reviewRound s t (Case.row s r) «at») «at» carried ended worked
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro
@@ -391,6 +396,8 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
   by_cases hC : Current s r
   · have fc : Case.current s r = true := hC
+    have hBC : (Case.stands s r == Implementing && branchCompletionChanged s (Case.task s r) r) = false :=
+      Bool.eq_false_iff.mpr (by simpa only [BranchCompletionRefused, fc, Bool.true_and] using hR.branch)
     have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
     rw [hsite] at l2
     simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
@@ -400,7 +407,7 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
+      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, hJ.1.1.primary, fc, hBC, l1, l3, l4, l5, l6, l7, l8, fwk]
     simp only [apply_ite Id.run, Id.run_pure, apply_ite report.settleStep]
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
     have hlf := RefusedLater.left hR hC
@@ -414,7 +421,7 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk,
+      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, hJ.1.1.primary, fc, l1, l3, l4, l5, l6, l7, l8, fwk,
       hlf]
     first
       | done
@@ -10338,7 +10345,9 @@ def Serves : Prop :=
 def NoRun : Prop := Fresh s r ∧ r.serving = 0 ∧ (taskNamed s.tasks r.task).isSome = true
 
 /-- Past rules 4 to 6 (doc.go:442-445): not the architect, r's scope a task of the state, T not passed. -/
-def OfTask : Prop := Serves s r ∧ r.role ≠ Architect ∧ Found s r ∧ (task s r).state ≠ TaskPassed
+def OfTask : Prop :=
+  Serves s r ∧ r.role ≠ Architect ∧ Found s r ∧ (task s r).state ≠ TaskPassed ∧
+    repairReportOf s (task s r) r = none
 
 /-- Rule 7 (doc.go:446-449): on a task of a plan, a worker that is not r.Claim, both named. -/
 def AnotherAuthor : Prop :=
@@ -10416,11 +10425,12 @@ def RatingMismatch : Prop := EndsRetro s r ∧ r.rating = 0 ∧ r.mustRate = tru
 /-- Rules 10 to 16 refuse r; rule 12 is no rule, since no task stops (doc.go:473-474). -/
 def RefusedLater : Prop :=
   ¬ Current s r ∧ ¬ Left s r ∨ s.lingers = true ∨ ReturnRefused s r ∨ ForwardFenced s r ∨
-  AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r
+  AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r ∨ BranchCompletionRefused s r
 
 /-- An invalid report: rules 4 to 6, or, past rule 8, rules 10 to 16. -/
 def Invalid : Prop :=
-  Serves s r ∧ (r.role = Architect ∨ ¬ Found s r ∨ (task s r).state = TaskPassed) ∨
+  Serves s r ∧
+    (r.role = Architect ∨ ¬ Found s r ∨ (task s r).state = TaskPassed ∧ repairReportOf s (task s r) r = none) ∨
   Judged s r ∧ RefusedLater s r
 
 /-- Rule 17: taken. -/
@@ -10440,7 +10450,7 @@ theorem serves_iff : Serves s r ↔ Workflow.Serves s r := by
 theorem noRun_iff : NoRun s r ↔ Workflow.NoRun s r := by
   simp only [NoRun, Workflow.NoRun, named_iff]
 theorem ofTask_iff : OfTask s r ↔ Workflow.OfTask s r := by
-  simp only [OfTask, Workflow.OfTask, serves_iff, found_iff, task_eq]
+  simp only [OfTask, Workflow.OfTask, PrimaryReport, serves_iff, found_iff, task_eq]
 theorem anotherAuthor_iff : AnotherAuthor s r ↔ Workflow.AnotherAuthor s r := by
   simp only [AnotherAuthor, Workflow.AnotherAuthor, ofTask_iff, task_eq, worker_eq]
 theorem supersedes_iff : Supersedes s r ↔ Workflow.Supersedes s r := by
@@ -10498,7 +10508,7 @@ theorem refusedLater_iff : RefusedLater s r ↔ Workflow.RefusedLater s r := by
     attestationRefused_iff, bodyMismatch_iff, ratingMismatch_iff]
 theorem invalid_iff : Invalid s r ↔ Workflow.Invalid s r := by
   simp only [Invalid, Workflow.Invalid, serves_iff, found_iff, task_eq, judged_iff, refusedLater_iff,
-    Bool.not_eq_true]
+    PrimaryReport, Bool.not_eq_true]
 theorem taken_iff : Taken s r ↔ Workflow.Taken s r := by
   simp only [Taken, Workflow.Taken, judged_iff, refusedLater_iff]
 

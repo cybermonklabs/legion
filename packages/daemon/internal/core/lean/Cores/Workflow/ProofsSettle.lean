@@ -886,12 +886,10 @@ private theorem resumeCIPass_ids (x : Stepping) (i : Nat) (c : Handoff)
   · simpa [tasks, putTask] using hi
   · simpa only [h] using hn
 
-private theorem wakeCIAttester_ids (x : Stepping) (i : Nat) (t : Task) (place : Int64) (why : String)
-    (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup) (ht : (x.s.tasks.getD i default).id = t.id) :
-    (wakeCIAttester x i t place why).s.tasks.map (·.id) = x.s.tasks.map (·.id) := by
-  unfold wakeCIAttester
-  rw [ciTell_tasks]
-  let task := { t with «at» := place, state := TaskRunning, wait := "" }
+private theorem enterCI_written_ids (x : Stepping) (i : Nat) (task : Task) (back : Bool) (why : String)
+    (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup) (ht : (x.s.tasks.getD i default).id = task.id) :
+    (enterCI { x with s.tasks := putTask x.s.tasks i task } task back why).s.tasks.map (·.id) =
+      x.s.tasks.map (·.id) := by
   let moved := { x with s.tasks := putTask x.s.tasks i task }
   have hm : moved.s.tasks.map (·.id) = x.s.tasks.map (·.id) := map_id_set ht
   have hlen : i < moved.s.tasks.length := by simpa [moved, putTask] using hi
@@ -899,9 +897,21 @@ private theorem wakeCIAttester_ids (x : Stepping) (i : Nat) (t : Task) (place : 
   have hti : taskIndex moved.s.tasks task.id = (i, true) := by
     have h := taskIndex_nodup hN hlen
     simpa only [moved, putTask, getD_set_self hi] using h
-  change (enterCI moved task false _).s.tasks.map (·.id) = _
+  change (enterCI moved task back why).s.tasks.map (·.id) = _
   unfold enterCI
-  exact (frame_enter moved task false default _ default (by rw [hti]) hN).1.2.2.1.trans hm
+  exact (frame_enter moved task back default why default (by rw [hti]) hN).1.2.2.1.trans hm
+
+private theorem wakeCIAttester_ids (x : Stepping) (i : Nat) (t : Task) (place : Int64) (why : String)
+    (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup) (ht : (x.s.tasks.getD i default).id = t.id) :
+    (wakeCIAttester x i t place why).s.tasks.map (·.id) = x.s.tasks.map (·.id) := by
+  unfold wakeCIAttester
+  rw [ciTell_tasks]
+  exact enterCI_written_ids _ _ _ _ _ hi hn ht
+
+theorem returnAfterCI_ids (x : Stepping) (i : Nat) (t : Task) (place : Int64) (why : String)
+    (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup) (ht : (x.s.tasks.getD i default).id = t.id) :
+    (returnAfterCI x i t place why).s.tasks.map (·.id) = x.s.tasks.map (·.id) :=
+  enterCI_written_ids _ _ _ _ _ hi hn ht
 
 
 private theorem addFixChecks_ids (x : Stepping) (i : Nat) (f : CIFix) (t : Task) (failed : List String)
@@ -1022,13 +1032,15 @@ theorem settleTaskCI_ids (x : Stepping) (i : Nat) (hi : i < x.s.tasks.length)
   · split
     · rfl
     · split
-      · let t := { x.s.tasks.getD i default with ciFix := none }
-        have h : (putTask x.s.tasks i t).map (·.id) = x.s.tasks.map (·.id) := map_id_set rfl
-        rw [settleTaskCIWithoutFix_ids]
-        · exact h
-        · simpa [putTask] using hi
-        · rwa [h]
-        · simp [putTask, getD_set_self hi]
+      · split
+        · exact returnAfterCI_ids _ _ _ _ _ hi hn rfl
+        · let t := { x.s.tasks.getD i default with ciFix := none }
+          have h : (putTask x.s.tasks i t).map (·.id) = x.s.tasks.map (·.id) := map_id_set rfl
+          rw [settleTaskCIWithoutFix_ids]
+          · exact h
+          · simpa [putTask] using hi
+          · rwa [h]
+          · simp [putTask, getD_set_self hi]
       · split
         · exact addFixChecks_ids _ _ _ _ _ rfl
         · rw [tellCIStepFailures_tasks]
