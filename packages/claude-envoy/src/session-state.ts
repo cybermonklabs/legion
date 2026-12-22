@@ -7,17 +7,86 @@
 // session-settings reader — all of which `src/session-identity.ts` reaches through its role
 // schema) is parsed and evaluated on every prompt. The role helpers import from here, never the
 // other way round.
-import { readFileSync } from "node:fs"
-import { mkdir, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
+import {
+  closeSync,
+  fsyncSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { mkdir, open, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { configuredValue } from "./claude-session"
 
+function temporaryBeside(file: string): string {
+  return `${file}.${process.pid}.${crypto.randomUUID()}.tmp`
+}
+
 export async function writeAtomicStateFile(file: string, contents: string): Promise<void> {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 })
-  const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`
+  const temporary = temporaryBeside(file)
   await writeFile(temporary, contents, { mode: 0o600 })
   await rename(temporary, file)
+}
+
+/**
+ * `writeAtomicStateFile` that a power cut cannot undo once it resolves: the contents are fsynced
+ * before the rename, so the rename never puts an empty or partial file in place, and the
+ * directory after it, so the rename itself is on disk. A failed fsync rejects: one of the
+ * contents leaves the file as it was, and one of the directory leaves the rename done but not
+ * known to be durable.
+ */
+export async function writeDurableStateFile(file: string, contents: string): Promise<void> {
+  const directory = dirname(file)
+  await mkdir(directory, { recursive: true, mode: 0o700 })
+  const temporary = temporaryBeside(file)
+  try {
+    const handle = await open(temporary, "w", 0o600)
+    try {
+      await handle.writeFile(contents)
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    await rename(temporary, file)
+  } catch (error) {
+    await rm(temporary, { force: true })
+    throw error
+  }
+  const parent = await open(directory, "r")
+  try {
+    await parent.sync()
+  } finally {
+    await parent.close()
+  }
+}
+
+/** `writeDurableStateFile` that never yields, for a save the caller must follow with no other
+ *  work of the event loop between. The directory must exist. */
+export function writeDurableStateFileSync(file: string, contents: string): void {
+  const temporary = temporaryBeside(file)
+  try {
+    const descriptor = openSync(temporary, "w", 0o600)
+    try {
+      writeFileSync(descriptor, contents)
+      fsyncSync(descriptor)
+    } finally {
+      closeSync(descriptor)
+    }
+    renameSync(temporary, file)
+  } catch (error) {
+    rmSync(temporary, { force: true })
+    throw error
+  }
+  const parent = openSync(dirname(file), "r")
+  try {
+    fsyncSync(parent)
+  } finally {
+    closeSync(parent)
+  }
 }
 
 /**
@@ -77,6 +146,9 @@ export function sessionTitleFile(stateDirectory: string, sessionId: string): str
   return join(stateDirectory, TITLES_DIRECTORY, `${encodeURIComponent(sessionId)}.txt`)
 }
 
+/** The plain write, not `writeDurableStateFile`: the title hook writes it before every prompt,
+ *  which waits for the hook, and the title is cosmetic, so a power cut costs at most an older
+ *  name or the fallback. */
 export async function writeChosenTitle(file: string, title: string): Promise<void> {
   await writeAtomicStateFile(file, `${title}\n`)
 }

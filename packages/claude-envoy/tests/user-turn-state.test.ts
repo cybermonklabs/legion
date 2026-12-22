@@ -27,6 +27,7 @@ import {
   readUserTurnState,
   restoredNativeCandidates,
   type UserTurnState,
+  type UserTurnStateFile,
   UserTurnStateSchema,
   userTurnState,
   userTurnStateFile,
@@ -422,14 +423,55 @@ test("modern reservations outlive frame settlement until their positive receipt 
   expect(confirmed.messageOf("native-row")).toBe("message")
 })
 
+/** How many later attempts a row of the bounded history handles and confirms through the turn
+ *  state itself; the last of them takes the history past `HANDLED_ATTEMPTS_MAX`. The attempts
+ *  before them come from the saved file (`saveHistoryBeforeBound`): every save of the turn file
+ *  fsyncs, so a row that saved twice per attempt up to the bound would spend its time there. */
+const LIVE_LATER = 2
+
+/** Saves at `file` what a session saves once it reserved `oldest` and then handled and confirmed
+ *  the attempts `later-0#1` on, all but the last `LIVE_LATER` of `HANDLED_ATTEMPTS_MAX`: each
+ *  attempt handled, its receipt, and its record. A handle of `oldest` after the restore keeps it
+ *  oldest, since the history keeps the place of an attempt it already holds, and a session whose
+ *  bridge takes receipts reads the receipts alone. */
+async function saveHistoryBeforeBound(file: string, oldest: string): Promise<void> {
+  const later = Array.from(
+    { length: HANDLED_ATTEMPTS_MAX - LIVE_LATER },
+    (_, index) => `later-${index}#1`,
+  )
+  const history: UserTurnStateFile = {
+    handled: [oldest, ...later],
+    handled_before_receipts: [],
+    commands: [],
+    rows: [],
+    receipt_states: [
+      [oldest, "reserved"],
+      ...later.map((key): [string, "confirmed"] => [key, "confirmed"]),
+    ],
+    attempts: [
+      { key: oldest, state: "reserved" },
+      ...later.map((key) => ({ key, state: "confirmed" as const })),
+    ],
+  }
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, `${JSON.stringify(history)}\n`)
+}
+
+/** Handles and confirms through `state` the last `LIVE_LATER` later attempts of the history
+ *  `saveHistoryBeforeBound` saved. */
+async function handleLastLater(state: UserTurnState): Promise<void> {
+  for (let index = HANDLED_ATTEMPTS_MAX - LIVE_LATER; index < HANDLED_ATTEMPTS_MAX; index++) {
+    await state.handle(`later-${index}#1`)
+    await state.confirmReceipt(`later-${index}#1`)
+  }
+}
+
 test("later Sends never drop a reservation whose positive receipt is still missing", async () => {
   const file = userTurnStateFile(commandState(), "receipt-retention")
+  await saveHistoryBeforeBound(file, "unconfirmed#1")
   const state = userTurnState(file, await readUserTurnState(file))
   await state.handle("unconfirmed#1")
-  for (let attempt = 1; attempt <= HANDLED_ATTEMPTS_MAX; attempt++) {
-    await state.handle(`later-${attempt}#1`)
-    await state.confirmReceipt(`later-${attempt}#1`)
-  }
+  await handleLastLater(state)
   const resumed = userTurnState(file, await readUserTurnState(file))
   expect(resumed.receiptAttempts()).toEqual(["unconfirmed#1"])
   // Each settled reservation leaves with its confirmation, so the file stays bounded.
@@ -448,16 +490,14 @@ for (const ended of ["confirmed", "retired"] as const) {
   test(`a key reserved again after the bounded history forgot its ${ended} reservation carries no stale late-accept reason and no stale owed handoff`, async () => {
     const file = userTurnStateFile(commandState(), `reserved-again-${ended}`)
     const key = "again#1"
+    await saveHistoryBeforeBound(file, key)
     const state = userTurnState(file, await readUserTurnState(file))
     await state.handle(key, "behind_bridge_hold")
     await state.oweHandoff(key)
     expect(state.lateAccept(key)).toBe("behind_bridge_hold")
     expect(state.handoffOwed(key)).toBe(true)
     await (ended === "confirmed" ? state.confirmReceipt(key) : state.retireReservation(key))
-    for (let index = 0; index < HANDLED_ATTEMPTS_MAX; index++) {
-      await state.handle(`later-${index}#1`)
-      await state.confirmReceipt(`later-${index}#1`)
-    }
+    await handleLastLater(state)
     expect(state.handled(key)).toBe(false)
     expect(state.receiptConfirmed(key)).toBe(false)
     await state.handle(key)
@@ -551,14 +591,13 @@ const ATTEMPT_FACTS: readonly (readonly [
 for (const [fact, write, mark] of ATTEMPT_FACTS) {
   test(`an attempt ${fact} is still ${write} once reserved again after the bounded history forgot its confirmed reservation, so its Send is not handed to Claude Code again`, async () => {
     const key = "written-message#1"
-    const state = await mark(userTurnStateFile(commandState(), "attempt-fact"), key)
+    const file = userTurnStateFile(commandState(), "attempt-fact")
+    await saveHistoryBeforeBound(file, key)
+    const state = await mark(file, key)
     const known = write === "written" ? [true, false] : [false, true]
     expect([state.nativeWritten(key), state.nativeUnknown(key)]).toEqual(known)
     await state.confirmReceipt(key)
-    for (let index = 0; index < HANDLED_ATTEMPTS_MAX; index++) {
-      await state.handle(`later-${index}#1`)
-      await state.confirmReceipt(`later-${index}#1`)
-    }
+    await handleLastLater(state)
     expect(state.handled(key)).toBe(false)
     expect(state.receiptConfirmed(key)).toBe(false)
     await state.handle(key)

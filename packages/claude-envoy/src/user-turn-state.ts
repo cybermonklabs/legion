@@ -128,7 +128,7 @@
 // answer is still owed.
 import { lstat, readdir, rm } from "node:fs/promises"
 import { join } from "node:path"
-import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
+import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import type { LateAcceptReason, StopAnswerDue } from "@legion/pi-shared/accept-user-turn"
 import { handledAttemptKey, parseAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
@@ -155,7 +155,8 @@ import { roleStateFile } from "./session-identity"
 import {
   STATE_FILE_MAX_AGE_MS,
   sessionTitleFile,
-  writeAtomicStateFile,
+  writeDurableStateFile,
+  writeDurableStateFileSync,
   writtenLongAgo,
 } from "./session-state"
 import { readStateFile } from "./state-file"
@@ -2070,7 +2071,7 @@ function recordTurnState(
     settled = run.catch(() => undefined)
     return run
   }
-  const write = (): Promise<void> => afterWrites(() => writeAtomicStateFile(file, snapshot()))
+  const write = (): Promise<void> => afterWrites(() => writeDurableStateFile(file, snapshot()))
   /** Saves the record of `key` once Dispatch holds the attempt's outcome (`settledRecord`), putting
    *  back what it changed where the write fails. Where the Send had run by the receipt's own test
    *  (`nativeWritten`), the record keeps that proof (`confirmedWrites`) in the same write. */
@@ -2505,7 +2506,7 @@ function recordTurnState(
         const carried = new Map(unwrittenWithdrawals)
         unwrittenWithdrawals.clear()
         try {
-          await writeAtomicStateFile(file, snapshot())
+          await writeDurableStateFile(file, snapshot())
         } catch (error) {
           for (const [key, prior] of carried) {
             // A withdrawal made again since this write started rides the next one, whose failure
@@ -2529,7 +2530,7 @@ function recordTurnState(
       if (withdrawal.recordedAt === undefined || unnamedWrite !== undefined) return
       unnamedWrite = afterWrites(() => {
         unnamedWrite = undefined
-        return writeAtomicStateFile(file, snapshot())
+        return writeDurableStateFile(file, snapshot())
       })
       void unnamedWrite.catch(() => undefined)
     },
@@ -2669,7 +2670,7 @@ function recordTurnState(
         rememberCommand(key, "started")
         try {
           // Do not yield between recording the start and handing the command to the host.
-          writeAtomically(file, snapshot())
+          writeDurableStateFileSync(file, snapshot())
         } catch (error) {
           commands.set(key, "queued")
           throw error
@@ -3298,7 +3299,7 @@ function receiptTurnState(
     settled = run.catch(() => undefined)
     return run
   }
-  const write = (): Promise<void> => afterWrites(() => writeAtomicStateFile(file, snapshot()))
+  const write = (): Promise<void> => afterWrites(() => writeDurableStateFile(file, snapshot()))
   const confirm = async (key: string): Promise<void> => {
     const previous = receipts.get(key)
     const command = commands.get(key)
@@ -3585,7 +3586,7 @@ function receiptTurnState(
         const carried = new Map(unwrittenWithdrawals)
         unwrittenWithdrawals.clear()
         try {
-          await writeAtomicStateFile(file, snapshot())
+          await writeDurableStateFile(file, snapshot())
         } catch (error) {
           for (const [key, previous] of carried) {
             // A withdrawal made again since this write started rides the next one, whose failure
@@ -3614,7 +3615,7 @@ function receiptTurnState(
       if (withdrawal.recordedAt === undefined || unnamedWrite !== undefined) return
       unnamedWrite = afterWrites(() => {
         unnamedWrite = undefined
-        return writeAtomicStateFile(file, snapshot())
+        return writeDurableStateFile(file, snapshot())
       })
       void unnamedWrite.catch(() => undefined)
     },
@@ -3783,7 +3784,7 @@ function receiptTurnState(
         rememberCommand(key, "started")
         try {
           // Do not yield between recording the start and handing the command to the host.
-          writeAtomically(file, snapshot())
+          writeDurableStateFileSync(file, snapshot())
         } catch (error) {
           commands.set(key, "queued")
           throw error
