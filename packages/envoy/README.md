@@ -308,6 +308,7 @@ so an organization owner sets that package public after that first push.
 
 Run `event-jobs code-survival` from the Envoy image with a writable work volume.
 The job clones each repository in `events.code_repository_list`, replays the default branch's first-parent Git patches with rename detection, and removes the clone after the run.
+It reads each commit's patch a line at a time and keeps none of its text, so its memory does not grow with a commit's patch size; of a line longer than 64 KiB it reads the first 64 KiB, which is enough to tell what the line is.
 It records lines added and still present 30 days after each pull request's merge commit, and which later pull requests removed those lines.
 Binary content holds no line: a commit that replaces a text file with binary content removes the text's lines.
 Git's patch of a binary change holds no line, so the lines of text that replaces binary content are not counted; the lines later commits add to it are.
@@ -336,7 +337,7 @@ So no run's rows share a stamp with an earlier run's, whether the clock went bac
 | `EVENT_JOBS_CLICKHOUSE_URL` | ClickHouse's HTTP or HTTPS endpoint, by a name that resolves to every replica's address, such as the store's headless Service. |
 | `EVENT_JOBS_CLICKHOUSE_USER` | The job's scoped ClickHouse login. |
 | `EVENT_JOBS_CLICKHOUSE_PASSWORD` | That login's password. |
-| `GITHUB_TOKEN` | A read-only GitHub installation token with contents and pull request access to the listed repositories. |
+| `GITHUB_TOKEN_FILE` or `GITHUB_TOKEN` | A read-only GitHub installation token with contents and pull request access to the listed repositories. `GITHUB_TOKEN_FILE` names a file that holds it, either the minter's one-line JSON object with a `token` field or the token alone; the job reads the file again before each repository's clone and at each GitHub request, a request sent again after a wait included, so a run that outlives one token uses the next one the minter writes. A file whose JSON object has no `token` fails that repository with an error naming the file. Where `GITHUB_TOKEN_FILE` is unset, the job uses `GITHUB_TOKEN`'s value for the whole run. The job logs neither the token nor the file's content. |
 | `EVENT_JOBS_WORK_DIR` | Writable directory with space for the largest listed repository. |
 
 An isolated test can set `GITHUB_API_URL` and `CODE_SURVIVAL_GIT_BASE` to its own endpoints instead of `https://api.github.com` and `https://github.com`.

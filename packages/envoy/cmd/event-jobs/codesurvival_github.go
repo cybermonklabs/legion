@@ -13,14 +13,25 @@ import (
 )
 
 type githubClient struct {
-	base   string
-	token  string
+	base string
+	// token is the token each request carries; token.get answers its value now, for a git that
+	// reaches GitHub too (gitEnvironment).
+	token  githubToken
 	client *http.Client
 }
 
 func newGitHubClient(base, token string, transport http.RoundTripper) githubClient {
+	return newTokenGitHubClient(base, githubToken{value: token}, transport)
+}
+
+// newTokenGitHubClient is a client whose every request to base's origin, each attempt and each
+// redirect of it, carries token's value at the moment it is sent (tokenTransport).
+func newTokenGitHubClient(base string, token githubToken, transport http.RoundTripper) githubClient {
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
 	return githubClient{base: base, token: token, client: &http.Client{
-		Transport: transport,
+		Transport: tokenTransport{base: base, token: token, next: transport},
 		Timeout:   time.Minute,
 		CheckRedirect: func(next *http.Request, via []*http.Request) error {
 			if !sameOrigin(next.URL, via[0].URL) {
@@ -32,6 +43,49 @@ func newGitHubClient(base, token string, transport http.RoundTripper) githubClie
 			return nil
 		},
 	}}
+}
+
+// githubToken is the GitHub token: value for the whole run where file is "", and otherwise the
+// token in file, read at each get, since the file's minter rewrites it before the token it holds
+// expires. A read is one small file's, far cheaper than the request it goes with.
+type githubToken struct {
+	value string
+	file  string
+}
+
+// get answers the token's value now. Its error names the file and shows nothing it holds.
+func (t githubToken) get() (string, error) {
+	if t.file == "" {
+		return t.value, nil
+	}
+	return readTokenFile(t.file)
+}
+
+// tokenTransport sets the token's current value as the Authorization of each request it sends
+// to base's origin, and of no other. It reads the token at each attempt, so a read that waited an
+// hour on a rate limit, longer than an installation token lives, goes again with the token the
+// file holds then.
+type tokenTransport struct {
+	base  string
+	token githubToken
+	next  http.RoundTripper
+}
+
+func (t tokenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	base, err := url.Parse(t.base)
+	if err != nil || !sameOrigin(req.URL, base) {
+		return t.next.RoundTrip(req)
+	}
+	token, err := t.token.get()
+	if err != nil {
+		return nil, err
+	}
+	if token == "" {
+		return t.next.RoundTrip(req)
+	}
+	req = req.Clone(req.Context())
+	req.Header.Set("Authorization", "Bearer "+token)
+	return t.next.RoundTrip(req)
 }
 
 func sameOrigin(a, b *url.URL) bool {
@@ -126,8 +180,8 @@ func (g githubClient) pullBody(ctx context.Context, repository string, number ui
 }
 
 // get answers the page the answer's Link header names next, "" where none. It sends nothing to an
-// address off the base's scheme and host, which a Link header can name, so the token goes to the
-// base alone.
+// address off the base's scheme and host, which a Link header can name, so the token, which
+// tokenTransport sets, goes to the base alone.
 func (g githubClient) get(ctx context.Context, address string, into any) (string, error) {
 	base, err := url.Parse(g.base)
 	if err != nil {
@@ -142,9 +196,6 @@ func (g githubClient) get(ctx context.Context, address string, into any) (string
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	if g.token != "" {
-		req.Header.Set("Authorization", "Bearer "+g.token)
-	}
 	resp, err := g.client.Do(req)
 	if err != nil {
 		return "", err
