@@ -2,8 +2,8 @@
 # The live proof of the backlog freeze (v-backlog-freeze of INFRA-3570's Verification): after a
 # person moves an issue to backlog through the real `dispatch` CLI, no line with a time more than
 # 10 seconds after the move is in either writer's file, the issue's sessions end, the store holds
-# no save of its work, its admission slot returns once its sessions ended, and the task's pull
-# request stays in the merge queue at its place. scripts/e2e/docs/backlog-freeze-kind.md says
+# no save of its work, and the task's pull request stays in the merge queue at its place.
+# scripts/e2e/docs/backlog-freeze-kind.md says
 # what each run drives and reads, and what stands in.
 #
 #   bash scripts/e2e/backlog-freeze-kind.sh [--candidate <rev>] [--control | --positive | --queue-fault merge|head]

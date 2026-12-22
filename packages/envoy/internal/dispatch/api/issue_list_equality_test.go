@@ -698,16 +698,22 @@ func issueListRows(t *testing.T, database *store.Store, statement string, argume
 // which stand ahead of the assignee.
 const advancesColumnsAt = 8
 
-// issueRowWithoutAdvances is a listing row as main's statement answered it: main carried no
-// `advances`, no move and no resolved priority, so the seven columns this change added are not
-// its to answer and the comparison runs over the columns both statements carry. The first five
-// are read instead by TestAdvancesInheritance and TestTheListingAnswersTheFaultLists, which this
+// issueRowWithoutAdvances is a listing row as main's statement (mainListIssuesQuery,
+// mainListPinnedIssuesQuery) answered it: main carried no `advances`, no move, no resolved
+// priority and no ancestor_in_backlog, so the seven columns the `advances` change added and the
+// one the backlog stop (R36) added are not its to answer, and the comparison runs over the
+// columns both statements carry. The first five are read
+// instead by TestAdvancesInheritance and TestTheListingAnswersTheFaultLists, which this
 // comparison's fixture cannot reach: no issue of it states a relation, and no request here asks
 // for the move, which this function requires, so a row carrying either would be a fixture or a
 // request that outgrew the oracle rather than a silent pass. The resolved priority and its source
 // are read by TestTheReadAndTheListResolveThePriorityFromTheNearestIssueAbove. The row's last
-// column, ancestor_in_backlog, is null in both texts: no request here asks for it
-// (listingBacklogUnrequested), so a value there is a request that outgrew the oracle.
+// column, ancestor_in_backlog, is null where the request does not ask for it
+// (listingBacklogUnrequested), and no request here asks, so a value there is a request that
+// outgrew the oracle; the bit itself is read by TestTheListingAnswersTheBacklogBitOnlyWhenAsked.
+// Main's 8d354c25 texts (main8d354c25Listing and the rest) carry the null column themselves, so
+// the comparisons that run them, through today's scanner, keep it; this one, against main's own
+// statement, drops it.
 func issueRowWithoutAdvances(t *testing.T, values []any) []any {
 	t.Helper()
 	own, revision, inherited := values[advancesColumnsAt], values[advancesColumnsAt+1], values[advancesColumnsAt+2]
@@ -717,10 +723,11 @@ func issueRowWithoutAdvances(t *testing.T, values []any) []any {
 	if movedAt, movedBy := values[advancesColumnsAt+3], values[advancesColumnsAt+4]; movedAt != nil || movedBy != nil {
 		t.Fatalf("a listed row of a request that asked for no move answered it moved at %v by %v, want neither", movedAt, movedBy)
 	}
-	if ancestor := values[len(values)-1]; ancestor != nil {
+	last := len(values) - 1
+	if ancestor := values[last]; ancestor != nil {
 		t.Fatalf("a listed row of a request that asked for no ancestor_in_backlog answered %v, want none", ancestor)
 	}
-	return slices.Concat(values[:advancesColumnsAt], values[advancesColumnsAt+7:])
+	return slices.Concat(values[:advancesColumnsAt], values[advancesColumnsAt+7:last])
 }
 
 // issueListPage runs a paged listing statement and returns the rows of its page and the count it

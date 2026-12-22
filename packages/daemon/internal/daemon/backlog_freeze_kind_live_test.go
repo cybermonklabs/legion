@@ -24,8 +24,9 @@
 // GraphQL stand-in here, which records every enqueue and dequeue. A person moves the issue to
 // backlog through the real `dispatch` CLI with a personal token Dispatch minted for them, and the
 // move's time is the time of the event Dispatch stored for it. 30 seconds later the driver reads
-// both files, the issue's claims, the store's saved work, the issue's admission slot and the merge
-// queue, and judges each clause (judgeBacklogFreeze, backlog_freeze_judge_test.go). The verdict
+// both files, the issue's claims, the store's saved work, the issue's admission slot (evidence
+// only: no clause judges it) and the merge queue, and judges each clause (judgeBacklogFreeze,
+// backlog_freeze_judge_test.go). The verdict
 // line and the readings are in the evidence beside the daemon's log.
 package daemon
 
@@ -288,7 +289,7 @@ func TestBacklogFreezeInIssuePod(t *testing.T) {
 	// Every poll until 30 s after the move, then the reads. Each poll takes one moment, before its
 	// reads, and records every observation of that poll under it: two clock reads, one per
 	// observation, would stamp a claim seen ended in the same poll as the slot seen gone later than
-	// the slot, and the judge would read a slot that returned before the claim ended.
+	// the slot, and the slot evidence would show a slot that returned before the claim ended.
 	until := move.Add(freezeReadAfter)
 	testwait.Holds(time.Until(until), freezePoll, func() bool {
 		now := time.Now()
