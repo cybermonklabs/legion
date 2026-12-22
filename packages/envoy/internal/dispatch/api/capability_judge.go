@@ -261,7 +261,7 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 		if !layer.applies(route) {
 			continue
 		}
-		judged, err := layer.judge(s, ctx, q, caller, &step, planned.body)
+		judged, err := layer.judge(&server{}, ctx, q, caller, &step, planned.body)
 		switch {
 		case errors.Is(err, errStepTargetUnreadable):
 			return unreadableTargetStep(), nil
@@ -281,7 +281,7 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 			ctx = judged.marked
 		}
 	}
-	atCall, err := judge(s, ctx, q, caller, step)
+	atCall, err := judge(s, ctx, q, caller, ruleStep{route: route})
 	switch {
 	case atCall != nil && err != nil:
 		return capabilityStepAnswer{}, fmt.Errorf("the judge of %s %s answered a rule at call and an error: %w", route.Method, route.Pattern, err)
