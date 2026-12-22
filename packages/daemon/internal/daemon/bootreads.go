@@ -64,6 +64,33 @@ type variantInstructions struct {
 	contents   []byte
 }
 
+// readBoot is every refusal boot makes from the configuration, the daemon's environment (environ,
+// the `os.Environ()` form this process was started with, and getenv for the OMP invocation) and
+// the files they name, writing nothing: the project key's
+// shape (config.CheckProjectKey), the project token, the operator bearer's file, the read-only
+// state bearer's file when configured (state_token_file), operator configuration colliding with
+// Legion's own (checkOperatorConfig, whose warnings it logs on log, each as it reads), the
+// daemon's service token set beside a setting of its own NATS nkey seed
+// (natsauth.RefuseServiceTokenBesideDaemonSeed, on presence alone, before the launch secrets or
+// any seed is read, so the refusal names both settings whatever the pane seed's file holds), the
+// launch secrets (readLaunchSecrets), the deployment's private-name rule file among them, which it
+// compiles (compilePrivateNameRules), the daemon's own NATS credential (natsauth.DaemonCredential:
+// its service token's file, else its own nkey seed, else the pane seed, with their refusals), the
+// instructions file, the owners' plan guidance file, every declared variant's instructions file,
+// the file of every hook that reads its words from one (`hooks[].prompt_file`), the Dispatch
+// bearer's file, or under dispatch_token_broker the transition token's file where the
+// configuration names one, and the runtime's own reads (readTmux, readSandbox).
+// hostOMP is whether boot runs the host's Oh My Pi, false only for a test that replaced the
+// runtime, and host the steps readTmux asks this host about the pane user through
+// (paneUserHost): thisHost everywhere but a boot's test, which stands in for them
+// (overrides.paneUser). prepare runs it first; CheckStart is it
+// for `legion config check`, so the check refuses whatever boot refuses before its first write,
+// with one exception: under dispatch_token_broker, the identity variables boot trades with and
+// its first trade at the secrets broker are boot's alone (dispatchCredential), so a check reads
+// the file and needs no identity. What boot does after it is not a
+// check's to do: create the state directory, write the instructions and plan guidance copies and
+// the Dispatch token file, read provider keys from secretsd, and run the plugin gate or the image
+// probe.
 func readBoot(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, log *slog.Logger) (bootReads, error) {
 	var r bootReads
 	var err error

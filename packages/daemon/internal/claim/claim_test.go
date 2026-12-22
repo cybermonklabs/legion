@@ -313,7 +313,7 @@ var roleNames = []struct {
 // may hold a "-" of its own. A token whose issue's part is not `legion-<project>-<issue
 // project>-<number>`, each part of its own grammar, names no agent, whatever it ends in: one with
 // three parts before its name, one whose issue's project is not lowercased, and one with no number.
-func TestATokenOfADeploymentRole(t *testing.T) {
+func TestATokenOfARoleOutsideLegions(t *testing.T) {
 	if token, err := NewToken("acme", "ACME-1", Role("checker")); err != nil || token != "legion-acme-acme-1-checker" {
 		t.Errorf("NewToken(acme, ACME-1, checker) = %q, %v; want legion-acme-acme-1-checker", token, err)
 	}
@@ -552,8 +552,9 @@ func TestATokensSlotIsItsAgentOrTheControllers(t *testing.T) {
 }
 
 // NewToken is the token of a role's agent, and it still refuses a name that is no role: its callers
-// read that refusal as "no claim of this key". A deployment's role can be any name of the role
-// grammar, an agent's name such as `implementer-2` among them. Both builders refuse reserved
+// read that refusal as "no claim of this key". A role an issue's plan or its repository's
+// .legion/roles defines can be any name of the role grammar, an agent's name such as
+// `implementer-2` among them. Both builders refuse reserved
 // names. IsController recognises the controller's token without reading a role.
 func TestNewTokenKeepsItsRefusalOfANameThatIsNoRole(t *testing.T) {
 	t.Parallel()
@@ -574,7 +575,7 @@ func TestNewTokenKeepsItsRefusalOfANameThatIsNoRole(t *testing.T) {
 	}
 }
 
-// An agent's name has the role grammar of a deployment: a lowercase letter, then at most 31
+// An agent's name has the role grammar: a lowercase letter, then at most 31
 // lowercase letters, digits or dashes. AgentToken refuses any other name, and the issue and the
 // project as NewToken does.
 func TestAgentTokenRefusesANameOutsideTheAgentGrammar(t *testing.T) {

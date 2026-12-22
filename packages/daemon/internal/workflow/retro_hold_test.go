@@ -261,8 +261,8 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		if held := issueOf(t, pool, engine, "LEGION-208"); !record.HeldForChildren(held) {
 			t.Fatalf("LEGION-208 after the approval stands in %s with hold %+v, want held from retro for its children", held.Phase, held.Hold)
 		}
-		if ancestor := record.AcceptedAncestor(*issueRecord(t, pool, heldParentChild), treeByKey(t, pool, "LEGION-208")); ancestor != "" {
-			t.Fatalf("the accepted ancestor of %s = %q, want none: nothing of the held parent is accepted", heldParentChild, ancestor)
+		if record.Accepted(*issueRecord(t, pool, "LEGION-208")) {
+			t.Fatalf("the parent held before retro reads as accepted")
 		}
 		if got := noticesOf(t, pool, "LEGION-208", "retro-held"); len(got) != 1 || got[0].Reason != heldParentReason {
 			t.Fatalf("the retro-held notices = %+v, want the one naming %s", got, heldParentChild)
@@ -594,9 +594,8 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 
 // checkerParent is LEGION-208 walking `implementer checker`, after the checker's pass, with
 // heldParentChild in implementing beneath it where child is true, on today's line where todaysLine
-// is true (walksTodaysLine) and else on the line of the retro beside the merge. The deployment
-// defines the checker: a plan of a role the deployment does not define stops its task at that step
-// (stopLostRole).
+// is true (walksTodaysLine) and else on the line of the retro beside the merge. The checker is a
+// role the issue's plan defines, whose step the test stores with the type testing.
 func checkerParent(t *testing.T, child, todaysLine bool) (*pgxpool.Pool, *Engine) {
 	t.Helper()
 	pool := migratedPool(t)

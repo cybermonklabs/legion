@@ -12,8 +12,8 @@ import type { Agent, IssueCollaboratorAgent, IssueCollaborators } from "../../ap
 import { collaboratorSections } from "../issue/CollaboratorsTab";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { IssueCollaboratorList } from "./IssueCollaboratorList";
-import { PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
+import { PROPERTY_LABELS } from "./property-labels";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";
 
@@ -589,7 +589,8 @@ test("collaboratorSections groups the server's list into the three sections the 
 // What the page does with a registry this build does not understand: a role outside the grammar
 // of an issue's role, and a start time no reader here parses. Both come from the Legion daemon
 // through the listener, so neither is this app's to guarantee, and neither may lose a row. A role
-// the deployment defines is of the grammar, so it has a section of its own after Legion's six.
+// an issue's plan or its repository's .legion/roles defines is of the grammar, so it has a section
+// of its own after Legion's six.
 test("collaboratorSections keeps an agent whose role or timestamps it cannot read", () => {
   const skewed = {
     ...legionAgent("future-role", "tester", "2026-10-26T00:00:00Z"),

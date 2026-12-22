@@ -59,6 +59,14 @@ func readArmInstructions(experiment string, variant config.Variant) ([]byte, err
 	return config.ReadVariantInstructions(experiment, variant.Name, variant.InstructionsPath)
 }
 
+// writeInstructionsCopies writes the copy of each instructions file boot read (readBoot) before
+// the first pane opens, and returns the copies a launch refreshes with the paths of the
+// deployment's own copy and of the owners' plan guidance's, each "" when the configuration names
+// none. The deployment's copy is config.DeploymentInstructionsCopy, the plan guidance's
+// config.PlanGuidanceCopy, which an owner's launch alone reads (OwnsPlan); each arm's is under its
+// experiment's own directory, since two names may hold `-` and neither may hold `/`, and the
+// `memory` block's arm at the block's own `memory-instructions.md` (config.VariantInstructionsFile,
+// where a launch's arms read the copies back from: experiment.Launch).
 func writeInstructionsCopies(cfg config.Config, reads bootReads, log *slog.Logger) (copies *instructionsCopies, deployment, guidance string, err error) {
 	copies = &instructionsCopies{log: log}
 	keep := func(file instructionsCopy) error {
