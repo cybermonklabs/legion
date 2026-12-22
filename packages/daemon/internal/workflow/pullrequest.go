@@ -100,37 +100,8 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 			return err
 		}
 		recording = other == nil
-		issue, err := e.store.Issue(ctx, tx, pr.Issue)
-		if err != nil {
+		if err := e.endSlotBindingForNewPullRequest(ctx, tx, pr); err != nil {
 			return err
-		}
-		if issue != nil && issue.SlotBinding != nil {
-			ends, err := e.endsSlotBinding(ctx, tx, *issue, pr)
-			if err != nil {
-				return err
-			}
-			if ends {
-				stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-				if err != nil {
-					return err
-				}
-				// A sibling task's pull request does not replace this slot binding's pull request:
-				// only a pull request of the binding's task does, the task whose branch it is on,
-				// else the task that merges, as every read of a pull request's task reads it
-				// (pullRequestScopeIn). A run with no plan rows has no sibling task.
-				if stored != nil {
-					task, held := stored.TaskOfPullRequest(*issue, pr.Repo, pr.Number, pr.Branch)
-					if !held {
-						task, _ = stored.MergingTask()
-					}
-					ends = task == issue.SlotBinding.Task
-				}
-			}
-			if ends {
-				if err := e.endSlotBinding(ctx, tx, issue); err != nil {
-					return err
-				}
-			}
 		}
 	}
 	if err := e.store.PutPullRequest(ctx, tx, pr); err != nil {
@@ -145,6 +116,32 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 		return nil
 	}
 	return e.store.MarkIssueMoved(ctx, tx, pr.Issue, e.now())
+}
+
+func (e *Engine) endSlotBindingForNewPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
+	issue, err := e.store.Issue(ctx, tx, pr.Issue)
+	if err != nil || issue == nil || issue.SlotBinding == nil {
+		return err
+	}
+	ends, err := e.endsSlotBinding(ctx, tx, *issue, pr)
+	if err != nil || !ends {
+		return err
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	// A sibling task's pull request does not replace the pull request in the slot binding.
+	if stored != nil {
+		task, held := stored.TaskOfPullRequest(*issue, pr.Repo, pr.Number, pr.Branch)
+		if !held {
+			task, _ = stored.MergingTask()
+		}
+		if task != issue.SlotBinding.Task {
+			return nil
+		}
+	}
+	return e.endSlotBinding(ctx, tx, issue)
 }
 
 // noteRecorded tells intake that this fact recorded pr as a new row, under both names of its pair

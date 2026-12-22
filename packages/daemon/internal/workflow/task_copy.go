@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -116,16 +117,23 @@ func (e *Engine) taskPullRequestRead(ctx context.Context, tx pgx.Tx, fact intake
 	if err != nil {
 		return err
 	}
-	if pr == nil {
-		pr = &record.PullRequest{Issue: issue.Key, Repo: read.BaseRepo, Number: read.Number, Failing: []string{}}
+	newRow := pr == nil
+	if newRow {
+		repo := read.BaseRepo
+		if recorded := e.issueNameOf(*issue, repo); recorded != "" {
+			repo = recorded
+		}
+		pr = &record.PullRequest{Issue: issue.Key, Repo: repo, Number: read.Number, Failing: []string{}}
+	} else if err := record.TransferTaskPullRequest(ctx, tx, issue.Project, issue.Key, pr); err != nil {
+		if errors.Is(err, record.ErrTaskPullRequestOccupied) {
+			return waiting(pullRequestRecordedInAnotherProject)
+		}
+		return err
 	}
 	observed := pr.State != record.PullRequestMerged && !pr.HeadUpdatedAt.After(read.UpdatedAt)
 	if observed {
 		pr.Branch, pr.Base, pr.HeadSHA, pr.HeadUpdatedAt, pr.State = read.Branch, read.Base, read.HeadSHA, read.UpdatedAt, read.State
 		pr.MergeSHA, pr.MergedAt = read.MergeSHA, read.MergedAt
-	}
-	if err := record.BindTaskPullRequest(ctx, tx, task, pr); err != nil {
-		return err
 	}
 	if observed && pr.State == record.PullRequestMerged {
 		base, err := e.OtherIssueBase(ctx, tx, issue.DefaultBranch, pr)
@@ -134,7 +142,30 @@ func (e *Engine) taskPullRequestRead(ctx context.Context, tx pgx.Tx, fact intake
 		}
 		pr.MergedIntoIssueBase, pr.MergedAsOwn = base != nil, base == nil
 	}
-	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+	if newRow {
+		// Another project can insert the row after our read. Do not replace its observation
+		// or bind the task until this transaction owns the repository-and-number key.
+		if err := record.InsertTaskPullRequest(ctx, tx, *pr); err != nil {
+			if errors.Is(err, record.ErrTaskPullRequestOccupied) {
+				return waiting(pullRequestRecordedInAnotherProject)
+			}
+			return err
+		}
+	}
+	if err := record.BindTaskPullRequest(ctx, tx, task, pr.Branch, pr.HeadSHA); err != nil {
+		return err
+	}
+	if newRow {
+		if err := e.endSlotBindingForNewPullRequest(ctx, tx, *pr); err != nil {
+			return err
+		}
+		if err := e.noteRecorded(ctx, tx, *pr); err != nil {
+			return err
+		}
+		if err := e.store.MarkIssueMoved(ctx, tx, pr.Issue, e.now()); err != nil {
+			return err
+		}
+	} else if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return err
 	}
 	if _, err := e.recordDraft(ctx, tx, pr.Repo, pr.Number, read.Draft, read.UpdatedAt, nil); err != nil {

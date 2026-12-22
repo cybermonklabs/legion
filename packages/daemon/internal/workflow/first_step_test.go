@@ -393,6 +393,130 @@ func TestAliasAuthoredPullRequestBindsAndRoutesUnderTheRecordedRepository(t *tes
 	}
 }
 
+const foreignPullIssue = "OTHER-208"
+
+func seedForeignPullIssue(t *testing.T, pool *pgxpool.Pool, repo string) {
+	t.Helper()
+	seedAt(t, pool, record.Issue{Key: foreignPullIssue, Tree: foreignPullIssue, Project: "OTHER", Repo: repo,
+		GitHubRepo: repo, DefaultBranch: "main", Title: "Foreign project's issue", Phase: phase.Admitted, Generation: 1,
+		Status: "in_progress", Rank: "U"}, phase.Admitted)
+}
+
+func TestExistingPullRequestReservationsStayWithinTheProject(t *testing.T) {
+	t.Parallel()
+	for _, hasRow := range []bool{false, true} {
+		name := "unbound_foreign_plan"
+		if hasRow {
+			name = "foreign_pull_request_row"
+		}
+		t.Run(name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Admitted)
+			engine.cfg.Project = root.Project
+			engine.store = projectScope{Store: engine.store, project: root.Project}
+			pull := plan.MustParsePullRequest(root.GitHubRepo + "#41")
+			seedForeignPullIssue(t, pool, root.GitHubRepo)
+			owner, err := claim.NewToken("other", foreignPullIssue, claim.RoleArchitect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const foreignTask = "foreign-task"
+			records := record.NewStore()
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				version := record.PlanVersion{Issue: foreignPullIssue, Generation: 1, Version: 1, Source: record.PlanSourceOwner,
+					ArtifactID: planArtifact, GivenAt: stepClock, GivenBy: owner}
+				task := record.PlanTask{Issue: foreignPullIssue, Generation: 1, PlanVersion: 1, Task: foreignTask,
+					State: record.TaskWaiting, BlockText: "Review the dependency update.", PullRequest: pull}
+				step := record.PlanStep{Issue: foreignPullIssue, Generation: 1, Task: foreignTask,
+					Position: 1, Role: "reviewer", Type: plan.TypeReview}
+				if err := records.PutPlan(t.Context(), tx, version, []record.PlanTask{task}, []record.PlanStep{step}); err != nil {
+					return err
+				}
+				if !hasRow {
+					return nil
+				}
+				return records.PutPullRequest(t.Context(), tx, record.PullRequest{Issue: foreignPullIssue, Repo: root.GitHubRepo,
+					Number: 41, Branch: "deps/foreign", Base: "main", HeadSHA: "foreign-head", State: record.PullRequestOpen, Failing: []string{}})
+			})
+			task := givenTask(t, "Review the dependency update.", "reviewer")
+			task.PullRequest = pull
+			result := applyFactsRaw(t, pool, engine)("local-plan", ownersPlan(t, root.Key, root.Generation, 1, task))
+			if !hasRow {
+				mustTake(t, "registration despite another project's unbound plan", result)
+				return
+			}
+			if got := result.Refusal; got == nil || got.Code != "PLAN_REFUSED" || len(got.Reasons) != 1 ||
+				got.Reasons[0].Task != task.ID || !strings.Contains(got.Reasons[0].Reason, "another project") ||
+				strings.Contains(got.Reasons[0].Reason, foreignTask) || strings.Contains(got.Reasons[0].Reason, foreignPullIssue) {
+				t.Fatalf("registration refusal = %+v; want a storage conflict without another project's issue or task", got)
+			}
+			if got := planStandingOf(t, pool, engine, root.Key, root.Generation).plan; got != nil {
+				t.Fatalf("the refused registration stored %+v", got)
+			}
+		})
+	}
+}
+
+// pullRequestAfterMiss commits another project's observation after the binder has read no row.
+type pullRequestAfterMiss struct {
+	record.Store
+	after func()
+}
+
+func (s *pullRequestAfterMiss) PullRequestByNumber(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequest, error) {
+	pr, err := s.Store.PullRequestByNumber(ctx, tx, repo, number)
+	if err == nil && pr == nil && number == 41 && s.after != nil {
+		after := s.after
+		s.after = nil
+		after()
+	}
+	return pr, err
+}
+
+func TestTaskPullRequestBindingDoesNotOverwriteAnotherProjectsConcurrentRecord(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	engine.cfg.Project = root.Project
+	engine.store = projectScope{Store: engine.store, project: root.Project}
+	seedForeignPullIssue(t, pool, root.GitHubRepo)
+	task := givenTask(t, "Review the dependency update.", "reviewer")
+	task.PullRequest = plan.MustParsePullRequest(root.GitHubRepo + "#41")
+	apply := applyFactsRaw(t, pool, engine)
+	mustTake(t, "the local plan", apply("local-plan", ownersPlan(t, root.Key, root.Generation, 1, task)))
+	firstStepRaw(t, pool, engine, root.Key)
+	seeded := false
+	engine.store = &pullRequestAfterMiss{Store: engine.store, after: func() {
+		seedPR(t, pool, record.PullRequest{Issue: foreignPullIssue, Repo: root.GitHubRepo,
+			Number: 41, Branch: "deps/foreign", Base: "main", HeadSHA: "foreign-head", State: record.PullRequestOpen, Failing: []string{}})
+		seeded = true
+	}}
+	read := pullRequestObservation(root.GitHubRepo, 41, record.PullRequestOpen, "deps/local")
+	apply("binding-answer", intake.TaskPullRequestReadDone{
+		Issue: root.Key, PullRequestObservation: read, Generation: root.Generation, Task: task.ID, PlanVersion: 1,
+	})
+	if !seeded {
+		t.Fatal("control did not commit another project's pull request between the read and write")
+	}
+	if got := planStandingOf(t, pool, engine, root.Key, root.Generation).task(t); got.Branch != "" || got.PassedHead != "" {
+		t.Errorf("local task took another project's pull request: %+v", got)
+	}
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		pr, err := record.NewStore().PullRequestByNumber(ctx, tx, root.GitHubRepo, 41)
+		if err == nil && (pr == nil || pr.Issue != foreignPullIssue || pr.Branch != "deps/foreign" || pr.HeadSHA != "foreign-head") {
+			t.Errorf("the foreign pull request changed: %+v", pr)
+		}
+		return err
+	})
+	notices := noticesOfKind(t, pool, root.Key, "pull-request-missing")
+	if len(notices) != 1 || notices[0].Role != claim.RoleArchitect || !strings.Contains(notices[0].Reason, "another project") ||
+		strings.Contains(notices[0].Reason, foreignPullIssue) {
+		t.Errorf("notices = %+v, want one storage conflict without another project's issue", notices)
+	}
+}
+
 func TestAnExistingPullRequestIsReadBeforeItsFirstStep(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"open", "closed", "merged"} {

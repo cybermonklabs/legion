@@ -159,14 +159,24 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return nil, e.takeFirstPlan(ctx, tx, issue, choice.plan, choice.passed)
 }
 
+const pullRequestRecordedInAnotherProject = "Legion already records it in another project"
+
 func (e *Engine) planPullRequestConflict(ctx context.Context, tx pgx.Tx, issue string, tasks []record.PlanTask) (*plan.Refusal, error) {
-	index, holder, err := record.PullRequestHolder(ctx, tx, issue, tasks, e.cfg.RepositoryRenames)
-	if err != nil || holder == "" {
+	project := e.cfg.Project
+	if project == "" {
+		project = claim.ProjectOfKey(issue)
+	}
+	conflict, err := record.PullRequestHolder(ctx, tx, project, issue, tasks, e.cfg.RepositoryRenames)
+	if err != nil || conflict == nil {
 		return nil, err
 	}
-	task := tasks[index]
+	task := tasks[conflict.TaskIndex]
+	if conflict.Holder == "" {
+		return &plan.Refusal{Task: task.Task, Reason: fmt.Sprintf("Task %s cannot use %s: %s.",
+			task.Task, plan.Quoted(task.PullRequest.String()), pullRequestRecordedInAnotherProject)}, nil
+	}
 	return &plan.Refusal{Task: task.Task, Reason: fmt.Sprintf("Task %s names %s, which already belongs to task %s.",
-		task.Task, plan.Quoted(task.PullRequest.String()), plan.Quoted(holder))}, nil
+		task.Task, plan.Quoted(task.PullRequest.String()), plan.Quoted(conflict.Holder))}, nil
 }
 
 // ownersPlanForFirstStep reads the owner's fallback plan when issue's current generation holds

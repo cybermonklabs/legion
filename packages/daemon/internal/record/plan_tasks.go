@@ -15,12 +15,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// PullRequestHolder returns the first proposed task whose pull request another task holds.
-// The caller holds the fact lock through this read and the write that selects or binds tasks.
-// The proposed plan replaces this issue's authored reservations, but not a native pull request
-// another task of this issue already owns. A link alone owns no task. An uncarried generation-zero
-// plan can reserve a pull request until its issue finishes; only current runs reserve it otherwise.
-func PullRequestHolder(ctx context.Context, tx pgx.Tx, issue string, tasks []PlanTask, renames ghrepo.Renames) (int, string, error) {
+// PullRequestConflict names a proposed task by index. Holder is empty for a repository-and-number
+// row owned by another project, whose issue and task are not part of this project's decision.
+type PullRequestConflict struct {
+	TaskIndex int
+	Holder    string
+}
+
+// PullRequestHolder checks the project's reservations and live task-owned rows under its fact
+// lock. The proposed plan replaces this issue's authored reservations, but not another task's
+// native pull request. A link alone holds no task. An uncarried generation-zero plan reserves a
+// pull request until its issue finishes. A physical row owned by another project is not a
+// reservation: it prevents using the same repository-and-number key without touching that row.
+func PullRequestHolder(ctx context.Context, tx pgx.Tx, project, issue string, tasks []PlanTask, renames ghrepo.Renames) (*PullRequestConflict, error) {
 	var positions []int32
 	var numbers []int64
 	var repos, aliases []string
@@ -37,18 +44,19 @@ func PullRequestHolder(ctx context.Context, tx pgx.Tx, issue string, tasks []Pla
 		aliases = append(aliases, strings.ToLower(alias.StringOrEmpty()))
 	}
 	if len(positions) == 0 {
-		return 0, "", nil
+		return nil, nil
 	}
 
 	rows, err := tx.Query(ctx, `
 		with wanted as (
-			select * from unnest($2::int[], $3::bigint[], $4::text[], $5::text[]) as w(position, number, repo, alias)
+			select * from unnest($3::int[], $4::bigint[], $5::text[], $6::text[]) as w(position, number, repo, alias)
 		)
 		select w.position, t.issue, t.task, '', 0, '', null::json
 		from wanted w
 		join plan_tasks t on t.work_number = w.number and lower(t.work_repo) in (w.repo, w.alias)
 		left join issues i on i.key = t.issue
 		where t.issue <> $1 and t.state <> 'left' and i.phase is distinct from 'done'
+			and (i.project = $2 or (i.key is null and starts_with(t.issue, $2 || '-')))
 			and (
 				t.generation = i.generation
 				or (t.generation = 0 and not exists (
@@ -65,10 +73,15 @@ func PullRequestHolder(ctx context.Context, tx pgx.Tx, issue string, tasks []Pla
 		from wanted w
 		join pull_requests on pull_requests.number = w.number and lower(pull_requests.repo) in (w.repo, w.alias)
 		join issues i on i.key = pull_requests.issue
-		where i.phase <> 'done'
-		order by 1, 2, 3`, issue, positions, numbers, repos, aliases)
+		where i.project = $2 and i.phase <> 'done'
+		union all
+		select w.position, '', '', '', 0, '', null::json
+		from wanted w
+		where exists (select 1 from pull_requests p join issues i on i.key = p.issue
+			where p.number = w.number and lower(p.repo) in (w.repo, w.alias) and i.project <> $2)
+		order by 1, 2, 3`, issue, project, positions, numbers, repos, aliases)
 	if err != nil {
-		return 0, "", fmt.Errorf("read pull request holders for %s: %w", issue, err)
+		return nil, fmt.Errorf("read pull request holders for %s: %w", issue, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -77,24 +90,27 @@ func PullRequestHolder(ctx context.Context, tx pgx.Tx, issue string, tasks []Pla
 		var number int
 		var taskPlan []byte
 		if err := rows.Scan(&position, &holderIssue, &holderTask, &repo, &number, &branch, &taskPlan); err != nil {
-			return 0, "", fmt.Errorf("read a pull request holder for %s: %w", issue, err)
+			return nil, fmt.Errorf("read a pull request holder for %s: %w", issue, err)
+		}
+		if holderIssue == "" {
+			return &PullRequestConflict{TaskIndex: position}, nil
 		}
 		if holderTask == "" {
 			owner, stored, err := pullRequestIssuePlan(holderIssue, taskPlan)
 			if err != nil {
-				return 0, "", err
+				return nil, err
 			}
 			holderTask, _ = stored.TaskOfPullRequest(owner, repo, number, branch)
 			if holderTask == "" || holderIssue == issue && holderTask == tasks[position].Task {
 				continue
 			}
 		}
-		return position, holderIssue + "/" + holderTask, nil
+		return &PullRequestConflict{TaskIndex: position, Holder: holderIssue + "/" + holderTask}, nil
 	}
 	if err := rows.Err(); err != nil {
-		return 0, "", fmt.Errorf("read pull request holders for %s: %w", issue, err)
+		return nil, fmt.Errorf("read pull request holders for %s: %w", issue, err)
 	}
-	return 0, "", nil
+	return nil, nil
 }
 
 // AssignTaskBranch gives task of the plan of issue at generation its GitHub branch and answers it:
@@ -226,30 +242,17 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	return branch, nil
 }
 
-// BindTaskPullRequest records the observed branch and head and, if the pull request row was
-// recorded for another issue, transfers that row without deleting its evidence. Call only
-// after PullRequestHolder finds no other task, under the same fact lock.
-func BindTaskPullRequest(ctx context.Context, tx pgx.Tx, task PlanTask, pr *PullRequest) error {
+// BindTaskPullRequest records the observed branch and head on the task after the caller owns
+// the pull request row. The caller holds the project's fact lock throughout.
+func BindTaskPullRequest(ctx context.Context, tx pgx.Tx, task PlanTask, branch, head string) error {
 	tag, err := tx.Exec(ctx, `update plan_tasks set branch = $4, passed_head = $5
 		where issue = $1 and generation = $2 and task = $3 and branch = '' and work_number <> 0`,
-		task.Issue, int64(task.Generation), task.Task, pr.Branch, pr.HeadSHA)
+		task.Issue, int64(task.Generation), task.Task, branch, head)
 	if err != nil {
 		return fmt.Errorf("bind the pull request of task %s of %s: %w", task.Task, task.Issue, err)
 	}
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("bind the pull request of task %s of %s: no unbound task", task.Task, task.Issue)
-	}
-	if pr.Issue != task.Issue {
-		tag, err := tx.Exec(ctx, `update pull_requests set issue = $4 where lower(repo) = lower($1) and number = $2 and issue = $3`,
-			pr.Repo, pr.Number, pr.Issue, task.Issue)
-		if err != nil {
-			return fmt.Errorf("transfer pull request %s#%d from %s to %s: %w", pr.Repo, pr.Number, pr.Issue, task.Issue, err)
-		}
-		if tag.RowsAffected() != 1 {
-			return fmt.Errorf("transfer pull request %s#%d from %s to %s: no recorded pull request", pr.Repo, pr.Number, pr.Issue, task.Issue)
-		}
-		noteIssueWrite(ctx, pr.Issue)
-		pr.Issue = task.Issue
 	}
 	noteRecordWrite(ctx)
 	return nil

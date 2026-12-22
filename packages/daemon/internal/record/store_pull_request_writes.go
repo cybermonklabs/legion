@@ -21,6 +21,19 @@ import (
 // the first write of it, and a write of a linked pull request, of one onto another base or of one
 // of another repository never takes that place.
 func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error {
+	return putPullRequest(ctx, tx, pr, false)
+}
+
+// ErrTaskPullRequestOccupied means the binding did not acquire the pull request row.
+var ErrTaskPullRequestOccupied = errors.New("task pull request row is already occupied")
+
+// InsertTaskPullRequest writes a new row without replacing one that appeared after the
+// project's holder check. The repository-and-number key can be shared by several projects.
+func InsertTaskPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error {
+	return putPullRequest(ctx, tx, pr, true)
+}
+
+func putPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest, insertOnly bool) error {
 	if pr.readBy != "" {
 		return fmt.Errorf("put pull request %s#%d of %s: the record was read by %s, which loads none of what the pull request remembers of its settled heads; "+
 			"only PullRequestOfTask, PullRequestOfRun, PullRequestOfLatestRun, MergePullRequest, TaskPullRequests, PullRequestOnBranch, PullRequestByNumber and OpenPullRequestsOnBranch load the fence memory a write keeps",
@@ -98,7 +111,7 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	// the lowered repository and the number, migration 20261204192929), so a write replaces the row
 	// of that pull request in any spelling of its repository, and writes the spelling it carries,
 	// which what the pull request remembers of its settled heads follows (on update cascade).
-	// The row keeps its issue on an ordinary write; only BindTaskPullRequest can transfer it.
+	// The row keeps its issue on an ordinary write; only TransferTaskPullRequest can transfer it.
 	// No task and no link is written: a row's task is the task whose branch it is on and its link
 	// the link its issue holds, each read at each read. A write that does not say merged, onto a row
 	// that merged, writes nothing: GitHub merges a pull request once, so the write predates the
@@ -133,17 +146,20 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		review_decision = excluded.review_decision,
 		stacked_check_base = case when excluded.state = 'merged' then pull_requests.stacked_check_base else '' end,
 		stacked_check_after = case when excluded.state = 'merged' then pull_requests.stacked_check_after end
-		where pull_requests.state <> 'merged' or excluded.state = 'merged'
+		where not $40 and (pull_requests.state <> 'merged' or excluded.state = 'merged')
 		returning issue`,
 		pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.Base, pr.BaseMoved, pr.HeadSHA, pr.HeadUpdatedAt,
 		failing, cancelled, checkRuns,
 		pr.Generation, pr.Snapshot, statuses, pushes, moves, run,
 		pr.ReviewSeen.ID, pr.ReviewSeen.SubmittedAt, pr.State, pr.CheckedHead,
 		pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt,
-		pr.StateReadAt,
-		pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward, forwardRead, conflictNotice, mergedAt, pr.MergedIntoIssueBase, pr.MergedAsOwn, reviewDecision,
+		pr.StateReadAt, pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward, forwardRead, conflictNotice, mergedAt, pr.MergedIntoIssueBase, pr.MergedAsOwn, reviewDecision,
+		insertOnly,
 	).Scan(&issue)
 	if errors.Is(err, pgx.ErrNoRows) {
+		if insertOnly {
+			return ErrTaskPullRequestOccupied
+		}
 		// A write read before the merge of a merged row: nothing was written, so no issue write is
 		// noted, and the settled heads and the runs' pull requests stay as they are.
 		return nil
@@ -156,6 +172,28 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	return nameRunsPullRequest(ctx, tx, issue, pr.Branch, describe)
+}
+
+// TransferTaskPullRequest moves a row only within the same project, keeping the evidence keyed
+// by its repository and number. The caller has checked that no other task of this project holds
+// it, under the same fact lock. A foreign project can have recorded its row in the meantime.
+func TransferTaskPullRequest(ctx context.Context, tx pgx.Tx, project, issue string, pr *PullRequest) error {
+	if pr.Issue == issue {
+		return nil
+	}
+	tag, err := tx.Exec(ctx, `update pull_requests p set issue = new_owner.key from issues old_owner, issues new_owner
+		where lower(p.repo) = lower($1) and p.number = $2 and p.issue = $3 and old_owner.key = p.issue
+		and new_owner.key = $4 and old_owner.project = $5 and new_owner.project = $5`,
+		pr.Repo, pr.Number, pr.Issue, issue, project)
+	if err != nil {
+		return fmt.Errorf("transfer pull request %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrTaskPullRequestOccupied
+	}
+	noteIssueWrite(ctx, pr.Issue)
+	pr.Issue = issue
+	return nil
 }
 
 func UpdateBoundTaskHead(ctx context.Context, tx pgx.Tx, pr PullRequest) error {
