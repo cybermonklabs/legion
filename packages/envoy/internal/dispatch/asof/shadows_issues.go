@@ -57,7 +57,8 @@ var (
 func IssueStateList() string { return issueStateList }
 
 // issuesShadowVersionText is the text of a version of artifact_versions aliased v
-// (versions.TextOf), which issuesShadow's search reads of the primary document, built once.
+// (versions.TextOf), which the search of issuesShadow and of issuesPayloadShadow reads of the
+// primary document, built once.
 var issuesShadowVersionText = versions.TextOf("v")
 
 // issueStateAt is the row of history, an issue history, of the newest whole-issue event of the
@@ -180,7 +181,7 @@ func issuesShadow(cut string) string {
 		s.closed_at as closed_at,
 		greatest(s.event_seq, ` + issueActivityAt("max(e.event_seq)", cut) + `) as last_seq,
 		public.issue_search_vector(i.key, ` + title + `, (
-			select v.markdown from public.artifacts a join public.artifact_versions v on v.artifact_id = a.id
+			select ` + issuesShadowVersionText + ` from public.artifacts a join public.artifact_versions v on v.artifact_id = a.id
 			where a.issue_key = i.key and a.is_primary and v.created_at <= ` + cut + `
 			order by v.number desc limit 1)) as search,
 		(coalesce(s.rank, '') collate "C") as rank,
