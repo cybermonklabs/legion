@@ -279,7 +279,12 @@ func productionLookRetryReports(t *testing.T, retired bool) {
 	if recipient.Claim().Pending == nil {
 		recipient = r.machine(issue.Key, claim.RoleTester)
 		if retired {
-			bringUp(r.ctx, t, recipient, tester.Token)
+			generation := recipient.Claim().Generation
+			r.handle(issue.Key, claim.RoleTester, supervise.StreamHello{Claim: tester.Token, Generation: generation})
+			r.handle(issue.Key, claim.RoleTester, supervise.RequestRegister{Claim: tester.Token, Generation: generation,
+				Session: tester.Session, SessionFile: tester.SessionFile, CapabilityHash: tester.CapabilityHash,
+				PluginContract: tester.PluginContract})
+			r.handle(issue.Key, claim.RoleTester, supervise.RequestReady{Claim: tester.Token, Generation: generation, Session: tester.Session})
 		}
 	}
 	held := recipient.Claim()
