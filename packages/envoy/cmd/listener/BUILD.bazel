@@ -231,10 +231,7 @@ go_binary(
     name = "listener_test_quick_reread",
     embed = [":listener_lib"],
     race = "off",
-    visibility = [
-        "//packages/envoy:__pkg__",
-        "//packages/envoy/scripts:__pkg__",
-    ],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
     x_defs = {
         "main.sessionRereadDelayBuild": "500ms",
         "main.sessionScanIdleBuild": "2s",
@@ -286,7 +283,6 @@ go_binary(
     name = "listener_test_fast_health_held_windows",
     embed = [":listener_lib"],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["fast_health_held_windows"]},
 )
 
