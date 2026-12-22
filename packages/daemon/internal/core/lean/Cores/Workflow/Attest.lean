@@ -132,13 +132,35 @@ def lastImplementation (t : Task) : Int64 := Id.run do
     p := p - 1
   return 0
 
+def evidenceOf (evidence : List Attestation) (task attester : String) (position : Int64) : Attestation × Bool := Id.run do
+  for a in evidence do
+    if a.task == task && a.attester == attester && a.position == position then
+      return (a, true)
+  return (default, false)
+
+/-- The plan attests and this is an attesting step before its own task's last implementation. -/
+def earlyAttesting (s : State) (t : Task) (place : Int64) : Bool :=
+  s.attests && implements t && isStepPlace t place && (stepAt t place).1.attests &&
+    decide (place < lastImplementation t)
+
+/-- Running at its passed head, or evidence from an earlier such run, makes the early step attest. -/
+def earlyAttests (s : State) (t : Task) (place : Int64) : Bool :=
+  earlyAttesting s t place &&
+    ((evidenceOf s.evidence t.id t.id place).2 || t.«at» == place && t.passedHead != "")
+
+/-- The reason a step runs again after the task's last step passes. -/
+def rerunWords (head : String) : String :=
+  "This step failed before the task's implementation. The task's last step has passed since: " ++
+    s!"check the task again at its passed head {head}. A pass records your attestation of it; a fail sends the work back " ++
+    "to the task's last implementation step."
+
 def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
   if !s.attests then []
   else
     let (step, ok) := stepAt t place
     if !ok || !step.attests then []
     else if implements t then
-      if place < lastImplementation t then [] else [t.id]
+      if place < lastImplementation t ∧ earlyAttests s t place = false then [] else [t.id]
     else implementationInputs s.tasks t
 
 def putInput (inputs : List Input) («in» : Input) : List Input :=
@@ -182,12 +204,6 @@ def completionInputs (s : State) (t : Task) (place : Int64) : List Input × Bool
 def headOf (inputs : List Input) (key : String) : String :=
   let (i, found) := binarySearchFunc inputs key fun «in» key => compare «in».key key
   if found then (inputs.getD i default).head else ""
-
-def evidenceOf (evidence : List Attestation) (task attester : String) (position : Int64) : Attestation × Bool := Id.run do
-  for a in evidence do
-    if a.task == task && a.attester == attester && a.position == position then
-      return (a, true)
-  return (default, false)
 
 def failedInputs (s : State) (t : Task) (place entry : Int64) : List String := Id.run do
   let mut failed : List String := []
@@ -502,11 +518,11 @@ def closedPullRequestWords (task : String) (pr : PullRequest) : String :=
 /-- The words of the refusal of `task`'s completion at `commit` on a pull request merged at another head, `pr` the
 merged pull request as the state holds it: they name the merged head and the route that works. A merge into another
 issue's branch is no merge of the task, so a pull request of the task's branch to its base takes its place; after a
-merge to main the implementer tells its architect what the merged head lacks, which stops the task with stop_task and
-gives a plan version with a new task in its place. -/
+merge to main the implementer tells its architect what the merged head lacks. The architect adds a task for that
+work in a later plan version, and the implementer completes the original task again at the merged head. -/
 def mergedAtAnotherHeadWords (task commit : String) (pr : PullRequest) : String :=
   let next := if pr.mergedIntoIssueBase then "otherwise open a pull request of the task's branch to its base and complete again."
-    else s!"otherwise tell your architect what {pr.head} lacks: it stops task {task} with stop_task, then gives a plan version with a new task in its place for that work."
+    else s!"otherwise tell your architect what {pr.head} lacks: it adds a new task for that work in a later plan version, and you complete task {task} again with a report whose head is {pr.head}."
   s!"pull request {pr.repo}#{pr.number} of task {task} is merged at head {pr.head}, not at this completion's commit {commit}, so this completion cannot move the task; nothing was recorded. " ++
     s!"If {pr.head} holds your work, complete again with a report whose head is {pr.head}; " ++ next
 
@@ -956,28 +972,34 @@ It follows `returnAttested` in `attest.go`, whose copy is in `Step.lean`. -/
 def ownPull (t : Task) : PullRequest :=
   { (default : PullRequest) with state := t.pullState, head := t.pullHead, mergeForward := t.pullMergeForward }
 
-def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
-  let mut st := st
+/-- Record the passed or joined head at the task's last implementation or last step. -/
+def recordPassHead (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   let mut t := st.s.tasks.getD ti default
   let lastStep := isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
   let implemented := t.«at» == lastImplementation t
-  let mut changed := t.wait != ""
-  if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
-    let step := (stepAt t t.«at»).1
-    let row := rowAt st.s.rows t.id t.«at» step.role
-    let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
-      head := row.decision.head
-    if head == "" && t.pullState != "" then
-      head := t.pullHead
-    -- The loader's ancestry fact is about the passed head it read (WF-OM1): a new passed head drops it (INFRA-6532,
-    -- ProgressProof's control_flag_outlives_head).
-    if implemented || !implements t then
-      t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
-    t := { t with joinedHead := head }
-    changed := true
+  if !st.s.attests || !isStepPlace t t.«at» || t.wait == WaitAttestation || !implemented && !lastStep then
+    return (false, st)
+  let step := (stepAt t t.«at»).1
+  let row := rowAt st.s.rows t.id t.«at» step.role
+  let mut head := row.commit
+  if step.phase == Reviewing && row.decision.state == DecisionApproved then
+    head := row.decision.head
+  if head == "" && t.pullState != "" then
+    head := t.pullHead
+  -- The loader's ancestry fact holds only at the passed head it read.
+  if implemented || !implements t then
+    t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
+  t := { t with joinedHead := head }
+  return (true, { st with s.tasks := putTask st.s.tasks ti t })
+
+def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
+  let waited := (st.s.tasks.getD ti default).wait != ""
+  let (recorded, st) := recordPassHead st ti
+  let mut st := st
+  let mut t := st.s.tasks.getD ti default
+  let lastStep := isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
+  let mut changed := recorded || waited
   if st.s.attests && merges t && lastStep && t.«at» < Int64.ofNat t.line.length then
-    st := { st with s.tasks := putTask st.s.tasks ti t }
     let (attested, st') := mergeAttested st ti
     st := st'
     if !attested then

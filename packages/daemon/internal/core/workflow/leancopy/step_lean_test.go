@@ -4486,7 +4486,101 @@ func stepCases() []stepCase {
 			check:  settleFixpointLeft(1, 1, workflow.TaskRunning, workflow.WaitJoin),
 		},
 	}
+	cases = append(cases, earlyRerunCases()...)
 	return append(cases, pullRequestOwnRowCases()...)
+}
+
+// earlyRerunCases drives the first fail, the last step's pass, and both results of the run again.
+func earlyRerunCases() []stepCase {
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true}
+	test := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Type: workflow.TypeTesting, Attests: true}
+	critic := workflow.LineStep{Phase: workflow.StepPhase, Role: "critic", Claim: genClaim("critic"), Type: workflow.TypeReview, Attests: true}
+	var cases []stepCase
+	for _, line := range [][]workflow.LineStep{{test, impl}, {critic, impl, test}} {
+		first, last := line[0], int64(len(line))
+		start := caseAt(0, false)
+		start.Attests = true
+		start.Tasks = []workflow.Task{{ID: "a", At: 1, State: workflow.TaskRunning, Line: line}}
+		start.Runs = []workflow.Run{caseRun("a", 1, first.Role, 1)}
+		start.Rows, start.Applied = nil, nil
+		report := func(key, verdict string, entry int64) workflow.Report {
+			body := ""
+			if first.Role == workflow.Tester {
+				body = caseTestBody
+				if verdict == workflow.VerdictFail {
+					body = caseFailBody
+				}
+			}
+			return caseReport(key, first.Role, entry, verdict, "early "+verdict, body)
+		}
+		firstEvents := []workflow.Event{
+			workflow.NewReport(200, report("early-failure", workflow.VerdictFail, 1)),
+			workflow.NewReport(300, caseReport("implementation-pass", workflow.Implementer, 1, "", "implemented", caseImplBody)),
+		}
+		if last == 3 {
+			firstEvents = append(firstEvents, workflow.NewReport(400, caseReport("final-test-pass", workflow.Tester, 1, workflow.VerdictPass, "tests pass", caseTestBody)))
+		}
+		for _, verdict := range []string{workflow.VerdictPass, workflow.VerdictFail} {
+			events := append(slices.Clone(firstEvents), workflow.NewReport(500, report("early-rerun-"+verdict, verdict, 2)))
+			cases = append(cases, stepCase{
+				name: "early_" + first.Role + "_rerun_" + verdict, start: start, events: events,
+				check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+					t.Helper()
+					if a := states[0].Tasks[0]; a.At != 2 || a.Pass != 0 {
+						t.Fatalf("first failure: at %d pass %d; want 2, 0", a.At, a.Pass)
+					}
+					if a := states[last-1].Tasks[0]; a.At != 1 || a.Pass != 0 || a.State != workflow.TaskRunning || a.PassedHead != "h2" {
+						t.Fatalf("last step passed: task %+v; want running at 1, pass 0, head h2", a)
+					}
+					reason := "This step failed before the task's implementation. The task's last step has passed since: " +
+						"check the task again at its passed head h2. A pass records your attestation of it; a fail sends the work back " +
+						"to the task's last implementation step."
+					if !slices.ContainsFunc(effects[last-1], func(e workflow.Effect) bool {
+						return e.Kind == workflow.EffectOweTask && e.Owe.Role == first.Role && e.Owe.Place == 1 &&
+							e.Owe.Entry == 2 && !e.Owe.MovedBack && e.Owe.Reason == reason
+					}) {
+						t.Fatalf("last step did not owe the early rerun: %+v", effects[last-1])
+					}
+					end := states[last]
+					a := end.Tasks[0]
+					if verdict == workflow.VerdictFail {
+						if a.At != 2 || a.Pass != 1 || !slices.ContainsFunc(effects[last], func(e workflow.Effect) bool {
+							return e.Kind == workflow.EffectEndStep && e.Step.Place == 1 && e.Step.Role == first.Role &&
+								e.Step.Result == workflow.ResultFailed && e.Step.ReturnedTo == 2
+						}) {
+							t.Fatalf("failed rerun: task %+v effects %+v; want one return to implementation", a, effects[last])
+						}
+						return
+					}
+					if a.At != last || a.Pass != 0 || (a.State != workflow.TaskDone && a.State != workflow.TaskPassed) ||
+						!slices.ContainsFunc(end.Evidence, func(e workflow.Attestation) bool {
+							return e.Task == "a" && e.Attester == "a" && e.Position == 1 &&
+								e.Verdict == workflow.VerdictPass && e.SourceHead == "h2" && e.ReadHead == "h2"
+						}) {
+						t.Fatalf("passed rerun: task %+v evidence %+v; want finished at %d and passing evidence at h2", a, end.Evidence, last)
+					}
+				},
+			})
+		}
+	}
+	for _, backlog := range []bool{false, true} {
+		start := caseAt(3, false)
+		start.OutOfWorkflow = backlog
+		start.Tasks[0].Wait, start.Tasks[0].JoinUnqueued, start.Tasks[0].JoinAttempt = workflow.WaitJoin, true, 2
+		cases = append(cases, stepCase{
+			name: fmt.Sprintf("carried_join_backlog_%t", backlog), start: start, events: []workflow.Event{workflow.NewSettle(200)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				t.Helper()
+				joined := slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+					return e.Kind == workflow.EffectJoin && e.Join.Carried && e.Join.Attempt == 2
+				})
+				if joined == backlog || states[0].Tasks[0].JoinUnqueued != backlog {
+					t.Fatalf("backlog=%t: join emitted=%t, still unqueued=%t", backlog, joined, states[0].Tasks[0].JoinUnqueued)
+				}
+			},
+		})
+	}
+	return cases
 }
 
 func settleFixpointImpl() workflow.LineStep {
