@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -29,16 +30,37 @@ import (
 func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	baseURL, token := startScratchDispatch(t)
-	child := createScratchDispatchIssue(t, baseURL, dispatch.LegionLabel)
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{"DISPATCH_PARENT_STATUS_RULE_PROJECTS=LEGION"}})
+	baseURL := scratch.base
+	// Keep this Dispatch tree unlabelled so child status ownership does not reject the early close.
+	root := createScratchDispatchIssue(t, baseURL)
+	setDispatchStatus(t, baseURL, root, "in_progress")
+	var filed scratchIssue
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues",
+		map[string]string{"project": "LEGION", "title": "Waiting for verification", "parent": root}, &filed)
+	child := filed.Key
 	setDispatchStatus(t, baseURL, child, "todo")
+	dispatchCall(t, baseURL, http.MethodPut, "/api/v1/projects/LEGION/legion/daemon",
+		map[string]string{"state_url": "http://legion.example.invalid"}, nil)
+
+	cfg := config.Config{Project: "LEGION", DispatchURL: baseURL, DispatchTokenBroker: true}
+	identity := sharedScratchBroker().withDaemonIdentity(nil)
+	transport, err := settledDispatch(ctx, cfg, func(name string) string {
+		value, _ := envValue(identity, name)
+		return value
+	}, quietLogger())
+	if err != nil {
+		t.Fatalf("authenticate the daemon to scratch Dispatch: %v", err)
+	}
+	daemon := daemonDispatchClient(cfg, transport, "", quietLogger())
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	const root, repo, number = "LEGION-9000", "acme/widgets", 43
+	const repo, number = "acme/widgets", 43
 	const merge = "5555555555555555555555555555555555555555"
 	seedHeldMergedChildRecord(t, pool, records, root, child, repo, number)
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Linger: time.Hour, ProductionCheckBound: 48 * time.Hour}, quietLogger(), workflowtest.Core)
+	pool.ObserveIssueWrites(engine.RefreshCloseWaits)
 	if _, err := intake.ApplyFact(ctx, pool, "github", "merged-43", intake.PullRequestMerged{Repo: repo, Number: number,
 		MergeSHA: merge, HeadSHA: "head-43", MergedAt: time.Now()}, engine); err != nil {
 		t.Fatalf("apply the merge: %v", err)
@@ -59,15 +81,27 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 		t.Fatalf("after the counted check read %s stands in %s at %s, want verifying at testing", child, got.Phase, got.Status)
 	}
 
-	// The owning architect attempts to close the child that is already verifying.
-	setDispatchStatus(t, baseURL, child, "done")
-	shown, err := dispatch.New(baseURL, dispatch.BearerTransport(token, nil)).IssueRow(ctx, child)
-	if err != nil {
-		t.Fatalf("read %s: %v", child, err)
+	// The close beats Dispatch's receipt of the wait and the queued move to testing.
+	before, err := daemon.IssueRow(ctx, child)
+	if err != nil || before.Status != "todo" {
+		t.Fatalf("Dispatch before the close = %+v, %v; want todo", before, err)
 	}
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: shown.LastSeq,
-		Type: "issue.updated", Status: "done", Title: child, Parent: root, Rank: "V", ActorSession: "session-architect", HandedOver: true,
-		StatusChanged: true}, engine); err != nil {
+	status, body := dispatchAnswerWith(t, baseURL, http.MethodPatch, "/api/v1/issues/"+child,
+		map[string]any{"status": "done", "actor": scratchActor{Kind: "session", ID: "session-architect"}}, bearing(scratch.token))
+	if status != http.StatusOK {
+		t.Fatalf("the architect's early close answered %d: %s", status, body)
+	}
+	events, err := daemon.EventsAfter(ctx, child, before.LastSeq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed, err := intake.FirstStatusChange(events, false)
+	if err != nil || closed == nil || closed.Actor.ID != "session-architect" || closed.PreviousStatus != before.Status {
+		t.Fatalf("Dispatch's close event = %+v, %v; want it to name the prior status %s", closed, err, before.Status)
+	}
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: closed.Seq,
+		Type: "issue.closed", Status: "done", PreviousStatus: closed.PreviousStatus, Title: child, Parent: root, Rank: "V",
+		ActorSession: closed.Actor.ID, HandedOver: true, StatusChanged: true}, engine); err != nil {
 		t.Fatalf("apply the architect's done: %v", err)
 	}
 	if got := recordOf(t, pool, records, child); got.Phase != phase.Verifying || got.Status != "testing" || got.DispatchStatus != "done" {
@@ -75,8 +109,19 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 			child, got.Phase, got.Status, got.DispatchStatus)
 	}
 
+	// Seed the observation after the close, as a delayed state event would deliver it.
+	conn, err := pgx.Connect(ctx, scratch.database)
+	if err != nil {
+		t.Fatalf("connect to scratch Dispatch's database: %v", err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `insert into legion_observations (project, issue_key, field, value, observed_at)
+		values ('LEGION', $1, 'close_waits', 'true'::jsonb, now())`, child); err != nil {
+		t.Fatalf("seed the close wait Dispatch observes: %v", err)
+	}
+
 	// A comment lands while the set-back is between its read and its request.
-	client := &interleaving{Client: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)), act: func() {
+	client := &interleaving{Client: daemon, act: func() {
 		dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+child+"/messages", map[string]any{"body": "close-wait.md, version 1"}, nil)
 	}}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine},
@@ -107,6 +152,9 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 				t.Fatalf("decode status row %d: %v", row.ID, err)
 			}
 			if write.Kind == record.ReassertStatusRow && write.ObservedStatus == "done" && write.Status == "testing" {
+				if write.PreviousStatus != before.Status || write.ObservedSeq != closed.Seq {
+					t.Fatalf("set-back = %+v, want the status and sequence of Dispatch's actual close", write)
+				}
 				sawSetBack = true
 				runner.dispatch = client
 			}
@@ -132,8 +180,17 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 	if !client.done {
 		t.Fatal("the comment was never made, so nothing overtook the row's read")
 	}
-	if got := dispatchStatusOf(t, baseURL, token, child); got != "testing" {
+	if got := dispatchStatusOf(t, baseURL, scratch.token, child); got != "testing" {
 		t.Fatalf("Dispatch shows %s at %q after the daemon's status writes ran, want testing: the record holds it in verifying", child, got)
+	}
+	var written []string
+	for _, event := range scratchEventsOf(t, baseURL, child) {
+		if event.Seq > closed.Seq && event.Type == "issue.updated" && event.Actor.ID == dispatch.DaemonSession(child) {
+			written = append(written, event.status())
+		}
+	}
+	if want := []string{before.Status, "testing"}; !slices.Equal(written, want) {
+		t.Fatalf("Dispatch recorded status writes %v after the close, want %v: undo first, then the workflow status", written, want)
 	}
 }
 

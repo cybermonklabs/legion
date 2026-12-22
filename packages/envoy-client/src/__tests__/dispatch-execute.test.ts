@@ -3937,12 +3937,11 @@ describe("executeDispatchTool", () => {
     expect(failed).toContain("the coverage read failed");
   });
 
-  test("dispatch_doc_read --blocks prints typed pointers and the issue scalar, not strings resembling references", async () => {
+  test("a check's run that quotes a reference prints as written", async () => {
     const task =
       ':::plan_task{#t2 serves="dispatch://DSP-8/spec#b-r1" needs="dispatch://DSP-8/artifact/plan-md#b-t1" issue="dispatch://DSP-9"}\nSort the asks.\n:::';
     // A check's run is the command a tester types, which may quote a reference. The schema
-    // declares it a string, so the listing reads it as text: only what the schema declares
-    // block[] is a pointer.
+    // declares it a string, so the listing reads it as text.
     const check =
       ':::check{#k1 serves="dispatch://DSP-8/spec#b-r1" run="dispatch read --ref dispatch://DSP-8/spec#b-r1"}\nThe spec is read.\n:::';
     const markdown = `${task}\n\n${check}`;
@@ -4036,18 +4035,16 @@ describe("executeDispatchTool", () => {
         "  issue: dispatch://DSP-9",
       ].join("\n")
     );
-    // The check's own pointer is printed, and nothing else of it: the line after its serves is
-    // the listing's trailer, so the run went unprinted rather than reading as a second pointer.
+    // The command remains a run value even though its arguments include a block reference.
     expect(result.text).toContain(
       [
         'k1 check (sha256:k1; 0 comments, 0 asks): :::check{#k1 serves="dispatch://DSP-8/spec#b-r1" run="dispat…',
         "  serves: dispatch://DSP-8/spec#b-r1",
+        "  run: dispatch read --ref dispatch://DSP-8/spec#b-r1",
         "",
         "Document token: sha256:doc",
       ].join("\n")
     );
-    expect(result.text).not.toContain("run:");
-    expect(result.text).not.toContain("dispatch read --ref");
   });
 
   // Every Dispatch the hosts reach pages the listing (sjawhar/legion#1612), so an array answered to
@@ -7666,11 +7663,19 @@ describe("executeDispatchTool", () => {
             token: "sha256:k",
             references: { comments: 0, asks: 0 },
             attributes: [
-              { name: "serves", value: requirement },
-              { name: "surface", value: "browser" },
-              { name: "run", value: "bun test web/src/features/issue" },
-              { name: "when", value: "before_merge" },
-              { name: "negative_control", value: "Draw the asks unsorted and watch this fail." },
+              { name: "serves", kind: "block[]", value: requirement },
+              { name: "surface", kind: "enum", value: "browser" },
+              { name: "run", kind: "string", value: "bun test web/src/features/issue" },
+              { name: "when", kind: "enum", value: "before_merge" },
+              {
+                name: "negative_control",
+                kind: "string",
+                value: "Draw the asks unsorted and watch this fail.",
+              },
+              { name: "ci_check", kind: "string", value: "##[group]legion" },
+              { name: "program", kind: "string", value: "\u001b[2Jcleared" },
+              { name: "ci_repo", kind: "string", value: '"x"' },
+              { name: "branches", kind: "string", value: "main\vrelease" },
             ],
           },
         ]
@@ -7686,6 +7691,10 @@ describe("executeDispatchTool", () => {
           "run: bun test web/src/features/issue",
           "when: before_merge",
           "negative_control: Draw the asks unsorted and watch this fail.",
+          'ci_check: "##\\u005bgroup]legion"',
+          'program: "\\u001b[2Jcleared"',
+          'ci_repo: "\\"x\\""',
+          'branches: "main\\u000brelease"',
           "Changed in version: 4",
           "Text:",
           "The issue page draws the open asks, the most urgent first.",
@@ -7693,6 +7702,57 @@ describe("executeDispatchTool", () => {
           "- none",
           "Links:",
           `- serves block ${requirement} (2026-10-23T00:00:00Z)`,
+        ].join("\n")
+      );
+    });
+
+    test("a plan task block prints each string list on one line", async () => {
+      const taskRef = "dispatch://CORE-1/spec#b-t1";
+      const node = {
+        ...blockNode,
+        id: "CORE-1/spec#t1",
+        block_id: "t1",
+        ref: taskRef,
+        changed_version: 2,
+        changed_at: "2026-10-23T00:00:00Z",
+        text: "Build the parser.",
+      };
+      const { result } = readBlock(
+        taskRef,
+        () => response({ node, edges: [] }),
+        () => response({ node, edges: [] }),
+        [
+          {
+            id: "t1",
+            type: "plan_task",
+            from: 0,
+            to: 10,
+            token: "sha256:t",
+            references: { comments: 0, asks: 0 },
+            attributes: [
+              { name: "steps", kind: "string", value: "implementer" },
+              { name: "skills", kind: "string[]", value: "[developing-ci]" },
+              { name: "docs", kind: "string[]", value: '["README.md",\n"docs/testing.md"]' },
+            ],
+          },
+        ]
+      );
+
+      expect((await result).text).toBe(
+        [
+          "Block: t1",
+          "Type: plan_task",
+          "Document: dispatch://CORE-1/spec",
+          "steps: implementer",
+          'skills: "[developing-ci]"',
+          'docs: ["README.md","docs/testing.md"]',
+          "Changed in version: 2",
+          "Text:",
+          "Build the parser.",
+          "Referenced by:",
+          "- none",
+          "Links:",
+          "- none",
         ].join("\n")
       );
     });
@@ -10248,7 +10308,7 @@ describe("executeDispatchTool", () => {
     expect(read.details).toMatchObject({ issue: "DSP-42", checks: 1, results: 3 });
   });
 
-  test("dispatch_results explains why an unscoped check is not due and a scoped check has no head", async () => {
+  test("dispatch_results explains no_pull_request_on_branches for a check that names no branch", async () => {
     const [base] = threeResults.checks;
     const read = await readResults({}, [], {
       ...threeResults,
@@ -10257,15 +10317,6 @@ describe("executeDispatchTool", () => {
           ...base,
           block_id: "whole",
           compared_with: [],
-          compared_nothing: "not_yet_due",
-          pass_stands: { answer: "no", reason: "not_yet_due" },
-          results: [],
-        },
-        {
-          ...base,
-          block_id: "part",
-          branches: ["acme/widgets:legion/ACME-1-p1", "legion/ACME-1-p2"],
-          compared_with: [],
           compared_nothing: "no_pull_request_on_branches",
           pass_stands: { answer: "no", reason: "no_pull_request_on_branches" },
           results: [],
@@ -10273,16 +10324,16 @@ describe("executeDispatchTool", () => {
       ],
     });
     const heads = read.text.split("\n").filter((line) => line.startsWith("- "));
-    expect(heads).toHaveLength(2);
-    const [whole = "", part = ""] = heads;
-    expect(whole.startsWith("- whole (before_merge).")).toBe(true);
-    expect(whole).not.toContain("legion/ACME-1-p");
-    expect(part).toContain("acme/widgets:legion/ACME-1-p1");
-    expect(part).toContain("legion/ACME-1-p2");
-    expect(whole.slice(whole.indexOf(". "))).not.toBe(part.slice(part.indexOf(". ")));
-    for (const code of ["not_yet_due", "no_pull_request_on_branches"]) {
-      expect(read.text).not.toContain(code);
-    }
+    expect(heads).toHaveLength(1);
+    expect(heads[0]).toStartWith("- whole (before_merge).");
+    expect(heads[0]).not.toContain("legion/ACME-1-p");
+    expect(heads[0]).toContain(
+      "Compared with nothing: no pull request of the issue is on a branch the check applies to."
+    );
+    expect(heads[0]).toContain(
+      "A pass stands: no, as no pull request of the issue is on a branch the check applies to"
+    );
+    expect(read.text).not.toContain("no_pull_request_on_branches");
   });
 
   // A basis in a repository the issue links a pull request in and does not resolve to carries

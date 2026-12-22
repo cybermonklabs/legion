@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,8 +26,8 @@ import (
 
 // storeBeforeTheLegacyWaitConversion applies the migrations that precede the conversion, so
 // 20261217084907_core_agent_wait has marked each wait for an agent 0. It also applies the
-// close decision column that the current fixture writers need. The test deploys the conversion
-// with Store.Migrate after it records the legacy wait.
+// newer columns the current fixture writers need. The test deploys the conversion with
+// Store.Migrate after it records the legacy wait.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -41,7 +42,9 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyAgentWaitsMigration && migration.Version != migrations.ObservedCloseWaits && migration.Version != migrations.NextChangeRequest {
+		if migration.Version >= legacyAgentWaitsMigration &&
+			migration.Version != migrations.ObservedCloseWaits && migration.Version != migrations.NextChangeRequest &&
+			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

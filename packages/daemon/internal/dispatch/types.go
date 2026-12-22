@@ -141,10 +141,15 @@ type Client interface {
 	Ask(ctx context.Context, id string) (Ask, error)
 	// Reviews is every review Dispatch keeps of a document, newest first.
 	Reviews(ctx context.Context, artifactID string) ([]Review, error)
-	DocumentVersion(ctx context.Context, artifactID string, version int) (string, error)
-	// PlanDocument reads one version of a document with its typed blocks and the issue carrying
-	// it (the type DocumentVersion): what register_plan reads a plan from at the version its owner
-	// gave. A Dispatch that predates the read with blocks answers ErrNoBlocks.
+	// VersionBlocks reads one version of a document with its typed blocks, in one request: the
+	// daemon's read of the blocks a stored version holds, a design gate's requirements and checks
+	// and a close's check blocks among them, which Dispatch's own block read gives and the daemon
+	// never reads from the version's Markdown. A Dispatch that predates the read with blocks
+	// answers ErrNoBlocks.
+	VersionBlocks(ctx context.Context, artifactID string, version int) ([]DocumentBlock, error)
+	// PlanDocument reads one version of a document with its typed blocks (VersionBlocks) and the
+	// issue carrying it (the type DocumentVersion): what register_plan reads a plan from at the
+	// version its owner gave. A Dispatch that predates the read with blocks answers ErrNoBlocks.
 	PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error)
 	// ArtifactChanges is what changed in a document between two of its stored versions, as
 	// Dispatch reads the two (GET /api/v1/artifacts/{id}/changes). A Dispatch that answers 404
@@ -416,6 +421,7 @@ func CarriesLegionLabel(labels []string) bool {
 // this bool; Labels is the raw list itself, whose one reader is the copy of Dispatch's issues.
 type IssueSummary struct {
 	Key        string
+	CreatedAt  time.Time
 	Title      string
 	Status     string
 	Parent     *string
@@ -457,7 +463,7 @@ func (s IssueSummary) Issue() Issue {
 	if kind, id, ok := strings.Cut(s.ClaimedBy, ":"); ok {
 		claim = &Claim{Kind: kind, ID: id}
 	}
-	return Issue{Key: s.Key, Title: s.Title, Status: s.Status, Parent: s.Parent, Rank: s.Rank, Priority: s.Priority, Resolved: s.Resolved, Labels: s.Labels, HandedOver: s.HandedOver,
+	return Issue{Key: s.Key, CreatedAt: s.CreatedAt, Title: s.Title, Status: s.Status, Parent: s.Parent, Rank: s.Rank, Priority: s.Priority, Resolved: s.Resolved, Labels: s.Labels, HandedOver: s.HandedOver,
 		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread}
 }
 
@@ -467,6 +473,7 @@ func (s IssueSummary) Issue() Issue {
 type Issue struct {
 	Key               string
 	Project           string
+	CreatedAt         time.Time
 	Title             string
 	Status            string
 	Parent            *string
@@ -993,7 +1000,8 @@ type Artifact struct {
 }
 
 // Document says whether the artifact is a markdown document (Dispatch's kind `doc`), the one kind
-// whose version Client.DocumentVersion reads: a version of an image or a file is its bytes.
+// whose version has typed blocks to read (Client.VersionBlocks): a version of an image or a file is
+// its bytes.
 func (a Artifact) Document() bool { return a.Kind == "doc" }
 
 // DocumentVersion is one version of a document as the daemon reads a plan from it (PlanDocument on
@@ -1008,11 +1016,12 @@ type DocumentVersion struct {
 	Blocks     []DocumentBlock
 }
 
-// DocumentBlock is one typed block of a document version: its id, which its opening line writes
-// and so stays the same in every version that keeps the block; its type (plan_task, requirement,
-// check, ...); its attributes by name, each value as the opening line writes it (a block[]
-// attribute's references space-separated); and Text, its body: the markdown between its opening
-// line and its closing fence.
+// DocumentBlock is one typed block of a document version: its id as Dispatch's read gives it, the
+// id its opening line writes, which stays the same in every version that keeps the block, or for a
+// block whose line names none one Dispatch mints from that version's stored text; its type
+// (plan_task, requirement, check, ...); its attributes by name, each value as the opening line
+// writes it (a block[] attribute's references space-separated); and Text, its body: the markdown
+// between its opening line and its closing fence.
 type DocumentBlock struct {
 	ID         string
 	Type       string
@@ -1020,11 +1029,46 @@ type DocumentBlock struct {
 	Text       string
 }
 
-// ErrNoBlocks is PlanDocument's answer to a version read that carries no blocks: a Dispatch of a
+// RequirementBlockType is the type of Dispatch's requirement block, as its block schema names it
+// (pmdoc/schema/blocks.json in packages/envoy/internal/dispatch).
+const RequirementBlockType = "requirement"
+
+// RequirementIDs is the id of each requirement block of blocks, one version's typed blocks as
+// VersionBlocks reads them, in document order: the requirements a design gate's basis and a view
+// are read against.
+func RequirementIDs(blocks []DocumentBlock) []string {
+	var ids []string
+	for _, block := range blocks {
+		if block.Type == RequirementBlockType {
+			ids = append(ids, block.ID)
+		}
+	}
+	return ids
+}
+
+// ErrNoBlocks is VersionBlocks's answer to a version read that carries no blocks: a Dispatch of a
 // release before the version read with blocks ignores ?blocks=true and answers the version's text
-// alone. No plan can be read from that Dispatch until it is upgraded; an empty plan is never
-// assumed.
+// alone. No typed block can be read from that Dispatch until it is upgraded: a version is never
+// taken to hold no blocks, and its Markdown is never read for them.
 var ErrNoBlocks = errors.New("Dispatch answered the document version without its blocks: it predates the version read with ?blocks=true")
+
+// WithoutBlocks is why err, a failure of VersionBlocks, is Dispatch's answer that gives the version
+// without its blocks, in Dispatch's words, and whether it is one: no blocks key (ErrNoBlocks), or a
+// build's 409 refusal of the version's blocks, DOC_SCHEMA where the version holds what its schema
+// refuses and DOC_NEWER_CONTENT where it holds an element its schema does not declare. Each is an
+// answer that Dispatch gives that version again until the build that serves it reads its blocks,
+// where a failed request, a 404 or a 5xx, is not. A stored file's bytes (ErrStoredFile) is none: no
+// build reads blocks from it.
+func WithoutBlocks(err error) (string, bool) {
+	var refusal *Error
+	switch {
+	case errors.Is(err, ErrNoBlocks):
+		return err.Error(), true
+	case errors.As(err, &refusal) && refusal.Status == http.StatusConflict && (refusal.Code == "DOC_SCHEMA" || refusal.Code == "DOC_NEWER_CONTENT"):
+		return strconv.Itoa(refusal.Status) + " " + refusal.Error(), true
+	}
+	return "", false
+}
 
 // ArtifactChanges is what changed in a document from version From to version To, as Dispatch's
 // GET /api/v1/artifacts/{id}/changes answers it (its artifactChanges), whose JSON it decodes as it
@@ -1349,6 +1393,10 @@ func Contended(err error) bool {
 // apicode.ParentContended). No mechanism shares a value between this module and Dispatch's, so
 // the two spellings change together.
 const ParentContended = "PARENT_CONTENDED"
+
+// IssueChecksNotPassing uses Dispatch's apicode.IssueChecksNotPassing spelling
+// (packages/envoy/internal/dispatch/api/apicode/codes.go). The two spellings change together.
+const IssueChecksNotPassing = "ISSUE_CHECKS_NOT_PASSING"
 
 // WriteIDTaken is Dispatch's 409 to a marked status write (HTTPClient.SetStatusMarked) whose UUID
 // an event already carries, on that issue or another: Dispatch stores a given UUID on at most one
