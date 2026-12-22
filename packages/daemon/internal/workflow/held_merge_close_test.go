@@ -276,7 +276,7 @@ func TestAMergeLeavesAStoppedChildHeldOnANextChangeThatMergedNothingOfItsOwn(t *
 		return err
 	})
 	rig.mergeChild()
-	stoppedMergeNotice(t, rig, "its next change has merged no pull request of its own")
+	stoppedMergeNotice(t, rig, "the pull request is the merge the next change follows")
 	architectsDone(rig)
 	if got := rig.issue(waitChild); got.Generation != waitGeneration || got.NextChange != waitGeneration {
 		t.Fatalf("%s stands at generation %d with change %d open, want %d with change %d still open: the change merged nothing of its own",

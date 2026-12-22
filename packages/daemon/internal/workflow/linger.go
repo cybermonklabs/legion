@@ -272,11 +272,8 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	}
 	// The close spares the claims that still work the issue after it: the retro agents it keeps
 	// (keptRetroAgents), which are the agent of the retro the close starts or keeps and the agent of
-	// a retro after an earlier close that is still open, and the claim the looks of a merged child's
-	// production check run on, where its close opens that check or records a wait for one
-	// (checkWorker of the check openCheck opens now: the claim of the run of the checking role on the
-	// task that merges, else that role's own claim, which the check's start runs under; none for a
-	// key that names no claim). A spared retro agent holds the pod.
+	// a retro that is still open, and the checking claim. The check's own close retires that
+	// claim, so the issue's close must not retire it again. A spared retro agent holds the pod.
 	// The checking role's claim holds it while the child's check of this generation of any of its
 	// merges is still to open or open, or while a check waits for its base to merge; checks that
 	// closed already, as ones that closed while the child waited in verifying, closed the checking
@@ -291,8 +288,10 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		generation := record.CheckGeneration(check)
 		return (generation == 0 || generation == issue.Generation) && check.Open()
 	})
-	needsCheck := slices.ContainsFunc(paths, stackedCheckPath.needsCheck)
-	if (openCheck || needsCheck) && e.checkRole() != "" {
+	checkPath := slices.ContainsFunc(paths, func(path stackedCheckPath) bool {
+		return path.alreadyChecked || path.carrier != nil || path.waitFor != ""
+	})
+	if (openCheck || checkPath) && e.checkRole() != "" {
 		task, err := e.mergingTask(ctx, tx, issue)
 		if err != nil {
 			return err
