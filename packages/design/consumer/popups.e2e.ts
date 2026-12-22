@@ -27,6 +27,11 @@ function zIndex(node: Locator) {
   return node.evaluate((element) => Number(getComputedStyle(element).zIndex));
 }
 
+async function expectTooltipLink(trigger: Locator, tooltip: Locator) {
+  await expect(tooltip).toHaveAttribute("id", /.+/);
+  await expect(trigger).toHaveAttribute("aria-describedby", (await tooltip.getAttribute("id")) ?? "");
+}
+
 for (const width of [1440, 390]) {
   test.describe(`${width} px`, () => {
     test("menu keys", async ({ page }) => {
@@ -166,10 +171,14 @@ for (const width of [1440, 390]) {
       await open(page, width);
 
       await test.step("the ordinary tooltip keeps its layer and portal", async () => {
-        const outside = page.getByRole("tooltip", { name: "Preferences apply to this project" });
+        const trigger = button(page, "Project help");
+        const outside = page.getByRole("tooltip", {
+          name: "Preferences apply to this project",
+          exact: true,
+        });
         await button(page, "Page target").focus();
         await page.keyboard.press("Tab");
-        await expect(button(page, "Project help")).toBeFocused();
+        await expect(trigger).toBeFocused();
         await expect(outside).toBeVisible();
         expect(
           await zIndex(outside.locator("..")),
@@ -181,6 +190,7 @@ for (const width of [1440, 390]) {
           ),
           "the ordinary tooltip portal is attached to the body"
         ).toBe(true);
+        await expectTooltipLink(trigger, outside);
         await page.keyboard.press("Tab");
         await expect(outside).toBeHidden();
       });
@@ -189,8 +199,12 @@ for (const width of [1440, 390]) {
       const modal = page.getByRole("dialog", { name: "Preferences" });
       await expect(button(modal, "More details")).toBeFocused();
       await page.keyboard.press("Tab");
-      await expect(button(modal, "Label help")).toBeFocused();
-      const tooltip = page.getByRole("tooltip", { name: "Refresh shows the latest project labels" });
+      const trigger = button(modal, "Label help");
+      await expect(trigger).toBeFocused();
+      const tooltip = page.getByRole("tooltip", {
+        name: "Refresh shows the latest project labels",
+        exact: true,
+      });
       await expect(tooltip).toBeVisible();
 
       await expect
@@ -231,6 +245,7 @@ for (const width of [1440, 390]) {
         }),
         "the tooltip portal is a child of the modal portal, outside the modal popup"
       ).toBe(true);
+      await expectTooltipLink(trigger, tooltip);
     });
 
     test("the multiple combobox picks, removes and keeps the active option through a result change", async ({
