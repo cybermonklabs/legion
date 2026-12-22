@@ -11,6 +11,7 @@ go_library(
         "observer.go",
         "operating_limits.go",
         "owner_rows.go",
+        "repository_projects.go",
         "reset.go",
         "stream.go",
         "thread_logins.go",

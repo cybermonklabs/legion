@@ -79,6 +79,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "When each document room query a test process asks ends, and each flush of another process's it answers, instead of 500 ms after its start. Accepts an RFC 3339 moment or `none` for no end. A test that checks what an answer holds sets its own give-up moment, so a loaded machine does not run out the latency budget a deployment keeps. Set only with `DISPATCH_TEST_HOOKS=1`, never in a real deployment."},
 		{Name: "DISPATCH_TEST_ROUTE_ROSTER_TTL", Default: "`5s`", Required: "no",
 			Description: "How long a test process's stored listener answer serves issue reads' `route_status` and `GET /api/v1/agents`; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
+		{Name: "DISPATCH_TEST_CREDENTIAL_CHECK", Default: "`1s`", Required: "no",
+			Description: "How often a test process's document sockets and live sockets resolve their caller again, each closing at the first check that refuses it, in place of the one second a deployment checks at; a positive Go duration, for a test that shows what a longer check leaves open. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW", Default: "`12s`", Required: "no",
 			Description: "How long a test process's sender keeps trying a listener that is being replaced before a send to a session that is gone settles failed; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_DEFINE_BOUND", Default: "`2m30s`", Required: "no",
