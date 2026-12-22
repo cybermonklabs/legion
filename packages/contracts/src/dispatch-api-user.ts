@@ -142,7 +142,7 @@ export interface PasskeySignedIn {
  *   enrollment established a different user handle first.
  * - `PASSKEY_REFUSED` (400): the credential or its answer did not verify.
  * - `SIGNIN_SUPERSEDED` (409): the finish's captured session no longer stands; no cookie is set.
- * - `PASSKEY_RATE_LIMITED` (429): the caller's begins are past their per-process bound.
+ * - `PASSKEY_RATE_LIMITED` (429): the caller exceeded the per-process limit for starting or finishing passkey requests.
  * - `FORWARDED_FOR_INVALID` (400): a trusted proxy's header names no trustworthy caller address.
  * - `PASSKEY_ERROR` or `SESSION_FAILED` (500): the ceremony or its session could not be recorded.
  */
