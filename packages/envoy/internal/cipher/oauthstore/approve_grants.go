@@ -33,7 +33,7 @@ func placeholderSHA256(placeholder string) string {
 // set from placeholder here.
 func (s *Store) CreateApproveGrant(ctx context.Context, grant MintedGrant, credentialID, placeholder string) (MintedGrant, error) {
 	grant.PlaceholderSHA256 = placeholderSHA256(placeholder)
-	extra, err := json.Marshal(grant.Extra)
+	extra, err := json.Marshal(grant.Claims)
 	if err != nil {
 		return MintedGrant{}, fmt.Errorf("oauthstore: encode the approve grant's claims: %w", err)
 	}
@@ -76,7 +76,7 @@ func (g ApproveGrants) live(ctx context.Context, where, arg string) (MintedGrant
 	if err != nil {
 		return MintedGrant{}, fmt.Errorf("oauthstore: read the approve grant: %w", err)
 	}
-	if err := json.Unmarshal(extra, &grant.Extra); err != nil {
+	if err := json.Unmarshal(extra, &grant.Claims); err != nil {
 		return MintedGrant{}, fmt.Errorf("oauthstore: decode the approve grant's claims: %w", err)
 	}
 	return grant, nil

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/api/limits.go
++++ b/packages/envoy/internal/cipher/api/limits.go
+@@ -519,7 +519,7 @@
+ // and write their own HTML refusal, while public sign-in status writes address-only JSON.
+ func (s *server) refuseAccountAddress(w http.ResponseWriter, r *http.Request, needs power) bool {
+ 	limiter := s.accountLimiter
+-	if needs == readsTokensBack {
++	if false && needs == readsTokensBack { // revocation-check's shared-bucket control: token reads spend the shared account bucket
+ 		limiter = s.introspectionLimiter
+ 	}
+ 	if limiter.AllowAt(s.address(r), time.Now()) {

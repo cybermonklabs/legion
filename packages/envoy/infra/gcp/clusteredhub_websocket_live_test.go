@@ -256,7 +256,7 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	var revoked atomic.Bool
 	answer := oauthwire.Introspection{Active: true, Session: "ses_wss", Person: "person@example.com",
 		ClientID: ciphertoken.ExchangeClientID, ProjectScope: ciphertoken.ProjectScopePerson,
-		Thumbprint: base64.RawURLEncoding.EncodeToString(thumb), ExpiresAt: time.Now().Add(time.Hour).Unix()}
+		Thumbprint: base64.RawURLEncoding.EncodeToString(thumb), ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8))}
 	deps := natscallout.Deps{Introspect: func(_ context.Context, got string) (oauthwire.Introspection, error) {
 		if got != token || revoked.Load() {
 			return oauthwire.Introspection{}, nil
@@ -518,7 +518,7 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	const token = "reconnect-session-token"
 	answer := oauthwire.Introspection{Active: true, Session: "ses_reconnect", Person: "person@example.com",
 		ClientID: ciphertoken.ExchangeClientID, ProjectScope: ciphertoken.ProjectScopePerson,
-		Thumbprint: base64.RawURLEncoding.EncodeToString(thumb), ExpiresAt: time.Now().Add(time.Hour).Unix()}
+		Thumbprint: base64.RawURLEncoding.EncodeToString(thumb), ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8))}
 	deps := natscallout.Deps{Introspect: func(_ context.Context, got string) (oauthwire.Introspection, error) {
 		if got != token {
 			return oauthwire.Introspection{}, nil

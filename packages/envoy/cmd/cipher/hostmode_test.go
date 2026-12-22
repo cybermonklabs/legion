@@ -207,8 +207,10 @@ func TestFileSignerMatchesWhatProofVerifyExpects(t *testing.T) {
 		t.Fatal(err)
 	}
 	verifier := &proof.Verifier{
-		Skew:   time.Minute,
-		Lookup: func(ctx context.Context, enrollmentID string) (string, bool, error) { return thumb, true, nil },
+		Skew: time.Minute,
+		Lookup: func(ctx context.Context, enrollmentID string) (proof.Enrollment, bool, error) {
+			return proof.Enrollment{Thumbprint: thumb}, true, nil
+		},
 		Replay: func(ctx context.Context, jti string, expires time.Time) (bool, error) { return true, nil },
 	}
 	id, err := verifier.Verify(context.Background(), compact, method, url, time.Now())
@@ -509,9 +511,9 @@ func TestSignWithoutEnrollmentUsesTheBoxsOwnIdentity(t *testing.T) {
 	var seenEnrollment string
 	verifier := &proof.Verifier{
 		Skew: time.Minute,
-		Lookup: func(ctx context.Context, enrollmentID string) (string, bool, error) {
+		Lookup: func(ctx context.Context, enrollmentID string) (proof.Enrollment, bool, error) {
 			seenEnrollment = enrollmentID
-			return thumb, true, nil
+			return proof.Enrollment{Thumbprint: thumb}, true, nil
 		},
 		Replay: func(ctx context.Context, jti string, expires time.Time) (bool, error) { return true, nil },
 	}
@@ -552,9 +554,9 @@ func TestSignWithEnrollmentOverridesTheEnrollmentID(t *testing.T) {
 	var seenEnrollment string
 	verifier := &proof.Verifier{
 		Skew: time.Minute,
-		Lookup: func(ctx context.Context, enrollmentID string) (string, bool, error) {
+		Lookup: func(ctx context.Context, enrollmentID string) (proof.Enrollment, bool, error) {
 			seenEnrollment = enrollmentID
-			return thumb, true, nil
+			return proof.Enrollment{Thumbprint: thumb}, true, nil
 		},
 		Replay: func(ctx context.Context, jti string, expires time.Time) (bool, error) { return true, nil },
 	}

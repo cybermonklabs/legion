@@ -38,7 +38,7 @@ func resultGrant(t *testing.T, m *Machine, checkRunID string, expires time.Time)
 		ID: uuid.NewString(), PlaceholderSHA256: placeholder.Hash(held),
 		Subject: "ci-results@example-org/example-repo", Session: "ci-results:example-org/example-repo/.github/workflows/ci-results.yaml",
 		Principal: "ci-results@example-org/example-repo", Scopes: []string{oauthwire.ScopeResults},
-		Extra:     map[string]any{"ci": oauthwire.CIRun{Repository: "example-org/example-repo", CheckRunID: checkRunID}},
+		Claims:    oauthwire.Claims{CI: &oauthwire.CIRun{Repository: "example-org/example-repo", CheckRunID: checkRunID}},
 		ExpiresAt: expires.UTC().Truncate(time.Microsecond), EntryDigest: resultEntryDigest,
 	}
 	if err := oauthstore.New(m.Store.Pool).CreateResultGrant(t.Context(), grant); err != nil {
@@ -169,7 +169,7 @@ func TestARequestForTheResultsCapabilityIsRefusedBeforeAnyGrant(t *testing.T) {
 			if entry := m.AirlockRules().Lookup(oauthwire.AirlockResultsName); entry == nil || entry.Inline == nil || entry.Way != proxyrules.WayDPoP {
 				t.Fatalf("the airlock's entry %s = %+v; want the profile's block, of kind %s", oauthwire.AirlockResultsName, entry, policy.ProxyBlockKindDPoP)
 			}
-			request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "write the results", oauthwire.AirlockResultsName), "")
+			request, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "write the results", oauthwire.AirlockResultsName), "")
 			if !errors.Is(err, policy.ErrUnknownSecret) || request.GrantID != nil {
 				t.Fatalf("Create(%s) = %+v, %v; want policy.ErrUnknownSecret and no grant", oauthwire.AirlockResultsName, request, err)
 			}

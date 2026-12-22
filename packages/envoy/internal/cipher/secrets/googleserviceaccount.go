@@ -232,12 +232,8 @@ func boundAccount(accounts map[string]string, req MintRequest, stored string) (s
 // them on it (ownSource), which a copy would throw away.
 func (m *GoogleServiceAccount) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	const what = "mint Google service account token"
-	parsed, err := ParseValue(typeGoogleServiceAccount, req.Value)
+	secret, err := m.serviceAccount(req)
 	if err != nil {
-		return Minted{}, err
-	}
-	secret := parsed.GoogleServiceAccount
-	if _, err := boundAccount(m.Accounts, req, secret.ServiceAccount); err != nil {
 		return Minted{}, err
 	}
 	source, err := m.ownSource(ctx)
@@ -289,4 +285,29 @@ func (m *GoogleServiceAccount) Mint(ctx context.Context, req MintRequest) (Minte
 		minted.Expires = expires
 	}
 	return minted, nil
+}
+
+// Metadata is what Mint would release for req without minting it: the refusals Mint makes before
+// it resolves any credential, of a stored value the decoder does not read and of a secret the
+// deployment binds to no account or to another one than the stored value names (boundAccount).
+// The release is one bare access token, so it answers nothing else, and asks Google nothing.
+func (m *GoogleServiceAccount) Metadata(_ context.Context, req MintRequest) (Metadata, error) {
+	if _, err := m.serviceAccount(req); err != nil {
+		return Metadata{}, err
+	}
+	return Metadata{}, nil
+}
+
+// serviceAccount is the opening Mint and Metadata share: req's stored service account
+// (ParseValue), held to the account the deployment binds to its secret (boundAccount), with each
+// refusal either makes before any credential is resolved.
+func (m *GoogleServiceAccount) serviceAccount(req MintRequest) (GoogleServiceAccountValue, error) {
+	parsed, err := ParseValue(typeGoogleServiceAccount, req.Value)
+	if err != nil {
+		return GoogleServiceAccountValue{}, err
+	}
+	if _, err := boundAccount(m.Accounts, req, parsed.GoogleServiceAccount.ServiceAccount); err != nil {
+		return GoogleServiceAccountValue{}, err
+	}
+	return parsed.GoogleServiceAccount, nil
 }

@@ -43,8 +43,11 @@ func TestAWrongKeyIsRefusedBeforeALookupsError(t *testing.T) {
 		{"a launcher credential, another key", tp, "other", true, ErrInvalid, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			lookup := func(context.Context, string) (string, bool, error) { return row.answerTP, false, refused }
-			v := &Verifier{Skew: time.Minute, Lookup: lookup, LookupLauncher: lookup,
+			lookup := func(context.Context, string) (Enrollment, bool, error) {
+				return Enrollment{Thumbprint: row.answerTP}, false, refused
+			}
+			lookupLauncher := func(context.Context, string) (string, bool, error) { return row.answerTP, false, refused }
+			v := &Verifier{Skew: time.Minute, Lookup: lookup, LookupLauncher: lookupLauncher,
 				Replay: func(context.Context, string, time.Time) (bool, error) { return true, nil }}
 			key := enrolled
 			if row.key == "other" {
