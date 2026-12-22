@@ -49,6 +49,7 @@ import {
   catchupGenerationKey,
   catchupPatternIndexKey,
   catchupReplaySubject,
+  catchupServedDirectGetSubject,
   isCatchupDispatchSessionId,
   parseCatchupGenerationKey,
   parseCatchupIndexKey,
@@ -149,6 +150,7 @@ function vectors<Row = VectorRow>(type: string): Vectors<Row> {
 
 const BUILDERS: Record<string, (args: string[]) => string> = {
   CatchupReplaySubject: ([identity = ""]) => catchupReplaySubject(identity),
+  CatchupServedDirectGetSubject: () => catchupServedDirectGetSubject(),
   CatchupGenerationKey: ([generation = ""]) => catchupGenerationKey(generation),
   ParseCatchupGenerationKey: ([key = ""]) => {
     const generation = parseCatchupGenerationKey(key);

@@ -65,6 +65,9 @@ type catchupVectors struct {
 // catchupBuilders is each builder a vector file names.
 var catchupBuilders = map[string]func(args []string) (string, error){
 	"CatchupReplaySubject": func(args []string) (string, error) { return listenerwire.CatchupReplaySubject(args[0]) },
+	"CatchupServedDirectGetSubject": func([]string) (string, error) {
+		return listenerwire.CatchupServedDirectGetSubject(), nil
+	},
 	"CatchupGenerationKey": func(args []string) (string, error) { return listenerwire.CatchupGenerationKey(args[0]) },
 	"ParseCatchupGenerationKey": func(args []string) (string, error) {
 		generation, ok := listenerwire.ParseCatchupGenerationKey(args[0])
@@ -339,6 +342,37 @@ func TestTheClosingRecordsEncodeWithinTheirStatedBytes(t *testing.T) {
 	for _, c := range []string{"unknown_form", "unknown_form_wrong_type", "wrong_type"} {
 		if !held[c] {
 			t.Errorf("CatchupVisibilityConfirmation.json holds no refused row of case %s", c)
+		}
+	}
+}
+
+// The marker's own codec, which catch-up's store and Dispatch's read call, takes the committed
+// vectors of CatchupServedMarker as DecodeCatchup does: each valid value decodes, encodes to its
+// own text and decodes again to the same marker, and each refused value is refused.
+func TestEveryServedMarkerVectorRoundTripsThroughTheMarkersCodec(t *testing.T) {
+	t.Parallel()
+	vectors, err := readCatchupVectors(t, "CatchupServedMarker")
+	if err != nil || len(vectors.Valid) == 0 || len(vectors.Refused) == 0 {
+		t.Fatalf("UNKNOWN: testdata/catchup/CatchupServedMarker.json holds no valid and refused rows: %v", err)
+	}
+	for _, row := range vectors.Valid {
+		marker, err := listenerwire.DecodeCatchupServedMarker([]byte(row.Value))
+		if err != nil {
+			t.Errorf("valid %q: refused: %v", row.Name, err)
+			continue
+		}
+		encoded, err := listenerwire.EncodeCatchupServedMarker(marker)
+		if err != nil || string(encoded) != row.canonical() {
+			t.Errorf("valid %q encodes to %s, %v; want %s", row.Name, encoded, err, row.canonical())
+			continue
+		}
+		if again, err := listenerwire.DecodeCatchupServedMarker(encoded); err != nil || !again.ServedAt.Equal(marker.ServedAt) {
+			t.Errorf("valid %q decodes again to %+v, %v; want %+v", row.Name, again, err, marker)
+		}
+	}
+	for _, row := range vectors.Refused {
+		if marker, err := listenerwire.DecodeCatchupServedMarker([]byte(row.Value)); err == nil {
+			t.Errorf("refused %q decodes to %+v", row.Name, marker)
 		}
 	}
 }

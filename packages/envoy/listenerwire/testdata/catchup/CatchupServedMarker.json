@@ -1,5 +1,5 @@
 {
-  "description": "Catch-up's marker, the value of the key served of envoy_context_records: a JSON object whose one field, served_at, holds the store's time in canonical RFC 3339 UTC. It carries no protocol, and its encoding is at most CatchupServedMarkerMaxBytes. A marker refuses a field it does not know.",
+  "description": "Catch-up's marker, the value of the key served of envoy_context_records: a JSON object whose one field, served_at, holds the store's time in canonical RFC 3339 UTC. It carries no protocol, and its encoding is at most CatchupServedMarkerMaxBytes. A marker refuses a field it does not know. Its builder is Dispatch's one read of the key, the direct get CatchupServedDirectGetSubject gives, which takes no argument.",
   "type": "CatchupServedMarker",
   "valid": [
     {
@@ -59,6 +59,13 @@
     {
       "name": "the longest one byte past the bound",
       "value": "{\"served_at\":\"2999-12-31T23:59:59.999999999Z\" }"
+    }
+  ],
+  "builders": [
+    {
+      "fn": "CatchupServedDirectGetSubject",
+      "args": [],
+      "want": "$JS.API.DIRECT.GET.KV_envoy_context_records.$KV.envoy_context_records.served"
     }
   ]
 }

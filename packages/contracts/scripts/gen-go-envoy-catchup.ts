@@ -67,6 +67,7 @@ import {
   CATCHUP_RESPONSE_THRESHOLD_SETTING,
   CATCHUP_RETRY_REFUSALS,
   CATCHUP_SENDER_BURST_MAX,
+  CATCHUP_SERVED_KEY,
   CATCHUP_SERVED_MARKER_MAX_BYTES,
   CATCHUP_SESSION_EXPORTS,
   CATCHUP_SESSION_STREAM_EXPORTS,
@@ -669,6 +670,11 @@ const CatchupPredecessorProgressMaxBytes = ${CATCHUP_PREDECESSOR_PROGRESS_MAX_BY
 // envoy_context_records (CatchupGenerationKey), which holds an empty body once for each logical
 // generation of the bucket. Generated from CATCHUP_GENERATION_KEY_TOKEN.
 const CatchupGenerationKeyToken = ${JSON.stringify(CATCHUP_GENERATION_KEY_TOKEN)}
+
+// CatchupServedKey is the key of catch-up's marker (CatchupServedMarker) in envoy_context_records
+// (native.ContextRecordsBucket), which each replica stores, expecting it empty, before it serves.
+// Generated from CATCHUP_SERVED_KEY.
+const CatchupServedKey = ${JSON.stringify(CATCHUP_SERVED_KEY)}
 
 // CatchupServedMarkerMaxBytes is the longest encoding of catch-up's marker on the served key
 // (CatchupServedMarker), past which a decoder refuses. Generated from

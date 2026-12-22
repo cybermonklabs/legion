@@ -5,6 +5,7 @@ import { textDigest } from "./envoy-native-digest";
 import { isStreamId, JSON_SEQUENCE_MAX, STREAM_ID_MAX_BYTES } from "./envoy-native-frames";
 import {
   ENVOY_CATCHUP_PREFIX,
+  ENVOY_CONTEXT_RECORDS_BUCKET,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_SESSION_LIVE_PREFIX,
   isContextId,
@@ -248,6 +249,10 @@ export type CatchupResolutionOutcome = (typeof CATCHUP_RESOLUTION_OUTCOMES)[numb
 /** The first token of a generation key, `g.<generation>` of `envoy_context_records`, which holds an
  *  empty body once for each logical generation of the bucket. */
 export const CATCHUP_GENERATION_KEY_TOKEN = "g" as const;
+
+/** The key of catch-up's marker (CatchupServedMarker) in `envoy_context_records`, which each replica
+ *  stores, expecting it empty, before it serves. */
+export const CATCHUP_SERVED_KEY = "served" as const;
 
 /** The longest encoding of catch-up's marker on the key `served` of `envoy_context_records`
  *  (CatchupServedMarker): its one field, served_at, at a canonical RFC 3339 UTC time with nine
@@ -598,6 +603,13 @@ export function catchupReplaySubject(identity: string): string {
   const subject = `${ENVOY_CATCHUP_PREFIX}${CATCHUP_REPLAY_VERB}.${CATCHUP_OPERATOR_KIND}.${identity}`;
   if (utf8Bytes(subject) > SUBJECT_MAX_BYTES) refuse("a replay subject past the longest", identity);
   return subject;
+}
+
+/** The subject-form direct get of the served key's last message,
+ *  `$JS.API.DIRECT.GET.KV_envoy_context_records.$KV.envoy_context_records.served`: Dispatch's one
+ *  read of the bucket, the twin of CatchupServedDirectGetSubject in listenerwire/catchup.go. */
+export function catchupServedDirectGetSubject(): string {
+  return `$JS.API.DIRECT.GET.KV_${ENVOY_CONTEXT_RECORDS_BUCKET}.$KV.${ENVOY_CONTEXT_RECORDS_BUCKET}.${CATCHUP_SERVED_KEY}`;
 }
 
 /** Dispatch's removal of a session's follow, `envoy.catchup.v1.unfollow.dispatch.<identity>`, for

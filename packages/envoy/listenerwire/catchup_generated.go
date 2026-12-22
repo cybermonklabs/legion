@@ -308,6 +308,11 @@ const CatchupPredecessorProgressMaxBytes = 161
 // generation of the bucket. Generated from CATCHUP_GENERATION_KEY_TOKEN.
 const CatchupGenerationKeyToken = "g"
 
+// CatchupServedKey is the key of catch-up's marker (CatchupServedMarker) in envoy_context_records
+// (native.ContextRecordsBucket), which each replica stores, expecting it empty, before it serves.
+// Generated from CATCHUP_SERVED_KEY.
+const CatchupServedKey = "served"
+
 // CatchupServedMarkerMaxBytes is the longest encoding of catch-up's marker on the served key
 // (CatchupServedMarker), past which a decoder refuses. Generated from
 // CATCHUP_SERVED_MARKER_MAX_BYTES; catchup_live_test.go builds the longest.
