@@ -745,7 +745,7 @@ func rewrittenTables(ctx context.Context, tx pgx.Tx) ([]pgx.Identifier, error) {
 // shorter than the VACUUM would end it. A table another runner dropped in between is passed by. An
 // error names the table and fails the run. A vacuum the run does not complete after the baseline's
 // commit, because it or one before it failed, the process stopped or the run was cancelled, or the
-// commit's answer was lost, is not done again: the next boot finds versions recorded and runs no
+// commit's answer was lost, is not done again: the next run finds versions recorded and runs no
 // baseline, and the dead items stay until a vacuum of the table with index cleanup frees them.
 func (s *Store) vacuumRewritten(ctx context.Context, locking pgmigrate.Locking, baseline pgmigrate.Migration, tables []pgx.Identifier) error {
 	for _, table := range tables {

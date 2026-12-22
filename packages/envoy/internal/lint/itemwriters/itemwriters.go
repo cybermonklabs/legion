@@ -122,16 +122,17 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // next why their write is safe, and whoever adds an entry writes the reason the entry above
 // theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Nineteen entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three loaders
-// share one, the migration runners' five writers of their version tables share another, the
-// broker's hold store's five writers share a third and the baseline cut's two writers share a
-// fourth - and each says why. Everything else on the list holds the item's owner, which is what
-// makes the advisory lock at refs.LockItemOwner enough: those that take it in a transaction they
-// open are rows of the lock table, which proves it by holding it (item_row_owner_lock_test.go),
-// and those that write inside a transaction their caller opened rest on the lock that caller took,
-// which no test here or there drives; the gap map (itemRowLockNoRow, item_writer_census_test.go)
-// names each with why, and TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in
-// one of the two. That any of them still takes or holds it is read off no entry here.
+// Twenty-two entries take no owner lock - nine exceptions, since cmd/dispatch-seed's three
+// loaders share one, going/eval's three writers share another, the migration runners' five
+// writers of their version tables share a third, the broker's hold store's five writers share a
+// fourth and the baseline cut's two writers share a fifth - and each says why. Everything else on
+// the list holds the item's owner, which is what makes the advisory lock at refs.LockItemOwner
+// enough: those that take it in a transaction they open are rows of the lock table, which proves
+// it by holding it (item_row_owner_lock_test.go), and those that write inside a transaction their
+// caller opened rest on the lock that caller took, which no test here or there drives; the gap map
+// (itemRowLockNoRow, item_writer_census_test.go) names each with why, and
+// TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in one of the two. That any of
+// them still takes or holds it is read off no entry here.
 //
 // One entry admits a writer on more than its name: store's CursorFill.batch writes the progress
 // row of whichever fill it runs for, so the census admits it for the fills CursorFillTables

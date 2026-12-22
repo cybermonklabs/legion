@@ -261,11 +261,13 @@ const tables = [
   "merge_window_mergeable_attempts",
   "merge_window_passes",
   "merge_window_post_attempts",
+  "check_run_post_attempts",
   "merge_window_queues",
   "merge_window_reconcile_attempts",
   "merge_window_repositories",
   "merge_window_stack_lending",
   "merge_window_verdicts",
+  "check_run_verdicts",
   // The merge-group cancel's calls, events and recorded runs (migrations
   // 20261206044103_merge_group_cancel and 20261216092429_merge_group_cancel_runs): no foreign key
   // reaches them, and a row a scenario left would make the next scenario's merge-group delivery of
