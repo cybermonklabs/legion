@@ -1235,22 +1235,13 @@ theorem phR_awaitAgent (s : State) (at_ : Core.Time) (start : Owe) (h : PassRead
   · exact Ph.enterReady (st := { s, effects := [], «at» := at_ }) h
   · exact Ph.waitAgent (Ph.forgetRunningAgent (Ph.mootOwed (st := { s, effects := [], «at» := at_ }) h))
 
-<<<<<<< HEAD
 theorem phR_settle (s : State) (at_ : Core.Time) (h : PassReadHead s) : PhR (settle s at_) := by
   unfold settle PhR
   dsimp only
-  have hA := Ph.settleAttestations (ph_init s at_ h)
-  generalize settleAttestations { s, effects := [], «at» := at_ } = A at hA ⊢
+  have hA := Ph.settleAttestations (Ph.releaseVerifying (ph_init s at_ h))
+  generalize settleAttestations (releaseVerifying { s, effects := [], «at» := at_ }) = A at hA ⊢
   exact Ph.endOverRuns (Ph.releaseBlockingAttesters (Ph.returnLacking (Ph.joinCarried (Ph.releaseHeldRetro
     (Ph.endOverRuns hA)))))
-||||||| 78952305fa53
-theorem phR_settle (s : State) (at_ : Core.Time) (h : PassReadHead s) : PhR (settle s at_) :=
-  Ph.returnLacking (Ph.joinCarried (Ph.releaseHeldRetro (Ph.endOverRuns (Ph.settleAttestations (ph_init s at_ h)))))
-=======
-theorem phR_settle (s : State) (at_ : Core.Time) (h : PassReadHead s) : PhR (settle s at_) :=
-  Ph.returnLacking (Ph.joinCarried (Ph.releaseHeldRetro (Ph.endOverRuns
-    (Ph.settleAttestations (Ph.releaseVerifying (ph_init s at_ h))))))
->>>>>>> origin/main
 
 theorem phR_settleStart (s : State) (at_ : Core.Time) (p : StartPlace) (h : PassReadHead s) :
     PhR (settleStart s at_ p) :=
