@@ -416,10 +416,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 				view.Workers[claim.RoleImplementer] = worker
 			}
 		}
-		// Every experiment answer the issue runs under, a done issue's included: it is what its
-		// roles ran with, and nothing redraws it. The three memory fields are the answer of the
-		// experiment named `memory` spelled out for the readers that knew it before any
-		// experiment was declared (contract 49).
+		// Show the recorded draws, including the selected-plan exception on a default draw.
+		// The memory fields still spell out that experiment's draw for older readers.
 		view.Assignments = assignmentViews(assignments, issue.Key, issue.Tree, place)
 		view.MemoryGroup, view.MemoryDrawMode, view.MemoryDrawnAt = memoryOf(view.Assignments)
 		// An escalation waits on the controller only while its tree runs. A held issue of a tree
@@ -1222,7 +1220,8 @@ func assignmentViews(assignments map[string][]record.Assignment, key, tree strin
 	}
 	views := make([]api.AssignmentView, len(rows))
 	for i, row := range rows {
-		views[i] = api.AssignmentView{Experiment: row.Experiment, Variant: row.Variant, Mode: row.Mode, DrawnAt: row.DrawnAt, Plan: row.Plan}
+		views[i] = api.AssignmentView{Experiment: row.Experiment, Variant: row.Variant, Mode: row.Mode,
+			DrawnAt: row.DrawnAt, Plan: row.Plan, OwnerPlanSelected: row.OwnerPlanSelected}
 	}
 	slices.SortStableFunc(views, func(a, b api.AssignmentView) int {
 		return cmp.Or(cmp.Compare(place(a.Experiment), place(b.Experiment)), cmp.Compare(a.Experiment, b.Experiment))
