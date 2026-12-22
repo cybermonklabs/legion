@@ -90,7 +90,8 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 // the boot's or a project resume's start of a queued owner (startQueuedOwners), the silence repair
 // (repairSilence), the ready of a launched claim (readyWorkerTask), admission's send of an owed
 // entry (SendOwedEntry), the core's resend of an entry (SendOwedEntryOfStep), the boot's relaunch
-// of a claim (HandLostLaunch) and the failure of a claim (claimFailed). The start is handed as every
+// of a claim (HandLostLaunch), the failure of a claim (claimFailed) and the version that ends a
+// hold for a plan's unrecorded needs (startDeferredSteps). The start is handed as every
 // start the core did not owe is (start, handOff): its settle ends the step's open run, and the
 // core's door refuses the start (StartHandedStep, refuseLostStart), so no agent launches, the
 // start stays owed, the controller is told once and nothing is held. A start the core already owes
