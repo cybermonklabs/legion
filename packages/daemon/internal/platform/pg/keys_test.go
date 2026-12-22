@@ -98,6 +98,7 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 		{"hook prompts", KeyHookPromptsMessage, []any{"LEGION-1", "implementer"}, `select pg_try_advisory_xact_lock(hashtextextended($1, 0))`, []any{"hook-prompts-message:LEGION-1:implementer"}},
 		{"pause", KeyPauseIssue, []any{"LEGION-1"}, `select pg_try_advisory_xact_lock(hashtext('legion.pause.issue'), hashtext($1::text))`, []any{"LEGION-1"}},
 		{"migrate", KeyMigrate, nil, `select pg_try_advisory_xact_lock(1208001)`, nil},
+		{"session evidence table", KeyEvidenceTable, nil, `select pg_try_advisory_xact_lock(hashtext('public.legion_session_evidence'))`, nil},
 	}
 	for _, row := range cases {
 		t.Run(row.name, func(t *testing.T) {

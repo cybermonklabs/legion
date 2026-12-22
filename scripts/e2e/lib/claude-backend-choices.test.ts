@@ -355,6 +355,7 @@ start_postgres`,
     expect(actual.err).not.toMatch(/^(FAIL|fail:)/m);
     expect(actual.code).toBe(0);
     expect(records(actual, "docker")[0]).toContain(digest);
+    expect(records(actual, "docker")[0]).toContain("--shm-size 1g");
     expect(records(actual, "docker")[0]).not.toContain("fixture-secret");
     const envFile = join(actual.run, "work", "postgres.env");
     expect(readFileSync(envFile, "utf8")).toContain(

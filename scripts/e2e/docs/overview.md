@@ -45,6 +45,7 @@ the proofs run on a shared devbox, where an unbounded container takes cores and 
 What an earlier run left stays for [`lib/leftovers.sh`](./lib/leftovers.md#libleftoverssh) to name to the operator.
 Every scratch Postgres keeps its data directory on `tmpfs`, so no run leaves a volume behind, and tmpfs is charged to the container's memory.
 Every scratch Postgres gets `--cpus 2 --memory 2g`.
+A scratch PostgreSQL container using the default `dynamic_shared_memory_type=posix` also gets `--shm-size 1g` ([Containers a test starts](../../../docs/testing/containers-a-test-starts.md)).
 NATS gets `--cpus 1` `--memory 512m`, enough for one run's JetStream streams.
 `single-node-acceptance.sh` runs `packages/envoy/deploy/compose/single-node.compose.yml` under a compose project of its own, whose file gives its NATS `cpus: 1` and `mem_limit: 512m` and its listener `cpus: 2` and `mem_limit: 1g`, and whose NATS volume `docker compose down -v` removes when the run ends.
 `broker-boot-recovery.sh`'s nginx sidecars get `--memory 256m` in every arm.
