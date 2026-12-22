@@ -97,7 +97,6 @@ func TestAStaleReviewAndAcceptanceRunAgainAtAnOpenMerge(t *testing.T) {
 	apply := applyFactsRaw(t, f.pool, f.engine)
 	w := &returnWalk{attestationFixture: f.attestationFixture, apply: apply}
 	pr := f.pulls["d"]
-	owner := claim.Token(treeRoleToken(t, f.issue.Key, claim.RoleArchitect))
 	checkStanding := func() {
 		t.Helper()
 		d := w.tasks()["d"]
@@ -109,7 +108,7 @@ func TestAStaleReviewAndAcceptanceRunAgainAtAnOpenMerge(t *testing.T) {
 	const pushed = "new-work"
 	f.push(pushed)
 	checkStanding()
-	if got := apply("early-signoff", intake.SignOff{Issue: f.issue.Key, Generation: f.issue.Generation, Task: "d", By: owner}); got.Refusal == nil {
+	if got := w.signOff("early-signoff", "d"); got.Refusal == nil {
 		t.Fatal("owner's sign-off was taken before the review of the new head")
 	}
 	rerun := w.take("d", claim.RoleReviewer, 2)
@@ -133,9 +132,7 @@ func TestAStaleReviewAndAcceptanceRunAgainAtAnOpenMerge(t *testing.T) {
 	if queue := w.tasks()["d"].Reruns; len(queue) != 1 || queue[0] != 3 {
 		t.Fatalf("reruns after review = %v, want only the owner's acceptance", queue)
 	}
-	mustTake(t, "owner accepts the new head", apply("renewed-signoff", intake.SignOff{
-		Issue: f.issue.Key, Generation: f.issue.Generation, Task: "d", By: owner,
-	}))
+	mustTake(t, "owner accepts the new head", w.signOff("renewed-signoff", "d"))
 	checkStanding()
 	mustTake(t, "merger merges the reaccepted head", apply("merged-new-work", intake.PullRequestMerged{
 		Repo: pr.Repo, Number: pr.Number, HeadSHA: pushed, Base: "main", MergeSHA: "merged-new-work",

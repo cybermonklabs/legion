@@ -1116,8 +1116,7 @@ func (st *stepping) returnAttested(ti int, carried Handoff, reason string) bool 
 		ii, _ := taskIndex(st.s.Tasks, id)
 		input := st.s.Tasks[ii]
 		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
-		if a.SourceHead == input.PassedHead && a.ReadHead == input.JoinedHead &&
-			len(input.Reruns) != 0 && slices.Contains(attestedInputs(st.s, input, input.Reruns[0]), input.ID) {
+		if sameReadRerun(st.s, input, a) {
 			continue
 		}
 		if st.tellSharedReturn(input, a.SourceHead, t, row, carried) {
@@ -1131,6 +1130,25 @@ func (st *stepping) returnAttested(ti int, carried Handoff, reason string) bool 
 		st.returnInput(ii, place, why, carried, "")
 	}
 	return true
+}
+
+func sameReadRerun(s State, input Task, a Attestation) bool {
+	return a.SourceHead == input.PassedHead && a.ReadHead == input.JoinedHead &&
+		len(input.Reruns) != 0 && slices.Contains(attestedInputs(s, input, input.Reruns[0]), input.ID)
+}
+
+// An integration failure that belongs to the current own rerun must stay available
+// until the other report arrives. Rejoining here would clear that failure's report.
+func waitsForOwnRerun(s State, t Task) bool {
+	for _, a := range s.Evidence {
+		if a.Attester != t.ID || a.Position != t.At || a.Attempt != t.JoinAttempt || a.Verdict != VerdictFail {
+			continue
+		}
+		if input, found := taskOf(s.Tasks, a.Task); found && sameReadRerun(s, input, a) {
+			return true
+		}
+	}
+	return false
 }
 
 // An own rerun and an integration step can report on the same head in either order.
@@ -1450,6 +1468,9 @@ func (st *stepping) settlePass() {
 			if _, ran := latestRunAt(settled.Runs, t.ID, firstAttesting(t)); !implements(t) && t.JoinedHead == "" && !ran {
 				st.rejoinAttester(ti, true)
 			}
+			continue
+		}
+		if !implements(t) && waitsForOwnRerun(settled, t) {
 			continue
 		}
 		if !implements(t) && (rejectedJoin(settled.Evidence, t, step.Phase, row) || unreported(row) || !joinHolds(t, inputs)) {

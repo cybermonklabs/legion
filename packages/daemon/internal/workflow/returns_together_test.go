@@ -165,6 +165,18 @@ func (w *returnWalk) tasks() map[string]record.PlanTask {
 	return tasksOf(w.t, w.pool, w.engine, w.issue.Key)
 }
 
+func (w *returnWalk) signOff(event, task string) intake.Result {
+	w.t.Helper()
+	var entry record.StepEntry
+	seedRecord(w.t, w.pool, func(tx pgx.Tx) error {
+		var err error
+		entry, err = w.engine.store.OpenStep(w.t.Context(), tx, w.issue.Key, w.issue.Generation, task)
+		return err
+	})
+	return w.apply(event, intake.SignOff{Issue: w.issue.Key, Generation: w.issue.Generation, Task: task, Entry: entry,
+		By: claim.Token(treeRoleToken(w.t, w.issue.Key, claim.RoleArchitect))})
+}
+
 func (w *returnWalk) onlyReturn(task string, place, returns int, reports ...string) {
 	w.t.Helper()
 	got := w.tasks()[task]
@@ -295,10 +307,10 @@ func returnsOverRerun(working bool) func(*testing.T, bool) {
 			t.Errorf("the ended rerun replaced the prior tester pass: before %+v; after %+v", prior, got)
 		}
 		if working {
-			messages := roleMessagesOf(t, w.pool, w.issue.Key)
+			messages := attestationMessages(t, w.pool, w.issue.Key)
 			ended := false
 			for _, msg := range messages {
-				ended = ended || msg.Role == string(queued.Claim) && strings.Contains(msg.Body, "ended") && strings.Contains(msg.Body, "return")
+				ended = ended || msg.Claim == queued.Claim && strings.Contains(msg.Body, "ended") && strings.Contains(msg.Body, "return")
 			}
 			if !ended {
 				t.Errorf("the tester's claim got no message saying that the return ended its run: %+v", messages)
@@ -338,8 +350,7 @@ func (w *returnWalk) finishReturnPlan(old record.Run) {
 	w.pass(returnsSink, again, "dependent-passes-rework")
 	proveTaskHead(t, w.pool, w.engine, w.issue.Key, returnsOwner)
 	proveTaskHead(t, w.pool, w.engine, w.issue.Key, returnsInput)
-	mustTake(t, "owner accepts task 0", w.apply("owner-accepts", intake.SignOff{Issue: w.issue.Key, Generation: w.issue.Generation,
-		Task: returnsSink, By: claim.Token(treeRoleToken(t, w.issue.Key, claim.RoleArchitect))}))
+	mustTake(t, "owner accepts task 0", w.signOff("owner-accepts", returnsSink))
 	proveTaskHead(t, w.pool, w.engine, w.issue.Key, returnsSink)
 	pr := w.pulls[returnsSink]
 	mustTake(t, "task 0 merges", w.apply("return-plan-merged", intake.PullRequestMerged{Repo: pr.Repo, Number: pr.Number,
