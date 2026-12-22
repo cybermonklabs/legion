@@ -33,15 +33,12 @@ import (
 // its step, so bringing back either old refusal of a rating (PLAN_RATING_REQUIRED for a retro with
 // none, PLAN_RATING_UNEXPECTED for a rating on another completion) fails the walk there. Then the
 // read of each issue lists its plan's one task and each step that ran, with its role, type, agent,
-// model, attempt, start, end and result and the generation of its plan, and the retro's rating and
-// reason where the retro gave one and on no other record; the read of the project lists the three,
-// newest close first, each with its plan, its time, its count of failed steps and the rating of the
-// retro that gave one, on that retro's record (vRecordsHold).
-//
-// The check names the pull request each step ran on as well. This daemon writes none onto a step's
-// record, so the read lists none for any run: cybermonklabs/legion#11049, "each step record names
-// the pull request its run worked on", writes it, and adds that one assertion to this test, a case
-// of recordsHold.
+// model, attempt, start, end and result, the pull request it ran on and the generation of its plan,
+// and the retro's rating and reason where the retro gave one and on no other record; the read of
+// the project lists the three, newest close first, each with its plan, its time, its count of
+// failed steps and the rating of the retro that gave one, on that retro's record (vRecordsHold).
+// Every run but the planner's ran on its issue's pull request, which the implementer opens at its
+// completion, so the planner's record names none.
 //
 // The check runs one more case where the build carries several merges (p-several-merges): an owner
 // plan with two merges, one of whose retros gives no rating. It is one more row of vRecordsRows once
@@ -326,8 +323,9 @@ func (r *ownerStepsRig) vRecordsHold(walks []vRecordsWalk) error {
 
 // recordsHold says whether read, the read of w's steps, lists one task, w's, and in it exactly the
 // records of w.records as taskStepsHold says, each also of the generation of w's plan, ended no
-// earlier than it started, and, on the retro alone, with the rating and reason w's retro gave (none
-// where it gave none). The error names w's issue and the first record that is missing or wrong.
+// earlier than it started, naming w's pull request (none for the planner's), and, on the retro
+// alone, with the rating and reason w's retro gave (none where it gave none). The error names w's
+// issue and the first record that is missing or wrong.
 func (w vRecordsWalk) recordsHold(read stepRecordsRead) error {
 	if len(read.Tasks) != 1 || read.Tasks[0].Task != w.task {
 		var tasks []string
@@ -342,6 +340,10 @@ func (w vRecordsWalk) recordsHold(read stepRecordsRead) error {
 	for _, want := range w.records {
 		got := read.find(want.kind, want.step, want.attempt)
 		name := fmt.Sprintf("%s %d attempt %d", want.kind, want.step, want.attempt)
+		pull := fmt.Sprintf("%s#%d", liveRepo, w.number)
+		if want.role == "planner" {
+			pull = "none"
+		}
 		var rating *record.PlanRating
 		if want.kind == "retro" {
 			rating = w.retro
@@ -351,6 +353,8 @@ func (w vRecordsWalk) recordsHold(read stepRecordsRead) error {
 			return fmt.Errorf("%s's %s is of generation %d, want %d, its plan's", w.key, name, got.Generation, w.generation)
 		case got.EndedAt.Before(*got.StartedAt):
 			return fmt.Errorf("%s's %s started %v and ended earlier, %v", w.key, name, got.StartedAt, got.EndedAt)
+		case !strings.EqualFold(got.pullRequestName(), pull):
+			return fmt.Errorf("%s's %s names the pull request %s, want %s", w.key, name, got.pullRequestName(), pull)
 		case rating == nil && (got.Rating != nil || got.RatingReason != nil):
 			return fmt.Errorf("%s's %s names the rating %v with the reason %v, want none", w.key, name, got.Rating, got.RatingReason)
 		case rating != nil && (got.Rating == nil || got.RatingReason == nil || *got.Rating != rating.Rating || *got.RatingReason != rating.Reason):
@@ -358,6 +362,22 @@ func (w vRecordsWalk) recordsHold(read stepRecordsRead) error {
 		}
 	}
 	return nil
+}
+
+// pullRequestName is the pull request step names, `<repo>#<number>`, or none where it names
+// neither; a record that names one member alone reads with the other empty or 0.
+func (step stepRecordRead) pullRequestName() string {
+	if step.Repo == nil && step.PullRequest == nil {
+		return "none"
+	}
+	repo, number := "", 0
+	if step.Repo != nil {
+		repo = *step.Repo
+	}
+	if step.PullRequest != nil {
+		number = *step.PullRequest
+	}
+	return fmt.Sprintf("%s#%d", repo, number)
 }
 
 // vRecordsPlansHold says whether read, the read of the project, lists exactly the walks' issues as
