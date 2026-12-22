@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The `legion` tool's text names the refusal `PLAN_SINKS_HELD`: the issue's plan has two or more
+  tasks and records no needs among them, and not one of them stands at its merge with every other
+  done, so Legion holds the issue until its architect registers a new version,
+  nothing is recorded, and the worker keeps its work, ends its turn and sends the same completion
+  again once that version is registered, the same words the daemon's refusal ends with. Its
+  `read_record` text names the hold reason `plan-sinks`, and says that a todo does not end that hold
+  and only a later version of the plan does.
+time: 2026-12-20T06:37:32Z
+custom:
+    Issue: pr11284

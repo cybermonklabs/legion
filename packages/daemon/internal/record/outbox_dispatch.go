@@ -108,14 +108,16 @@ func (StateChange) OutboxKind() OutboxKind { return OutboxKindStateChange }
 // StateField names one field of an issue that a state change can move (stateevent.Field).
 type StateField = stateevent.Field
 
-// The six fields Dispatch observes of an issue, named as the state route serves them.
+// The six fields Dispatch observes of an issue, named as the state route serves them, and the
+// design gate's answer at one step, which the lane carries beside them (stateevent.FieldDesignGate).
 const (
-	StateFieldPhase     = stateevent.FieldPhase
-	StateFieldTree      = stateevent.FieldTree
-	StateFieldSlot      = stateevent.FieldSlot
-	StateFieldWaitingOn = stateevent.FieldWaitingOn
-	StateFieldClaim     = stateevent.FieldClaim
-	StateFieldStepRole  = stateevent.FieldStepRole
+	StateFieldPhase      = stateevent.FieldPhase
+	StateFieldTree       = stateevent.FieldTree
+	StateFieldSlot       = stateevent.FieldSlot
+	StateFieldWaitingOn  = stateevent.FieldWaitingOn
+	StateFieldClaim      = stateevent.FieldClaim
+	StateFieldStepRole   = stateevent.FieldStepRole
+	StateFieldDesignGate = stateevent.FieldDesignGate
 )
 
 // StateFieldChange is one field a write moved (stateevent.FieldChange).
@@ -269,7 +271,7 @@ type PlanDocument struct {
 // the tasks it needs, each by its id (record.PlanTask.Needs, as register_plan resolved them), [] for
 // a task that needs none. Needs is nil in a row the release before wrote, which carried no needs:
 // the write then carries no member, and Dispatch reads the plan's needs as not recorded. The
-// release before decodes strictly (DisallowUnknownFields), so the way back in docs/kubernetes.md,
+// release before decodes strictly (DisallowUnknownFields), so the way back in docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md,
 // "Rolling back the release that records each task's needs", takes `needs` off each queued row
 // before that release boots.
 //
