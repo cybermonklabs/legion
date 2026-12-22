@@ -178,7 +178,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		return admitted(ctx, *servers, *seedFile, reader, *admitWait, end, stderr)
 	}
 	if word == "apply" {
-		wait := &grantWait{admit: admit, bound: *admitWait, end: end, stderr: stderr, names: names}
+		wait := &grantWait{admit: admit, bound: *admitWait, stderr: stderr, names: names}
 		defer wait.close()
 		changes, err := applyWhileMomentary(ctx, clock.Real(), stderr, *placementWait, wait.apply)
 		for _, change := range changes {
@@ -289,6 +289,9 @@ func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 				return made, fmt.Errorf("connect: %w", err)
 			}
 			g.held = held
+			if g.end.IsZero() {
+				g.end = time.Now().Add(g.bound)
+			}
 		}
 		changes, err := reconcile.Apply(g.held.work, g.held.conn, topology.Declared(), g.names)
 		made = append(made, changes...)
