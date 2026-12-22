@@ -588,12 +588,14 @@ theorem free_owner :
   settled_pair (fun A => A.s.owner) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
 
-/-- MergerOwed: doc.go:33; only a merging place's entry writes it (doc.go:635-637). -/
+/-- A settle pass that does not take a merge cannot add a debt for that merge. -/
 theorem free_mergerOwed :
-    OldSettled soloCase soloOut ∧ OldSettled soloCase (soloWith fun s => { s with mergerOwed := true }) ∧
-      soloOut.s.mergerOwed ≠ (soloWith fun s => { s with mergerOwed := true }).s.mergerOwed ∧
-      ¬ AttestationsSettled soloCase (soloWith fun s => { s with mergerOwed := true }) :=
-  settled_pair (fun A => A.s.mergerOwed) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
+    let debt : List MergerDebt := [{ task := "x", entry := 1 }]
+    OldSettled soloCase soloOut ∧ OldSettled soloCase (soloWith fun s => { s with mergerOwed := debt }) ∧
+      soloOut.s.mergerOwed ≠ (soloWith fun s => { s with mergerOwed := debt }).s.mergerOwed ∧
+      ¬ AttestationsSettled soloCase (soloWith fun s => { s with mergerOwed := debt }) :=
+  settled_pair (fun A => A.s.mergerOwed) (b := [{ task := "x", entry := 1 }]) (extra := [])
+    (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
 
 /-- Receipts: doc.go:34-39, the merger's completions rule 17 took in verifying. -/

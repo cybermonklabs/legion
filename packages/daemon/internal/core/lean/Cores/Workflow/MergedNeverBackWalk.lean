@@ -811,8 +811,8 @@ theorem KeepsMerged.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {
   ok_unfold [Workflow.tellLateReview]
   repeat' km_step
 
-theorem KeepsMerged.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} (h : KeepsMerged a x) :
-    KeepsMerged a (mergerCompleted x r entry) := by
+theorem KeepsMerged.mergerCompleted {a x : Stepping} {t : Task} {r : Report} {entry : Run} (h : KeepsMerged a x) :
+    KeepsMerged a (mergerCompleted x t r entry) := by
   ok_unfold [Workflow.mergerCompleted]
   repeat' km_step
 

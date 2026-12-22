@@ -225,6 +225,22 @@ theorem runsUnder_mono {s s' : State} {x except : String} {a : AgentIdentity} {t
     rw [← he, h4] at hT
     exact absurd hT (by decide)
 
+private theorem mergerHeld_mono {s s' : State} {except : String} {a : AgentIdentity} {ti : Nat} {X : Task}
+    (ha : s'.ownArchitect = s.ownArchitect) (hc : s'.closeHeld = s.closeHeld)
+    (ht : s'.tasks = s.tasks.set ti X) (hT : (s.tasks.getD ti default).wait = WaitAgent)
+    (h : mergerHeld s except a = true) : mergerHeld s' except a = true := by
+  obtain ⟨u, hu, hm⟩ := List.any_eq_true.1 h
+  have hw : u.wait = "" := by
+    simp only [mergerHolds, Bool.and_eq_true, beq_iff_eq] at hm
+    exact hm.1.1.2
+  refine List.any_eq_true.2 ⟨u, ?_, ?_⟩
+  · rw [ht]
+    apply mem_set_of_ne hu
+    intro he
+    rw [← he, hw] at hT
+    exact absurd hT (by decide)
+  · simpa only [mergerHolds, startsNoMerger, takesMergeAtMove, claimOf, ha, hc] using hm
+
 /-! ## A start keeps every held start before it from starting -/
 
 /-- What a start of the held start `i` of `s` leaves (`StartFrom`): the waits but its own, the issue's generation, its
@@ -240,6 +256,7 @@ structure StartFrame (s s' : State) (i : Nat) (x : String) (X : Task) : Prop whe
   id : X.id = x
   wait : X.wait = ""
   agents : PutAgents s.runningAgents s'.runningAgents x
+  closeHeld : s'.closeHeld = s.closeHeld
 
 theorem ready_lt {s : State} {i : Nat} (h : StartReady s i) : i < s.agentWaiters.length := by
   refine Nat.lt_of_not_le fun hge => h.1 ?_
@@ -272,7 +289,7 @@ theorem StartFrom.startFrame {B : Stepping} {i : Nat} {s' : State} {effs : List 
             else { T with wait := "" }).pullMergedIntoIssueBase) with _ | _
       · obtain ⟨hs, -⟩ := h4 hr ht hm
         subst hs
-        refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, ?_⟩
+        refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, ?_, rfl⟩
         · show (if _ then _ else _ : Task).id = _
           split <;> exact hid
         · show (if _ then _ else _ : Task).wait = _
@@ -283,21 +300,21 @@ theorem StartFrom.startFrame {B : Stepping} {i : Nat} {s' : State} {effs : List 
           · exact Or.inr ⟨v, hv.trans hid, he⟩
       · obtain ⟨hs, -⟩ := h3 hr ht hm
         subst hs
-        refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, Or.inl rfl⟩
+        refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, Or.inl rfl, rfl⟩
         · show (if _ then _ else _ : Task).id = _
           split <;> exact hid
         · show (if _ then _ else _ : Task).wait = _
           split <;> rfl
     · obtain ⟨hs, -⟩ := h2 hr ht
       subst hs
-      refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, Or.inl rfl⟩
+      refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, Or.inl rfl, rfl⟩
       · show (if _ then _ else _ : Task).id = _
         split <;> exact hid
       · show (if _ then _ else _ : Task).wait = _
         split <;> rfl
   · obtain ⟨hs, -⟩ := h1 hr
     subst hs
-    refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, ?_⟩
+    refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, ?_, rfl⟩
     rcases heldRetroAgents_cases B.s T with he | ⟨v, hv, he⟩
     · exact Or.inl he
     · exact Or.inr ⟨v, hv.trans hid, he⟩
@@ -434,8 +451,20 @@ theorem notReady_before {s s' : State} {i k : Nat} {x : String} {X : Task}
   have hag := waitAgentOf_congr (htask _ hwx) F.known F.agents hwx
   refine ⟨h1, h2.trans F.gen, hst.symm.trans h3, ?_, h5, fun hrun => h6 ?_, ?_⟩
   · rw [htask _ hwx] at h4; exact h4
-  · rw [hag]
-    exact runsUnder_mono F.known F.arch F.tasks hT F.agents hfree hrun
+  · have hstep : WaitStepOf s' (s.agentWaiters.getD k default) = WaitStepOf s (s.agentWaiters.getD k default) := by
+      unfold WaitStepOf
+      rw [htask _ hwx]
+    rw [hag, hstep]
+    by_cases hm : (WaitStepOf s (s.agentWaiters.getD k default)).phase = Merging
+    · apply (holdsForStep_iff _ _ _ _).2
+      have hb := (holdsForStep_iff _ _ _ _).1 hrun
+      simp only [agentHeld, hm, beq_self_eq_true, ↓reduceIte] at hb ⊢
+      exact mergerHeld_mono F.arch F.closeHeld F.tasks hT hb
+    · have hb := (holdsForStep_iff _ _ _ _).1 hrun
+      have hrun' := (runsUnder_iff _ _ _).2 (by simpa [agentHeld, hm] using hb)
+      apply (holdsForStep_iff _ _ _ _).2
+      simpa [agentHeld, hm] using
+        (runsUnder_iff _ _ _).1 (runsUnder_mono F.known F.arch F.tasks hT F.agents hfree hrun')
   · intro e he hgen hch hfresh hrun hsame
     have hmem : e ∈ s.agentWaiters := List.mem_of_mem_take he
     have hiTake : e ∈ s.agentWaiters.take i :=

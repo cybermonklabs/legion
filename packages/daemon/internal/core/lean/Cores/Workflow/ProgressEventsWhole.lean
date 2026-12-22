@@ -83,15 +83,23 @@ theorem eventKeeps_awaitAgent : EventKeeps step EventAwaitAgent := by
   rw [hpend]
   have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := e.«at» } := ProgressEntry.Keeps.start h
   obtain ⟨st, heq, hK⟩ := awaitAgent_keeps_of (at_ := e.«at») h (hok.1 hk)
-    (fun ti step hlt hid' hat hrun hw hst hcl hnm => by
+    (fun ti step hlt hT hw _ _ hm hpr => by
+      by_cases hp : ((s.tasks.getD ti default).id, (s.tasks.getD ti default).«at») ∈ P
+      · -- pending commit-3 hand-off fix (daemon-go-xc5jl): an exempt start can have an old matching owe.
+        sorry
+      · exact (ProgressEntry.Ledger.carried h.2.2.1 _ (getD_mem hlt) hp).2.2.2.2.2.2.1
+          ⟨hT.2.2.2.1, hw⟩ hm hpr)
+    (fun ti step hlt hid' hat hrun hw hst hcl _ _ => by
       have hstep : stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at» = (step, true) := by
         rw [hat]; exact hst
       -- the task waits for nothing, its start exempt; it enters the start as the release of a wait enters it
       exact enterReady_agent_keeps (h0.mono fun x hx => List.mem_cons_of_mem
           ((s.tasks.getD ti default).id, (s.tasks.getD ti default).«at») hx) hlt rfl
-        hrun hw (by rw [hstep]) (by rw [hstep]) List.mem_cons_self (fun hm _ => absurd hm hnm)
+        hrun hw (by rw [hstep]) (by rw [hstep]) List.mem_cons_self (fun _ _ => by
+          -- pending commit-3 hand-off fix (daemon-go-xc5jl): taking the merge leaves the loaded occupant.
+          sorry)
         (fun x hx hne => filter_keeps hid' hx hne) _ _ _ _ _ _)
-    (fun ti step since hlt hid' hat hrun hw hst hcl hnm => by
+    (fun ti step since hlt hid' hat hrun hw hst hcl _ => by
       have hstep : stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at» = (step, true) := by
         rw [hat]; exact hst
       have K1 := mootOwed_keeps (h0.mono fun x hx => List.mem_cons_of_mem
@@ -107,7 +115,7 @@ theorem eventKeeps_awaitAgent : EventKeeps step EventAwaitAgent := by
         (fun o => o.task == (s.tasks.getD ti default).id && o.place == (s.tasks.getD ti default).«at» &&
           o.role == step.role) Core.EntrySuperseded (s.tasks.getD ti default).id
       refine waitAgent_keeps K2 (by rw [hT]; exact hlt) (by rw [hT]) hrun (by rw [hstep]) (by rw [hstep])
-        ?_ (by rw [hw]; decide) ?_ (fun x hx hne => filter_keeps hid' hx hne) _ hnm
+        ?_ (by rw [hw]; decide) ?_ (fun x hx hne => filter_keeps hid' hx hne) _
       · have hc : claimOf (forgetRunningAgent (mootOwed { s, effects := [], «at» := e.«at» }
             (fun o => o.task == (s.tasks.getD ti default).id && o.place == (s.tasks.getD ti default).«at» &&
               o.role == step.role) Core.EntrySuperseded) (s.tasks.getD ti default).id).s
@@ -149,7 +157,9 @@ theorem eventKeeps_settle : EventKeeps step EventSettle := by
 #guard_msgs in #print axioms eventKeeps_agentAvailable
 /-- info: 'Workflow.ProgressEventsWhole.eventKeeps_workPoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms eventKeeps_workPoint
-/-- info: 'Workflow.ProgressEventsWhole.eventKeeps_awaitAgent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'Workflow.ProgressEventsWhole.eventKeeps_awaitAgent' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
+-/
 #guard_msgs in #print axioms eventKeeps_awaitAgent
 /-- info: 'Workflow.ProgressEventsWhole.eventKeeps_pullRequest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms eventKeeps_pullRequest

@@ -998,11 +998,12 @@ instance (tasks : List Task) (p : Phase) (role : String) : Decidable (WorksAt ta
 instance (tasks : List Task) (p : Phase) : Decidable (SomeWorks tasks p) := by
   unfold SomeWorks; infer_instance
 
-/-- doc.go:463-467, rule 10: r left its phase, at' being stoodAt(T): where the merger reports at verifying while
-MergerOwed, or else at' is not admitted, some role works at' and r.Role is none of them; and in both cases r ran
-unreported. -/
+/-- doc.go rule 10: r left its phase if r ran unreported and either r is the merger of a verifying or done
+task that owes its completion, or the task does not stand at admitted and some other role (but not r.role)
+works at its phase. -/
 def LeftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Prop :=
-  (r.role = Merger ∧ stoodPhase t = Verifying ∧ s.mergerOwed = true ∨
+  (r.role = Merger ∧ (stoodPhase t = Verifying ∨ stoodPhase t = Done) ∧
+    (∃ d ∈ s.mergerOwed, d.task = t.id) ∨
     stoodPhase t ≠ Admitted ∧ SomeWorks s.tasks (stoodPhase t) ∧ ¬ WorksAt s.tasks (stoodPhase t) r.role) ∧
   RanUnreported row entry r.claim
 
@@ -1096,13 +1097,17 @@ theorem leftItsPhase_rule (s : State) (t : Task) (row : Row) (entry : Run) (r : 
   simp only [stoodAt_rule, workingRoles_eq, someWorks_iff, worksAt_iff, ranUnreported_rule]
   unfold LeftItsPhase
   simp only [Id.run]
-  by_cases hA : r.role = Merger ∧ stoodPhase t = Verifying ∧ s.mergerOwed = true
-  · have hA' : (r.role == Merger && stoodPhase t == Verifying && s.mergerOwed) = true := by
-      simp [hA.1, hA.2.1, hA.2.2]
+  let Owes := r.role = Merger ∧ (stoodPhase t = Verifying ∨ stoodPhase t = Done) ∧
+    (∃ d ∈ s.mergerOwed, d.task = t.id)
+  have guard : ((r.role == Merger && (stoodPhase t == Verifying || stoodPhase t == Done)) &&
+      owesMerger s t.id) = true ↔ Owes := by
+    simp only [Owes, owesMerger, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, List.any_eq_true, and_assoc]
+  by_cases hA : Owes
+  · have hA' := guard.mpr hA
     rw [hA', ite_t rfl]
     exact decide_eq_decide.2 ⟨fun h => ⟨Or.inl hA, h⟩, fun h => h.2⟩
-  · have hA' : (r.role == Merger && stoodPhase t == Verifying && s.mergerOwed) = false := by
-      simpa [and_assoc] using hA
+  · have hA' : ((r.role == Merger && (stoodPhase t == Verifying || stoodPhase t == Done)) &&
+        owesMerger s t.id) = false := Bool.eq_false_iff.mpr (fun h => hA (guard.mp h))
     rw [hA', ite_f (by simp)]
     by_cases hB : stoodPhase t = Admitted
     · rw [show (stoodPhase t == Admitted) = true by simp [hB], ite_t rfl]
@@ -1448,6 +1453,21 @@ example : WorksAt Demo.s.tasks Testing Tester ∧ WorksAt Demo.s.tasks Retro Imp
   decide +kernel
 example : LeftItsPhase Demo.s Demo.x (default : Row) Demo.r1 Demo.rI ∧
     ¬ LeftItsPhase Demo.s Demo.x (default : Row) Demo.r4 Demo.rT := by
+  decide +kernel
+example :
+    let merge : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }
+    let a : Task := { (default : Task) with id := "a", «at» := 1, state := TaskVerifying, line := [merge] }
+    let done : Task := { a with state := TaskDone }
+    let b : Task := { done with id := "b" }
+    let run : Run := { (default : Run) with task := "a", place := 1, role := Merger, claim := "m", entry := 1,
+                                          given := true }
+    let r : Report := { (default : Report) with task := "a", claim := "m", role := Merger, entry := 1 }
+    let s : State := { (default : State) with tasks := [a, b], runs := [run, { run with task := "b", entry := 2 }],
+                                              mergerOwed := [{ task := "a", entry := 1 }] }
+    leftItsPhase s a default run r = true ∧
+    leftItsPhase { s with tasks := [done, b] } done default run r = true ∧
+    leftItsPhase { s with mergerOwed := [{ task := "b", entry := 2 }] } a default run r = false ∧
+    leftItsPhase s a { (default : Row) with completed := 9 } run r = false := by
   decide +kernel
 example : entryOf Demo.s Demo.x Tester = some Demo.r4 ∧ entryOf Demo.s Demo.x Merger = none ∧
     entryOf Demo.s Demo.y Planner = none ∧ entryOf Demo.s { Demo.x with line := [Demo.plan] } Tester = some Demo.r3 := by

@@ -8,18 +8,15 @@ import Cores.Workflow.S6Judge
 The per-agent invariant `AgentInv` (the loader's contract `RunningSnapshot`, the occupants of live starts apart, and
 tasks of distinct ids) holds after every event the copy's `step` takes from a state where it holds, so
 `OneLiveStartPerAgent` holds at every state a run of the copy reaches from one that meets the contract
-(`step_keeps_one_live_start`). The merger's hand-off is among those events: a merge reserves no agent, so its
-hand-off owes the start, takes a merge already made (row 5's rule) or finds the merge in the issue's base, and
-starts no live start of an agent (`owes_merge_keeps`). So on this core the guarantee says nothing of a merger's agent
-(`MergerHandOff`, `StartAgentExclusive.lean`), until p-several-merges, where a merge reserves its merger's agent.
+(`step_keeps_one_live_start`). This is the invariant over the running-agent snapshot. A merger's hand-off
+can also wait, but reads occupancy from the tasks (`mergerHeld`) and records no merger in the snapshot.
 -/
 
 namespace Workflow
 
 open AwaitAgentRepeat StartAgent StartAgentStep
 
-/-- A hand-off keeps the tasks' ids: it changes nothing, owes the start, takes a merge already made (its task to
-verifying), or sets the task's wait. -/
+/-- A hand-off keeps the tasks' ids: it may owe the start, take an already-made merge, set a wait or do nothing. -/
 theorem awaitAgent_ids (s : State) (at_ : Core.Time) (start : Owe) (hk : s.runningAgentsKnown = true) :
     (awaitAgent s at_ start).1.tasks.map (·.id) = s.tasks.map (·.id) := by
   rcases awaitAgent_cases s at_ start with h | ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
