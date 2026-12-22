@@ -205,6 +205,8 @@ func msImplementerReport() Report {
 
 // msWaitingAt: site 1's second and third clauses, Go only. Task id, its line, waits for attestation at
 // place at, its own pull request merged at head pullHead, and row is the completed row of its step there.
+// The run of that step read the task's own pull request, the one a review's approval binds (the
+// settle binds the pull request its run names, and a run that names none binds nothing).
 func msWaitingAt(id string, line []LineStep, at int64, pullHead string, row Row) State {
 	s := msBase()
 	s.PullRequest = msOwnPull(PullRequestMerged, id, pullHead)
@@ -256,6 +258,8 @@ func mergedStandsDump(s State, effects []Effect) []string {
 			}
 		case EffectReadMergeState:
 			line = fmt.Sprintf("read_merge_state id=%d pull=%s#%d", e.ID, e.Read.Repo, e.Read.Number)
+		case EffectBindApproval:
+			line = fmt.Sprintf("bind_approval task=%s head=%s entry=%d pull=%d", e.Bind.Task, e.Bind.Head, e.Bind.Entry, e.Bind.PullRequest)
 		default:
 			line = string(e.Kind)
 		}
@@ -280,11 +284,33 @@ func msRefusedUnchanged(words string) func(t *testing.T, start, got State, effec
 	}
 }
 
+// msAnswersTheEarlierRound checks that a completion closes the round episode its task held before it,
+// and that the episode it opens is another, the one the task holds after it.
+func msAnswersTheEarlierRound(t *testing.T, start, got State, effects []Effect) {
+	t.Helper()
+	var opened, closed int64
+	for _, e := range effects {
+		switch e.Kind {
+		case EffectOpen:
+			opened = e.Open.Episode
+		case EffectClose:
+			closed = e.Close.Episode
+		}
+	}
+	if held := start.Tasks[1].Round; held == 0 || closed != held || opened == held || got.Tasks[1].Round != opened {
+		t.Errorf("the completion closed episode %d and opened %d, and the task holds %d; want the episode it held, %d, closed and the one it opened held",
+			closed, opened, got.Tasks[1].Round, held)
+	}
+}
+
 const (
 	msFailureOnMainA  = "role_message to=v body=A review of o/r#13 at head l1 requested changes in task c's step, and every task that step fails, [a], is merged to main as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. Approve the pull request, then pass this step, and tell the architect what fails on main."
 	msFailureOnMainM  = "role_message to=v body=A review of o/r#13 at head l1 requested changes in task m's step, and every task that step fails, [m], is merged to main as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. Approve the pull request, then pass this step, and tell the architect what fails on main."
 	msLinkedUndecided = "role_message to=v body=A review of o/r#13 at head l1 requested changes in task c's step, and task c's own pull request holds no review decision of this round, so the request names no task that step fails. Nothing was recorded. Review task c's own pull request: approve it, or request changes there and name the tasks that fail."
 	msOwnOnMainWords  = "task m's own pull request is merged to main, so its work is already on main: the failure is main's, and no return can take that work back. Pass this step (a reviewer approves the pull request first, since a review that requests changes fails the step), and tell the architect what fails on main. Nothing was recorded."
+	// msBindX binds x's approval at the head its review approved, x1, not its pull request's head, on
+	// the pull request its review's run read, #12, and that run's entry.
+	msBindX = "effect bind_approval task=x head=x1 entry=1 pull=12"
 )
 
 func TestMergedStandsTable(t *testing.T) {
@@ -354,12 +380,16 @@ func TestMergedStandsTable(t *testing.T) {
 				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read",
 				"told attestation-failure-on-main L-7:3:c:1:1:o/r#13:l1", "effect " + msFailureOnMainA, msRoundC,
 				"effect read_merge_state id=3 pull=o/r#12"}},
+		// The second completion answers the round the first one opened and opens the next: since S3 the
+		// core closes the earlier episode answered, after the next one opens, where the composed route
+		// closed it before (its answerRound).
 		{name: "row8_b1_linked_a_merged_second_completion", start: b1After,
 			event: NewReport(210, msReviewerReport("c", "c1", "rev-2")),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
 				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read",
 				"told attestation-failure-on-main L-7:3:c:1:1:o/r#13:l1", msRoundC,
-				"effect read_merge_state id=5 pull=o/r#12", "effect close round subject=L-7/c/reviewer/round episode=2 outcome=answered"}},
+				"effect read_merge_state id=5 pull=o/r#12", "effect close round subject=L-7/c/reviewer/round episode=2 outcome=answered"},
+			also: msAnswersTheEarlierRound},
 		{name: "row8_b1_control_a_open",
 			start: msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), linked),
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
@@ -393,7 +423,7 @@ func TestMergedStandsTable(t *testing.T) {
 			event: NewReport(200, msReviewerReport("m", "m1", "rev-1")),
 			want: []string{"task m: at=2 state=passed wait= pass=0 pull=open joinAttempt=0",
 				"task n: at=0 state=running wait= pass=0 pull= joinAttempt=0", "evidence m<-m pass",
-				"effect bind_approval", "effect notice", "effect end_step task=m result=passed returnedTo=0"}},
+				"effect bind_approval task=m head=m1 entry=1 pull=12", "effect notice", "effect end_step task=m result=passed returnedTo=0"}},
 		{name: "final_review_still_running_asks_for_merge_state", start: unreadFinalReview,
 			event: NewReport(200, msReviewerReport("m", "m1", "rev-1")),
 			want: []string{"task m: at=2 state=running wait= pass=0 pull=open joinAttempt=0",
@@ -421,13 +451,13 @@ func TestMergedStandsTable(t *testing.T) {
 			want:  []string{"task x: at=1 state=running wait=join pass=1 pull=merged joinAttempt=1", "effect join task=x attempt=1"}},
 		// Go only: site 1's third clause (the copy's Step.lean): x implements and waits for
 		// attestation at its review, approved at another head than its merged pull request's: its wait is not
-		// held for the review, and it moves on. The settle's next pass finds x passed and asks the ancestry
-		// read of its head (finishAttested).
+		// held for the review, and it moves on, binding the approval (msBindX). The settle's next pass finds
+		// x passed and asks the ancestry read of its head (finishAttested).
 		{name: "site1_go_only_review_hold_merged",
 			start: msWaitingAt("x", []LineStep{msImplStep("i"), msReviewStep}, 2, "x2",
 				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
 			event: NewSettle(300),
-			want: []string{"task x: at=2 state=passed wait= pass=0 pull=merged joinAttempt=0", "effect bind_approval", "effect notice",
+			want: []string{"task x: at=2 state=passed wait= pass=0 pull=merged joinAttempt=0", msBindX, "effect notice",
 				"effect end_step task=x result=passed returnedTo=0", "effect read_attestations"}},
 		// Go only: the same for x whose line merges (the copy's Step.lean:479-482 and its mergeAttested,
 		// merged-gate item 3): x moves on, its gate opens on its own merge, and its merge takes the merge
@@ -438,7 +468,7 @@ func TestMergedStandsTable(t *testing.T) {
 				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
 			event: NewSettle(300),
 			want: []string{"task x: at=3 state=verifying wait= pass=0 pull=merged joinAttempt=0",
-				"effect bind_approval", "effect notice", "effect take_merge", "effect end_step task=x result=passed returnedTo=0"}},
+				msBindX, "effect notice", "effect take_merge", "effect end_step task=x result=passed returnedTo=0"}},
 		// Site 2a: t's failure records no failed input, and t's own pull request merged.
 		{name: "site2a_t_merged", start: msNoFailed(PullRequestMerged, ""), event: NewReport(200, msTReport()),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",

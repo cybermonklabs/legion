@@ -1,12 +1,17 @@
 package workflow
 
 import (
+	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -87,14 +92,20 @@ func (g *githubFake) read() {
 }
 
 // waitsOnGitHub is whether LEGION-208's round waits on GitHub's answer for its head as the record
-// holds it now: the rule the state build reads for the issue's mergeWait
-// (classify.RoundWaitsOnMergeState, projection's mergeWaitView), so it is what `legion state`
-// shows.
+// holds it now: the workflow core's judge, which the state build reads for the issue's mergeWait
+// (projection's mergeWaitView), so it is what `legion state` shows.
 func waitsOnGitHub(t *testing.T, pool *pgxpool.Pool) bool {
 	t.Helper()
 	pr := recordedPR(t, pool, "LEGION-208")
-	issue := issueRecord(t, pool, "LEGION-208")
-	return classify.RoundWaitsOnMergeState(issue.Phase, issue.ReviewRoundOpen(), reviewerRow(t, pool), &pr)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	var waits bool
+	onTask(t, pool, engine, "LEGION-208", "default", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		task := s.taskID.String()
+		judged, err := engine.RoundsWaitOnMergeState(ctx, tx, "LEGION-208", map[string]record.PullRequest{task: pr})
+		waits = judged[task]
+		return err
+	})
+	return waits
 }
 
 // standsUntold fails the test unless LEGION-208 stands in want and no review-stuck notice has gone
@@ -126,7 +137,7 @@ func waits(t *testing.T, pool *pgxpool.Pool, why string) {
 // suite of another pull request on the same commit that holds a required check `expected`, and
 // rules the daemon reads nothing of. The merger's enqueue is the call GitHub answers about the
 // merge itself, accepted or refused with its reason. So an approval that stands on the head ends
-// the round on `blocked` as classify.MergeOutcomeOf says - the head MERGEABLE, the read's rollup
+// the round on `blocked` as the workflow core's mergeOutcomeOf says - the head MERGEABLE, the read's rollup
 // saying nothing of it runs, every check run GitHub reported on that head concluded, whatever each
 // concluded to, and no review request open - and the merger answers the state at merging. The
 // round waits quietly while GitHub has given no whole answer, while a check of the head runs, and
@@ -552,6 +563,104 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 			github.read()
 			if again := reviewStuckNotices(t, pool); len(again) != 1 || issuePhase(t, pool) != phase.Reviewing {
 				t.Fatalf("after a second %s read the notices are %+v in %s, want the one notice and reviewing", state, again, issuePhase(t, pool))
+			}
+		})
+	}
+}
+
+// A CI settlement can turn GitHub's last answer into one the round ends on, and only GitHub's next
+// answer moves the round then. The approval of headOne asked for a read, and GitHub answered
+// `blocked` and MERGEABLE, nothing of the head running and no review asked for, before any CI
+// settlement brought a run of the head itself: the round waits quietly for the head's own runs.
+// The settlement brings them, and the state the record holds is now one the round ends on, but a
+// settlement moves no round of the core's. So the settlement asks for the read (the workflow
+// core's ReadPullRequestMergeState, whatever merge state the record holds), and GitHub's answer,
+// `blocked` again, moves the issue to accepting. A read asked only while the round still waits on GitHub
+// (RoundWaitsOnMergeState) asks nothing here, and the approved round stays in reviewing for good
+// (deep review of c9979fe5).
+func TestASettlementThatLetsTheRoundEndAsksTheReadThatEndsIt(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedMergeStateRound(t, pool, record.MergeStateUnread)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
+		Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}})
+	if _, err := pool.Exec(t.Context(), "update pull_requests set mergeability = '', merge_state = '' where issue = 'LEGION-208'"); err != nil {
+		t.Fatalf("clear GitHub's answer on the seeded pull request: %v", err)
+	}
+	github := newGitHubFake(t, pool, testEngine(config.DesignGateRootIssues, nil), record.MergeStateBlocked)
+	github.apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
+		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
+	if len(github.answered) != 1 {
+		t.Fatalf("GitHub answered %v, want the one read the approval asked for: the premise of the case", github.answered)
+	}
+	standsUntold(t, pool, phase.Reviewing, "GitHub answered blocked before any run of the head itself was settled, so the round waits for one")
+	github.apply("ci", intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, Generation: 1,
+		Snapshot: "settled", CheckRuns: []record.AttemptRun{{Name: "unit tests", ID: 1, Head: headOne, Conclusion: record.RunSucceeded}},
+		Failing: []string{}, Cancelled: []string{}})
+	if len(github.answered) != 2 {
+		t.Fatalf("GitHub answered %v, want a second read, the one the settlement asked for: the state the record holds now ends the round, and only GitHub's next answer moves it",
+			github.answered)
+	}
+	standsUntold(t, pool, phase.Accepting, "GitHub's answer after the settlement ends the round on the approval of a blocked, mergeable head whose own run concluded")
+}
+
+// The review step's rerun at the merge holds a round of the workflow core's (S3), and a CI
+// settlement asks the read that round owes, as it does in reviewing. LEGION-208, approved at its
+// merge, takes new work there: its reviewer's step runs again at the new head, which the
+// reviewer reports on and a writer approves. GitHub answers that head blocked and MERGEABLE,
+// nothing of it running and no review asked for, before any run of the head itself is settled; CI's
+// settlement brings one, so GitHub's next answer can end the round, and the settlement asks for it
+// (the core's ReadPullRequestMergeState). The task stands at its merge, where the engine's own
+// account of an open round (TaskScope.reviewRoundOpen) reads no rerun; the core's read rule reads
+// its own round. The control is the same merge with no rerun: no round stands, and the same
+// settlement asks nothing.
+func TestASettlementAtAReviewRerunAtTheMergeAsksTheReadItsRoundOwes(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	for _, rerun := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rerun=%t", rerun), func(t *testing.T) {
+			t.Parallel()
+			r := approvedAtItsMerge(t, key)
+			head := headOne
+			if rerun {
+				head = headTwo
+				r.at(time.Hour)
+				mustSpend(t, "new work at the merge", r.apply("synchronize", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
+					Before: headOne, HeadSHA: headTwo, Base: "main", UpdatedAt: r.engine.Now(),
+					Commits: &intake.HeadCommits{From: headOne, To: headTwo, NewWork: true}}))
+				task := taskOf(t, r.pool, r.engine, key)
+				if len(task.Reruns) == 0 || reviewerRunAt(t, r, key, task.Reruns[0]) != "open" {
+					t.Fatalf("after new work at the merge the task's reruns are %v, want the reviewer's open first: the premise of the case", task.Reruns)
+				}
+				r.at(2 * time.Hour)
+				mustTake(t, "the reviewer reports on the new head", complete(t, r.pool, r.engine, "rerun-review",
+					intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer, Claim: wakeTokenOf(t, key, claim.RoleReviewer),
+						Summary: "reviewed again", Commit: headTwo, HandoffRecord: "review-2", HandoffVersion: 1}))
+				mustTake(t, "a writer approves the new head", r.apply("rerun-approval", intake.PullRequestReview{Repo: "sjawhar/legion",
+					Number: 42, ID: 300, State: "approved", CommitID: headTwo, HeadSHA: headTwo, Author: "maintainer", AuthorCanWrite: true,
+					SubmittedAt: r.engine.Now()}))
+			}
+			r.at(3 * time.Hour)
+			mustSpend(t, "GitHub's answer", r.apply("read", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main",
+				HeadSHA: head, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked, ReviewsRequested: new(0),
+				HeadChecks: record.HeadChecksConcluded, ReadAt: r.engine.Now()}))
+			issueStandsIn(t, r.pool, key, phase.Merging)
+			if pr := recordedPR(t, r.pool, key); pr.HeadSHA != head || len(classify.HeadRuns(pr)) != 0 {
+				t.Fatalf("before the settlement #42 stands at %s with head runs %v, want %s with none: the premise of the case", pr.HeadSHA, classify.HeadRuns(pr), head)
+			}
+			var asked []string
+			r.engine.cfg.ReadMergeState = func(pr PullRequestKey) { asked = append(asked, prName(pr.Repo, pr.Number)) }
+			r.at(4 * time.Hour)
+			mustSpend(t, "CI's settlement of the head", r.apply("ci", intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: head,
+				Generation: 100, Snapshot: "settled-" + head, CheckRuns: []record.AttemptRun{{Name: "unit tests", ID: 70, Head: head, Conclusion: record.RunSucceeded}},
+				Failing: []string{}, Cancelled: []string{}}))
+			want := []string(nil)
+			if rerun {
+				want = []string{"sjawhar/legion#42"}
+			}
+			if !slices.Equal(asked, want) {
+				t.Fatalf("rerun=%t: CI's settlement asked the reads %v, want %v: the round of a review step's rerun at the merge owes the read GitHub's next answer ends it with, and a merge with no rerun holds no round",
+					rerun, asked, want)
 			}
 		})
 	}

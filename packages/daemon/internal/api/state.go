@@ -2346,9 +2346,10 @@ type CheckWakeView struct {
 	At     time.Time `json:"at"`
 }
 
-// MergeWaitView reports a review round waiting on GitHub's merge state. The reviewer's approval
-// stands on the pull request's current head, but GitHub has not answered with a state that lets
-// the round advance.
+// MergeWaitView reports a review round waiting on GitHub's merge state, as the workflow core judges
+// it (its RoundWaitsOnMergeState, over the round's task and its pull request). The reviewer's
+// approval stands on the pull request's current head, or a forward merge carried it there, but
+// GitHub has not answered with a state that lets the round advance.
 //
 // It stands for the round waiting for a first answer and for the stuck round alike — both wait on
 // GitHub's next answer about the same head — and ToldHead with ToldState say what the architect and

@@ -347,7 +347,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	// state it gives beside it (`blocked`, `unknown`): GitHub has not computed whether the head
 	// merges until it answers MERGEABLE or CONFLICTING, and a count that a null `unknown` read set
 	// back would let reads alternating `blocked` and `unknown` walk past both of the round's
-	// conditions for good (record.PullRequest.NullMergeableReads, classify.MergeOutcomeOf). A
+	// conditions for good (record.PullRequest.NullMergeableReads, the workflow core's mergeOutcomeOf). A
 	// computed answer, another head, or a reopen (pullRequestOpened builds the record afresh)
 	// starts the count again. The count, the rollup and the null reads speak of the read that writes
 	// them (record.PullRequest.EvidenceReadAt), and a run counts on only from evidence the record's
@@ -940,11 +940,6 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
-	// Production plans refuse joins. The core has no joined-round state, so legacy joined
-	// records can only tell the reviewer that a failure is on main.
-	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 {
-		return intake.Result{}, e.joinedRejectionOnMain(ctx, tx, s, *pr, fact, joined)
-	}
 	// The core records the review (Q5), so the handler writes no field of pr. A row kept under the
 	// other name of a configured rename is written once through putPullRequest, as every other fact's
 	// write of the row is: it moves the row to the name the issue's record keeps and names it on the
@@ -986,7 +981,7 @@ func reviewEventKey(pr *record.PullRequest, fact intake.PullRequestReview, state
 }
 
 // reviewHead is the head review read, which is the head its decision is recorded against and the
-// head an approval of it is weighed at when the round ends (classify.ApprovalStands). The two
+// head an approval of it is weighed at when the round ends (the workflow core's approvalStands). The two
 // sources differ because only one of them is the review's own. A review the review App submitted
 // was posted by the daemon at the head the daemon's record holds (record.SubmittedReview.Head),
 // which is why it decides the round at all (the workflow core's reviewOn); GitHub's commit_id for that same review
@@ -1079,6 +1074,15 @@ func (e *Engine) StartupPullRead(ctx context.Context, tx pgx.Tx, pr record.PullR
 		return false, err
 	}
 	return e.coreEvents.StartupPullRead(ctx, tx, s.issue.Key, s.taskID.String(), pr)
+}
+
+// RoundsWaitOnMergeState says, for each task in rounds, whether the workflow core's review round
+// of that task of issue stands and waits on GitHub's merge state for the pull request rounds names
+// for it, the task's own or one it links, on one load of the issue's state as the record holds it in
+// tx (CoreEvents.RoundsWaitOnMergeState): the judge the state's mergeWait reads. A task is the
+// plan's id, "" for an issue with no plan rows.
+func (e *Engine) RoundsWaitOnMergeState(ctx context.Context, tx pgx.Tx, issue string, rounds map[string]record.PullRequest) (map[string]bool, error) {
+	return e.coreEvents.RoundsWaitOnMergeState(ctx, tx, issue, rounds)
 }
 
 // recordPass counts s's task one more pass through its steps from the one a move back goes to, which

@@ -68,7 +68,11 @@ func ReadPullRequestMergeState(s State, at core.Time, p PullRequestEvent) bool {
 	if !own && (!worksLinks(t) || !mergesInRound(pr, false)) {
 		return false
 	}
-	return technicalReadOwed(s, t, row, pr) || inRound && reviewedPullOwesRead(at, row, pr, own)
+	// The round reads an approval of its own members alone, the task's own pull request and its
+	// links: another pull request on the task's branch (the read target) is read for its head moves
+	// and its conflicts, never for a round that does not review it.
+	member := !own || s.OwnsPullRequest(p.PullRequest)
+	return technicalReadOwed(s, t, row, pr) || inRound && member && approvalReads(t, row, pr, own)
 }
 
 func changedReadHead(s State, p PullRequestEvent) bool {
@@ -88,22 +92,6 @@ func readPullRequest(s State, observed PullRequest) (pr PullRequest, own, held b
 		return observed, true, true
 	}
 	return PullRequest{}, false, false
-}
-
-func reviewedPullOwesRead(at core.Time, row Row, pr PullRequest, own bool) bool {
-	d := row.Decision
-	if !own {
-		d = pr.Decision
-	}
-	if d.State != DecisionApproved || !approvalStands(pr, own, d.Head) {
-		return false
-	}
-	// A person's approval can wait on GitHub before the reviewer reports; once that reviewer
-	// reports at another head, the answer they owe is about the code, not the merge state.
-	if d.Person && (row.Commit != "" || row.Record != "") && own && row.Commit != d.Head {
-		return false
-	}
-	return roundWaitsOnMergeState(d, pr, own) || pullRound(at, row, d, &pr, own).outcome == roundApproved
 }
 
 func settlementRefreshesConflict(s State, t Task, row Row, pr PullRequest) bool {
@@ -163,7 +151,7 @@ func (st *stepping) readAfterReviewReport(task string) {
 		return
 	}
 	row := rowAt(st.s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
-	if reviewedPullOwesRead(st.at, row, pr, true) {
+	if approvalReads(t, row, pr, true) {
 		st.emit(Effect{Kind: EffectReadMergeState, Read: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
 	}
 }

@@ -534,17 +534,19 @@ func reviewSequences() []sequence {
 			},
 		},
 		{
-			name:    "a person's approval of a head the reviewer did not complete at is stuck on other code",
-			control: "a person's approval ends a round its reviewer completed at another head",
-			start:   person,
+			name: "a person's approval of a head the reviewer did not complete at is stuck on other code, and its " +
+				"standing approval asks for GitHub's merge state",
+			control: "a person's approval ends a round its reviewer completed at another head, or the standing approval " +
+				"asks for no read",
+			start: person,
 			steps: []step{
 				{NewReport(200, atH1), rounded(with(completed(person, "reviewer-at-h1", 200), func(s *State) {
 					s.Rows[3].Commit = "h1"
 					s.Rows[3].Decision.Stuck = []string{"other-code@h2"} // told once per head and cause (S3, N2)
-					s.LastEffect = 2
+					s.LastEffect = 3
 				}), "a", 2),
 					[]Effect{stuckNotice(1, "a person approved head h2 on pull request o/r#7, and the reviewer completed its round at h1, so it has not read the approved code: only the reviewer's own APPROVE of h2 or a REQUEST_CHANGES ends the round", reviewerTopic),
-						roundAsked(2, "a")}},
+						roundAsked(2, "a"), rRead(3, "o/r", 7)}},
 			},
 		},
 		{

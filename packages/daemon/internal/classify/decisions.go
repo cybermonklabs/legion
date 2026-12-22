@@ -651,36 +651,10 @@ func chainOf(pushes []record.ClassifiedPush, from, to string) []record.Classifie
 
 // Settled says whether a CI settlement stands for the pull request's current head: one recorded
 // for the head itself. A checked head is recorded only with a settlement (SettlementFor, then
-// ApplySettlement), and cleared with it (a new generation, migration 0028). Whether every check
-// GitHub reported on that head has concluded is a further question, which ChecksConcludedOnHead
-// answers.
+// ApplySettlement), and cleared with it (a new generation, migration 0028). Whether GitHub
+// reported a check run on that head itself is a further question, which HeadRuns answers.
 func Settled(pr record.PullRequest) bool {
 	return pr.CheckedHead != "" && pr.CheckedHead == pr.HeadSHA
-}
-
-// ChecksConcludedOnHead says whether GitHub has reported a check run on the pull request's
-// current head itself and every check run reported there has concluded. The fence holds the
-// newest run of each check name with the head GitHub reported it on (record.AttemptRun), and a
-// run reaches the fence only through a settlement, which the listener publishes for a commit only
-// once every check it has seen there is terminal: so a run of the fence stamped with the current
-// head is a run that concluded there, and its settlement is the account of every check GitHub
-// had reported on that head having concluded.
-//
-// It is one of the conditions of MergeOutcomeOf, which says what each merge state the record holds
-// comes to for an approved round. A check the base requires holds the head `blocked` while it
-// runs, which says nothing about the round, and until the head's own checks have concluded the
-// round waits rather than ending on, or naming as stuck, a state the daemon cannot tell apart from
-// a check it has not been told of yet. It is evidence about the last settlement the daemon applied,
-// not about the head now, so MergeOutcomeOf ends a round on `blocked` only beside the read's own
-// account that no check of the head runs (record.PullRequest.HeadChecks). A head GitHub reports no
-// check run on at all never satisfies this, so such a round neither ends on `blocked` nor is
-// reported stuck, and waits on GitHub's next answer; that is the rule's cost, and it is the
-// smaller one.
-//
-// A run stored before the fence carried the head it ran on names no head, so it is no run on the
-// current head and such a record waits for the head's next settlement (record.AttemptRun).
-func ChecksConcludedOnHead(pr record.PullRequest) bool {
-	return len(HeadRuns(pr)) > 0
 }
 
 // HeadRuns is the runs of the pull request's fence that are the current head's own: runs GitHub
@@ -695,11 +669,11 @@ func ChecksConcludedOnHead(pr record.PullRequest) bool {
 // running as a head GitHub reported nothing on.
 //
 // It is the one place the test of a run's head is written, and every reader of the daemon that
-// asks which runs are the current head's reads it, so none of them can drift from another:
-// ChecksConcludedOnHead is this list being non-empty, the state build counts it for the number
-// the issue's view carries (projection's mergeWaitView, api.MergeWaitView.CheckRuns), and the
-// notice of a head GitHub will not merge names each of its runs with its conclusion (workflow's
-// headChecks).
+// asks which runs are the current head's reads it, so none of them can drift from another: the
+// workflow core's merge outcome reads the line of them (the engine's headChecks, empty where this
+// list is), the state build counts it for the number the issue's view carries (projection's
+// mergeWaitView, api.MergeWaitView.CheckRuns), and the notice of a head GitHub will not merge
+// names each of its runs with its conclusion (workflow's headChecks).
 func HeadRuns(pr record.PullRequest) []record.AttemptRun {
 	var runs []record.AttemptRun
 	for _, run := range pr.CheckRuns {
@@ -1184,10 +1158,13 @@ func onPathFrom(pushes []record.ClassifiedPush, head string) map[[2]string]bool 
 	return onPath
 }
 
-// ApprovalStands says whether an approval of reviewed approves the pull request's current head: it
-// is an approval of the head itself, since any push may change code. Nothing stands while a push is
-// on its way from the head (CodeOnItsWay): the push event can come first, and the approval is then
-// of a head already on its way out.
+// ApprovalStands says whether an approval of reviewed approves the head of pr, a linked pull request
+// judged on the decision it holds of its own: it is an approval of the head itself, since any push
+// may change code. Nothing stands while a push is on its way from the head (CodeOnItsWay): the push
+// event can come first, and the approval is then of a head already on its way out. The merger is
+// told by it which linked pull requests to merge (workflow's approvalStands). Whether a review round
+// waits on an approval, an approval of the task's own pull request that a forward merge carried
+// among them, is the workflow core's to judge (its RoundWaitsOnMergeState).
 func ApprovalStands(pr record.PullRequest, reviewed string) bool {
 	return reviewed != "" && reviewed == pr.HeadSHA && !CodeOnItsWay(pr)
 }
@@ -1232,98 +1209,6 @@ func withoutDeletions(pushes []record.ClassifiedPush) []record.ClassifiedPush {
 	return pushes
 }
 
-// RoundWaitsOnMergeState says whether a review round waits on GitHub's answer about merging the
-// pull request's head: the issue is in reviewing, its pull request is open, its reviewer's review
-// approved the head the pull request now stands at (ApprovalStands, which is the whole of that
-// test: a review of another head approves nothing, and a push on its way takes an approval of this
-// head back), the merge state the record holds for that head does not end the round
-// (MergeOutcomeOf), the unread state among them, and the record does not hold that head in a
-// confirmed conflict with its base (ConflictRound).
-//
-// The state build uses this to decide whether the issue's view carries a mergeWait object
-// (projection's mergeWaitView). The workflow core decides whether to read GitHub's merge state
-// for the round (reviewedPullOwesRead).
-//
-// It holds for the round that waits quietly and for the stuck round alike (MergeOutcomeOf's two
-// outcomes other than MergeEndsRound), because each of them is waiting on GitHub's next answer
-// about the same head: the state a head is in changes under it, a base push clearing `behind` and
-// the last check of the head concluding making `blocked` a state the round ends on, and a read is
-// the only thing that would ever say so. MergeOutcomeOf also distinguishes the waiting round from
-// the stuck one.
-//
-// It does not hold for a head the record holds in a confirmed conflict: that approval ends the
-// round whatever the merge state (the workflow core's pullRound), since nothing GitHub answers
-// about the head will change until the base is merged forward. If no ask was made before, the
-// move into merging asks the merger (cybermonklabs/legion#4979,
-// record.ConflictMergeNext). Nor for a head whose state ends the round (MergeOutcomeOf). Read
-// here, the state build shows no mergeWait for the round the engine has just ended.
-//
-// It holds only for an open pull request. The workflow core asks no state read of a closed or
-// merged pull request, but a reopen asks for a read of the head again (ReadPullRequestMergeState).
-// The view uses the task's phase when the issue has plan rows, and the issue's phase otherwise.
-//
-// It holds only where the round is open (record.Issue.ReviewRoundOpen, read for the task): in
-// reviewing, and, where joinedReview, at a join of the task's steps that holds the reviewer's step,
-// as tester+reviewer runs at testing, for a task that is not held and stands at a step, whether
-// that step runs, waits for its agent or has reported, where the approval waits on GitHub's answer
-// for the head as it waits in reviewing.
-func RoundWaitsOnMergeState(at phase.Phase, joinedReview bool, reviewer record.PhaseRow, pr *record.PullRequest) bool {
-	if (at != phase.Reviewing && !joinedReview) || pr == nil || reviewer.Decision == nil {
-		return false
-	}
-	// The moment passed is the record's own read time, not a clock: only whether the round ends is
-	// read here, and the moment decides nothing but which of the two waits a null `mergeable` comes
-	// to (MergeOutcomeOf), so the stored read time answers this as the clock would.
-	return pr.State == record.PullRequestOpen && reviewer.Decision.State == "approved" &&
-		ApprovalStands(*pr, reviewer.Decision.Head) && MergeOutcomeOf(*pr, pr.StateReadAt) != MergeEndsRound && !ConflictRound(*pr)
-}
-
-// MergeOutcome is what the merge state the record holds for a pull request's head comes to for
-// the review round of an approval that stands on that head (MergeOutcomeOf). The three told
-// outcomes are one wait each, told apart by what holds the head (Hold), so a head told of for
-// one hold is told again when another holds it.
-type MergeOutcome int
-
-const (
-	// MergeEndsRound: the approval ends the round, and the issue moves on to its task's next step.
-	MergeEndsRound MergeOutcome = iota + 1
-	// MergeWaitsQuietly: the round waits on GitHub's next answer about the head, and nobody is
-	// told: GitHub has given no answer the round can decide on yet, or a check of the head is
-	// still running, and a later fact - a read, a settlement - brings the answer.
-	MergeWaitsQuietly
-	// MergeWaitsTold: the round waits on GitHub's next answer about the head, and the architect
-	// and the reviewer are told once for the head and state (workflow's stuckMergeState): the
-	// head's own checks are over and GitHub answers a state it will not merge from - `behind`,
-	// `draft`, a `dirty` no second read confirmed - that only a push or a person will clear.
-	MergeWaitsTold
-	// MergeWaitsToldNullMergeable: told as MergeWaitsTold, of a `blocked` or `unknown` head whose
-	// `mergeable` GitHub has answered null on a read at least NullMergeableFloor after the first
-	// null read of the run, or whose first null read is NullMergeableTellAfter old by the clock:
-	// its own computation has not finished (nullOutlived).
-	MergeWaitsToldNullMergeable
-	// MergeWaitsToldReviewRequested: told as MergeWaitsTold, of a `blocked`, MERGEABLE head on which
-	// GitHub holds a review request open: only the person, team or code owner asked can give it.
-	MergeWaitsToldReviewRequested
-)
-
-// Told says whether the outcome is one of the waits the architect and the reviewer are told of.
-func (o MergeOutcome) Told() bool {
-	return o == MergeWaitsTold || o == MergeWaitsToldNullMergeable || o == MergeWaitsToldReviewRequested
-}
-
-// Hold names what holds the head of a told outcome beside its merge state, for the mark that
-// keeps the notice once for each head and finding (record.ReviewDecision.ToldStuck): a null
-// `mergeable`, a review request, or none for every other outcome.
-func (o MergeOutcome) Hold() record.StuckHold {
-	switch o {
-	case MergeWaitsToldNullMergeable:
-		return record.StuckHoldMergeableNull
-	case MergeWaitsToldReviewRequested:
-		return record.StuckHoldReviewRequested
-	}
-	return ""
-}
-
 // EvidenceStands says whether the evidence the record keeps beside its merge state - the count of
 // review requests, the rollup and the null reads - was written by the read that recorded that
 // state (record.PullRequest.EvidenceReadAt): a release before migration 20261124130001 writes its
@@ -1358,99 +1243,17 @@ const NullMergeableFloor = 90 * time.Second
 // so: thirty minutes from the first such read. The base's follow reads read such a head again at
 // most ten minutes apart, so three of them fit in the bound, and a null that outlives it is no
 // computation still under way. The bound is wall-clock time, not a count, so reads that come far
-// apart - a REST budget spent, a restart - cannot stretch the silence (MergeOutcomeOf).
+// apart - a REST budget spent, a restart - cannot stretch the silence (the workflow core's merge
+// outcome, which holds the same bound).
 const NullMergeableTellAfter = 30 * time.Minute
-
-// MergeOutcomeOf is the one rule of what the merge state the record holds for pr's head comes to
-// for an approved round, at the moment at of the fact that asks: RoundWaitsOnMergeState, which
-// the engine and the state build read, and workflow's reviewRound, which tells the waiting round
-// from the stuck one and names what holds the head from the outcome, both read it. at decides
-// nothing but the clock's null-mergeable bound below; the floor is measured between the record's
-// own reads.
-//
-//   - A state GitHub would merge from (record.MergeState.Mergeable) ends the round.
-//   - No state read, a first conflicting read waiting for its second (FirstConflictReadWaits),
-//     and a head with no concluded check run of its own (ChecksConcludedOnHead) wait quietly.
-//   - `blocked` and `unknown` are decided on the evidence the read that recorded the state wrote
-//     (EvidenceStands): the count of review requests, the rollup and the null reads of an older
-//     read read as unread. Either waits quietly while the rollup says a check or a status of the
-//     head is still running (record.HeadChecksRunning). While GitHub has not computed whether
-//     the head merges (`mergeable` null, which it answers while a background job computes it,
-//     routinely on the first read after a push, beside `blocked` or `unknown` alike), either
-//     waits quietly until a null read of the run comes at least NullMergeableFloor after the
-//     run's first, or the first is NullMergeableTellAfter old at at, and is told then
-//     (MergeWaitsToldNullMergeable). Otherwise `unknown` waits quietly, and `blocked` waits
-//     quietly while no read has given the rollup or the count (record.HeadChecksUnread, a nil
-//     ReviewsRequested), waits and is told while GitHub holds a review request open
-//     (MergeWaitsToldReviewRequested), and else - MERGEABLE, nothing of the head running, every
-//     check run of the head concluded, no review asked for - ends the round. The readers read
-//     each answer that waits quietly again (MergeAnswerIncomplete): a climb of reads, then the
-//     base's follow reads, up to ten minutes apart, for as long as the head stands.
-//   - Every other state GitHub would not merge from - `behind`, `draft`, a `dirty` no second read
-//     confirmed - waits and is told (MergeWaitsTold).
-//
-// `blocked` ends the round because it is GitHub's answer to the reader, not its verdict on the
-// merge: a rule about the reader holds a head `blocked` for one token and `clean` for another at
-// the same moment (a token without the workflows permission reads `blocked` for every pull request
-// that changes .github/workflows/), a check suite of another pull request on the same commit can
-// hold a required check `expected` that passed on this one, and the daemon reads no ruleset, so it
-// cannot tell such a hold from a required check or review that holds the head
-// (dispatch://INFRA-4192/comment/1c89885e-5e89-42f7-8122-9cdc697d0ccd). A round that waited for
-// `clean` on such a head would wait for good. The merger's merge is the call GitHub answers about
-// the merge itself, accepted or refused with its reason, and the merger answers that refusal (step
-// 6 of prompts/roles/merger.md). The holds the daemon can read - a check of the head running, a
-// review asked for - keep the round here, since the merger would meet them as a refusal already
-// known. A required check nobody has reported (EXPECTED) is no check running: nothing is under way
-// to report it, so waiting on it waits for good, and it is the merger's refusal to name. A
-// confirmed conflict is no outcome of this rule: RoundWaitsOnMergeState ends that round whatever
-// the merge state (ConflictRound).
-func MergeOutcomeOf(pr record.PullRequest, at time.Time) MergeOutcome {
-	switch {
-	case pr.MergeState.Mergeable():
-		return MergeEndsRound
-	case pr.MergeState == record.MergeStateUnread, FirstConflictReadWaits(pr), !ChecksConcludedOnHead(pr):
-		return MergeWaitsQuietly
-	case pr.MergeState != record.MergeStateBlocked && pr.MergeState != record.MergeStateUnknown:
-		return MergeWaitsTold
-	}
-	reviews, checks, nulls, since := pr.ReviewsRequested, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince
-	if !EvidenceStands(pr) {
-		reviews, checks, nulls, since = nil, record.HeadChecksUnread, 0, time.Time{}
-	}
-	switch {
-	case checks == record.HeadChecksRunning:
-		return MergeWaitsQuietly
-	case pr.Mergeability == record.MergeabilityUnknown && nullOutlived(nulls, since, pr.StateReadAt, at):
-		return MergeWaitsToldNullMergeable
-	case pr.MergeState == record.MergeStateUnknown, pr.Mergeability != record.MergeabilityMergeable,
-		checks == record.HeadChecksUnread, reviews == nil:
-		return MergeWaitsQuietly
-	case *reviews > 0:
-		return MergeWaitsToldReviewRequested
-	}
-	return MergeEndsRound
-}
-
-// nullOutlived says whether a run of nulls reads of a head's `mergeable`, the first read at since
-// and the latest at last, has outlived GitHub's computation: a null read of the run at least
-// NullMergeableFloor after the first, read to read, or the first NullMergeableTellAfter old at
-// the moment at. The floor is measured between reads, so a read that failed adds nothing to it;
-// the bound is measured by the clock, so reads that come far apart or fail cannot stretch it.
-// Neither alone will do: a count alone tells the routine recompute after every push to the base,
-// and a long bound alone keeps a head that is truly stuck untold for half an hour.
-func nullOutlived(nulls int, since, last, at time.Time) bool {
-	if nulls < 1 || since.IsZero() {
-		return false
-	}
-	return nulls >= 2 && last.Sub(since) >= NullMergeableFloor || at.Sub(since) >= NullMergeableTellAfter
-}
 
 // MergeAnswerIncomplete says whether GitHub's answer about merging a head, as a read gives it, is
 // one the readers read again before they leave the head (daemon's climbMergeState and the base's
 // batch): `unknown`, which GitHub answers while it computes the merge state; an answer whose
 // `mergeable` is null (record.MergeabilityUnknown), whatever merge state GitHub names beside it;
-// and `blocked` with a part of the answer MergeOutcomeOf needs missing - mergeability not computed,
-// or no rollup of the head's checks or no count of its review requests in the answer. Any other
+// and `blocked` with a part of the answer the workflow core's merge outcome needs missing -
+// mergeability not computed, or no rollup of the head's checks or no count of its review requests
+// in the answer. Any other
 // answer is one the round can decide on, and the readers stop at it. A `dirty` beside `mergeable`
 // null is no conflict GitHub computed, and a deferred technical read at a conflicting head waits for
 // a read that confirms the conflict (CoreDeletions gap 9), so the readers read it again until GitHub

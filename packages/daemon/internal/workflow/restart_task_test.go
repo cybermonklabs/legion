@@ -77,7 +77,10 @@ func TestAStopOrReturnFromMergingDoesNotRestartAbandonedReruns(t *testing.T) {
 			if stale.Place.Kind != record.PlaceMerge || len(stale.Reruns) != 1 || stale.Reruns[0] != 2 || reviewerRunAt(t, r, key, 2) != "open" {
 				t.Fatalf("before leaving the merge, task is at %+v with reruns %v, want the reviewer rerunning at step 2", stale.Place, stale.Reruns)
 			}
-			reviewStarts := len(startsIn(t, r.pool, key, claim.RoleReviewer, phase.Reviewing))
+			// The reviewer's runs at its step, each the run of an entry a start raised (entry > 0):
+			// the outbox's pending starts cannot count them, since a later start of the task takes
+			// the place of its pending one (record.Store.EnqueueStart).
+			reviewRuns := reviewerRunsAt(t, r, key, 2)
 
 			if stop {
 				mustTake(t, "the owner's stop", r.apply("stop", ownersStop(t, issueOf(t, r.pool, r.engine, key), "a")))
@@ -100,8 +103,8 @@ func TestAStopOrReturnFromMergingDoesNotRestartAbandonedReruns(t *testing.T) {
 
 			r.at(2 * time.Hour)
 			r.walkTo(t, key, phase.Merging)
-			if got := len(startsIn(t, r.pool, key, claim.RoleReviewer, phase.Reviewing)) - reviewStarts; got != 1 {
-				t.Fatalf("the fresh pass started the reviewer %d times, want one in-line review and no abandoned rerun", got)
+			if got := reviewerRunsAt(t, r, key, 2) - reviewRuns; got != 1 {
+				t.Fatalf("the stop or return and the fresh pass opened %d reviewer runs at step 2, want one in-line review and no abandoned rerun", got)
 			}
 		})
 	}

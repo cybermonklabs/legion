@@ -278,9 +278,13 @@ func TestASubmittedApprovalDecidesItsRoundWithNoFooter(t *testing.T) {
 	}
 }
 
-func TestASubmittedReviewKeepsTheEntryOfAnUnconfirmedRerunAtTheMerge(t *testing.T) {
+// reviewerRerunAtTheMerge records LEGION-208 at its merge with #42 approved at headSHA, moves #42 to
+// pushedSHA with new work, which makes the tester's and the reviewer's steps run again in place, and
+// passes the tester's rerun (oweReviewerRerunAfterHeadMove). It answers the reviewer's queued rerun
+// start with its outbox row, and the reviewer's claim, launched and ready with no task.
+func reviewerRerunAtTheMerge(t *testing.T, h *harness, engine *workflow.Engine) (int64, record.SuperviseRequest, liveClaim) {
+	t.Helper()
 	const key = "LEGION-208"
-	h, engine, _ := newReviewHarness(t)
 	seedIssueAt(t, h, key, phase.Merging)
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets",
@@ -291,7 +295,13 @@ func TestASubmittedReviewKeepsTheEntryOfAnUnconfirmedRerunAtTheMerge(t *testing.
 	if start.Phase != phase.Reviewing || start.Entry == 0 {
 		t.Fatalf("a stale head queued %+v, want a reviewing entry while the task stays at its merge", start)
 	}
-	reviewer := untaskedClaim(t, h, key, claim.RoleReviewer)
+	return row, start, untaskedClaim(t, h, key, claim.RoleReviewer)
+}
+
+func TestASubmittedReviewKeepsTheEntryOfAnUnconfirmedRerunAtTheMerge(t *testing.T) {
+	const key = "LEGION-208"
+	h, engine, _ := newReviewHarness(t)
+	row, start, reviewer := reviewerRerunAtTheMerge(t, h, engine)
 	deliverPhaseTask(t, h, reviewer.token, fmt.Sprintf("outbox:%d", row), start.Task, start.Phase, start.Entry, start.Generation)
 	c := h.stored(reviewer.token)
 	if p := c.Pending; c.ServingGeneration != 0 || p == nil || p.Entry != start.Entry || !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
@@ -316,6 +326,75 @@ func TestASubmittedReviewKeepsTheEntryOfAnUnconfirmedRerunAtTheMerge(t *testing.
 		}
 		return nil
 	})
+}
+
+// A reviewer's claim that serves no entry of its step's rerun at the merge posts no review: the
+// rerun's task was never delivered to it, or a task of another entry was delivered instead. The
+// route refuses REVIEW_RERUN_ENTRY_NOT_SERVED before it records the submission or asks GitHub for
+// anything, so no review that names no entry of the rerun can decide it. Before the refusal the
+// route posted such a review with entry 0, and the core let that review set the approval. The
+// control is the rerun's own task, delivered and unconfirmed: the route posts its review, and the
+// review sets the approval of the head it read.
+func TestASubmittedReviewOfARerunItsClaimServesNoEntryOfIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		deliver bool
+		offset  int64
+	}{
+		{name: "no delivery"},
+		{name: "a delivery of another entry", deliver: true, offset: 1},
+		{name: "control: the rerun's own delivery", deliver: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "LEGION-208"
+			h, engine, github := newReviewHarness(t)
+			row, start, reviewer := reviewerRerunAtTheMerge(t, h, engine)
+			if tc.deliver {
+				deliverPhaseTask(t, h, reviewer.token, fmt.Sprintf("outbox:%d", row), start.Task, start.Phase, start.Entry+tc.offset, start.Generation)
+			}
+			posts := tc.deliver && tc.offset == 0
+			want := 0
+			if posts {
+				want = 1
+			}
+
+			response := submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "I reviewed the rerun."})
+
+			var failure Failure
+			if posts {
+				submitted(t, response)
+			} else if response.Code != http.StatusConflict || json.Unmarshal(response.Body.Bytes(), &failure) != nil ||
+				failure.Code != "REVIEW_RERUN_ENTRY_NOT_SERVED" || failure.Error == "" {
+				t.Errorf("the submission = %d %s, want 409 REVIEW_RERUN_ENTRY_NOT_SERVED: the claim serves no entry of the rerun %d",
+					response.Code, response.Body, start.Entry)
+			}
+			if creates := github.creates(); len(creates) != want {
+				t.Errorf("GitHub was asked to create %+v, want %d reviews", creates, want)
+			}
+			recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+				recorded, err := records.SubmittedReviewsOf(ctx, tx, []string{key})
+				if err != nil {
+					return err
+				}
+				pr, err := records.PullRequestRowByNumber(ctx, tx, "acme/widgets", 42)
+				if err != nil {
+					return err
+				}
+				if reviews := recorded[key]; len(reviews) != want {
+					t.Errorf("the record holds the submissions %+v, want %d", reviews, want)
+				}
+				var approval record.Approval
+				if pr != nil && pr.Approval != nil {
+					approval = *pr.Approval
+				}
+				if approved := approval.Yes && approval.Head == pushedSHA; approved != posts {
+					t.Errorf("the approval of #42 reads %+v; want the approval of %s set %v: only a review of the rerun's entry decides the rerun",
+						approval, pushedSHA, posts)
+				}
+				return nil
+			})
+		})
+	}
 }
 
 // The reviewer's request for changes through submit_review ends its round at once, as the

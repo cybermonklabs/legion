@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -1476,15 +1477,36 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 	}
 }
 
-// An issue's view carries a mergeWait object for exactly the review rounds that wait on GitHub's
-// answer about merging the head (classify.RoundWaitsOnMergeState over a pull request the record
-// holds open), and for no other: an approval standing on a head GitHub has answered nothing for
-// yet (LEGION-208) and one standing on a head GitHub will not merge from and the round does not
-// end on, `behind`, whose architect and reviewer have been told (LEGION-209, which carries the
-// told marks the first does not). A round whose issue is not reviewing (LEGION-210), one no
-// approval decided (LEGION-211), one whose head GitHub reports mergeable (LEGION-212), one whose
-// pull request the record no longer holds open (LEGION-213) and one whose `blocked` answer ends the
-// round (LEGION-215, classify.MergeOutcomeOf) carry none.
+// coreJudge stands in for the workflow core's judge of an issue's review rounds (RoundJudge): it
+// answers waiting for each pull request waiting names by repository and number, or for every one
+// where every, and records each round it was asked about as `issue/task/repo#number`.
+type coreJudge struct {
+	waiting map[string]bool
+	every   bool
+	fails   error
+	asked   []string
+}
+
+func (j *coreJudge) RoundsWaitOnMergeState(_ context.Context, _ pgx.Tx, issue string, rounds map[string]record.PullRequest) (map[string]bool, error) {
+	waits := map[string]bool{}
+	for task, pr := range rounds {
+		j.asked = append(j.asked, fmt.Sprintf("%s/%s/%s#%d", issue, task, pr.Repo, pr.Number))
+		waits[task] = j.every || j.waiting[fmt.Sprintf("%s#%d", pr.Repo, pr.Number)]
+	}
+	return waits, j.fails
+}
+
+// An issue's view carries a mergeWait object for exactly the review rounds the workflow core judges
+// waiting on GitHub's merge state (Inputs.Rounds), over the rule the engine's ask for a read of that
+// state reads too, and the projection asks it only for a round that is open, about the pull
+// request the round serves its wait on. The core's own account of which approvals wait is the
+// core's test (core workflow's TestARoundWaitsOnTheMergeStateWhereAnApprovalOfItsPullRequestStands).
+// The core judges three rounds waiting: an approval standing on a head GitHub has answered nothing
+// for yet (LEGION-208), one standing on a head GitHub will not merge from, `behind`, whose architect
+// and reviewer have been told (LEGION-209, which carries the told marks the first does not), and the
+// same on a row written before the read stamp (LEGION-214). It judges one waiting whose issue is
+// testing (LEGION-210), which the projection never asks about, and one waiting on nothing
+// (LEGION-211). A judge that fails fails the state.
 //
 // checkRuns counts the fence's runs stamped with the current head alone: LEGION-209 counts the
 // two reported on its own head and not the third, of a name reported on the head before it, and
@@ -1517,16 +1539,6 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 	}
 	told := approved()
 	told.ToldStuckHead, told.ToldStuckState = "h2", record.MergeStateBehind
-	merged := behind("LEGION-213", 47)
-	merged.State = record.PullRequestMerged
-	mergeable := behind("LEGION-212", 46)
-	mergeable.MergeState = record.MergeStateClean
-	// The head GitHub holds `blocked` and MERGEABLE, nothing of it running, once both of its own
-	// check runs have concluded, with no review asked for: the merger's merge answers that state,
-	// so the approval ends the round.
-	concluded := behind("LEGION-215", 49)
-	concluded.Mergeability, concluded.MergeState = record.MergeabilityMergeable, record.MergeStateBlocked
-	concluded.ReviewsRequested, concluded.HeadChecks, concluded.EvidenceReadAt = new(0), record.HeadChecksConcluded, concluded.StateReadAt
 	// The row a daemon wrote before the migration that added the read stamp: GitHub's answer is
 	// recorded and the moment of the read is not, which no row written since can be.
 	premigration := behind("LEGION-214", 48)
@@ -1534,18 +1546,14 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 	store := projectionStore{
 		issues: []record.Issue{
 			issue("LEGION-208", phase.Reviewing), issue("LEGION-209", phase.Reviewing), issue("LEGION-210", phase.Testing),
-			issue("LEGION-211", phase.Reviewing), issue("LEGION-212", phase.Reviewing), issue("LEGION-213", phase.Reviewing),
-			issue("LEGION-214", phase.Reviewing), issue("LEGION-215", phase.Reviewing),
+			issue("LEGION-211", phase.Reviewing), issue("LEGION-214", phase.Reviewing),
 		},
 		phases: map[string][]record.PhaseRow{
 			"LEGION-208": reviewer("LEGION-208", approved()),
 			"LEGION-209": reviewer("LEGION-209", told),
 			"LEGION-210": reviewer("LEGION-210", approved()),
-			"LEGION-211": reviewer("LEGION-211", &record.ReviewDecision{State: "changes_requested", Body: "rename it", Head: "h2"}),
-			"LEGION-212": reviewer("LEGION-212", approved()),
-			"LEGION-213": reviewer("LEGION-213", approved()),
+			"LEGION-211": reviewer("LEGION-211", approved()),
 			"LEGION-214": reviewer("LEGION-214", approved()),
-			"LEGION-215": reviewer("LEGION-215", approved()),
 		},
 		pullRequests: map[string]*record.PullRequest{
 			// The head a push has just moved to: GitHub has answered nothing for it, and the
@@ -1556,13 +1564,11 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 			"LEGION-209": behind("LEGION-209", 43),
 			"LEGION-210": behind("LEGION-210", 44),
 			"LEGION-211": behind("LEGION-211", 45),
-			"LEGION-212": mergeable,
-			"LEGION-213": merged,
 			"LEGION-214": premigration,
-			"LEGION-215": concluded,
 		},
 	}
-	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{}, Now: projectedAt})
+	judge := &coreJudge{waiting: map[string]bool{"acme/widgets#42": true, "acme/widgets#43": true, "acme/widgets#44": true, "acme/widgets#48": true}}
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{}, Now: projectedAt, Rounds: judge})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
@@ -1583,15 +1589,23 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 			wait, unstamped)
 	}
 	for _, tc := range []struct{ key, why string }{
-		{"LEGION-210", "the issue is not reviewing"},
-		{"LEGION-211", "no approval decided the round"},
-		{"LEGION-212", "GitHub reports the head one the issue may advance on"},
-		{"LEGION-213", "the record no longer holds the pull request open"},
-		{"LEGION-215", "GitHub answers blocked with both of the head's own check runs concluded, which ends the round"},
+		{"LEGION-210", "the issue is not reviewing, so its round is not open"},
+		{"LEGION-211", "the workflow core judges that the round waits on nothing"},
 	} {
 		if wait := got.Issues[tc.key].MergeWait; wait != nil {
 			t.Fatalf("%s's mergeWait = %+v, want none: %s", tc.key, wait, tc.why)
 		}
+	}
+	slices.Sort(judge.asked)
+	if want := []string{"LEGION-208//acme/widgets#42", "LEGION-209//acme/widgets#43", "LEGION-211//acme/widgets#45",
+		"LEGION-214//acme/widgets#48"}; !slices.Equal(judge.asked, want) {
+		t.Fatalf("the projection asked the core about the rounds %q, want %q: each open round, about its own pull request, and no round that is not open",
+			judge.asked, want)
+	}
+	failing := errors.New("the core read nothing")
+	if _, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{}, Now: projectedAt,
+		Rounds: &coreJudge{fails: failing}}); !errors.Is(err, failing) {
+		t.Fatalf("Project with a failing judge = %v, want its error %v: a wait the core could not judge is not served as none", err, failing)
 	}
 	for _, tc := range []struct {
 		name     string
@@ -1634,14 +1648,16 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 			store := projectionStore{issues: []record.Issue{issue(key, phase.Reviewing)},
 				phases:       map[string][]record.PhaseRow{key: reviewer(key, approved())},
 				pullRequests: map[string]*record.PullRequest{key: own}, sets: map[string][]record.PullRequest{key: rows}}
-			state, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+			judge := &coreJudge{every: true}
+			state, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Now: projectedAt, Rounds: judge})
 			if err != nil {
 				t.Fatal(err)
 			}
 			view := state.Issues[key]
 			if tc.wantHead == "" {
-				if view.MergeWait != nil {
-					t.Fatalf("linked draft supplies mergeWait %+v, want none", view.MergeWait)
+				if view.MergeWait != nil || len(judge.asked) != 0 {
+					t.Fatalf("linked draft supplies mergeWait %+v, asking the core about %q, want none: a linked draft is no member of the round",
+						view.MergeWait, judge.asked)
 				}
 			} else if view.MergeWait == nil || view.MergeWait.WaitsOn != tc.wantHead {
 				t.Fatalf("mergeWait = %+v, want the older round member at %s", view.MergeWait, tc.wantHead)
@@ -1663,7 +1679,8 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 // reviewing only as a release before plans left it: every run of this release writes its plan rows
 // at its first step, as recordtest.SeedAt does, so the fixture is that release's record. The issue
 // stands in reviewing, its reviewer's row approved the head of #42, its one pull request, and GitHub
-// answers that head blocked: its round waits on GitHub.
+// answers that head blocked: the workflow core judges that its round, the round of the issue's one
+// task, task "", waits on GitHub.
 //
 // The fault it catches is the wait of the phase deleted for every issue, rather than kept for an
 // issue with no plan rows alone: the issue would serve no wait.
@@ -1676,13 +1693,18 @@ func TestAnIssueWithNoPlanRowsServesTheWaitOfThePhaseItStandsIn(t *testing.T) {
 		pullRequests: map[string]*record.PullRequest{"LEGION-230": {Issue: "LEGION-230", Repo: "acme/widgets", Number: 42, HeadSHA: "h2",
 			State: record.PullRequestOpen, MergeState: record.MergeStateBlocked}},
 	}
-	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{}, Now: projectedAt})
+	judge := &coreJudge{waiting: map[string]bool{"acme/widgets#42": true}}
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{}, Now: projectedAt, Rounds: judge})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
 	view := got.Issues["LEGION-230"]
 	if len(view.Tasks) != 0 {
 		t.Fatalf("LEGION-230 serves tasks %+v, want none: it has no plan rows, the premise of the case", view.Tasks)
+	}
+	if want := []string{"LEGION-230//acme/widgets#42"}; !slices.Equal(judge.asked, want) {
+		t.Fatalf("the projection asked the core about the rounds %q, want %q: the round of the issue's one task, task \"\", on its pull request",
+			judge.asked, want)
 	}
 	if want := (&api.MergeWaitView{WaitsOn: "h2", MergeState: "blocked"}); !reflect.DeepEqual(view.MergeWait, want) {
 		t.Errorf("LEGION-230's mergeWait = %+v, want %+v: the round of the phase it stands in waits on the blocked head its reviewer approved",

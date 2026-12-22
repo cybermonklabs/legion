@@ -461,9 +461,14 @@ func returnPlace(t Task, returnTo int64) int64 {
 // owed there withdrawn, its task owed with the report it follows and the move's reason, and the
 // owner told of the step the move ended (ended). The owner's acceptance raises no entry and is owed
 // no task: its run is kept, and the phase-finished notice of the move hands the architect the
-// acceptance.
+// acceptance. A task that enters its merge is bound to its own open pull request there, where it is
+// bound to none (bindMergePull), whether or not its merger's start is held.
 func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
 	st.forgetRunningAgent(t.ID)
+	if ti, ok := taskIndex(st.s.Tasks, t.ID); ok {
+		st.bindMergePull(ti)
+		t = st.s.Tasks[ti]
+	}
 	if st.holdsStart(t, movedBack, carried, reason, ended) {
 		st.rememberHeldRetroAgent(t.ID)
 		return
@@ -599,9 +604,11 @@ func takesMergeAtMove(s State, t Task) bool {
 // task's own pull request merged to main and no close is held (takesMergeAtMove). Since S3 it waits
 // while a stale step of t still has to pass again (t.Reruns): the merge holds until every owed rerun
 // passed (A8; R24's "in order, so that no step starts before the steps before it passed again";
-// LEGION 2026-12-18 16:27Z).
+// LEGION 2026-12-18 16:27Z). Nor is a merge taken of a replacement the task's merge is not bound to
+// yet (ReplacedAtMerge): the merge taken is the one its merge stands on (Task.MergePull), and a
+// replacement's is taken once its reset's stale steps passed (resetForReplacement).
 func takesMergeNow(s State, t Task) bool {
-	return takesMergeAtMove(s, t) && len(t.Reruns) == 0
+	return takesMergeAtMove(s, t) && len(t.Reruns) == 0 && !ReplacedAtMerge(t)
 }
 
 // takeMerge takes, at t's move into its merge, the merge GitHub already made of t's own pull request:

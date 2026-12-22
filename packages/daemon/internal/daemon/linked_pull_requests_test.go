@@ -647,9 +647,10 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 //     synchronize of acme/deploy#7001, delivered then, is decoded as an event of the link, as an
 //     event of a boot's read or of a read the outbox runs again is before its fact lands.
 //   - After the read that records the pull request under the link's name, GitHub intake hears
-//     acme/deploy, and GitHub's events of acme/deploy#7001 each reach that row: a person's approval
-//     sets the newest deciding review it has seen, a CI settlement of its head records its check
-//     run, a push of fix/renamed records the head on its way, and the merge moves it to merged.
+//     acme/deploy, and GitHub's events of acme/deploy#7001 each reach that row: the workflow core
+//     applies a person's approval on it (at the merge, in no review round, the approval records
+//     nothing), a CI settlement of its head records its check run, a push of fix/renamed records
+//     the head on its way, and the merge moves it to merged.
 //   - CAPTURE-2, recorded on acme/deploy, has its own pull request acme/deploy#7002 on
 //     legion/CAPTURE-2 and links it by its old URL, acme/deploy-legacy#7002. After the read of that
 //     link, a person's approval of acme/deploy#7002 reaches the task's own row.
@@ -787,9 +788,14 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 		return row != nil && row.State == record.PullRequestMerged
 	})
 	// GitHub intake handles a consumer's messages in the order they were published, so the rows
-	// read at the merge have been through every event published before it.
-	if row.ReviewSeen.ID != 51 {
-		t.Errorf("the row of %s#7001 has seen the deciding review %+v, want review 51 of acme/deploy#7001", legacy, row.ReviewSeen)
+	// read at the merge have been through every event published before it. Each issue waits at its
+	// merge, in no review round, so the workflow core applies each approval on the row it reached and
+	// the row records nothing of it (INFRA-3570 S3: a review outside a standing round does nothing).
+	if !coreReviewApplied(t, pool, "CAPTURE-1", legacy, 7001, 51) {
+		t.Errorf("the workflow core applied no review 51 on the row of %s#7001, want GitHub's approval of acme/deploy#7001 applied there", legacy)
+	}
+	if seen := row.ReviewSeen; seen.ID != 0 || !seen.SubmittedAt.IsZero() {
+		t.Errorf("the row of %s#7001 has seen the deciding review %+v, want none: CAPTURE-1 waits at its merge, where a review records nothing", legacy, seen)
 	}
 	if !slices.ContainsFunc(row.CheckRuns, func(run record.AttemptRun) bool { return run.Name == "deploy-ci" && run.ID == 7 }) {
 		t.Errorf("the row of %s#7001 holds the check runs %+v, want deploy-ci 7 of the settlement of acme/deploy#7001", legacy, row.CheckRuns)
@@ -801,8 +807,11 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 	if own == nil {
 		t.Fatalf("the record holds no row of CAPTURE-2's own pull request %s#7002", linkedDeploy)
 	}
-	if own.ReviewSeen.ID != 52 {
-		t.Errorf("CAPTURE-2's own pull request %s#7002 has seen the deciding review %+v, want review 52: a task's own pull request on legion/<KEY> keeps its reviews whatever name a link gives it", linkedDeploy, own.ReviewSeen)
+	if !coreReviewApplied(t, pool, "CAPTURE-2", linkedDeploy, 7002, 52) {
+		t.Errorf("the workflow core applied no review 52 on CAPTURE-2's own pull request %s#7002, want it applied there: a task's own pull request on legion/<KEY> keeps its reviews whatever name a link gives it", linkedDeploy)
+	}
+	if seen := own.ReviewSeen; seen.ID != 0 || !seen.SubmittedAt.IsZero() {
+		t.Errorf("CAPTURE-2's own pull request %s#7002 has seen the deciding review %+v, want none: CAPTURE-2 waits at its merge, where a review records nothing", linkedDeploy, seen)
 	}
 }
 

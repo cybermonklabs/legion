@@ -283,7 +283,9 @@ func TestAResetJoinsNoRerunsToATaskWaitingForItsJoin(t *testing.T) {
 //
 // Its controls: with the pull request still open the same pass tells the merger it may merge and
 // takes nothing, and with the reviewer's step still stale it owes that rerun's start and takes
-// nothing.
+// nothing. The merge taken is the one the task's merge is bound to (Task.MergePull; finding 1 of the
+// reviews of #11469 at be92baa2): bound to the merged pull request the pass takes it, and a merged
+// replacement the merge is not bound to yet (ReplacedAtMerge) is taken by nothing until its reset.
 func TestTheLastRerunsPassTakesAMergeAlreadyMade(t *testing.T) {
 	t.Parallel()
 	// tmAtMerge is task a idle at its merge (place 6) with the tester's step at place 3 stale and
@@ -312,6 +314,14 @@ func TestTheLastRerunsPassTakesAMergeAlreadyMade(t *testing.T) {
 		owes       int64
 	}{
 		{name: "the pull request merged by hand while the rerun ran", start: tmAtMerge(byHand), takes: true},
+		{name: "the merge bound to the pull request merged by hand", start: tmAtMerge(func(s *State) {
+			byHand(s)
+			s.Tasks[0].MergePull = 7
+		}), takes: true},
+		{name: "control: a merged replacement the merge is not bound to", start: tmAtMerge(func(s *State) {
+			byHand(s)
+			s.Tasks[0].MergePull = 6
+		})},
 		{name: "control: the pull request still open", start: tmAtMerge(func(s *State) { s.PullRequest.Approval = Approval{Yes: true, Head: "h2"} }), toldMerger: true},
 		{name: "control: the reviewer's step still stale", start: tmAtMerge(func(s *State) {
 			byHand(s)

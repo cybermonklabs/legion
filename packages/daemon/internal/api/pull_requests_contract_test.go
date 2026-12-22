@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // pullRequestsProject is the Dispatch project the issues below are recorded under,
@@ -40,11 +42,15 @@ const (
 var pullRequestsNow = time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
 
 // pullRequestsState is the daemon's own state source over a real store: the state the projection
-// builds in the route's own snapshot, with no claim, as the daemon's source answers it.
+// builds in the route's own snapshot, with no claim, and with the waits of the review rounds the
+// workflow core judges waiting on GitHub (projection.Inputs.Rounds), as the daemon's source answers
+// it.
 type pullRequestsState struct{}
 
 func (pullRequestsState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
-	state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: pullRequestsProject, Now: pullRequestsNow})
+	records := record.NewStore()
+	state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: records, Project: pullRequestsProject, Now: pullRequestsNow,
+		Rounds: workflow.New(records, workflow.Config{Project: pullRequestsProject}, nil, workflowtest.Core)})
 	return state, nil, err
 }
 

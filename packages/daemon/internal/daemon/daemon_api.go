@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -75,6 +76,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var consumerLag func(context.Context) []intake.ConsumerLag
 	var streamPoint func(context.Context) (intake.StreamPoint, error)
 	var architectStalls architectStallReader
+	// The workflow core's judge of a review round's wait on GitHub's merge state, which decides each
+	// `mergeWait` the state serves; a daemon without a workflow leaves it the nil interface and
+	// serves none.
+	var rounds projection.RoundJudge
 	var stateRun string
 	var catchUps *catchUpPacing
 	// The pause service exists only with the workflow, which run builds it with (projectPause): a
@@ -110,6 +115,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		streamPoint = workflow.streamAt
 		pauses = workflow.pauses.service
 		architectStalls = workflow.admission
+		rounds = workflow.engine
 		// A replay applies a stored message through the handlers a live delivery runs, on the
 		// consumers' pool and spec, so it is judged as the same message delivered now would be. A
 		// replay of an issue admission holds a newer row of waits for the release (HoldsIssue).
@@ -144,7 +150,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	visibility := newProjectVisibility(tokens, githubAPI, time.Now)
 	ready := &servingLatch{}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
-		State:                stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
+		State:                stateSource(cfg, st, records, startedAt, s, p, architectStalls, rounds, catchUps, stateRun),
 		ConsumerLag:          consumerLag,
 		Intake:               giveUps,
 		CallerPod:            callerPodOf(s.runtime),

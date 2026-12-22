@@ -88,6 +88,10 @@ func trRead(id core.EffectID) Effect {
 	return Effect{ID: id, Kind: EffectReadMergeState, Read: PullRequestKey{Repo: trRepo, Number: 42}}
 }
 
+// trUndecided is why task a's round on trPullRequest stands stuck with no decision of the reviewer's.
+const trUndecided = "the reviewer completed its round on pull request acme/widgets#42 with no review that decides it: only an APPROVE of head h2" +
+	undecidedSuffix
+
 // trReviewStep is task r of LEG-7 at its second place, a step of role critic whose run kept the type
 // review, the critic's first entry given there.
 func trReviewStep(plan bool) State {
@@ -239,7 +243,7 @@ func techreadSequences() []sequence {
 					s.Rows[3].Decision.Stuck = []string{"undecided@h2"} // told once per head and cause (S3, N2)
 				}), "a", 4), []Effect{
 					closeStep(2, reviewerSubject, 1, core.Advanced),
-					stuckNotice(3, "the reviewer completed its round on pull request acme/widgets#42 with no review that decides it: only an APPROVE of head h2"+undecidedSuffix, reviewerTopic),
+					stuckNotice(3, trUndecided, reviewerTopic),
 					roundAsked(4, "a"),
 				}},
 			},

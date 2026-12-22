@@ -1184,9 +1184,11 @@ func TestAnAskOfTheImplementerThatHasNotLandedKeepsItsMergeIntoMerging(t *testin
 // conflict is recorded and the reviewer's approval ends the round; accepting and retro ask nothing
 // of anyone, and the architect signs off and retro completes at that head as at any other. The
 // move into merging starts the merger and asks it, once, to merge the base forward. Its merge
-// landing tells it so and asks the reviewer for no new review, and
-// GitHub's merge of that head closes the issue. Across the whole run the implementer is sent no
-// merge-forward message, is started for no phase but retro, and counts no move back.
+// landing tells it so and asks the reviewer for no new review. The daemon reads that push as a
+// merge of main forward (landsMergeForward), so the reviewer's approval holds at the new head, no
+// rerun is owed, and GitHub's merge of that head closes the issue. Across the whole run the
+// implementer is sent no merge-forward message, is started for no phase but retro, and counts no
+// move back.
 func TestAConflictAfterTheReviewLandsThroughTheMerger(t *testing.T) {
 	t.Parallel()
 	every := &record.BaseRules{Required: []string{"ci", "pr-title"}}
@@ -1472,11 +1474,16 @@ func TestAConflictInImplementingIsToldOnlyWhenNeeded(t *testing.T) {
 }
 
 // landsMergeForward is GitHub's synchronize of #42 from conflictHead to forwardHead: the merge
-// forward landing, three minutes after the first conflicting read.
+// forward landing, three minutes after the first conflicting read. It carries the read the daemon
+// makes of that move before it applies it (daemon's recordedHeadCommits): forwardHead merges main
+// into conflictHead, so the read finds no new work, and an approval of conflictHead holds at
+// forwardHead (the hosted proof's forward merge, TestAConflictPastTheReviewIsTheMergersLive). A
+// synchronize that carries no read is new work (newWorkOf).
 func landsMergeForward(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
-		Branch: "legion/LEGION-208", Base: "main", HeadSHA: forwardHead, Before: conflictHead, Sender: "legion-implementer[bot]"})
+		Branch: "legion/LEGION-208", Base: "main", HeadSHA: forwardHead, Before: conflictHead, Sender: "legion-implementer[bot]",
+		Commits: &intake.HeadCommits{From: conflictHead, To: forwardHead}})
 }
 
 // askedBeforeTheMerger is a pull request settled green on lint at conflictHead whose record holds
@@ -1672,20 +1679,26 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtTheReplacedHead(t *testing.T)
 
 // The merge forward's completion fence is of the phase the issue stands in. The reviewer's
 // approval moves the issue on past reviewing before the reviewer completes, and in merging a
-// conflict asks the merger for the merge forward, which lands and asks for no new review. The reviewer's
-// completion of reviewing that arrives after it, at the head the merge replaced, is the report of
-// the review it made of that head, which the next phase reads: it is recorded on the reviewer's own
-// row and moves nothing (the workflow core's leftItsPhase), and
-// the issue stays where it stood. An ask a daemon before cybermonklabs/legion#4979 made in accepting
+// conflict asks the merger for the merge forward, which lands and asks for no new review: the
+// approval reads yes at the head the merge replaced and holds through the forward merge. The
+// reviewer's completion of reviewing that arrives after it, at the head the merge replaced, is the
+// report of the review it made of that head, which the next phase reads: it is recorded on the
+// reviewer's own row and moves nothing (the workflow core's leftItsPhase), and the issue stays
+// where it stood. An ask a daemon before cybermonklabs/legion#4979 made in accepting
 // (askedBeforeTheMerger) lands the same way and is held to the same fence.
 func TestAConflictKeepsPhaseAndRecordsALateCompletionOfALeftPhase(t *testing.T) {
 	t.Parallel()
+	// approved is #42 in merging as the reviewer's approval left it. With no approval at the merge,
+	// the forward merge would owe the reviewer a review of the new head (the workflow core's
+	// carryLegacyApproval), and the completion would be that rerun's report at the replaced head.
+	approved := settledGreen("lint")
+	approved.Approval = &record.Approval{Yes: true, Head: conflictHead}
 	for _, tc := range []struct {
 		at     phase.Phase
 		status string
 		pr     record.PullRequest
 	}{
-		{phase.Merging, "retro", settledGreen("lint")},
+		{phase.Merging, "retro", approved},
 		{phase.Accepting, "needs_review", askedBeforeTheMerger(phase.Accepting)},
 	} {
 		t.Run(string(tc.at), func(t *testing.T) {

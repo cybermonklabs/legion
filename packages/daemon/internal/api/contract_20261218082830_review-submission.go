@@ -27,7 +27,9 @@ import (
 // REVIEW_EVENT_INVALID`, `400 REVIEW_BODY_REQUIRED`, `400 REVIEW_COMMENT_INVALID`, `403
 // REVIEW_ROLE_FORBIDDEN` (only the reviewer and a role whose step is of the type review submit
 // one; the controller's grant neither), `404 ISSUE_NOT_FOUND`, `409 REVIEW_NO_PULL_REQUEST`, `409
-// REVIEW_PULL_REQUEST_NOT_ASSIGNED`, `409 REVIEW_HEAD_MOVED`, `409 REVIEW_SUBMISSION_AMBIGUOUS`
+// REVIEW_PULL_REQUEST_NOT_ASSIGNED`, `409 REVIEW_HEAD_MOVED`, `409 REVIEW_RERUN_ENTRY_NOT_SERVED`
+// (the claim's step runs again at its task's merge, and the claim serves another entry than that
+// rerun's; nothing is recorded or posted), `409 REVIEW_SUBMISSION_AMBIGUOUS`
 // (the review may already be posted, but no unique exact candidate proves whose it is), and
 // `502 GITHUB_WRITE_FAILED`. The state's and the issue
 // record's `issues.<key>` gain `submittedReviews`, each `{repo, number, reviewId, event, head,

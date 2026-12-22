@@ -909,7 +909,8 @@ func (st *stepping) returnInput(ii int, place int64, why FailedInput, carried Ha
 	if place != input.At {
 		st.mootOwed(func(o Owed) bool { return o.Task == input.ID && o.Place == input.At }, core.NoLongerWanted)
 	}
-	input.At, input.State, input.Wait, input.Pass, input.Reruns = place, TaskRunning, "", input.Pass+1, nil
+	input = withoutReruns(input)
+	input.At, input.State, input.Wait, input.Pass = place, TaskRunning, "", input.Pass+1
 	st.s.Tasks = putTask(st.s.Tasks, ii, input)
 	owed := len(st.effects)
 	st.enter(input, true, carried, "", Notice{})
@@ -1201,7 +1202,8 @@ func (st *stepping) rejoinAttester(ti int) {
 	// The join is a return out of wherever the task stood, so a task that stood at its merge leaves its
 	// owed reruns behind, as every other return out of the merge does (S3; Q2; LEGION 2026-12-18
 	// 16:54Z: "its steps all run again in order from the first attesting place").
-	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt, t.Reruns, t.Round = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1, nil, 0
+	t = withoutReruns(t)
+	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt, t.Round = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1, 0
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.clearRejoinedRound(t, place, step)
 	st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase,

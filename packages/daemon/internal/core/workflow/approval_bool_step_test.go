@@ -343,6 +343,55 @@ func TestReturningToTheApprovedHeadKeepsApproval(t *testing.T) {
 	}
 }
 
+// A review App review of the reviewer's rerun at the merge decides the rerun only when it names the
+// entry of the rerun's own run. While the rerun's start waits for its busy agent, or a later entry is
+// owed whose run is not raised yet, the highest run at the reviewer's place is the run before the
+// rerun, so a fresh review of the same head that names that run's entry 1 decides nothing. The
+// loader clears the task's own wait for a held rerun and keeps it as an agent waiter, so reviewOn's
+// WaitAgent guard does not see it. The controls name the rerun's own entry 2, raised: once with its
+// start delivered, and once with its start owed and not yet told delivered, the state oweRerun
+// leaves (an owe and its run of the same entry).
+func TestAnAppReviewOfAHeldOrLaterOwedRerunNamesTheRerunsOwnEntry(t *testing.T) {
+	t.Parallel()
+	withoutRunTwo := func(s *State) {
+		s.Runs = slices.DeleteFunc(slices.Clone(s.Runs), func(r Run) bool { return r.Place == 4 && r.Role == Reviewer && r.Entry == 2 })
+	}
+	held := func(s *State) {
+		s.AgentWaiters = []AgentWaiter{{Generation: s.Generation, Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, Since: 280, Episode: 9,
+			Start: Owe{Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Phase: Reviewing}}}
+	}
+	owesEntryTwo := func(s *State) {
+		s.Owed = append(slices.Clone(s.Owed), Owed{Effect: 9, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 2})
+	}
+	for _, c := range []struct {
+		name    string
+		changes []func(*State)
+		entry   int64
+		decides bool
+	}{
+		{name: "the rerun's start held for its agent, the review names entry 1", changes: []func(*State){withoutRunTwo, held}, entry: 1},
+		{name: "entry 2 owed and not raised, the review names entry 1", changes: []func(*State){withoutRunTwo, owesEntryTwo}, entry: 1},
+		{name: "control: entry 2 raised and delivered, the review names it", entry: 2, decides: true},
+		{name: "control: entry 2 raised and its start not yet told delivered, the review names it", changes: []func(*State){owesEntryTwo},
+			entry: 2, decides: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			start := abRerunOwed()
+			for _, change := range c.changes {
+				start = with(start, change)
+			}
+			review := abAppApproves(23, "h2", c.entry)
+			review.Submitted = 400
+			got, _ := Step(start, abReview(start, review))
+			if approved := got.PullRequest.Approval.Yes; approved != c.decides || !c.decides && !slices.Equal(got.Tasks[0].Reruns, []int64{4}) {
+				t.Errorf("after the App review naming entry %d the approval reads %+v and the reruns are %v; want the approval set %v and, where it is not, the rerun [4] still owed",
+					c.entry, got.PullRequest.Approval, got.Tasks[0].Reruns, c.decides)
+			}
+		})
+	}
+}
+
 // abCheck also checks the merger is never newly told to merge while its work is stale.
 func abCheck(t *testing.T, c abCase, got State, effects []Effect) {
 	t.Helper()
@@ -458,6 +507,12 @@ func abCases() []abCase {
 	pushed, back := abGitHub("h3"), abGitHub("h2")
 	appAtRerun := abAppApproves(22, "h2", 2)
 	appAtRerun.Submitted = 400
+	// The same App review as appAtRerun naming no entry, as a claim that served no task of the rerun
+	// submits it or a replay of such a submission carries it, and naming entry 1, the run before the
+	// rerun's.
+	appNoEntry, appEarlier := appAtRerun, appAtRerun
+	appNoEntry.Entry, appEarlier.Entry = 0, 1
+	rerunHeld := abView{Head: "h2", Base: abBase, ResetWhy: abWhyNewWork, MergerTold: "hold@h2", Reruns: []int64{4}}
 	yes := Approval{Yes: true, Head: "h2"}
 	return []abCase{{
 		name:    "a_an_approving_review_of_the_head_sets_yes",
@@ -529,5 +584,17 @@ func abCases() []abCase {
 		want: abView{Approval: yes, Head: "h2", Base: abBase, ResetWhy: abWhyNewWork, MergerTold: "hold@h2",
 			Reruns: []int64{4}},
 		control: "a person's approval during the reviewer's rerun sets yes, but no merge is told while that rerun is owed (tellMerger)",
+	}, {
+		name:    "i3_an_app_review_of_no_entry_decides_no_rerun",
+		start:   rerun,
+		event:   abReview(rerun, appNoEntry),
+		want:    rerunHeld,
+		control: "an App review of the reviewer's rerun that names no entry decides nothing: it must name the rerun's own entry (reviewOn); i1 is the same review naming it",
+	}, {
+		name:    "i4_an_app_review_of_an_earlier_entry_decides_no_rerun",
+		start:   rerun,
+		event:   abReview(rerun, appEarlier),
+		want:    rerunHeld,
+		control: "an App review of the reviewer's rerun that names the entry of the run before it decides nothing (reviewOn's entry fence)",
 	}}
 }

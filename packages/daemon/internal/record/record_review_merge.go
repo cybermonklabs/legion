@@ -95,7 +95,7 @@ type StuckTold struct {
 }
 
 // StuckHold is what holds a head GitHub answers `blocked` or `unknown` for, when the daemon can read
-// it (classify.MergeOutcome.Hold): a finding of its own, whatever state GitHub gives beside it.
+// it (the workflow core's mergeOutcome.hold): a finding of its own, whatever state GitHub gives beside it.
 type StuckHold string
 
 // The holds a review-stuck notice names: GitHub has not computed whether the head merges
@@ -105,14 +105,15 @@ const (
 	StuckHoldReviewRequested StuckHold = "review-requested"
 )
 
-// ReviewOrder is where a review falls among the pull request's reviews: when it was submitted, then
-// GitHub's review id. The id alone is not enough, since GitHub assigns it when a review is created
-// and a draft keeps it when it is submitted later. SubmittedAt is zero for a review a listener that
-// predates submitted_at carried, one whose time could not be read, and every mark recorded before
-// the field. Among reviews that all carry a time the order does not depend on delivery; with an
-// untimed review in play it is not transitive, so the outcome can depend on the order reviews are
-// delivered in. No stored mark can recover a time it never had. The order decides a round only
-// among reviews that arrive before it ends (workflow's review).
+// ReviewOrder is where a review falls among the pull request's reviews, in the workflow core's
+// order (core/workflow's reviewFresh): by when it was submitted, then by GitHub's review id. The id
+// alone is not enough, since GitHub assigns it when a review is created and a draft keeps it when
+// it is submitted later. SubmittedAt is zero for a review a listener that predates submitted_at
+// carried, one whose time could not be read, and every mark recorded before the field; the core
+// reads it as the time 0, so such a review falls before every timed one, and the order is the same
+// whatever order the reviews are delivered in. A review with no id is newer than every mark and
+// does not replace the stored mark. An approval or a request for changes that falls at or before
+// the mark a pull request keeps (ReviewSeen) decides nothing.
 type ReviewOrder struct {
 	SubmittedAt time.Time
 	ID          int64

@@ -196,6 +196,11 @@ type source struct {
 	// serves as each root's `architectStalls`, and one root's arms, which Record serves; nil for a
 	// daemon with no workflow, which weighs no architect and serves no arm.
 	architectStalls architectStallReader
+	// rounds is the workflow core's judge of whether an issue's review rounds wait on GitHub's merge
+	// state (workflow.Engine.RoundsWaitOnMergeState), which decides each `mergeWait` the state serves
+	// (projection.Inputs.Rounds); nil for a daemon with no workflow, which runs no review round and
+	// serves no wait.
+	rounds projection.RoundJudge
 	// stateRun is the id of this daemon run, the `run` every state message it publishes carries
 	// (workflowRuntime.stateRun), which State serves as `daemon.stateRun`; empty for a daemon with
 	// no workflow, which publishes no state event and serves no run.
@@ -215,15 +220,15 @@ type architectStallReader interface {
 // start, clock and broker login (p); the supervision's deployment, capability reports, waiting
 // wakes and repository caches (s); p's repository state; the session the daemon's own Dispatch
 // calls run under and the Sandbox runtime's Dispatch token counts, under dispatch_token_broker
-// alone (dispatchTokensOf); architectStalls, nil without a workflow; catchUps, the workflow's
-// place of each held catch-up in the wake pacing, nil without a workflow (pacedCatchUps); and
-// stateRun, the id of this daemon run that every state message it publishes carries, empty without
-// a workflow (workflowRuntime.stateRun). It is the one place a source of a running daemon is
-// built, so the state fixtures, which build theirs with it
+// alone (dispatchTokensOf); architectStalls and rounds, nil without a workflow; catchUps, the
+// workflow's place of each held catch-up in the wake pacing, nil without a workflow
+// (pacedCatchUps); and stateRun, the id of this daemon run that every state message it publishes
+// carries, empty without a workflow (workflowRuntime.stateRun). It is the one place a source of a
+// running daemon is built, so the state fixtures, which build theirs with it
 // (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds), are what a daemon of the same
 // configuration and memory serves.
 func stateSource(cfg config.Config, st *store.Store, records record.Store, startedAt time.Time, s *supervision, p plan,
-	architectStalls architectStallReader, catchUps *catchUpPacing,
+	architectStalls architectStallReader, rounds projection.RoundJudge, catchUps *catchUpPacing,
 	stateRun string,
 ) *source {
 	return &source{
@@ -251,6 +256,7 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		// NoPluginInstall option).
 		noPluginInstall: stateNoPluginInstall(cfg),
 		architectStalls: architectStalls,
+		rounds:          rounds,
 		stateRun:        stateRun,
 		// Under dispatch_token_broker alone: without it the state carries no
 		// `dispatchCredential` (dispatchTokensOf).
@@ -332,7 +338,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	state, err := projection.Project(ctx, projection.Inputs{
 		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
 		Experiments: s.experiments, Claims: claims, Stranded: stranded, Reports: s.reports(),
-		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
+		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims, Rounds: s.rounds,
 	})
 	if err != nil {
 		return api.State{}, nil, err
@@ -508,7 +514,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	state, err := projection.Project(ctx, projection.Inputs{
 		Tx: tx, Store: records, Project: s.project, Issue: key, Cap: s.admissionCap, Steps: s.gatedSteps,
 		Experiments: s.experiments, Stranded: stranded, Reports: s.reports(),
-		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
+		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims, Rounds: s.rounds,
 		ClaimsOf: func(issues []record.Issue, live map[string]struct{}) ([]supervise.Claim, error) {
 			return s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.project, now, s.recordIssues(key, issues, live))
 		},

@@ -62,7 +62,8 @@ func TestOnMainTable(t *testing.T) {
 				"effect owe_task task=m place=1", "effect open", "effect notice",
 				"effect end_step task=m result=failed returnedTo=1"}},
 		// Row 8: a linked request for changes that names only work on main writes no fail and tells
-		// the reviewer once.
+		// the reviewer once; the completion opens the round's obligation (since S3 the core's generic
+		// open of the round, no round effect of its own).
 		{name: "a_linked_rejection_of_work_on_main_tells_the_reviewer",
 			start: msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), []PullRequest{msLinkedRejected}),
 			on:    []string{"a"},
@@ -100,13 +101,14 @@ func TestOnMainTable(t *testing.T) {
 				"task m: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"effect owe_task task=m place=1", "effect open"}},
 		// The settle's Reviewing hold: x implements and waits for attestation at its review, approved at
-		// another head than its own pull request's; on main its wait is not held for the review. The settle's
-		// next pass finds x passed and asks the ancestry read of its head (finishAttested).
+		// another head than its own pull request's; on main its wait is not held for the review, and it moves
+		// on, binding the approval (msBindX). The settle's next pass finds x passed and asks the ancestry
+		// read of its head (finishAttested).
 		{name: "the_reviewing_hold_of_a_task_on_main_is_not_held",
 			start: msWaitingOpen("x", []LineStep{msImplStep("i"), msReviewStep}, 2, "x2",
 				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
 			on: []string{"x"}, event: NewSettle(300),
-			want: []string{"task x: at=2 state=passed wait= pass=0 pull=open joinAttempt=0", "effect bind_approval", "effect notice",
+			want: []string{"task x: at=2 state=passed wait= pass=0 pull=open joinAttempt=0", msBindX, "effect notice",
 				"effect end_step task=x result=passed returnedTo=0", "effect read_attestations"},
 			control: []string{"task x: at=2 state=running wait=attestation pass=0 pull=open joinAttempt=0"}},
 		// returnsLacking: c passed, and its read of its own head lacks its input a.
