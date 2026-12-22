@@ -47,7 +47,7 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 		return err
 	}
 	lines := linesOf(stored)
-	if err := c.saveRows(ctx, tx, issue.Key, lines, was.Rows, next.Rows); err != nil {
+	if err := c.saveRows(ctx, tx, issue.Key, lines, was.Rows, next.Rows, next.PullRequest); err != nil {
 		return err
 	}
 	standing, err := c.saveTasks(ctx, tx, *issue, lines, was.Tasks, next)
@@ -115,8 +115,11 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 // role's row of the task and place, as the store keys it, a new one where the role has none
 // there. It writes the fields the core holds and leaves the rest of the row, its counts among them,
 // as they stand. A row's failed tasks and rating are no column's: the evidence keeps the one and
-// the rate_retro carrier writes the other.
-func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []line, was, next []workflow.Row) error {
+// the rate_retro carrier writes the other. A decision the core carries forward, marks or clears
+// keeps the pull request the prior decision names (record.ReviewDecision.PullRequest); a deciding
+// decision the core newly writes (INFRA-3570 S3: the core alone decides the round, as the
+// engine's review handler did before) names ownPull, the task's own pull request it was decided on.
+func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []line, was, next []workflow.Row, ownPull workflow.PullRequest) error {
 	var phases []record.PhaseRow
 	for _, row := range next {
 		if before, ok := rowIn(was, row.Task, row.Place, row.Role); ok && reflect.DeepEqual(before, row) {
@@ -156,7 +159,16 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		written.Claim, written.HandoffCommit, written.Verdict, written.Summary = claim.Token(row.Claim), row.Commit, row.Verdict, row.Summary
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)
 		written.HandoffReport, written.HandoffSession = row.Report, row.Session
-		written.Decision, written.ReviewedHead, written.Reviews = decisionTo(row.Decision), row.ReviewedHead, reviewsTo(row.Reviews)
+		decision := decisionTo(row.Decision)
+		switch prior := written.Decision; {
+		case decision == nil:
+		case prior != nil && prior.State == decision.State && prior.Head == decision.Head && prior.Body == decision.Body &&
+			prior.Person == decision.Person:
+			decision.PullRequest = prior.PullRequest
+		case ownPull.State != "" && (row.Decision.State == workflow.DecisionApproved || row.Decision.State == workflow.DecisionChangesRequested):
+			decision.PullRequest = &record.StepPullRequest{Repo: ownPull.Repo, Number: int(ownPull.Number)}
+		}
+		written.Decision, written.ReviewedHead, written.Reviews = decision, row.ReviewedHead, reviewsTo(row.Reviews)
 		if err := c.store.PutPhase(ctx, tx, written); err != nil {
 			return err
 		}

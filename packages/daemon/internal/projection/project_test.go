@@ -49,9 +49,13 @@ type projectionStore struct {
 	// a worker of it, which is a returning issue's place in the waiting line. The three are what
 	// record.ReadLineFacts reads for the line.
 	lifecycles []string
-	gates      map[string]map[record.DesignStep]record.DesignGate
-	owed       []record.OwedStart
-	rank       record.RankState
+	// heldLifecycles is every other lifecycle row a test gives, by tree, served as it stands: a
+	// tree the operator opened (treelifecycle.AuthorityOperator), or a workflow tree whose cleanup
+	// is reserved. A tree both name reads the row given here.
+	heldLifecycles map[string]treelifecycle.Lifecycle
+	gates          map[string]map[record.DesignStep]record.DesignGate
+	owed           []record.OwedStart
+	rank           record.RankState
 	// assignments is every experiment answer the store holds, by the key of the unit it covers,
 	// in experiment order, as record.Store.Assignments answers them.
 	assignments map[string][]record.Assignment
@@ -91,6 +95,12 @@ func (s projectionStore) TreeLifecycles(_ context.Context, _ pgx.Tx, project str
 	for _, tree := range s.lifecycles {
 		if slices.Contains(trees, tree) {
 			open[tree] = treelifecycle.Lifecycle{Project: project, Tree: tree, Epoch: 1, Authority: treelifecycle.AuthorityWorkflow}
+		}
+	}
+	for tree, lifecycle := range s.heldLifecycles {
+		if slices.Contains(trees, tree) {
+			lifecycle.Project, lifecycle.Tree = project, tree
+			open[tree] = lifecycle
 		}
 	}
 	return open, nil

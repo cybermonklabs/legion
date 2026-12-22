@@ -664,11 +664,11 @@ func (rig *readRig) readOnceMovingNothing(t *testing.T, why string) {
 // counts none running and none waiting, since a ladder applies its last answer before it ends
 // and a loaded machine can make that slower than any fixed wait. A read past reads, such as a
 // climb's next one, ends the wait at once, so a merging head that climbs fails on the count below
-// without waiting for the deadline; a ladder that neither reads again nor ends fails the wait,
-// with the counts, at the test binary's deadline less testwait.Margin. The forty of the runtime's
-// waits (readRigWait) after that see a read asked once the ladders ended, and the record then
-// holds GitHub's answer as every read's answer is applied, with no base push standing unanswered,
-// no conflict read and no row in the outbox. why says why that many reads are all.
+// without waiting for the wait's end; a ladder that neither reads again nor ends fails the wait,
+// with the counts, at the end of testwait.Remaining. The forty of the runtime's waits (readRigWait)
+// after that see a read asked once the ladders ended, and the record then holds GitHub's answer as
+// every read's answer is applied, with no base push standing unanswered, no conflict read and no
+// row in the outbox. why says why that many reads are all.
 func (rig *readRig) readsMovingNothing(t *testing.T, reads int32, mergeability record.Mergeability, state record.MergeState, why string) {
 	t.Helper()
 	testwait.Eventually(t, "the reads of GitHub", func() bool { return rig.reads.Load() >= reads })
@@ -677,8 +677,8 @@ func (rig *readRig) readsMovingNothing(t *testing.T, reads int32, mergeability r
 		running, waiting = ladders(rig.w)
 		return running == 0 && waiting == 0 || rig.reads.Load() > reads
 	}) {
-		t.Fatalf("%d issues are queued for a read and %d ladders are running, want none after the reads; the wait for them gave up %s before the test binary's deadline",
-			waiting, running, testwait.Margin)
+		t.Fatalf("%d issues are queued for a read and %d ladders are running, want none after the reads; the wait for them gave up at the end of testwait.Remaining",
+			waiting, running)
 	}
 	time.Sleep(2 * mergeStateFollowWaits * rig.w.mergeStateWait())
 	if got := rig.reads.Load(); got != reads {
