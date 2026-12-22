@@ -174,6 +174,61 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Run("no project private", func(t *testing.T) { walk(t, false) })
 }
 
+func TestRestrictedMemberCannotProbeAsksWaitingOnLogin(t *testing.T) {
+	t.Parallel()
+	const (
+		restricted = "carol@example.com"
+		signedIn   = "bob@example.com"
+		unknown    = "nobody-signed-in@example.com"
+	)
+	var lookups atomic.Int64
+	handler, database, deps := newTestServer(t, testServerOptions{
+		tracer: waitingOnLoginTracer{lookups: &lookups},
+	})
+	createTestProject(t, handler, "HOME")
+	seedMember(t, database, deps, restricted, "restricted", "")
+	seedMember(t, database, deps, signedIn, "full", "")
+
+	target := func(login string) string { return "/api/v2/asks?waiting_on=" + login }
+	known := dispatchRequest(t, handler, http.MethodGet, target(signedIn), nil, restricted)
+	missing := dispatchRequest(t, handler, http.MethodGet, target(unknown), nil, restricted)
+	for login, answer := range map[string]*httptest.ResponseRecorder{signedIn: known, unknown: missing} {
+		if answer.Code != http.StatusForbidden || gateRefusalOf(answer).Code != apicode.RestrictedMember.Name() {
+			t.Errorf("restricted waiting_on=%s: %d %s, want 403 RESTRICTED_MEMBER", login, answer.Code, answer.Body.String())
+		}
+	}
+	if known.Body.String() != missing.Body.String() {
+		t.Errorf("restricted answers differ: signed-in %q, unknown %q", known.Body.String(), missing.Body.String())
+	}
+	if got := lookups.Load(); got != 0 {
+		t.Errorf("restricted filter looked up %d target logins in people, want none", got)
+	}
+
+	before := lookups.Load()
+	fullKnown := dispatchRequest(t, handler, http.MethodGet, target(signedIn), nil, signedIn)
+	if fullKnown.Code != http.StatusOK {
+		t.Errorf("full member with a signed-in login: %d %s, want 200", fullKnown.Code, fullKnown.Body.String())
+	}
+	fullMissing := dispatchRequest(t, handler, http.MethodGet, target(unknown), nil, signedIn)
+	if fullMissing.Code != http.StatusBadRequest || gateRefusalOf(fullMissing).Code != apicode.AssigneeNotAllowed.Name() {
+		t.Errorf("full member with an unknown login: %d %s, want 400 ASSIGNEE_NOT_ALLOWED", fullMissing.Code, fullMissing.Body.String())
+	}
+	if got := lookups.Load() - before; got != 2 {
+		t.Errorf("full member looked up %d target logins in people, want two (tracer control)", got)
+	}
+}
+
+type waitingOnLoginTracer struct{ lookups *atomic.Int64 }
+
+func (tr waitingOnLoginTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "select exists(select 1 from people where email = $1)") {
+		tr.lookups.Add(1)
+	}
+	return ctx
+}
+
+func (waitingOnLoginTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 // TestAWriteToAHiddenRowAnswersAsMissing: sightOutsider's cookie and personal token, comment on
 // HIDDEN's issue and reply to its message, and its cookie writes every row that admits a bearer
 // alone at HIDDEN's values, and each gets the status and code the same write gets at a row nobody

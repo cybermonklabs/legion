@@ -687,9 +687,10 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	read := askV2Read{order: askListOrder(query.Sort), markOf: include.markOf}
 	state := query.State
 	var questions *referenceQuestions
-	if query.Source != "" {
-		// The map reads a document before the list snapshot opens. Refuse a restricted
-		// caller before reading that document; recheck inside the later list snapshot.
+	waitingOn := query.WaitingOn
+	if query.Source != "" || !waitingOn.None && waitingOn.Value != "" && waitingOn.Value != "me" {
+		// The question map and the target login lookup run before the list snapshot.
+		// Refuse a restricted caller before either read; recheck inside the snapshot.
 		r = requestWithViewer(r, actor)
 		viewer, err := s.requestViewer(r.Context())
 		if err == nil {
@@ -699,6 +700,8 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+	}
+	if query.Source != "" {
 		kind, id, err := askSource(query.Source)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -727,7 +730,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	// The person each ask waits on, three steps resolved as it is read (askedOfPersonExpression),
 	// as the Inbox's ?assignee= reads it (inboxAssigneeFilter); every login is resolved before the
 	// snapshot below opens, since the pool gives a caller holding a connection no second one.
-	switch waitingOn := query.WaitingOn; {
+	switch {
 	case waitingOn.None:
 		read.where(askedOfPersonExpression + " is null")
 	case waitingOn.Value == "":
