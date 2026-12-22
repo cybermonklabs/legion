@@ -333,6 +333,15 @@ func attestedInputs(s State, t Task, place int64) []string {
 	if !s.Attests {
 		return nil
 	}
+	return plannedAttestedInputs(s.Tasks, t, place)
+}
+
+// plannedAttestedInputs is the inputs the step at place of t attests as the current plan holds it,
+// over tasks: t itself where its last implementation step is behind the step, and each attestation
+// target t needs that is no carried need whose change ended unmerged. A step that attests nothing,
+// the owner's acceptance among them, attests none. currentAttestationPass reads it to judge whether
+// a recorded attestation still attests its task after a replan.
+func plannedAttestedInputs(tasks []Task, t Task, place int64) []string {
 	if step, ok := stepAt(t, place); !ok || !step.Attests || step.Role == "acceptance" || step.Owner {
 		return nil
 	}
@@ -348,11 +357,23 @@ func attestedInputs(s State, t Task, place int64) []string {
 		if id == t.ID || !slices.Contains(t.Needs, id) {
 			continue
 		}
-		if input, found := taskOf(s.Tasks, id); found && !input.EndedUnmerged {
+		if input, found := taskOf(tasks, id); found && !input.EndedUnmerged {
 			inputs = append(inputs, id)
 		}
 	}
 	return inputs
+}
+
+// currentAttestationPass says whether a, a recorded attestation, is a pass at passedHead that its
+// attester's step still attests in the current plan (plannedAttestedInputs), so evidence a replan
+// made stale counts no more.
+func currentAttestationPass(tasks []Task, a Attestation, passedHead string) bool {
+	return core.CurrentAttestationPass(a.Verdict, a.SourceHead, passedHead, a.Task, func() []string {
+		if attester, ok := taskOf(tasks, a.Attester); ok {
+			return plannedAttestedInputs(tasks, attester, a.Position)
+		}
+		return nil
+	})
 }
 
 // lastImplementation is the place of t's last step of the type implementation, which a failed
@@ -1261,7 +1282,7 @@ func (st *stepping) finishAttested() {
 				continue
 			}
 			for _, a := range round.Evidence {
-				if a.Task == t.ID && a.SourceHead == t.PassedHead && a.Verdict == VerdictPass && attestationDeclared(round, a) {
+				if a.Task == t.ID && currentAttestationPass(round.Tasks, a, t.PassedHead) && attestationDeclared(round, a) {
 					st.tellInputHead(t.ID, t.PassedHead, "passed", a.ReadHead)
 				}
 			}
@@ -1527,16 +1548,15 @@ func taskAttested(s State, task string) bool {
 	return true
 }
 
-// containsAttestationHeads says whether t's join holds the head at which each of its inputs was
-// attested by an attester that does not read t (record.StoredPlan.NeededAttestationHeads).
+// containsAttestationHeads says whether t's join holds each head that neededAttestationHeads
+// requires.
 func containsAttestationHeads(s State, t Task) bool {
 	inputs := implementationInputs(s.Tasks, t)
 	for _, a := range s.Evidence {
-		if !slices.Contains(inputs, a.Task) || a.Verdict != VerdictPass ||
-			reads(s.Tasks, a.Attester, t.ID) || !attestationDeclared(s, a) {
+		if !slices.Contains(inputs, a.Task) || reads(s.Tasks, a.Attester, t.ID) || !attestationDeclared(s, a) {
 			continue
 		}
-		if input, ok := taskOf(s.Tasks, a.Task); !ok || input.PassedHead != a.SourceHead {
+		if input, ok := taskOf(s.Tasks, a.Task); !ok || !currentAttestationPass(s.Tasks, a, input.PassedHead) {
 			continue
 		}
 		key := fmt.Sprintf("attestation:%s:%s:%d", a.Task, a.Attester, a.Position)
@@ -1547,19 +1567,17 @@ func containsAttestationHeads(s State, t Task) bool {
 	return true
 }
 
-// neededAttestationHeads is the heads at which t's implementation inputs passed their attestation by
-// an attester that does not read t, each under its key attestation:<input>:<attester>:<position>, in
-// key order: the inputs whose heads containsAttestationHeads asks t's join to hold (main's
-// record.StoredPlan.NeededAttestationHeads, record/attestations.go:207-224 at 22fa0ba1).
+// neededAttestationHeads lists the heads at which t's implementation inputs passed attestation
+// by a step that still attests the input in the current plan and does not read t. Each head is
+// under its key attestation:<input>:<attester>:<position>, in key order.
 func neededAttestationHeads(s State, t Task) []Input {
 	inputs := implementationInputs(s.Tasks, t)
 	var heads []Input
 	for _, a := range s.Evidence {
-		if !slices.Contains(inputs, a.Task) || a.Verdict != VerdictPass ||
-			reads(s.Tasks, a.Attester, t.ID) || !attestationDeclared(s, a) {
+		if !slices.Contains(inputs, a.Task) || reads(s.Tasks, a.Attester, t.ID) || !attestationDeclared(s, a) {
 			continue
 		}
-		if input, ok := taskOf(s.Tasks, a.Task); !ok || input.PassedHead != a.SourceHead {
+		if input, ok := taskOf(s.Tasks, a.Task); !ok || !currentAttestationPass(s.Tasks, a, input.PassedHead) {
 			continue
 		}
 		heads = putInput(heads, Input{Key: fmt.Sprintf("attestation:%s:%s:%d", a.Task, a.Attester, a.Position), Head: a.ReadHead})
