@@ -318,9 +318,9 @@ func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return report, true, err
 }
 
-// acceptedRoleOn is the role of the step the owner's acceptance at place, its place on w, accepts:
-// the step before that place, by place and never by type, so the step after the sign-off reads the
-// report the owner read. An issue with no plan rows walks today's line on today's steps
+// acceptedRoleOn is the role of the step the owner's acceptance at place, its place on w,
+// accepts: the step before that place, by place and never by type, so the step after the sign-off
+// reads the report the owner read. An issue with no plan rows walks today's line on today's steps
 // (todaysWalk), where the review stands before accepting. It is false where the acceptance is the
 // task's first step, as on the line of a task that implements nothing whose one step is the owner's
 // acceptance: the sign-off then accepts no step's report.
