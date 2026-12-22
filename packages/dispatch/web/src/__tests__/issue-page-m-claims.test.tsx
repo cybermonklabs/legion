@@ -5,8 +5,8 @@ import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
 import { liveSocketFor } from "../api/live-socket";
-import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../api/query-client";
 import { issueStepsQuery } from "../api/queries";
+import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../api/query-client";
 import type { DispatchEvent, HandoffSummary, IssueDetails, IssueSteps } from "../api/types";
 import { emptyDetailsReads } from "../features/issue-page/details-reads-fixture";
 import {
