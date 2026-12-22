@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
@@ -99,6 +100,8 @@ var checkKinds = map[string]checkClass{
 	"github_repository_visibility.github_repository_visibility_visibility_check": words(
 		"githubauthority.Visibilities, the set ParseVisibility reads, and \"\" for an answer that named no visibility, a decision githubauthority.Judge denies until its minute passes",
 		visibilityWords, false),
+	"going_plan_rows.going_plan_rows_state_check":                              words("goingplan.Row.State's enum", enumWords[goingplan.Row]("State"), false),
+	"going_plans.going_plans_state_check":                                      words("goingplan.Plan.State's enum", enumWords[goingplan.Plan]("State"), false),
 	"going_runs.going_runs_kind_check":                                         words("agentwire.RunKinds", goWords(&agentwire.RunKinds), true),
 	"going_runs.going_runs_level_check":                                        words("goingrun.Run.Level's enum", enumWords[goingrun.Run]("Level"), true),
 	"going_runs.going_runs_line_check":                                         words("agentwire.Lines", goWords(&agentwire.Lines), true),
@@ -283,6 +286,9 @@ var checkKinds = map[string]checkClass{
 	"github_repository_generations.github_repository_generations_generation_check":    numericInvariant,
 	"github_snippet_files.github_snippet_files_charge_check":                          onlySQL("GitHubSnippets.Publish charges each kept file the lengths of its repository, commit, path and content plus GitHubSnippetEntryBytes, positive by construction; no Go predicate rechecks the stored charge"),
 	"going_events.going_events_sequence_check":                                        numericInvariant,
+	"going_plan_rows.going_plan_rows_row_check":                                       numericInvariant,
+	"going_plans.going_plans_plan_check":                                              numericInvariant,
+	"going_plans.going_plans_step_check":                                              numericInvariant,
 	"going_request_posts.going_request_posts_one_post":                                rowInvariant,
 	"going_run_events.going_run_events_sequence_check":                                numericInvariant,
 	"going_run_grants.going_run_grants_kind_check":                                    onlySQL("the server selects a private grant kind for each supported identity; the storage package has no separate Go set"),
