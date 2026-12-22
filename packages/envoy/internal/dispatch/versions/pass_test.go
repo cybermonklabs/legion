@@ -658,6 +658,8 @@ func TestThePassResumesAtAnyBatchAndCountsWhatIsLeft(t *testing.T) {
 // TestAVersionWrittenWhileThePassHoldsItsDocumentKeepsItsMark: a version committed after the pass
 // read a document's rows and before it writes them leaves the call's write of that document
 // skipped, its mark stamped again, and the next call's plan made with the new version.
+//
+//nolint:paralleltest // it sets the package's hook (SetBeforeWriteForTest), which every pass reads.
 func TestAVersionWrittenWhileThePassHoldsItsDocumentKeepsItsMark(t *testing.T) {
 	ctx := context.Background()
 
@@ -873,6 +875,8 @@ func removeDocument(t *testing.T, db *store.Store, artifactID string) {
 // TestARemovedDocumentLeavesThePassNoFormRow: a document removed before the pass claims it, and
 // one removed while the pass computes its deltas, leave no form row of a missing version and no
 // mark.
+//
+//nolint:paralleltest // it sets the package's hook (SetBeforeWriteForTest), which every pass reads.
 func TestARemovedDocumentLeavesThePassNoFormRow(t *testing.T) {
 	db := storetest.Open(t)
 	before := seedDocument(t, db, "REM", "REM-1", 1, "before")

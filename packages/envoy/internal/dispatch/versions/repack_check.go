@@ -453,7 +453,7 @@ func (m manifest) sortedKeys() []versionKey {
 func (m manifest) digest() string {
 	h := sha256.New()
 	for _, key := range m.sortedKeys() {
-		fmt.Fprintf(h, "%s %d %s\n", key.artifact, key.number, m[key])
+		_, _ = fmt.Fprintf(h, "%s %d %s\n", key.artifact, key.number, m[key])
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

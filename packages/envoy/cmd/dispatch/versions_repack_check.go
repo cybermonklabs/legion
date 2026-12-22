@@ -74,7 +74,7 @@ const repackDatabase = "repack_check"
 func versionsRepackCheck(ctx context.Context, args []string, _ settingValues, out, errOut io.Writer) int {
 	flags := flag.NewFlagSet("versions-repack-check", flag.ContinueOnError)
 	flags.SetOutput(errOut)
-	flags.Usage = func() { fmt.Fprint(errOut, versionsRepackCheckUsage) }
+	flags.Usage = func() { repackSay(errOut, "%s", versionsRepackCheckUsage) }
 	sourceURLFile := flags.String("source-url-file", "", "a file holding the source database's URL")
 	pgBin := flags.String("pg-bin", "", "the directory of PostgreSQL's initdb and postgres")
 	documents := flags.Int("documents", 100, "the most documents to copy")
@@ -85,7 +85,7 @@ func versionsRepackCheck(ctx context.Context, args []string, _ settingValues, ou
 		return 2
 	}
 	if flags.NArg() > 0 {
-		fmt.Fprintf(errOut, "versions-repack-check: unexpected argument %q\n%s", flags.Arg(0), versionsRepackCheckUsage)
+		repackSay(errOut, "versions-repack-check: unexpected argument %q\n%s", flags.Arg(0), versionsRepackCheckUsage)
 		return 2
 	}
 	textBytes, err := parseByteCount(*maxTextBytes)
@@ -102,12 +102,12 @@ func versionsRepackCheck(ctx context.Context, args []string, _ settingValues, ou
 		err = fmt.Errorf("--stop-after %d is below 0", *stopAfter)
 	}
 	if err != nil {
-		fmt.Fprintf(errOut, "versions-repack-check: %v\n", err)
+		repackSay(errOut, "versions-repack-check: %v\n", err)
 		return 2
 	}
 	sourceURL, err := readSourceURL(*sourceURLFile)
 	if err != nil {
-		fmt.Fprintf(errOut, "versions-repack-check: %v\n", err)
+		repackSay(errOut, "versions-repack-check: %v\n", err)
 		return 1
 	}
 
@@ -119,7 +119,7 @@ func versionsRepackCheck(ctx context.Context, args []string, _ settingValues, ou
 		defer cluster.stop(errOut)
 	}
 	if err != nil {
-		fmt.Fprintf(errOut, "versions-repack-check: %v\n", err)
+		repackSay(errOut, "versions-repack-check: %v\n", err)
 		return 1
 	}
 	report, err := runRepackCheck(ctx, cluster, sourceURL, dispatchversions.RepackCheckOptions{
@@ -129,20 +129,20 @@ func versionsRepackCheck(ctx context.Context, args []string, _ settingValues, ou
 		writeRepackCheck(out, report)
 	}
 	for _, version := range report.Differing {
-		fmt.Fprintf(out, "versions-repack-check: differs %s\n", version)
+		repackSay(out, "versions-repack-check: differs %s\n", version)
 	}
 	if err != nil {
-		fmt.Fprintf(errOut, "versions-repack-check: %v\n", err)
+		repackSay(errOut, "versions-repack-check: %v\n", err)
 		return 1
 	}
 	if len(report.Differing) > 0 {
 		return 1
 	}
 	if report.OldFormAfter > 0 {
-		fmt.Fprintf(out, "versions-repack-check: %d rows are left in the old form\n", report.OldFormAfter)
+		repackSay(out, "versions-repack-check: %d rows are left in the old form\n", report.OldFormAfter)
 		return 1
 	}
-	fmt.Fprintln(out, "versions-repack-check: ok")
+	repackSay(out, "versions-repack-check: ok\n")
 	return 0
 }
 
@@ -168,12 +168,12 @@ func runRepackCheck(ctx context.Context, cluster *repackCluster, sourceURL strin
 	if err != nil {
 		return none, fmt.Errorf("connect to the scratch database: %w", err)
 	}
-	defer scratch.Close(context.WithoutCancel(ctx))
+	defer func() { _ = scratch.Close(context.WithoutCancel(ctx)) }()
 	source, err := store.Connect(ctx, sourceURL, "envoy-dispatch versions-repack-check")
 	if err != nil {
 		return none, pgdsn.ConnectError(sourceURLSetting, sourceURL, err)
 	}
-	defer source.Close(context.WithoutCancel(ctx))
+	defer func() { _ = source.Close(context.WithoutCancel(ctx)) }()
 	tx, err := source.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return none, fmt.Errorf("begin the source's read-only transaction: %w", err)
@@ -188,13 +188,19 @@ func runRepackCheck(ctx context.Context, cluster *repackCluster, sourceURL strin
 
 // writeRepackCheck prints report's counts, bytes, read times and digests, which hold no text.
 func writeRepackCheck(out io.Writer, report dispatchversions.RepackCheckReport) {
-	fmt.Fprintf(out, "versions-repack-check: documents=%d versions=%d old_form_before=%d old_form_after=%d changed=%d longest_equal_run=%d\n",
+	repackSay(out, "versions-repack-check: documents=%d versions=%d old_form_before=%d old_form_after=%d changed=%d longest_equal_run=%d\n",
 		report.Documents, report.Versions, report.OldFormBefore, report.OldFormAfter, report.Changed, report.LongestEqualRun)
-	fmt.Fprintf(out, "versions-repack-check: text_bytes_before=%d text_bytes_after=%d live_text_bytes_before=%d live_text_bytes_after=%d\n",
+	repackSay(out, "versions-repack-check: text_bytes_before=%d text_bytes_after=%d live_text_bytes_before=%d live_text_bytes_after=%d\n",
 		report.TextBytesBefore, report.TextBytesAfter, report.LiveTextBytesBefore, report.LiveTextBytesAfter)
-	fmt.Fprintf(out, "versions-repack-check: longest_run_read_p95=%s longest_run_read_max=%s\n",
+	repackSay(out, "versions-repack-check: longest_run_read_p95=%s longest_run_read_max=%s\n",
 		report.LongestRunReadP95, report.LongestRunReadMax)
-	fmt.Fprintf(out, "versions-repack-check: digest_before=%s digest_after=%s\n", report.DigestBefore, report.DigestAfter)
+	repackSay(out, "versions-repack-check: digest_before=%s digest_after=%s\n", report.DigestBefore, report.DigestAfter)
+}
+
+// repackSay writes the command's output on w; output it cannot write changes no outcome of the
+// check.
+func repackSay(w io.Writer, format string, args ...any) {
+	_, _ = fmt.Fprintf(w, format, args...)
 }
 
 // parseByteCount reads value as a positive whole number of bytes, with an optional suffix KiB,
@@ -294,7 +300,7 @@ func startRepackCluster(ctx context.Context, pgBin string) (*repackCluster, erro
 	if err != nil {
 		return cluster, fmt.Errorf("make the server's log: %w", err)
 	}
-	defer log.Close()
+	defer func() { _ = log.Close() }()
 	// No autovacuum: an ANALYZE it runs beside the check's VACUUM FULL holds a snapshot that keeps
 	// the pass's dead rows, which the byte reading after the pass would count.
 	server := exec.Command(filepath.Join(pgBin, "postgres"), "-D", data, "-p", repackPort,
@@ -353,7 +359,7 @@ func (c *repackCluster) createDatabase(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("connect to the cluster: %w", err)
 	}
-	defer conn.Close(context.WithoutCancel(ctx))
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	if _, err := conn.Exec(ctx, `create database `+repackDatabase); err != nil {
 		return "", fmt.Errorf("make the scratch database: %w", err)
 	}
@@ -365,23 +371,23 @@ func (c *repackCluster) createDatabase(ctx context.Context) (string, error) {
 func (c *repackCluster) stop(errOut io.Writer) {
 	if c.server != nil {
 		if err := c.server.Process.Signal(os.Interrupt); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			fmt.Fprintf(errOut, "versions-repack-check: send the cluster's server SIGINT: %v\n", err)
+			repackSay(errOut, "versions-repack-check: send the cluster's server SIGINT: %v\n", err)
 		}
 		select {
 		case <-c.exited:
 		case <-time.After(time.Minute):
-			fmt.Fprintln(errOut, "versions-repack-check: the cluster's server did not exit within a minute of SIGINT; killing it")
+			repackSay(errOut, "versions-repack-check: the cluster's server did not exit within a minute of SIGINT; killing it\n")
 			_ = c.server.Process.Kill()
 			<-c.exited
 		}
 	}
 	if c.socket != "" {
 		if err := os.RemoveAll(c.socket); err != nil {
-			fmt.Fprintf(errOut, "versions-repack-check: delete the socket's directory: %v\n", err)
+			repackSay(errOut, "versions-repack-check: delete the socket's directory: %v\n", err)
 		}
 	}
 	if err := os.RemoveAll(c.dir); err != nil {
-		fmt.Fprintf(errOut, "versions-repack-check: delete the cluster's directory %s: %v\n", c.dir, err)
+		repackSay(errOut, "versions-repack-check: delete the cluster's directory %s: %v\n", c.dir, err)
 	}
 	if c.lock != nil {
 		_ = c.lock.Close()
@@ -407,10 +413,10 @@ func removeDeadRepackRuns(out, errOut io.Writer) {
 		}
 		err := errors.Join(os.RemoveAll(filepath.Join(repackSocketBase, repackSocketPrefix+suffix)), os.RemoveAll(dir))
 		if err != nil {
-			fmt.Fprintf(errOut, "versions-repack-check: delete an earlier run's directory %s: %v\n", dir, err)
+			repackSay(errOut, "versions-repack-check: delete an earlier run's directory %s: %v\n", dir, err)
 			continue
 		}
-		fmt.Fprintf(out, "versions-repack-check: deleted an earlier run's directory %s, whose server is gone\n", dir)
+		repackSay(out, "versions-repack-check: deleted an earlier run's directory %s, whose server is gone\n", dir)
 	}
 }
 
@@ -422,7 +428,7 @@ func repackRunGone(dir string) bool {
 	if err != nil {
 		return false
 	}
-	defer lock.Close()
+	defer func() { _ = lock.Close() }()
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return false
 	}

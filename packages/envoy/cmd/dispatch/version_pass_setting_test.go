@@ -155,9 +155,9 @@ func heartbeatEarlierProcess(t *testing.T, database *store.Store) string {
 //   - with a live process of an earlier build in the registry, heartbeating each second: the pass
 //     logs that it waits for that process, naming its instance, and for fifteen intervals after
 //     that writes no delta row of a document written while it waits.
+//
+//nolint:paralleltest // two cases hold a quiet window, which the parallel tests' load could stretch past a pass that ran anyway, and so pass with the defect present.
 func TestTheVersionPassSettingStartsOrDefersTheLoop(t *testing.T) {
-	// Not parallel: two cases hold a quiet window, which the parallel tests' load could stretch past
-	// a pass that ran anyway, and so pass with the defect present.
 	env := func(pass string) map[string]string {
 		return map[string]string{"DISPATCH_VERSION_PASS": pass, "DISPATCH_TEST_VERSION_PASS_INTERVAL": versionPassInterval.String()}
 	}
