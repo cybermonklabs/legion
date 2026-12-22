@@ -57,8 +57,8 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 ## Conventions
 
-- This repository is public: no name of the private infrastructure it deploys into (a private internal host, an account id, IAM role, token audience, secret-store id, bucket or alert channel) goes in a file, a path, a commit or a pull request.
-  Use placeholders (`<name>.internal.example`, `example/<service>/<name>`), and make a value a live script needs a required input.
+- This repository is public: no name of the private infrastructure it deploys into (an account id, IAM role, secret-store id, bucket or alert channel) goes in a file, a path, a commit or a pull request.
+  Use placeholders (`example/<service>/<name>`), and make a value a live script needs a required input.
 
 - A comment says why, and only where the code cannot show it:
   it never restates the code, narrates the change, records history or an incident, quotes a Dispatch issue or leaves a TODO.

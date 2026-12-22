@@ -227,8 +227,9 @@ func TestBuildSearchIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) 
 // defect and the README section of the repack that rebuilds every index over a rewritten heap; and
 // it logs none for an index that is not bm25, nor for any index built over an empty table.
 // Control: the same build over the empty table, first, logs no such line.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the build's lines.
 func TestABM25IndexBuiltOverRowsLogsTheRepackItNeeds(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the build's lines.
 	ctx := context.Background()
 	empty := withoutSearchIndexes(t)
 	records := &logtest.Recorder{}
@@ -651,8 +652,9 @@ func TestASecondSearchIndexBuildFindsTheKeyHeldWhileAnEndedBuildRunsOn(t *testin
 // Control: a buildOutlivingContext that hijacks the connection at any end of ctx, without waiting
 // for the statement to be sent, logs that line here for a build that never began, and answers the
 // context's end alone.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read that the build logs no searchIndexBuildOutlivedLine.
 func TestASearchIndexBuildStoppedBeforeItsStatementIsSentLeavesNothingRunning(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read that the build logs no searchIndexBuildOutlivedLine.
 	ctx := context.Background()
 	store := openTestStore(t)
 	slow := slowSearchIndex(t, store, false)
@@ -711,8 +713,9 @@ func TestASearchIndexBuildStoppedBeforeItsStatementIsSentLeavesNothingRunning(t 
 // and skips it. The index is slowBM25SearchIndex's, a bm25 index over rows whose build takes about
 // 3 s; the test ends the call's context mid-build (endSlowBuildInMidway) and waits for the backend
 // to finish the index.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the build's lines.
 func TestAnOutlivedBM25BuildOverRowsLogsTheRepackItNeeds(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the build's lines.
 	store := openTestStore(t)
 	slow := slowBM25SearchIndex(t, store)
 	records := &logtest.Recorder{}
@@ -762,8 +765,9 @@ func slowBM25SearchIndex(t *testing.T, store *Store) SearchIndex {
 // once its connection is closed and the catalog, read on a connection of the pool, holds the index
 // not valid; the index is left INVALID for the next build. Control: a buildOutlivingContext that
 // drops the outlived build's error logs no such line.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the build's lines.
 func TestASearchIndexBuildThatRunsOnAndFailsLogsItsError(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the build's lines.
 	store := openTestStore(t)
 	failing := slowSearchIndex(t, store, true)
 	records := &logtest.Recorder{}
@@ -826,8 +830,9 @@ func (closeAfterBuild) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data p
 // sessions close their network connection once the slow index's build has succeeded
 // (closeAfterBuild), so the restore that follows it fails. Control: a logOutlivedBuildEnd that logs
 // searchIndexOutlivedBuildFailedLine for every error logs it here, over a valid index.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the build's lines.
 func TestAnOutlivedSearchIndexBuildThatBuiltItsIndexAndThenFailedSaysSo(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the build's lines.
 	store := openTestStore(t)
 	slow := slowSearchIndex(t, store, false)
 	breaking := storeWithPool(t, store.Pool.Config().ConnString(), func(config *pgxpool.Config) {
@@ -1079,8 +1084,9 @@ func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.
 // names on the database killedBuildChildEnv names, for
 // TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid, which kills this process while
 // the build waits; it skips where killedBuildChildEnv is unset.
+//
+//nolint:paralleltest // it runs only as the child process TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid starts with -test.run naming this test alone, and kills.
 func TestASearchIndexBuildInAProcessThatIsKilledChild(t *testing.T) {
-	// Not parallel: it runs only as the child process TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid starts with -test.run naming this test alone, and kills.
 	databaseURL := os.Getenv(killedBuildChildEnv)
 	if databaseURL == "" {
 		t.Skip("runs only as the child of TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid")
