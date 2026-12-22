@@ -648,6 +648,7 @@ y_launch_at=$(date -u +%s)
 plan_z=$(plan_of "$(task_block z-old 'Reply with one line that says TASK-RECEIVED z-old, and call no tool.')" "$(task_block z-join 'Join.' z-old)")
 create_issue "single-node older plugin" "$plan_z"
 issue_z=$opened_key
+note "issue $issue_z holds z-old, the older-plugin agent, alone: B2's boot step gives an older plugin's worker its task as a start row, which needs the issue's admission slot, so a worker of an issue released for another agent's wait (as y-wait's wait releases $issue_y) waits for that slot by design; Z holds its slot"
 pin_old="{issue:\"$issue_z\",plan_task:\"z-old\",pi_legion:\"@sjawhar/pi-legion@$older_legion_version\",pi_envoy:\"@sjawhar/pi-envoy@$older_envoy_version\",contract:$(contract_of older),omp_profile:\"older\"}"
 write_faults "{drop_first_task:[$drops_y,{issue:\"$issue_z\",plan_task:\"z-old\"}],plugin_pins:[$pin_silent,$pin_noask,$pin_old]}"
 register_plan_and_gate
