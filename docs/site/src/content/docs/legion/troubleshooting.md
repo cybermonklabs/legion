@@ -1605,6 +1605,14 @@ workflow start is queued for it: that start waits for the same resume. One whose
 `unknown` is listed only while no start is queued for it, since the next phase start or
 re-admission resumes it as before.
 
+## A pull request merged but its task still waits
+
+The daemon may miss GitHub's close delivery.
+A report from the merger or a push to the pull request's base branch makes the daemon read GitHub and record the merge.
+If neither arrives, the controller's existing tick lists overdue merge tasks in `stalledMerges`, including a recorded-open pull request that holds the merge.
+The controller asks the merger to check that pull request on GitHub.
+The list comes from the daemon's record, so a listed pull request is not proof that it is still open on GitHub.
+
 ## A worker that stopped taking turns
 
 The issue stands in its phase, its worker does nothing, and the daemon's record of it reads like a healthy one.
