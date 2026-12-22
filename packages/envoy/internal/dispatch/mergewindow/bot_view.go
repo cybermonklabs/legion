@@ -42,7 +42,8 @@ type BotFacts struct {
 	// failure, a conflict or a stale stack (mergebotstore.ExcludedHeads).
 	Excluded []HeadRef
 	// Revisions is, by number, each open pull request's revision of the facts of R1 at its head
-	// that only Dispatch holds: its issue's results and its design gate.
+	// that only Dispatch holds: its issue's results, its design gate, and the open heads the gate
+	// places for its issue by explicit claims.
 	Revisions map[int]string
 	// Unread names why the facts could not be read, "" where they were.
 	Unread string
@@ -76,16 +77,15 @@ func approvalEvidence(checkMode bool, p PullRequest) bool {
 	return len(p.Approvals) > 0 || slices.Contains(p.Unread, UnreadReviews)
 }
 
-// botTakes asks the merge bot whether it would take each pull request of w that may hold others by
-// rank (window.mayHoldByRank), takesAtOnce at a time, by number; nil where s has no bot facts, or
-// facts not read, since no pull request then holds by rank.
+// botTakes asks the merge bot whether it would take each pull request that may lend a rank or
+// hold by rank (window.maySetRank), takesAtOnce at a time, by number.
 func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int]BotTake {
 	if e.Bot == nil || s.Bot == nil || s.Bot.Unread != "" {
 		return nil
 	}
 	var asked []int
 	for i := range w.prs {
-		if w.mayHoldByRank(i) {
+		if w.maySetRank(i) {
 			asked = append(asked, i)
 		}
 	}

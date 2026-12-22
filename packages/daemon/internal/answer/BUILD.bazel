@@ -47,6 +47,8 @@ go_test(
         "rig_test.go",
         "tools_test.go",
     ],
+    # Bound the number of independent fixtures that can start Oh My Pi at once.
+    args = ["-test.parallel=4"],  # keep
     deadline = 900,  # keep
     embed = [":answer"],
     # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes, and
@@ -59,7 +61,14 @@ go_test(
     # The pinned Oh My Pi opens the session database with Bun's SQL client, which refuses the
     # postgres service's one-iteration SCRAM verifier, so the server is postgres_bun's.
     services = ["postgres_bun"],
-    tags = ["x86_64"],  # keep
+    # On a four-CPU x86-64 build pod, the uncached test and its PostgreSQL server used 2.65 CPUs
+    # at the 95th percentile of ten-second windows. The cgroup's working set (memory.current
+    # less inactive_file, sampled each second) grew by 1,383 MB. Reserve three CPUs and 1,550 MB.
+    tags = [
+        "cpu:3",
+        "resources:memory:1550",
+        "x86_64",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",

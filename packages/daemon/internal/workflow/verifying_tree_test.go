@@ -14,10 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The workflow's half of the rules beneath a merged issue (D10 of the done-by-checks plan): a
-// child held under its root starts at the root's merge, a child in verifying holds the close and
-// not the sign-off, a filed child in backlog holds the close, and a next change in a closed tree
-// is not adopted.
+// A child can start before its root merges, but its work still holds the root's close.
 
 // lineOffersASlot says whether the waiting line offers key one of the project's slots, read as
 // an admission pass reads it (record.ReadLineFacts, record.Waiting).
@@ -51,24 +48,15 @@ func (r *waitRig) beneath(key string) []string {
 	return keys
 }
 
-// A child held at admitted under its root in merging starts at the root's merge: a root in
-// verifying is not accepted (record.Accepted), so the hold ends, the line offers the child a
-// slot, and the root's close waits for it. Before the merge the hold stands and the root's own
-// wait leaves the child out, which is what keeps the two from deadlocking.
-func TestAHeldChildStartsAtItsRootsMerge(t *testing.T) {
+func TestAMergedRootWaitsForAChildThatWasReadyBeforeItsMerge(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Merging, "retro")
 	rig.seedChild(waitChild, phase.Admitted, "todo")
 	seedGate(t, rig.pool, record.DesignGate{Issue: waitRoot, ArtifactID: "spec-208", LatestVersion: 1, ApprovedVersion: new(1)})
 
-	root, child := rig.issue(waitRoot), rig.issue(waitChild)
-	members := []record.Issue{root, child}
-	if !record.HeldUnderAccepted(child, recordsByKey(members)) {
-		t.Fatalf("%s is not held under %s in merging: this case is the hold the merge ends", waitChild, waitRoot)
-	}
-	if lineOffersASlot(t, rig, waitChild) {
-		t.Fatalf("the line offers %s a slot while %s is merging, want it held", waitChild, waitRoot)
+	if !lineOffersASlot(t, rig, waitChild) {
+		t.Fatalf("the line offers %s no slot before %s merges", waitChild, waitRoot)
 	}
 
 	rig.mergeRoot()
@@ -83,15 +71,6 @@ func TestAHeldChildStartsAtItsRootsMerge(t *testing.T) {
 	if got := rig.beneath(waitRoot); !slices.Equal(got, []string{waitChild}) {
 		t.Fatalf("the stored wait's issues beneath %s = %v, want %s", waitRoot, got, waitChild)
 	}
-}
-
-// recordsByKey indexes members by key, as the acceptance rules walk the chain over.
-func recordsByKey(members []record.Issue) map[string]record.Issue {
-	byKey := make(map[string]record.Issue, len(members))
-	for _, member := range members {
-		byKey[member.Key] = member
-	}
-	return byKey
 }
 
 // A child whose own close waits in verifying holds its parent's close and not its sign-off: the

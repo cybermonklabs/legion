@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+  internal/daemon's `daemon_test` and `daemon_group3_test` to `daemon_group5_test` run four
+  tests at a time, `TestMain`'s `daemonTestParallelism`, as the package's other targets do,
+  in place of the eight their Bazel targets passed; `deal_test_groups.py` models a parallel test
+  at a quarter of its slot seconds.
+time: 2026-12-18T22:57:25Z
+custom:
+    Issue: INFRA-7828

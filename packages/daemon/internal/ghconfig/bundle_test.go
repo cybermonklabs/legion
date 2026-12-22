@@ -405,7 +405,7 @@ func entryNames(t *testing.T, dir string) []string {
 // renames.txt: … is a symlink"); without the cleaning's, that row's cleaning is refused ("… is a
 // symlink"), and the stray file outlives the write. The fifo carries a held reader
 // (testfifo.Plant), which must see no open of it for writing, and the second write's answer is
-// waited for with no span of its own (testwait.Receive).
+// waited for with testwait.Receive.
 func TestWriteBundleCleansARootReachedThroughALink(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -602,9 +602,8 @@ func TestWriteBundleRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 // and has the file a link names truncated.
 //
 // No clock decides the row. The fifo carries a held reader (testfifo.Plant), so a write's open of
-// it returns at once and is shown to that reader, and WriteBundle's answer is waited for with no
-// span of its own (testwait.Receive), so a wait in an open fails by name before the test binary's
-// deadline.
+// it returns at once and is shown to that reader, and WriteBundle's answer is waited for with
+// testwait.Receive, so a wait in an open fails by name before the test binary's deadline.
 func TestWriteBundleReplacesAFifoOrALinkAtEachFileItWrites(t *testing.T) {
 	bundle := twoOwnerBundle("ghs_acme_write")
 	bundle.Pairs = []ghrepo.Rename{ghrepo.MustRename("sjawhar/legion", "CyberMonkLabs/legion")}

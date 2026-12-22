@@ -41,6 +41,7 @@ go_test(
         "pod_session_test.go",
         "refresh_sweep_test.go",
         "result_grants_test.go",
+        "session_actor_test.go",
         "store_test.go",
     ],
     # After its tests pass, the database-skip count over this run's log.

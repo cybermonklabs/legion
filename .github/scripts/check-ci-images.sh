@@ -205,7 +205,7 @@
 #      tree's recipe like any other. The base is the commit LEGION_BASE_SHA names, which
 #      //.github/scripts:check_ci_images_package reads through @ci_images_base and names in
 #      CI_IMAGES_BASE_STATE; a run with none admits no row at a base digest.
-#  12. a `tar` stage of packages/daemon/docker/worker.Dockerfile whose FROM names any image but
+#  13. a `tar` stage of packages/daemon/docker/worker.Dockerfile whose FROM names any image but
 #      the digest of the row built from .github/tar-build/tar-build.Dockerfile. Production's
 #      worker image copies its /usr/bin/tar from that stage, and that row alone is built and
 #      attested on main alone; rule 6 accepts a FROM on any row's digest, so without this rule a
@@ -514,6 +514,8 @@ REACH = (
     # test-x86_64 leg of ci.yaml and release-envoy-listener.yaml releases.
     "packages/envoy/docker/merge-window.Dockerfile",
     "packages/envoy/infra/host/heldportwrapper/Dockerfile",
+    # The front-door Tailscale image, which .github/workflows/frontdoor-tailscale-image.yaml builds.
+    "packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile",
     "packages/daemon/docker/worker.Dockerfile",
     "packages/envoy/internal/testnats/nats.go",
     "packages/envoy/internal/testpg/testpg.go",
@@ -812,7 +814,7 @@ def verdict(what: str, summary: str) -> None:
     raise SystemExit(0)
 
 
-# ---------------------------------------------------------------- rules 9 and 10: the package
+# ---------------------------------------------------------------- rules 9, 10: the package
 class PackageRead(NamedTuple):
     """What this mode read about one row's digest. `status` is the HTTP status of the manifest
     HEAD rule 9 reads, and `unread`, where no try of that HEAD got an answer from ghcr.io, says
@@ -1916,8 +1918,8 @@ if MODE == PACKAGE:
                     f"runs, in this change's run, after the merge, on a schedule or by hand. Name a "
                     f"digest the package holds, such as a row's of {CI_IMAGES}."
                 )
-    # Hold the entire path from the main-only tar builder to the installed binary, including
-    # the intermediate stage that checks it on this runner's kernel.
+    # Rule 13: hold the entire path from the main-only tar builder to the installed binary,
+    # including the intermediate stage that checks it on this runner's kernel.
     tar_digests = {
         row.digest for row in readable
         if row.kind == BUILT and Path(row.source).as_posix() == TAR_BUILD
