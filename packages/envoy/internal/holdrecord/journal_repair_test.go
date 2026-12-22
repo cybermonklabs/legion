@@ -151,8 +151,8 @@ func repairRows(t *testing.T) {
 	}
 	liveHold := func(t *testing.T, c *holdrecord.Client, holdID string) holdrecord.Row {
 		t.Helper()
-		held := hold(t, c, holdID, holdrecord.WorkflowBucketsCreate, nil)
-		if _, err := c.Admit(ctx, holdID, cmd("buckets create"), nil); err != nil {
+		held := hold(t, c, holdID, holdrecord.WorkflowBucketsRestore, nil)
+		if _, err := c.Admit(ctx, holdID, cmd("buckets restore"), nil); err != nil {
 			t.Fatal(err)
 		}
 		return held
@@ -161,7 +161,7 @@ func repairRows(t *testing.T) {
 	t.Run("B5: the live hold's own released entry from another history, put back mid-hold: the released restore is refused", func(t *testing.T) {
 		// Claude's round-9 probe B5: a point-in-time restore taken while h-live was prepared, whose
 		// first history released it an hour before the second history held it again. The put-back
-		// released entry names h-live, but its journal shows buckets create's intent pending, so
+		// released entry names h-live, but its journal shows buckets restore's intent pending, so
 		// that entry did not end it. Fails while a verified released entry ends a hold before its
 		// journal is read, as at e481b26500: released is stored, and both replicas read it.
 		r := newRig(t)
@@ -173,12 +173,12 @@ func repairRows(t *testing.T) {
 		fresh := r.client(t)
 		got := restoreRefusal(t, fresh, restoreGen(t, fresh), natsgrant.OperatorPhaseReleased, "")
 		latest := fmt.Sprintf("released at gen %d with hold id %q", held.Gen+1, "h-live")
-		if !refusedWith(got, http.StatusBadRequest, "bad_transition", "hold h-live's journal", "buckets create's intent pending", latest, "an entry from another history put back above a live hold", handRepair) {
+		if !refusedWith(got, http.StatusBadRequest, "bad_transition", "hold h-live's journal", "buckets restore's intent pending", latest, "an entry from another history put back above a live hold", handRepair) {
 			t.Errorf("the released restore answered %s; want 400 bad_transition naming h-live's journal, its pending intent, the latest entry (%s) and the hand repair", refusalText(got), latest)
 		}
 		if gen, phase := stored(t, r); gen != 0 {
 			p, known := r.HoldView(true).State(ctx)
-			t.Errorf("the table holds %s at gen %d while h-live's journal shows buckets create's intent pending; the replica that never restarted reads %q, known %v", phase, gen, p, known)
+			t.Errorf("the table holds %s at gen %d while h-live's journal shows buckets restore's intent pending; the replica that never restarted reads %q, known %v", phase, gen, p, known)
 		}
 	})
 
@@ -217,7 +217,7 @@ func repairRows(t *testing.T) {
 		// e481b26500: RestoreRow of held reads the journal first and refuses a hold with none.
 		r := newRig(t)
 		c := r.client(t)
-		hold(t, c, "h-live", holdrecord.WorkflowBucketsCreate, nil)
+		hold(t, c, "h-live", holdrecord.WorkflowBucketsRestore, nil)
 		exec(t, r, `delete from nats_hold_records where hold_id = 'h-live' and kind = 'done'`)
 		exec(t, r, `delete from nats_hold`)
 		r.Restart()
@@ -248,8 +248,8 @@ func repairRows(t *testing.T) {
 		}
 		r := newRig(t)
 		c := r.client(t)
-		held := hold(t, c, "h-1", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-1", cmd("buckets create"), nil, nil)
+		held := hold(t, c, "h-1", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-1", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-1")
 		leaked, leakedKey, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {

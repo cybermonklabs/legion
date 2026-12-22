@@ -98,8 +98,8 @@ func endedHoldRows(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
 		cutRelease(t, c, "h-cut-release")
-		hold(t, c, "h-next", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-next", cmd("buckets create"), nil, nil)
+		hold(t, c, "h-next", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-next", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-next")
 		if _, err := r.Pool.Exec(ctx, `delete from nats_hold`); err != nil {
 			t.Fatal(err)
@@ -118,8 +118,8 @@ func endedHoldRows(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
 		released := cutRelease(t, c, "h-cut-unlogged")
-		hold(t, c, "h-later", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-later", cmd("buckets create"), nil, nil)
+		hold(t, c, "h-later", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-later", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-later")
 		if _, err := r.Pool.Exec(ctx, `delete from nats_hold_log where gen = $1`, int64(released.Gen)); err != nil {
 			t.Fatal(err)
@@ -226,8 +226,8 @@ func endedHoldRows(t *testing.T) {
 		// other than the named hold's is skipped when it does not verify: released is stored.
 		r := newRig(t)
 		c := r.client(t)
-		hold(t, c, "h-real", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-real", cmd("buckets create"), nil, nil)
+		hold(t, c, "h-real", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-real", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-real")
 		if _, err := r.Pool.Exec(ctx, `insert into nats_hold_records (hold_id, kind, key, value, gen, written_at, sig)
 			select 'h-ghost', kind, key, value, gen, written_at, 'forged' from nats_hold_records where hold_id = 'h-real' and kind = 'done'`); err != nil {
@@ -259,7 +259,7 @@ func endedHoldRows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := c.StartJournal(ctx, holdID, holdrecord.WorkflowBucketsCreate, nil); err != nil {
+		if err := c.StartJournal(ctx, holdID, holdrecord.WorkflowBucketsRestore, nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := c.Admit(ctx, holdID, cmd(holdrecord.CommandSet), nil); err != nil {
@@ -275,7 +275,7 @@ func endedHoldRows(t *testing.T) {
 		if _, err := c.PutRecord(ctx, holdID, "cohort", "cohort", 0, json.RawMessage(`{"raised":["a"]}`)); err != nil {
 			t.Fatal(err)
 		}
-		run(t, c, holdID, cmd("buckets create"), nil, nil)
+		run(t, c, holdID, cmd("buckets restore"), nil, nil)
 		release(t, c, holdID)
 		putJournalBack(t, r, holdID, inPrepare)
 		var refusal *holdrecord.RouteError
