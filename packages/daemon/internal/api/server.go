@@ -366,6 +366,8 @@ type Options struct {
 	// ahead of Handlers. Nil, a server built with no workflow, applies the completion through
 	// Handlers alone.
 	Completions workflowcore.CompletionRunner
+	// SubWorkflowMilestone reads the current report inputs under the route's snapshot.
+	SubWorkflowMilestone func(ctx context.Context, tx pgx.Tx, child string) (record.SubWorkflowMilestone, error)
 	// IssueLocks is the daemon's one coordination of the writers of an issue's Dispatch status
 	// (issuelock.Locks), which the outbox's status rows and the status repair share: sign_off and
 	// close_root hold their issue's lock from their read of Dispatch until their fact commits and
@@ -541,6 +543,8 @@ type server struct {
 	acceptance AcceptanceJudge
 	// completions is Options.Completions, nil for a server built with no workflow.
 	completions workflowcore.CompletionRunner
+	// subWorkflowMilestone is Options.SubWorkflowMilestone.
+	subWorkflowMilestone func(context.Context, pgx.Tx, string) (record.SubWorkflowMilestone, error)
 	// issueLocks is Options.IssueLocks, or a set of the server's own where none was given.
 	issueLocks *issuelock.Locks
 	// reviewSubmissions serializes all submissions to one repository and pull request. Requests
@@ -657,6 +661,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		acceptanceRetryWait:      cmp.Or(opts.AcceptanceRetryWait, time.Second),
 		acceptance:               opts.Acceptance,
 		completions:              opts.Completions,
+		subWorkflowMilestone:     opts.SubWorkflowMilestone,
 		issueLocks:               cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:                    opts.Pause,
 		p0BoundConfigured:        opts.P0BoundConfigured,

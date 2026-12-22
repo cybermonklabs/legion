@@ -5233,8 +5233,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// is finished rather than acted on however late it arrives (see "suspend" below). A claim
 		// this row created has no older stop to fence, and recording it here rather than only for
 		// a claim that already existed keeps one rule instead of a special case.
+		// Use the claim store's pool so its start marker joins the transaction that
+		// checked the pending binding.
+		startPool := r.pool
+		if claims := r.supervisor.store; claims != nil {
+			startPool = claims.Pool()
+		}
 		var started bool
-		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.Transact(ctx, startPool, func(ctx context.Context, tx pgx.Tx) error {
 			allowed, err := r.subWorkflowStartFence(ctx, tx, issue.Key)
 			if err != nil || !allowed {
 				return err

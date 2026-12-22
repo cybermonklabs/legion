@@ -51,6 +51,9 @@ func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.
 		Handlers: []intake.Handler{engine, facts}, Completions: h.completions, Dispatch: h.handoffs, Deployment: cfg.Deployment,
 		Acceptance: engine, AcceptanceRetryWait: time.Millisecond,
 		Tokens: handoffTokens{}, GitHubAPI: github.url, Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
+		SubWorkflowMilestone: func(ctx context.Context, tx pgx.Tx, child string) (record.SubWorkflowMilestone, error) {
+			return workflow.SubWorkflowMilestone(ctx, tx, records, child)
+		},
 	}).Handler
 	return h, engine, facts
 }
