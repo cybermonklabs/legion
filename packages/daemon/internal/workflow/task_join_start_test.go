@@ -176,7 +176,7 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 			t.Fatalf("the implementer's starts of %s after d's join = %+v, want d's one", root.Key, starts)
 		}
 	})
-	t.Run("a start again waits for its join, and its step is told why and moves back", func(t *testing.T) {
+	t.Run("a restart of a task with needs waits at no act, and its first start waits for its join", func(t *testing.T) {
 		t.Parallel()
 		// z, needing a, c and x and never started, is each version's one task that no task needs,
 		// as intake requires (record.HoldPlanSinks).
@@ -186,15 +186,17 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 		seedTasks(t, pool, root.Key, root.Generation,
 			planTask{id: "a", steps: []string{"reviewer:a"}, agents: []claim.Agent{"rev-a"}, state: record.TaskRunning, place: stepPlace(1)},
-			planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"implementer:c", "tester:c"}, agents: []claim.Agent{"impl-c", "impl-c"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "x", steps: []string{"tester:x"}, agents: []claim.Agent{"test-x"}, state: record.TaskDone, place: stepPlace(1)},
 			planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "c", "x"}, state: record.TaskWaiting})
 		seedTaskBranch(t, pool, root.Key, "a", "legion/"+root.Key)
 		seedTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
 		stopTasks(t, pool, root.Key, root.Generation, "c")
 
+		// c's own tester attests it, so the version's change of c's text is no change of a task no
+		// step attests (plan.UnattestedSince).
 		mustTake(t, "version 2", applyFactsRaw(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
-			roleBlock("a", "reviewer", ""), roleBlock("c", "implementer", " Again.", "x"), roleBlock("x", "tester", ""),
+			roleBlock("a", "reviewer", ""), keyed(t, "c", " Again.", []string{"implementer:c", "tester:c"}, "x"), roleBlock("x", "tester", ""),
 			roleBlock("z", "reviewer", "", "a", "c", "x"))))
 
 		if rows := joinRowsOf(t, pool, root.Key); !slices.Equal(rows, []string{"c at 1"}) {
@@ -209,8 +211,10 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 
 		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitNone)
 		run := entryOf(t, pool, root.Key, claim.RoleImplementer)
-		if run.Ref.Place() != stepPlace(1).StepPlace("c") || run.Entry.Entry == 0 || !run.Entry.MovedBack {
-			t.Fatalf("the implementer's run after c's join is %+v, want c's first step with an entry raised as a move back: the start again asks for the work again", run)
+		c := tasksOf(t, pool, engine, root.Key)["c"]
+		if run.Ref.Place() != stepPlace(1).StepPlace("c") || run.Entry.Entry == 0 || run.Entry.MovedBack || c.Counts.Pass != 1 {
+			t.Fatalf("the implementer's run after c's join is %+v with c's pass %d, want c's first step with an entry raised as a first start "+
+				"and pass 1: a restart whose task needs a task waits at no act, and the workflow core's selection starts it as a waiting task", run, c.Counts.Pass)
 		}
 		if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 1 {
 			t.Fatalf("the implementer's starts of %s after c's join = %+v, want c's one", root.Key, starts)

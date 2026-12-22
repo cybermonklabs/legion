@@ -1174,11 +1174,13 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 }
 
 // markMerged is the only write that makes a record merged. It discards the record's conflict
-// evidence because a completed merge has nothing left to block or confirm.
+// evidence, and the notice that tells of it, because a completed merge has nothing left to block,
+// confirm or tell.
 func markMerged(pr *record.PullRequest, fact intake.PullRequestMerged) {
 	pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
-	pr.ConflictingHead, pr.ConflictRead = "", nil
+	pr.ConflictingHead, pr.ConflictRead, pr.ConflictNotice = "", nil, nil
 }
+
 // basePullRequestRow is the own pull request of issue key on its branch under repo, open, merged
 // or closed.
 func (e *Engine) basePullRequestRow(ctx context.Context, tx pgx.Tx, repo, key, branch string) (*record.PullRequest, error) {
@@ -1867,6 +1869,7 @@ func (e *Engine) reopenLeftRow(ctx context.Context, tx pgx.Tx, fact intake.PullR
 		"issue", left.Issue, "issueRepo", issue.Repo, "pullRequest", prName(left.Repo, left.Number))
 	return nil
 }
+
 // earlierRunChange applies to pr, a pull request whose merge or close (what: "merged" or "closed")
 // GitHub made at made, the rule of a pull request that GitHub merged or closed before the run of
 // its issue began, which is no part of that run (dispatch://INFRA-5910 D6, decision

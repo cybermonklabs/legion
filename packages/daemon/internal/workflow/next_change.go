@@ -690,15 +690,17 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return issue, &record.WaitChangeEnd{Generation: carried, PullRequest: number, At: at}, nil
 }
 
-// mergedEntry writes the stored issue held by s, the task that merges, as its merge leaves it
-// entering verifying: the change it merged ended (changeMerged), at GitHub's merged_at where the
-// snapshot holds it and at now otherwise, and whether the merger's completion of the generation
-// that merged is still owed (Issue.MergerCompletionOwed): the merger was started on its step, the
-// merge of s's task (an entry's task stands on its run, read on s's walk, entryRunOn), and its
-// completion has not landed, and with the check an earlier run of the issue left open closed,
-// replaced by this merge (closeEarlierCheck). Both entries into verifying from a merge take it, the
-// table's (enterVerifying) and a lingering tree's (closeMerged). It answers the change's end
-// (changeMerged), nil where the merge ended no open change.
+// mergedEntry writes the stored issue held by s, the task that merged, as its merge leaves it: the
+// change it merged ended (changeMerged), at GitHub's merged_at where the snapshot holds it and at now
+// otherwise, and the merger's completion that merge owes, on s's task alone
+// (record.Store.SetMergerOwed, record.PlanTask.MergerOwedEntry): the merger was started on its step,
+// the merge of s's task (an entry's task stands on its run, read on s's walk, entryRunOn), and its
+// completion has not landed. The issue's mark (Issue.MergerCompletionOwed) is whether any task of the
+// generation still owes one, so another task's debt outlasts this merge's. The check an earlier run
+// of the issue left open closes, replaced by this merge (closeEarlierCheck). Both entries into
+// verifying from a merge take it, the table's (enterVerifying) and a lingering tree's
+// (closeMerged). It answers the change's end (changeMerged), nil where the merge ended no open
+// change.
 func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *record.PullRequest, now time.Time) (*record.WaitChangeEnd, error) {
 	issue := s.issue
 	at := issue.Merge.MergedAt
@@ -720,7 +722,13 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 	if err != nil {
 		return nil, err
 	}
-	issue.MergerCompletionOwed = entry.Entry.Task != "" && !merger.Completed()
+	var owes int64
+	if entry.Entry.Task != "" && !merger.Completed() {
+		owes = entry.Entry.Entry
+	}
+	if issue.MergerCompletionOwed, err = e.store.SetMergerOwed(ctx, tx, issue.Key, issue.Generation, s.walk.Task, owes); err != nil {
+		return nil, err
+	}
 	s.issue = issue
 	return ended, nil
 }

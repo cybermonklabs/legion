@@ -96,7 +96,7 @@ type acceptanceFirstForm int
 const (
 	// architectAtAccepting is the acceptance's empty row at accepting, the architect's: the report of
 	// the owner's acceptance (carry.go's acceptanceHandoff), as the move out of any other acceptance
-	// carries it. The owners refused this form for an acceptance-first task.
+	// carries it. The engine never wrote this row for the start after an acceptance-first task.
 	architectAtAccepting acceptanceFirstForm = iota
 	// noRowNoPhase is an empty row of no role and the phase "", the start of a step no step reported
 	// (carry.go's unreported), as the engine wrote this start before the core took the sign-off
@@ -104,10 +104,10 @@ const (
 	noRowNoPhase
 )
 
-// decidedForm is the one form the start carries: the CoreDeletions lane's decision of 22:27Z on the
-// merge of S6 into S4, recorded at INFRA-3570 plan v1592, which keeps S6's order in reportOf and so
-// keeps the empty row of no phase, as the engine wrote it. It is the one place to flip should that
-// decision change; every other form is a case the start must not carry.
+// decidedForm is the one form the start carries: reportOf reads S6's unreported before any report,
+// so the start keeps the empty row of no phase, as the engine wrote it before the core took the
+// sign-off. It is the one place to change should that rule change; every other form is a case the
+// start must not carry.
 const decidedForm = noRowNoPhase
 
 // The owner's sign-off of a task whose first step is the owner's acceptance accepts no step's
@@ -192,7 +192,7 @@ func TestTheStartAfterTheSignOffOfAnAcceptanceFirstTaskCarriesNoRowAndNoPhase(t 
 		row  record.PhaseRow
 		from phase.Phase
 	}{
-		{form: architectAtAccepting, name: "the sign-off's start: the architect's row at accepting, the form the owners refused",
+		{form: architectAtAccepting, name: "the sign-off's start: the architect's row at accepting, a form the engine never wrote there",
 			row: record.PhaseRow{Issue: issueKey, Role: claim.RoleArchitect}, from: phase.Accepting},
 		{form: noRowNoPhase, name: `the sign-off's start: an empty row of phase "", as the engine wrote it`,
 			row: record.PhaseRow{Issue: issueKey}, from: ""},
@@ -205,7 +205,7 @@ func TestTheStartAfterTheSignOffOfAnAcceptanceFirstTaskCarriesNoRowAndNoPhase(t 
 				t.Errorf("the start after the sign-off of an acceptance-first task carries the row %+v and the phase %q; want the row %+v and the phase %q",
 					row, from, f.row, f.from)
 			case !want && carried:
-				t.Errorf("the start after the sign-off of an acceptance-first task carries the row %+v and the phase %q, the form %s, which the owners refused",
+				t.Errorf("the start after the sign-off of an acceptance-first task carries the row %+v and the phase %q, the form %s, which it must not carry",
 					row, from, f.name)
 			}
 		})

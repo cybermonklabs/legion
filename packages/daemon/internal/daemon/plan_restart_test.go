@@ -481,7 +481,9 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 						// finds the first restart's start queued and untaken.
 						r.heldOutbox.hold(r.key, record.OutboxKindSupervise)
 					}
-					restart("first restart", 2, strings.Replace(planOf("implementer"), "#a ", "#"+selection.task+" ", 1), selection.task, selection.pass)
+					// A reviewer attests each restarted task's work. A tester there would leave the retained
+					// task's version 2 the stopped task's `implementer tester`, which changes nothing.
+					restart("first restart", 2, strings.Replace(planOf("implementer", "reviewer"), "#a ", "#"+selection.task+" ", 1), selection.task, selection.pass)
 					implementer := r.worker(claim.RoleImplementer)
 					take := func(what string) {
 						t.Helper()
@@ -520,7 +522,7 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 						if !row.taken && len(implementer.prompts) != 0 {
 							t.Fatalf("the implementer holds %d prompts after the second stop, want the first restart's start never sent", len(implementer.prompts))
 						}
-						restart("second restart", 3, textPlan(selection.again, "implementer", "Make the change the issue asks for, within the retry's budget."),
+						restart("second restart", 3, textPlan(selection.again, "implementer reviewer", "Make the change the issue asks for, within the retry's budget."),
 							selection.again, selection.againPass)
 						take("second restart")
 					} else {
@@ -529,7 +531,8 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 					if child != "" {
 						r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "done"}, http.StatusOK, nil)
 					}
-					r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "the reported retry is fixed", Commit: stepRecordsHead}, phase.Merging)
+					r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "the reported retry is fixed", Commit: stepRecordsHead}, phase.Reviewing)
+					r.runStep("reviewer", answerPass, phase.Merging)
 					// The restart keeps the issue generation, whose retro already reported.
 					if got := r.restartStateOf(r.key).retro; !reflect.DeepEqual(got, before.retro) {
 						t.Fatalf("the fixing work's retro = %+v, want the same completed retro %+v", got, before.retro)

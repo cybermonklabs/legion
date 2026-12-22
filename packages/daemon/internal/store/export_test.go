@@ -5,13 +5,14 @@ package store
 // applied through a version (migrateThrough), one embedded migration applied out of stamp order
 // (applyVersion) and the versions of the migrations that add the saved-start pull-request columns
 // (savedStartPullVersion), the draft columns (PullRequestDraftVersion),
-// plan_tasks.agent_wait_effect, ended_unmerged, verifying_over and start_fresh
-// (coreAgentWaitVersion, endedUnmergedVersion, verifyingOverVersion, startFreshVersion),
-// issue_plans.carried_task_attestations (carriedTaskAttestationsVersion) and the task block
-// identities (AttestationBlockIdentityVersion: plan_tasks.block_id and step_starts.block_id), which
-// this release's run and plan readers name. A test that reads the daemon's state through
-// internal/projection cannot be part of this package, since projection imports internal/api, which
-// imports this package, so such a test is store_test's, and it runs under this package's TestMain.
+// plan_tasks.agent_wait_effect, ended_unmerged, verifying_over, start_fresh, merger_owed_entry and
+// start_after_sign_off (coreAgentWaitVersion, endedUnmergedVersion, verifyingOverVersion,
+// startFreshVersion, taskMergerDebtsVersion), issue_plans.carried_task_attestations
+// (carriedTaskAttestationsVersion) and the task block identities (AttestationBlockIdentityVersion:
+// plan_tasks.block_id and step_starts.block_id), which this release's run and plan readers name. A
+// test that reads the daemon's state through internal/projection cannot be part of this package,
+// since projection imports internal/api, which imports this package, so such a test is store_test's,
+// and it runs under this package's TestMain.
 var (
 	EmptyStore     = emptyStore
 	MigrateThrough = migrateThrough
@@ -25,6 +26,7 @@ const (
 	VerifyingOverVersion           = verifyingOverVersion
 	CarriedTaskAttestationsVersion = carriedTaskAttestationsVersion
 	StartFreshVersion              = startFreshVersion
+	TaskMergerDebtsVersion         = taskMergerDebtsVersion
 )
 
 const PullRequestDraftVersion = 20261212225005
