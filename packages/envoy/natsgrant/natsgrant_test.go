@@ -145,17 +145,8 @@ func withRoomSubjects(dispatch set) set {
 	}
 }
 
-// Every set this package builds is, element for element and in order, the set infra/core built at
-// the merge base, so moving them here rewrites no hub's rendered authorization; the changes since
-// are the listener state, last-seen and merge-state buckets' subjects (withStateBuckets),
-// JetStream's stream names and the known-session bucket's purge (sinceMergeBase), each added to
-// every set built on listenerGrant, the two grants Dispatch gained (withLegionStateDurable,
-// withRoomSubjects), added to the Dispatch set alone, the merge-state purge and the selection
-// bucket, added to the listener's two sets alone, and the creates and updates of streams Host lost
-// (withoutStreamConfiguration). The listener's two sets end their publish list with the selection
-// bucket's reads and writes (withSelectionBucket), which the fresh consumer naming mode needs,
-// while Host, Dispatch, the session's set and the daemon's gain none of them. Every row compares
-// the full list.
+// The fixture pins the order rendered into each hub's authorization, since a change to that text
+// can replace a VM hub. Each intentional difference must be explicit in the expected set.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	var base mergeBase
 	readJSON(t, "testdata/merge-base-grants.json", &base)
@@ -165,9 +156,9 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 			want set
 			got  natsgrant.Permissions
 		}{
-			"Listener":     {withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.Listener[id], id))), natsgrant.Listener(id)},
-			"ListenerHost": {withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.ListenerHost[id], id))), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), natsgrant.Dispatch(id)},
+			"Listener":     {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.Listener[id], id)))), natsgrant.Listener(id)},
+			"ListenerHost": {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.ListenerHost[id], id)))), natsgrant.ListenerHost(id)},
+			"Dispatch":     {withRoomSubjects(withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))), natsgrant.Dispatch(id)},
 			"Host":         {withoutStreamConfiguration(t, withStateBuckets(t, base.Host[id], id)), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
@@ -293,6 +284,20 @@ func withLegionStateDurable(t *testing.T, dispatch set) set {
 	}
 }
 
+// withUnfilteredDeliveryCreate is dispatch, a Dispatch set of the merge-base fixture, with the
+// create of the delivery intake's durable that names no filter right after the one that does: the
+// durable has several filter subjects, and the create of such a consumer names none in its subject.
+func withUnfilteredDeliveryCreate(t *testing.T, dispatch set) set {
+	t.Helper()
+	const filtered = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.>"
+	after := slices.Index(dispatch.Publish, filtered)
+	require.GreaterOrEqual(t, after, 0, "the fixture's Dispatch set holds no %s", filtered)
+	return set{
+		Publish:   slices.Insert(slices.Clone(dispatch.Publish), after+1, strings.TrimSuffix(filtered, ".>")),
+		Subscribe: dispatch.Subscribe,
+	}
+}
+
 // withSelectionBucket is s with the session consumers' selection bucket's calls appended to its
 // publish list, as Listener appends them: the record store's leader read and key writes
 // (KVRecordStore), the two calls consumernames.KVStore makes.
@@ -301,6 +306,28 @@ func withSelectionBucket(s set) set {
 	s.Publish = append(slices.Clone(s.Publish),
 		"$JS.API.STREAM.MSG.GET."+stream,
 		"$KV."+consumernames.SessionBucket+".>",
+	)
+	return s
+}
+
+// withHandOver is s, a listener set, with what a relay's hand-over and the fixed mode's claimed
+// repair need: the consumer pause and reset right after the session consumers' pull
+// (CONSUMER.MSG.NEXT), and the repair claims' four calls on their own bucket appended, as Listener
+// appends them after the selection bucket's: the bucket's info and create, with no update, the
+// leader read and the writes.
+func withHandOver(t *testing.T, s set) set {
+	t.Helper()
+	pull := slices.Index(s.Publish, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*")
+	require.NotEqual(t, -1, pull, "the fixture's listener set holds no session consumers' pull")
+	publish := slices.Insert(slices.Clone(s.Publish), pull+1,
+		"$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.*",
+		"$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.*",
+	)
+	s.Publish = append(publish,
+		"$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
+		"$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
+		"$KV.envoy_consumer_repairs.>",
 	)
 	return s
 }
@@ -825,8 +852,8 @@ func TestOSSVFindConsumersSubscribesOnlyItsOwnInbox(t *testing.T) {
 
 // topologyPublish is the publish list of the topology service's grant for the stores of
 // topology.Declared(), spelled here from each row: JetStream's account info; then, for each store,
-// the info, create and update of its stream by the stream's exact name, a bucket's stream being
-// KV_<bucket>; and, after each store, for each of its declared consumers, the durable's info and
+// the info, create and update by the exact stream name, using KV_ and OBJ_ for buckets;
+// and, after each store, for each declared consumer, the durable's info and
 // create by its exact name, and the create with a filter token after the name, the subject nats.go
 // v1.55.0 sends the create of a consumer of one filter subject on (jsm.go, the create subject with
 // the filter subject).
@@ -836,12 +863,14 @@ func topologyPublish(t *testing.T) []string {
 	for _, store := range topology.Declared() {
 		var stream string
 		switch {
-		case store.Stream != nil && store.Bucket == nil:
+		case store.Stream != nil && store.Bucket == nil && store.Object == nil:
 			stream = store.Stream.Name
-		case store.Bucket != nil && store.Stream == nil:
+		case store.Bucket != nil && store.Stream == nil && store.Object == nil:
 			stream = "KV_" + store.Bucket.Bucket
+		case store.Object != nil && store.Stream == nil && store.Bucket == nil:
+			stream = "OBJ_" + store.Object.Bucket
 		default:
-			require.FailNow(t, "a row of topology.Declared() sets both or neither of Stream and Bucket", "%+v", store)
+			require.FailNow(t, "a declared row must set exactly one kind", "%+v", store)
 		}
 		require.NotEmpty(t, stream, "a row of topology.Declared() names no stream: %+v", store)
 		publish = append(publish, "$JS.API.STREAM.INFO."+stream, "$JS.API.STREAM.CREATE."+stream, "$JS.API.STREAM.UPDATE."+stream)
@@ -877,6 +906,9 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 	require.Equal(t, topologyPublish(t), grant.Publish, "Topology() publish")
 	require.Contains(t, grant.Publish, "$JS.API.STREAM.UPDATE.KV_envoy_listener", "the walk of the table reached no bucket")
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.dispatch-ci-revisions.>", "the walk of the table reached no consumer")
+	require.Contains(t, grant.Publish, "$JS.API.STREAM.CREATE.OBJ_envoy_intake_bodies")
+	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github.>")
+	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack.>")
 	require.Equal(t, []string{"_INBOX_envoy._topology.>"}, grant.Subscribe, "Topology() subscribe")
 	require.Empty(t, grant.PublishDeny, "Topology() publish deny")
 	require.Empty(t, grant.SubscribeDeny, "Topology() subscribe deny")
@@ -897,6 +929,9 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 		"$JS.API.STREAM.PURGE.*",
 		"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.other",
 		"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.other.>",
+		"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.other",
+		"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.other.>",
+		"$JS.API.CONSUMER.CREATE.OBJ_envoy_intake_bodies.>",
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>",
 		"$JS.API.CONSUMER.DELETE.>",
 		"$JS.API.CONSUMER.MSG.NEXT.>",
@@ -974,6 +1009,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"intake receiver", natsgrant.IntakeReceiver(), bus.IntakeReceiverInbox, nil},
 		// The consumer-age job's prefix is under the root from its start.
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
+		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
 		// ClickHouse's reader, Redpanda Connect, takes no inbox prefix (ClickHouse's comment), so it
 		// subscribes nats.go's default root, as the listener does.
 		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
@@ -1082,7 +1118,7 @@ func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 			kept := slices.DeleteFunc(slices.Clone(listener.Publish[1:]), func(entry string) bool {
 				return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || strings.HasPrefix(entry, "$JS.API.DIRECT.GET.") || slices.Contains(state, entry) || entry == mergeStatePurge
 			})
-			require.Len(t, kept, len(listener.Publish)-1-2*(1+len(bus.ListenerBuckets()))-len(bus.ListenerBuckets())-len(state)-1, "Listener(%q) holds every notification topic, the create and update of the stream and of each bucket's stream, each bucket's direct get, the listener state and last-seen buckets' calls and the merge-state purge", id)
+			require.Len(t, kept, len(listener.Publish)-1-2*(1+len(bus.ListenerBuckets()))-len(bus.ListenerBuckets())-len(state)-2, "Listener(%q) holds every notification topic, the create and update of the stream and of each bucket's stream, each bucket's direct get, the listener state and last-seen buckets' calls, the merge-state purge and the repairs bucket's create", id)
 			selection := slices.Index(kept, "$KV.envoy_session_consumers.>")
 			require.NotEqual(t, -1, selection, "Listener(%q) writes every key of the selection bucket", id)
 			kept = slices.Replace(kept, selection, selection+1, "$KV.envoy_session_consumers.*", "$KV.envoy_session_consumers.durable.listener-"+id)
@@ -1384,6 +1420,7 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"Topology()":          natsgrant.Topology(),
 		"ClickHouse()":        natsgrant.ClickHouse(),
 		"ConsumerAge()":       natsgrant.ConsumerAge(),
+		"CaptureRead()":       natsgrant.CaptureRead(),
 		"HoldProbe()":         natsgrant.HoldProbe(),
 		"Operator(released)":  natsgrant.Operator(natsgrant.OperatorPhaseReleased),
 		"Operator(prepare)":   natsgrant.Operator(natsgrant.OperatorPhasePrepare),

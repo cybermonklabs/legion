@@ -17,7 +17,8 @@ instead. A label with no result is named, the sample partial, as the browser row
 The manifest is .github/scripts/ci-targets/targets.py's: run_id, complete, started (the test jobs
 the run's route starts) and legs.<job>.<leg>, each leg with its `labels`. Every job keeps a
 partition entry, an empty leg where the route selected no test of it, so `started` is what says
-which legs run: a named dispatch starts one test job, and the release route test-x86_64 alone.
+which legs run: a named dispatch starts one test job, the release route test-x86_64 alone, and
+every other route all three, a pull request's among them, whose gate says whether they ran (below).
 
 A manifest written before `started` existed cannot say which jobs its route started. Rather than
 read such a run as complete, or refuse every run recorded before this contract, a reader of one
@@ -29,10 +30,12 @@ On a pull request, the gate job (.github/scripts/ci-targets/gate.py) decides bes
 whether the run tests at all, so a selection's `started` names the jobs its route would start, and
 the gate's record, gate.json in the run's ci-gate-<attempt> artifact (GitHub keeps the newest
 attempt's alone, deleting a re-run job's earlier artifacts), says whether they did: the newest
-attempt's governs the legs that ran last, and a run whose gate decided
-anything but `test` started no test job, so its inventory is empty, with the line that says why. A
-download without the ci-gate artifacts reads such a run by its selection alone, and each leg it
-owes is then missing; `gh run download <run> -p 'ci-gate-*'` adds the records.
+attempt's governs the legs that ran last. A run whose gate decided `check` started them, as did
+one whose earlier gate decided `test`; a run whose gate decided anything else started no test job,
+so its inventory is empty, with the line that says why. A draft's run starts no `targets`, so it
+keeps no selection to read. A download without the ci-gate artifacts reads a pull request's run by
+its selection alone, and each leg it owes is then missing; `gh run download <run> -p 'ci-gate-*'`
+adds the records.
 """
 
 import json
@@ -42,11 +45,15 @@ from pathlib import Path
 SELECTION_ARTIFACT = "ci-targets"
 SELECTION_FILE = "selection.json"
 # The pull request's gate record, in the artifact the gate job uploads, one each attempt
-# (<name>-<attempt>), and the decisions it may hold (.github/scripts/ci-targets/gate.py's
-# DECISIONS, the closed set the gate writes). A record of any other decision is unread.
+# (<name>-<attempt>), and the decisions it may hold: .github/scripts/ci-targets/gate.py's
+# DECISIONS, the closed set the gate writes, then the decisions an earlier gate wrote, which a run
+# recorded before it still holds. A record of any other decision is unread.
 GATE_ARTIFACT = "ci-gate"
 GATE_FILE = "gate.json"
-GATE_DECISIONS = ("test", "tested-before", "draft", "stale", "held", "testing-now", "unapproved")
+GATE_DECISIONS = ("check", "draft", "stale", "held", "test", "tested-before", "testing-now", "unapproved")
+# The decisions of a run that started its selection's legs: the gate's `check`, and `test`, the
+# earlier gate's. A run of any other decision started no test job.
+GATE_TESTED = ("check", "test")
 # What a started leg owes: the invocation of its ordinary run, or, for a leg of no test, the
 # record ci-leg.sh writes in its place (.github/scripts/ci-leg.sh).
 ORDINARY_BEP = ("ordinary", "bep.json")
@@ -212,7 +219,7 @@ def gate_decision(directory, run_id):
 
 def legs(directory, run_id, held):
     """([Leg], reason) of every leg the run started: the legs of its `started` jobs, or none where
-    its pull-request gate decided that it tests nothing.
+    its pull-request gate decided that it tests nothing (any decision but GATE_TESTED's).
 
     `held` is the artifact names the run's download holds, read only for a manifest written before
     `started` existed; `reason` is then the one line a reader prints to say how it read the run
@@ -220,7 +227,7 @@ def legs(directory, run_id, held):
     jobs itself."""
     selection = read_selection(directory, run_id)
     decision = gate_decision(directory, run_id)
-    if decision not in (None, "test"):
+    if decision not in (None, *GATE_TESTED):
         return [], f"run {run_id}'s pull-request gate decided {decision}, so it started no test job"
     by_job = selection["legs"]
     started, reason = selection.get("started"), None

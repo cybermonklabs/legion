@@ -5,8 +5,8 @@
 -- on every write of an item's text from then on. That marks nothing already stored: an item
 -- whose windows stopped standing for its blocks before the column existed is marked by no later
 -- write, and the block index's own owed_at does not cover it, so the window arm would pass over
--- it for ever. This marks every such item once, and the predicate it marks by is the arm's own
--- (refs.ItemsOwedWindows, refs/item_blocks.go:1057): the item's windows no longer stand - no
+-- it for ever. This marks every such item once for refs.ItemsOwedWindows
+-- (refs/item_blocks.go), which reads windows_owed_at: the item's windows no longer stand - no
 -- stamp at the state its blocks are in now (embedding_window_states, 20261104010400), or no
 -- window row at all - and the arm would take it, which is an item the block index has reached
 -- (its state row carries the sum of the text it was indexed from) or an item holding a current
@@ -51,6 +51,7 @@
 -- own lock waits are bounded as every migration's are (pgmigrate.LockTimeout): a writer holding
 -- a state row it wants for longer than that fails that attempt, which the runner then makes again.
 -- replaces: 20261107203841_item_block_state_windows_owed_backfill.up.sql sha256:54ad9f94d96bc0788f44b6ea446c52778324510a2cf3123982f84de9dc79fe65
+-- replaces: 20261107203841_item_block_state_windows_owed_backfill.up.sql sha256:ac2db83844209bd7604ef8693a60cb1c0466110ad3e4645918e8d942942b4ea0
 --
 -- This file was edited after it had been applied, which a runner never re-reads (it records a
 -- migration by its version, store.Migrate), so an edit reaches only databases that have not
