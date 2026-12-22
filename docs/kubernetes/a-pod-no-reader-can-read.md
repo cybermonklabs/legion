@@ -205,7 +205,8 @@ That act reads the pod and can proceed by the confirmation if it finds no reader
 Its log line says that a person's confirmation let the act go on, never that the read found nothing.
 The record keeps the newest decision that the confirmation let through (`usedAct`, `usedAt`), even if an older decision is saved after it.
 This records the decision, not the removal of the pod.
-The act can still end without taking the pod, as a teardown does that finds the pod moved, and the suspension of a close can take nothing, so `usedAct` does not show that the pod went: the issue's `podHold` and its pod's uid do.
+The act can still end without taking the pod, as a teardown does that finds the pod moved, and the suspension of a close can take nothing, so `usedAct` does not show that the pod went:
+the issue's `podHold` and its pod's uid do.
 The architect's `workspace-taken` notice of such a round's replacement names the person, the source and the time.
 A confirmation is of one pod: a read or a confirmation of another pod than the one the act is over lets nothing go.
 A start or a turn of a role of the issue after the confirmation ends its authority, since that work can write to the disk.

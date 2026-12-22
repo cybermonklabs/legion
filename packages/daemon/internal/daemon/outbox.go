@@ -8359,15 +8359,19 @@ func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string, 
 // the issue's pod made as made says (podMade), while the decline on record holds the pod (hold,
 // workflow.NoRoleDiskHold's answer). For a read that found work, or for a last read that failed
 // (workflow.IdleHoldUnownedWorkspaceUnread), it says what the read found. For an ordinary start
-// it says what ends the wait. For a pod no path can read, it points to the architect's
-// workspace-no-reader notice (noReaderArchitectSteps) and the full rules (noReaderRules).
+// it says what ends the wait. For a pod no path can read, it points to the workspace-no-reader
+// notice and the full rules. A held check tells the controller where that notice goes.
 func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold workflow.IdleHold, holdCheck bool) string {
 	if hold == workflow.IdleHoldUnownedWorkspaceNoReader {
+		notice := "The workspace-no-reader notice of this pod says what the read found. Follow the steps of that notice."
+		if holdCheck {
+			notice = "The daemon sends the workspace-no-reader notice of this pod to the issue's architect. " +
+				"If the architect cannot receive it, the daemon writes it on the issue. The notice says what the read found and what to do."
+		}
 		return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. "+
 			"No path in the pod can read its workspace, so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. "+
 			"No role runs in the pod, so the daemon keeps the pod and opens no update round for it. "+
-			"The workspace-no-reader notice of this pod says what the read found. Follow the steps of that notice. %s",
-			role, issue, pod, issue, made, noReaderRules)
+			"%s %s", role, issue, pod, issue, made, notice, noReaderRules)
 	}
 	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
 	ends := fmt.Sprintf("Tell a role of %s in this pod to push that work.", issue)

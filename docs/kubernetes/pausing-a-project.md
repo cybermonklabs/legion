@@ -130,7 +130,8 @@ These rules pass over a held pod:
   Neither the owning architect nor the controller can open a round with `replace_pod` over such a pod.
   While the project is paused that request is refused 409 `PROJECT_PAUSED` before the daemon is asked.
   Over such a pod it is refused 409 `POD_HELD_BY_PAUSE` where a claim of the issue records the pod, by its process or a launch that waits on the pod, and 404 `NO_POD` where no claim records it (`openPodUpdateUnderLimits`, `internal/daemon/podupdate.go`, and `postRequestedPodUpdate`, `internal/daemon/podupdate_request.go`).
-  The exception is a launch that the runtime refuses until the pod's round replaces the pod (`AwaitingPodRound`): it keeps its claim launching, which counts as a claim that may run, so a hold kept for it would keep the launch and the round waiting for ever.
+  The exception is a launch that the runtime refuses until the pod's round replaces the pod (`AwaitingPodRound`):
+  it keeps its claim launching, which counts as a claim that may run, so a hold kept for it would keep the launch and the round waiting for ever.
   So a round reads a hold that only such launches need as it reads one that nothing needs (`podHolds.awaited`, `internal/daemon/podupdate.go`).
   After the resume, a held pod that only such launches need, or that nothing needs, holds no round.
   An open round goes on, and an authorized `replace_pod` request opens a round; neither starts a role.
@@ -238,17 +239,18 @@ It logs `sandbox runtime: a project's pause stopped a role in this pod, and the 
 For a stop it finds only after its ordinary read, it logs `sandbox runtime: a project's pause stopped a role in this pod during the launch's read, after its first reading of the stops found none; no read of every head of the pod's disk was made, so the launch keeps the pod and waits for its update round`.
 After a clean read it logs `sandbox runtime: a project's pause stopped a role in this pod, and the read of every head of its disk found nothing that origin lacks; the launch goes on with its act`, and goes on.
 The daemon records a launch's keep over a read of every head as the issue's decline of the pod, as it records the round's keep, and tells nobody (`recordPauseStopKept`, `internal/daemon/podkeep.go`).
-A read that found no reader is recorded as the decline of a pod no reader can read instead, under `workspace_no_reader`, so no timer reads the pod again, and its two notices go out once for the pod ([A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read)).
+A read that found no reader is recorded as the decline of a pod no reader can read instead, under `workspace_no_reader`, so no timer reads the pod again, and its notice goes out once for the pod ([A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read)).
 While that decline stands, the daemon answers the launch's next reading of the stops with a keep and no read (`pauseStopCovers`), so a claim that waits for the pod's update round, whose launch is tried again every minute, has the disk read and the keep logged once for each wait, until a live claim of the issue ends a turn that started after the decline's moment, a claim's process is started again, the issue has another pod, or, for a read that could not be made, an hour has passed.
 The decline's moment is the start of the read, or just before the start of every turn that ran during the read, one still running or one that ended before the keep was recorded, since such a turn can change the disk after the read (`keptMoment`).
 A turn that still runs ends no decline for a launch, so the launch reads the disk again once that turn has ended, and not at each try while the turn runs (`launchDeclineView`, `internal/daemon/podkeep.go`).
 The sweep and the idle release read the same decline as ended as soon as such a turn starts.
-A try that the daemon keeps so, or keeps for a sibling in a decision, makes no read of every head of the pod's disk: it makes no read after the daemon's answer, and none at all where that answer comes at the launch's first reading of the stops.
+A try that the daemon keeps so, or keeps for a sibling in a decision, makes no read of every head of the pod's disk:
+it makes no read after the daemon's answer, and none at all where that answer comes at the launch's first reading of the stops.
 It logs only `sandbox runtime: the daemon keeps this pod for a stop of a project's pause without a read of every head of its disk; the launch keeps the pod and waits for its update round`, at Debug, with the daemon's `reason`.
 Each of these lines names the pod's `uid` and the `act` the launch would make.
 The idle release's keep is a decline that holds the pod under the idle release's names, `unpushed_work`, `workspace_unread` or `workspace_no_reader`, since live roles run in the pod (`declineFor` and `declineHold`, `internal/daemon/workspace_check.go`).
 The release of a pod no claim owns keeps the pod the same way, under `unowned_unpushed_work`, `unowned_workspace_unread` or `unowned_workspace_no_reader`.
-Either decline tells nobody, except one over a read that found no reader, which tells the architect and the controller once for the pod ([A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read)).
+Either decline tells nobody, except one over a read that found no reader, which tells the issue's architect once for the pod ([A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read)).
 Either logs `outbox: the release of an issue's pod is declined, and the pod stays with its workspace`, with the hold and its reason, and a decline over a read that found no reader logs that no path of the pod can read its workspace.
 The idle release's decline holds the pod until a live claim of the issue starts a turn, a claim's process is started again, the runtime holds another pod, or, for a read that could not be made, an hour has passed (`pods.IdleDecline.Stands`), and its next read is again of every head.
 A read that found no reader is not read again on a timer, and no confirmation ends its decline while the stop covers the pod.
