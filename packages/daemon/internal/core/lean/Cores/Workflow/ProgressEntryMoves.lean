@@ -251,13 +251,14 @@ theorem carried_passedTask (s : State) (u : Task) (hs : u.state = TaskPassed) (h
 
 /-! ## `waitAttestation`, its task's exemption discharged -/
 
-/-- `waitAttestation` keeps the invariant with the task's exemptions discharged: the task waits for its attestation,
-running at its step on a plan that attests, merging if it implements, so it carries what it must. -/
-theorem waitAttestation_keepsQ {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
+/-- Beginning an attestation wait discharges the task's exemptions. A non-merging implementer can
+leave this write waiting when its listed input still needs a retry. -/
+theorem waitAttestation_keepsListedQ {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
     (hstep : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
     (hatt : st.s.attests = true)
-    (hmer : implements (st.s.tasks.getD ti default) = true → merges (st.s.tasks.getD ti default) = true)
+    (hmer : implements (st.s.tasks.getD ti default) = true →
+      merges (st.s.tasks.getD ti default) = true ∨ PendingListedAttestation st.s (st.s.tasks.getD ti default))
     (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) :
     Keeps Q (waitAttestation st ti) := by
   rcases h with hb | hI
@@ -310,12 +311,28 @@ theorem waitAttestation_keepsQ {P Q : List (String × Int64)} {st : Stepping} (h
       · exact hPQ x hx hne
     · right
       intro _
-      exact carried_waitAttestation _ _ hrun rfl (by rw [Rows.stepAt_congr rfl]; exact hstep)
-        (by dsimp only; rw [hat]; exact hatt) hmer
+      refine carried_listedWaitAttestation _ _ hrun rfl (by rw [Rows.stepAt_congr rfl]; exact hstep)
+        (by dsimp only; rw [hat]; exact hatt) (fun hi => (hmer hi).imp id ?_)
+      intro hp
+      apply (pendingListedAttestation_wait _ _ _).mpr
+      dsimp only
+      obtain ⟨ra, hra⟩ := forgetRunningAgent_eq (mootOwed st (fun o => o.task == T.id && o.place == T.«at» &&
+        o.role == (stepAt T T.«at»).1.role) Core.EntrySuperseded) T.id
+      rw [hra, mootOwed_eq]
+      exact (pendingListedAttestation_putTask (by rw [hT]) T).mp hp
   · rename_i hwa
     have hw : (st.s.tasks.getD ti default).wait = WaitAttestation := by simpa using hwa
     exact Keeps.discharge (Or.inr hI) (getD_mem hi)
-      (fun _ => carried_waitAttestation _ _ hrun hw hstep hatt hmer) hPQ
+      (fun _ => carried_listedWaitAttestation _ _ hrun hw hstep hatt hmer) hPQ
+
+theorem waitAttestation_keepsQ {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
+    (hi : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
+    (hstep : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
+    (hatt : st.s.attests = true)
+    (hmer : implements (st.s.tasks.getD ti default) = true → merges (st.s.tasks.getD ti default) = true)
+    (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) :
+    Keeps Q (waitAttestation st ti) :=
+  waitAttestation_keepsListedQ h hi hrun hstep hatt (fun hi => Or.inl (hmer hi)) hPQ
 
 /-! ## `passAttested` where its gate holds -/
 
@@ -886,30 +903,27 @@ theorem returnAttested_true_keeps {P Q : List (String × Int64)} {st : Stepping}
     (hstep : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
     (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) (c : Handoff) :
     (returnAttested st ti c).1 = true → Keeps Q (returnAttested st ti c).2 := by
-  unfold returnAttested
-  simp only [Id.run_pure, Id.run_bind]
+  intro htrue
+  by_cases hf : failedFor st ti = []
+  · rw [returnAttested_no_external_failure st ti c (Or.inl hf)] at htrue
+    exact Bool.noConfusion htrue
+  have he := returnAttested_of_failed st ti c hf
+  have ho : ownFailure st ti = false := by
+    rw [he] at htrue
+    change (!ownFailure st ti) = true at htrue
+    cases ho : ownFailure st ti <;> simp [ho] at htrue ⊢
+  have hp : PendingListedAttestation st.s (st.s.tasks.getD ti default) :=
+    Or.inl ⟨hf, beq_eq_false_iff_ne.mp ho⟩
+  have hW : Keeps Q (waitAttestation st ti) :=
+    waitAttestation_keepsListedQ h hi hrun hstep (failedFor_ready hf).1 (fun _ => Or.inr hp) hPQ
+  have hT : Keeps Q (afterFailureTells st ti) := by
+    unfold afterFailureTells waitingAfterFailure failedTells
+    simp only [ho, Bool.not_false, ↓reduceIte]
+    exact forIn_invariant_mem _ _ _ (Keeps Q) hW fun _ _ _ hk => hk.fr (fr_tellInputHead _ _ _ _ _)
+  rw [he]
   split
-  · intro hb; exact Bool.noConfusion hb
-  · rename_i hg
-    split
-    · intro hb; exact Bool.noConfusion hb
-    · intro _
-      have hatt : st.s.attests = true := by
-        cases ha : st.s.attests
-        · exact absurd (by simp only [ha, Bool.not_false, Bool.true_or]) hg
-        · rfl
-      have himp : implements (st.s.tasks.getD ti default) = false := by
-        cases hm : implements (st.s.tasks.getD ti default)
-        · rfl
-        · exact absurd (by simp only [hm, Bool.or_true, Bool.true_or]) hg
-      have hW : Keeps Q (waitAttestation st ti) := waitAttestation_keepsQ h hi hrun hstep hatt
-        (fun hm => absurd (hm.symm.trans himp) (by decide)) hPQ
-      split
-      -- while a task verifies the failed inputs are held (`waitVerifying_keeps`)
-      · refine holdInputs_inv (Keeps Q) (fun x ti' hx => waitVerifying_keeps hx ti') _ _ ?_
-        exact forIn_invariant _ _ _ (Keeps Q) hW (fun id r hr => hr.fr (fr_tellInputHead _ _ _ _ _))
-      · refine returnInputs_keeps ?_ _ _ _
-        exact forIn_invariant _ _ _ (Keeps Q) hW (fun id r hr => hr.fr (fr_tellInputHead _ _ _ _ _))
+  · exact holdInputs_inv (Keeps Q) (fun _ i hk => waitVerifying_keeps hk i) _ _ hT
+  · exact returnInputs_keeps hT _ _ _
 
 theorem returnAttested_false_keeps {P : List (String × Int64)} {st : Stepping} {ti : Nat} {c : Handoff}
     (h : Keeps P st) (hfalse : (returnAttested st ti c).1 = false) : Keeps P (returnAttested st ti c).2 := by

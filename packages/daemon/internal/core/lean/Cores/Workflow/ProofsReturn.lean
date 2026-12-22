@@ -989,11 +989,15 @@ theorem returnAttested_step (st : Stepping) (ti : Nat) (carried : Handoff) :
         if aTaskVerifies st.s.tasks then holdInputs (afterFailureTells st ti) (failedExternalFor st ti)
         else returnInputs (afterFailureTells st ti) (failedExternalFor st ti)
           { (default : FailedInput) with task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody := row.decision.body } carried) := by
-  unfold returnAttested afterFailureTells failedTells
-  simp only [Id.run_bind, Id.run_pure]
-  rcases stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» with ⟨step, ok⟩
-  cases ok <;> simp only [Bool.not_false, Bool.not_true, Bool.true_or, Bool.false_or, ↓reduceIte]
-  all_goals first | rfl | (split <;> rfl)
+  unfold returnAttested afterFailureTells failedTells waitingAfterFailure failedExternalFor ownFailure failedFor
+  dsimp only [Id.run, pure, bind]
+  rcases hs : stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» with ⟨step, ok⟩
+  cases ok
+  · simp [hs]
+  · simp only [hs, Bool.not_true, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+    split
+    · rfl
+    · split <;> rfl
 
 theorem returnAttested_of_failed (st : Stepping) (ti : Nat) (c : Handoff) (hf : failedFor st ti ≠ []) :
     let t := st.s.tasks.getD ti default

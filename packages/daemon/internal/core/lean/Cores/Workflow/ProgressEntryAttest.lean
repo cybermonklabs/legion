@@ -206,10 +206,10 @@ theorem grows_waitAttestation (st : Stepping) (ti : Nat) : Grows st (waitAttesta
   · exact (grows_mootOwed _ _ _).trans ((grows_forgetRunningAgent _ _).trans (grows_putTask _ _ _))
   · exact Grows.refl _
 
-/-- A running task at a step that waits for its attestation, on a plan that attests, merging if it implements,
-carries all `Carried` asks. -/
-theorem carried_waitAttestation (s : State) (u : Task) (hs : u.state = TaskRunning) (hw : u.wait = WaitAttestation)
-    (hstep : (stepAt u u.«at»).2 = true) (hatt : s.attests = true) (hmer : implements u = true → merges u = true) :
+/-- A running task at an attestation wait either merges or still has the listed failure at that step. -/
+theorem carried_listedWaitAttestation (s : State) (u : Task) (hs : u.state = TaskRunning) (hw : u.wait = WaitAttestation)
+    (hstep : (stepAt u u.«at»).2 = true) (hatt : s.attests = true)
+    (hmer : implements u = true → merges u = true ∨ PendingListedAttestation s u) :
     Carried s u := by
   refine ⟨Or.inl hs, Or.inr (Or.inl ⟨hs, Or.inr (Or.inr hw)⟩), fun _ => Or.inl hstep, fun _ => hatt, fun h => ?_,
     fun _ => hmer,
@@ -218,6 +218,11 @@ theorem carried_waitAttestation (s : State) (u : Task) (hs : u.state = TaskRunni
   · exact absurd (hw.symm.trans h.2) (by decide)
   · exact absurd (hw.symm.trans h.2) (by decide)
   · exact absurd (hw.symm.trans h) (by decide)
+
+theorem carried_waitAttestation (s : State) (u : Task) (hs : u.state = TaskRunning) (hw : u.wait = WaitAttestation)
+    (hstep : (stepAt u u.«at»).2 = true) (hatt : s.attests = true) (hmer : implements u = true → merges u = true) :
+    Carried s u :=
+  carried_listedWaitAttestation s u hs hw hstep hatt fun hi => Or.inl (hmer hi)
 
 theorem waitAttestation_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
