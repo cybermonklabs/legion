@@ -46,9 +46,8 @@ const (
 const serverReadiness = 60 * time.Second
 
 // noPool is what TestEveryPoolPinsItsSearchPath says when LEGION_TEST_PG_DSN names a server and
-// LEGION_TEST_PGBOUNCER names no PgBouncer (program): a skip outside CI, and a failure on GitHub
-// Actions, whose Bazel run of the package sets it, so a skip there would take the pooled leg out of
-// the one run that holds it.
+// LEGION_TEST_PGBOUNCER names no PgBouncer (program). That fails under Bazel or on GitHub Actions
+// and skips otherwise.
 const noPool = "the pooled leg cannot start the PgBouncer it runs through. The session database's " +
 	"pods reach it through a PgBouncer pool in transaction mode, which refuses search_path as a startup parameter and " +
 	"gives a server connection, with the session settings another client left on it, to the next client, so a pin a " +
@@ -56,16 +55,14 @@ const noPool = "the pooled leg cannot start the PgBouncer it runs through. The s
 	"target, which names PgBouncer 1.25.2 in its runfiles: it starts the pool itself."
 
 // program is the path of the pinned program whose runfiles path the variable env names, under
-// RUNFILES_DIR, else TEST_SRCDIR, as Bazel sets them; why is what the test says without it. A run
-// outside Bazel names none: there the test skips with why, and under GITHUB_ACTIONS=true it fails
-// with it, the module's rule for an input CI provides (testbin's binary), since CI runs the test
-// through Bazel, which always sets it. A variable that names no executable file in the runfiles
-// fails the test.
+// RUNFILES_DIR, else TEST_SRCDIR, as Bazel sets them. A missing variable fails under Bazel or
+// on GitHub Actions and skips otherwise, with why. A variable that names no executable file in
+// the runfiles fails the test.
 func program(t *testing.T, env, why string) string {
 	t.Helper()
 	rel := os.Getenv(env)
 	if rel == "" {
-		if os.Getenv("GITHUB_ACTIONS") == "true" {
+		if os.Getenv("TEST_SRCDIR") != "" || os.Getenv("GITHUB_ACTIONS") == "true" {
 			t.Fatalf("%s names no pinned program, so %s", env, why)
 		}
 		t.Skipf("%s names no pinned program, so %s", env, why)
@@ -82,9 +79,8 @@ func program(t *testing.T, env, why string) string {
 	return path
 }
 
-// ownedServer is a server the test runs as a child process of its own (startOwned), PostgreSQL or
-// the pool: what names it in a failure, and log is the file that holds what it wrote on its
-// standard output and standard error. exit is its Wait's answer, which holds once exited is closed.
+// ownedServer is a child process the test starts (startOwned). what names it in a failure, and
+// log holds its standard output and error. exit holds the result of Wait once exited is closed.
 type ownedServer struct {
 	what, log string
 	exited    chan struct{}
@@ -100,12 +96,11 @@ func (s *ownedServer) output() string {
 	return string(out)
 }
 
-// startOwned starts cmd, the server what names, as a child process of the test, with its output in
-// a file of the test's own, and stops it when the test ends: it sends stop, the server's own
-// shutdown (SIGINT, PostgreSQL's fast shutdown, or SIGQUIT, PgBouncer's immediate one), waits for it
-// to exit (testwait.Receive) and fails the test unless it exited cleanly. stop is also its
-// parent-death signal on Linux (startChild), so a test binary that ends without running its
-// cleanups, killed or ended by go test's alarm, takes the server with it.
+// startOwned starts cmd with its output in a file of the test's own. If it is still running at
+// cleanup, it sends stop (SIGINT for PostgreSQL's fast shutdown or SIGQUIT for PgBouncer's
+// immediate shutdown). Cleanup waits for the process and requires a clean exit. stop is also the
+// parent-death signal on Linux (startChild), so a test binary killed without running its cleanups
+// takes its children with it.
 func startOwned(t *testing.T, what string, stop syscall.Signal, cmd *exec.Cmd) *ownedServer {
 	t.Helper()
 	server := &ownedServer{what: what, log: filepath.Join(t.TempDir(), "output.log"), exited: make(chan struct{})}
@@ -551,15 +546,12 @@ func awaitConnection(t *testing.T, server *ownedServer, address string) {
 //   - and the package's own client, which passes every leg.
 //
 // The test starts the pools itself from the pinned PgBouncer 1.25.2 that LEGION_TEST_PGBOUNCER
-// names in its runfiles (poolInFrontOf), which this package's Bazel targets set. A run outside
-// Bazel names none, so there the test skips, saying so, and under GITHUB_ACTIONS=true it fails
-// instead (program). The owned-server opening and left-setting proofs use that same rule for their
-// servers; the other database tests use LEGION_TEST_PG_DSN.
+// names in its runfiles (poolInFrontOf). Under Bazel, the target must also give the test the URL of
+// its PostgreSQL service in LEGION_TEST_PG_DSN. A missing input fails the Bazel test rather than
+// letting a skipped test be cached as a pass.
 func TestEveryPoolPinsItsSearchPath(t *testing.T) {
 	t.Parallel()
-	// The database first: a host with no LEGION_TEST_PG_DSN skips here, as every test that needs
-	// a database does. Where there is one and no pinned PgBouncer, the test skips outside CI and
-	// fails on GitHub Actions (program).
+	testdb.RequireUnderBazel(t)
 	direct := testdb.PlainDatabase(t, "legion_ompsessions_pin")
 	pgbouncer := program(t, pgbouncerEnv, noPool)
 	ctx := context.Background()

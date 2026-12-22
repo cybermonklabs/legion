@@ -10,7 +10,12 @@ the module's own files, one per line, each as the whole go flag that selects it:
 and `-tags=` for the set with no tag. No line is ever empty, since a shell's command
 substitution drops trailing empty lines and with them a last set with no tag:
 
-    python3 .github/scripts/go_build_tags.py packages/envoy darwin arm64
+    cd packages/envoy && flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
+    tool=$(go env GOTOOLDIR)/vet rc=0
+    while IFS= read -r flag; do
+      GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./... || rc=1
+    done <<< "$flags"
+    [ "$rc" -eq 0 ]
 
 The first set is every tag a build constraint of the module names, less each tag the module
 names only as `!tag` whose absence still compiles every file the whole set compiles. Then, for
@@ -23,10 +28,15 @@ the fewer sets there are, the fewer times a change's importers compile. Whether 
 is never decided here: `go list -find`, run with the module's own toolchain for the target
 platform and the set, says so, so Go's own constraint grammar, file-name suffixes and
 toolchain names decide every answer. This script only reads which names a constraint uses
-(constraint_names) and which of those are tags (is_tag). The darwin variants of the nogo vets of
-bazel/go/vet.bzl (go_vet in packages/daemon, packages/envoy and packages/envoy/infra) build each
-set it prints, so that a tag a file is built under is a set they vet: each one's `_tag_sets` test
-fails when this script prints other sets than the vet's.
+(constraint_names) and which of those are tags (is_tag). The vets that loop over the sets it
+prints, so that a tag a file is built under is a set they vet, are the go_vet_darwin targets of
+bazel/go/defs.bzl (in packages/daemon, packages/envoy and packages/envoy/infra), its
+go_code_rules_vet target (//packages/envoy:code_rules_vet, for linux) and the two fills of
+.github/workflows/ci-caches.yaml that build the darwin vets' caches as the targets vet: the
+envoy-darwin-vet job's vet step and .github/scripts/go-envoy-infra-fill-build.sh. The envoy job of
+that file reads the sets too, to extract the module sources of every set's tests
+(`go list -deps -test`) for the envoy-darwin-vet fill's module cache. The darwin vets run cmd/vet,
+and the code-rule vet runs cmd/code-rules, through go-vet-tool.sh, which says why.
 """
 
 import itertools
@@ -84,7 +94,7 @@ def go(module: Path, args: list, **env) -> str:
     """The output of a go command run in the module, so with its own toolchain, under
     go_environment() with `env` added (GOOS and GOARCH, for a listing of another platform): a
     caller's GOTOOLCHAIN=local with an older go first on PATH, or a caller's GOFLAGS, then changes
-    no set. go_environment() drops setup-go's GOTOOLCHAIN=local too, so where go.work or go.mod
+    no set. go_environment() drops GOTOOLCHAIN=local too, so where go.work or go.mod
     asks for a newer go than the one installed, the first go command here downloads that
     toolchain. go's standard error therefore goes to this script's as go writes it, so a download
     that stalls is named while it waits; standard output is kept."""

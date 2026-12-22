@@ -918,15 +918,16 @@ func TestLoopSeedWriteResumes(t *testing.T) {
 
 // --- a live Postgres -------------------------------------------------------------------------
 
-// loopTestPG is the Postgres a test that needs one writes to: $LEGION_TEST_PG_DSN, the pod's own
-// test server, with connect_timeout set to the test binary's deadline (testdb.WithConnectDeadline),
-// so every connect to it and to the databases made from it waits that long, not pgx's default
-// (two minutes in a pool, no bound through pgx.Connect). A test skips without it, since this
-// package's checks run where there is none.
+// loopTestPG is the PostgreSQL server the Bazel target starts, or the server an operator supplies
+// for plain go test. testdb.WithConnectDeadline bounds each database connection by the test's
+// deadline. A plain go test without a server skips these cases; the Bazel target must run them.
 func loopTestPG(t *testing.T) string {
 	t.Helper()
 	dsn := os.Getenv("LEGION_TEST_PG_DSN")
 	if dsn == "" {
+		if os.Getenv("TEST_SRCDIR") != "" {
+			t.Fatal("loadtest_seed_db_test must start Postgres and set LEGION_TEST_PG_DSN")
+		}
 		t.Skip("LEGION_TEST_PG_DSN must be set to run the loop seed's Postgres tests")
 	}
 	return testdb.WithConnectDeadline(t, dsn)

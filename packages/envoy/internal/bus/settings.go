@@ -46,9 +46,11 @@ const MaxSenderMessagesPerMinute = 60000
 // or write of the selection bucket and no fresh name's create, natsgrant.Host is retiring (plan
 // E's t-e-59 deletes it), and the cutover's window has the precondition that no host listener runs
 // at or after it. So it reads no cutover marker and refuses the fresh mode (cmd/listener,
-// guardFixedNaming). It lives here because the listener's parse (internal/config) and
-// envoy-infra's rendering (github.com/sjawhar/envoy/infra/core), which may not compile a listener
-// package, name the same variable.
+// guardFixedNaming). The host user holds no stream's create or update either, so such a listener
+// owns no stream: its start reads the notification stream (cmd/listener's connectListenerBus). It
+// lives here because the listener's parse (internal/config) and envoy-infra's rendering
+// (github.com/sjawhar/envoy/infra/core), which may not compile a listener package, name the same
+// variable.
 const (
 	ListenerRoleEnvVar = "ENVOY_LISTENER_ROLE"
 	ListenerRoleHost   = "host"
@@ -65,6 +67,31 @@ func ParseListenerRole(value string) (bool, error) {
 		return true, nil
 	default:
 		return false, fmt.Errorf("invalid %s %q: want %s, or leave it unset", ListenerRoleEnvVar, value, ListenerRoleHost)
+	}
+}
+
+// NotificationsRetentionEnvVar is envoy-listener's setting for WithInterestRetention, and
+// NotificationsRetentionLimits and NotificationsRetentionInterest the two values it takes. The
+// listener's parse (internal/config) and envoy-infra's listener settings
+// (github.com/sjawhar/envoy/infra/core), which may not compile internal/config, both name them.
+const (
+	NotificationsRetentionEnvVar   = "ENVOY_NOTIFICATIONS_RETENTION"
+	NotificationsRetentionLimits   = "limits"
+	NotificationsRetentionInterest = "interest"
+)
+
+// ParseNotificationsRetention reads NotificationsRetentionEnvVar: unset, blank or limits leaves
+// the deployed retention (false), interest asks for interest retention (true), and anything else
+// is refused naming the variable and the value.
+func ParseNotificationsRetention(raw string) (bool, error) {
+	switch value := strings.TrimSpace(raw); value {
+	case "", NotificationsRetentionLimits:
+		return false, nil
+	case NotificationsRetentionInterest:
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s must be %s or %s, got %q", NotificationsRetentionEnvVar,
+			NotificationsRetentionLimits, NotificationsRetentionInterest, value)
 	}
 }
 

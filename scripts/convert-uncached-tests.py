@@ -34,10 +34,12 @@ from dataclasses import dataclass, field
 # SANDBOX_EXITS), and the tag test_tags adds for them or a target gives itself.
 EXIT_TAGS = ["external", "local", "no-sandbox", "requires-network"]
 
-# bazel/go/services.bzl's JOB_URLS: the URLs of the servers a CI job runs.
+# bazel/go/services.bzl's JOB_URLS: the URLs of the servers a CI job runs, and the directory of
+# its Postgres's test connection budget.
 JOB_URLS = [
     "BROKER_TEST_DATABASE_URL",
     "DISPATCH_TEST_DATABASE_URL",
+    "DISPATCH_TEST_SLOTS_DIR",
     "LEGION_E2E_PG_DSN",
     "LEGION_TEST_NATS_MONITOR_URL",
     "LEGION_TEST_NATS_URL",
@@ -450,8 +452,7 @@ NO_TEST_SERVICES = "no-test-services"
 
 
 def servers(attrs, of_attrs):
-    """The services a target has: its own, and for a part what go_test_part's part_services
-    (bazel/go/defs.bzl) takes from its `of` (of_attrs)."""
+    """The services a target has, including those a part takes from its `of`."""
     own_services = literal_list(attrs["services"], "services")
     if of_attrs is None:
         return own_services or []

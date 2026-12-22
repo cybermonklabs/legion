@@ -2,11 +2,13 @@
 # Builds one Dispatch build from a commit of this repository into a directory: the server, its web
 # app, its `dispatch` command, and the test data the two-build test (cmd/dispatch/twobuild_*_test.go,
 # `go test -tags twobuild`) reads from it. It builds from `git archive` of the commit, so it makes
-# no worktree, branch or checkout. The server and its web app take the steps the commit's image
-# build takes (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile --ignore-scripts`, the contracts'
-# Go codegen, `bun run build:web` (stamped with the commit, DISPATCH_BUILD=<sha>, so one commit
-# builds the same web app wherever it runs), and `go build` of ./cmd/dispatch with
-# `-X main.buildCommit`.
+# no worktree, branch or checkout. The install, the contracts' Go codegen (the Go files the server
+# compiles) and the web app take the steps the commit's image build takes
+# (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile --ignore-scripts`, `bun run
+# gen:go` and `bun run build:web` (stamped with the commit, DISPATCH_BUILD=<sha>, so one commit
+# builds the same web app wherever it runs). The server is `go build -tags testhooks` of
+# ./cmd/dispatch with `-X main.buildCommit`: the testhooks build every launcher of a server for a
+# test starts, which the image, a production build, is not.
 # The image does not build the `dispatch` command: the script builds the contracts bundle, then
 # runs the commit's own build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto` unless the
 # caller sets GOTOOLCHAIN, so a commit that needs another Go toolchain gets it.
@@ -31,9 +33,11 @@
 # its path from the root, into the archive in place of `bun install`, so the build reads no package
 # registry: the caller made the install before (dispatch_release_source again). go build takes
 # GOTOOLCHAIN from the caller, auto where it sets none.
-# --previous-release builds the newest legion-envoy-v* tag that is an ancestor of
-# `git merge-base HEAD origin/main`: the release production ran before this branch. --commit HEAD
-# builds the current branch the same way. Put <dir> under $TMPDIR. <dir> must be absent or empty,
+# --previous-release builds the newest legion-envoy-v* tag that is an ancestor of the merge base
+# of HEAD and origin/main: the release production ran before this branch. DISPATCH_RELEASE_BASE,
+# when set, names a commit or ref instead of origin/main; dispatch-build-prepare.sh sets it to
+# CI's pinned change base or its private main ref. --commit HEAD builds the current branch the
+# same way. Put <dir> under $TMPDIR. <dir> must be absent or empty,
 # or hold a complete build of the same commit in the requested mode, which the script leaves as it
 # is. A full build can supply --web-only, but web-only output cannot supply a full build. --resolve
 # builds nothing: it makes the same full-build refusals and prints the full sha it would build,
@@ -42,7 +46,7 @@
 #
 # It builds in <dir>/src, the commit's archive, and removes that directory once it has copied the
 # parts out of it, so a cache of <dir> holds the build alone. <dir> then holds:
-#   envoy-dispatch                    the server, built with -X main.buildCommit=<sha>
+#   envoy-dispatch                    the server, built with -tags testhooks and -X main.buildCommit=<sha>
 #   web/                              the web app (packages/dispatch/web/dist), DISPATCH_WEB_DIST
 #   dispatch.js                       the `dispatch` command bundle, run as `bun dispatch.js`
 #   pmdoc/testdata/corpus/            the commit's document corpus
@@ -71,7 +75,7 @@
 # the earlier side. That release carries migration 0117, from which two builds share one database,
 # and migration 20261111210103, after which a project must name a default assignee, which an older
 # build does not
-# write when it creates one (cmd/dispatch/README.md, "Database migrations"); it serves on a socket handed to it (DISPATCH_LISTEN_FD), which the
+# write when it creates one (internal/dispatch/store/README.md); it serves on a socket handed to it (DISPATCH_LISTEN_FD), which the
 # browser suite's harness holds for it; and it knows DISPATCH_DEV_SIGNIN_SHARED_KEY, the one cookie
 # key that run gives both of its servers (packages/dispatch/e2e/run-server.sh).
 set -euo pipefail
@@ -221,12 +225,13 @@ source_repo=${repo:-$root}
 readonly source_repo
 
 if [[ -n "$previous_release" ]]; then
-  git -C "$root" rev-parse --verify --quiet origin/main >/dev/null ||
-    fail "this repository has no origin/main. Fetch origin/main and its tags, then run this script again."
-  base=$(git -C "$root" merge-base HEAD origin/main) || fail "HEAD and origin/main have no merge base."
+  release_base=${DISPATCH_RELEASE_BASE:-origin/main}
+  git -C "$root" rev-parse --verify --quiet "${release_base}^{commit}" >/dev/null ||
+    fail "this repository has no release base $release_base. Fetch that base and the release tags, then run this script again."
+  base=$(git -C "$root" merge-base HEAD "$release_base") || fail "HEAD and $release_base have no merge base."
   mapfile -t tags < <(git -C "$root" tag --list 'legion-envoy-v*' --sort=-v:refname --merged "$base")
   ((${#tags[@]} > 0)) ||
-    fail "no legion-envoy-v* tag is an ancestor of the merge base $base of HEAD and origin/main. Fetch the tags, then run this script again."
+    fail "no legion-envoy-v* tag is an ancestor of the merge base $base of HEAD and $release_base. Fetch the tags, then run this script again."
   commit=${tags[0]}
   note "the previous release is $commit (the newest legion-envoy-v* tag in the history of $base)"
 fi
@@ -303,7 +308,7 @@ if [[ -z "$web_only" ]]; then
   bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
 
   (cd -- "$src/packages/envoy" &&
-    GOTOOLCHAIN=${GOTOOLCHAIN:-auto} go build -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
+    GOTOOLCHAIN=${GOTOOLCHAIN:-auto} go build -tags testhooks -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
     fail "go build ./cmd/dispatch of $sha failed."
 
   readonly dispatch_dir=$src/packages/envoy/internal/dispatch

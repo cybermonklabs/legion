@@ -7,14 +7,13 @@ import type { Subprocess } from "bun";
 import { z } from "zod";
 
 // Destructured: claude-envoy's typecheck, which compiles this file, forbids `process.env.X`.
-// LEGION_ENVOY_STACK_BIN, when set and not empty, names the directory holding the Go commands the
-// stacks start, each built from this checkout ({@link checkoutBinaries}): each stack uses those
-// binaries without running Go. It names an absolute directory, or, in a Bazel test (TEST_SRCDIR
-// set), a runfiles path that the stack reads under TEST_SRCDIR. Each Bazel target that starts a
-// stack holds //packages/envoy:envoy_stack_binaries in its data and sets the variable to that
-// bundle's rlocationpath, so the stack starts the binaries Bazel built into the test's own runfiles
-// and no suite compiles them beside rows that read real clocks.
-const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN, TEST_SRCDIR } = process.env;
+// LEGION_ENVOY_STACK_BIN, when set and not empty, names an absolute directory holding the Go
+// commands the stacks start, each built from this checkout ({@link checkoutBinaries}): each stack
+// uses those binaries without running Go. In CI the test-arm64 leg's prepare step
+// (.github/scripts/ci-leg.sh prepare) builds them once as //packages/envoy:envoy_stack_binaries,
+// before any test runs, and passes LEGION_ENVOY_STACK_BIN, their directory, to the targets that
+// inherit it, so no suite compiles them beside rows that read real clocks.
+const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
 
 /**
  * Whether to run the live stack tests: `LEGION_E2E_ENVOY_STACK=1` requires either prebuilt
@@ -177,8 +176,11 @@ export async function buildGoBinaries(build: GoBuild): Promise<void> {
   }
   const module = build.module ?? ENVOY_MODULE;
   // An -o ending in a separator names a directory: each main package's binary goes in it, named
-  // after the package's directory.
-  const spawned = Bun.spawn(["go", "build", "-o", `${build.bin}${path.sep}`, ...build.packages], {
+  // after the package's directory. The build has testhooks: a stack's Dispatch server holds the
+  // test hooks and DISPATCH_TEST_* settings the stacks set. This one build gives the tag to every
+  // binary it makes, where Bazel's stack bundle tags only the server; the others are unchanged by it.
+  const args = ["build", "-tags", "testhooks", "-o", `${build.bin}${path.sep}`, ...build.packages];
+  const spawned = Bun.spawn(["go", ...args], {
     cwd: module,
     ...(build.env === undefined ? {} : { env: { ...build.env } }),
     stdout: "pipe",
@@ -198,19 +200,14 @@ export async function buildGoBinaries(build: GoBuild): Promise<void> {
 
 /**
  * The directory LEGION_ENVOY_STACK_BIN names, which holds each of `names` as a regular file, or
- * undefined when the variable is unset. A relative value is a runfiles path, read under
- * TEST_SRCDIR when that is set. A value that names no absolute directory holding them throws,
+ * undefined when the variable is unset. A value that is no absolute directory holding them throws,
  * naming what it lacks; so does a name {@link STACK_COMMANDS} does not list, set or not.
  */
 export function prebuiltStackBin(names: readonly string[]): string | undefined {
   refuseUnlisted(names.map((name) => [name, STACK_COMMANDS[name] ?? name] as const));
   if (!LEGION_ENVOY_STACK_BIN) return undefined;
-  const bin =
-    path.isAbsolute(LEGION_ENVOY_STACK_BIN) || !TEST_SRCDIR
-      ? LEGION_ENVOY_STACK_BIN
-      : path.join(TEST_SRCDIR, LEGION_ENVOY_STACK_BIN);
-  const named = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(LEGION_ENVOY_STACK_BIN)}`;
-  const setting = bin === LEGION_ENVOY_STACK_BIN ? named : `${named} (${bin})`;
+  const bin = LEGION_ENVOY_STACK_BIN;
+  const setting = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(bin)}`;
   if (!path.isAbsolute(bin)) throw new Error(`${setting} names no absolute directory`);
   const missing = names.filter(
     (name) => statSync(path.join(bin, name), { throwIfNoEntry: false })?.isFile() !== true

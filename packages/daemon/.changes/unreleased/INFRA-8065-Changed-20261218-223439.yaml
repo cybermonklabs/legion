@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  No Go test of the daemon receives a CI job's server URL. `tmux_test` starts its own Postgres
-  (`services = ["postgres"]`), so its session-database rows run under Bazel instead of skipping,
-  and the NATS container rows (`testnats_container_test`, `daemon_nats_grant_servers_test`) no
-  longer name the job's NATS URLs.
-time: 2026-12-18T22:34:39Z
-custom:
-    Issue: INFRA-8065

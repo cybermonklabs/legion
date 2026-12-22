@@ -1,11 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
-# The left-setting matrix, which ompsessions_left_settings_test runs and ompsessions_test skips.
-# The owned-server tests start PostgreSQL 16.16, PostgreSQL 18.7 and PgBouncer 1.25.2 from the
-# pinned trees of //bazel/postgres as child processes (searchpath_test.go), with no Docker.
-_LEFT_SETTINGS = ["TestTheClientHoldsUnderEveryLeftSetting"]
-
 go_library(
     name = "ompsessions",
     srcs = [
@@ -51,13 +46,13 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_LEFT_SETTINGS),
+        anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
     ],  # keep
     # The pinned servers its owned-server tests start as child processes of their own
     # (searchpath_test.go): PostgreSQL 16.16 and 18.7, each with initdb and psql beside its postgres,
     # and PgBouncer 1.25.2 with its lib/.
     data = glob(["testdata/**"]) + [
-        ":ompsessions_go_srcs",  # keep
+        ":listed_go_srcs",  # keep
         "//bazel/postgres",  # keep
         "//bazel/postgres:bin_pgbouncer",  # keep
         "//bazel/postgres:bin_postgres",  # keep
@@ -72,14 +67,11 @@ go_test(
         "LEGION_TEST_POSTGRES16": "$(rlocationpath //bazel/postgres:bin_postgres16)",
         "LEGION_TEST_POSTGRES18": "$(rlocationpath //bazel/postgres:bin_postgres)",
     },  # keep
-    # Its tests use a Postgres server of the target's own (services), the declared go (tools) and
-    # the pinned servers above: statements_test.go's type checks run go list -deps -export over this
-    # package and store, in the tree of its declared files (source_tree), where ompsessions_go_srcs
-    # puts their sources; TestEveryPoolPinsItsSearchPath puts the pinned PgBouncer in front of the
-    # target's own server; the owned-server opening tests start their servers on unix sockets in
-    # directories of their own. So it runs in the sandbox under block-network, reaches no server a
-    # job runs, and its passes are cached.
-    services = ["postgres"],
+    # The database tests read LEGION_TEST_PG_DSN from their own PostgreSQL service. The search
+    # path test also starts PgBouncer in front of that service.
+    services = ["postgres"],  # keep
+    # The statement check runs the declared Go tool and module proxy in the source tree made
+    # from listed_go_srcs and the Go tool's workspace and module files (//:go_work).
     tags = ["x86_64"],  # keep
     tools = [
         "go",
@@ -100,30 +92,40 @@ go_test(
 # The session client under PostgreSQL 16's, PostgreSQL 18's and PgBouncer's left settings, with
 # -test.v for its summary line. Its servers are the base's pinned trees (data, env), which it
 # starts on unix sockets in directories of its own, so it runs in the sandbox, reads no job's
-# server, starts no server of ompsessions_test's (services = []), and Bazel reuses its result until
-# an input changes.
+# server, and Bazel reuses its result until an input changes.
 # keep
 go_test_part(
     name = "ompsessions_left_settings_test",
     of = "ompsessions_test",
     args = [
         "-test.run",
-        anchored(_LEFT_SETTINGS),
+        anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
         "-test.v",
+    ],
+    # The pinned trees of the base's data alone: listed_go_srcs is for the statement check, which
+    # this part does not run.
+    data = [
+        "//bazel/postgres",
+        "//bazel/postgres:bin_pgbouncer",
+        "//bazel/postgres:bin_postgres",
+        "//bazel/postgres:bin_postgres16",
+        "//bazel/postgres:pgbouncer",
+        "//bazel/postgres:postgres16",
     ],
     deadline = 900,
     services = [],
     tags = ["x86_64"],
 )
 
-# The sources of this package and of store, and of every package of this repository either
-# imports, which the declared go reads when statements_test.go's type checks run go list -deps
-# -export over them (testtypes.CompiledDependencies).
+# The sources of the repository packages the statement check gives to go list -deps -export,
+# along with their dependencies. The Go tool supplies database/sql, and its module proxy supplies
+# pgxpool. This target compiles nothing.
 # keep
 go_srcs(
-    name = "ompsessions_go_srcs",
+    name = "listed_go_srcs",
     deps = [
         ":ompsessions",
         "//packages/daemon/internal/store",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -11,10 +12,10 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -34,16 +35,16 @@ func TestMergeBotStagingInitialBuildAuthenticatesItsFetch(t *testing.T) {
 	script := fmt.Sprintf(`#!/bin/sh
 for arg do
  if [ "$arg" = fetch ]; then
-  if [ "$GIT_CONFIG_VALUE_0" != %q ]; then
-   printf 'refused\n' >> %q
+  if [ "$GIT_CONFIG_VALUE_0" != %s ]; then
+   printf 'refused\n' >> %s
    printf 'authenticated origin requires the request token\n' >&2
    exit 1
   fi
-  printf 'authorized\n' >> %q
+  printf 'authorized\n' >> %s
  fi
 done
-exec %q "$@"
-`, "Authorization: Basic "+header, fetchLog, fetchLog, realGit)
+exec %s "$@"
+`, shellword.Word("Authorization: Basic "+header), shellword.Word(fetchLog), shellword.Word(fetchLog), shellword.Word(realGit))
 	if err := testexec.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +94,7 @@ func TestMergeBotStagingARefusedInitialBuildTokenFetchesNothing(t *testing.T) {
 	if started, err := r.s.StartStaging(t.Context(), pending); err != nil || !started {
 		t.Fatalf("start pending build = %t, %v", started, err)
 	}
-	r.tokens.err = githubapp.ErrNoContentsWrite
+	r.tokens.err = errors.New("the broker refused GITHUB_MERGE_BOT_STAGE")
 	r.step(t)
 	staging := r.first(t)
 	if r.builder.calls != 0 || staging.SHA != "" || len(staging.Pushes) != 0 {

@@ -23,19 +23,11 @@
 # When this script cannot set a variable, it stops before the command, naming the variable and the
 # reason.
 #
-# The build's one cache source is WORKER_IMAGE_CACHE_DIGEST: the digest of the registry cache that
-# worker-image.yaml's build on main exported and saved under main's Actions cache scope, which a CI
-# leg restores and hands to the target. The cache repository is ghcr.io/$GITHUB_REPOSITORY/
-# worker-image-cache, the path that build writes from the same repository name. Where the digest is
-# a sha256 digest and GITHUB_REPOSITORY is <owner>/<name>, this script appends
-# `--cache-from type=registry,ref=<that repository>@<digest>` to the command, so the build reads that
-# manifest and never a tag. Otherwise it appends nothing, and every step builds; it prints one line
-# saying which.
-#
 # Usage: packages/daemon/worker-image.sh <command> [<argument>...]
 # It runs from the root of its checkout, wherever it is started.
 # Exit: the command's status; 1 when a variable cannot be set; 2 a usage error.
 # packages/daemon/worker-image.test.sh tests it.
+# LEGION_WORKER_TAR_CACHE, when set, names main's restored BuildKit cache for the tar compile.
 set -euo pipefail
 
 name=worker-image.sh
@@ -63,20 +55,8 @@ echo "$name: LEGION_REVISION=$LEGION_REVISION"
 echo "$name: LEGION_CONTRACT_ORDER=$LEGION_CONTRACT_ORDER"
 echo "$name: PI_LEGION_VERSION=$PI_LEGION_VERSION"
 echo "$name: PI_ENVOY_VERSION=$PI_ENVOY_VERSION"
-
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-reads-only-a-digest-main-saved
-repository=${GITHUB_REPOSITORY-}
-digest=${WORKER_IMAGE_CACHE_DIGEST-}
-cache=()
-if [ -z "$digest" ]; then
-  echo "$name: no registry cache, so every step builds: WORKER_IMAGE_CACHE_DIGEST is empty (a CI leg sets it from the digest main's worker-image.yaml build saved)"
-elif [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
-  echo "$name: no registry cache, so every step builds: WORKER_IMAGE_CACHE_DIGEST is '$digest', not sha256:<64 hex digits>"
-elif [[ ! $repository =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
-  echo "$name: no registry cache, so every step builds: GITHUB_REPOSITORY is '$repository', not <owner>/<name>"
-else
-  cache_repository=ghcr.io/$repository/worker-image-cache
-  cache=(--cache-from "type=registry,ref=$cache_repository@$digest")
-  echo "$name: registry cache $cache_repository@$digest, the digest WORKER_IMAGE_CACHE_DIGEST names"
+if [[ $1 == docker && ${2-} == buildx && ${3-} == build &&
+  -n ${LEGION_WORKER_TAR_CACHE:-} && -f $LEGION_WORKER_TAR_CACHE/index.json ]]; then
+  set -- "$1" "$2" "$3" --cache-from "type=local,src=$LEGION_WORKER_TAR_CACHE" "${@:4}"
 fi
-exec "$@" "${cache[@]}"
+exec "$@"

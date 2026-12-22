@@ -212,11 +212,15 @@ func startCILaneHub(t *testing.T) *ciLaneHub {
 	return &ciLaneHub{cluster: cluster, url: cluster.Servers[0].URL(), conn: conn, js: js}
 }
 
-// startCILaneListener starts the deployed listener build as machineID on url with env, logs its
-// output when the test fails, and waits for it to serve.
+// startCILaneListener starts the listener as machineID on url with env, logs its output when the
+// test fails, and waits for it to serve. Its build is aloneListenerBinary's: among its settings,
+// publishAckWaitBuild has a stored publish of the GitHub route, the CI lane's among them, wait for
+// the stream's acknowledgement until the route's own deadline rather than the bus's 2 s CI publish
+// bound (bus's ciPublishBound), which a loaded three-member hub's acknowledgement can pass. These
+// rows read what the lane stores and answers, not that bound.
 func startCILaneListener(t *testing.T, url, machineID string, provision bool, env ...string) *listenerProcess {
 	t.Helper()
-	binary := cmdtest.Build(t, "envoy-listener")
+	binary := aloneListenerBinary(t)
 	start := startListenerProcessAsIs
 	if provision {
 		start = startListenerProcess
@@ -815,5 +819,33 @@ func TestAListenerWithTheCILaneUnsetPublishesWhatItPublishedBefore(t *testing.T)
 	}
 	if !streamAbsent(t, js, ciLaneStreamName) {
 		t.Errorf("the listener created %s with ENVOY_CI_LANE unset", ciLaneStreamName)
+	}
+}
+
+// A listener started from its environment publishes CI copies only when the setting is on.
+func TestTheListenerPublishesCICopiesOnlyWhenEnabled(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		env  []string
+		want []string
+	}{
+		{name: "unset"},
+		{name: "on", env: []string{"ENVOY_GITHUB_CI_COPIES=on"}, want: []string{"notifications.github.scrubbed-login-2.Hello-World.ci.workflow_job.completed"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, uri := testnats.Start(t)
+			conn := testnats.Connect(t, uri)
+			js, err := conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			listener := startCILaneListener(t, uri, "ci-copies-"+row.name, true, ciLaneListenerEnv(row.env...)...)
+			requireDelivered(t, listener, "workflow_job", uuid.NewString(), recordedDelivery(t, "workflow_job-completed"))
+			if got := githubLaneSubjects(t, js); !slices.Equal(got, row.want) {
+				t.Fatalf("GitHub lane holds %v, want %v", got, row.want)
+			}
+		})
 	}
 }

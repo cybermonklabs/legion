@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:export_data.bzl", "go_export_data")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 # The two pins of the supervision table (supervise_table_pins_test).
 # keep
@@ -98,6 +98,7 @@ go_test(
         "design_news_test.go",
         "displaced_test.go",
         "endedwork_test.go",
+        "eviction_test.go",
         "failurecause_test.go",
         "false_death_phase_completion_test.go",
         "freshrun_test.go",
@@ -106,7 +107,6 @@ go_test(
         "handoff_admission_test.go",
         "handshake_test.go",
         "harness_test.go",
-        "identity_joined_review_test.go",
         "identity_test.go",
         "interrupted_test.go",
         "issue_close_test.go",
@@ -120,6 +120,7 @@ go_test(
         "look_task_test.go",
         "machine_test.go",
         "main_test.go",
+        "missed_turn_end_test.go",
         "news_meets_entry_test.go",
         "nul_event_test.go",
         "nul_session_test.go",
@@ -143,7 +144,6 @@ go_test(
         "pause_holds_test.go",
         "pause_outside_test.go",
         "pause_test.go",
-        "plain_cause_order_test.go",
         "plain_cause_test.go",
         "plugin_refresh_gate_test.go",
         "plugin_refresh_hold_test.go",
@@ -216,6 +216,8 @@ go_test(
         "stallbackstop_test.go",
         "standing_test.go",
         "start_at_branch_test.go",
+        "start_failure_test.go",
+        "start_refused_turn_end_test.go",
         "start_work_test.go",
         "step_suspension_mark_test.go",
         "suspendturn_test.go",
@@ -228,6 +230,7 @@ go_test(
         "turnlog_test.go",
         "turnlogforeign_test.go",
         "turnoutcome_test.go",
+        "unanswered_prompt_turn_test.go",
         "unpromptedturn_test.go",
         "view_test.go",
         "wake_cause_test.go",
@@ -242,25 +245,29 @@ go_test(
         anchored(TABLE_PINS),
     ],  # keep
     data = [
-        # The compiled types the outcome-source, process-end and sealed-set walks type-check this
-        # package, stream and claudebridge against (testtypes.CompiledDependencies).
-        ":supervise_export_data",  # keep
+        ":outcome_go_srcs",  # keep
         "//packages/daemon/internal/claudebridge:all_files",  # keep
         "//packages/daemon/internal/runtime:all_files",  # keep
         "//packages/daemon/internal/stream:all_files",  # keep
     ],
     deadline = 900,  # keep
     embed = [":supervise"],
-    env = {
-        "LEGION_TEST_GO_EXPORT_DATA": "$(rlocationpath :supervise_export_data)",
-    },  # keep
-    # Its tests use a Postgres server of the target's own (services) and run no go command: the
-    # walks read the source of this package, stream and claudebridge in the tree of its declared
-    # files (source_tree) and the compiled types supervise_export_data holds. So it runs in the
-    # sandbox under block-network, reaches no server a job runs, and its passes are cached.
+    # The tests that read a claim back from a real store clone their databases from the target's
+    # postgres service, a Postgres of its own, which gives them LEGION_TEST_PG_DSN (testpg). The
+    # outcome, stall-backstop and sealed-set tests type-check this package's source, and the outcome
+    # tests the runtime's, the stream's and the bridge's too, against the types the declared go and
+    # module proxy report for them (go list -deps -export, testtypes.CompiledDependencies, and the
+    # source importer's go/build lookups), in the tree of the files declared here (source_tree,
+    # testcheckout): the sources of this package, the stream and the bridge and of every package of
+    # this repository they import (outcome_go_srcs), and the workspace and module files (the go
+    # tool's //:go_work). It reads no server a job runs and no host go, so it runs in the sandbox
+    # under block-network and Bazel reuses its pass.
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
-    tools = ["source_tree"],  # keep
+    tools = [
+        "go",
+        "source_tree",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
@@ -280,6 +287,7 @@ go_test(
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
@@ -301,13 +309,26 @@ go_test_part(
         anchored(TABLE_PINS),
     ],
     deadline = 900,
-    # Its two tests read the package's own source against the compiled types supervise_test's
-    # data and env give it (supervise_export_data), and start no server: not supervise_test's
-    # Postgres, which its cache key would then hold.
+    # It opens no database: no Postgres of supervise_test's.
     services = [],
     # Its own tags, not supervise_test's: no x86_64, so it runs in test-arm64.
-    tags = [],
-    tools = ["source_tree"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The sources of this package, the stream's and the bridge's, and of every package of this
+# repository they import, which supervise_test's go list -deps -export and source importer read
+# (bazel/go:srcs.bzl). It compiles nothing.
+# keep
+go_srcs(
+    name = "outcome_go_srcs",
+    deps = [
+        ":supervise",
+        "//packages/daemon/internal/claudebridge",
+        "//packages/daemon/internal/stream",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -322,19 +343,5 @@ filegroup(
     ),
     visibility = [
         "//packages/daemon/internal/api:__pkg__",
-    ],
-)
-
-# The compiled types of this package, stream and claudebridge and of everything they import, which
-# the outcome-source, process-end and sealed-set walks type-check this package's, stream's and
-# claudebridge's source against (testtypes.CompiledDependencies).
-# keep
-go_export_data(
-    name = "supervise_export_data",
-    testonly = True,
-    deps = [
-        ":supervise",
-        "//packages/daemon/internal/claudebridge",
-        "//packages/daemon/internal/stream",
     ],
 )

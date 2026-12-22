@@ -1,30 +1,55 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load("//bazel/go:module_command.bzl", "go_module_command")
-load("//bazel/go:module_proxy.bzl", "go_module_proxy")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:sdk_command.bzl", "go_sdk_command")
 load("//bazel/sh:defs.bzl", "harness_test")
 load(":defs.bzl", "go_sdk_tool", "linux_tool", "tool_harness_test")
-load(":quint_home.bzl", "quint_home")
 
-# with-tools.sh: the program of every with_tools_test (defs.bzl). bun-checkout.sh: the declared Bun
+# with-tools.sh: the program of every with_tools_test (defs.bzl). race_memory.py: the sampler
+# with-tools.sh runs a capped test under (race_memory_limit_kb). bun-checkout.sh: the declared Bun
 # install's archive form and publisher, the bun_checkout tool's runfile, which with-tools.sh runs,
 # and the repository rule's archiver. go-module-pinned.sh: the check bazel/go/module_proxy.bzl's
 # action runs, that every module zip it keeps has an h1: line in the checked-in sums.
-# pyflakes/pyflakes: the pyflakes tool's program, whose directory with-tools.sh puts on PATH.
 exports_files(
     [
         "bun-checkout.sh",
         "go-module-pinned.sh",
-        "pyflakes/pyflakes",
+        "race_memory.py",
         "with-tools.sh",
     ],
     visibility = ["//visibility:public"],
 )
 
-# defs.bzl's TOOLS, which the undeclared-tools step's harness holds each of its refusals to.
-exports_files(
-    ["defs.bzl"],
-    visibility = ["//.github/scripts:__pkg__"],
+# The memory cap of a with_tools_test: with-tools.sh and race_memory.py over stand-in tests, a test
+# over a low cap failing and naming the one test running, a test whose grandchild, started from a
+# thread other than its parent's main one, passes that cap failing, one under it passing, a test's
+# own status kept over the cap, a module beside the sampler or on PYTHONPATH that shadows one it
+# imports never running, an unset or bad cap refused and a deadline's TERM leaving the test's last
+# output in the log.
+harness_test(
+    name = "race_memory_cap_test",
+    size = "small",
+    src = "race-memory-cap.test.sh",
+    data = [
+        "race_memory.py",
+        "with-tools.sh",
+    ],
+)
+
+# race_memory.py's fail-closed rules for a tree its walk cannot read (pgrep's failure and timeout
+# among them), which number decides and the limit's edge over fixture walks, and its reading of
+# /proc/<pid>/status, over fixture texts.
+harness_test(
+    name = "race_memory_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel/tools",
+        "race_memory_test",
+    ],
+    data = [
+        "race_memory.py",
+        "race_memory_test.py",
+    ],
 )
 
 # go-module-pinned.sh's cases: an empty sums file, a pinned zip, and two zips no h1: line pins.
@@ -75,143 +100,11 @@ go_sdk_command(
     visibility = ["//visibility:public"],
 )
 
-# The NATS chart 2.15.1's config reloader, nats-io/nack's cmd/nats-server-config-reloader at the
-# release nats-server-config-reloader/go.mod pins (0.24.0), built as the release builds it (CGO off,
-# the timetzdata tag, main.Version), from the modules of that go.mod and go.sum alone: the
-# clustered_hub tool of defs.bzl. nack publishes no binary of it, only its image.
-go_module_proxy(
-    name = "nats_server_config_reloader_modules",
-    srcs = [
-        "nats-server-config-reloader/go.mod",
-        "nats-server-config-reloader/go.sum",
-    ],
-)
-
-go_module_command(
-    name = "nats_server_config_reloader",
-    srcs = [
-        "nats-server-config-reloader/go.mod",
-        "nats-server-config-reloader/go.sum",
-    ],
-    gotags = ["timetzdata"],
-    package = "github.com/nats-io/nack/cmd/nats-server-config-reloader",
-    proxy = ":nats_server_config_reloader_modules",
-    visibility = ["//visibility:public"],
-    x_defs = {"main.Version": "0.24.0"},
-)
-
-# go-licenses at the release go-licenses-module/go.mod pins (v2.0.1, the release
-# tools/pinned/go-licenses/go.mod requires, to which scripts/go-third-party-notices.sh holds it),
-# with the module versions `go install github.com/google/go-licenses/v2@v2.0.1` selects (CGO off),
-# from the modules of that go.mod and go.sum alone: the go_licenses tool of defs.bzl, which the
-# notices script runs in place of building its own. Its release publishes no binary.
-go_module_proxy(
-    name = "go_licenses_modules",
-    srcs = [
-        "go-licenses-module/go.mod",
-        "go-licenses-module/go.sum",
-    ],
-)
-
-go_module_command(
-    name = "go-licenses",
-    srcs = [
-        "go-licenses-module/go.mod",
-        "go-licenses-module/go.sum",
-    ],
-    package = "github.com/google/go-licenses/v2",
-    proxy = ":go_licenses_modules",
-    visibility = ["//visibility:public"],
-)
-
-# golangci-lint at the release golangci-lint-module/go.mod pins (v2.15.0, GolangciVersion of
-# tools/quality/internal/tools/golangci.go), from the modules of that go.mod and go.sum alone: the
-# golangci_lint tool of defs.bzl, named golangci-lint so that PATH answers that name with it. Built
-# in this module, its build information names the release on its mod line (v2.15.0), as a `go
-# install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0` does. The x_defs set the
-# version without its v, which `golangci-lint version --short` prints (2.15.0, as
-# packages/envoy/cmd/dispatch-modules/testdata/golangci/version-short.txt holds), and the date an
-# install has none of. dispatch-modules prove refuses one whose version is not the pin's.
-go_module_proxy(
-    name = "golangci_lint_modules",
-    srcs = [
-        "golangci-lint-module/go.mod",
-        "golangci-lint-module/go.sum",
-    ],
-)
-
-go_module_command(
-    name = "golangci-lint",
-    srcs = [
-        "golangci-lint-module/go.mod",
-        "golangci-lint-module/go.sum",
-    ],
-    package = "github.com/golangci/golangci-lint/v2/cmd/golangci-lint",
-    proxy = ":golangci_lint_modules",
-    visibility = ["//visibility:public"],
-    x_defs = {
-        "main.date": "(unknown)",
-        "main.version": "2.15.0",
-    },
-)
-
-# shfmt at the release shfmt-module/go.mod pins (v3.14.1, the release of the shfmt rows of
-# .github/ci-tools.yaml, which scripts/e2e/lib/source-scan.ts holds it to), from the modules of that
-# go.mod and go.sum alone: the shfmt tool of defs.bzl, the parser the source scan runs in place of
-# fetching that release with .github/scripts/fetch-ci-tool.sh.
-go_module_proxy(
-    name = "shfmt_modules",
-    srcs = [
-        "shfmt-module/go.mod",
-        "shfmt-module/go.sum",
-    ],
-)
-
-go_module_command(
-    name = "shfmt",
-    srcs = [
-        "shfmt-module/go.mod",
-        "shfmt-module/go.sum",
-    ],
-    package = "mvdan.cc/sh/v3/cmd/shfmt",
-    proxy = ":shfmt_modules",
-    visibility = ["//visibility:public"],
-)
-
-# The leak guard's push recorder: strace 6.8 with upstream's next_event correction, built by
-# .github/actions/install-strace/install.sh --archive from the archive its source.json pins
-# (@prepush_strace_source), which install.sh holds to that file's size and SHA-256 again, with the
-# host's C build tools (gcc, make, patch, tar, xz) and no network: the prepush_strace tool of
-# defs.bzl. A build action, so Bazel's caches serve the recorder and no leg builds it twice; its
-# build log is printed where the build fails, and nowhere else.
-genrule(
-    name = "prepush_strace",
-    srcs = [
-        "//.github/actions/install-strace:install.sh",
-        "//.github/actions/install-strace:recipe",
-        "@prepush_strace_source//:archive",
-    ],
-    outs = ["prepush-strace/bin/strace"],
-    cmd = """
-set -euo pipefail
-scratch=$$(mktemp -d "$${TMPDIR:-/tmp}/prepush-strace.XXXXXX")
-trap 'rm -rf -- "$$scratch"' EXIT
-if ! bash $(execpath //.github/actions/install-strace:install.sh) \\
-    --archive $(execpath @prepush_strace_source//:archive) "$$scratch/prepush-strace" \\
-    >"$$scratch/installed" 2>"$$scratch/build.log"; then
-  cat "$$scratch/build.log" >&2
-  exit 1
-fi
-cp "$$scratch/prepush-strace/bin/strace" $@
-""",
-    message = "Building the prepush strace recorder",
-    visibility = ["//visibility:public"],
-)
-
-# The declared tools of defs.bzl's TOOLS, each the repository MODULE.bazel fetches for the target
-# platform's CPU, and each with a <name>_row, the line naming the release that repository holds.
+# The declared tools of defs.bzl's TOOLS, each fetched by MODULE.bazel for the target OS
+# and CPU, with a <name>_row that names the release the repository holds.
 linux_tool(
     name = "actionlint",
+    macos = True,
     repository = "actionlint",
     target = "actionlint",
 )
@@ -232,6 +125,13 @@ linux_tool(
     name = "codex",
     repository = "codex",
     target = "codex",
+)
+
+linux_tool(
+    name = "conftest",
+    macos = True,
+    repository = "conftest",
+    target = "conftest",
 )
 
 linux_tool(
@@ -259,12 +159,6 @@ linux_tool(
 )
 
 linux_tool(
-    name = "prometheus_nats_exporter",
-    repository = "prometheus_nats_exporter",
-    target = "prometheus-nats-exporter",
-)
-
-linux_tool(
     name = "omp",
     arm64 = False,
     repository = "omp",
@@ -276,6 +170,13 @@ linux_tool(
     arm64 = False,
     repository = "uv",
     target = "uv",
+)
+
+linux_tool(
+    name = "gh",
+    arm64 = False,
+    repository = "gh",
+    target = "gh",
 )
 
 linux_tool(
@@ -291,15 +192,15 @@ linux_tool(
 )
 
 linux_tool(
-    name = "crane",
-    repository = "crane",
-    target = "crane",
+    name = "bazelisk",
+    repository = "bazelisk",
+    target = "bazelisk",
 )
 
 linux_tool(
-    name = "docker_compose",
-    repository = "docker_compose",
-    target = "docker-compose",
+    name = "crane",
+    repository = "crane",
+    target = "crane",
 )
 
 linux_tool(
@@ -326,15 +227,6 @@ linux_tool(
     repository = "lean",
     row = False,
     target = "toolchain",
-)
-
-# Pyflakes's row, the line naming the release @pyflakes holds: one repository for both CPUs, since
-# the package is pure Python. Its directory is the repository's root, which the pyflakes tool names
-# in LEGION_PYFLAKES.
-alias(
-    name = "pyflakes_row",
-    actual = "@pyflakes//:ci_tools_row.txt",
-    visibility = ["//visibility:public"],
 )
 
 # PyYAML's row, the line naming the release @pyyaml holds: one repository for both CPUs, since the
@@ -366,43 +258,23 @@ linux_tool(
     target = "ci_tools_row.txt",
 )
 
-# Apalache, laid out at apalache-dist-<version>/apalache, for model_quint_home.
 linux_tool(
-    name = "apalache_dist",
-    repository = "apalache",
-    target = "dist",
-)
-
-# The model tools' QUINT_HOME (defs.bzl's model_tools): the evaluator and Apalache in one directory,
-# where Quint and the models command look for each (quint_home.bzl).
-quint_home(
-    name = "model_quint_home",
-    srcs = [
-        ":apalache_dist",
-        ":quint_evaluator",
-    ],
-    visibility = ["//visibility:public"],
-)
-
-# Temurin's Java runtime: release, the file at its top, whose directory is JAVA_HOME, and the whole
-# runtime, which java reads.
-linux_tool(
-    name = "temurin_jre",
-    repository = "temurin_jre",
-    target = "release",
-)
-
-linux_tool(
-    name = "temurin_jre_files",
-    repository = "temurin_jre",
-    row = False,
-    target = "jre",
+    name = "ryl",
+    repository = "ryl",
+    target = "ryl",
 )
 
 linux_tool(
     name = "shellcheck",
+    macos = True,
     repository = "shellcheck",
     target = "shellcheck",
+)
+
+linux_tool(
+    name = "sqruff",
+    repository = "sqruff",
+    target = "sqruff",
 )
 
 linux_tool(
@@ -418,123 +290,67 @@ linux_tool(
 )
 
 linux_tool(
-    name = "gh",
-    repository = "gh",
-    target = "bin/gh",
+    name = "watchman",
+    repository = "watchman",
+    target = "watchman",
 )
-
-linux_tool(
-    name = "node",
-    repository = "node",
-    target = "bin/node",
-)
-
-# Every file of the Node.js tree: npm and npx beside bin/node are links into its lib/node_modules.
-linux_tool(
-    name = "node_tree",
-    repository = "node",
-    row = False,
-    target = "tree",
-)
-
-linux_tool(
-    name = "yq",
-    repository = "yq",
-    target = "yq",
-)
-
-# The files beside its rows that pin a release of a tool's program which no row holds: the go.mod
-# each program built from its module (bazel/go/module_command.bzl) is built from, and the
-# source.json the push recorder is built from (prepush_strace).
-_PINS = {
-    "clustered_hub": ["nats-server-config-reloader/go.mod"],
-    "go_licenses": ["go-licenses-module/go.mod"],
-    "golangci_lint": ["golangci-lint-module/go.mod"],
-    "prepush_strace": ["//.github/actions/install-strace:source.json"],
-    "shfmt": ["shfmt-module/go.mod"],
-}
 
 # Each tool's control: under with-tools.sh, the program its name answers to is the declared runfile
 # (a program of that name first on the PATH the test is given answers nothing), it runs, and it
-# prints the release its row pins; the go tool also reads its modules from the declared tree alone,
-# each nats-server prints the release its variable names, each program built from its module prints
-# or carries the release its go.mod pins (_PINS: the clustered_hub reloader, go-licenses,
-# golangci-lint and shfmt), the push recorder prints the release its source.json pins and traces a
-# run with the push rig's own flags, Quint simulates on its pinned evaluator, node's npm and npx run
-# from the declared tree, and the source_tree tools give a tree of the declared files that
-# bazel/sh/checkout.sh runs from (tools.test.sh). Each control also holds its tool to answering
-# every name .github/scripts/undeclared-tools.txt gives it, the names the host legs refuse until a
-# test declares that tool. A test per tool, so each runs again only when its own tool changes, each
-# under block-network, so a tool that reads the network fails here. Each tool's control runs on both
-# CPUs: tool_<tool>_test in the arm64 class and tool_<tool>_x86_64_test, which carries the x86_64
-# tag, in the x86_64 class (.github/scripts/ci-targets), so each CPU's repository is fetched and
-# run, or its program built. Oh My Pi and uv have an x86_64 build alone, so each has one control,
-# tool_omp_test and tool_uv_test, which carries the tag.
+# prints the release its row pins (watchman, which prints a stamp of the commit it was built from
+# rather than its release, is held to its row's digest instead); the go tool also reads its modules
+# from the declared tree alone, each nats-server prints the release its variable names, Quint
+# simulates on its pinned evaluator, and the source_tree tools give a tree of the declared files
+# that bazel/sh/checkout.sh runs from (tools.test.sh). A test per tool, so each runs again only
+# when its own tool changes, each under block-network, so a tool that reads the network fails
+# here. Each tool's control runs on both CPUs: tool_<tool>_test in the arm64 class and
+# tool_<tool>_x86_64_test, which carries the x86_64 tag, in the x86_64 class
+# (.github/scripts/ci-targets), so each CPU's repository is fetched and run. Bazel declares a linux
+# x86_64 build alone of Oh My Pi (the release's only Linux archive is linux-x64), uv and gh, so each
+# has one control, tool_omp_test, tool_uv_test and tool_gh_test, which carries the tag.
 [
     tool_harness_test(
         name = "tool_%s%s_test" % (tool, suffix),
         size = "medium" if tool == "go" else "small",
         src = "tools.test.sh",
-        args = [tool] + ["$(rlocationpath :%s_row)" % row for row in rows] + ["$(rlocationpath %s)" % pin for pin in _PINS.get(tool, [])],
-        data = [":%s_row" % row for row in rows] + _PINS.get(tool, []) + ["//.github/scripts:undeclared-tools.txt"] + (["//bazel/sh:checkout.sh"] if tool.startswith("source_tree") else []),
+        args = [tool] + ["$(rlocationpath :%s_row)" % row for row in rows],
+        data = [":%s_row" % row for row in rows] + (["//bazel/sh:checkout.sh"] if tool.startswith("source_tree") else []),
         tags = ["block-network"] + (["x86_64"] if x86_64 else []),
         tools = [tool],
     )
     for tool, rows in {
         "actionlint": ["actionlint"],
         "bazel": ["bazel"],
-        "bun": [],
         "changie": ["changie"],
         "claude": ["claude"],
-        "clustered_hub": [
-            "helm",
-            "nats_server_2_15_4",
-            "prometheus_nats_exporter",
-        ],
         "codex": ["codex"],
         "crane": ["crane"],
-        "docker_compose": ["docker_compose"],
         "docker_compose_2_12_2": ["docker_compose_2_12_2"],
         "gh": ["gh"],
         "go": [],
         "gofmt": [],
-        "go_licenses": [],
-        "golangci_lint": [],
         "helm": ["helm"],
         "jj": ["jj"],
         "jq": ["jq"],
         "lean": ["lean"],
-        "model_tools": [
-            "quint",
-            "quint_evaluator",
-            "apalache_dist",
-            "temurin_jre",
-        ],
         "nats_servers": [],
-        "node": ["node"],
         "omp": ["omp"],
-        "patch": [],
-        "postgresql": [],
-        "postgresql_server": [],
-        "prepush_strace": [],
         "pulumi": ["pulumi"],
-        "pyflakes": ["pyflakes"],
         "pyyaml": ["pyyaml"],
         "quint": [
             "quint",
             "quint_evaluator",
         ],
         "shellcheck": ["shellcheck"],
-        "shfmt": [],
         "source_tree": [],
         "source_tree_git": [],
         "squawk": ["squawk"],
-        "tar": [],
         "tmux": [],
         "uv": ["uv"],
-        "yq": ["yq"],
+        "watchman": ["watchman"],
     }.items()
     for suffix, x86_64 in ([("", True)] if tool in [
+        "gh",
         "omp",
         "uv",
     ] else [
@@ -543,19 +359,14 @@ _PINS = {
     ])
 ]
 
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()
 
 # Job test-arm64: bun-checkout.sh publish's check of an existing install, on a scratch install of two
 # members: it refuses a changed dependency and an extra entry, a .vite-temp in a member among them,
-# and a publication that fails partway leaves no staging directory. The script archives each member
-# with the declared tar, as the repository rule does.
-tool_harness_test(
+# and a publication that fails partway leaves no staging directory.
+harness_test(
     name = "bun_checkout_test",
     src = "bun-checkout.test.sh",
     data = ["bun-checkout.sh"],
-    tools = ["tar"],
 )

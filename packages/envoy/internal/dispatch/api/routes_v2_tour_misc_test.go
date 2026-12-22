@@ -183,6 +183,15 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/delivery-rank", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				first, second := tour.project(t), tour.project(t)
+				lower := seedLegionIssue(t, tour.database, first, 1, "Issue lower on the board", "b", nil, "")
+				higher := seedLegionIssue(t, tour.database, second, 1, "Issue higher on the board", "a", nil, "")
+				return tourRequest{Body: deliveryRankOrderRequest{Issues: []string{lower, higher}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/going-actions", Status: http.StatusOK,
 			Setup: asAlice(nil),
 		},
@@ -325,6 +334,19 @@ func miscTourSteps() []tourStep {
 				}
 			},
 			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				createTestProject(t, tour.handler, tourExclusionProject)
+				caller := newBrokerCaller(t)
+				token := "a-tour-roster-token-" + uuid.NewString()
+				answer := readOnlyToken(caller.jkt)
+				answer.Service, answer.Session = tourExclusionService, tourExclusionService
+				tour.brokerTokens.Says(token, answer)
+				return tourRequest{Path: map[string]string{"key": tourExclusionProject}, As: tourCaller{Token: token, Broker: caller}}
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOROSTER", Code: apicode.ProjectNotFound}},
 		},
 	}
 }

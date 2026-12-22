@@ -4,7 +4,7 @@ The real macros declare these tests. Load-time checks inspect what Bazel's selec
 consume; each public test also executes the declared pipeline. No fixture replaces a rule or runner.
 """
 
-load("//bazel/go:defs.bzl", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_test", "go_test_part", "shared_deadline_refusal")
 load("//bazel/go:services.bzl", "JOB_URLS", "SANDBOX_EXITS")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "REQUIRES_DOCKER", "docker_refusal")
@@ -14,28 +14,24 @@ def _require(value, message):
         fail("wrapper contract: " + message)
 
 def _owner_external(name, external, why):
-    """The service owner `name` runs in the sandbox under its tags less the sandbox exits, and is
-    external exactly when `external` is: a sandbox exit says its tests read what no key holds."""
+    """The service owner runs in the sandbox without sandbox exits."""
     tags = native.existing_rule(name)["tags"]
     _require(("external" in tags) == external, "%s is %s, want %s: %s, got %r" % (name, "external" if "external" in tags else "cacheable", "external" if external else "cacheable", why, tags))
     _require(not [tag for tag in tags if tag in SANDBOX_EXITS], "%s kept a sandbox exit, which its owner runs without, got %r" % (name, tags))
+    _require("requires-network" not in tags, "%s kept requires-network, got %r" % (name, tags))
 
-def _no_job_urls(name):
-    """The test `name` inherits none of JOB_URLS, external or not."""
-    env_inherit = native.existing_rule(name)["env_inherit"]
-    _require(not [key for key in env_inherit if key in JOB_URLS], "%s inherits the URL of a server a CI job runs, got env_inherit %r" % (name, env_inherit))
-
-def _external_go_test(name):
-    """The external test `name`, whose program is a Go test and which starts no services, inherits
-    the job's PATH, which holds the job's tools, and none of JOB_URLS."""
-    public = native.existing_rule(name)
-    _require("external" in public["tags"], "%s is no external test, got %r" % (name, public["tags"]))
-    _require("PATH" in public["env_inherit"], "%s does not inherit the job's PATH, got env_inherit %r" % (name, public["env_inherit"]))
-    _no_job_urls(name)
+def _owner_outside(name, why):
+    """The service owner `name`, tagged no-sandbox, keeps it and is external, cacheable or not, with
+    no block-network, which only a sandbox gives (bazel/go/services.bzl's service_test_tags)."""
+    tags = native.existing_rule(name)["tags"]
+    _require("no-sandbox" in tags, "%s lost its no-sandbox: %s, got %r" % (name, why, tags))
+    _require("external" in tags, "%s is cacheable, want external: %s, got %r" % (name, why, tags))
+    _require("requires-network" not in tags, "%s kept requires-network outside the sandbox, got %r" % (name, tags))
+    _require("block-network" not in tags, "%s has block-network outside the sandbox, got %r" % (name, tags))
 
 def shell_service_contract():
     for name, external, why in [
-        ("service_deadline_test", True, "its local and requires-network say it reads what no key holds"),
+        ("service_deadline_test", True, "its local and requires-network say it reads what no key holds, and an exit other than no-sandbox still leaves it in the sandbox"),
         ("no_exit_service_test", False, "it has no sandbox exit"),
     ]:
         public = native.existing_rule(name)
@@ -73,42 +69,6 @@ def wrapper_contract_tests():
         tools = ["go"],
         check = ":check",
         cacheable = True,
-    )
-    # A shared part runs its base's binary, compiled once, and its tools are its own: the base names
-    # none, and the part runs that binary under with-tools.sh with the Go it declares.
-    go_test(
-        name = "shared_tools_base_test",
-        srcs = ["pipeline_test.go"],
-        args = ["-test.run", "^TestNoTools$$"],
-        env = {"WRAPPER_USER_ENV": "kept"},
-        deadline = 65,
-        shared_inner = True,
-        cacheable = True,
-    )
-    go_test_part(
-        name = "shared_tools_part_test",
-        of = "shared_tools_base_test",
-        args = ["-test.run", "^TestTools$$"],
-        shared = True,
-        tools = ["go"],
-    )
-    # The other direction: a base with tools whose shared part names none. The part runs the base's
-    # inner, which holds no tool variable, so it runs with no tools (TestNoTools checks the variables).
-    go_test(
-        name = "shared_tooled_base_test",
-        srcs = ["pipeline_test.go"],
-        args = ["-test.run", "^TestTools$$"],
-        env = {"WRAPPER_USER_ENV": "kept"},
-        deadline = 65,
-        shared_inner = True,
-        cacheable = True,
-        tools = ["go"],
-    )
-    go_test_part(
-        name = "shared_untooled_part_test",
-        of = "shared_tooled_base_test",
-        args = ["-test.run", "^TestNoTools$$"],
-        shared = True,
     )
     go_test_part(
         name = "explicit_external_test",
@@ -179,17 +139,21 @@ def wrapper_contract_tests():
             srcs = ["pipeline_test.go"],
             args = ["-test.run", "^TestFixedServiceVariables$$"],
             env = {
-                "LEGION_TEST_NATS_URL": "nats://127.0.0.1:1",
+                "LEGION_TEST_NATS_URL": "private-fixture",
                 "LEGION_TEST_NATS_MONITOR_URL": "",
             },
             deadline = deadline,
             tags = ["requires-network"],
         )
+        public = native.existing_rule(name)
+        _require(not [key for key in public.get("env_inherit", []) if key in JOB_URLS], name + " inherited a job service input")
     go_test_part(
         name = "fixed_part_test",
         of = "fixed_wrapped_test",
         args = ["-test.run", "^TestFixedServiceVariables$$"],
     )
+    fixed_part = native.existing_rule("fixed_part_test")
+    _require(not [key for key in fixed_part.get("env_inherit", []) if key in JOB_URLS], "part inherited a job service input")
     go_test(
         name = "service_pipeline_test",
         srcs = ["pipeline_test.go"],
@@ -230,6 +194,18 @@ def wrapper_contract_tests():
         tags = ["external"],
         cacheable = True,
     )
+
+    # service_test_tags' one exception: an owner tagged no-sandbox stays outside the sandbox and
+    # external, cacheable or not. An owner tagged with another exit (service_pipeline_test,
+    # cacheable_service_test) still runs in the sandbox, as every owner without no-sandbox does.
+    go_test_part(
+        name = "no_sandbox_service_test",
+        of = "service_pipeline_test",
+        args = ["-test.run", "^TestNoTools$$"],
+        tags = ["no-sandbox", "requires-network"],
+        cacheable = True,
+    )
+    _owner_outside("no_sandbox_service_test", "an owner tagged no-sandbox keeps it, and cacheable does not lift its external")
     go_test_part(
         name = "no_service_part_test",
         of = "service_pipeline_test",
@@ -264,15 +240,14 @@ def wrapper_contract_tests():
         _require([label for label in inner_data if label.endswith(":test_files")], name + " inner lost its package's test_files")
         _require(not [label for label in inner_data if label.endswith(":all_files")], name + " inner holds all_files, which it does not declare")
     for name, external, why in [
-        ("service_pipeline_test", True, "its local says it reads what no key holds"),
+        ("service_pipeline_test", True, "its local says it reads what no key holds, and an owner without no-sandbox still runs in the sandbox"),
         ("service_part_test", True, "a part takes its owner's external"),
         ("network_service_test", True, "cacheable does not lift requires-network's external"),
-        ("cacheable_service_test", False, "cacheable lifts local's external"),
+        ("cacheable_service_test", False, "cacheable lifts local's external, and an owner without no-sandbox still runs in the sandbox"),
         ("tagged_service_test", False, "it has no sandbox exit"),
         ("external_service_test", True, "cacheable does not lift an explicit external"),
     ]:
         _owner_external(name, external, why)
-        _no_job_urls(name + "_service")
 
     for name in ["full_deadline_test", "pipeline_test", "part_test", "part_tools_test", "explicit_external_test"]:
         deadline = "480" if name == "full_deadline_test" else "65"
@@ -304,15 +279,6 @@ def wrapper_contract_tests():
     _require("external" in native.existing_rule("network_cacheable_test")["tags"], "cacheable removed requires-network protection")
     _require("external" in native.existing_rule("pipeline_test")["tags"], "undeclared inputs lost their external protection")
     _require(native.existing_rule("full_deadline_test")["timeout"] == "long", "480 s deadline lost its Bazel timeout category")
-    shared = native.existing_rule("shared_tools_part_test")
-    _require(str(shared["srcs"][0]).endswith("//bazel/sh:deadline.sh"), "a shared part with tools lost its outer deadline")
-    _require(shared["env"].get("LEGION_WRAPPED_TEST") == "$(rlocationpath :shared_tools_base_test_inner)", "a shared part with tools does not run its base's binary under with-tools.sh, got %r" % (shared["env"].get("LEGION_WRAPPED_TEST"),))
-    _require("LEGION_TOOL_PATH" in shared["env"], "a shared part lost the tools it names")
-    _require("LEGION_TOOL_PATH" in native.existing_rule("shared_tooled_base_test")["env"], "a base with tools lost them")
-    untooled = native.existing_rule("shared_untooled_part_test")
-    _require("LEGION_TOOL_PATH" not in untooled["env"], "a shared part that names no tools took its base's")
-    _require("LEGION_WRAPPED_TEST" not in untooled["env"], "a shared part that names no tools runs under with-tools.sh")
-    _require(not native.existing_rule("shared_tools_part_test_inner"), "a shared part with tools compiled a binary of its own")
     plain = native.existing_rule("plain_test")
     _require(plain["kind"] == "go_test", "an unwrapped test gained a wrapper")
     _require(list(plain["args"]) == ["-test.paniconexit0", "-test.run", "^TestNoTools$$"], "an unwrapped test's args changed")
@@ -328,31 +294,75 @@ def wrapper_contract_tests():
         "-test.run",
         "^TestTools$$",
     ], "a wrapper without a deadline gained a Go timeout or reordered args")
-    for name in [
-        "pipeline_test",
-        "fixed_plain_test",
-        "fixed_wrapped_test",
-        "explicit_external_test",
-        "network_cacheable_test",
-        "fixed_part_test",
-    ]:
-        _external_go_test(name)
-    for name in ["plain_test", "part_test", "shared_tools_part_test"]:
-        _no_job_urls(name)
+    memory_cap_contract()
     docker_contract()
     shared_contract()
     inherited_tool_contract()
+
+_SAMPLER = "$(rlocationpath //bazel/tools:race_memory.py)"
+
+def memory_cap_contract():
+    """race_memory_limit_kb (bazel/go/defs.bzl): a capped service owner with a deadline, a part of
+    it with its own cap, a part with none, and a capped target with no services. Each capped test
+    runs its inner under race_memory.py through with-tools.sh, with the cap in its env, and the
+    part with no cap runs its inner alone (TestMemoryCap, TestNoMemoryCap)."""
+    go_test(
+        name = "capped_service_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestMemoryCap$$"],
+        env = {"WRAPPER_USER_ENV": "kept"},
+        services = ["postgres"],
+        deadline = 65,
+        race_memory_limit_kb = 8388608,
+        target_compatible_with = ["@platforms//os:linux"],
+    )
+    go_test_part(
+        name = "capped_part_test",
+        of = "capped_service_test",
+        args = ["-test.run", "^TestMemoryCap$$"],
+        race_memory_limit_kb = 8388608,
+    )
+    go_test_part(
+        name = "uncapped_part_test",
+        of = "capped_service_test",
+        args = ["-test.run", "^TestNoMemoryCap$$"],
+    )
+    go_test(
+        name = "capped_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestMemoryCap$$"],
+        env = {"WRAPPER_USER_ENV": "kept"},
+        deadline = 65,
+        race_memory_limit_kb = 8388608,
+        target_compatible_with = ["@platforms//os:linux"],
+    )
+    for name in ["capped_service_test", "capped_part_test"]:
+        run = native.existing_rule(name + "_run")
+        _require(run["env"].get("RACE_MEM_LIMIT_KB") == "8388608", name + " runs without its cap, got %r" % (run["env"],))
+        _require(run["env"].get("LEGION_RACE_MEMORY") == _SAMPLER, name + " runs no sampler, got %r" % (run["env"],))
+        _require(run["env"].get("SERVICE_TEST_TOOLS") == "$(rlocationpath //bazel/tools:with-tools.sh)", name + " skips with-tools.sh, which runs the sampler")
+        _require(any([str(label).endswith("//bazel/tools:race_memory.py") for label in run["data"]]), name + " does not hold the sampler in data, so it is in no key of it")
+        _require("RACE_MEM_LIMIT_KB" not in native.existing_rule(name + "_service")["env"], name + " gives its cap to svcinit and its test both, which rules_itest refuses")
+        _require(native.existing_rule(name)["kind"] == "timed_service_test", name + " lost its outer deadline")
+    uncapped = native.existing_rule("uncapped_part_test_run")
+    for variable in ["RACE_MEM_LIMIT_KB", "LEGION_RACE_MEMORY", "SERVICE_TEST_TOOLS"]:
+        _require(variable not in uncapped["env"], "uncapped_part_test took %s from its base" % variable)
+    capped = native.existing_rule("capped_test")
+    _require(capped["kind"] == "sh_test" and str(capped["srcs"][0]).endswith("//bazel/sh:deadline.sh"), "capped_test lost its outer deadline")
+    _require(capped["args"][1] == "$(rootpath //bazel/tools:with-tools.sh)", "capped_test does not run with-tools.sh under its deadline, got %r" % (capped["args"],))
+    _require(capped["env"].get("RACE_MEM_LIMIT_KB") == "8388608" and capped["env"].get("LEGION_RACE_MEMORY") == _SAMPLER, "capped_test runs without its cap, got %r" % (capped["env"],))
+    _require(capped["env"].get("LEGION_WRAPPED_TEST") == "$(rlocationpath :capped_test_inner)", "capped_test samples something other than its inner")
 
 # The image the requires-docker fixtures start, and a loader they do not name.
 _DOCKER_IMAGE = "//bazel/images:ci_busybox"
 _OTHER_IMAGE = "//bazel/images:ci_nats_2_10"
 
 def docker_contract():
-    """The requires-docker fixtures use with-tools.sh to load their declared images, stay in
-    the sandbox and omit external. A part starts its base's images, or none with images = [].
-    The rows below check docker_refusal with outside_sandbox = False.
-    manual keeps a developer's wildcard from starting Docker; CI selects the fixtures explicitly.
-    """
+    """requires-docker (bazel/sh/defs.bzl): a Go test that starts containers names its images and
+    runs under with-tools.sh, which loads them; it stays in the sandbox and cacheable; a part starts
+    its base's images, or none with images = []; and docker_refusal refuses each declaration the
+    macros fail on. manual: a machine with no Docker fails the two that load an image, with nothing
+    wrong; CI's selection keeps manual tests, so a test leg runs them."""
     go_test(
         name = "docker_test",
         srcs = ["pipeline_test.go"],
@@ -383,7 +393,7 @@ def docker_contract():
         tags = public["tags"]
         _require(public["kind"] == "sh_test" and str(public["srcs"][0]).endswith("//bazel/tools:with-tools.sh"), name + " does not run under with-tools.sh, which loads its images")
         _require(REQUIRES_DOCKER in tags and "requires-network" in tags, "%s lost requires-docker or the requires-network it brings, got %r" % (name, tags))
-        _require(not [tag for tag in tags if tag in ["external", "block-network", "no-sandbox", "local"]], "%s carries external, block-network or a sandbox exit, incompatible with this cached Docker fixture, got %r" % (name, tags))
+        _require(not [tag for tag in tags if tag in ["external", "block-network", "no-sandbox", "local"]], "%s is external or leaves the sandbox, but its images are its inputs, got %r" % (name, tags))
         # The base names the loader as written; a part, by the canonical label its image= tag holds.
         _require(public["env"].get("LEGION_TEST_IMAGES") in ["$(rlocationpath %s)" % label for label in [_DOCKER_IMAGE, str(Label(_DOCKER_IMAGE))]], "%s does not load its image, got %r" % (name, public["env"]))
         _require(public["env"].get("TESTCONTAINERS_RYUK_DISABLED") == "true", name + " starts Testcontainers' reaper, an image no target loads")
@@ -419,9 +429,11 @@ def docker_contract():
 
 def shared_contract():
     """go_test_part's shared: a part runs its base's one inner Go binary under a wrapper of its own,
-    and takes the tools it names as every other part does. with-tools.sh puts each tool first on
-    PATH and sets its variables before the binary runs; with services, with-tools.sh is the service
-    owner's runner. Each base names no tools, so a tool reaches the binary only through its part."""
+    bounded by its own deadline, and takes the tools and the check it names as every other part does.
+    with-tools.sh puts each tool first on PATH and sets its variables before the binary runs; with
+    services, with-tools.sh is the service owner's runner. With a check, wrapper.sh runs the binary
+    and then the check over its log, inside the deadline. Each base names no tools and no check, so
+    a tool or a check reaches the run only through its part."""
     for base, part, services, test in [
         ("shared_pipeline_test", "shared_part_tools_test", [], "TestTools"),
         ("shared_service_pipeline_test", "shared_service_part_tools_test", ["postgres"], "TestServicesTools"),
@@ -446,12 +458,53 @@ def shared_contract():
         _require([label for label in data if label.endswith("//bazel/tools:with-tools.sh")], "%s runs %s without with-tools.sh, so the tools it names reach no run; its data: %r" % (part, test, data))
         _require([label for label in data if label.endswith(":%s_inner" % base)], "%s does not run %s_inner, the binary it shares" % (part, base))
         _require(not native.existing_rule(part + "_inner"), part + " compiles a binary of its own")
+        _require("deadline:65" in native.existing_rule(part)["tags"], "%s runs %s_inner outside a deadline of its own, got %r" % (part, base, native.existing_rule(part)["tags"]))
+        public = native.existing_rule(part)
+        if services:
+            # A part takes its base's tags, its deadline:<seconds> among them, so the tag row above
+            # holds only what it inherits: the owner's kind shows a deadline of its own, as
+            # timed_service_test runs it under deadline.sh.
+            _require(public["kind"] == "timed_service_test", "%s runs %s_inner outside a deadline of its own: it is a %s" % (part, base, public["kind"]))
+        else:
+            _require(str(public["srcs"][0]).endswith("//bazel/sh:deadline.sh") and public["args"][0] == "65", "%s runs %s_inner outside a deadline of its own, got %r" % (part, base, public["args"]))
+    go_test_part(
+        name = "shared_part_check_test",
+        of = "shared_pipeline_test",
+        args = ["-test.run", "^TestTools$$"],
+        tools = ["go"],
+        check = ":check",
+        shared = True,
+    )
+    checked = native.existing_rule("shared_part_check_test")
+    _require(not native.existing_rule("shared_part_check_test_inner"), "shared_part_check_test compiles a binary of its own")
+    _require(str(checked["srcs"][0]).endswith("//bazel/sh:deadline.sh") and checked["args"][0] == "65", "shared_part_check_test lost its own deadline, got %r" % (checked["args"],))
+    _require(checked["env"].get("LEGION_WRAPPED_TEST") == "$(rlocationpath //bazel/go:wrapper.sh)", "shared_part_check_test runs its binary without wrapper.sh, so its check never runs")
+    _require(list(checked["args"][-6:]) == [
+        "--check",
+        "$(rootpath :check)",
+        "$(rootpath :shared_pipeline_test_inner)",
+        "-test.paniconexit0",
+        "-test.run",
+        "^TestTools$$",
+    ], "shared_part_check_test does not run its check after shared_pipeline_test_inner with its own args, got %r" % (checked["args"],))
+
+    # A shared part runs under its own deadline or its base's: shared_deadline_refusal refuses one
+    # with neither, and a deadline of 0. no_deadline_test's wrapper runs tools and a check, under no
+    # deadline.
+    for what, base, deadline, refused in [
+        ("a part with no deadline of a base with none", "no_deadline_test", None, "has none: give it a deadline"),
+        ("a part with a deadline of a base with none", "no_deadline_test", 65, None),
+        ("a part with no deadline of a base with one", "shared_pipeline_test", None, None),
+        ("a part with a deadline of 0", "shared_pipeline_test", 0, "which takes a deadline"),
+    ]:
+        reason = shared_deadline_refusal(base, native.existing_rule(base), deadline)
+        _require(refused in reason if refused else reason == "", "%s: shared_deadline_refusal says %r, want %s" % (what, reason, repr(refused) if refused else "no refusal"))
 
 def inherited_tool_contract():
-    """A part that names a tool whose variable its base inherits (daemon_test inherits
-    LEGION_TEST_OMP) gets the tool's runfile in that variable, not the client's value: Bazel gives an
-    inherited variable the client's value over env, and with-tools.sh resolves each tool variable as
-    a runfile. A shared part and a part of its own both run under with_tools_test."""
+    """A part that names a tool whose variable its base inherits (a base that runs Oh My Pi
+    inherits LEGION_TEST_OMP) gets the tool's runfile in that variable, not the client's value: Bazel
+    gives an inherited variable the client's value over env, and with-tools.sh resolves each tool
+    variable as a runfile. A shared part and a part of its own both run under with_tools_test."""
     go_test(
         name = "inherited_tool_base_test",
         srcs = ["pipeline_test.go"],

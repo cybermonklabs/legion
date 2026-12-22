@@ -27,7 +27,7 @@ import {
   inboundUnavailable,
   inboundUnavailableNoticeText,
 } from "../inbound-outage";
-import { machineID } from "../machine";
+import { machineID, machineLabel } from "../machine";
 import { RelayHeader } from "../relay-frame";
 import { registerWithRelay } from "../relay-registration";
 import type { TmuxPlace } from "../tmux-place";
@@ -149,6 +149,7 @@ describe("EnvoyClient", () => {
       delivery: DELIVERY_REQUEST,
       client_instance_id: "0f8c2b1a4d6e7f90",
       host: machineID(),
+      machine_label: machineLabel(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
     });
@@ -189,9 +190,51 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       host: machineID(),
+      machine_label: machineLabel(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
     });
+  });
+
+  test("a subscription carries the launch's machine label beside its host, and no key without one", async () => {
+    const interest = {
+      session_id: "ses_sender",
+      machine_id: "host-a",
+      dir: "/work",
+      topics: ["notifications.agent.ses_sender"],
+      delivery: CONSUMER,
+    };
+    const recorded = recordFetch([jsonResponse(interest), jsonResponse(interest)]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+    const register = () =>
+      client.subscribe({
+        sessionID: "ses_sender",
+        directory: "/work",
+        topics: ["notifications.agent.ses_sender"],
+        port: 0,
+        title: "Envoy QA",
+        driving: true,
+        delivery: DELIVERY_REQUEST,
+        plugin: PLUGIN,
+      });
+    const saved = process.env.ENVOY_MACHINE_LABEL;
+    try {
+      process.env.ENVOY_MACHINE_LABEL = "example-devpods";
+      await register();
+      delete process.env.ENVOY_MACHINE_LABEL;
+      await register();
+    } finally {
+      if (saved === undefined) delete process.env.ENVOY_MACHINE_LABEL;
+      else process.env.ENVOY_MACHINE_LABEL = saved;
+    }
+
+    expect(recorded.requests).toHaveLength(2);
+    const [labelled, unlabelled] = (await Promise.all(
+      recorded.requests.map((request) => request.json())
+    )) as Record<string, unknown>[];
+    expect(labelled?.machine_label).toBe("example-devpods");
+    expect(labelled?.host).toBe(machineID());
+    expect(Object.hasOwn(unlabelled ?? {}, "machine_label")).toBe(false);
   });
 
   test("a subscription carries the session's tmux place, and no key when it has none", async () => {
@@ -2691,25 +2734,36 @@ describe("EnvoyClient", () => {
 
   // A refused connection, or a name that does not resolve, reached no listener, so nothing was
   // stored: the send is refused, in the transport's own words, never "may or may not have
-  // arrived" with a resend to make.
-  test("a send to a listener that refuses its connection on every attempt is refused, not unconfirmed", async () => {
-    let calls = 0;
-    const client = createEnvoyClient({
-      baseUrl: "http://listener",
-      fetch: (async () => {
-        calls += 1;
-        throw Object.assign(new TypeError("Unable to connect"), { code: "ECONNREFUSED" });
-      }) as unknown as typeof fetch,
-    });
-    const error = await client
-      .send({ sourceSessionID: "ses_source", targetSessionID: "ses_target", message: "hello" })
-      .catch((caught: unknown) => caught);
-    expect(calls).toBe(2);
-    expect(error).not.toBeInstanceOf(EnvoySendUnconfirmedError);
-    expect((error as Error).message).toBe(
-      "POST http://listener/v1/messages/send got no answer: ECONNREFUSED"
-    );
-  });
+  // arrived" with a resend to make. Bun 1.4 rejects the fetch with a TypeError (`ECONNREFUSED`),
+  // and Bun 1.3 with a plain Error: `ConnectionRefused` for a refused port, and for a name that
+  // does not resolve `ConnectionRefused` and `FailedToOpenSocket` on alternate lookups (measured on
+  // Bun 1.4.4 and 1.3.14).
+  test.each([
+    ["Bun 1.4", TypeError, ["ECONNREFUSED", "ECONNREFUSED"]],
+    ["Bun 1.3", Error, ["ConnectionRefused", "ConnectionRefused"]],
+    ["Bun 1.3, a name that does not resolve", Error, ["ConnectionRefused", "FailedToOpenSocket"]],
+  ] as const)(
+    "a send to a listener that refuses its connection on every attempt (%s) is refused, not unconfirmed",
+    async (_, Thrown, codes) => {
+      let calls = 0;
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: (async () => {
+          const code = codes[calls % codes.length];
+          calls += 1;
+          throw Object.assign(new Thrown("Unable to connect"), { code });
+        }) as unknown as typeof fetch,
+      });
+      const error = await client
+        .send({ sourceSessionID: "ses_source", targetSessionID: "ses_target", message: "hello" })
+        .catch((caught: unknown) => caught);
+      expect(calls).toBe(2);
+      expect(error).not.toBeInstanceOf(EnvoySendUnconfirmedError);
+      expect((error as Error).message).toBe(
+        `POST http://listener/v1/messages/send got no answer: ${codes[1]}`
+      );
+    }
+  );
 
   test("a send whose 2xx answer does not parse is not confirmed delivered", async () => {
     const recorded = recordFetch([new Response("{", { status: 200 })]);

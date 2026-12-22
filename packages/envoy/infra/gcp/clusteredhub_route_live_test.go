@@ -100,7 +100,7 @@ func TestClusteredNatsHubRouteAuthorizationRendersAndRuns(t *testing.T) {
 		}
 	})
 
-	natsServer := liveTool(t, natsServerVariable)
+	natsServer := installTools(t, t.TempDir(), natsServerTool)[0]
 	t.Run("nats-server -t", func(t *testing.T) {
 		password := "routePassword" + strings.Repeat("Ab", 16)
 		vars := func(password string) []string {

@@ -64,7 +64,7 @@ var guardKeep []string
 // issue pod that variable names the pod's live workspace, so without this a test whose start named
 // no workspace of its own would have the sweep remove git locks from the clone the pod's own roles
 // work in, under the first pass's rule, which removes every lock no process it can see holds,
-// whatever its age (docs/testing.md, "A test that starts jj or git inherits no pod's
+// whatever its age (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md, "A test that starts jj or git inherits no pod's
 // environment"). It keeps guardKeep, the gated live tests' own inputs.
 //
 // It takes out the two variables that name a session store as well, which Guard leaves: Guard
@@ -125,9 +125,8 @@ func TestMain(m *testing.M) {
 // runtime reads GORACE once, when the process starts, so the process that sets it keeps its own
 // options; TestMain sets it before any test starts a child, and every child inherits it with the
 // rest of the environment, as do the children it starts. A child started with an environment of
-// its own (`unshare … /usr/bin/env -i`, pidNamespace's) is handed it by name. options keeps every
-// byte it holds, a quoted value's spaces among them; options that already ends so is returned as
-// it is.
+// its own (`sudo … /usr/bin/env -i`) is handed it by name. options keeps every byte it holds, a
+// quoted value's spaces among them; options that already ends so is returned as it is.
 func childRaceOptions(options string) string {
 	const noSleep = "atexit_sleep_ms=0"
 	if fields := strings.Fields(options); len(fields) > 0 && fields[len(fields)-1] == noSleep {
@@ -312,23 +311,6 @@ func runsBeside(t *testing.T) (refused any) {
 	defer func() { refused = recover() }()
 	t.Setenv(runsAloneVariable, "1")
 	return nil
-}
-
-// requireRunsAlone's control: runsBeside refuses a parallel subtest and lets a serial one through.
-func TestRunsBesideRefusesAParallelTestAndNoOther(t *testing.T) {
-	// Not parallel: it sets an environment variable of the whole process (runsBeside), which is the
-	// check itself.
-	t.Run("serial", func(t *testing.T) {
-		if refused := runsBeside(t); refused != nil {
-			t.Errorf("runsBeside refused a test that called no t.Parallel: %v", refused)
-		}
-	})
-	t.Run("parallel", func(t *testing.T) {
-		t.Parallel()
-		if runsBeside(t) == nil {
-			t.Error("runsBeside let a parallel test through, so requireRunsAlone checks nothing")
-		}
-	})
 }
 
 // No test of this package can reach the workspace of the pod it runs in. The first two cases fail

@@ -8,44 +8,33 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"golang.org/x/sync/errgroup"
-
 	"github.com/sjawhar/envoy/natsconn"
-
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"golang.org/x/sync/errgroup"
 )
 
 // connect opens Envoy's JetStream and this project's durable consumers, so a missing
 // notification stream refuses boot rather than leaving a daemon that reads no events. Boot runs it
 // before reconcile, whose Dispatch listing covers only what precedes a consumer created now. It
-// connects with nc, the credential readBoot chose (natsConnection): the daemon's service token
-// through natsauth.ConnectService, which presents user service and the token the file holds at
-// each CONNECT, tries a refused reconnect again rather than closing, and reports those refusals at
-// most once a minute; else its seed, or no credential, through natsauth.Connect. Either way it logs
-// what the server reports about the connection: every permission it refuses at error, every
-// disconnect at warn and every reconnect at info (natsauth.LogEvents), under
-// natsauth.ReconnectForever so a reconnect never gives up: a NATS outage mid-run never closes the
-// connection for good. A failed attempt here closes whatever it opened and clears it, so a later
-// call — this one retried after an unreachable NATS, or after the NATS auth service refused the
-// service token (natsauth.Credential.WaitsOut) — starts clean rather than leaking the connection
-// this one could not finish setting up. Close comes before natsauth.WithLastError on both failure
-// paths, never after: WithLastError only looks once the connection reports itself closed, and
-// Close does not clear what the connection last recorded.
+// connects with nc, the credential readBoot chose (natsConnection), through the daemon's one dial
+// (dial): the daemon's service token through natsauth.ConnectService, which presents user service
+// and the token the file holds at each CONNECT, tries a refused reconnect again rather than
+// closing, and reports those refusals at most once a minute; else its seed, or no credential,
+// through natsauth.Connect. Either way it logs what the server reports about the connection:
+// every permission it refuses at error, every disconnect at warn and every reconnect at info
+// (natsauth.LogEvents), under natsauth.ReconnectForever so a reconnect never gives up: a NATS
+// outage mid-run never closes the connection for good. A failed attempt here closes whatever it
+// opened and clears it, so a later call — this one retried after an unreachable NATS, or after the
+// NATS auth service refused the service token (natsauth.Credential.WaitsOut) — starts clean rather
+// than leaking the connection this one could not finish setting up. Close comes before
+// natsauth.WithLastError on both failure paths, never after: WithLastError only looks once the
+// connection reports itself closed, and Close does not clear what the connection last recorded.
 func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc natsConnection) error {
-	name := natsauth.ConnectionName("legion-daemon "+cfg.Project, cfg.Revision)
-	options := []nats.Option{natsauth.LogEvents(w.log), natsauth.ReconnectForever()}
-	var conn *nats.Conn
-	var err error
-	if nc.credential.Source() == natsauth.SourceServiceToken {
-		file, setting, _ := nc.credential.ServiceToken()
-		conn, err = natsauth.ConnectService(cfg.NatsURLs, file, setting, name, options...)
-	} else {
-		conn, err = natsauth.Connect(cfg.NatsURLs, nc.seed, name, options...)
-	}
+	conn, err := w.dial(cfg, nc, natsauth.ConnectionName("legion-daemon "+cfg.Project, cfg.Revision))
 	if err != nil {
 		return fmt.Errorf("connect Envoy NATS: %w", err)
 	}
@@ -81,11 +70,23 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
 		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
 		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
-		NakDelay: time.Second, Logger: w.log, Now: w.clockNow, KeptSweepTicks: w.keptSweepTicks,
-		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
+		NakDelay: time.Second, Logger: w.log, Clock: daemonIntakeClock{now: w.clockNow}, KeptSweepTicks: w.keptSweepTicks,
+		ReviewPermission:  w.reviewerCanWrite,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
 		RankWatch: w.admission.RankWatch,
+		Names:     cfg.ConsumerNames,
+		Connect: func(_ context.Context, name string) (*nats.Conn, error) {
+			// A generation's connection name ends in the daemon's build token, as the daemon's own
+			// does (natsauth.ConnectionName); its watchdog names it by intake's name.
+			generation, err := w.dial(cfg, nc, natsauth.ConnectionName(name, cfg.Revision))
+			if err == nil {
+				// The generation's connection is closed by the consumers, never by the runtime, so
+				// its watch ends when the connection does rather than with a context.
+				go w.reconnectWatchdogWith(context.Background(), generation, name)
+			}
+			return generation, err
+		},
 	}
 	// Every Dispatch fact is read back by the daemon's own Dispatch client before it applies
 	// (intake.ConsumerSpec.ReadDispatchEvent and ReadDispatchProjectEvent). A workflow with no
@@ -115,6 +116,35 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	}
 	w.bootID = fmt.Sprintf("%d", time.Now().UnixNano())
 	return nil
+}
+
+// daemonIntakeClock is the daemon's one clock (clockNow) as intake reads its time
+// (intake.ConsumerSpec.Clock). Intake's read bounds stay on the wall clock, since the daemon's
+// clock (supervise.Clock) arms no context deadline.
+type daemonIntakeClock struct{ now func() time.Time }
+
+func (c daemonIntakeClock) Now() time.Time { return c.now() }
+
+func (daemonIntakeClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, d)
+}
+
+// dial opens a NATS connection named name as nc, the credential readBoot chose: the daemon's
+// service token through natsauth.ConnectService, else its seed, or no credential, through
+// natsauth.Connect, each with the daemon's options (natsauth.LogEvents, natsauth.ReconnectForever).
+// It is the daemon's one dial: its own connection (connect) and each fresh generation's
+// (intake.ConsumerSpec.Connect) go through it alone, so every credential and option the daemon's
+// connection carries, each generation's carries too.
+func (w *workflowRuntime) dial(cfg config.Config, nc natsConnection, name string) (*nats.Conn, error) {
+	if w.dialed != nil {
+		w.dialed(name)
+	}
+	options := []nats.Option{natsauth.LogEvents(w.log), natsauth.ReconnectForever()}
+	if nc.credential.Source() == natsauth.SourceServiceToken {
+		file, setting, _ := nc.credential.ServiceToken()
+		return natsauth.ConnectService(cfg.NatsURLs, file, setting, name, options...)
+	}
+	return natsauth.Connect(cfg.NatsURLs, nc.seed, name, options...)
 }
 
 // consumerHandlers are the handlers the intake consumers apply each fact they deliver with: the
@@ -188,6 +218,12 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		w.outbox.Run(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
+	if w.startFailures != nil {
+		group.Go(func() error {
+			w.startFailures.run(pg.Worker(running, pg.ClassSupervise))
+			return nil
+		})
+	}
 	group.Go(func() error {
 		w.pollHoldRelease(pg.Worker(running, pg.ClassSupervise))
 		return nil
@@ -233,8 +269,9 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-		// The start read is the daemon's one read of every issue in the workflow: it covers the
-		// deliveries GitHub made while the daemon was down, which nothing redelivers.
+		// The start read is the daemon's one read of every issue in the workflow, once the GitHub
+		// consumer has applied what the stream held at the start (awaitGitHubBacklog): it covers the
+		// facts no event brought.
 		w.readIssuesAtStart(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
@@ -307,24 +344,28 @@ const defaultReconnectWarnEvery = 3 * time.Minute
 // reports disconnected, with a LastError, on demand.
 type connStatus interface {
 	IsConnected() bool
+	IsClosed() bool
 	LastError() error
 }
 
 // reconnectWatchdog logs a warn once the downtime since conn last connected reaches
 // reconnectWarnEvery, and every reconnectWarnEvery after that while conn stays disconnected —
 // never on the first poll that merely finds it down, which would log a downtime near zero and
-// make this almost as noisy as nats.go's own reconnect wait. Each warn names the downtime so far
-// and conn's own LastError, usually empty during a plain refused dial (nats.go clears its own
-// last-seen error on every failed attempt) and naming the failure's own cause while a handshake
-// keeps failing (nats.go leaves that one in place across attempts), so an operator reading the
-// log sees that NATS has been down, for how long, and why when nats.go has anything to say,
-// instead of just the one disconnect line a reconnect that keeps failing never reaches a
-// reconnected or a closed line to follow.
+// make this almost as noisy as nats.go's own reconnect wait. Each warn names the connection, the
+// downtime so far and conn's own LastError, usually empty during a plain refused dial (nats.go
+// clears its own last-seen error on every failed attempt) and naming the failure's own cause while
+// a handshake keeps failing (nats.go leaves that one in place across attempts), so an operator
+// reading the log sees that NATS has been down, for how long, and why when nats.go has anything to
+// say, instead of just the one disconnect line a reconnect that keeps failing never reaches a
+// reconnected or a closed line to follow. It watches the daemon's own connection beside Run; each
+// fresh generation's connection is watched from its dial until it closes (connect).
 func (w *workflowRuntime) reconnectWatchdog(ctx context.Context) {
-	w.reconnectWatchdogWith(ctx, w.conn.Load())
+	if conn := w.conn.Load(); conn != nil {
+		w.reconnectWatchdogWith(ctx, conn, conn.Opts.Name)
+	}
 }
 
-func (w *workflowRuntime) reconnectWatchdogWith(ctx context.Context, conn connStatus) {
+func (w *workflowRuntime) reconnectWatchdogWith(ctx context.Context, conn connStatus, name string) {
 	interval := w.reconnectPollInterval
 	if interval <= 0 {
 		interval = defaultReconnectPollInterval
@@ -342,6 +383,9 @@ func (w *workflowRuntime) reconnectWatchdogWith(ctx context.Context, conn connSt
 			return
 		case <-ticker.C:
 		}
+		if conn.IsClosed() {
+			return
+		}
 		if conn.IsConnected() {
 			disconnectedSince, warnedAt = time.Time{}, time.Time{}
 			continue
@@ -355,34 +399,61 @@ func (w *workflowRuntime) reconnectWatchdogWith(ctx context.Context, conn connSt
 		}
 		// The last error by its class (natsconn.ConnectionClass): a failed redial's names the server
 		// by its host and port.
-		w.log.Warn("NATS has not reconnected", "downtime", downtime.Round(time.Second).String(), "error", natsconn.ConnectionClass(conn.LastError()))
+		w.log.Warn("NATS has not reconnected", "connection", name, "downtime", downtime.Round(time.Second).String(), "error", natsconn.ConnectionClass(conn.LastError()))
 		warnedAt = time.Now()
 	}
 }
 
-// closeNATS closes the workflow's Envoy NATS connection and nothing else, so run can close it at
-// the stop's budget without waiting for the rest of stop. It is safe on a nil runtime, as stop is,
-// and safe to call more than once and from any goroutine: nats.Conn.Close is idempotent, and the
-// connection is read through an atomic pointer.
+// closeNATS closes the workflow's Envoy NATS connection, and the connections its consumers opened
+// of their own (intake.Consumers.Close, each fresh consumer name's), and nothing else, so run can
+// close them at the stop's budget without waiting for the rest of stop. It is safe on a nil
+// runtime, as stop is, and safe to call more than once and from any goroutine: nats.Conn.Close and
+// Consumers.Close are idempotent, the connection is read through an atomic pointer, and consumers
+// is written only by the boot, before any goroutine that calls this starts.
 func (w *workflowRuntime) closeNATS() {
 	if w == nil {
 		return
 	}
+	w.consumers.Close()
 	if conn := w.conn.Load(); conn != nil {
 		conn.Close()
 	}
 }
 
-// stop stamps the boot the runtime still answers for (stampRecordedBoot), a boot that returns
-// before it is ready, while the store is still open, then closes the workflow's connections
-// (closeNATS) and ends every token_command its token manager still runs (appauth.Manager.Close),
-// waiting for each to exit, so a command waiting on a person's approval does not outlive the
-// daemon. Each return of run before it takes the boot over (takeBoot) calls it before it closes
-// the store.
+// stopGatewayClassMarks ends the drainer of the launches' words (launchMarks.bind), where the boot
+// bound one, and the boot's own runner of the gateway-class lane, where the boot started one, and
+// waits for each to return, the row the runner runs settled first (startGatewayClassLane): the
+// drainer's queue is bounded (launchMarksTry), the runner's write (sandbox's markRowBound) and its
+// finish too (finishGatewayClass), so the wait is. run calls it before supervision's stop on every
+// path that ends the daemon, whose wait has no bound, and once more before the store closes, so no
+// write of the mark runs once the daemon has begun to stop, nor after the store closes when run's
+// wait for supervision gives up; a launch's word that comes after it is logged at Error, and the
+// daemon's next start finds its mark among its differences. It may be called more than once (both
+// stops are sync.OnceFuncs), and on a nil workflow.
+func (w *workflowRuntime) stopGatewayClassMarks() {
+	if w == nil {
+		return
+	}
+	if w.stopLaunchMarks != nil {
+		w.stopLaunchMarks()
+	}
+	if w.stopGatewayClassLane != nil {
+		w.stopGatewayClassLane()
+	}
+}
+
+// stop ends the boot's own runner of the gateway-class lane, where it still runs
+// (stopGatewayClassMarks), then stamps the boot the runtime still answers for
+// (stampRecordedBoot), a boot that returns before it is ready, while the store is still open, then
+// closes the workflow's connections (closeNATS) and ends every token_command its token manager
+// still runs (appauth.Manager.Close), waiting for each to exit, so a command waiting on a person's
+// approval does not outlive the daemon. Each return of run before it takes the boot over
+// (takeBoot) calls it before it closes the store.
 func (w *workflowRuntime) stop() {
 	if w == nil {
 		return
 	}
+	w.stopGatewayClassMarks()
 	w.stampRecordedBoot()
 	w.closeNATS()
 	if closer, ok := w.tokens.(interface{ Close() }); ok {

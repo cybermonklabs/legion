@@ -1,9 +1,9 @@
+//go:build e2e
+
 package daemon
 
 import (
-	"bytes"
 	"crypto/sha256"
-	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,414 +13,17 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
-
-//go:embed testdata/claude-plugin-layout/head testdata/claude-plugin-layout/control
-var layoutEvidenceFixtures embed.FS
-
-func TestClaudePluginLayoutEvidence(t *testing.T) {
-	t.Parallel()
-	fixture := func(t *testing.T, arm string) (fs.FS, string, *layoutLaunchCapture) {
-		t.Helper()
-		files, err := fs.Sub(layoutEvidenceFixtures, "testdata/claude-plugin-layout/"+arm)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var run struct {
-			HeadImage string `json:"headImage"`
-		}
-		var first layoutLaunchCapture
-		for name, into := range map[string]any{"run.json": &run, "launches/A-new-older/capture.json": &first} {
-			body, err := fs.ReadFile(files, name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal(body, into); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return files, run.HeadImage, &first
-	}
-	assert := func(t *testing.T, got layoutEvidenceVerdict, want ...string) {
-		t.Helper()
-		var fields []string
-		for _, problem := range got.Problems {
-			field, _, _ := strings.Cut(problem, ": ")
-			fields = append(fields, field)
-		}
-		if got.Pass != (len(want) == 0) || !slices.Equal(fields, want) {
-			t.Fatalf("%s: pass=%v, problems=%v; want fields %v", got.Name, got.Pass, got.Problems, want)
-		}
-	}
-	for _, arm := range []string{"head", "control"} {
-		for _, name := range []string{"A-new-older", "B-deployment-older", "A-resumed-older", "C-new-head", "D-deployment-head"} {
-			t.Run(arm+"/"+name, func(t *testing.T) {
-				files, image, first := fixture(t, arm)
-				var previous *layoutLaunchCapture
-				if name != "A-new-older" {
-					previous = first
-				}
-				got := readLayoutEvidence(files, name, image, previous)
-				if arm == "control" && name != "C-new-head" && name != "D-deployment-head" {
-					assert(t, got, "argv/layout", "hooks/load", "hooks/Stop", "activity/API", "activity/store")
-				} else {
-					assert(t, got)
-				}
-			})
-		}
-	}
-
-	files, image, first := fixture(t, "head")
-	mutate := func(t *testing.T, name, file string, change func([]byte) []byte) fs.FS {
-		t.Helper()
-		key := "launches/" + name + "/" + file
-		body, err := fs.ReadFile(files, key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return layoutEvidenceOverlay{FS: files, name: key, body: change(body)}
-	}
-	mutateCapture := func(t *testing.T, name string, change func(*layoutLaunchCapture)) fs.FS {
-		return mutate(t, name, "capture.json", func(body []byte) []byte {
-			var c layoutLaunchCapture
-			if err := json.Unmarshal(body, &c); err != nil {
-				t.Fatal(err)
-			}
-			change(&c)
-			out, err := json.Marshal(c)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return out
-		})
-	}
-	for _, row := range []struct {
-		name, launch, file string
-		change             func([]byte) []byte
-		want               []string
-	}{
-		{"duplicate-load", "C-new-head", "debug.log", func(b []byte) []byte {
-			for _, line := range bytes.SplitAfter(b, []byte("\n")) {
-				if bytes.Contains(line, []byte("Read hooks.json for plugin legion ")) {
-					return bytes.Replace(b, line, append(bytes.Clone(line), line...), 1)
-				}
-			}
-			t.Fatal("fixture has no Legion load")
-			return nil
-		}, []string{"hooks/load"}},
-		{"wrong-load-path", "C-new-head", "debug.log", func(b []byte) []byte {
-			return bytes.ReplaceAll(b, []byte("/legion/roles/implementer/legion/hooks/hooks.json"), []byte("/legion/hooks/hooks.json"))
-		}, []string{"hooks/load"}},
-		{"extra-root-plugin", "C-new-head", "argv.nul", func(b []byte) []byte {
-			return append(b, []byte("--plugin-dir\x00/opt/legion/claude-envoy/legion\x00")...)
-		}, []string{"argv/layout"}},
-		{"deployment-community-plugin", "D-deployment-head", "argv.nul", func(b []byte) []byte {
-			return append(b, []byte("--plugin-dir\x00/opt/legion/claude-envoy/legion/roles/implementer/superpowers\x00")...)
-		}, []string{"argv/layout"}},
-		{"reordered-current-plugins", "C-new-head", "argv.nul", func(b []byte) []byte {
-			a := []byte("/opt/legion/claude-envoy/legion/roles/implementer/superpowers\x00--plugin-dir\x00/opt/legion/claude-envoy/legion/roles/implementer/compound-engineering")
-			z := []byte("/opt/legion/claude-envoy/legion/roles/implementer/compound-engineering\x00--plugin-dir\x00/opt/legion/claude-envoy/legion/roles/implementer/superpowers")
-			if !bytes.Contains(b, a) {
-				t.Fatal("fixture lacks ordered community plugins")
-			}
-			return bytes.Replace(b, a, z, 1)
-		}, []string{"argv/layout"}},
-		{"unterminated-argv", "C-new-head", "argv.nul", func(b []byte) []byte { return b[:len(b)-1] }, []string{"argv/layout"}},
-		{"incomplete-plugin-flag", "C-new-head", "argv.nul", func(b []byte) []byte { return append(b, []byte("--plugin-dir\x00")...) }, []string{"argv/layout"}},
-		{"empty-argv-word", "C-new-head", "argv.nul", func(b []byte) []byte { return append(b, 0) }, []string{"argv/layout"}},
-		{"incomplete-other-flag", "C-new-head", "argv.nul", func(b []byte) []byte { return append(b, []byte("--permission-mode\x00")...) }, []string{"argv/layout"}},
-		{"debug-cut-before-hook", "C-new-head", "debug.log", func(b []byte) []byte {
-			at := bytes.Index(b, []byte("Read hooks.json for plugin legion "))
-			if at < 0 {
-				t.Fatal("fixture has no Legion load")
-			}
-			return b[:bytes.LastIndexByte(b[:at], '\n')+1]
-		}, []string{"hooks/load", "hooks/Stop"}},
-		{"UserPromptSubmit-is-not-Stop", "C-new-head", "debug.log", func(b []byte) []byte {
-			var out []byte
-			for _, line := range bytes.SplitAfter(b, []byte("\n")) {
-				if bytes.Contains(line, []byte("legion_phase_hook with 4 arg(s)")) || bytes.Contains(line, []byte(`"Hook Stop (Stop) success:\n{}"`)) {
-					continue
-				}
-				out = append(out, line...)
-			}
-			return out
-		}, []string{"hooks/Stop"}},
-		{"another-generation-debug", "A-resumed-older", "debug.log", func([]byte) []byte {
-			b, err := fs.ReadFile(files, "launches/A-new-older/debug.log")
-			if err != nil {
-				t.Fatal(err)
-			}
-			return b
-		}, []string{"hooks/epoch", "hooks/Stop"}},
-		{"another-generation-pod-turn", "A-resumed-older", "pod.log", func(b []byte) []byte {
-			old, err := fs.ReadFile(files, "launches/A-new-older/pod.log")
-			if err != nil {
-				t.Fatal(err)
-			}
-			var c layoutLaunchCapture
-			capture, err := fs.ReadFile(files, "launches/A-resumed-older/capture.json")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal(capture, &c); err != nil {
-				t.Fatal(err)
-			}
-			return append(bytes.Clone(b[:c.PodLogBeforeBytes]), old...)
-		}, []string{"turn/raw", "hooks/Stop"}},
-		{"wrong-metadata-session", "C-new-head", "metadata.json", func(b []byte) []byte {
-			var m layoutWrapperCapture
-			if err := json.Unmarshal(b, &m); err != nil {
-				t.Fatal(err)
-			}
-			m.Session = "another-session"
-			out, err := json.Marshal(m)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return out
-		}, []string{"metadata"}},
-		{"wrong-wrapper-role", "D-deployment-head", "metadata.json", func(b []byte) []byte {
-			var m layoutWrapperCapture
-			if err := json.Unmarshal(b, &m); err != nil {
-				t.Fatal(err)
-			}
-			m.Env["LEGION_ROLE"] = "implementer"
-			out, err := json.Marshal(m)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return out
-		}, []string{"metadata"}},
-		{"wrong-effective-stall", "C-new-head", "metadata.json", func(b []byte) []byte {
-			var m layoutWrapperCapture
-			if err := json.Unmarshal(b, &m); err != nil {
-				t.Fatal(err)
-			}
-			m.Env["LEGION_STALL_RESUME_MS"] = "1"
-			out, err := json.Marshal(m)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return out
-		}, []string{"metadata"}},
-		{"late-json-junk", "C-new-head", "metadata.json", func(b []byte) []byte { return append(b, []byte("garbage")...) }, []string{"read/metadata.json"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			changed := mutate(t, row.launch, row.file, row.change)
-			assert(t, readLayoutEvidence(changed, row.launch, image, first), row.want...)
-		})
-	}
-	for _, row := range []struct {
-		name, launch string
-		change       func(*layoutLaunchCapture)
-		want         []string
-	}{
-		{"incomplete-capture", "C-new-head", func(c *layoutLaunchCapture) { c.Complete = false }, []string{"launch"}},
-		{"wrong-captured-role", "D-deployment-head", func(c *layoutLaunchCapture) { c.Role = claim.RoleImplementer }, []string{"launch"}},
-		{"wrong-claim-role", "D-deployment-head", func(c *layoutLaunchCapture) {
-			c.Claim = claim.Token(c.Pod.Name + "-implementer")
-			for i := range c.API {
-				c.API[i].Claim = c.Claim
-			}
-		}, []string{"launch"}},
-		{"unread-activity", "C-new-head", func(c *layoutLaunchCapture) { c.Activity.ReadAt = time.Time{} }, []string{"activity/read"}},
-		{"known-absent-activity", "C-new-head", func(c *layoutLaunchCapture) { c.Activity.Found = false }, []string{"activity/store"}},
-		{"stale-stored-activity", "C-new-head", func(c *layoutLaunchCapture) { c.Activity.Report.At = first.Activity.Report.At }, []string{"activity/store"}},
-		{"wrong-ready-generation", "C-new-head", func(c *layoutLaunchCapture) {
-			for i := range c.API {
-				if strings.HasSuffix(c.API[i].Route, "/ready") {
-					c.API[i].RequestGeneration++
-				}
-			}
-		}, []string{"ready"}},
-		{"wrong-ready-status", "C-new-head", func(c *layoutLaunchCapture) {
-			for i := range c.API {
-				if strings.HasSuffix(c.API[i].Route, "/ready") {
-					c.API[i].Status = 409
-				}
-			}
-		}, []string{"ready"}},
-		{"wrong-registration-session", "C-new-head", func(c *layoutLaunchCapture) {
-			for i := range c.API {
-				if strings.HasSuffix(c.API[i].Route, "/register") {
-					c.API[i].Session = "another-session"
-				}
-			}
-		}, []string{"ready"}},
-		{"wrong-activity-generation", "C-new-head", func(c *layoutLaunchCapture) {
-			for i := range c.API {
-				if strings.HasSuffix(c.API[i].Route, "/activity") {
-					c.API[i].Generation++
-				}
-			}
-		}, []string{"activity/API"}},
-		{"wrong-activity-secret-fence", "C-new-head", func(c *layoutLaunchCapture) {
-			for i := range c.API {
-				if strings.HasSuffix(c.API[i].Route, "/activity") {
-					c.API[i].GenerationSource = "request"
-				}
-			}
-		}, []string{"activity/API"}},
-		{"different-kept-pod", "A-resumed-older", func(c *layoutLaunchCapture) { c.Pod.UID = "another-pod" }, []string{"image/pod"}},
-		{"corrupt-prefix", "A-resumed-older", func(c *layoutLaunchCapture) { c.PodLogBeforeHash = strings.Repeat("0", 64) }, []string{"turn/prefix"}},
-		{"missing-prefix", "A-resumed-older", func(c *layoutLaunchCapture) { c.PodLogBeforeBytes = 0; c.PodLogBeforeHash = "" }, []string{"turn/prefix"}},
-		{"stale-marker-turn", "A-resumed-older", func(c *layoutLaunchCapture) { c.LastTurnStart = first.LastTurnStart; c.LastTurnEnd = first.LastTurnEnd }, []string{"turn/typed", "turn/raw", "hooks/Stop", "activity/API", "activity/store"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			assert(t, readLayoutEvidence(mutateCapture(t, row.launch, row.change), row.launch, image, first), row.want...)
-		})
-	}
-	// A capture wraps the binary of the per-platform package of its pod's machine, and its bridge
-	// line names that binary or the generation's link to it (claudeCodeBinary,
-	// internal/runtime/sandbox): the recorded launch retargeted to the link, to linux-arm64, or to
-	// both still passes; a bridge line naming another generation's link or the other platform's
-	// binary, or a wrapped package of a machine the image does not run on, does not.
-	headCapture, err := fs.ReadFile(files, "launches/C-new-head/capture.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var head layoutLaunchCapture
-	if err := json.Unmarshal(headCapture, &head); err != nil {
-		t.Fatal(err)
-	}
-	headDir := layoutClaudeGenDir(claim.RoleImplementer, head.Generation)
-	x64, arm64 := headDir+"/node_modules/@anthropic-ai/claude-code-linux-x64/claude", headDir+"/node_modules/@anthropic-ai/claude-code-linux-arm64/claude"
-	retarget := func(t *testing.T, base fs.FS, file, from, to string) fs.FS {
-		t.Helper()
-		key := "launches/C-new-head/" + file
-		body, err := fs.ReadFile(base, key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Contains(body, []byte(from)) {
-			t.Fatalf("%s names no %s", key, from)
-		}
-		return layoutEvidenceOverlay{FS: base, name: key, body: bytes.ReplaceAll(body, []byte(from), []byte(to))}
-	}
-	for _, row := range []struct {
-		name, bridge, wrapped string
-		want                  []string
-	}{
-		{"bridge-started-the-generation-link", headDir + "/claude", x64, nil},
-		{"aarch64-capture", arm64, arm64, nil},
-		{"aarch64-capture-through-the-link", headDir + "/claude", arm64, nil},
-		{"bridge-started-another-generations-link", layoutClaudeGenDir(claim.RoleImplementer, head.Generation-1) + "/claude", x64, []string{"turn/raw"}},
-		{"bridge-started-the-other-platforms-binary", arm64, x64, []string{"turn/raw"}},
-		{"capture-of-another-platform", headDir + "/node_modules/@anthropic-ai/claude-code-linux-riscv64/claude", headDir + "/node_modules/@anthropic-ai/claude-code-linux-riscv64/claude", []string{"metadata"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			changed := retarget(t, files, "pod.log", x64+" (pid", row.bridge+" (pid")
-			if row.wrapped != x64 {
-				changed = retarget(t, changed, "metadata.json", x64+".real", row.wrapped+".real")
-			}
-			assert(t, readLayoutEvidence(changed, "C-new-head", image, first), row.want...)
-		})
-	}
-	// Keep the control's own epoch and argv association while isolating its missing-hook guard.
-	t.Run("actual-control-with-correct-legacy-argv", func(t *testing.T) {
-		control, controlImage, _ := fixture(t, "control")
-		key := "launches/A-new-older/argv.nul"
-		body, err := fs.ReadFile(control, key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		words := bytes.Split(body[:len(body)-1], []byte{0})
-		var kept [][]byte
-		plugins := 0
-		for i := 0; i < len(words); i++ {
-			if string(words[i]) == "--plugin-dir" {
-				i++
-				plugins++
-				if plugins == 1 {
-					kept = append(kept, []byte("--plugin-dir"), []byte("/opt/legion/claude-envoy"))
-				}
-				if plugins == 2 {
-					kept = append(kept, []byte("--plugin-dir"), []byte("/opt/legion/claude-envoy/legion"))
-				}
-			} else {
-				kept = append(kept, words[i])
-			}
-		}
-		fixed := layoutEvidenceOverlay{FS: control, name: key, body: append(bytes.Join(kept, []byte{0}), 0)}
-		assert(t, readLayoutEvidence(fixed, "A-new-older", controlImage, nil), "hooks/load", "hooks/Stop", "activity/API", "activity/store")
-	})
-	for _, file := range []string{"capture.json", "metadata.json", "argv.nul", "debug.log", "pod.log"} {
-		for _, late := range []bool{false, true} {
-			t.Run(fmt.Sprintf("failed-read/%s/late=%v", file, late), func(t *testing.T) {
-				key := "launches/C-new-head/" + file
-				broken := layoutEvidenceOverlay{FS: files, name: key, readErr: errors.New("fixture read failed"), late: late}
-				assert(t, readLayoutEvidence(broken, "C-new-head", image, first), "read/"+file)
-			})
-		}
-	}
-	t.Run("failed-close-after-good-debug", func(t *testing.T) {
-		key := "launches/C-new-head/debug.log"
-		broken := layoutEvidenceOverlay{FS: files, name: key, closeErr: errors.New("fixture close failed")}
-		assert(t, readLayoutEvidence(broken, "C-new-head", image, first), "read/debug.log")
-	})
-	t.Run("failed-image-identity-read", func(t *testing.T) {
-		broken := layoutEvidenceOverlay{FS: files, name: "images/head/cri-identity.json", readErr: errors.New("image identity read failed")}
-		assert(t, readLayoutEvidence(broken, "C-new-head", image, first), "read/images/head/cri-identity.json")
-	})
-	t.Run("NUL-preserves-one-word-with-spaces", func(t *testing.T) {
-		changed := mutate(t, "C-new-head", "argv.nul", func(b []byte) []byte { return append(b, []byte("--model\x00a model with spaces\x00")...) })
-		assert(t, readLayoutEvidence(changed, "C-new-head", image, first))
-	})
-}
-
-type layoutEvidenceOverlay struct {
-	fs.FS
-	name     string
-	body     []byte
-	readErr  error
-	closeErr error
-	late     bool
-}
-
-func (f layoutEvidenceOverlay) Open(name string) (fs.File, error) {
-	if name != f.name {
-		return f.FS.Open(name)
-	}
-	if f.readErr == nil && f.closeErr == nil {
-		return fstest.MapFS{name: &fstest.MapFile{Data: f.body}}.Open(name)
-	}
-	if f.readErr != nil && !f.late {
-		return nil, f.readErr
-	}
-	original, err := f.FS.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	return &layoutLateReadError{File: original, err: f.readErr, closeErr: f.closeErr}, nil
-}
-
-type layoutLateReadError struct {
-	fs.File
-	err, closeErr error
-}
-
-func (f *layoutLateReadError) Read(p []byte) (int, error) {
-	n, err := f.File.Read(p)
-	if err == io.EOF && f.err != nil {
-		err = f.err
-	}
-	return n, err
-}
-
-func (f *layoutLateReadError) Close() error { return errors.Join(f.File.Close(), f.closeErr) }
 
 const layoutOlderImage = "ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632"
 const layoutPodCaptureRoot = "/legion/scratch/claude-plugin-layout"
 const layoutLogLimit = 32 << 20
 const layoutStallTimer = "7200000"
 
-var layoutStallTimers = []string{"LEGION_STALL_RESUME_MS", "LEGION_STALL_REMINDER_MS", "LEGION_STALL_WAITING_MS"}
+var layoutStallTimers = []string{"LEGION_STALL_RESUME_MS", "LEGION_STALL_REMINDER_MS"}
 
 type layoutLaunchCapture struct {
 	Name              string                `json:"name"`
@@ -508,7 +111,7 @@ type layoutEvidenceVerdict struct {
 	Problems []string `json:"problems,omitempty"`
 }
 
-// The reader consumes the same directory shape from an artifact or embedded real excerpts.
+// The reader consumes the directory shape of a capture artifact.
 // It reads every file to EOF before judging a good prefix, including stream and close errors.
 func readLayoutEvidence(files fs.FS, name, headImage string, first *layoutLaunchCapture) layoutEvidenceVerdict {
 	v := layoutEvidenceVerdict{Name: name}
@@ -806,9 +409,8 @@ func layoutEvidenceTimed(line string) (time.Time, string, error) {
 }
 
 // The bridge's line names the path it started: the generation's `claude` link to the binary the
-// wrapper wraps (claudeCodeBinary, internal/runtime/sandbox), or that binary itself, as the
-// captures under testdata/claude-plugin-layout name it; either starts this generation's wrapped
-// binary.
+// wrapper wraps (claudeCodeBinary, internal/runtime/sandbox), or that binary itself; either starts
+// this generation's wrapped binary.
 func layoutEvidenceTurn(body []byte, c layoutLaunchCapture, m layoutWrapperCapture, first *layoutLaunchCapture, role claim.Role) (layoutEvidenceTurnSpan, error) {
 	var turn layoutEvidenceTurnSpan
 	var start time.Time

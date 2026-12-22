@@ -2,13 +2,14 @@
 
 dispatch_build_test: one scenario as a test of its own. A scenario runs some tests of one Go
 package, compiled with a build tag (twobuild, basebuild), against earlier builds of Dispatch: the
-previous release, the first-rollout build, the base release, the keyed-write rollback build, the
-rank-first build or this tree's own. Each build is either a Bazel output the target holds (a label:
-dispatch_release_build's or dispatch_tree_build's directory), which the test reads from its
-runfiles, or one the test prepares itself from git history
-(packages/envoy/scripts/dispatch-build-prepare.sh), which takes the checkout and so the tag
-no-sandbox. Four scenarios ran on one go_test under four flag sets in CI's dispatch-two-builds job,
-which one target cannot carry; each is a target of this macro, and several share one inner test.
+previous release, a build dispatch-build-pins.txt pins by its commit (the first-rollout build, the
+base release, the keyed-write rollback build, the rank-first build) or this tree's own. Each build
+is either a Bazel output the target holds (a label: dispatch_release_build's or
+dispatch_tree_build's directory), which the test reads from its runfiles, or one the test prepares
+itself from git history (packages/envoy/scripts/dispatch-build-prepare.sh), which takes the
+checkout and so the tag no-sandbox. Four scenarios ran on one go_test under four flag sets in CI's
+dispatch-two-builds job, which one target cannot carry; each is a target of this macro, and
+several share one inner test.
 
 The public test runs packages/envoy/scripts/dispatch-build-test.sh, which names each held build by
 its runfiles path and prepares each other build into a directory of the test's own under
@@ -18,19 +19,15 @@ wrapper: over the tag's tests (wrapper.sh --tagged), or over one named test, whi
 require-one-go-test-pass.sh then requires to have passed alone (wrapper.sh --check). The inner is
 the go_test of the package compiled with the tag, which go_tagged_inner (//bazel/go:defs.bzl)
 writes, tagged ci-inner and manual, so only a public test runs it. With services, the runner runs
-under a rules_itest service_test that starts the servers first (service_runner_test,
-//bazel/sh:defs.bzl). It normally runs under block-network. A target that prepares a build sets
-outside_sandbox, preserving its exits and external and inheriting the job's PATH: preparation
-uses the checkout's git history, host tools and network to build an earlier commit.
-With a deadline the whole run, the builds' preparation and the
+under a rules_itest service_test that starts the servers first (bazel/go/services.bzl), in the
+sandbox under block-network, composed as every shell service owner's is (service_runner_test,
+//bazel/sh:defs.bzl). With a deadline the whole run, the builds' preparation and the
 servers' start included, runs under //bazel/sh:deadline.sh, and the test is tagged
 deadline:<seconds>.
 
-The public target carries its tags, data, size, timeout and deadline. Its service_test carries
-env and env_inherit when services are named; a timed wrapper forwards the run to it.
-The program is a Go test, so no job server URL is inherited. go_program_inherit adds the job's
-PATH only for an external target without services; service_owner adds it with outside_sandbox.
-No test depends on another having run, and no two write one directory, so scenarios run at once.
+Everything of the target is on the public test: its tags (no-sandbox where it prepares a build,
+and the class tag), its env, env_inherit, data, size, timeout and deadline. No test depends on
+another having run, and no two write one directory, so the scenarios run in any order and at once.
 
 dispatch_release_source: one commit of this repository, fetched for an offline build: a tar of the
 commit's tree (git archive), a tar of its install (bun install --frozen-lockfile, every
@@ -48,7 +45,7 @@ holding it, and nothing of it is cached between them, while an action's output i
 inputs and served from the remote cache. Measured on one build pod: a repository rule that runs a
 command ran again in a second output base with a warm disk cache, where the same command as an
 action was a cache hit; this fetch is 2.7 GB and 247 s cold, 30 s warm. As a repository rule every
-CI leg that reaches these tests would pay that for each release they hold, also when every
+CI leg that reaches these tests would pay that for each of the three releases, also when every
 test is a cache hit. What the fetch-phase rule protects, that each download is pinned, holds here:
 the commit is its own sha, the install runs `bun install --frozen-lockfile`, and every module zip
 kept is pinned by an h1: line of that commit's go.sum (bazel/tools/go-module-pinned.sh).
@@ -76,7 +73,8 @@ scripts name schema_creatable, pageSendsCreatable), and a second web build stamp
 build the same app twice on every change to it.
 """
 
-load("//bazel/sh:defs.bzl", "deadline_test", "go_program_inherit", "service_runner_test", "test_tags")
+load("//bazel/go:services.bzl", "go_program_inherit")
+load("//bazel/sh:defs.bzl", "deadline_test", "service_runner_test", "test_tags")
 
 # The one build a scenario prepares from git history (dispatch-build-prepare.sh): the newest release
 # in main's history, which no pin names.
@@ -137,11 +135,10 @@ def dispatch_build_test(
         label, or a pair of a label of a directory and a path in it. The runner exports each as
         its absolute path in the runfiles.
       args: the inner's arguments after the filter.
-      env_inherit: variables the tests read from the leg, beyond the two the preparation reads
-        (DISPATCH_BUILD_CACHE, and TWO_BUILDS_PREVIOUS for the previous release); none of the
-        URLs of the servers a CI job runs, which go_program_inherit refuses.
-      services: the servers the target starts before the tests (bazel/go/services.bzl), outside
-        the sandbox where the runner prepares a build.
+      env_inherit: variables the tests read from the leg, beyond the ones the preparation of a
+        build from git history reads (LEGION_BASE_SHA, DISPATCH_BUILD_CACHE, and
+        TWO_BUILDS_PREVIOUS for the previous release).
+      services: the servers the target starts before the tests (bazel/go/services.bzl).
       tags: the target's tags; no-sandbox among them where the runner prepares a build.
       **kwargs: passed to sh_test (timeout, size and env among them).
     """
@@ -191,9 +188,10 @@ def dispatch_build_test(
         inner_args.append("-test.v=test2json")
     runner_args += ["$(rootpath %s)" % inner] + inner_args + list(args)
 
-    caller = "dispatch_build_test //%s:%s" % (native.package_name(), name)
-    inherited = list(env_inherit)
+    inherited = list(go_program_inherit(name, env_inherit))
     if prepared:
+        if "LEGION_BASE_SHA" not in inherited:
+            inherited.append("LEGION_BASE_SHA")
         inherited += ["DISPATCH_BUILD_CACHE", "TWO_BUILDS_PREVIOUS"]
 
     # The public test holds every file its inner holds, as bazel/test-inventory.sh holds a wrapper
@@ -213,12 +211,14 @@ def dispatch_build_test(
             args = runner_args,
             data = files,
             env = env,
-            env_inherit = go_program_inherit(caller, inherited, "external" in test_tags(tags)),
+            env_inherit = inherited,
             tags = test_tags(tags),
             **kwargs
         )
         return
 
+    # The target starts its own servers through the shared service owner. A test that prepares
+    # a release from git history keeps no-sandbox; otherwise the service owner blocks network.
     service_runner_test(
         name = name,
         runner = _RUNNER,
@@ -228,9 +228,8 @@ def dispatch_build_test(
         tags = tags,
         deadline = deadline,
         services = services,
-        caller = caller,
-        env_inherit = go_program_inherit(caller, inherited, False),
-        outside_sandbox = bool(prepared),
+        caller = "dispatch_build_test //%s:%s" % (native.package_name(), name),
+        env_inherit = inherited,
         **kwargs
     )
 
@@ -434,7 +433,7 @@ for set in "$@"; do
     cp -- "$edited" "$out/$set/$name"
   done
   (cd "$work/src/packages/envoy" &&
-    "$go" build -trimpath -buildvcs=false -ldflags "-X main.buildCommit=$stamp" -o "$out/$set/envoy-dispatch" ./cmd/dispatch)
+    "$go" build -tags testhooks -trimpath -buildvcs=false -ldflags "-X main.buildCommit=$stamp" -o "$out/$set/envoy-dispatch" ./cmd/dispatch)
 done
 """
 

@@ -19,8 +19,7 @@ go_library(
     ],
 )
 
-# The one-collection cases, which start SeaweedFS servers of their own from the pinned weed in
-# runfiles and run each case's script beside them: tests3_containers_test.
+# The one-collection cases start their own SeaweedFS processes from a declared weed binary.
 # keep
 ONE_COLLECTION = [
     "TestOneCollectionFailsWhenTheRuleDoesNotHold",
@@ -29,11 +28,12 @@ ONE_COLLECTION = [
 
 go_test(
     name = "tests3_test",
+    size = "small",
     srcs = [
         "one_collection_test.go",
         "request_test.go",
     ],
-    # The one-collection cases are tests3_containers_test's.
+    # The one-collection cases run in tests3_containers_test.
     args = [
         "-test.skip",
         anchored(ONE_COLLECTION),
@@ -41,19 +41,48 @@ go_test(
     embed = [":tests3"],
 )
 
-# The one-collection cases: each SeaweedFS server they start is a weed process of
-# //bazel/seaweedfs:weed from the test's runfiles (TESTS3_WEED), listening on the target's own
-# loopback alone, so they run in the sandbox under block-network.
+# The pinned BusyBox image supplies wget as a standalone executable, without a container.
+genrule(
+    name = "one_collection_wget",
+    srcs = ["@ci_busybox"],
+    outs = ["one_collection_tools/wget"],
+    cmd = """
+set -eu
+image="$(location @ci_busybox)"
+jq="$(execpath //bazel/tools:jq)"
+manifest=$$("$$jq" -er '.manifests[0].digest | split(":")[1]' "$$image/index.json")
+layers=$$("$$jq" -er '.layers[].digest | split(":")[1]' "$$image/blobs/sha256/$$manifest")
+# bin/busybox can be a tar hard link; streaming just that member returns zero bytes.
+unpacked=$$(mktemp -d)
+trap 'rm -rf -- "$$unpacked"' EXIT
+for layer in $$layers; do
+    tar -xf "$$image/blobs/sha256/$$layer" -C "$$unpacked" --no-same-owner --no-same-permissions
+done
+test -s "$$unpacked/bin/busybox" || { echo 'the pinned BusyBox image contains no executable bytes at bin/busybox' >&2; exit 1; }
+cp -- "$$unpacked/bin/busybox" "$@"
+chmod +x "$@"
+""",
+    tools = ["//bazel/tools:jq"],
+)
+
+# The one-collection cases run on loopback and reserve each server's ports.
 # keep
 go_test_part(
     name = "tests3_containers_test",
+    size = "medium",
     of = "tests3_test",
     args = [
         "-test.run",
         anchored(ONE_COLLECTION),
     ],
-    data = ["//bazel/seaweedfs:weed"],
-    env = {"TESTS3_WEED": "$(rlocationpath //bazel/seaweedfs:weed)"},
+    data = [
+        ":one_collection_wget",
+        "//bazel/seaweedfs:weed",
+    ],
+    env = {
+        "TESTS3_WEED": "$(rlocationpath //bazel/seaweedfs:weed)",
+        "TESTS3_WGET": "$(rlocationpath :one_collection_wget)",
+    },
     tags = ["block-network"],
 )
 
@@ -61,10 +90,7 @@ go_test_part(
 # keep
 exports_files(
     ["one-collection.sh"],
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/dispatch:__pkg__",
-    ],
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # The SeaweedFS image pin, which .github/scripts/check-ci-images.sh reads as a file of CI's reach,

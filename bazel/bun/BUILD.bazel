@@ -1,9 +1,10 @@
-load(":defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
 exports_files(
     [
         "build.sh",
         "finalize-cyclic-bins.mjs",
+        "install-key.ts",
         "output.sh",
         "runner.sh",
     ],
@@ -30,81 +31,5 @@ cp -L "$$work/node_modules/typescript/lib/typescript.js" $@
     visibility = ["//visibility:public"],
 )
 
-# A Bun target with services and tools, as defs.bzl writes one (service.test.ts says what each row
-# holds): it runs in the sandbox under block-network, reads the URLs of its own postgres and nats
-# services, connects to that postgres with Bun's own SQL client, runs the declared jj, finds what
-# its `before`, a script with a command substitution and a variable, wrote, and reads its copy's git
-# index, built from its declared source files.
-bun_test(
-    name = "service_test",
-    srcs = ["service.test.ts"],
-    before = 'printf "%s %s\\n" "$(printf ran)" "$LEGION_TEST_NATS_URL" > bazel/bun/before.out',
-    deadline = 300,
-    git_index = True,
-    install = False,
-    script = None,
-    services = [
-        "nats",
-        "postgres_bun",
-    ],
-    tools = ["jj"],
-)
-
-# A git_index target with a deadline and no services (git-index-deadline.test.ts): its test is
-# deadline.sh's, around with-tools.sh, since a copy that leaves the git index out is made with the
-# declared tar; so its copy holds deadline.sh and with-tools.sh, which its tracked list names.
-bun_test(
-    name = "git_index_deadline_test",
-    srcs = ["git-index-deadline.test.ts"],
-    deadline = 120,
-    git_index = True,
-    install = False,
-    script = None,
-)
-
-# runner.sh's copy of a target's files (runner.test.ts says what each row holds): a runfile-only
-# file stays out of the copy when its kind, which the target's rule takes from Bazel, is generated,
-# at the top of the tree or below a directory the copy keeps, and one that is a source file, or of
-# no known kind, is refused, link or real file. The runner it starts makes that copy with tar: the
-# declared one, first on the PATH it passes.
-bun_test(
-    name = "runner_test",
-    srcs = ["runner.test.ts"],
-    data = ["runner.sh"],
-    install = False,
-    script = None,
-    tools = ["tar"],
-)
-
-# A git_index target with the install and a deadline: its tracked list (defs.bzl's <name>_tracked)
-# is of every source file the target holds, the files the macro adds itself among them: the pins
-# (.bazelversion through //:bazel_pins), the install's inputs (bun.lock through
-# //:bun_install_inputs) and the scripts the test runs (the runner; with-tools.sh, which runs it
-# with the declared tar a git_index copy is made with; and under a deadline deadline.sh), which no
-# caller here names. git_index indexes that list in the copy, so `git ls-files` names each.
-bun_script_test(
-    name = "source_list_test",
-    command = [
-        "git",
-        "ls-files",
-        "--error-unmatch",
-        ".bazelversion",
-        ".bun-version",
-        "bun.lock",
-        "bazel/bun/BUILD.bazel",
-        "bazel/bun/runner.sh",
-        "bazel/sh/deadline.sh",
-        "bazel/tools/with-tools.sh",
-    ],
-    data = ["BUILD.bazel"],
-    deadline = 120,
-    directory = ".",
-    git_index = True,
-)
-
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

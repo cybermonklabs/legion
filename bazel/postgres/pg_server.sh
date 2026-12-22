@@ -2,17 +2,15 @@
 # The PostgreSQL 18 server of //bazel/postgres:server, :server_pg_stat and :server_bun (itest_service): a new
 # cluster in $TEST_TMPDIR, serving the port svcinit assigned on 127.0.0.1 alone.
 #
-# Its settings match CI's job services (.github/scripts/postgres-service-settings.sh) and their
-# image's defaults, except that the locale data comes from pinned runfiles: superuser postgres with
-# the password ci, scram-sha-256 over TCP, UTF8 with en_US.utf8, no fsync, full-page writes or
-# synchronous commit, 1055 connections with a superuser reserve of 3 (internal/dispatch/testlimits'
-# TestEveryLocalDispatchPostgresAllowsAFullSizeServer holds them to the Dispatch lanes' need), 10
-# prepared transactions, pg_textsearch preloaded and
-# pg_textsearch.compress_segments=off. One more differs: initdb stores the password's SCRAM
-# verifier at SCRAM_ITERATIONS iterations, one unless the service sets it (the default is 4096), so
+# The server uses pinned locale data and UTF8 with en_US.utf8, superuser postgres with password
+# ci, SCRAM-SHA-256 over TCP, no fsync, full-page writes or synchronous commit, 10 prepared
+# transactions, pg_textsearch preloaded and pg_textsearch.compress_segments=off. Its connection
+# limit is testlimits.FullSizeServerConnections plus PostgreSQL's three superuser slots.
+# initdb stores the password's SCRAM verifier at SCRAM_ITERATIONS iterations, one unless the
+# service sets it (PostgreSQL's default is 4096), so
 # every connection still authenticates by SCRAM, and a wrong password is still refused, but a
 # client's key derivation is one HMAC rather than 4096: under the race detector those cost a test
-# package's connections about 40 s of CPU (server-auth.test.sh holds all three). Bun 1.4.4's SQL
+# package's connections about 40 s of CPU. Bun 1.4.4's SQL
 # client refuses a verifier of fewer than 4,096 iterations (src/sql_jsc/postgres/PostgresSQLConnection.rs
 # at bun-v1.4.4), so the service of a target whose tests hand its URL to Bun's SQL client, such as
 # the pinned Oh My Pi, //bazel/postgres:server_bun, sets 4096. The last
@@ -30,9 +28,9 @@
 # for one segment of 61 MiB, which fits beside an idle server's own segments (1.2 MiB) with 1.5 MiB
 # to spare, and fails with "could not resize shared memory segment" (SQLSTATE 53100) once the
 # server holds more there. CI's services keep posix, with a 1 GiB /dev/shm
-# (postgres-service-settings.sh). server-dsm.test.sh holds the setting and such a build.
+# (postgres-service-settings.sh).
 #
-# Usage: PORT=<port> POSTGRES=<runfiles path of bin/postgres> LOCALE_CTYPE=<runfiles path> [SCRAM_ITERATIONS=<n>] pg_server.sh [option...]
+# Usage: PORT=<port> POSTGRES=<runfiles bin/postgres> LOCALE_CTYPE=<runfiles path> TEST_CONNECTION_COUNT=<runfiles path> pg_server.sh [option...]
 #   Each option goes on postgres' command line after the settings above, and a later -c wins
 #   (server_pg_stat's -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c max_connections=200).
 #   initdb and pg_isready are the files beside bin/postgres. The runfiles are $RUNFILES_DIR's, which
@@ -50,6 +48,7 @@ set -euo pipefail
 : "${PORT:?pg_server.sh: PORT names no port (the itest_service passes the one svcinit assigned)}"
 : "${POSTGRES:?pg_server.sh: POSTGRES names no runfiles path of the archive bin/postgres}"
 : "${LOCALE_CTYPE:?pg_server.sh: LOCALE_CTYPE names no compiled locale input}"
+: "${TEST_CONNECTION_COUNT:?pg_server.sh: TEST_CONNECTION_COUNT names no connection count input}"
 : "${TEST_TMPDIR:?pg_server.sh: TEST_TMPDIR is unset (svcinit and bazel test set it)}"
 case $PORT in
   "" | *[!0-9]*) echo "pg_server.sh: PORT=$PORT is no port number" >&2; exit 2 ;;
@@ -64,6 +63,10 @@ if [ -z "$runfiles" ]; then
   exit 2
 fi
 bin=$(dirname "$runfiles/$POSTGRES")
+if ! read -r connections <"$runfiles/$TEST_CONNECTION_COUNT" || [[ ! $connections =~ ^[1-9][0-9]*$ ]]; then
+  echo "pg_server.sh: expected a positive connection count from $TEST_CONNECTION_COUNT" >&2
+  exit 2
+fi
 case $LOCALE_CTYPE in
   */C.utf8/LC_CTYPE) export LOCPATH="$runfiles/${LOCALE_CTYPE%/C.utf8/LC_CTYPE}" ;;
   *) echo "pg_server.sh: LOCALE_CTYPE does not name C.utf8/LC_CTYPE" >&2; exit 2 ;;
@@ -144,6 +147,6 @@ printf '%s %s\n' "$server" "$started" >"$data.started"
 exec "$bin/postgres" -D "$data" -p "$PORT" \
   -c listen_addresses=127.0.0.1 -c unix_socket_directories= \
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off \
-  -c max_connections=1055 -c superuser_reserved_connections=3 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch \
+  -c "max_connections=$((connections + 3))" -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch \
   -c pg_textsearch.compress_segments=off \
   "$@" >>"$log" 2>&1

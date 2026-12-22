@@ -63,20 +63,15 @@ type sealedSets struct {
 	sources []string
 }
 
-// checkedSealedSet type-checks this package once per test binary, and five tests ask for the
-// sealed set.
+// checkedSealedSet type-checks this package once per test binary — the check reads the standard
+// library from source, which is seconds, and five tests ask for the sealed set.
 var checkedSealedSet = sync.OnceValues(readSealedSet)
 
 // readSealedSet reads the sealed set from the package's own source as the build compiles it
-// (testtypes.CheckPackage), against the compiled types of what it imports
-// (testtypes.CompiledDependencies), which a read of their source would make seconds.
+// (testtypes.CheckPackage).
 func readSealedSet() (sealedSets, error) {
-	compiled, err := testtypes.CompiledDependencies(supervisePath)
-	if err != nil {
-		return sealedSets{}, err
-	}
 	files := token.NewFileSet()
-	checked, err := testtypes.CheckPackage(files, importer.ForCompiler(files, "gc", compiled), supervisePath, ".")
+	checked, err := testtypes.CheckPackage(files, importer.ForCompiler(files, "source", nil), supervisePath, ".")
 	if err != nil {
 		return sealedSets{}, err
 	}

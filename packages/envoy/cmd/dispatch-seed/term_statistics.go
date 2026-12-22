@@ -7,8 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -129,7 +127,7 @@ func buildEverySearchTermStats(ctx context.Context, pool *store.Pool) error {
 // release's schema does not have.
 func buildEverySearchTermStatsBeforeSnapshots(ctx context.Context, pool *store.Pool) error {
 	started := time.Now()
-	projects, err := searchTermStatsProjects(ctx, pool)
+	projects, err := api.SearchTermStatsProjects(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("list the projects whose search term statistics to build: %w", err)
 	}
@@ -151,16 +149,6 @@ func buildEverySearchTermStatsBeforeSnapshots(ctx context.Context, pool *store.P
 		"projects", built, "failed", len(projects)-built, "items", items,
 		"duration", time.Since(started).Round(time.Millisecond))
 	return nil
-}
-
-// searchTermStatsProjects is every project the build above covers, in key order, which is the
-// list and the order a server's own pass reads (api's searchTermStatsProjects).
-func searchTermStatsProjects(ctx context.Context, pool *store.Pool) ([]string, error) {
-	rows, err := pool.Query(ctx, `select key from projects order by key`)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // refreshSearchTermStatsBeforeSnapshots rebuilds one project's statistics as the release before

@@ -37,9 +37,10 @@ merged group's legs then run to their end and its ci-ok judges. The base is the 
 on 2026-12-16 the clone of main's 7,155 commits took 3.2 s and 7.8 MB.
 
 A stopped job ends at the step that found the group gone, with an `::error::` naming the branch's
-two reads: its later steps skip, and its `always()` and post steps run. The merge bot's dispatch
-and a named replacement dispatch on a `gh-readonly-queue/` branch, and the train (a dispatch of a
-`refs/heads/force-march/` ref), are held to the same rule over their branch.
+two reads: its later steps skip, and its `always()` and post steps run. A dispatch on a
+`gh-readonly-queue/` branch (a named replacement dispatch), and the train (a dispatch of a
+`refs/heads/force-march/` ref), are held to the same rule over their branch. The merge bot's
+staging push tests no such branch, so the check lets it go on.
 
 The check reads the branch twice, 10 seconds apart, and finds the group gone only when both reads
 were made, both list the remote's `HEAD`, and both show the branch absent or at another commit,
@@ -118,7 +119,7 @@ The rule is proven on the train's route, which starts every job of a merge group
 `group-held.test.sh`):
 
 1. Push a branch `force-march/<name>` at a commit whose tests no other run has (a commit that adds
-   a `--test_env` of its own to `bazel/rc/ci-test-env.bazelrc`'s ci config), and dispatch ci.yaml on it as
+   a `--test_env` of its own to `.bazelrc`'s ci config), and dispatch ci.yaml on it as
    sjawhar-agent[bot].
 2. While its legs are inside their tests, read `date -u` and delete the branch.
 3. The run's legs that were inside their tests end with their tests run, each drain's

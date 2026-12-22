@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
 # Job test-arm64: the conflict measurement script's test (`bun test --timeout 100000
 # scripts/conflicts` from the root). Its modules import only one another, node: and bun:.
@@ -37,7 +38,6 @@ bun_script_test(
     ],
     data = glob(["**"]) + ["//:biome_config"],
     directory = "",
-    tools = ["node"],
 )
 
 # Job test-arm64: the conflict measurement script's typecheck (`bunx tsc --noEmit -p
@@ -54,12 +54,7 @@ bun_script_test(
     ],
     data = glob(["**"]),
     directory = "",
-    tools = ["node"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

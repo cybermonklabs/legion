@@ -89,7 +89,7 @@ go_test(
     srcs = ["owner_test.go"],
     services = ["nats_jetstream"],
     tags = [
-        "slow",
+        "exclusive",
         "x86_64",
     ],
 )
@@ -99,6 +99,28 @@ go_test_part(
     of = "owner_test",
     args = ["-test.run=B"],
     race = "on",
+)
+
+go_test_part(
+    name = "explicit_job_part_test",
+    of = "owner_test",
+    args = ["-test.run=C"],
+    services = ["nats_jetstream"],
+    tags = ["x86_64"],
+)
+
+go_test_part(
+    name = "job_only_empty_part_test",
+    of = "owner_test",
+    args = ["-test.run=C2"],
+    tags = ["x86_64"],
+)
+
+go_test_part(
+    name = "job_only_postgres_part_test",
+    of = "owner_test",
+    args = ["-test.run=C3"],
+    tags = ["x86_64"],
 )
 
 go_test(
@@ -142,6 +164,13 @@ go_test_part(
     name = "env_part_test",
     of = "env_test",
     args = ["-test.run=E"],
+)
+
+go_test(
+    name = "two_services_test",
+    srcs = ["two_services_test.go"],
+    services = ["nats", "postgres_pg_stat"],
+    tags = ["external", "x86_64"],
 )
 
 go_test(

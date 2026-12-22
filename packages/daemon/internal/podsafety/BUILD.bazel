@@ -16,13 +16,11 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":podsafety"],
-    tags = ["x86_64"],
-    # The declared gh, and the declared Oh My Pi its two real-binary tests run (testbin.OMP reads
-    # LEGION_TEST_OMP, which the omp tool sets to its runfile), so the test's key holds omp's pin.
-    tools = [
-        "gh",
-        "omp",
+    env_inherit = [
+        # The pinned Oh My Pi its two real-binary tests run (testbin.OMP): the path names the bytes.
+        "LEGION_TEST_OMP",
     ],  # keep
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/testbin",

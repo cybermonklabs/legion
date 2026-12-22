@@ -124,7 +124,7 @@ def leg_lines(image_seconds, ordinary, work, daily=None):
              step("evidence")]
     if daily is not None:
         lines += [step("daily"), *daily]
-    return lines + [step("verdict"), f"ci-leg: test-x86_64 leg 1: predicted test time 100 s; actual executed test work "
+    return lines + [step("verdict"), f"ci-leg: test-x86_64 leg 1: predicted test work 100 s; actual executed test work "
                                      f"{work} s; ordinary wall 130 s (test work is uncached execution summed across tests)"]
 
 
@@ -349,7 +349,6 @@ class Reading(unittest.TestCase):
             step("prepare"), f"{empty}, so prepare runs nothing",
             step("service"), f"{empty}, so service runs nothing",
             step("ordinary"), f"{empty}, so ordinary runs nothing",
-            # The form a leg printed before the packer predicted a leg's time: the reader reads both.
             "ci-leg: test-x86_64 leg 1: predicted test work 0 s; actual executed test work 0 s; ordinary wall 0 s "
             "(empty part)",
             step("daily"), f"{empty}, so daily runs nothing",
@@ -409,6 +408,19 @@ class Reading(unittest.TestCase):
         p, _ = self.read(fx, 1)
         self.assertEqual(p.returncode, 1, p.stdout)
         self.assertIn("- `ci-ok`: UNKNOWN, no `ci-ok` job completed with success or failure.", p.stdout)
+
+    def test_only_ci_ok_and_its_dispatch_name_are_the_verdict(self):
+        # A pull request's run that tested nothing posts its verdict under a name the gate gives it, such as
+        # `ci-ok (not tested: …)`, which passes without judging a job, so it is no `ci-ok` result.
+        for case, name, want in (("gate", "ci-ok (not tested: needs an approving review at this head)",
+                                  "- `ci-ok`: UNKNOWN, no `ci-ok` job completed with success or failure."),
+                                 ("dispatch", "ci-ok (dispatch)",
+                                  "- `ci-ok (dispatch)` succeeded at 2026-12-16T03:06:00Z")):
+            with self.subTest(name=name):
+                fx = fixture()
+                fx["rest"][f"{RUNS}/1/jobs?filter=latest&per_page=100&page=1"]["jobs"][2]["name"] = name
+                p, _ = self.run_reading(fx, "1", "--cache-dir", os.path.join(self.tmp, case))
+                self.assertIn(want, p.stdout)
 
     def test_jobs_pages_short_of_their_count_are_unknown(self):
         fx = fixture()

@@ -225,8 +225,7 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	     'max_parallel_workers_per_gather','cpu_tuple_cost','cpu_index_tuple_cost',
 	     'cpu_operator_cost','default_statistics_target','jit')),
 	  'relations', (select jsonb_agg(jsonb_build_object('name', relname, 'pages', relpages, 'tuples', reltuples))
-	    from pg_class where oid in ('embeddings'::regclass, 'embeddings_cosine'::regclass,
-	      'embeddings_cosine_message_block'::regclass)),
+	    from pg_class where oid in ('embeddings'::regclass, 'embeddings_cosine_message_block'::regclass)),
 	  'kind_stats', (select jsonb_build_object('values', most_common_vals::text, 'frequencies', most_common_freqs::text)
 	    from pg_stats where schemaname='public' and tablename='embeddings' and attname='kind')
 	)`).Scan(&fixture); err != nil {
@@ -703,13 +702,21 @@ func meaningStatementAsSearchPicksIt(t *testing.T, database *store.Store, projec
 		t.Fatalf("begin a transaction to read the fill's progress in: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	filled, err := (&server{}).embeddingProjectKeysFilled(ctx, tx)
+	if err != nil {
+		t.Fatalf("read the fill's progress: %v", err)
+	}
 	// The statements of a search naming no kind, which is what this helper's callers run.
-	statement, _ := meaningStatementFor(searchKinds(0).statements(), project, (&server{}).embeddingProjectKeysFilled(ctx, tx), false)
+	statement, _ := meaningStatementFor(searchKinds(0).statements(), project, filled, false)
 	return statement
 }
 
 // TestSearchMeaningCommentArmTakesItsWindowsBeforeItsJoins checks the shared arm generator
-// directly while present-time statements mask comment meaning.
+// directly while present-time statements mask comment meaning. No statement of this build runs
+// the comment arm, and the all-kind graph it walks is retired (store.RetiredIndexes), so no
+// database a test opens holds it: the test builds it again in its own clone, as a rollback's
+// rebuild does, to hold the generator's arm to taking its windows through an index before its
+// joins.
 func TestSearchMeaningCommentArmTakesItsWindowsBeforeItsJoins(t *testing.T) {
 	t.Parallel()
 	const title, spec = "A title to embed for the comment arm's plan", "Body text."
@@ -717,6 +724,7 @@ func TestSearchMeaningCommentArmTakesItsWindowsBeforeItsJoins(t *testing.T) {
 		issueEmbeddingText(title, spec): angledVector(0.9, 2),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	rebuildRetiredIndexes(t, database)
 	issue := createInteractionIssue(t, handler, "CARM", title, spec)
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "One remark, so the arm has a window to read."}, "alice")
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.8, 3))
@@ -836,7 +844,9 @@ func TestASearchAtACutReadsEachArmOnceAtSmallScale(t *testing.T) {
 	}
 	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: vector}}
 	statements := &statementCounter{}
-	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder})
+	// The test reads the search's answer and plan, not its speed, so the meaning statement's 9 s share
+	// of the bound at a cut is a product bound it does not mean to race: it takes a value past any run.
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder, cutStatementBound: pastTheRun})
 	statement := cutReadsMeaningStatement(t, statements, handler, "/api/v1/search/results?q="+searchAtCutQuery, cut)
 	plan := explainSearch(t, database, statement, searchMeaningScan, "analyze", "scale-0.01 search", 1)
 	requireCutWalkPlan(t, database, plan)
@@ -1165,16 +1175,17 @@ func (c *planIndexCatalog) index(t *testing.T, index string) [3]string {
 }
 
 // searchPlanTree is a plan's nodes in the order explaintest.Nodes walks them, with each node's
-// children (explaintest.Children).
+// children (explaintest.Children), and the plan's JSON, which a failure outlines.
 type searchPlanTree struct {
 	nodes    []explaintest.Node
 	children [][]int
+	plan     json.RawMessage
 }
 
-func newSearchPlanTree(t *testing.T, plan json.RawMessage) searchPlanTree {
+func newSearchPlanTree(t testing.TB, plan json.RawMessage) searchPlanTree {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)
-	return searchPlanTree{nodes: nodes, children: explaintest.Children(nodes)}
+	return searchPlanTree{nodes: nodes, children: explaintest.Children(nodes), plan: plan}
 }
 
 // relationOf is the table the node at position at reads: the relation it names, or, for a
@@ -1502,6 +1513,8 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 					name, mode, node, relation, node.Subplan)
 			}
 		}
+		// ScansWithoutIndexCond decodes the plan on its own, so it counts the unkeyed scans apart
+		// from this walk of the tree every other check reads.
 		if listed := explaintest.ScansWithoutIndexCond(t, plan); len(listed) != unkeyed {
 			t.Fatalf("%s, %s plan: explaintest.ScansWithoutIndexCond names %d scans (%s) and this walk met %d",
 				name, mode, len(listed), strings.Join(listed, ", "), unkeyed)
@@ -1548,9 +1561,10 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			parameters := searchParameters{text: query, limit: searchDefaultLimit, viewer: everyProjectViewer}
 			plan := searchStatementPlanWithValues(t, connection, control, presentSearchArguments(t, ctx, fixture.database, parameters,
 				searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity())))
+			tree := newSearchPlanTree(t, plan)
 			explaintest.RequireControlFails(t, fmt.Sprintf("set 0 meaningEvery for %s with its condition test planted unindexed, with values plan", query),
 				"the control", "a condition test read by its key from one that reads search_items whole", plan, func(tb testing.TB) {
-					requireSearchItemsReadByKeyOrWord(tb, "the control", plan)
+					requireSearchItemsReadByKeyOrWord(tb, "the control", tree)
 				})
 		}
 	}
@@ -1565,6 +1579,12 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 		// operatorArguments are the arguments of the meaning statements for each project and
 		// operator query, keyed by both: the statements of one project bind the same BM25 read.
 		operatorArguments := map[[2]string][]any{}
+		// bm25Answers is, for each project, the arguments the BM25 read for documentSearchWord and
+		// its capped count add after a statement's own (presentSearchArguments, given none of a
+		// statement's own): the read depends on the search's parameters alone, which the set's
+		// statements of one project share, so it runs once for the project rather than once for
+		// each statement.
+		bm25Answers := map[string][]any{}
 		// bm25Read is each project whose BM25 read for documentSearchWord has been planned and
 		// checked: every statement of one project binds that one read, so it is checked once, as
 		// each operator query's read is below. genericRead is each text whose generic plan has
@@ -1578,23 +1598,28 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			if meaning {
 				arguments = searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity())
 			}
-			arguments = presentSearchArguments(t, ctx, fixture.database, parameters, arguments)
+			answers, read := bm25Answers[project]
+			if !read {
+				answers = presentSearchArguments(t, ctx, fixture.database, parameters, nil)
+				bm25Answers[project] = answers
+			}
+			arguments = slices.Concat(arguments, answers)
 			t.Run(name, func(t *testing.T) {
 				if !bm25Read[project] {
 					bm25Read[project] = true
-					read := bm25ReadPlan(t, ctx, fixture.database, parameters, searchPlanSettings...)
-					requireKeyed(t, name+", its bm25 read", "with values", read, true)
-					requireBM25ReadThroughItsIndexes(t, name, read, set.candidateKinds())
+					read, path := bm25ReadPlan(t, ctx, fixture.database, parameters, searchPlanSettings...)
+					requireBM25ReadThroughItsIndexes(t, name, requireKeyed(t, name+", its bm25 read", "with values", read, true),
+						set.candidateKinds(), path)
 					// The count is a statement of its own, which pgx prepares and a keyword
 					// transaction leaves to plan_cache_mode's default, so both its plans count.
-					_, count := parameters.statements().bm25For(parameters)
+					count := parameters.bm25Count()
 					engine, err := readSearchEngine(ctx, connection, parameters.text)
 					if err != nil {
 						t.Fatalf("read %q: %v", parameters.text, err)
 					}
 					for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("growing_count_%d_%d", set, number), count,
 						searchBM25CountArguments(parameters, engine)) {
-						requireCountReadsTheGINIndex(t, name+", "+plan.mode+" plan", plan.plan)
+						requireCountReadsTheGINIndex(t, name+", "+plan.mode+" plan", newSearchPlanTree(t, plan.plan))
 					}
 				}
 				prepared := fmt.Sprintf("growing_reads_%d_%d", set, number)
@@ -1607,7 +1632,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 				}
 				for _, plan := range plans {
 					tree := requireKeyed(t, name, plan.mode, plan.plan, false)
-					requireSearchItemsReadByKeyOrWord(t, name+", "+plan.mode+" plan", plan.plan)
+					requireSearchItemsReadByKeyOrWord(t, name+", "+plan.mode+" plan", tree)
 					if !meaning {
 						continue
 					}
@@ -1632,16 +1657,16 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 					mode := fmt.Sprintf("with values for %s", query)
 					arguments, cached := operatorArguments[[2]string{project, query}]
 					if !cached {
-						read := bm25ReadPlan(t, ctx, fixture.database, operator, searchPlanSettings...)
-						requireKeyed(t, name+", its bm25 read", mode, read, true)
-						requireBM25ReadThroughItsIndexes(t, name+" for "+query, read, set.candidateKinds())
+						read, path := bm25ReadPlan(t, ctx, fixture.database, operator, searchPlanSettings...)
+						requireBM25ReadThroughItsIndexes(t, name+" for "+query, requireKeyed(t, name+", its bm25 read", mode, read, true),
+							set.candidateKinds(), path)
 						arguments = presentSearchArguments(t, ctx, fixture.database, operator,
 							searchMeaningQueryArguments(ctx, operator, queryVector(), fixture.embedder.Identity()))
 						operatorArguments[[2]string{project, query}] = arguments
 					}
 					plan := searchStatementPlanWithValues(t, connection, field.text, arguments)
-					requireKeyed(t, name, mode, plan, false)
-					requireSearchItemsReadByKeyOrWord(t, name+", "+mode+" plan", plan)
+					tree := requireKeyed(t, name, mode, plan, false)
+					requireSearchItemsReadByKeyOrWord(t, name+", "+mode+" plan", tree)
 				}
 			})
 			number++
@@ -1683,6 +1708,12 @@ var searchMeaningConditionTest = regexp.MustCompile(`s\.kind = k\.kind and s\.id
 // the planner's statistics say so. They are written as SQL, as newDocumentSearchFixture writes its
 // documents, and the tables' own triggers fill each row's search vector. A block written so names
 // no graph node, which the ask arms' test of a block (askBlockNodeSQL) does not read.
+//
+// The drain leaves the rows it took from search_items_queue dead, and every later drain
+// (presentSearchArguments, explainBM25Read) reads them all, also where it takes no row, under the
+// one lock every writer of search_items takes, hundreds of times in a run of
+// TestEverySearchStatementReadsEachGrowingTableThroughAnIndex. So the queue is vacuumed after the
+// drain. No statement the plans are read of reads the queue.
 func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 	t.Helper()
 	ctx := context.Background()
@@ -1719,4 +1750,7 @@ func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 		}
 	}
 	drainThenAnalyze(t, ctx, fixture.database, "analyze")
+	if _, err := fixture.database.Pool.Exec(ctx, "vacuum search_items_queue"); err != nil {
+		t.Fatalf("vacuum search_items_queue: %v", err)
+	}
 }

@@ -33,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testexec"
 
@@ -51,19 +52,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 var (
-	standinOnce sync.Once
-	// standinDir is the directory a go test run builds the stand-ins into, which TestMain removes;
-	// a Bazel run names its built binaries and makes none.
+	standinOnce   sync.Once
 	standinDir    string
 	standinLegion string
 	standinOMP    string
 	standinErr    error
+)
+
+// The variables a Bazel run names its stand-in runfiles in (BUILD.bazel's go_test env).
+const (
+	standinLegionRunfile = "LEGION_TEST_STANDIN_LEGION"
+	standinOMPRunfile    = "LEGION_TEST_STANDIN_OMP"
 )
 
 func TestMain(m *testing.M) { os.Exit(runRemovingTheStandins(m)) }
@@ -86,38 +91,47 @@ func runRemovingTheStandins(m *testing.M) int {
 }
 
 // requireTmux is the tmux of this host, which a real-tmux test runs and a runtime of one is told
-// boot resolved (Options.TmuxPath); a run without one is skipped.
+// boot resolved (Options.TmuxPath), as hosttool.Path names it. A run with no tmux on PATH is
+// skipped; one whose tmux hosttool.Path cannot name fails.
 func requireTmux(t *testing.T) string {
 	t.Helper()
-	path, err := exec.LookPath("tmux")
-	if err != nil {
+	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux is not on PATH: the real-tmux runtime tests need a tmux binary")
+	}
+	path, err := hosttool.Path("tmux")
+	if err != nil {
+		t.Fatal(err)
 	}
 	return path
 }
 
 // standins is the real `legion` (whose worker-shim every pane runs) and the stand-in OMP (as
-// `omp`), once per run. The `legion` links leakguardtest.NoCurl as its guards' curl
-// (leakguardtest.NoCurlLinked): a pane's `legion gh` here runs a stand-in gh, and a guard whose
-// bound stopped that gh's REST read would otherwise read through the system's /usr/bin/curl, with
-// a token of the rig's bundle. Under Bazel both are the binaries the target names
-// (testbin.Built: LEGION_TEST_BUILD_LEGION, linked with that curl by its x_defs, which the binary's
-// bytes must hold, and LEGION_TEST_BUILD_OMP_STANDIN); under go test this binary builds them in the
-// checkout.
+// `omp`), once per run. The `legion` links leakguardtest.NoCurl as its guards' curl and
+// leakguardtest.NoGitHub as the origin of their reads with no credential
+// (leakguardtest.NoNetworkLinked): a pane's `legion gh` here runs a stand-in gh, and a guard whose
+// read through that gh failed would otherwise read through the system's /usr/bin/curl, with a
+// token of the rig's bundle, and then ask github.com with ls-remote. Under Bazel (TEST_SRCDIR)
+// both are the target's runfiles, which BUILD.bazel builds with the same link (cmd/legion's
+// legion_test_nonetwork, omp_standin) and names in standinLegionRunfile and standinOMPRunfile; a
+// Bazel run missing one fails, rather than build undeclared source. A go test run builds both
+// with the host go in the checkout.
 func standins(t *testing.T) (legion, omp string) {
 	t.Helper()
 	standinOnce.Do(func() {
-		if standinLegion, standinOMP, standinErr = builtStandins(); standinErr != nil || standinLegion != "" {
+		if root := os.Getenv("TEST_SRCDIR"); root != "" {
+			if standinLegion, standinErr = bazelStandin(root, standinLegionRunfile); standinErr != nil {
+				return
+			}
+			standinOMP, standinErr = bazelStandin(root, standinOMPRunfile)
 			return
 		}
 		if standinDir, standinErr = os.MkdirTemp("", "lgt-bin"); standinErr != nil {
 			return
 		}
-		standinLegion, standinOMP = filepath.Join(standinDir, "legion"), filepath.Join(standinDir, "omp")
-		for output, source := range map[string]string{standinLegion: "github.com/sjawhar/legion/daemon/cmd/legion", standinOMP: "testdata/omp-standin.go"} {
-			args := []string{"build", "-o", output}
-			if output == standinLegion {
-				args = append(args, "-ldflags", leakguardtest.NoCurlLinked)
+		for name, source := range map[string]string{"legion": "github.com/sjawhar/legion/daemon/cmd/legion", "omp": "testdata/omp-standin.go"} {
+			args := []string{"build", "-o", filepath.Join(standinDir, name)}
+			if name == "legion" {
+				args = append(args, "-ldflags", leakguardtest.NoNetworkLinked)
 			}
 			build := exec.Command("go", append(args, source)...)
 			if build.Dir, standinErr = testcheckout.Find(); standinErr != nil {
@@ -128,6 +142,7 @@ func standins(t *testing.T) (legion, omp string) {
 				return
 			}
 		}
+		standinLegion, standinOMP = filepath.Join(standinDir, "legion"), filepath.Join(standinDir, "omp")
 	})
 	if standinErr != nil {
 		t.Fatal(standinErr)
@@ -135,33 +150,17 @@ func standins(t *testing.T) (legion, omp string) {
 	return standinLegion, standinOMP
 }
 
-// builtStandins is the `legion` and the stand-in OMP Bazel built for this test, or two empty paths
-// where its target names neither (go test). A target that names one names both, and its `legion`
-// links leakguardtest.NoCurl: a binary whose bytes do not hold that path was linked with another
-// curl, or none, and is refused.
-func builtStandins() (legion, omp string, err error) {
-	legion, builtLegion, err := testbin.Built("LEGION_TEST_BUILD_LEGION")
+// bazelStandin is the executable runfile under root that the variable names (testbuild.Runfile).
+func bazelStandin(root, variable string) (string, error) {
+	relative := os.Getenv(variable)
+	if relative == "" {
+		return "", fmt.Errorf("this Bazel run (TEST_SRCDIR %s) names no stand-in in %s: BUILD.bazel's go_test env declares it as a runfile", root, variable)
+	}
+	binary, err := testbuild.Runfile(root, relative)
 	if err != nil {
-		return "", "", err
+		return "", fmt.Errorf("the stand-in runfile %s names: %w", variable, err)
 	}
-	omp, builtOMP, err := testbin.Built("LEGION_TEST_BUILD_OMP_STANDIN")
-	if err != nil {
-		return "", "", err
-	}
-	if builtLegion != builtOMP {
-		return "", "", errors.New("the target names one of LEGION_TEST_BUILD_LEGION and LEGION_TEST_BUILD_OMP_STANDIN: name both, or neither")
-	}
-	if !builtLegion {
-		return "", "", nil
-	}
-	bytes, err := os.ReadFile(legion)
-	if err != nil {
-		return "", "", err
-	}
-	if !strings.Contains(string(bytes), leakguardtest.NoCurl) {
-		return "", "", fmt.Errorf("the legion LEGION_TEST_BUILD_LEGION names (%s) does not hold %s, the curl leakguardtest.NoCurlLinked links: link it with x_defs main.leakguardCurl = that path", legion, leakguardtest.NoCurl)
-	}
-	return legion, omp, nil
+	return binary, nil
 }
 
 func randomHex(t *testing.T, n int) string {
@@ -187,12 +186,12 @@ func randomHex(t *testing.T, n int) string {
 // running it unconditionally once this process dies is safe whether or not a server ever existed.
 // newRig's Cleanup kills the watchdog outright once its own kill-server returns, so the watchdog
 // never outlives both the test and the server it guards.
-func armOrphanWatchdog(t *testing.T, session string, env []string) *exec.Cmd {
+func armOrphanWatchdog(t *testing.T, tmuxPath, session string, env []string) *exec.Cmd {
 	t.Helper()
 	script := fmt.Sprintf(
 		"while kill -0 %d 2>/dev/null; do sleep 3; done\n"+
-			"tmux -L %s kill-server 2>/dev/null",
-		os.Getpid(), session,
+			"%s -L %s kill-server 2>/dev/null",
+		os.Getpid(), shellprefix.Literal(tmuxPath), session,
 	)
 	cmd := exec.Command("setsid", "sh", "-c", script)
 	cmd.Env = env
@@ -553,6 +552,7 @@ type rig struct {
 	instructions string
 	legion, omp  string
 	project      string
+	tmuxPath     string
 	environ      []string
 	daemon       *fakeDaemon
 	stream       *streamStub
@@ -563,8 +563,7 @@ type rig struct {
 
 func newRig(t *testing.T, adjust ...func(*Options)) *rig {
 	t.Helper()
-	requireTmux(t)
-	r := &rig{t: t, clock: clocktest.New(time.Now())}
+	r := &rig{t: t, clock: clocktest.New(time.Now()), tmuxPath: requireTmux(t)}
 	r.legion, r.omp = standins(t)
 	r.project = "t" + randomHex(t, 4)
 	// The directory is the server's TMUX_TMPDIR itself, with no subdirectory: tmux binds
@@ -598,7 +597,7 @@ func newRig(t *testing.T, adjust ...func(*Options)) *rig {
 		}
 	}
 	r.environ = append(r.environ, "TMUX_TMPDIR="+dir, "HOME="+home, "LEGION_STANDIN_PLUGIN_CONTRACT="+strconv.Itoa(api.DaemonAPIVersion()))
-	watchdog := armOrphanWatchdog(t, "legion-"+r.project, r.environ)
+	watchdog := armOrphanWatchdog(t, r.tmuxPath, "legion-"+r.project, r.environ)
 	r.daemon = newFakeDaemon()
 	r.stream = newStreamStub(t, filepath.Join(dir, "stream.sock"), r.daemon)
 	r.rt = r.newRuntime(adjust...)
@@ -616,7 +615,7 @@ func newRig(t *testing.T, adjust ...func(*Options)) *rig {
 func (r *rig) newRuntime(adjust ...func(*Options)) *Runtime {
 	r.t.Helper()
 	opts := Options{
-		TmuxPath:      requireTmux(r.t),
+		TmuxPath:      r.tmuxPath,
 		Project:       r.project,
 		StateDir:      r.stateDir,
 		StreamAddress: "unix://" + filepath.Join(r.dir, "stream.sock"),
@@ -681,7 +680,7 @@ func rigPaneEnvPath(stateDir string, dirs ...string) string {
 // passes `-u`, as utf8Argv does, since a test reads some listings split on tabs and tmux prints a
 // tab as `_` to a client with neither TMUX nor a UTF-8 locale in its environment.
 func (r *rig) tmux(args ...string) (string, error) {
-	cmd := exec.Command("tmux", append([]string{"-u", "-L", "legion-" + r.project}, args...)...)
+	cmd := exec.Command(r.tmuxPath, append([]string{"-u", "-L", "legion-" + r.project}, args...)...)
 	cmd.Env = r.environ
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
@@ -1143,8 +1142,8 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	hosts, err := os.ReadFile(filepath.Join(env["GH_CONFIG_DIR"], ghconfig.HostsFile))
 	if err != nil {
 		t.Errorf("the pane's hosts.yml: %v", err)
-	} else if token, err := ghconfig.TokenFromHosts(hosts); err != nil || token != staticCredentialToken(spec.Role) {
-		t.Errorf("the pane's hosts.yml holds %q (%v), want %q", token, err, staticCredentialToken(spec.Role))
+	} else if token, err := ghconfig.TokenFromHosts(hosts); err != nil || token != staticOwnerToken(spec.Role, "acme") {
+		t.Errorf("the pane's hosts.yml holds %q (%v), want %q", token, err, staticOwnerToken(spec.Role, "acme"))
 	}
 	if info, err := os.Stat(filepath.Join(env["GH_CONFIG_DIR"], ghconfig.ConfigFile)); err != nil || info.Mode().Perm() != 0o600 {
 		t.Errorf("the pane's config.yml: %v, %v; want mode 0600", info, err)
@@ -1673,17 +1672,13 @@ func TestRealTmuxScrubSetsCurrentValuesAndRemovesStaleNames(t *testing.T) {
 	})
 	// The server is forked here rather than by a launch, under an environment of its own: an
 	// earlier daemon's, which held a stale value, a name this one does not carry, a
-	// credential-shaped one its allow-list let through, and nothing of ERRANDS_LEDGER. Its
-	// session's command is argv words, which tmux runs with no shell between: that environment
-	// names no SHELL, and tmux would take the passwd shell of the test's uid instead, which can be
-	// nobody's /usr/sbin/nologin, under which the session's one pane, and so the server, ends at
-	// once.
+	// credential-shaped one its allow-list let through, and nothing of ERRANDS_LEDGER.
 	forked := []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMUX_TMPDIR=" + r.dir,
 		"ERRANDS_HOME=" + stale, "ERRANDS_SCRATCH=/opt/errands/scratch", "ERRANDS_TOKEN=planted",
 	}
 	session := rt.Socket()
-	fork := exec.Command("tmux", "-f", "/dev/null", "-L", session, "new-session", "-d", "-s", session, "sleep", "300")
+	fork := exec.Command(r.tmuxPath, "-f", "/dev/null", "-L", session, "new-session", "-d", "-s", session, "sleep 300")
 	fork.Env = forked
 	if out, err := fork.CombinedOutput(); err != nil {
 		t.Fatalf("fork a server under an older environment: %v: %s", err, out)
@@ -2029,8 +2024,8 @@ func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
 	}
 	if hosts, err := os.ReadFile(filepath.Join(env["GH_CONFIG_DIR"], ghconfig.HostsFile)); err != nil {
 		t.Errorf("the Claude Code pane's hosts.yml: %v", err)
-	} else if token, err := ghconfig.TokenFromHosts(hosts); err != nil || token != staticCredentialToken(spec.Role) {
-		t.Errorf("the Claude Code pane's hosts.yml holds %q (%v), want %q", token, err, staticCredentialToken(spec.Role))
+	} else if token, err := ghconfig.TokenFromHosts(hosts); err != nil || token != staticOwnerToken(spec.Role, "acme") {
+		t.Errorf("the Claude Code pane's hosts.yml holds %q (%v), want %q", token, err, staticOwnerToken(spec.Role, "acme"))
 	}
 	// Every pane's command holds "omp" (in `--append-system-prompt`), so Claude Code's own marker is
 	// proven by a runtime with its launcher alone.

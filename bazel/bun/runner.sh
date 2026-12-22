@@ -7,7 +7,7 @@
 # sandbox holds nothing. The copy's real paths stay in $TEST_TMPDIR/ws.
 #
 # Usage (the macros write it):
-#   runner.sh <bun> <@bun_deps package.json, or -> <directory> [option...] -- <command...>
+#   runner.sh <bun> <@bun_deps workspaces.txt, or -> <directory> [option...] -- <command...>
 # The first two are runfiles paths; `-` runs with no install (no node_modules). The directory is
 # the one, from the root, the command runs in. A command whose first word is `bun` runs the
 # pinned Bun. Options:
@@ -169,10 +169,6 @@ else
     esac
   done
   for relative in "${overlays[@]}"; do excludes+=("--exclude=./$relative"); done
-  # With nothing to leave out, one cp of the tree. With something, tar, whose --exclude names each
-  # path literally (--no-wildcards): the declared tar, which bazel/bun/defs.bzl gives every target
-  # whose copy leaves a path out, so its bytes are in the test's key (the runner image's own tar
-  # refuses there: bazel/rc/ci-test-env.bazelrc's test:ci PATH).
   if [ "${#excludes[@]}" = 0 ]; then
     cp -RL "$TEST_SRCDIR/_main/." "$ws/"
   else
@@ -196,21 +192,12 @@ if [ -n "$git_index" ]; then
     git -C "$ws" add -f --pathspec-from-file=- --pathspec-file-nul
 fi
 
-# node_modules of the install (bazel/bun/repositories.bzl), which the target's runfiles hold, each
-# of its files and links (@bun_deps//:install). Its links are relative: those into the store
-# (node_modules/.bun) reach the install through the one link below, and the links of workspace
-# packages land on the copy, which holds a workspace's files only where the target declares them.
-# The hermetic sandbox hard-links each declared file into the runfiles and makes each declared link
-# again, so the runfiles hold the install's own tree. A runfiles tree of links (a target outside
-# that sandbox) links each file, package.json among them, to the same file in the install's
-# repository: there the runner reads the install where those links lead, one tree of files and
-# relative links, so a program that resolves a module's real path (Bun, omp's extension loader)
-# finds each module of the store at one path, and a store copied into the copy holds files.
+# node_modules of the install (bazel/bun/repositories.bzl). Its links are relative: those into
+# the store (node_modules/.bun) reach the install through the one link below, and the links of
+# workspace packages land on the copy, which holds a workspace's files only where the target
+# declares them.
 if [ "$deps_manifest" != - ]; then
-  deps=$(dirname "$TEST_SRCDIR/$deps_manifest")
-  if [ -L "$deps/package.json" ]; then
-    deps=$(dirname "$(readlink -f "$deps/package.json")")
-  fi
+  deps=$(dirname "$(readlink -f "$TEST_SRCDIR/$deps_manifest")")
   mkdir -p "$ws/node_modules"
   if [ "$store_in_copy" = true ]; then
     cp -al "$deps/node_modules/.bun" "$ws/node_modules/.bun" 2>/dev/null || {

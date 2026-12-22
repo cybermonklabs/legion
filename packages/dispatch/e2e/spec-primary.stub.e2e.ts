@@ -34,7 +34,7 @@ const test = stubbed(async () => {
   return { issue: issue.key };
 });
 
-test("issue landing keeps Spec primary and puts open asks in Needs you @pr", async ({
+test("issue landing keeps Spec primary and puts open asks in Needs you", async ({
   page,
   scene,
 }, testInfo) => {
@@ -59,7 +59,7 @@ test("issue landing keeps Spec primary and puts open asks in Needs you @pr", asy
 // phone layout alone renders, and opening it has to bring the open asks up without pushing the
 // page sideways. The screen is the project's own, so the claim is read at the width a phone
 // actually gives it.
-test("on a phone the issue's open asks come up behind the review panel toggle @phone @phone-only @pr", async ({
+test("on a phone the issue's open asks come up behind the review panel toggle @phone @phone-only", async ({
   page,
   scene,
 }, testInfo) => {

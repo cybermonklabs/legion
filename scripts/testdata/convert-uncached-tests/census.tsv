@@ -2,9 +2,11 @@ label	package	result	reached	minutes_per_run	how	ci_minutes_per_run	hermetic_res
 //p:own_test	//p	FAIL	job Postgres	0.01	fail	1.01	FAIL	job Postgres	0	LEGION_TEST_PG_DSN is unset	LEGION_TEST_PG_DSN is unset	job Postgres: LEGION_TEST_PG_DSN is unset
 //p:own_part_test	//p	FAIL	job Postgres	0.01	skip	1.02	FAIL	job Postgres	1	LEGION_TEST_PG_DSN is unset	LEGION_TEST_PG_DSN is unset	job Postgres: LEGION_TEST_PG_DSN is unset
 //p:owner_part_test	//p	FAIL	job Postgres	0.01	fail	1.03	FAIL	job Postgres	0	LEGION_TEST_PG_DSN is unset	LEGION_TEST_PG_DSN is unset	job Postgres: LEGION_TEST_PG_DSN is unset
+//p:explicit_job_part_test	//p	FAIL	job Postgres	0.01	fail	1.04	FAIL	job Postgres	0	LEGION_TEST_PG_DSN is unset	LEGION_TEST_PG_DSN is unset	job Postgres: LEGION_TEST_PG_DSN is unset
 //p:external_part_test	//p	FAIL	job Postgres	0.01	fail	1.05	FAIL	job Postgres	0	LEGION_TEST_PG_DSN is unset	LEGION_TEST_PG_DSN is unset	job Postgres: LEGION_TEST_PG_DSN is unset
 //p:env_test	//p	FAIL	job Postgres	0.01	fail	1.06	FAIL	job Postgres	0	LEGION_TEST_PG_DSN is unset	LEGION_TEST_PG_DSN is unset	job Postgres: LEGION_TEST_PG_DSN is unset
 //p:env_part_test	//p	FAIL	job Postgres	0.01	fail	1.07	FAIL	job Postgres	0	LEGION_TEST_PG_DSN is unset	LEGION_TEST_PG_DSN is unset	job Postgres: LEGION_TEST_PG_DSN is unset
+//p:two_services_test	//p	FAIL	job Postgres	0.01	fail	1.08	FAIL	job Postgres	0	LEGION_TEST_PG_DSN is unset	LEGION_TEST_PG_DSN is unset	job Postgres: LEGION_TEST_PG_DSN is unset
 //p:concat_part_test	//p	FAIL	job Postgres	0.01	fail	1.09	FAIL	job Postgres	0	LEGION_TEST_PG_DSN is unset	LEGION_TEST_PG_DSN is unset	job Postgres: LEGION_TEST_PG_DSN is unset
 //p:triple_test	//p	FAIL	job Postgres	0.01	fail	1.10	FAIL	job Postgres	0	LEGION_TEST_PG_DSN is unset	LEGION_TEST_PG_DSN is unset	job Postgres: LEGION_TEST_PG_DSN is unset
 //p:skipped_test	//p	FAIL	job Postgres	0.01	fail	1.11	FAIL	job Postgres	0	LEGION_TEST_PG_DSN is unset	LEGION_TEST_PG_DSN is unset	job Postgres: LEGION_TEST_PG_DSN is unset
@@ -16,6 +18,8 @@ label	package	result	reached	minutes_per_run	how	ci_minutes_per_run	hermetic_res
 //s:service_part_test	//s	PASS		0.01		2.02	PASS		0			
 //s:checkout_test	//s	PASS		0.01		2.04	PASS		0			
 //s:hermetic_fail_test	//s	PASS		0.01		2.05	FAIL	other	0		fatal: not a git repository	
+//p:job_only_empty_part_test	//p	FAIL	job Postgres	0.01	fail	1.16	FAIL	job Postgres	0	LEGION_TEST_PG_DSN is unset	LEGION_TEST_PG_DSN is unset	job Postgres: LEGION_TEST_PG_DSN is unset
+//p:job_only_postgres_part_test	//p	FAIL	job Postgres	0.01	fail	1.17	FAIL	job Postgres	0	LEGION_TEST_PG_DSN is unset	LEGION_TEST_PG_DSN is unset	job Postgres: LEGION_TEST_PG_DSN is unset
 //p:svc_of_test	//p	FAIL	job Postgres	0.01	fail	1.18	FAIL	job Postgres	0	LEGION_TEST_PG_DSN is unset	LEGION_TEST_PG_DSN is unset	job Postgres: LEGION_TEST_PG_DSN is unset
 //s:step_check	//s	PASS		0.01		2.06	PASS		0			
 //s:bare_test	//s	PASS		0.01		2.07	PASS		0			

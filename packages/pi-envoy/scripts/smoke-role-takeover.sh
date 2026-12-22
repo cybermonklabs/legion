@@ -7,10 +7,7 @@
 # and the session listing name the same holder (INFRA-2747).
 #
 # It builds natsd, fixturebuckets and the listener from this checkout, or uses binaries from the
-# directory LEGION_ENVOY_STACK_BIN names: an absolute directory, or, in a Bazel test, a runfiles
-# path read under TEST_SRCDIR, as //packages/pi-envoy:smoke_role_takeover sets it to the
-# rlocationpath of //packages/envoy:envoy_stack_binaries (packages/envoy-client/test/envoy-stack.ts
-# reads it the same way). --base-rev and --listener-bin still choose the listener.
+# directory LEGION_ENVOY_STACK_BIN names. --base-rev and --listener-bin still choose the listener.
 # It starts natsd on loopback, provisions its buckets with fixturebuckets, then starts the listener
 # on loopback, as packages/envoy-client/test/envoy-stack.ts does. natsd listens on a loopback
 # address it claims for itself (127.0.0.1 off Linux), which the smoke reads from its log.
@@ -207,6 +204,9 @@ source "${script_dir}/local-stack.sh"
 # shellcheck source=packages/pi-envoy/scripts/listener-api.sh
 source "${script_dir}/listener-api.sh"
 
+# shellcheck source=scripts/e2e/lib/host-tools.sh
+source "${repo_root}/scripts/e2e/lib/host-tools.sh"
+
 base_rev=""
 listener_bin=""
 while (($# > 0)); do
@@ -236,16 +236,10 @@ if [[ -n "$listener_bin" ]]; then
 fi
 readonly listener_bin
 
-# A relative LEGION_ENVOY_STACK_BIN is a runfiles path where TEST_SRCDIR is set, and refused below
-# where it is not.
-stack_bin="${LEGION_ENVOY_STACK_BIN:-}"
-if [[ -n "$stack_bin" && "$stack_bin" != /* && -n "${TEST_SRCDIR:-}" ]]; then
-  stack_bin="${TEST_SRCDIR}/${stack_bin}"
-fi
-readonly stack_bin
+readonly stack_bin="${LEGION_ENVOY_STACK_BIN:-}"
 if [[ -n "$stack_bin" ]]; then
   [[ "$stack_bin" == /* ]] ||
-    refuse "LEGION_ENVOY_STACK_BIN must name an absolute directory, or a runfiles path where TEST_SRCDIR is set: ${stack_bin}"
+    refuse "LEGION_ENVOY_STACK_BIN must name an absolute directory: ${stack_bin}"
   missing_stack_bins=()
   for binary in natsd fixturebuckets listener; do
     if [[ ! -f "${stack_bin}/${binary}" || ! -x "${stack_bin}/${binary}" ]]; then
@@ -280,8 +274,10 @@ done
   refuse "the Oh My Pi extension under test is not readable"
 [[ -r "$channel_server" ]] ||
   refuse "the Claude Code channel server (${channel_server}) is not readable"
-[[ -f "${repo_root}/node_modules/nats/package.json" ]] ||
-  refuse "${repo_root}/node_modules has no nats package: run bun install in the checkout"
+# The drivers under scripts/role-takeover import nats from this workspace's own install: the root
+# manifest lists no runtime dependency, and Bun's isolated install links none into the root.
+[[ -f "${repo_root}/packages/pi-envoy/node_modules/nats/package.json" ]] ||
+  refuse "${repo_root}/packages/pi-envoy/node_modules has no nats package: run bun install in the checkout"
 
 # ---- scratch, processes and teardown ----------------------------------------------------------
 work="$(mktemp -d "${TMPDIR:-/tmp}/smoke-role-takeover.XXXXXX")"
@@ -362,6 +358,11 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# Every client, proxy and watch runs under a HOME of its own and starts bun by name (clients.sh,
+# start_kv_watch), so bun goes first on PATH by its own path (scripts/e2e/lib/host-tools.sh).
+host_bin=$(host_tools "${work}/host-bin" bun) || refuse "bun has no path of its own; host_tool said why above"
+PATH="${host_bin}:${PATH}"
+
 # wait_for SECONDS COMMAND...: polls COMMAND every 0.2 s; 1 once SECONDS have passed.
 wait_for() {
   local seconds=$1
@@ -427,7 +428,11 @@ end_row() {
 
 # ---- the services ------------------------------------------------------------------------------
 note "scratch ${work}"
-note "bun $(bun --version)"
+if command -v go >/dev/null 2>&1; then
+  note "bun $(bun --version), $(go version)"
+else
+  note "bun $(bun --version)"
+fi
 
 listener_source="${repo_root}/packages/envoy"
 listener_under_test="the listener built from this working copy"
@@ -453,7 +458,7 @@ if [[ -n "$stack_bin" ]]; then
 else
   natsd_exe="${work}/bin/natsd"
   fixturebuckets_exe="${work}/bin/fixturebuckets"
-  note "building natsd and fixturebuckets from ${repo_root}/packages/envoy with $(go version)"
+  note "building natsd and fixturebuckets from ${repo_root}/packages/envoy"
   build_natsd "${repo_root}/packages/envoy" "$natsd_exe" &&
     build_fixturebuckets "${repo_root}/packages/envoy" "$fixturebuckets_exe" ||
     refuse "go build of natsd or fixturebuckets failed (the reason is above)"
@@ -470,7 +475,7 @@ elif [[ -n "$stack_bin" && -z "$base_rev" ]]; then
   note "the listener is ${listener_exe} (LEGION_ENVOY_STACK_BIN)"
 else
   listener_exe="${work}/bin/listener"
-  note "building the listener from ${listener_source} with $(go version)"
+  note "building the listener from ${listener_source}"
   build_listener "$listener_source" "$listener_exe" ||
     refuse "go build of the listener failed (the reason is above)"
 fi
