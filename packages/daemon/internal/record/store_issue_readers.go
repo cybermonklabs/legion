@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -172,24 +173,32 @@ func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string)
 	return issues, nil
 }
 
-// HandedOffImplementations is Store.HandedOffImplementations. Standing comes from
+// handedOffRow is one run handedOffSQL lists at implementing, with the pull request identity the
+// run stores. Either identity column missing means no pull request, as in scanRun.
+type handedOffRow struct {
+	HandedOff
+	prRepo   *string
+	prNumber *int
+}
+
+// HandedOffWithoutOpenOrMergedPullRequest is Store.HandedOffWithoutOpenOrMergedPullRequest.
+// Its batched queries retain the stored task, run and pull request identities; standing comes from
 // StandingOfTask, never the copy of the issue's phase or hold.
-func (s *Postgres) HandedOffImplementations(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error) {
-	const what = "in implementing with a recorded handoff"
+func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error) {
+	const what = "in implementing with a recorded handoff and no open or merged pull request"
 	rows, err := tx.Query(ctx, string(handedOffSQL), project, time.Time{})
 	if err != nil {
 		return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
 	}
 	defer rows.Close()
-	var listed []HandedOff
+	var listed []handedOffRow
+	var handedOff []HandedOff
 	for rows.Next() {
 		var taskScan planTaskScan
 		var roles, keys []string
-		var one HandedOff
-		var prRepo *string
-		var prNumber *int
+		var one handedOffRow
 		after := append(taskScan.targets(), &one.Run.kind, &one.Run.place, &one.Run.starts,
-			&prRepo, &prNumber, &one.Commit, &roles, &keys)
+			&one.prRepo, &one.prNumber, &one.Commit, &roles, &keys)
 		issue, err := scanIssue(ctx, scanThen{row: rows, after: after})
 		if err != nil {
 			return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
@@ -208,25 +217,15 @@ func (s *Postgres) HandedOffImplementations(ctx context.Context, tx pgx.Tx, proj
 			continue
 		}
 		one.Issue, one.Run.task = *issue, task.ID
-		one.Branch = task.BranchOf(issue.Key)
-		if prRepo != nil && prNumber != nil {
-			one.PullRequest = &RunPullRequest{Repo: *prRepo, Number: *prNumber}
-		}
 		listed = append(listed, one)
 	}
+	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
 	}
-	return listed, nil
-}
-
-// HandedOffWithoutOpenOrMergedPullRequest is Store.HandedOffWithoutOpenOrMergedPullRequest.
-func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error) {
-	listed, err := s.HandedOffImplementations(ctx, tx, project)
-	if err != nil || len(listed) == 0 {
-		return nil, err
+	if len(listed) == 0 {
+		return nil, nil
 	}
-	const what = "in implementing with a recorded handoff and no open or merged pull request"
 	keys := make([]string, len(listed))
 	for at := range listed {
 		keys[at] = listed[at].Issue.Key
@@ -237,34 +236,24 @@ func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, 
 	if err != nil {
 		return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
 	}
-	kept := 0
 	for at := range listed {
 		one := &listed[at]
 		var pr *PullRequest
-		if named := one.PullRequest; named != nil {
+		if one.prRepo != nil && one.prNumber != nil {
 			candidates := pulls[one.Issue.Key]
 			for i := range candidates {
 				row := &candidates[i]
-				if named.Names(row.Repo, row.Number) {
+				if row.Number == *one.prNumber && strings.EqualFold(row.Repo, *one.prRepo) {
 					pr = &row.PullRequest
 					break
 				}
 			}
 		}
-		if LetsImplementationMove(pr) {
-			continue
+		if !LetsImplementationMove(pr) {
+			handedOff = append(handedOff, one.HandedOff)
 		}
-		one.Branch, one.PullRequest = "", nil
-		if kept != at {
-			listed[kept] = *one
-		}
-		kept++
 	}
-	if kept == 0 {
-		return nil, nil
-	}
-	clear(listed[kept:])
-	return listed[:kept], nil
+	return handedOff, nil
 }
 
 // scanThen is row with after scanned from the columns that follow the ones a Scan names.

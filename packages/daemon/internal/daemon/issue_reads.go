@@ -770,9 +770,7 @@ func (w *workflowRuntime) ladderAtStart(ctx context.Context, issue string, pull 
 // read applies to such a row until then (record.HoldsPullRequest), so a read of it would
 // recover the same fact at every start; it counts those in one line too.
 func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]startRead, error) {
-	var open []startRead
-	var waiting []record.HandedOff
-	var unrecorded []taskRead
+	var reads []startRead
 	var passedOver, unnamed int
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		passedOver, unnamed = 0, 0
@@ -784,21 +782,12 @@ func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]startRead, er
 		if err != nil {
 			return err
 		}
-		waiting, err = w.records.HandedOffImplementations(ctx, tx, w.dispatchProject)
+		tasks, err := w.startTaskReads(ctx, tx)
 		if err != nil {
 			return err
 		}
-		type repoBranch struct{ repo, branch string }
-		heldPulls := make(map[pullRead]bool, len(waiting))
-		unbound := make(map[repoBranch]bool)
-		for _, report := range waiting {
-			if pr := report.PullRequest; pr != nil {
-				heldPulls[pullReadOf(pr.Repo, pr.Number)] = true
-			} else {
-				unbound[repoBranch{strings.ToLower(report.Issue.GitHubRepo), report.Branch}] = true
-			}
-		}
-		open = make([]startRead, 0, len(prs))
+		reads = make([]startRead, 0, len(prs)+len(tasks.reads))
+		reads = append(reads, tasks.reads...)
 		for at := range prs {
 			pr := &prs[at]
 			issue := issues[pr.Issue]
@@ -808,24 +797,23 @@ func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]startRead, er
 			}
 			if w.engine.LeftBehind(issue, pr) {
 				if record.InWorkflow(*issue) {
-					open = append(open, startRead{issue: pr.Issue, pull: pullReadOf(pr.Repo, pr.Number), left: true})
+					reads = append(reads, startRead{issue: pr.Issue, pull: pullReadOf(pr.Repo, pr.Number), left: true})
 				} else {
 					passedOver++
 				}
 				continue
 			}
 			pull := pullReadOf(pr.Repo, pr.Number)
-			if heldPulls[pull] || unbound[repoBranch{pull.repo, pr.Branch}] {
+			if tasks.heldPulls[pull] || tasks.heldBranches[startBranch{pr.Issue, pull.repo, pr.Branch}] {
 				continue
 			}
 			owed, err := w.startReadOwed(ctx, tx, *pr)
 			if err != nil {
 				return err
 			}
-			open = append(open, startRead{issue: pr.Issue, task: pr.Task, pull: pull, owed: owed})
+			reads = append(reads, startRead{issue: pr.Issue, task: pr.Task, pull: pull, owed: owed})
 		}
-		unrecorded, err = w.taskBranchesUnrecorded(ctx, tx)
-		return err
+		return nil
 	}); err != nil {
 		return nil, err
 	}
@@ -836,20 +824,6 @@ func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]startRead, er
 	if unnamed > 0 {
 		w.log.Info("the start reads no open pull request whose issue's record names no GitHub repository yet; the first start after the record names one reads them",
 			"pullRequests", unnamed)
-	}
-	reads := make([]startRead, 0, len(open)+len(waiting)+len(unrecorded))
-	reads = append(reads, open...)
-	heldTasks := make(map[taskRead]bool, len(waiting))
-	for _, handedOff := range waiting {
-		read := taskRead{issue: handedOff.Issue.Key, task: handedOff.Run.Task().String()}
-		heldTasks[read] = true
-		reads = append(reads, startRead{issue: read.issue, task: read.task, held: true})
-	}
-	for _, read := range unrecorded {
-		if heldTasks[read] {
-			continue
-		}
-		reads = append(reads, startRead{issue: read.issue, task: read.task})
 	}
 	slices.SortFunc(reads, compareStartReads)
 	return slices.Compact(reads), nil
@@ -872,22 +846,27 @@ func (w *workflowRuntime) unlinkedRowIssues(ctx context.Context, tx pgx.Tx, prs 
 	return recordsByKey(issues), nil
 }
 
-// taskBranchesUnrecorded is each task of each issue of the project in the workflow that has begun
-// (running or done) and whose branch the record holds no open or merged pull request on, in the
-// issue's repository: the tasks whose pull request a webhook lost leaves the record without, and
-// which the start reads by their branch (issuePullRequest). Each is named by its stored task, as
-// the hand-offs the start lists name it by the task of their run
-// (record.Store.HandedOffWithoutOpenOrMergedPullRequest), so one read reads it.
-// A task that has begun and opened no pull request yet costs one list of its branch and tells
-// nobody (tellMissing tells only an implementing task whose implementer completed).
-func (w *workflowRuntime) taskBranchesUnrecorded(ctx context.Context, tx pgx.Tx) ([]taskRead, error) {
+type startBranch struct{ issue, repo, branch string }
+
+type startTaskInventory struct {
+	reads        []startRead
+	heldPulls    map[pullRead]bool
+	heldBranches map[startBranch]bool
+}
+
+// A held report uses the live enqueue's eligibility check. An ordinary task that has
+// begun but has no open or merged pull request still needs its branch listed once.
+func (w *workflowRuntime) startTaskReads(ctx context.Context, tx pgx.Tx) (startTaskInventory, error) {
+	var tasks startTaskInventory
 	issues, err := w.records.LiveIssues(ctx, tx, w.dispatchProject)
 	if err != nil {
-		return nil, err
+		return tasks, err
 	}
-	issues = slices.DeleteFunc(issues, func(issue record.Issue) bool { return !record.InWorkflow(issue) || issue.GitHubRepo == "" })
+	issues = slices.DeleteFunc(issues, func(issue record.Issue) bool {
+		return record.OutOfWorkflow(issue.Status) || issue.GitHubRepo == ""
+	})
 	if len(issues) == 0 {
-		return nil, nil
+		return tasks, nil
 	}
 	keys := make([]string, len(issues))
 	for i, issue := range issues {
@@ -895,15 +874,36 @@ func (w *workflowRuntime) taskBranchesUnrecorded(ctx context.Context, tx pgx.Tx)
 	}
 	pulls, err := w.records.TaskPullRequestRowsOf(ctx, tx, keys)
 	if err != nil {
-		return nil, err
+		return tasks, err
 	}
-	var unrecorded []taskRead
+	addHeld := func(issue record.Issue, stored *record.StoredPlan, task, branch string) (bool, error) {
+		_, pr, held, err := w.engine.HeldPullRequestReadIn(ctx, tx, issue, stored, task)
+		if err != nil || !held {
+			return false, err
+		}
+		tasks.reads = append(tasks.reads, startRead{issue: issue.Key, task: task, held: true})
+		if pr != nil {
+			if tasks.heldPulls == nil {
+				tasks.heldPulls = make(map[pullRead]bool)
+			}
+			tasks.heldPulls[pullReadOf(pr.Repo, pr.Number)] = true
+		} else {
+			if tasks.heldBranches == nil {
+				tasks.heldBranches = make(map[startBranch]bool)
+			}
+			tasks.heldBranches[startBranch{issue.Key, strings.ToLower(issue.GitHubRepo), branch}] = true
+		}
+		return true, nil
+	}
 	for _, issue := range issues {
 		stored, err := w.records.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
-			return nil, err
+			return tasks, err
 		}
 		if stored == nil {
+			if _, err := addHeld(issue, nil, "", claim.IssueBranch(issue.Key)); err != nil {
+				return tasks, err
+			}
 			continue
 		}
 		for _, task := range stored.Tasks {
@@ -911,15 +911,27 @@ func (w *workflowRuntime) taskBranchesUnrecorded(ctx context.Context, tx pgx.Tx)
 				continue
 			}
 			branch := task.BranchOf(issue.Key)
+			if task.State == record.TaskRunning {
+				held, err := addHeld(issue, stored, task.Task, branch)
+				if err != nil {
+					return tasks, err
+				}
+				if held {
+					continue
+				}
+			}
+			if !record.InWorkflow(issue) {
+				continue
+			}
 			if slices.ContainsFunc(pulls[issue.Key], func(pr record.PullRequest) bool {
 				return pr.Branch == branch && record.LetsImplementationMove(&pr)
 			}) {
 				continue
 			}
-			unrecorded = append(unrecorded, taskRead{issue: issue.Key, task: task.Task})
+			tasks.reads = append(tasks.reads, startRead{issue: issue.Key, task: task.Task})
 		}
 	}
-	return unrecorded, nil
+	return tasks, nil
 }
 
 // pullRead is the key of every read of GitHub's merge state, and of the start's read of an open

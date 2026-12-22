@@ -18,32 +18,43 @@ func (e *Engine) HeldPullRequestReadAt(ctx context.Context, tx pgx.Tx, issue rec
 	if err != nil {
 		return record.HeldPullRequestRead{}, false, err
 	}
+	read, _, held, err := e.HeldPullRequestReadIn(ctx, tx, issue, stored, task)
+	return read, held, err
+}
+
+// HeldPullRequestReadIn also returns the pull request already bound to the task. The startup
+// inventory has read the plan already and must not read the same pull request inline.
+func (e *Engine) HeldPullRequestReadIn(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string) (record.HeldPullRequestRead, *record.PullRequest, bool, error) {
 	s, ok := scopeOrNoPlan(issue, stored, task)
 	if !ok || s.walk.storedTask() != task {
-		return record.HeldPullRequestRead{}, false, nil
+		return record.HeldPullRequestRead{}, nil, false, nil
 	}
 	return e.heldPullRequestReadOn(ctx, tx, s)
 }
 
-func (e *Engine) heldPullRequestReadOn(ctx context.Context, tx pgx.Tx, s TaskScope) (record.HeldPullRequestRead, bool, error) {
+func (e *Engine) heldPullRequestReadOn(ctx context.Context, tx pgx.Tx, s TaskScope) (record.HeldPullRequestRead, *record.PullRequest, bool, error) {
 	issue := s.issue
 	if issue.Generation == 0 || record.OutOfWorkflow(issue.Status) || s.at() != phase.Implementing || s.walk.Wait != record.StepWaitNone {
-		return record.HeldPullRequestRead{}, false, nil
+		return record.HeldPullRequestRead{}, nil, false, nil
 	}
 	if s.walk.Stored && s.walk.State != record.TaskRunning {
-		return record.HeldPullRequestRead{}, false, nil
+		return record.HeldPullRequestRead{}, nil, false, nil
 	}
 	row, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleImplementer)
 	if err != nil || row.HandoffCommit == "" {
-		return record.HeldPullRequestRead{}, false, err
+		return record.HeldPullRequestRead{}, nil, false, err
+	}
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
+	if err != nil || pr != nil && pr.State == record.PullRequestMerged {
+		return record.HeldPullRequestRead{}, nil, false, err
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return record.HeldPullRequestRead{}, false, err
+		return record.HeldPullRequestRead{}, nil, false, err
 	}
 	return record.HeldPullRequestRead{
 		Task: s.walk.storedTask(), Generation: issue.Generation, Commit: row.HandoffCommit,
 		Record: row.HandoffRecord, Version: uint64(row.HandoffVersion),
-	}, true, nil
+	}, pr, true, nil
 }
 
 // EnqueueHeldPullRequestRead keeps one pending row for this report without resetting a retry.
@@ -77,7 +88,7 @@ func (e *Engine) queueHeldHandoffRead(ctx context.Context, tx pgx.Tx, fact intak
 		if scopeErr != nil || !ok {
 			return intake.Result{}, scopeErr
 		}
-		read, held, err = e.heldPullRequestReadOn(ctx, tx, s)
+		read, _, held, err = e.heldPullRequestReadOn(ctx, tx, s)
 	}
 	// The core handles this fact first. Intake still runs this handler after a refusal, so
 	// only queue work when the current row holds this exact report, not another at its head.

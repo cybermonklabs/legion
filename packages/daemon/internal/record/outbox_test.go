@@ -592,66 +592,6 @@ func TestHeldPullRequestReadDecodesWithAndWithoutReportIdentity(t *testing.T) {
 	}
 }
 
-func TestHandedOffImplementationsIncludesTheRunsPullRequest(t *testing.T) {
-	ctx := context.Background()
-	st := migratedStore(t)
-	records := NewStore()
-	issue := issueFixture("LEGION-208")
-	const branch = "legion/LEGION-208"
-	const head = "c0de"
-	inTx(t, st, func(tx pgx.Tx) {
-		seeded := seedAt(t, tx, issue, phase.Implementing)
-		steps := seeded.RunningAt(phase.Implementing)
-		if len(steps) != 1 {
-			t.Fatalf("%s has %d running implementations, want one", issue.Key, len(steps))
-		}
-		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implement-claim",
-			StepTask: steps[0].Task, StepPlace: steps[0].Place.Position, HandoffCommit: head}))
-		check := func(want *RunPullRequest) StepRef {
-			t.Helper()
-			got, err := records.HandedOffImplementations(ctx, tx, issue.Project)
-			must(t, err)
-			if len(got) != 1 {
-				t.Fatalf("HandedOffImplementations returned %d handoffs, want one", len(got))
-			}
-			handoff := got[0]
-			if handoff.Run.Issue() != issue.Key || handoff.Run.Generation() != issue.Generation ||
-				handoff.Run.Task().String() != steps[0].Task || handoff.Commit != head ||
-				handoff.Branch != branch || !reflect.DeepEqual(handoff.PullRequest, want) {
-				t.Fatalf("HandedOffImplementations returned run %v, commit %q, branch %q and pull request %+v, want %s task %q at %q on %q with %+v",
-					handoff.Run, handoff.Commit, handoff.Branch, handoff.PullRequest, issue.Key, steps[0].Task, head, branch, want)
-			}
-			return handoff.Run
-		}
-		check(nil)
-		pr := PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 42, Branch: branch, Base: issue.DefaultBranch,
-			HeadSHA: head, Failing: []string{}, State: PullRequestOpen}
-		must(t, records.PutPullRequest(ctx, tx, pr))
-		run := check(&RunPullRequest{Repo: "acme/widgets", Number: 42})
-
-		legacy, err := records.HandedOffWithoutOpenOrMergedPullRequest(ctx, tx, issue.Project)
-		must(t, err)
-		if len(legacy) != 0 {
-			t.Fatalf("legacy read returned %d handoffs with an open pull request, want none", len(legacy))
-		}
-		pr.State = PullRequestClosed
-		must(t, records.PutPullRequest(ctx, tx, pr))
-		_, ended, err := records.EndRun(ctx, tx, run, head)
-		must(t, err)
-		if !ended {
-			t.Fatal("the implementation run was not open before ending it")
-		}
-		pr.Number, pr.State, pr.HeadSHA = 43, PullRequestOpen, "d00d"
-		must(t, records.PutPullRequest(ctx, tx, pr))
-		check(&RunPullRequest{Repo: "acme/widgets", Number: 42})
-		legacy, err = records.HandedOffWithoutOpenOrMergedPullRequest(ctx, tx, issue.Project)
-		must(t, err)
-		if len(legacy) != 1 || legacy[0].Commit != head || legacy[0].Branch != "" || legacy[0].PullRequest != nil {
-			t.Fatalf("legacy read returned %+v, want one handoff at %s without branch or pull request identity", legacy, head)
-		}
-	})
-}
-
 // Every kind the outbox stores runs on exactly one lane, and LaneOf names the lane whose kinds
 // list it: a kind on neither lane would be queued and never run, one on both would run twice over.
 // The kinds and the lanes named here are this test's own, the oracle, and the kinds are read from

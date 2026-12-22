@@ -189,10 +189,6 @@ type Store interface {
 	// a held, stopped, done, left or agent-waiting task is not listed. Results are ordered by
 	// issue and task, and retain the stored run's StepRef for the caller.
 	HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error)
-	// HandedOffImplementations lists the same running, unheld handoffs without filtering on
-	// pull request state. Each result includes its task's branch and any pull request bound to
-	// its run.
-	HandedOffImplementations(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error)
 	// RepoNote is what the daemon last said on issue about its repository, nil for nothing;
 	// PutRepoNote records a note it posts.
 	RepoNote(ctx context.Context, tx pgx.Tx, issue string) (*RepoNote, error)

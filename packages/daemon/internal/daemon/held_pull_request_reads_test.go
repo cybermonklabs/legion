@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+const heldReadTestKind record.OutboxKind = "pull_request_handoff_read"
+
 func TestRestartRestoresHeldPullRequestReadsAfterAnOutage(t *testing.T) {
 	t.Parallel()
 	const (
@@ -81,6 +83,7 @@ func TestRestartRestoresHeldPullRequestReadsAfterAnOutage(t *testing.T) {
 			result, err := complete(t, ctx, pool, "held-before-restart", intake.HandoffComplete{
 				Issue: issue, Task: task, Generation: 1, Role: claim.RoleImplementer, Claim: token,
 				Commit: commit, Summary: "implemented", HandoffRecord: "implement-before-restart", HandoffVersion: 1, GitHubUnread: true,
+				Received: time.Now().UTC(),
 			}, prior.handlers...)
 			if err != nil || result.Refusal != nil || result.Duplicate {
 				t.Fatalf("complete before restart = %+v, %v; want the report accepted and held", result, err)
@@ -155,7 +158,7 @@ func TestRestartRestoresHeldPullRequestReadsAfterAnOutage(t *testing.T) {
 func runHeldPullRequestReads(t *testing.T, w *workflowRuntime) {
 	t.Helper()
 	runner := w.newOutbox(nil, nil, nil, nil, false)
-	rows, err := runner.listDue(t.Context(), "", []record.OutboxKind{record.OutboxKindHeldPullRequestRead}, runner.now().UTC())
+	rows, err := runner.listDue(t.Context(), "", []record.OutboxKind{heldReadTestKind}, runner.now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
