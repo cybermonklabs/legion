@@ -1,0 +1,5 @@
+kind: Added
+body: The Legion Agent Client Protocol (ACP) types now cover fork cursors and retained tools, JetBrains AIR rewind with an observed head, by-the-way questions, and rewind notifications. History events can identify an inherited session and mark abandoned events. New error codes distinguish stale heads, missing windows, unsupported tool limits, and by-the-way timeouts. `agentloop.ToolChangeUnsupportedText` recognizes the recorded tool-limit refusal.
+time: 2026-12-22T02:39:50.054558098Z
+custom:
+    Issue: INFRA-9156

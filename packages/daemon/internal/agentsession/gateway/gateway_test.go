@@ -571,6 +571,70 @@ func TestTurnEndedComesBeforeThePromptsAnswer(t *testing.T) {
 	_ = clientEnd.Close()
 }
 
+func TestRewoundComesBeforeThePromptsAnswer(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	actor := event.Person(testOwner)
+	sid, err := r.log.Create(r.ctx, actor, sessionlog.SessionSpec{Agent: "default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openForkSource(r, sid, 2)
+	agent, client := net.Pipe()
+	go func() { _ = r.g.ServeStdio(r.ctx, agent, agent) }()
+	t.Cleanup(func() { _ = client.Close(); _ = agent.Close() })
+	scan := bufio.NewScanner(client)
+	write := func(line string) {
+		t.Helper()
+		if _, err := fmt.Fprintln(client, line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(id int, checkpoint int64) {
+		t.Helper()
+		if err := client.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		notified := false
+		for scan.Scan() {
+			var msg struct {
+				ID     int               `json:"id"`
+				Method string            `json:"method"`
+				Params legionacp.Rewound `json:"params"`
+				Result struct {
+					StopReason acp.StopReason `json:"stopReason"`
+				} `json:"result"`
+			}
+			if err := json.Unmarshal(scan.Bytes(), &msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg.Method == legionacp.MethodRewound && msg.Params.Seq == checkpoint {
+				notified = true
+			}
+			if msg.ID == id {
+				if checkpoint != 0 && (!notified || msg.Result.StopReason != acp.StopReasonCancelled) {
+					t.Fatalf("prompt answer arrived without a prior rewind notification: %s", scan.Bytes())
+				}
+				return
+			}
+		}
+		t.Fatalf("no reply to %d: %v", id, scan.Err())
+	}
+	write(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"_meta":{"dev.theorem.legion":{"version":1}}}}}`)
+	read(1, 0)
+	for id := 2; id <= 4; id++ {
+		delivery := fmt.Sprintf("rewind-order-%d", id)
+		write(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"session/prompt","params":{"sessionId":%q,"prompt":[{"type":"text","text":"go"}],"_meta":{%q:%q}}}`, id, sid.String(), legionacp.KeyDeliveryID, delivery))
+		in := r.waitInput(sid, delivery)
+		req, _, err := r.log.AppendInput(r.ctx, sid, actor, mustEvent(t, event.KindRewindRequested, event.AuthorGateway,
+			event.RewindRequested{HeadSeq: in, ToSeq: 2}), sessionlog.AppendOpts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		read(id, rewindCheckpoint(r, sid, req, 2, req, in))
+	}
+}
+
 // A session/cancel after a prompt line the SDK refuses before its handler runs (its prompt is no
 // list of content blocks) commits at once: the refusal's answer ends the cancel's wait for that
 // prompt, rather than its bound.
@@ -859,6 +923,7 @@ func TestRequestsOnASessionThisConnectionNeverLoaded(t *testing.T) {
 }
 
 func TestForkMethod(t *testing.T) {
+	t.Parallel()
 	r := newRigWith(t, Options{Agent: "default", Executor: "local", Version: "test", StdioActor: event.Person(testOwner)},
 		sessionlog.Config{Operators: []string{"fork-operator@example.com"}}, nil)
 	c := r.dialStdio()
@@ -1023,6 +1088,7 @@ func rewindCheckpoint(r *rig, sid uuid.UUID, request, to, covers int64, cleared 
 }
 
 func TestRewindMethod(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	c, plain := r.dialStdio(), r.dialTCP()
 	init, plainInit := airClient(c), plain.initializePlain()
@@ -1093,7 +1159,11 @@ func TestRewindMethod(t *testing.T) {
 	}
 	c.waitUntil("the rewind notification", func() bool { return c.rewoundAt(sid) == cp })
 	plain.waitUntil("a rewind text update", func() bool {
-		return slices.ContainsFunc(plain.texts(sid, "agent"), func(s string) bool { return strings.Contains(strings.ToLower(s), "rewound") })
+		return slices.ContainsFunc(plain.notifications(), func(n acp.SessionNotification) bool {
+			var seq int64
+			return n.SessionId == acp.SessionId(sid.String()) && n.Update.AgentMessageChunk != nil &&
+				n.Meta.Get(legionacp.KeySeq, &seq) == nil && seq == cp
+		})
 	})
 	waitLimit := time.Now().Add(5 * time.Second)
 	for {
@@ -1147,6 +1217,7 @@ func requireRewound(t *testing.T, raw json.RawMessage, err error) {
 }
 
 func TestPromptWhileRewinding(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	c := r.dialStdio()
 	c.initializePlain()
@@ -1200,7 +1271,63 @@ func TestPromptWhileRewinding(t *testing.T) {
 	}
 }
 
+type rewindBlockedLog struct {
+	Log
+	blocked chan<- struct{}
+}
+
+func (l rewindBlockedLog) AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, ev event.Event, opts sessionlog.AppendOpts) (int64, bool, error) {
+	seq, dup, err := l.Log.AppendInput(ctx, sid, actor, ev, opts)
+	if ev.Kind == event.KindInput && errors.Is(err, sessionlog.ErrRewinding) {
+		select {
+		case l.blocked <- struct{}{}:
+		default:
+		}
+	}
+	return seq, dup, err
+}
+
+func TestPromptWhileRewindingCancelled(t *testing.T) {
+	t.Parallel()
+	blocked := make(chan struct{}, 1)
+	r := newRigWith(t, Options{Agent: "default", StdioActor: event.Person(testOwner)}, sessionlog.Config{}, func(_ *rig, l Log) Log {
+		return rewindBlockedLog{Log: l, blocked: blocked}
+	})
+	c := r.dialStdio()
+	c.initializePlain()
+	sid := c.newSession()
+	openForkSource(r, sid, 3)
+	seq, _, err := r.log.AppendInput(r.ctx, sid, event.Person(testOwner), mustEvent(t, event.KindRewindRequested, event.AuthorGateway, event.RewindRequested{HeadSeq: 3, ToSeq: 2}), sessionlog.AppendOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const delivery = "cancelled-before-append"
+	p := c.prompt(sid, "held by rewind", delivery)
+	select {
+	case <-blocked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("prompt did not reach the pending rewind")
+	}
+	if err := c.conn.Cancel(r.ctx, acp.CancelNotification{SessionId: acp.SessionId(sid.String())}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-p.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancelled prompt did not answer")
+	}
+	if p.err != nil || p.resp.StopReason != acp.StopReasonCancelled {
+		t.Fatalf("cancelled prompt answered %+v, %v", p.resp, p.err)
+	}
+	cancel := r.waitEvent(sid, event.KindCancelRequested, nil)
+	rewindCheckpoint(r, sid, seq, 2, cancel.Seq)
+	if got := r.inputs(sid, delivery); got != 0 {
+		t.Fatalf("cancelled prompt committed %d inputs", got)
+	}
+}
+
 func TestBTWMethod(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	c := r.dialStdio()
 	c.initializePlain()
@@ -1270,10 +1397,87 @@ func TestBTWMethod(t *testing.T) {
 			}
 		})
 	}
+	t.Run("failed question closes fork", func(t *testing.T) {
+		const delivery = "rewound:reserved"
+		_, err := call(delivery, 0)
+		if err == nil {
+			t.Fatal("the log accepted a delivery ID reserved for rewind copies")
+		}
+		fid := awaitBTW(t, r, sid, delivery, nil)
+		events, err := r.log.Range(r.ctx, fid, 4, 5)
+		if err != nil || len(events) != 2 || events[1].Kind != event.KindCloseRequested {
+			t.Fatalf("no close_requested committed after the refused question: %+v, %v", events, err)
+		}
+		if got := r.inputs(fid, delivery); got != 0 {
+			t.Fatalf("the refused question committed %d inputs", got)
+		}
+	})
 	head, err := r.log.Head(r.ctx, sid)
 	if err != nil || head.HeadSeq != 3 {
 		t.Fatalf("BTW changed the source: head %d, %v", head.HeadSeq, err)
 	}
+}
+
+type heldForkCommit struct {
+	Log
+	committed chan<- uuid.UUID
+	resume    <-chan struct{}
+}
+
+func (l heldForkCommit) CreateFork(ctx context.Context, id uuid.UUID, actor event.Actor, spec sessionlog.SessionSpec, cp event.Event) (uuid.UUID, error) {
+	fid, err := l.Log.CreateFork(ctx, id, actor, spec, cp)
+	if err == nil {
+		l.committed <- fid
+		<-l.resume
+	}
+	return fid, err
+}
+
+func TestBTWCommitsQuestionAfterDisconnect(t *testing.T) {
+	t.Parallel()
+	committed := make(chan uuid.UUID, 1)
+	resume := make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	actor := event.Person(testOwner)
+	r := newRigWith(t, Options{Agent: "default", StdioActor: actor}, sessionlog.Config{}, func(_ *rig, l Log) Log {
+		return heldForkCommit{Log: l, committed: committed, resume: resume}
+	})
+	source, err := r.log.Create(r.ctx, actor, sessionlog.SessionSpec{Agent: "default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openForkSource(r, source, 3)
+	agent, peer := net.Pipe()
+	defer peer.Close()
+	defer agent.Close()
+	disconnected := make(chan struct{})
+	go func() {
+		defer close(disconnected)
+		_ = r.g.ServeStdio(r.ctx, agent, agent)
+	}()
+	c := newClient(t, r.ctx, peer)
+	c.initializePlain()
+	go func() {
+		_, _ = c.conn.CallExtension(r.ctx, legionacp.MethodBTW, legionacp.BTWParams{SessionID: source.String(), Question: "continue after disconnect"})
+	}()
+	var fork uuid.UUID
+	select {
+	case fork = <-committed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("by-the-way fork did not commit")
+	}
+	_ = peer.Close()
+	select {
+	case <-disconnected:
+	case <-time.After(10 * time.Second):
+		t.Fatal("gateway did not observe client disconnect")
+	}
+	release()
+	seq := r.waitInput(fork, "btw:"+fork.String())
+	r.startTurn(fork, 1, seq)
+	r.endTurn(fork, 1, event.CodeDone, seq)
+	r.write(fork, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
 }
 
 type btwTestResult struct {
@@ -1311,6 +1515,7 @@ func awaitBTW(t *testing.T, r *rig, source uuid.UUID, delivery string, done <-ch
 }
 
 func TestHistoryThroughForkACP(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	c := r.dialStdio()
 	c.initializePlain()
@@ -1363,6 +1568,7 @@ func TestHistoryThroughForkACP(t *testing.T) {
 }
 
 func TestPointInsideRewindGapRefused(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	c := r.dialStdio()
 	airClient(c)
@@ -1419,6 +1625,7 @@ func assertNoFork(t *testing.T, r *rig, source uuid.UUID) {
 }
 
 func TestForkLoadNeverReadsParent(t *testing.T) {
+	t.Parallel()
 	var deny *denyParentReads
 	r := newRigWith(t, Options{Agent: "default", StdioActor: event.Person(testOwner)}, sessionlog.Config{}, func(_ *rig, log Log) Log {
 		deny = &denyParentReads{Log: log}
@@ -1513,6 +1720,7 @@ func (l *denyParentReads) Checkpoints(ctx context.Context, sid uuid.UUID) ([]ses
 }
 
 func TestRewindRefusedWhenSessionCloses(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	c := r.dialStdio()
 	airClient(c)
@@ -1588,5 +1796,54 @@ func TestRewindRefusedWhenSessionCloses(t *testing.T) {
 	after, err := r.log.Head(r.ctx, sid)
 	if err != nil || after.HeadSeq != ended {
 		t.Fatalf("closed session advanced beyond %d: %d, %v", ended, after.HeadSeq, err)
+	}
+}
+
+// Simulate a legacy or inconsistent log read without asking the current writer to commit an
+// invalid end record.
+type omitRefusedRewinds struct{ Log }
+
+func (l omitRefusedRewinds) Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error) {
+	events, err := l.Log.Range(ctx, sid, from, to)
+	for i := range events {
+		if events[i].Kind == event.KindSessionEnded {
+			events[i].Body = json.RawMessage(`{"code":"closed"}`)
+		}
+	}
+	return events, err
+}
+
+func TestRewindEndedWithoutOutcome(t *testing.T) {
+	t.Parallel()
+	r := newRigWith(t, Options{Agent: "default", StdioActor: event.Person(testOwner)}, sessionlog.Config{}, func(_ *rig, l Log) Log {
+		return omitRefusedRewinds{Log: l}
+	})
+	c := r.dialStdio()
+	airClient(c)
+	sid := c.newSession()
+	openForkSource(r, sid, 3)
+	request, _, err := r.log.AppendInput(r.ctx, sid, event.Person(testOwner), mustEvent(t, event.KindRewindRequested, event.AuthorGateway,
+		event.RewindRequested{HeadSeq: 3, ToSeq: 2}), sessionlog.AppendOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := event.Person(testOwner)
+	if _, _, err := r.log.AppendInput(r.ctx, sid, actor, mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "close"}), sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	r.write(sid, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, struct {
+		event.SessionEnded
+		RefusedRewinds []int64 `json:"refused_rewinds"`
+	}{SessionEnded: event.SessionEnded{Code: event.CodeClosed}, RefusedRewinds: []int64{request}}))
+	ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+	defer cancel()
+	_, err = c.conn.CallExtension(ctx, legionacp.MethodRewind, rewindRequest(sid, "after:2", 3))
+	if ctx.Err() != nil {
+		t.Fatal("rewind waiter reached the test deadline after session_ended without an outcome")
+	}
+	code, data := errorData(t, err)
+	if code != -32603 || data.Code != "internal" || data.SessionID != sid.String() ||
+		!strings.Contains(data.Detail, fmt.Sprintf("rewind request %d", request)) {
+		t.Fatalf("unnamed rewind returned %v (%+v), want internal error for session %s and request %d", err, data, sid, request)
 	}
 }

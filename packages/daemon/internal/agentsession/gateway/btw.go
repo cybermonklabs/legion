@@ -8,6 +8,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/legionacp"
@@ -43,25 +44,32 @@ func (c *conn) btw(ctx context.Context, actor event.Actor, p legionacp.BTWParams
 	if keep == nil {
 		keep = []string{}
 	}
-	fork, err := c.createFork(ctx, actor, source, p.Cursor, keep, source.Spec.Workspace, true, forkKey("btw", sid, p.DeliveryID))
+	fid, _, err := c.createFork(ctx, actor, source, p.Cursor, keep, source.Spec.Workspace, true, forkKey("btw", sid, p.DeliveryID))
 	if err != nil {
 		return result, err
 	}
 	delivery := p.DeliveryID
 	if delivery == "" {
-		delivery = "btw:" + fork.ID.String()
+		delivery = "btw:" + fid.String()
 	}
-	in, err := promptInput([]acp.ContentBlock{acp.TextBlock(p.Question)}, delivery, nil, "")
+	in := event.Input{DeliveryID: delivery, Source: event.SourceACP, Wake: true, Items: []event.Item{event.Text(event.RoleUser, p.Question)}}
+	// Once the fork exists, a lost connection must not leave it without either a question
+	// or a close request. The request context still bounds how long the caller waits.
+	appendCtx, cancelAppend := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	seq, _, err := c.appendRequestWithWait(appendCtx, appendCtx, fid, actor, event.KindInput, in, sessionlog.AppendOpts{})
+	cancelAppend()
 	if err != nil {
-		return result, err
-	}
-	seq, _, err := c.appendRequest(ctx, fork.ID, actor, event.KindInput, in, sessionlog.AppendOpts{})
-	if err != nil {
-		return result, err
+		// A conflicting delivery already has a question; do not close it on another relay's retry.
+		if !errors.Is(err, sessionlog.ErrDeliveryTaken) && !errors.Is(err, sessionlog.ErrEnded) {
+			if closeErr := c.closeBTW(ctx, fid, actor, "btw-failed:"+fid.String(), "the question could not be committed"); closeErr != nil {
+				c.g.opts.Logger.Error("gateway: close a by-the-way fork after a refused question", "session", fid, "error", closeErr)
+			}
+		}
+		return result, logError(fid, err)
 	}
 	var turn event.TurnEnded
 	var fault string
-	end, err := c.g.waitForEvent(waitCtx, fork.ID, seq+1, func(e event.Event) bool {
+	end, err := c.g.waitForEvent(waitCtx, fid, seq+1, func(e event.Event) bool {
 		switch e.Kind {
 		case event.KindTurnEnded:
 			turn, _ = event.Decode[event.TurnEnded](e.Body)
@@ -75,27 +83,20 @@ func (c *conn) btw(ctx context.Context, actor event.Actor, p legionacp.BTWParams
 		return e.Kind == event.KindSessionEnded
 	})
 	if errors.Is(context.Cause(waitCtx), errBTWTimeout) && err != nil {
-		closeCtx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
-		defer cancel()
-		close, closeErr := event.New(event.KindCloseRequested, event.AuthorGateway,
-			event.CloseRequested{DeliveryID: "btw-timeout:" + fork.ID.String(), Reason: legionacp.ErrBTWTimeout})
-		if closeErr != nil {
-			return result, closeErr
+		if err := c.closeBTW(ctx, fid, actor, "btw-timeout:"+fid.String(), legionacp.ErrBTWTimeout); err != nil {
+			return result, err
 		}
-		if _, _, err := c.g.log.AppendInput(closeCtx, fork.ID, actor, close, sessionlog.AppendOpts{}); err != nil && !errors.Is(err, sessionlog.ErrEnded) {
-			return result, logError(fork.ID, err)
-		}
-		return result, parameterError(fork.ID, legionacp.ErrBTWTimeout, errBTWTimeout.Error())
+		return result, parameterError(fid, legionacp.ErrBTWTimeout, errBTWTimeout.Error())
 	}
 	if err != nil {
-		return result, logError(fork.ID, err)
+		return result, logError(fid, err)
 	}
 	body, err := event.Decode[event.SessionEnded](end.Body)
 	if err != nil {
 		return result, err
 	}
-	if turn.Code == event.CodeProviderError && unsupportedTools(fault) {
-		return result, parameterError(fork.ID, legionacp.ErrToolsUnsupported, fault)
+	if turn.Code == event.CodeProviderError && agentloop.ToolChangeUnsupportedText(fault) {
+		return result, parameterError(fid, legionacp.ErrToolsUnsupported, fault)
 	}
 	var answer strings.Builder
 	for _, item := range body.FinalMessage {
@@ -106,14 +107,20 @@ func (c *conn) btw(ctx context.Context, actor event.Actor, p legionacp.BTWParams
 		}
 	}
 	return legionacp.BTWResult{
-		SessionID: fork.ID.String(), Seq: end.Seq, Answer: answer.String(), Code: string(body.Code),
-		Usage: turnEndedNote(fork.ID, end.Seq, turn).Usage,
+		SessionID: fid.String(), Seq: end.Seq, Answer: answer.String(), Code: string(body.Code),
+		Usage: turnEndedNote(fid, end.Seq, turn).Usage,
 	}, nil
 }
 
-func unsupportedTools(detail string) bool {
-	// The recorded fault holds the provider-facing text, not the Go error chain.
-	return strings.Contains(detail, agentloop.ErrToolChangeUnsupported.Error()) ||
-		strings.Contains(detail, " has neither mid-conversation tool changes nor allowed tools, so it cannot limit its tools to ") &&
-			strings.Contains(detail, " without changing the tools array")
+func (c *conn) closeBTW(ctx context.Context, sid uuid.UUID, actor event.Actor, delivery, reason string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	ev, err := event.New(event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: delivery, Reason: reason})
+	if err != nil {
+		return err
+	}
+	if _, _, err := c.g.log.AppendInput(ctx, sid, actor, ev, sessionlog.AppendOpts{}); err != nil && !errors.Is(err, sessionlog.ErrEnded) {
+		return logError(sid, err)
+	}
+	return nil
 }

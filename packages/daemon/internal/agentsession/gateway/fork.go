@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
@@ -48,12 +49,12 @@ func (c *conn) UnstableForkSession(ctx context.Context, p acp.UnstableForkSessio
 	if err != nil {
 		return acp.UnstableForkSessionResponse{}, err
 	}
-	fork, err := c.createFork(ctx, actor, source, cursor, tools, workspace, false, forkKey("fork", sid, delivery))
+	id, point, err := c.createFork(ctx, actor, source, cursor, tools, workspace, false, forkKey("fork", sid, delivery))
 	if err != nil {
 		return acp.UnstableForkSessionResponse{}, err
 	}
-	resp := acp.UnstableForkSessionResponse{SessionId: acp.SessionId(fork.ID.String())}
-	if err := resp.Meta.Set(legionacp.KeySeq, fork.Spec.Fork.Seq); err != nil {
+	resp := acp.UnstableForkSessionResponse{SessionId: acp.SessionId(id.String())}
+	if err := resp.Meta.Set(legionacp.KeySeq, point); err != nil {
 		return acp.UnstableForkSessionResponse{}, err
 	}
 	return resp, nil
@@ -96,33 +97,42 @@ func forkKey(method string, sid uuid.UUID, delivery string) string {
 	return method + ":" + sid.String() + ":" + delivery
 }
 
-func (c *conn) createFork(ctx context.Context, actor event.Actor, source sessionlog.Head, cursor string, keep []string, workspace *event.WorkspaceRef, oneTurn bool, key string) (sessionlog.Head, error) {
+func (c *conn) createFork(ctx context.Context, actor event.Actor, source sessionlog.Head, cursor string, keep []string, workspace *event.WorkspaceRef, oneTurn bool, key string) (uuid.UUID, int64, error) {
 	sid := source.ID
 	if source.CheckpointSeq == 0 {
-		return sessionlog.Head{}, parameterError(sid, legionacp.ErrNoWindow, reqctx.ErrNoWindow.Error())
+		return uuid.Nil, 0, parameterError(sid, legionacp.ErrNoWindow, reqctx.ErrNoWindow.Error())
 	}
 	point := source.HeadSeq
 	if cursor != "" {
 		var err error
 		point, err = c.cursorPoint(ctx, sid, cursor, source.HeadSeq, sessionlog.ErrForkPoint)
 		if err != nil {
-			return sessionlog.Head{}, err
+			return uuid.Nil, 0, err
 		}
 	}
 	at, err := reqctx.WindowAt(ctx, c.g.log, sid, point, reqctx.AtOptions{})
 	if errors.Is(err, reqctx.ErrNoWindow) {
-		return sessionlog.Head{}, parameterError(sid, legionacp.ErrNoWindow, err.Error())
+		return uuid.Nil, 0, parameterError(sid, legionacp.ErrNoWindow, err.Error())
 	}
 	if err != nil {
-		return sessionlog.Head{}, logError(sid, err)
+		return uuid.Nil, 0, logError(sid, err)
 	}
 	open, err := reqctx.ForkCheckpoint(at, event.ForkRef{Session: sid, Seq: point}, "", oneTurn, keep)
 	if err != nil {
-		return sessionlog.Head{}, err
+		return uuid.Nil, 0, err
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
-		return sessionlog.Head{}, err
+		return uuid.Nil, 0, err
+	}
+	if oneTurn {
+		if err := ctx.Err(); err != nil {
+			return uuid.Nil, 0, err
+		}
+		// A disconnect must not obscure the identity of a by-the-way fork that commits.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
 	}
 	forkID, err := c.g.log.CreateFork(ctx, id, actor, sessionlog.SessionSpec{
 		Fork: &sessionlog.ForkPoint{Session: sid, Seq: point, Keep: keep}, OneTurn: oneTurn, Key: key,
@@ -130,18 +140,21 @@ func (c *conn) createFork(ctx context.Context, actor event.Actor, source session
 		Tools: source.Spec.Tools, Depth: source.Spec.Depth,
 	}, open)
 	if err != nil {
-		return sessionlog.Head{}, logError(sid, err)
+		return uuid.Nil, 0, logError(sid, err)
+	}
+	if forkID == id {
+		return id, point, nil
 	}
 	fork, err := c.g.log.Head(ctx, forkID)
 	if err != nil {
-		return sessionlog.Head{}, logError(forkID, err)
+		return uuid.Nil, 0, logError(forkID, err)
 	}
 	// session/new keys share the same unique index. Never use a matching key as a fork unless
 	// the returned session actually was created for this operation and source.
 	if fork.Spec.Fork == nil || fork.Spec.Fork.Session != sid || fork.Spec.OneTurn != oneTurn {
-		return sessionlog.Head{}, invalidParams("delivery id already names a different session")
+		return uuid.Nil, 0, invalidParams("delivery id already names a different session")
 	}
-	return fork, nil
+	return forkID, fork.Spec.Fork.Seq, nil
 }
 
 func (c *conn) cursorPoint(ctx context.Context, sid uuid.UUID, cursor string, head int64, invalidPoint error) (int64, error) {

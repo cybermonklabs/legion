@@ -58,10 +58,7 @@ func (c *conn) rewind(ctx context.Context, actor event.Actor, p legionacp.Rewind
 	}
 	outcome, err := c.g.waitForEvent(ctx, sid, request+1, func(ev event.Event) bool {
 		if ev.Kind == event.KindSessionEnded {
-			body, err := event.Decode[struct {
-				RefusedRewinds []int64 `json:"refused_rewinds"`
-			}](ev.Body)
-			return err == nil && slices.Contains(body.RefusedRewinds, request)
+			return true
 		}
 		r := rewindRef(ev)
 		return r != nil && r.RequestSeq == request
@@ -70,7 +67,16 @@ func (c *conn) rewind(ctx context.Context, actor event.Actor, p legionacp.Rewind
 		return result, logError(sid, err)
 	}
 	if outcome.Kind == event.KindSessionEnded {
-		return legionacp.RewindResult{Reason: "the session closed before the rewind ran"}, nil
+		body, err := event.Decode[struct {
+			RefusedRewinds []int64 `json:"refused_rewinds"`
+		}](outcome.Body)
+		if err == nil && slices.Contains(body.RefusedRewinds, request) {
+			return legionacp.RewindResult{Reason: "the session closed before the rewind ran"}, nil
+		}
+		return result, acp.NewInternalError(legionacp.ErrorData{
+			Code: legionacp.ErrInternal, SessionID: sid.String(),
+			Detail: fmt.Sprintf("session ended without an outcome for rewind request %d", request),
+		})
 	}
 	confirmed, err := c.g.log.ConfirmRewound(ctx, sid, request)
 	if err != nil {

@@ -280,8 +280,9 @@ func (c *conn) stream(sid uuid.UUID, next int64) *stream {
 	return s
 }
 
-// Initialize advertises the harness's capabilities. A client must opt into Legion notifications
-// and JetBrains AIR rewind separately; a stock ACP client understands neither extension.
+// Initialize advertises the harness's capabilities. Only clients that opt into Legion receive
+// its notifications: other clients may answer an unknown notification with an error. JetBrains
+// AIR rewind requires separate opt-in.
 func (c *conn) Initialize(_ context.Context, params acp.InitializeRequest) (_ acp.InitializeResponse, err error) {
 	defer asRefusal(&err)
 	_, optedIn := params.ClientCapabilities.Meta[legionacp.KeyExtensions]
@@ -488,6 +489,9 @@ func replayPlan(snap sessionlog.Snapshot, afterSeq *int64) replay {
 // connection context: the SDK may cancel the request when a cancel or a newer prompt arrives,
 // before the log says how this input ended. An input held back by a rewind has not committed yet
 // and waits on the request context until it can append.
+// Prompts always wake; a quiet input goes through legionacp.MethodSubmit, which answers at once.
+// deliveryReader gives a prompt without an explicit delivery ID one based on the JSON-RPC
+// request ID, so retries of the same request on the connection commit only one input.
 func (c *conn) Prompt(ctx context.Context, params acp.PromptRequest) (_ acp.PromptResponse, err error) {
 	defer asRefusal(&err)
 	arrival := arrivalOf(params.Meta)
@@ -518,8 +522,11 @@ func (c *conn) Prompt(ctx context.Context, params acp.PromptRequest) (_ acp.Prom
 	c.own(in.DeliveryID)
 	seq, dup, err := c.appendRequestWithWait(c.ctx, ctx, sid, actor, event.KindInput, in, sessionlog.AppendOpts{})
 	c.committed(string(params.SessionId), arrival)
+	if errors.Is(err, context.Canceled) && ctx.Err() == context.Canceled && c.ctx.Err() == nil {
+		return acp.PromptResponse{StopReason: acp.StopReasonCancelled}, nil
+	}
 	if err != nil {
-		return acp.PromptResponse{}, err
+		return acp.PromptResponse{}, logError(sid, err)
 	}
 	end, err := c.waitTurn(sid, seq, dup)
 	if err != nil {
@@ -545,11 +552,9 @@ func (c *conn) Prompt(ctx context.Context, params acp.PromptRequest) (_ acp.Prom
 	return resp, nil
 }
 
-// waitTurn waits for the end that answers input seq of sid: the turn_ended that lists it, or the
-// session's end. A connection that streams sid waits on its stream. One that does not starts a
-// stream from seq, so the pump reads every event after the input; for a repeat of an input that
-// may be old, it first reads the events after the input itself, and starts the stream after them,
-// so the client is not sent the session's history.
+// waitTurn waits for the turn_ended that lists input seq, the rewind checkpoint that clears it,
+// or the session's end. A connection that streams sid waits on its stream. For an old duplicate
+// on a new connection, scan for the answer before starting the stream to avoid sending history.
 func (c *conn) waitTurn(sid uuid.UUID, seq int64, dup bool) (turnEnd, error) {
 	c.mu.Lock()
 	s, ok := c.streams[sid]
@@ -609,7 +614,11 @@ func answers(ev event.Event, seq int64) (turnEnd, bool) {
 // its delivery id: the log keeps one entry per delivery id and answers a repeat with its seq. The
 // log refuses every gateway input to an ended session.
 func (c *conn) appendRequest(ctx context.Context, sid uuid.UUID, actor event.Actor, kind event.Kind, body any, opts sessionlog.AppendOpts) (int64, bool, error) {
-	return c.appendRequestWithWait(ctx, ctx, sid, actor, kind, body, opts)
+	seq, dup, err := c.appendRequestWithWait(ctx, ctx, sid, actor, kind, body, opts)
+	if err != nil {
+		return 0, false, logError(sid, err)
+	}
+	return seq, dup, nil
 }
 
 func (c *conn) appendRequestWithWait(ctx, waitCtx context.Context, sid uuid.UUID, actor event.Actor, kind event.Kind, body any, opts sessionlog.AppendOpts) (int64, bool, error) {
@@ -620,14 +629,14 @@ func (c *conn) appendRequestWithWait(ctx, waitCtx context.Context, sid uuid.UUID
 	for {
 		seq, dup, err := c.g.log.AppendInput(ctx, sid, actor, ev, opts)
 		if !errors.Is(err, sessionlog.ErrRewinding) {
-			if err != nil {
-				return 0, false, logError(sid, err)
-			}
-			return seq, dup, nil
+			return seq, dup, err
 		}
 		if err := c.waitForRewinds(waitCtx, sid); err != nil {
-			return 0, false, logError(sid, err)
+			return 0, false, err
 		}
+		// After the first refusal the input is still uncommitted, so cancellation also
+		// stops a retry racing the rewind checkpoint.
+		ctx = waitCtx
 	}
 }
 

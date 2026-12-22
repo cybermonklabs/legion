@@ -26,7 +26,7 @@ const Namespace = "dev.theorem.legion"
 // The _meta keys.
 const (
 	// KeyExtensions holds an ExtensionSet in initialize's agentCapabilities._meta; any value under
-	// it in a client's clientCapabilities._meta opts the client in to MethodTurnEnded.
+	// it in a client's clientCapabilities._meta opts the client in to MethodTurnEnded and MethodRewound.
 	KeyExtensions = Namespace
 	// KeyReplay in agentCapabilities._meta says how session/load replays: ReplayFromCheckpoint.
 	KeyReplay = Namespace + "/replay"
@@ -64,9 +64,10 @@ const (
 	KeyStep = Namespace + "/step"
 	// KeyCheckpoint marks the updates that show a checkpoint's window items.
 	KeyCheckpoint = Namespace + "/checkpoint"
-	// KeyCursor and KeyTools select the fork point and retained tools for session/fork.
+	// KeyCursor is the fork point for session/fork; when omitted, the fork starts after the
+	// source's head. KeyTools selects the retained tools; its absence keeps every tool.
 	KeyCursor = Namespace + "/cursorId"
-	// KeyHeadSeq is the head the client observed before asking for a rewind.
+	// KeyHeadSeq is required on MethodRewind and names the head the client observed.
 	KeyHeadSeq = Namespace + "/headSeq"
 	// KeyRewoundAt is the rewind checkpoint's seq in the answer to a cleared prompt.
 	KeyRewoundAt = Namespace + "/rewoundAt"
@@ -76,7 +77,7 @@ const (
 // items and the events after it, never the whole log.
 const ReplayFromCheckpoint = "from-checkpoint"
 
-// The methods and the notification.
+// The methods and the notifications.
 const (
 	MethodSubmit    = "_" + Namespace + "/submit"
 	MethodState     = "_" + Namespace + "/state"
@@ -97,7 +98,9 @@ const MethodSteering = "_session/steering"
 const MethodRewind = "_session/rewind"
 
 const (
-	AirMetaKey          = "jetbrains"
+	// AirMetaKey carries the JetBrains capabilities object in initialize's _meta.
+	AirMetaKey = "jetbrains"
+	// AirCapabilityRewind is the AIR capability both peers declare to enable MethodRewind.
 	AirCapabilityRewind = "sessionRewind"
 )
 
@@ -106,11 +109,13 @@ type JetBrainsCapabilities struct {
 	AIR AirCapabilities `json:"air"`
 }
 
+// AirCapabilities describes the AIR protocol version and the capabilities a peer declares.
 type AirCapabilities struct {
 	Version      int      `json:"version"`
 	Capabilities []string `json:"capabilities"`
 }
 
+// RewindCapability is the AIR v1 rewind declaration sent by the harness and its client.
 func RewindCapability() JetBrainsCapabilities {
 	return JetBrainsCapabilities{AIR: AirCapabilities{Version: 1, Capabilities: []string{AirCapabilityRewind}}}
 }
@@ -169,7 +174,8 @@ func Extensions() ExtensionSet {
 
 // ErrorData is the data of every JSON-RPC error the harness's gateway answers. Code names the
 // refusal, so a client tells refusals apart without reading the message; SessionID and State name
-// the session the refusal is about, where there is one; Detail is the reason in words.
+// the affected session, where there is one. Detail is the reason in words. HeadSeq is the
+// current head with ErrHeadMoved.
 type ErrorData struct {
 	Code      string `json:"code"`
 	SessionID string `json:"sessionId,omitempty"`
@@ -197,11 +203,15 @@ const (
 	// ErrMethodNotFound answers an ACP method the harness does not serve.
 	ErrMethodNotFound = "method_not_found"
 	// ErrInternal answers a failure of the harness itself, such as its database.
-	ErrInternal         = "internal"
-	ErrHeadMoved        = "head_moved"
-	ErrNoWindow         = "no_window"
+	ErrInternal = "internal"
+	// ErrHeadMoved refuses a rewind made against a stale head.
+	ErrHeadMoved = "head_moved"
+	// ErrNoWindow refuses a fork whose source has no checkpoint to copy.
+	ErrNoWindow = "no_window"
+	// ErrToolsUnsupported means the model cannot enforce the by-the-way fork's tool limits.
 	ErrToolsUnsupported = "tools_unsupported"
-	ErrBTWTimeout       = "btw_timeout"
+	// ErrBTWTimeout means the by-the-way fork did not finish within the requested deadline.
+	ErrBTWTimeout = "btw_timeout"
 )
 
 // stopReasons maps each turn code of the harness to the ACP stop reason session/prompt answers
@@ -364,7 +374,8 @@ type HistoryResult struct {
 }
 
 // HistoryEvent is one event as MethodHistory shows it: the envelope and the body, without the raw
-// bytes, which can be a provider's whole output.
+// bytes, which can be a provider's whole output. Abandoned marks an event off the session's
+// current line. Session is set for an event stored by a fork's source.
 type HistoryEvent struct {
 	Seq       int64           `json:"seq"`
 	Kind      string          `json:"kind"`
@@ -379,6 +390,8 @@ type HistoryEvent struct {
 	Session   string          `json:"session,omitempty"`
 }
 
+// RewindParams is MethodRewind's request. CursorID is an AIR cursor (ParseCursor); _meta must
+// carry KeyHeadSeq, the head the client saw.
 type RewindParams struct {
 	SessionID string         `json:"sessionId"`
 	CursorID  string         `json:"cursorId"`
@@ -389,12 +402,16 @@ type RewindParams struct {
 // checkpoint commits and the log confirms it. If a close refuses the request before its
 // checkpoint commits, Rewound is false and Reason is "the session closed before the rewind ran".
 // A fresh request on an ended session instead returns the session_ended error.
+// If the session ends without a recorded outcome for the request, the gateway returns internal.
 type RewindResult struct {
 	Rewound bool           `json:"rewound"`
 	Reason  string         `json:"reason,omitempty"`
 	Meta    map[string]any `json:"_meta,omitempty"`
 }
 
+// BTWParams is MethodBTW's request. An empty Cursor starts after the source's head, and Tools
+// defaults to keeping none. DeadlineMS zero has no deadline. Without DeliveryID, the fork's
+// input gets the delivery ID "btw:<fork id>".
 type BTWParams struct {
 	SessionID  string   `json:"sessionId"`
 	Question   string   `json:"question"`
@@ -404,6 +421,8 @@ type BTWParams struct {
 	DeadlineMS int64    `json:"deadlineMs,omitempty"`
 }
 
+// BTWResult reports a completed by-the-way fork. SessionID names the fork; Seq and Code come
+// from its session_ended event.
 type BTWResult struct {
 	SessionID string `json:"sessionId"`
 	Seq       int64  `json:"seq"`
@@ -412,6 +431,8 @@ type BTWResult struct {
 	Usage     Usage  `json:"usage"`
 }
 
+// Rewound is MethodRewound's notification. ToSeq is the event the session continues from,
+// and Seq is the rewind checkpoint's sequence.
 type Rewound struct {
 	SessionID string `json:"sessionId"`
 	ToSeq     int64  `json:"toSeq"`

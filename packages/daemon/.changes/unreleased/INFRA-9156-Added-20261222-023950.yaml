@@ -1,0 +1,5 @@
+kind: Added
+body: The Legion harness gateway can fork and rewind sessions, show inherited and abandoned history, and answer by-the-way questions in a separate one-turn fork. `legion harness client --legion` declares JetBrains AIR rewind support.
+time: 2026-12-22T02:39:50.052908617Z
+custom:
+    Issue: INFRA-9156
