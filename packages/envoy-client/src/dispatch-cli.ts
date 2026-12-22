@@ -394,9 +394,11 @@ async function runProxyCommand(
  * host `claude`: a Claude Code subagent's Bash can lack what the bridge's `SessionStart` hook
  * writes to `CLAUDE_ENV_FILE` (Claude Code issue 46696). Under Codex the session's id is
  * `CODEX_THREAD_ID`, which Codex sets in every shell command it runs; no Codex hook can export a
- * variable into those shells, so the Codex plugin's own `dispatch` shim sets `DISPATCH_HOST=codex`,
- * and with `DISPATCH_HOST` unset a shell that carries `CODEX_THREAD_ID` and not
- * `CLAUDE_CODE_CHILD_SESSION=1` is host `codex` too (`commandHost`).
+ * variable into those shells, so with `DISPATCH_HOST` unset a shell that carries `CODEX_THREAD_ID`
+ * and not `CLAUDE_CODE_CHILD_SESSION=1` is host `codex` (`commandHost`). The Codex plugin's
+ * `dispatch` tool sets `DISPATCH_HOST=codex` and `CODEX_THREAD_ID` in each command it runs
+ * (`dispatchCommandEnv` in claude-envoy's `src/codex/codex-server.ts`); the plugin's terminal shim,
+ * `codex/bin/dispatch`, sets neither.
  *
  * The envoy.json it reads is the one its session's plugin chose: with `DISPATCH_HOST` set, the file
  * `ENVOY_CONFIG_FILE` names (each plugin sets the two together), else its host's own rule

@@ -1512,18 +1512,17 @@ export function renderInbound(
       if ("event" in frame) {
         // An owner topic carries every event of its issue, document or project, so a frame
         // carrying nothing to read is dropped here rather than shown or recorded. Dispatch
-        // states that as `quiet` (`events.Quiet`): a delivery receipt, an anchor refresh,
-        // settings or per-viewer bookkeeping, a targeted message its session already had, an ask
-        // edit that only moved a version, a rewrite of an already closed ask's resolution, a
-        // version nobody named, a check state its payload marks `quiet`, or the Legion daemon's
-        // own records of its role holders, its plans and its step runs. `notify` is a different
-        // question — whether to wake the issue's route and claimant — and it is false for every
-        // event an agent wrote, so skipping on it dropped exactly the activity a session that
-        // subscribed to `notifications.dispatch.issue.<KEY>.>` asked for
-        // (docs/site/src/content/docs/dispatch/for-agents.md). A frame with no `quiet` was published by a Dispatch from
-        // before this field and is judged by the old rule: the stream still holds 72 hours of
-        // them, and a replay must not start showing their receipts and autosaves. A session told
-        // everything (`skipNothing`) is shown each of them, and its own events too.
+        // states that as `quiet`: an event that carries nothing for a reader of its owner topic,
+        // such as a delivery receipt or a version nobody named. `events.Quiet`
+        // (packages/envoy/internal/dispatch/events/broker.go) decides which events are quiet.
+        // `notify` is a different question — whether to wake the issue's route, its claimant and
+        // the authors — and it is false for every event an agent wrote but a change to an issue's
+        // children, so skipping on it would drop the activity a session that subscribed to
+        // `notifications.dispatch.issue.<KEY>.>` asks for
+        // (docs/site/src/content/docs/dispatch/for-agents.md). A frame with no `quiet` is judged
+        // by `notify` instead: the stream keeps such frames for up to `DELIVERY_DUPLICATE_WINDOW_MS`
+        // (`@legion/contracts`), and a replay of them must not show their receipts and autosaves.
+        // A session told everything (`skipNothing`) is shown each of them, and its own events too.
         const quiet = frame.quiet === undefined ? frame.notify === false : frame.quiet === true;
         if (!skipNothing && quiet && topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true) {
           return { skip: true, content: "", envelope };
