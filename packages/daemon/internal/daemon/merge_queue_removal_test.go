@@ -515,8 +515,9 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 				strings.Contains(rig.lastError(t, issue.key, record.OutboxKindMergeQueueRemoval), gateWait)
 		})
 		row := rig.removalRow(t, issue)
-		if held := rig.d.claim(issue.merger); held.State != string(supervise.StateFailed) {
-			t.Fatalf("the merger is %s behind the design gate, want failed", held.State)
+		// #10680's claim words show a failed claim by its failure ("failed to start").
+		if held := rig.d.claim(issue.merger); !strings.HasPrefix(held.State, string(supervise.StateFailed)) {
+			t.Fatalf("the merger is %s behind the design gate, want it failed", held.State)
 		}
 		rig.nothingPublished(t, issue)
 		rig.nobodyWoken(t, issue)
