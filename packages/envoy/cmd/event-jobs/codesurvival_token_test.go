@@ -117,7 +117,7 @@ func TestGitHubClientReadsTheTokenFileAtEachRequest(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	rewrite(envelope("ghs_first"))
-	client := newTokenGitHubClient(server.URL, githubToken{file: file}, server.Client().Transport)
+	client := newTokenGitHubClient(server.URL, githubToken{file: file}, 0, server.Client().Transport)
 	var into []any
 	if _, err := client.get(t.Context(), server.URL+"/first", &into); err != nil {
 		t.Fatal(err)
@@ -187,7 +187,7 @@ func TestCodeSurvivalReadsTheTokenFileBeforeEachRepository(t *testing.T) {
 		job.git = wrapper
 		if useFile {
 			job.home = t.TempDir()
-			job.github = newTokenGitHubClient(github.server.URL, githubToken{file: tokenFile}, github.server.Client().Transport)
+			job.github = newTokenGitHubClient(github.server.URL, githubToken{file: tokenFile}, 0, github.server.Client().Transport)
 		}
 		runJob(t, job)
 		if github.requests == 0 {
