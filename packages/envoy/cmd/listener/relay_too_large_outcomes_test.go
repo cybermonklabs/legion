@@ -210,7 +210,12 @@ func TestAHeldNoticeAnsweredBeforeItsRefusalCountsIsATooLargeRefusal(t *testing.
 	}
 	answered := rig.after(outcomeCounts{refusedOutcome: 1, tooLargeRefusal: 1})
 	answered[refusalSeries(metrics.Other)] = 0
-	awaitCounts(t, met, answered.of(refusedOutcome))
+	// deliveryOutcomes.refused adds the total and then the reason, so the row waits for the nak's
+	// reason, too_large or other, to count before it reads the total.
+	testwait.Until(t, "the marked nak's refusal to count under a reason", func() (float64, bool) {
+		counted := seriesValue(t, met, tooLargeRefusal) + seriesValue(t, met, refusalSeries(metrics.Other))
+		return counted, counted >= 1
+	})
 	requireCounts(t, met, answered.of(refusedOutcome, tooLargeRefusal, refusalSeries(metrics.Other), receivedOutcome, doneOutcome, nakOutcome))
 
 	paused.letGo()
