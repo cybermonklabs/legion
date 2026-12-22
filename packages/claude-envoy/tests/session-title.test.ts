@@ -945,11 +945,14 @@ wait
         child.stdin.write("abort")
       }
       child.stdin.end()
-      const [output, error, code] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ])
+      const [output, error, code] = await settled(
+        "the foreground-timeout fixture to answer",
+        Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ]),
+      )
       expect(error).toBe("")
       expect(code).toBe(0)
       const result = JSON.parse(output) as { order: string[]; ready: number; reason: string }
