@@ -60,7 +60,7 @@ The entry identifies the constraint, trigger or unsupported column type it handl
 
 `TestEveryMigrationFileIsEmbedded` checks the files on disk against the `all:` embedding, and `TestTheEmbeddedMigrationsPassEveryCheckLoadMakes` runs `pgmigrate.Load` on the embedded set.
 The [package documentation of `internal/pgmigrate`](../../pgmigrate/doc.go) describes the loaders, version identities and verbatim refusals, retry and lock rules, and migration execution modes.
-`laneDatabase` in `cmd/dispatch/twobuild_harness_test.go` and the browser harness in `packages/dispatch/e2e/harness-listeners.ts` put the previous release first on an empty database before migrating it forward.
+`laneDatabase` in `cmd/dispatch/twobuild_harness_test.go` starts the previous release first on an empty database; the browser harness in `packages/dispatch/e2e/harness-listeners.ts` starts B first when `DISPATCH_E2E_BINARY_B` names an earlier build.
 Between those migrations the two-build tests' previous release writes rows through its own API (a project, two issues, the second's spec citing the first issue and that issue's spec, comments by a person and a session, an ask with a follower, a project document with a comment and a status change: `seedThroughTheEarlierBuild`, `cmd/dispatch/twobuild_seed_test.go`, which logs each table's added rows as `seeded rows: <table> <count>` and fails when a table those writes fill gained none), so this tree migrates forward over those rows.
 `TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration` checks that order for an intentional edit with a replaces line, and its control checks that the earlier build refuses the applied edit on a database the newer build migrated from empty.
 A migration that cannot run over the rows production holds, such as a `not null` column with no default on a table the seed fills, fails the lane.
@@ -203,7 +203,7 @@ The Deployment's progress deadline reports a failed rollout but does not itself 
 Runs of the command bar are [interaction nodes](../../../../../docs/site/src/content/docs/dispatch/server/answering-a-question.md) with `going_requests` and `going_events` projections.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md) describes their recovery across releases; each expanding migration describes its own schema and rollback in its header.
 
-The same two-build rule applies to request bodies and routes, query values, socket frames, response members, stored documents, NATS stream and consumer settings and subjects, messages, and settings.
+The same two-build rule applies outside a browser page to request bodies and routes, query values, response members, stored documents, NATS stream and consumer settings and subjects, messages, and settings.
 **Messages:** envelope and payload members are additive, and every consumer ignores a member it does not know;
 a consumer ignores an event type or `kind` it does not know, and acks it;
 a member or a kind is removed only after no running build reads it.

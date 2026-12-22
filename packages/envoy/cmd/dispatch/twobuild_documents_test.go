@@ -1,10 +1,10 @@
 //go:build twobuild
 
 // The stored-document half of the two-build suite: each build reading, editing and keeping the
-// references of the other's documents, over the API and the document socket, the list of terms
-// of The Spec that this build reads after the other build's moves, and what the previous build
-// writes to a document this build deleted and leaves of its asks (twobuild_harness_test.go holds
-// the harness both halves start their builds with).
+// references of the other's documents over the API, the list of terms of The Spec that this build
+// reads after the other build's moves, and what the previous build writes to a document this build
+// deleted and leaves of its asks (twobuild_harness_test.go holds the harness both halves start
+// their builds with).
 
 package main
 
@@ -18,11 +18,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"maps"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,18 +28,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 
-	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
-	"github.com/reearth/ygo/crdt"
-	"github.com/reearth/ygo/encoding"
-	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -60,15 +52,13 @@ func referenceEnv() map[string]string {
 }
 
 // documentSide is one build as a writer or a reader of documents: its process, the corpus and
-// reference fixtures of its own tree, its block manifest, and what its page presents on a
-// document socket.
+// reference fixtures of its own tree, and its block manifest.
 type documentSide struct {
 	name     string
 	process  *dispatchProcess
 	corpus   string
 	fixtures string
 	manifest blockManifest
-	page     pageParameters
 }
 
 // documentSides is the previous build's side and the current build's, each from its own tree.
@@ -84,7 +74,6 @@ func (b *twoBuilds) documentSides(t *testing.T) []documentSide {
 			corpus:   b.build.path("pmdoc", "testdata", "corpus"),
 			fixtures: b.build.path("text", "testdata"),
 			manifest: previousManifest,
-			page:     previousManifest.page(pageSendsCreatable(t, b.build.path("web"))),
 		},
 		{
 			name:     b.buildName(b.current()),
@@ -92,8 +81,6 @@ func (b *twoBuilds) documentSides(t *testing.T) []documentSide {
 			corpus:   filepath.Join(tree, "pmdoc", "testdata", "corpus"),
 			fixtures: filepath.Join(tree, "text", "testdata"),
 			manifest: currentManifest,
-			// The current page sends schema_creatable (packages/proof-editor/src/transport.ts, createDocumentConnection).
-			page: currentManifest.page(true),
 		},
 	}
 }
@@ -186,72 +173,11 @@ func (m blockManifest) declared() map[string]elementVersions {
 	return declared
 }
 
-// creatable is R for the manifest: the highest since among the elements an editor of its version
-// may create (creates), by the rule the page states (schemaCreatable in
-// packages/dispatch/web/src/features/doc/schema-creatable.ts) and pmdoc.SchemaCreatable computes.
-func (m blockManifest) creatable() int {
-	creatable := 0
-	for _, element := range m.declared() {
-		if since, _ := element.numbers(); m.creates(element) {
-			creatable = max(creatable, since)
-		}
-	}
-	return creatable
-}
-
 // creates reports whether a build of the manifest may create an element of these numbers: one
 // whose creatable_since, 1 where the manifest names none, is at most the manifest's version.
 func (m blockManifest) creates(element elementVersions) bool {
 	_, creatableSince := element.numbers()
 	return creatableSince <= m.Version
-}
-
-// pageParameters is what a build's page presents when it opens a document socket
-// (packages/proof-editor/src/transport.ts, createDocumentConnection): the query its provider's
-// websocket carries, and the token its provider authenticates with, which is the schema version
-// alone.
-type pageParameters struct {
-	query url.Values
-	token string
-	// version is the schema_version the page presents and creatable the schema_creatable, 1 for
-	// a page that sends none: every element of a manifest before them has since 1.
-	version   int
-	creatable int
-}
-
-func (p pageParameters) String() string { return "?" + p.query.Encode() + " with token " + p.token }
-
-// page is what a page built with this manifest presents: schema_version, and schema_creatable
-// when that build's page sends it.
-func (m blockManifest) page(sendsCreatable bool) pageParameters {
-	query := url.Values{"schema_version": {strconv.Itoa(m.Version)}}
-	creatable := 1
-	if sendsCreatable {
-		creatable = m.creatable()
-		query.Set("schema_creatable", strconv.Itoa(creatable))
-	}
-	return pageParameters{query: query, token: strconv.Itoa(m.Version), version: m.Version, creatable: creatable}
-}
-
-// pageSendsCreatable reports whether a built web app's scripts name schema_creatable, the
-// parameter a page sends from the build that adds the fleet columns on. A page of a build that
-// predates them sends schema_version alone.
-func pageSendsCreatable(t *testing.T, web string) bool {
-	t.Helper()
-	scripts, err := filepath.Glob(filepath.Join(web, "assets", "*.js"))
-	if err != nil || len(scripts) == 0 {
-		t.Fatalf("the previous build's web app at %s holds no assets/*.js: %v", web, err)
-	}
-	for _, script := range scripts {
-		raw, err := os.ReadFile(script)
-		if err != nil {
-			t.Fatalf("read %s: %v", script, err)
-		}
-		if bytes.Contains(raw, []byte("schema_creatable")) {
-			return true
-		}
-	}
-	return false
 }
 
 // createDocument creates an issue in project whose spec is markdown, through p, and returns its key
@@ -296,224 +222,6 @@ func withParagraph(render, paragraph string) string {
 	}
 }
 
-// The Hocuspocus frames a document socket's admission is read from (ygo provider/websocket), and
-// the sync frame that carries a y-protocols sync message.
-const (
-	hocuspocusSync          = 0
-	hocuspocusAuth          = 2
-	hocuspocusAuthToken     = 0
-	hocuspocusAuthDenied    = 1
-	hocuspocusAuthenticated = 2
-	// writableScope is the scope an Authenticated frame names for a socket that may write, and
-	// readOnlyScope the one it names for a socket that may not.
-	writableScope = "read-write"
-	readOnlyScope = "readonly"
-)
-
-// fleetNumbers are the numbers the document socket's admission reads off the live registry rows
-// (docs.readSchemaFleet): the lowest schema_version and the highest schema_creatable among the
-// live server processes. A process of a build that predates those columns registers neither, and
-// the zeros its row holds are what it counts as, so one live process of such a build puts the
-// lowest version at 0. live is how many live rows the numbers were read from.
-type fleetNumbers struct {
-	minVersion, maxCreatable int
-	live                     int
-}
-
-// fleet reads the live rows' numbers now. It fails when the registry holds no live row: the
-// processes a row of this suite started are in it, and numbers read off an empty registry would
-// say every page is read-only for a reason no build has.
-func (b *twoBuilds) fleet(t *testing.T) fleetNumbers {
-	t.Helper()
-	var numbers fleetNumbers
-	if err := b.database.Pool.QueryRow(context.Background(), `
-		select count(*), coalesce(min(schema_version), 0), coalesce(max(schema_creatable), 0)
-		from server_processes
-		where heartbeat_at > now() - make_interval(secs => $1)`,
-		processes.LiveWindow.Seconds()).Scan(&numbers.live, &numbers.minVersion, &numbers.maxCreatable); err != nil {
-		t.Fatalf("read the live fleet's schema numbers: %v", err)
-	}
-	if numbers.live == 0 {
-		t.Fatal("the registry holds no live server process, so there is no fleet to admit a page by")
-	}
-	return numbers
-}
-
-// admittedScope is the scope reader admits a socket with writer's page parameters in, by the rule
-// the page admission states (docs.schemaFleet.admits): the page creates no more than every live
-// process reads and no more than the highest any of them creates, and it reads at least what they
-// create and what the document holds. fleet is what those live processes register. The document
-// is one the writer created, so the highest since it holds is at most the writer's own schema
-// version.
-//
-// While a process of a build that predates the fleet columns is live, the lowest version in the
-// fleet is 0, which no page's schema_creatable is at or under, so a reader of this build admits
-// every page read-only until that process is gone.
-//
-// A reader that predates the admission - its manifest names no nodes - knows no fleet: it
-// compares the page's token, which is the page's schema version alone, with its own version, and
-// answers read-only when they differ (the socket's token in
-// packages/proof-editor/src/transport.ts, createDocumentConnection).
-// So a release that raises the manifest version makes every page of the newer build read-only on
-// a process of the older one until the older build is gone, whatever the elements are creatable
-// from.
-func admittedScope(writer, reader documentSide, fleet fleetNumbers) string {
-	if len(reader.manifest.Nodes) == 0 {
-		if writer.page.token == strconv.Itoa(reader.manifest.Version) {
-			return writableScope
-		}
-		return readOnlyScope
-	}
-	if writer.page.creatable <= min(fleet.minVersion, fleet.maxCreatable) &&
-		writer.page.version >= max(fleet.maxCreatable, writer.manifest.Version) {
-		return writableScope
-	}
-	return readOnlyScope
-}
-
-// documentSocket is a document socket as a page's provider holds it: authenticated with the
-// page's token, reading every frame the room sends until the connection ends. answered closes once
-// the room has sent its first sync step 2, its answer to a sync step 1 (awaitRoomAnswer).
-type documentSocket struct {
-	artifactID string
-	scope      string
-	connection *gws.Conn
-	answered   chan struct{}
-	ended      chan struct{}
-	endErr     error
-}
-
-// openDocumentSocket opens server's socket for the document with page's parameters, authenticates
-// as the page's provider does, and returns once the server has answered with the socket's scope.
-func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string, page pageParameters) *documentSocket {
-	t.Helper()
-	address := "ws://127.0.0.1:" + strconv.Itoa(server.port) + "/ws/doc/" + artifactID + "?" + page.query.Encode()
-	connection, response, err := gws.DefaultDialer.Dial(address, http.Header{"X-Dispatch-User": {dispatchTestLogin}})
-	if err != nil {
-		status := 0
-		var body []byte
-		if response != nil {
-			status = response.StatusCode
-			body, _ = io.ReadAll(response.Body)
-		}
-		t.Fatalf("open the document socket %s: status %d %s: %v", address, status, body, err)
-	}
-	socket := &documentSocket{artifactID: artifactID, connection: connection, answered: make(chan struct{}), ended: make(chan struct{})}
-	t.Cleanup(func() {
-		_ = connection.Close()
-		<-socket.ended
-	})
-	auth := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
-		encoder.WriteVarString(artifactID)
-		encoder.WriteVarUint(hocuspocusAuth)
-		encoder.WriteVarUint(hocuspocusAuthToken)
-		encoder.WriteVarString(page.token)
-	})
-	if err := connection.WriteMessage(gws.BinaryMessage, auth); err != nil {
-		t.Fatalf("authenticate the document socket: %v", err)
-	}
-	scopes := make(chan string, 1)
-	// read counts the messages the socket has read, which the wait for the answer names when it
-	// gives up: none, or messages of other kinds than the answer.
-	var read atomic.Int64
-	go func() {
-		roomAnswered := false
-		defer close(socket.ended)
-		for {
-			_, message, err := connection.ReadMessage()
-			if err != nil {
-				socket.endErr = err
-				return
-			}
-			read.Add(1)
-			decoder := encoding.NewDecoder(message)
-			if _, err := decoder.ReadVarString(); err != nil {
-				continue
-			}
-			kind, err := decoder.ReadVarUint()
-			if err != nil {
-				continue
-			}
-			if kind == hocuspocusSync {
-				if step, _, err := ygsync.ReadSyncMessage(decoder.RemainingBytes()); err == nil && step == ygsync.MsgSyncStep2 && !roomAnswered {
-					roomAnswered = true
-					close(socket.answered)
-				}
-				continue
-			}
-			if kind != hocuspocusAuth {
-				continue
-			}
-			answer, err := decoder.ReadVarUint()
-			if err != nil {
-				continue
-			}
-			text, _ := decoder.ReadVarString()
-			switch answer {
-			case hocuspocusAuthenticated:
-				text = "scope " + text
-			case hocuspocusAuthDenied:
-				text = "denied: " + text
-			default:
-				continue
-			}
-			select {
-			case scopes <- text:
-			default:
-			}
-		}
-	}()
-	answer := testwait.Until(t, "the server to answer the document socket's authentication for "+artifactID, func() (string, bool) {
-		select {
-		case answer := <-scopes:
-			return answer, true
-		case <-socket.ended:
-			t.Fatalf("the document socket for %s closed before the server answered its authentication: %v", artifactID, socket.endErr)
-		default:
-		}
-		return fmt.Sprintf("no answer to the authentication among the %d messages the socket has read, and the socket is open", read.Load()), false
-	})
-	socket.scope = strings.TrimPrefix(answer, "scope ")
-	return socket
-}
-
-// awaitRoomAnswer sends the socket's room a sync step 1 naming no state, as a page's provider does
-// once its socket is authenticated, and waits for the room's sync step 2 in answer: the room has
-// then loaded the document and serves the socket, so a close the server makes as it loads the room
-// or takes the socket's first frames has come before it. It fails the test when the socket closes
-// before the answer.
-func (s *documentSocket) awaitRoomAnswer(t *testing.T) {
-	t.Helper()
-	ask := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
-		encoder.WriteVarString(s.artifactID)
-		encoder.WriteVarUint(hocuspocusSync)
-		encoder.WriteRaw(ygsync.EncodeSyncStep1(crdt.New()))
-	})
-	if err := s.connection.WriteMessage(gws.BinaryMessage, ask); err != nil {
-		t.Fatalf("send the room of document %s a sync step 1: %v", s.artifactID, err)
-	}
-	testwait.Until(t, "the room of document "+s.artifactID+" to answer the socket's sync step 1", func() (string, bool) {
-		select {
-		case <-s.answered:
-			return "answered", true
-		default:
-		}
-		if s.closed() {
-			t.Fatalf("the socket for document %s closed before its room answered its sync step 1: %v", s.artifactID, s.endErr)
-		}
-		return "no sync step 2 from the room yet, and the socket is open", false
-	})
-}
-
-func (s *documentSocket) closed() bool {
-	select {
-	case <-s.ended:
-		return true
-	default:
-		return false
-	}
-}
-
 // corpusFiles is every markdown file of a corpus directory, by name.
 func corpusFiles(t *testing.T, dir string) []string {
 	t.Helper()
@@ -535,19 +243,17 @@ func corpusFiles(t *testing.T, dir string) []string {
 
 // A document either build wrote reads and edits on the other. For each writer X and each file of
 // X's own corpus: a document created on X and settled answers /text on Y and takes an append edit
-// there, and X then renders it as its first render with the appended paragraph after it; on Y, a
-// document socket opened with X's page parameters is admitted writable, its room answers its sync
-// step 1, and it is still open once every socket's room has answered. A version X wrote holding
-// every typed block X creates and Y reads is approved, the answer to its ask block makes Y write
-// the next version, and the approval is carried to it: Y's version keeps each block X wrote, those
-// Y reads but does not create yet included (typedBlocksMarkdown). A body holding every reference
-// form of X's text/testdata that Y's own table holds too keeps its refs rows after Y rewrites it,
-// but for the edges a Y from before the unknown-kind guard drops and the rows D10's grammar change
-// makes Y add, each of which it logs (requireRefsKept); a body holding the forms only X's table
-// holds has every row X wrote back, its blocks' edges included, within two block-index intervals
-// of Y's rewrite (requireWriterOnlyReferencesBack). Where Y reads no tab address and X does, each
-// trigger that owes X a document Y re-indexed is shown needed on its own: a version Y writes, Y's
-// rebuild-refs' delete from refs, and Y's block index's delete from
+// there, and X then renders it as its first render with the appended paragraph after it. A version
+// X wrote holding every typed block X creates and Y reads is approved, the answer to its ask block
+// makes Y write the next version, and the approval is carried to it: Y's version keeps each block
+// X wrote, those Y reads but does not create yet included (typedBlocksMarkdown). A body holding
+// every reference form of X's text/testdata that Y's own table holds too keeps its refs rows after
+// Y rewrites it, but for the edges a Y from before the unknown-kind guard drops and the rows D10's
+// grammar change makes Y add, each of which it logs (requireRefsKept); a body holding the forms
+// only X's table holds has every row X wrote back, its blocks' edges included, within two
+// block-index intervals of Y's rewrite (requireWriterOnlyReferencesBack). Where Y reads no tab
+// address and X does, each trigger that owes X a document Y re-indexed is shown needed on its own:
+// a version Y writes, Y's rebuild-refs' delete from refs, and Y's block index's delete from
 // block_refs (requireEachTriggerOwesTheDocument), a row that stops and restarts both processes and
 // so runs last.
 func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
@@ -703,7 +409,6 @@ func skipsWhereTheReaderLacksTheFix(t *testing.T, builds *twoBuilds, writer, rea
 // changes nothing else in it. The documents are all created before the first wait, so their
 // settle delays run together.
 func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) {
-	fleet := builds.fleet(t)
 	type corpusDocument struct{ file, artifactID string }
 	var created []corpusDocument
 	files := corpusFiles(t, writer.corpus)
@@ -725,7 +430,6 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 	for _, document := range created {
 		waitForSettlementOwed(t, builds.database, document.artifactID, false)
 	}
-	var sockets []*documentSocket
 	for _, document := range created {
 		file, artifactID := document.file, document.artifactID
 		first := writer.process.documentText(t, artifactID)
@@ -737,29 +441,8 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 			t.Errorf("%s: after the %s appended a paragraph, the %s renders\n%q\nwant its first render with the paragraph after it\n%q",
 				file, reader.name, writer.name, got, want)
 		}
-
-		socket := openDocumentSocket(t, reader.process, artifactID, writer.page)
-		if want := admittedScope(writer, reader, fleet); socket.scope != want {
-			t.Errorf("%s: the %s admits a socket with the %s page's parameters (%s) as %q, want %q",
-				file, reader.name, writer.name, writer.page, socket.scope, want)
-		}
-		sockets = append(sockets, socket)
 	}
-	// A close the server makes as it loads a socket's room, or as it takes the socket's first
-	// frames, comes before the room's answer to the socket's sync step 1, so once every room has
-	// answered, a socket still open was not closed on its admission. A close on a server timer after
-	// that (the re-check of the writable sockets against the live fleet, every
-	// processes.LiveWindow) is twobuild_transition_test.go's row, which waits a whole re-check out.
-	for _, socket := range sockets {
-		socket.awaitRoomAnswer(t)
-	}
-	for _, socket := range sockets {
-		if socket.closed() {
-			t.Errorf("the %s closed the socket it admitted for document %s: %v", reader.name, socket.artifactID, socket.endErr)
-		}
-	}
-	t.Logf("%d corpus documents of the %s read, took an edit and kept a socket open on the %s, admitted %s by a fleet reading version %d and creating up to %d",
-		len(files), writer.name, reader.name, admittedScope(writer, reader, fleet), fleet.minVersion, fleet.maxCreatable)
+	t.Logf("%d corpus documents of the %s read and took an edit on the %s", len(files), writer.name, reader.name)
 }
 
 // typedBlockID is the block id the typed-block document gives each typed block: tb-<type name>.
@@ -914,7 +597,7 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 	// The carried approval is in the approver's name, and its whole actor crosses the builds, the
 	// proven flag included: neither build may lose the mark when it carries the other's review.
 	// Every release from legion-envoy-v30.44.0 on stores model.Actor.Proven (main's #4281), and
-	// no pair the harness makes holds a build older than that: dispatch_twobuild_previous_test pairs
+	// no pair this row runs in holds a build older than that: dispatch_twobuild_previous_test pairs
 	// this tree with the newest release before it, which only moves forward, and
 	// dispatch_twobuild_same_test pairs it with its own build. So the comparison holds every field
 	// of the actor, the flag too.

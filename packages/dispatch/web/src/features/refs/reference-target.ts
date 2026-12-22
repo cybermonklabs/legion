@@ -1404,9 +1404,10 @@ export function useReferenceTarget(
       break;
   }
   // The tree is the reading Go made of this text, and where there is one nothing here parses
-  // markdown. An answer that carries none still has a title: a server that has not rolled yet,
-  // or any caller that did not ask for trees, answers the markdown alone, and a deploy serving
-  // two builds has a dashboard reading both at once. `useMarkdownHeadline` reads the fallback
+  // markdown. An answer that carries none still has a title from the markdown beside it: the
+  // server builds no tree for an empty text, such as a suggestion's body (`comment_create.go`
+  // takes a suggestion with none), and leaves out a tree it could not encode
+  // (`pmdoc/display_json.go`'s `encodeDisplayTree`). `useMarkdownHeadline` reads the fallback
   // only where `tree` is undefined, so a stored text that came with its tree is still parsed
   // nowhere (`e2e/parse-count.e2e.ts`). The title reads none of the references in it, so each
   // `dispatch://` one reads as its short form with either reading (`TITLE_NAMING`).

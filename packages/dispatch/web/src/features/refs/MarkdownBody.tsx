@@ -353,12 +353,6 @@ interface MarkdownBodyProps {
    *  nothing (`TaskCommentScope`): `WHOLE_TEXT` for a complete stored text and the producer's
    *  cut scope for a tree or text cut out of one. */
   taskComments: TaskCommentScope;
-  /** The reading Go made of this stored text, which the body draws rather than parsing the
-   *  markdown again. Absent for the three texts Dispatch does not store - a live agent turn, a
-   *  GitHub body in a link preview, and a write the server has not stored yet - and for a stored
-   *  text whose answer came from a pod of the build before this one during a rolling deploy,
-   *  which is why `reference-target.ts` and `markdown-engine.ts` still reach the browser parser
-   *  for a stored text: that fallback is the two-builds case, not a defect. */
   tree?: DisplayTree;
   variant?: "block" | "inline";
   /** Whether the text this body's references are read from (`referenceText`) is a whole stored

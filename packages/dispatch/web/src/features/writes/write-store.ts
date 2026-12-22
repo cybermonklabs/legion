@@ -66,11 +66,6 @@ export type WriteState =
 export interface WriteBase<D = unknown> {
   readonly id: number;
   readonly key: string;
-  /** The key it went under at its press, or at a Retry that made it again under a new key:
-   *  `key`, but for a write its kind made in its place (`WriteKind.fallback`), which goes under a
-   *  key of its own and keeps this one. What a surface that holds its press knows it by
-   *  (`useKeyedWrite`). */
-  readonly pressedKey: string;
   readonly kind: string;
   readonly login: string | undefined;
   /** Whether the request it makes goes under its key (`goesUnderKey`): a `POST` or a `PATCH`,
@@ -137,7 +132,7 @@ export function isLive(write: Write): boolean {
 /** `write` apart from where it stands, for a new state to be put on. */
 function baseOf<D>(write: Write<D>): WriteBase<D> {
   const { detail, id, issue, joined, key, keyed, kind, label, login, presentation } = write;
-  const { made, pressedAt, pressedKey, resumed, retried, sent, signingOutElsewhere } = write;
+  const { made, pressedAt, resumed, retried, sent, signingOutElsewhere } = write;
   const { subject, target, uploaded } = write;
   return {
     detail,
@@ -152,7 +147,6 @@ function baseOf<D>(write: Write<D>): WriteBase<D> {
     made,
     presentation,
     pressedAt,
-    pressedKey,
     resumed,
     retried,
     sent,
@@ -205,12 +199,8 @@ export interface WriteKind<D, K = D> {
    *  ordered on (`WriteSpec.target`), which its press sets and nothing moves. Left out, or
    *  `undefined`, the write goes nowhere a reader picks by. */
   readonly destination?: (detail: D) => string | undefined;
-  /** Whether a write of this kind that its composer shows is kept as one Pending changes shows
-   *  (`indicator`): a build before this one takes it up in no composer of its own, so its
-   *  Pending changes lists it after a reload of the same tab, with Retry and Discard, where kept
-   *  as it shows it would be on no screen there. A take-up here asks again of the record it reads
-   *  and gives a write kept so back to its composer (`resume`). Left out, a write is kept where
-   *  it shows. */
+  /** Whether a write of this kind is kept for the Pending changes indicator. A reload in this
+   *  build takes the write up in its composer if it has one (`resume`). */
   readonly keptInIndicator?: (detail: D) => boolean;
   /** Whether `refusal`, which a kept write of this kind stands refused with, answered only the
    *  request a build before this one made of it, one no attempt of this build makes, so it is no
@@ -220,22 +210,6 @@ export interface WriteKind<D, K = D> {
    *  confirmed where a request of it went out, with Retry and Discard (`refusalFrom`) - never as
    *  that refusal. Left out, every kept refusal stands. */
   readonly refusalOfAnotherBuild?: (detail: D, refusal: KeptRefusal) => boolean;
-  /** The write to make in place of one of this kind Dispatch refused `refusal`, from its record
-   *  (`detail`): its record and the request it makes, the same change put the way a build of
-   *  Dispatch that cannot read the refused request takes it. The store asks before it reads the
-   *  refusal as a verdict or not, whatever answered the write's attempts before, so a press, a
-   *  Retry and a reload's take-up alike go on as that write: in the write's own place in its
-   *  line, and under a new key, since Dispatch answers every attempt under the old one with the
-   *  refusal it kept. A write the reader stopped meanwhile ends stopped as that write instead,
-   *  nothing of it sent, for a Retry to send. The shell's line and a reload hold that write from
-   *  then on, and each of its refusals is asked about too, so a kind answers `undefined` for a
-   *  write it made this way. Only for a kind whose writes are made from their request alone
-   *  (`WriteSpec.request`, no `resume`), with no file. Left out, or `undefined`, the refusal
-   *  stands. */
-  readonly fallback?: (
-    detail: D,
-    refusal: Error
-  ) => { readonly detail: D; readonly request: WriteRequest } | undefined;
   /** What a write of this kind that landed refreshes, whether or not a surface awaits it:
    *  `answer` is Dispatch's, `null` for a landing it had no answer to give for, and `awaited`
    *  says whether the surface that made it is still waiting for it. Left out, every query is read
@@ -309,7 +283,7 @@ export function defineWriteKind<D, K = D>(kind: WriteKind<D, K>): WriteKind<D, K
 }
 
 /** `write` as a write of `kind`, with its record typed, or `undefined` for another kind's. A
- *  write's record is only ever made by its own kind (`run`, `resume`, `WriteKind.fallback`). */
+ *  write's record is only ever made by its own kind (`run`, `resume`). */
 export function ofKind<D, K>(write: Write, kind: WriteKind<D, K>): Write<D> | undefined {
   return write.kind === kind.name ? (write as Write<D>) : undefined;
 }
@@ -501,8 +475,7 @@ interface Keeping {
 
 /** What the store holds of a write beside it: how to make it, the request its press named or it
  *  last went out as, what stops its trying, its file, the press that awaits it, and how its turn
- *  starts. A write its kind makes in place of a refused one (`WriteKind.fallback`) is made from
- *  its own request from then on. */
+ *  starts. */
 interface Entry {
   write: Write;
   attempt: Attempt<unknown>;
@@ -570,12 +543,7 @@ interface Entry {
  *  sits in (`WriteGroups`). Its destination and its name are read from its record as it stands
  *  (`WriteKind.destination`, `WriteKind.named`). */
 function picksOf(write: Write): GroupPick[] {
-  const picks: GroupPick[] = [
-    { id: write.id },
-    { key: write.key },
-    { pressedKey: write.pressedKey },
-    { kind: write.kind },
-  ];
+  const picks: GroupPick[] = [{ id: write.id }, { key: write.key }, { kind: write.kind }];
   if (write.subject !== undefined) picks.push({ subject: write.subject });
   if (write.target !== undefined) picks.push({ target: write.target });
   if (write.status === "late") picks.push({ late: true });
@@ -621,14 +589,12 @@ let watcher: ((store: Writes) => void) | undefined;
  * too (`WriteKind.supersedes`). A refused write that ended with no verdict, and
  * that a newer write made on its change carries as that one lands (`WriteKind.outdates`), is
  * kept no longer, and its Retry sends nothing. A conflict (`isConflict`) refuses the same body
- * every time, so no Retry makes it again. A refusal its kind meets with the same change put the
- * way an older build of Dispatch takes it (`WriteKind.fallback`) is no refusal: that write goes on
- * in its place. A write belongs to the person who pressed it: a session that lapses (whoami
- * answers 401, or the write itself is answered 401) stops every write's trying and starts none,
- * but keeps them all, in memory and in storage, until someone signs in - the same person's sign-in
- * takes them up again, and anyone else's drops every write of another login (`signedIn`).
- * Dispatch refuses one that reaches it under another session first (`Dispatch-Login`,
- * `409 LOGIN_CHANGED`).
+ * every time, so no Retry makes it again. A write belongs to the person who pressed it: a session
+ * that lapses (whoami answers 401, or the write itself is answered 401) stops every write's
+ * trying and starts none, but keeps them all, in memory and in storage, until someone signs in -
+ * the same person's sign-in takes them up again, and anyone else's drops every write of another
+ * login (`signedIn`). Dispatch refuses one that reaches it under another session first
+ * (`Dispatch-Login`, `409 LOGIN_CHANGED`).
  */
 export class Writes {
   /** The method of the request each of this page's send keys has already carried. A write's key
@@ -818,7 +784,6 @@ export class Writes {
         made: spec.made ?? DEFAULT_MADE,
         presentation: spec.presentation,
         pressedAt: Date.now(),
-        pressedKey: key,
         resumed: false,
         retried: false,
         sent: false,
@@ -897,8 +862,7 @@ export class Writes {
   }
 
   /** Puts the refused `entry` back in its target's line under `key`, at the back, to be made
-   *  again: `sent` says whether something has already gone out under that key. A Retry under its
-   *  own key keeps the key it was pressed under (`Write.pressedKey`). */
+   *  again: `sent` says whether something has already gone out under that key. */
   #retryUnder(entry: Entry, key: string, sent: boolean): void {
     entry.stop = new AbortController();
     entry.write = {
@@ -906,7 +870,6 @@ export class Writes {
       joined: this.#nextJoin(),
       key,
       pressedAt: Date.now(),
-      pressedKey: key === entry.write.key ? entry.write.pressedKey : key,
       retried: false,
       sent,
       status: "queued",
@@ -1059,7 +1022,6 @@ export class Writes {
         made: DEFAULT_MADE,
         presentation: "indicator",
         pressedAt: Date.now(),
-        pressedKey: key,
         refusal,
         resumed: false,
         retried: false,
@@ -1160,37 +1122,51 @@ export class Writes {
     this.#unsettledSignOuts.clear();
     this.#lapsed = false;
     this.#take([...this.#entries.values()].filter((entry) => entry.write.login !== login));
-    if (changed) this.#resetKinds();
+    if (changed) {
+      this.#kept.keepOnly(login);
+      this.#resetKinds();
+    }
     void this.#files.keepOnly(login);
     this.#advanceEvery();
   }
 
-  /** Lets every write go, out or refused, and everything kept with them, every kept file
-   *  included: what a sign-out of this page's that landed does (`signedOut`), and the unit-test
-   *  preload after each test. */
+  /** Lets every write go, out or refused, and everything kept with them, every kept file and every
+   *  entry the tab keeps included: the unit-test preload after each test, and a test's page that
+   *  goes. */
   clear(): void {
+    this.#letGoEvery();
+    this.#kept.clear();
+  }
+
+  /** This page's sign-out of `login` landed: every write goes, with every kept file, and every
+   *  entry the tab keeps that names `login`, one this page cannot read or left as it stands
+   *  included (`WriteStorage.dropLogin`), and every listener is told (`onSignedOut`). */
+  signedOut(login: string): void {
+    this.#letGoEvery();
+    this.#kept.dropLogin(login);
+    for (const listener of this.#signedOut) listener(login);
+  }
+
+  /** Lets every write go, out or refused, its trying stopped and its entry forgotten, ends every
+   *  hold this page's sign-out put on writes, lets each kind forget the person, and lets every
+   *  kept file go. */
+  #letGoEvery(): void {
     this.#take([...this.#entries.values()]);
     this.#signingOut.clear();
     this.#resetKinds();
     void this.#files.keepOnly(undefined);
-    this.#kept.clear();
-  }
-
-  /** This page's sign-out of `login` landed: every write goes (`clear`), and every listener is
-   *  told (`onSignedOut`). */
-  signedOut(login: string): void {
-    this.clear();
-    for (const listener of this.#signedOut) listener(login);
   }
 
   /** Drops every write `login` pressed, out or refused, its trying stopped and everything kept
-   *  of it, its file included, and tells every listener (`onSignedOut`): that person's sign-out
-   *  landed in another tab of this browser, which discards their writes in every tab
-   *  (`app.tsx`), or under a lapse here (`signedIn`). */
+   *  of it, its file included, and every entry the tab keeps that names them, one this page
+   *  cannot read or left as it stands included (`WriteStorage.dropLogin`), and tells every
+   *  listener (`onSignedOut`): that person's sign-out landed in another tab of this browser,
+   *  which discards their writes in every tab (`app.tsx`), or under a lapse here (`signedIn`). */
   dropLogin(login: string): void {
     this.#signingOut.delete(login);
     this.#signingOutElsewhere.delete(login);
     this.#drop([...this.#entries.values()].filter((entry) => entry.write.login === login));
+    this.#kept.dropLogin(login);
     for (const listener of this.#signedOut) listener(login);
   }
 
@@ -1296,9 +1272,11 @@ export class Writes {
    * that write is taken up as one still out at its last press. A write of a kind whose attempts
    * only read what became of it (`WriteKind.checksOnTakeUp`) is made again at once whatever its
    * age or state, under a key of its own, the record it was taken up from standing for it as long
-   * as it stands (`Entry.takenUpFrom`). A write its kind kept as one Pending changes shows for a
-   * build before this one goes back to its composer (`WriteKind.keptInIndicator`). The app calls
-   * this once signed in.
+   * as it stands (`Entry.takenUpFrom`). A record the release before kept as one Pending changes
+   * shows goes back to its composer where its kind says so (`WriteKind.keptInIndicator`). A write
+   * of a kind this page does not know, or whose record its kind does not read, stays in the tab as
+   * it stands, never made and never written over (`WriteStorage.leave`). The app calls this once
+   * signed in.
    */
   resume(login: string): void {
     if (this.#resumed) return;
@@ -1321,7 +1299,7 @@ export class Writes {
       if (kept.carried !== null) this.#carried.set(kept.key, kept.carried);
       const kind = kinds.get(kept.kind);
       if (kind === undefined || !kind.kept(kept.detail)) {
-        this.#kept.forget(kept.key);
+        this.#kept.leave(kept.key);
         continue;
       }
       const detail = kind.restore === undefined ? kept.detail : kind.restore(kept.detail);
@@ -1389,8 +1367,8 @@ export class Writes {
         label: kept.label,
         login: kept.login,
         made: kept.made,
-        // A write its kind kept as one Pending changes shows, for a build before this one, goes
-        // back to its composer (`WriteKind.keptInIndicator`).
+        // A record the release before kept as one Pending changes shows goes back to its composer
+        // (`WriteKind.keptInIndicator`).
         presentation:
           kind.recoverInIndicator?.(detail) === true
             ? "indicator"
@@ -1398,7 +1376,6 @@ export class Writes {
               ? "composer"
               : kept.presentation,
         pressedAt: kept.pressedAt,
-        pressedKey: key,
         resumed: true,
         retried: false,
         sent: checks ? false : kept.sent,
@@ -1528,11 +1505,7 @@ export class Writes {
     });
   }
 
-  /** Tries `entry` under its key until Dispatch decides it, within the deadline this starts. A
-   *  refusal its kind meets with a write to make in its place (`WriteKind.fallback`) decides
-   *  nothing: that write is tried on in the same turn and within the same deadline, under its own
-   *  key (`#fallBack`); where a lapse held the write meanwhile, it goes back in its line, and
-   *  where the reader stopped it, it ends stopped with nothing of it sent. */
+  /** Tries `entry` under its key until Dispatch decides it, within the deadline this starts. */
   #send(entry: Entry, turn: Turn, stop: AbortController, current: () => boolean): void {
     const deadline =
       turn.from === "sending"
@@ -1542,97 +1515,68 @@ export class Writes {
             }
           }, SEND_DEADLINE_MS)
         : undefined;
-    const decided = (): Promise<void> =>
-      writeUnderKey(entry.attempt, entry.write.key, {
-        carried: this.#carried.get(entry.write.key) ?? null,
-        login: entry.write.login,
-        planned: entry.request ?? undefined,
-        sent: (request) => {
-          // The request is going out under this key now, whatever becomes of this entry.
-          this.#carried.set(entry.write.key, request.method);
-          if (!current()) return;
-          entry.request = request;
-          const issue = entry.write.issue ?? issueOfPath(request.path);
-          if (entry.write.sent && issue === entry.write.issue) this.#keep(entry);
-          else this.#update(entry, { ...entry.write, issue, sent: true });
-          this.#goOut(entry);
-        },
-        uploading: (loaded, total) => {
-          if (!current() || total <= 0) return;
-          const uploaded = Math.min(100, Math.floor((loaded * 100) / total));
-          if (uploaded !== entry.write.uploaded) this.#show(entry, { ...entry.write, uploaded });
-        },
-        failed: () => {
-          if (current() && (!entry.write.retried || entry.write.uploaded !== undefined)) {
-            this.#show(entry, { ...entry.write, retried: true, uploaded: undefined });
-          }
-        },
-        signal: stop.signal,
-        // The person's session may have lapsed under the write: the page reads who is signed in
-        // again, and a lapse holds every write until the sign-in that follows (`signedIn`). The
-        // answer says whether the check, read afresh, still names the person who pressed it,
-        // which makes a repeated 401 Dispatch's refusal (`writeUnderKey`). The answer read is
-        // the newest check's, once it is in (`askSignInAgain`): another ask made meanwhile starts
-        // a check of its own, and a check paused offline has not answered yet.
-        unauthorized: async () => {
-          await askSignInAgain(this.#client);
-          const state = this.#client.getQueryState<AuthenticatedUser>(["whoami"]);
-          return (
-            state?.status === "success" &&
-            !state.isInvalidated &&
-            state.data?.login === entry.write.login
-          );
-        },
-      }).then(
+    void writeUnderKey(entry.attempt, entry.write.key, {
+      carried: this.#carried.get(entry.write.key) ?? null,
+      login: entry.write.login,
+      planned: entry.request ?? undefined,
+      sent: (request) => {
+        // The request is going out under this key now, whatever becomes of this entry.
+        this.#carried.set(entry.write.key, request.method);
+        if (!current()) return;
+        entry.request = request;
+        const issue = entry.write.issue ?? issueOfPath(request.path);
+        if (entry.write.sent && issue === entry.write.issue) this.#keep(entry);
+        else this.#update(entry, { ...entry.write, issue, sent: true });
+        this.#goOut(entry);
+      },
+      uploading: (loaded, total) => {
+        if (!current() || total <= 0) return;
+        const uploaded = Math.min(100, Math.floor((loaded * 100) / total));
+        if (uploaded !== entry.write.uploaded) this.#show(entry, { ...entry.write, uploaded });
+      },
+      failed: () => {
+        if (current() && (!entry.write.retried || entry.write.uploaded !== undefined)) {
+          this.#show(entry, { ...entry.write, retried: true, uploaded: undefined });
+        }
+      },
+      signal: stop.signal,
+      // The person's session may have lapsed under the write: the page reads who is signed in
+      // again, and a lapse holds every write until the sign-in that follows (`signedIn`). The
+      // answer says whether the check, read afresh, still names the person who pressed it,
+      // which makes a repeated 401 Dispatch's refusal (`writeUnderKey`). The answer read is
+      // the newest check's, once it is in (`askSignInAgain`): another ask made meanwhile starts
+      // a check of its own, and a check paused offline has not answered yet.
+      unauthorized: async () => {
+        await askSignInAgain(this.#client);
+        const state = this.#client.getQueryState<AuthenticatedUser>(["whoami"]);
+        return (
+          state?.status === "success" &&
+          !state.isInvalidated &&
+          state.data?.login === entry.write.login
+        );
+      },
+    })
+      .then(
         (answer) => {
           entry.held = false;
           if (current()) this.#landed(entry, answer);
           turn.settled.resolve(answer);
         },
         (error: unknown) => {
-          let refusal = error instanceof Error ? error : new Error(String(error));
+          const refusal = error instanceof Error ? error : new Error(String(error));
           const held = entry.held;
           entry.held = false;
           if (current()) {
-            // Asked before the refusal is read as a verdict or not: the write its kind makes in
-            // its place goes on as this one.
-            const fellBack = this.#fallBack(entry, refusal);
-            if (fellBack && !held) {
-              if (!stop.signal.aborted) return decided();
-              // The reader pressed Stop trying before the answer came: the write made in its
-              // place ends as they asked, stopped, with no verdict and nothing of it sent, as a
-              // write does whose answer after its Stop is none, and its Retry sends it under its
-              // own key.
-              refusal = new SendStoppedError();
-            }
             // A write a lapse held goes back in its line, to be made again under its key once
-            // its person signs in, the new key of the write made in its place included; one
-            // whose key Dispatch has forgotten meanwhile has no key to go under, so it is refused
-            // for the reader to Retry as a new write.
-            if (held && (fellBack || retriesUnderItsKey(refusal))) this.#rejoin(entry);
+            // its person signs in; one whose key Dispatch has forgotten meanwhile has no key to go
+            // under, so it is refused for the reader to Retry as a new write.
+            if (held && retriesUnderItsKey(refusal)) this.#rejoin(entry);
             else this.#refused(entry, refusal);
           }
           turn.settled.reject(refusal);
         }
-      );
-    void decided().finally(() => clearTimeout(deadline));
-  }
-
-  /** Puts in the place of `entry`'s write the one its kind makes after `refusal`
-   *  (`WriteKind.fallback`), and says whether there was one: its record, made from its own
-   *  request, under a new key nothing has gone out under, kept under that key in place of the old
-   *  one. It keeps its place in its line, where it stands, its press and its turn, and the key it
-   *  was pressed under (`Write.pressedKey`). */
-  #fallBack(entry: Entry, refusal: Error): boolean {
-    const made = kinds.get(entry.write.kind)?.fallback?.(entry.write.detail, refusal);
-    if (made === undefined) return false;
-    const { detail, request } = made;
-    this.#kept.forget(entry.write.key);
-    entry.attempt = (bounds) => api.send(request, bounds);
-    entry.request = request;
-    const key = newSendKey();
-    this.#update(entry, { ...entry.write, detail, key, retried: false, sent: false });
-    return true;
+      )
+      .finally(() => clearTimeout(deadline));
   }
 
   /** Stops `entry`'s trying for a lapsed session: one out ends after the attempt in flight, whose
@@ -1828,7 +1772,7 @@ export class Writes {
       entry.turn = undefined;
       this.#forget(entry);
       kinds.get(entry.write.kind)?.undone?.(this.#client, entry.write);
-      endNamedWrite(entry.write.pressedKey);
+      endNamedWrite(entry.write.key);
       this.#settleOut(entry, "discarded");
     }
     if (taken.length > 0) this.#publish(taken);
@@ -1903,12 +1847,7 @@ export class Writes {
       label: write.label,
       login: write.login,
       made: write.made,
-      // Where a build before this one shows it: a composer's write that build takes up in no
-      // composer is kept as one its Pending changes shows (`WriteKind.keptInIndicator`).
-      presentation:
-        write.presentation === "composer" && kind?.keptInIndicator?.(write.detail) === true
-          ? "indicator"
-          : write.presentation,
+      presentation: write.presentation,
       pressedAt: write.pressedAt,
       request: entry.request === null ? null : keptRequest(entry.request),
       sent: write.sent,
@@ -1947,7 +1886,7 @@ export class Writes {
    *  answer gets none, so its run ends with it (`endNamedWrite`), under the key it was pressed
    *  under. */
   #emit(outcome: WriteOutcome): void {
-    endNamedWrite(outcome.write.pressedKey);
+    endNamedWrite(outcome.write.key);
     for (const listener of this.#outcomes) listener(outcome);
   }
 

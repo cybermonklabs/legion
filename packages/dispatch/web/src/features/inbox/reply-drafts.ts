@@ -14,9 +14,8 @@ const EMPTY_REPLY_DRAFT: ReplyDraft = { text: "", writtenSettled: false };
 
 /**
  * Reply drafts, to their store (`draftStore`): the tab keeps each reply's own words as its
- * entry's text, as a store of text keeps them, and `writtenSettled` as a field of the entry
- * beside them. A build whose reply store keeps text alone reads the words of an entry this one
- * kept and leaves the field. Only that build keeps an entry with no field, and it draws a reply
+ * entry's text, and `writtenSettled` as a field of the entry beside them. An entry with no such
+ * field is one a build whose reply store kept text alone wrote, and that build draws a reply
  * composer only under a settled ask (`takesReply` in `AskThread.tsx`), so such an entry reads as
  * a reply written while the ask was settled. Only the text is compared, so a write that changes
  * no text is no write, and the `writtenSettled` a draft carries stays what the last write that

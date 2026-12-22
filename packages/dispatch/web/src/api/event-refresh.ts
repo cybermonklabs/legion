@@ -380,31 +380,28 @@ const DOCUMENT_ASK_LISTS_DECIDED_BY_DEFAULT: RefreshTarget = {
 };
 
 /** Every document's live text (`["artifact", id, "text"]`) that holds a copy of an ask on another
- *  document: an entry of its `asks` naming the source (`copied_from`), or, from a Dispatch of the
- *  release before, which sends no `asks`, a `copied_from` on an ask block's opening line. A
- *  project document's page reads a copy's source from that text (`liveAskOf`), since no route
- *  lists a project's asks, and an answer, a resolution or a reopening of the source changes no
- *  byte of the copy's document, so no event of that document refreshes it. Of any document, since
- *  the key names the document by id alone; a text that holds no copy is not read again. */
+ *  document: an entry of its `asks` naming the source (`copied_from`). A project document's page
+ *  reads a copy's source from that text (`liveAskOf`), since no route lists a project's asks, and
+ *  an answer, a resolution or a reopening of the source changes no byte of the copy's document, so
+ *  no event of that document refreshes it. Of any document, since the key names the document by id
+ *  alone; a text that holds no copy is not read again, nor is one with no `asks` member, which the
+ *  server leaves out only for a document that holds no ask block (textAsks in
+ *  packages/envoy/internal/dispatch/docs/ask_text.go), and so no copy. */
 const LIVE_TEXTS_RENDERING_COPIES: RefreshTarget = {
   queryKey: ["artifact"],
   when: (data, query) => {
     if (query.queryKey.length !== 3 || query.queryKey[2] !== "text") return false;
     if (typeof data !== "object" || data === null) return false;
-    if ("asks" in data && Array.isArray(data.asks)) {
-      return data.asks.some(
+    return (
+      "asks" in data &&
+      Array.isArray(data.asks) &&
+      data.asks.some(
         (entry: unknown) =>
           typeof entry === "object" &&
           entry !== null &&
           "copied_from" in entry &&
           typeof entry.copied_from === "string"
-      );
-    }
-    // kept for one release: release-before-text
-    return (
-      "markdown" in data &&
-      typeof data.markdown === "string" &&
-      data.markdown.includes("copied_from=")
+      )
     );
   },
 };
@@ -643,14 +640,20 @@ function documentAddressReads(document: string): RefreshTarget {
  * Every graph read whose answer holds the document `id`, whatever it is keyed by: a Referenced by
  * read (`referencesQuery`, `blockQuery`) whose node, or the other end of one of whose edges, is the
  * document or a block of it, and an issue's references read (the Artifacts tab's
- * `["issue", <key>, "references"]`) whose links, linked-from rows or members hold the document. The
- * document's node in each carries the delete's mark (`ReferencedBy` draws it on a row), and an edge
- * at one of its blocks is left out while it is deleted, so a delete and a restore change each such
- * answer. The match is on the answer, so a read that holds no data is not reached here, and nor
- * is a read whose only edge or row at the document was at one of its blocks, which the answer left
- * out while the document was deleted: the document's own reads are reached by their key
- * (`documentAddressReads`), an issue document's own issue's references read by its key, and on a
- * restore every graph read that can list such an edge or row (`RESTORED_GRAPH_READS`).
+ * `["issue", <key>, "references"]`) whose links, linked-from rows or members hold the document. A
+ * member alone holds it where the issue links to the address of a retired document that the
+ * pre-mortem conversion moved to a lens: the link's row is the document's issue, which a retired
+ * document's address resolves to while it is not deleted, and the member is the lens, with the
+ * document as its artifact (the server's refs.Closure, loadArtifactNodes and
+ * issueReferenceMembers); a delete gives the address back to the document, so it changes that
+ * row. The document's node in each carries the delete's mark (`ReferencedBy` draws it on a row),
+ * and an edge at one of its blocks is left out while it is deleted, so a delete and a restore
+ * change each such answer. The match is on the answer, so a read that holds no data is not
+ * reached here, and nor is a read whose only edge or row at the document was at one of its blocks,
+ * which the answer left out while the document was deleted: the document's own reads are reached
+ * by their key (`documentAddressReads`), an issue document's own issue's references read by its
+ * key, and on a restore every graph read that can list such an edge or row
+ * (`RESTORED_GRAPH_READS`).
  */
 function readsHoldingDocument(id: string): RefreshTarget[] {
   const isDocument = (node: Pick<GraphEdge["node"], "id" | "kind" | "parent">) =>

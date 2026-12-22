@@ -812,9 +812,8 @@ ${rewrites
         INSERT INTO user_sessions (login, generation) VALUES ${resetLogins
           .map((login) => `(${sqlLiteral(login)}, 0)`)
           .join(", ")};
-        -- The builds, as they were before a row retired one (retireTheServedBuild,
-        -- retireTheStoppedBuild): this is what puts them back after a row that never reached its
-        -- own finally.
+        -- The builds, as they were before a row retired one (retireTheServedBuild): this is what
+        -- puts them back after a row that never reached its own finally.
         ${restoreRetiredBuildsBlock}
         -- The reset's last line, one per reset that ended, which
         -- .github/scripts/dispatch-browser-shard-record.sh reads: it counts the server's own LOG

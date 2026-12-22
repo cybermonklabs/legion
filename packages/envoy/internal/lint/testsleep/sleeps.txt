@@ -32,7 +32,6 @@ cmd/dispatch/twobuild_messages_test.go 3
 cmd/dispatch/twobuild_nodes_test.go 1
 cmd/dispatch/twobuild_owner_lock_test.go 3
 cmd/dispatch/twobuild_previous_cli_test.go 3
-cmd/dispatch/twobuild_transition_test.go 4
 cmd/dispatch/write_cost_test.go 1
 internal/dispatch/api/access_log_test.go 1
 internal/dispatch/api/approval_carry_record_test.go 1

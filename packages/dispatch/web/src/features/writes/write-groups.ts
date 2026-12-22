@@ -6,8 +6,8 @@ const NO_WRITES: readonly Write[] = Object.freeze([]);
 
 /**
  * Which of the store's writes a reader reads (`Writes.picked`, `useWriteSelection`): every write;
- * the write of one id; the writes of one key (`Write.key`), of one key pressed under
- * (`Write.pressedKey`), of one subject, of one target's line or of one kind; every write past its
+ * the write of one id; the writes of one key (`Write.key`), of one subject, of one target's line
+ * or of one kind; every write past its
  * deadline (`late`); the writes their kind says go to one destination now
  * (`WriteKind.destination`); or the writes their kind names (`WriteKind.named`) by one name, or by
  * any name under one prefix. A prefix holds each name whose first elements hash as the prefix does
@@ -18,7 +18,6 @@ export type WritePick =
   | { readonly every: true }
   | { readonly id: number }
   | { readonly key: string }
-  | { readonly pressedKey: string }
   | { readonly subject: string }
   | { readonly target: string }
   | { readonly kind: string }
@@ -39,7 +38,6 @@ export type GroupPick = Exclude<WritePick, { readonly every: true }>;
 function groupOf(pick: GroupPick): string {
   if ("id" in pick) return `id:${pick.id}`;
   if ("key" in pick) return `key:${pick.key}`;
-  if ("pressedKey" in pick) return `pressed:${pick.pressedKey}`;
   if ("subject" in pick) return `subject:${pick.subject}`;
   if ("target" in pick) return `target:${pick.target}`;
   if ("kind" in pick) return `kind:${pick.kind}`;

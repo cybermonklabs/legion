@@ -342,9 +342,6 @@ describe("round-robin proxy", () => {
       { "X-Dispatch-E2E-Process": "c" },
       { Cookie: "dispatch-e2e-process=A" },
       { Cookie: "dispatch-e2e-process=b", "X-Dispatch-E2E-Process": "" },
-      { Cookie: "dispatch-e2e-page=c" },
-      // A pin of the other kind than the request's is refused too.
-      { Cookie: "dispatch-e2e-api=b; dispatch-e2e-page=" },
     ];
     for (const headers of refused) {
       const response = await get("/who", headers);
@@ -354,38 +351,6 @@ describe("round-robin proxy", () => {
       });
     }
     expect([...a.seen, ...b.seen]).toEqual([]);
-  });
-
-  test("a page pin and an API pin send a context's page to one process and the rest to the other", async () => {
-    const split = { Cookie: "dispatch-e2e-page=b; dispatch-e2e-api=a" };
-    // The page: a navigation, index.html and every asset.
-    expect(await answeredBy("/issues/CORE-1", { ...split, "Sec-Fetch-Mode": "navigate" })).toBe(
-      "b"
-    );
-    expect(await answeredBy("/index.html", split)).toBe("b");
-    expect(await answeredBy("/assets/index-abc.js", split)).toBe("b");
-    // Everything else: the API, sign-in (a navigation included), a websocket.
-    expect(await answeredBy("/api/v1/issues", split)).toBe("a");
-    expect(
-      await answeredBy("/auth/_dev/signin?login=alice", { ...split, "Sec-Fetch-Mode": "navigate" })
-    ).toBe("a");
-    expect(await answeredBy("/favicon.svg", split)).toBe("a");
-    const socket = openSocket(split);
-    expect(await socket.received(1)).toEqual(["opened on a"]);
-    socket.socket.close();
-    await socket.closed;
-    // A pin of the request's kind beats the context pin, which still pins the other kind; the
-    // header beats both.
-    const both = "dispatch-e2e-process=a; dispatch-e2e-page=b";
-    expect(await answeredBy("/assets/index-abc.js", { Cookie: both })).toBe("b");
-    expect(await answeredBy("/api/v1/issues", { Cookie: both })).toBe("a");
-    expect(await answeredBy("/api/v1/issues", { Cookie: "dispatch-e2e-api=b" })).toBe("b");
-    expect(
-      await answeredBy("/assets/index-abc.js", { ...split, "X-Dispatch-E2E-Process": "a" })
-    ).toBe("a");
-    // None of them took a turn.
-    expect(await answeredBy("/who")).toBe("a");
-    expect(await answeredBy("/who")).toBe("b");
   });
 
   test("a /_test/ request goes to both processes and answers A's, or a non-2xx of either", async () => {
@@ -643,22 +608,12 @@ describe("round-robin proxy", () => {
     expect((await Bun.fetch(`${origin}/_proxy/stopped/a`, { method: "POST" })).status).toBe(204);
     expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("b");
     expect(await answeredBy("/who", { Cookie: "dispatch-e2e-process=a" })).toBe("b");
-    expect(await answeredBy("/assets/index-1.js", { Cookie: "dispatch-e2e-page=a" })).toBe("b");
-    expect(await answeredBy("/api/v1/issues", { Cookie: "dispatch-e2e-api=a" })).toBe("b");
     expect(await answeredBy("/unpinned")).toBe("b");
     expect(a.seen).toEqual([]);
-    expect(b.seen.map((seen) => seen.path)).toEqual([
-      "/who",
-      "/who",
-      "/assets/index-1.js",
-      "/api/v1/issues",
-      "/unpinned",
-    ]);
+    expect(b.seen.map((seen) => seen.path)).toEqual(["/who", "/who", "/unpinned"]);
     expect(await proxyRequests()).toEqual([
       { id: expect.any(String), method: "GET", path: "/who", upstream: "b" },
       { id: expect.any(String), method: "GET", path: "/who", upstream: "b" },
-      { id: expect.any(String), method: "GET", path: "/assets/index-1.js", upstream: "b" },
-      { id: expect.any(String), method: "GET", path: "/api/v1/issues", upstream: "b" },
       { id: expect.any(String), method: "GET", path: "/unpinned", upstream: "b" },
     ]);
   });

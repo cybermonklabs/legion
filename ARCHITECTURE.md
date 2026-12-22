@@ -36,6 +36,7 @@ A measurement outranks any line here.
 - Make invalid input impossible to represent.
 
 - Change a contract so that the clients already deployed can still read it: no rollout updates both sides at once.
+  A browser page is the exception: an open page of an earlier build is owed safe degradation (it is told to reload, loses no write and overwrites no stored data it cannot read), not the old form.
 
 ## Components
 

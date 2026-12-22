@@ -494,10 +494,8 @@ step_admission() {
       [[ "$text" != *"kind: ${quoted_word} as const"* && "$text" != *"issueTabForRoute(route, undefined)).toBe(${quoted_word})"* ]] ||
         printf 'test material: the dispatch://KEY/decisions route' ;;
     packages/dispatch/web/src/features/issue/DecisionsPanel.test.tsx)
-      if [[ "$text" == *"DecisionsRead[${quoted_word}]"* ]]; then
-        printf 'test material: the old decisions member of the Decisions view'"'"'s read, kept for one release (compat-objects)'
       # The row reads the cache's state of the view's key, a call no key member names.
-      elif [[ "$bare" == "expect(queryClient.getQueryState([${quoted_word}, ${dq}CORE-1${dq}])?.fetchStatus).toBe(${dq}idle${dq})" ]]; then
+      if [[ "$bare" == "expect(queryClient.getQueryState([${quoted_word}, ${dq}CORE-1${dq}])?.fetchStatus).toBe(${dq}idle${dq})" ]]; then
         printf 'test material: the query key of the Decisions view'
       fi
       ;;

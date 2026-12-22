@@ -2243,9 +2243,7 @@ lets a later reader check a fact.
 
 Builds one Dispatch build from a commit of this repository into a directory, for the two-build
 test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild`), which runs it beside this tree
-on one Postgres and one NATS, and for the browser suite's cross-build run
-(`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
-the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
+on one Postgres and one NATS. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
 worktree or branch, and runs `bun install --frozen-lockfile --ignore-scripts`, the contracts'
 explicit `gen:go` and `build`, `bun run build:web`, the commit's own
 `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch`
@@ -2269,12 +2267,11 @@ of `HEAD` and `origin/main`. `DISPATCH_RELEASE_BASE`, when set, names another co
 of `origin/main`; `dispatch-build-prepare.sh` sets it to CI's pinned change base or to its own
 private main ref. `--commit HEAD` builds the current branch the same way.
 Without `--repo` or `--archive`, the script refuses a commit that is not an ancestor of `HEAD`.
-A full build also refuses a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
-can run as the earlier side: that release carries migration 0117, from which two builds share one
-database, and migration 20261111210103, after which every project it creates must name a default
-assignee (`internal/dispatch/store/README.md`), serves on a socket handed to it, which
-the browser harness holds for it, and knows the one dev sign-in cookie key that run gives both of
-its servers.
+A full build also refuses a commit older than the release `legion-envoy-v30.11.0`, the oldest
+build the two-build test or the browser harness can run as the earlier side. That release carries
+migration 0117, from which two builds share one database, and migration 20261111210103, after which
+every project it creates must name a default assignee (`internal/dispatch/store/README.md`).
+It also serves on a socket handed to it and supports the shared development sign-in cookie.
 `<dir>` must be absent or empty, or already hold a complete build of the same commit in the requested mode, which the script leaves as it is.
 A full build holds `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `dispatch` command, run as
 `bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from

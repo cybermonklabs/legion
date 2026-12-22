@@ -326,8 +326,7 @@ const PINS_KEY = "dispatch.agents.pinned:alice";
 //
 // One write at a time, in the order the key kept them: Dispatch stamps each pin as it arrives
 // and `pinned_at` is the order the rail draws. The key holds every id until the last of them
-// has landed, so nothing in between - a reload, a build rolled back - loses a pin that was
-// never written.
+// has landed, so a reload in between loses no pin that was never written.
 test("the shell writes the browser's old pins one at a time and forgets the key once they land", async () => {
   const planner = Promise.withResolvers<UserAgentState>();
   const putAgentState = answerAgentStates().mockImplementation(async (session) =>

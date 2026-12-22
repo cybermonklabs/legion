@@ -3,17 +3,14 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { api, createCommentRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type {
-  Artifact,
   CreateCommentInput,
   DecisionEntry,
   DecisionKeep,
   DisplayTree,
   IssueDecisions,
-  IssueDetails,
 } from "../../api/types";
 import { decisionBlockOf, ownTree } from "../issue/decision-text";
 import { ownWords } from "../issue/decision-words";
-import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
 import { DECISION_ACT_WORDS } from "./decision-card-words";
 import { storedReading } from "./stored-reading";
@@ -42,12 +39,6 @@ import { storedReading } from "./stored-reading";
  * every file under `features/decision-card/`, imports no file under `features/issue-page/` (R22).
  */
 
-/** The fields of the issue read a decision's document is found by, where the decisions read names
- *  none (`decisionDocumentId`): its key, its documents and which of them is its spec. */
-export type DecisionDocuments = Pick<IssueDetails, "key" | "primary_artifact_id"> & {
-  readonly artifacts?: readonly Pick<Artifact, "id" | "slug">[] | null;
-};
-
 /**
  * What `decision` says: the decisions read answers a decision's text as its one `decision` block
  * (`decisionread`'s words, the block rendered alone, the readings it closes with left out as
@@ -75,49 +66,22 @@ export function decisionContent(decision: Pick<DecisionEntry, "text" | "text_tre
 
 /**
  * The id of the document whose block `decision` is: the document the decisions read names for
- * it (`DecisionEntry.document`), the spec or another of the issue's documents, whether or not the
- * issue read has listed the issue's documents yet. A Change's anchor names the document it is
- * anchored in by that id (`Anchor.artifact_id`), and a Keep is written against it. Undefined for
- * an entry that names none and whose address names no block of the issue's documents: an ask on
- * the issue itself, an address of another issue. Undefined too for an entry that names none while
- * `issue` is undefined, where the caller's issue read has not answered.
+ * it (`DecisionEntry.document`), the spec or another of the issue's documents. A Change's anchor
+ * names the document it is anchored in by that id (`Anchor.artifact_id`), and a Keep is written
+ * against it. Undefined for an entry that names none: an ask on the issue itself, and an ask whose
+ * block its document no longer holds.
  */
-export function decisionDocumentId(
-  issue: DecisionDocuments | undefined,
-  decision: Pick<DecisionEntry, "document" | "ref">
-): string | undefined {
-  const named = decision.document?.artifact_id;
-  if (named !== undefined) return named;
-  // A decision a server of the release before answered names no document (`withEntries`): its
-  // address is its section's heading block, `artifact/<slug>#b-…` of the issue's document that
-  // held it, found among the issue's documents once the issue read lists them.
-  // kept for one release: compat-objects
-  if (issue === undefined) return undefined;
-  const route = parseNodeReference(decision.ref);
-  if (route === undefined || !("key" in route) || route.key !== issue.key) return undefined;
-  if (!("block" in route) || route.block === undefined) return undefined;
-  if (route.kind === "spec") {
-    return issue.artifacts?.find((artifact) => artifact.id === issue.primary_artifact_id)?.id;
-  }
-  if (route.kind !== "artifact") return undefined;
-  return issue.artifacts?.find((artifact) => artifact.slug === route.slug)?.id;
+export function decisionDocumentId(decision: Pick<DecisionEntry, "document">): string | undefined {
+  return decision.document?.artifact_id;
 }
 
 /**
  * The id of the block `decision` is: the block the read names its document by
  * (`DecisionEntry.document`), which a Keep is written against. Undefined for an entry that names
- * none and whose address names no block, an ask on the issue itself.
+ * none, as `decisionDocumentId` is.
  */
-export function decisionBlockId(
-  decision: Pick<DecisionEntry, "document" | "ref">
-): string | undefined {
-  if (decision.document !== null) return decision.document.block_id;
-  // A decision a server of the release before answered names no document (`withEntries`): its
-  // address is its section's heading block in the document that held it, and that block is the
-  // one a Keep is written against and a Change is placed by.
-  // kept for one release: compat-objects
-  const route = parseNodeReference(decision.ref);
-  return route !== undefined && "block" in route ? route.block?.id : undefined;
+export function decisionBlockId(decision: Pick<DecisionEntry, "document">): string | undefined {
+  return decision.document?.block_id;
 }
 
 /**
@@ -126,8 +90,9 @@ export function decisionBlockId(
  * text (`pmdoc.FindQuote`), never its markdown, so a list or a hard break quoted as markdown
  * would anchor on nothing. It is read from the decision's reading (`readingOf`), whose top-level
  * blocks are the blocks of the decision's own content: the tree Go read the decision's text into
- * (`DecisionEntry.text_tree`), and where the read carried none that holds blocks - a pod of the
- * build before during a rolling deploy - the reading of its stored text (`storedReading`).
+ * (`DecisionEntry.text_tree`), and where the read carried none that holds blocks - an empty text,
+ * which the server reads no tree of, a text whose tree it could not encode (`pmdoc.DisplayJSON`),
+ * or a `decision` block with nothing in it - the reading of its stored text (`storedReading`).
  * Undefined for a decision whose headings are all it holds. The Change draws this block's
  * plain-text projection (`issue-page/DecisionActions.tsx`), and anchors to its words
  * (`anchorQuote`).
@@ -202,7 +167,7 @@ export interface ChangeAnchor {
  * makes its display reading from.
  */
 export function changeAnchor(
-  decision: Pick<DecisionEntry, "document" | "ref" | "text" | "text_tree">,
+  decision: Pick<DecisionEntry, "document" | "text" | "text_tree">,
   document: DisplayTree | undefined
 ): ChangeAnchor | undefined {
   const quote = anchorQuote(decision);
@@ -230,7 +195,7 @@ export function changeAnchor(
  *  `changeAnchor` gives none it is `quote` alone, the words the Change quotes. */
 export function readChangeAnchor(
   queryClient: QueryClient,
-  decision: Pick<DecisionEntry, "document" | "ref" | "text" | "text_tree">,
+  decision: Pick<DecisionEntry, "document" | "text" | "text_tree">,
   documentId: string,
   quote: string
 ): Promise<ChangeAnchor> {

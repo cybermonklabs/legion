@@ -21,7 +21,7 @@ import { compareTimestamps } from "../../lib/timestamps";
 import type { ComposerOwner } from "../conversation/composer-model";
 import { rootOf } from "../conversation/conversation-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
-import { type DecisionDocuments, decisionDocumentId } from "../decision-card/change-anchor";
+import { decisionDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { useAsksTakenOut } from "../inbox/outstanding-answers";
@@ -89,9 +89,7 @@ export interface DecisionMarginItem {
   readonly decision: DecisionEntry;
   /** The artifact id of the document the decision is written in (`decisionDocumentId`), the
    *  record its text is, which a `#id` in that text names a question block of: the one the entry
-   *  names (`DecisionEntry.document`), or, for an entry of a server of the release before, which
-   *  names none, the issue's document its address names. Undefined for an entry that names no
-   *  document and whose document the issue read has not listed. */
+   *  names (`DecisionEntry.document`). Undefined for an entry that names no document. */
   readonly documentId: string | undefined;
   /** `decision:<node id>:<spec node id>`: the node that holds the entry, and the spec node it
    *  shaped, so two documents' decisions under one block id are two items. */
@@ -374,7 +372,6 @@ export function useMarginItems(
   {
     documentShown = false,
     held = NO_THREADS,
-    issue,
     issueClosed,
   }: {
     /** Whether the document whose margin this is has reported its layout: the issue page keeps
@@ -385,11 +382,6 @@ export function useMarginItems(
      *  in the list it was in, open or resolved, whoever resolves or reopens it meanwhile: moving
      *  it between them would remount its card, and the composer and what it holds with it. */
     readonly held?: ReadonlySet<string>;
-    /** The fields of the margin's issue read by which `decisionDocumentId` finds the document of
-     *  a decision the Decisions read names none for, as only a server of the release before
-     *  answers one; undefined until the read answers. */
-    // kept for one release: compat-objects
-    readonly issue?: DecisionDocuments;
     /** Whether the margin's issue is closed, from the issue read the margin already holds:
      *  undefined for a document, and while that read has not answered, when only the open asks
      *  anchored to the visible document are the issue's for certain. */
@@ -594,9 +586,7 @@ export function useMarginItems(
           nodes.set(link.to.id, blockId);
         }
       }
-      // `issue` finds the document of an entry a server of the release before names none for.
-      // kept for one release: compat-objects
-      const documentId = decisionDocumentId(issue, decision);
+      const documentId = decisionDocumentId(decision);
       return [...nodes]
         .filter(([, blockId]) => blockFilterId === undefined || blockId === blockFilterId)
         .map(([node, blockId]) => ({
@@ -617,7 +607,6 @@ export function useMarginItems(
     blockFilterId,
     blockPlacements,
     decisionsView.data,
-    issue,
     markPlacements,
     showsDecisions,
     specRefKey,

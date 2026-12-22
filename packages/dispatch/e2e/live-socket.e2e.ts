@@ -1055,8 +1055,6 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
   );
   const currentEntry = entryChunkOf(webDistOf("a"));
   expect(legacy.dist.entry).not.toBe(currentEntry);
-  const expectedEntrySha256 = legacy.dist.files.get(legacy.dist.entry);
-  expect(expectedEntrySha256, "the legacy dist lists its entry chunk hash").toBeTruthy();
 
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
@@ -1119,7 +1117,7 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
       // The browser ran unmodified HTML and entry chunk bytes from before build attribution.
       expect(await loadedModuleScripts(page)).toEqual([legacy.dist.entry]);
       expect(routed.navigationCount).toBe(1);
-      await expect.poll(() => loadedEntrySha256).toBe(expectedEntrySha256);
+      await expect.poll(() => loadedEntrySha256).toBe(legacy.dist.entrySha256);
 
       // Real HTTP 400 refusal observed directly over Chromium CDP (no 101, no 4002, no fake socket).
       await expect

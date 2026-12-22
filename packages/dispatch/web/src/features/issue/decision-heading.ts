@@ -23,9 +23,9 @@ export function decisionHeading(decision: HeadedDecision): string {
  * question as its text (`decisionread`), so its reading is the question's, and an entry whose
  * text is anything else carries none of its question. A decision is a `decision` block, and the
  * block of its own content that names it is the first that holds any words (`firstWordedBlock`,
- * the block `decisionName` names it by). `undefined` where the answer carried no reading - a pod
- * of the build before this one during a rolling deploy - and the heading is then parsed as every
- * view falls back to parsing.
+ * the block `decisionName` names it by). `undefined` where the answer carried no reading - a tree
+ * the server could not encode, which it leaves out (`pmdoc/display_json.go`'s
+ * `encodeDisplayTree`) - and the heading is then parsed as every view falls back to parsing.
  */
 export function decisionHeadingTree(decision: HeadedDecision): DisplayTree | undefined {
   if (decision.question !== null) {

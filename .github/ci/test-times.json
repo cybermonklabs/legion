@@ -1776,14 +1776,6 @@
       "uncached_seconds": 19.4,
       "uncached_runs": ["50592398535", "50601219288"]
     },
-    "//packages/dispatch:e2e_cross_build_first_rollout": {
-      "uncached_seconds": 100.1,
-      "uncached_runs": ["50592398535", "50601219288"]
-    },
-    "//packages/dispatch:e2e_cross_build_previous": {
-      "uncached_seconds": 145.8,
-      "uncached_runs": ["50592398535", "50601219288"]
-    },
     "//packages/dispatch:e2e_embedder": {
       "uncached_seconds": 20.3,
       "uncached_runs": ["50592398535", "50601219288"]
@@ -2138,10 +2130,6 @@
     },
     "//packages/envoy/cmd/dispatch:dispatch_test": {
       "uncached_seconds": 323.3,
-      "uncached_runs": ["50592398535", "50601219288"]
-    },
-    "//packages/envoy/cmd/dispatch:dispatch_twobuild_first_rollout_gate_test": {
-      "uncached_seconds": 350.4,
       "uncached_runs": ["50592398535", "50601219288"]
     },
     "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test": {

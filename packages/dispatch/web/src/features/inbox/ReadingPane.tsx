@@ -331,10 +331,10 @@ function ApprovalBody({
   const artifact = artifactQuery.data;
   const documents = useRequestDocuments(approval, artifact !== undefined);
   // The baseline the version is marked against, as the answer carried it: Go's reading where it
-  // sent one, and the stored text itself where it did not - a pod of the build before this one,
-  // or a version whose text is empty, for which the server builds no tree. The marks are drawn
-  // from whichever of the two arrived (`changeMarksAgainst`), so a rolling deploy leaves the
-  // approver reading an unmarked document for no longer than it takes to answer.
+  // sent one, and the stored text itself where it did not - a version whose text is empty, which
+  // the server builds no tree for, or one whose tree failed to encode, which the server leaves
+  // out (`pmdoc/display_json.go`'s `encodeDisplayTree`). The marks are drawn from whichever of the
+  // two arrived (`changeMarksAgainst`).
   const baselineText = isText(baselineQuery.data) ? baselineQuery.data : undefined;
   const changeBaseline =
     baselineText === undefined
@@ -391,8 +391,6 @@ function ApprovalBody({
    *  the question all the same. A version the column could not read, and a document it could
    *  not read, each hold no text and write nothing, which leaves the reader where they were. */
   const opened = isText(versionQuery.data) ? ask.id : undefined;
-  // One hold for each request, which is what `[ask.id]` is here for: the reader who moved this
-  // column has moved it for the request they moved it in, and the next request is placed.
   useEffect(() => {
     const column = scroller.current;
     if (column === null) {

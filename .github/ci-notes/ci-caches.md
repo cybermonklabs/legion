@@ -293,10 +293,8 @@ before every build that writes what it restores: it restores its newest entry, t
 listener, natsd and fixturebuckets as the envoy job does, starts the test binary of every
 package on x86_64 and builds every package on arm64, and saves. Its entry holds go-envoy's
 objects too, built in that job on its own entry: the pi-legion suite of the test-x86_64 legs
-builds the listener and the Dispatch server with the host go, and the browser lane's jobs that
-restore this family
-build commands of the same module. In one job with the envoy fill, this restore unpacked over that
-fill's build and needed the module cache made writable first.
+builds the listener and the Dispatch server with the host go. In one job with the envoy fill, this
+restore unpacked over that fill's build and needed the module cache made writable first.
 
 ## The go-envoy-race family
 
@@ -756,9 +754,8 @@ nothing skips its step. Both legs run on ubuntu-24.04-arm: gh and jq need nothin
 ## The two Dispatch builds
 
 The two-build targets that build an earlier Dispatch build from git history use it beside this
-tree: `dispatch_twobuild_newest_release_test` in the `test-x86_64` legs of ci.yaml, the browser
-cross-build and multiprocess targets of //packages/dispatch, and the two builders of
-//packages/envoy/scripts. The fill resolves `previous` and `first-rollout` through
+tree: `dispatch_twobuild_newest_release_test` in the `test-x86_64` legs of ci.yaml and the two
+builders of //packages/envoy/scripts. The fill resolves `previous` and `first-rollout` through
 `packages/envoy/scripts/dispatch-build-prepare.sh resolve`: the newest legion-envoy-v* release in
 main's history, and the `FIRST_ROLLOUT_COMMIT` line of `dispatch-build-pins.txt`.
 The legs restore those entries; a target with no matching entry builds the requested commit and

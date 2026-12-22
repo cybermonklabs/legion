@@ -26,9 +26,7 @@ const named: IssueReferenceSummary = {
   title: "Warm the cache",
 };
 
-/** One comment alice wrote, as a Dispatch from before `title_tree` sends it: the first line of
- *  its text, which holds a mark and a reference, and no tree of that line, so the page reads the
- *  line's own parse. */
+/** One comment alice wrote: the first line of its text, which holds a mark and a reference. */
 const node: PersonNode = {
   created_at: "2026-11-20T09:00:00Z",
   href: "/issues/CORE-1/comments/comment-1",
@@ -47,7 +45,7 @@ test("a node's line is drawn through the renderer, its marks drawn and a referen
     limit: 50,
     offset: 0,
     person: "alice",
-    rows: [node],
+    rows: [{ ...node, title_tree: displayTree(node.title) }],
     total: 1,
   });
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(named);

@@ -1,7 +1,7 @@
 """The check that each target taking :e2e_harness_data declares the specs it runs."""
 
 # The commands name a spec for Playwright by a filter on its path: the file name without
-# ".e2e.ts" ("cross-build.multiprocess") or with it ("e2e/visual.e2e.ts").
+# ".e2e.ts" ("concurrent-witness.multiprocess") or with it ("e2e/visual.e2e.ts").
 _SPEC_WORD_ENDINGS = [".multiprocess", ".bus", ".stub", ".e2e.ts"]
 
 # native.existing_rules() gives a list attribute as a list or a tuple, and a select() as neither.

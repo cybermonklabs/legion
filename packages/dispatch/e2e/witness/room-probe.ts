@@ -74,7 +74,7 @@ const PROBE_PAGE = new URL("/healthz", baseUrl).href;
 const envoyDirectory = fileURLToPath(new URL("../../../envoy", import.meta.url));
 
 /** The schema manifest of `process`'s build: B's own beside `DISPATCH_E2E_BINARY_B`, this tree's
- *  otherwise, as `e2e/cross-build.multiprocess.e2e.ts` reads it. */
+ *  otherwise. */
 export function manifestOf(process: DispatchProcess): BlockSchema {
   const path =
     process === "b" && binaryB !== undefined

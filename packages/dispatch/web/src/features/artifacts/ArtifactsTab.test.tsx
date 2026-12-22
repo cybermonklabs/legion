@@ -655,51 +655,6 @@ test("the filter rides in the address: absent until set, and found again after a
   }
 });
 
-// An answer without `links` and `linked_from`, as a Dispatch from before INFRA-4704 gives: the tab
-// draws its members as it always did, with their depth and the line for a walk cut at 8 hops.
-test("From an answer without links, References lists closure members with chip, via, and depth, names truncation, and renders an artifact source without an issue key, collapsed by default", async () => {
-  const referencedDocument: Artifact = {
-    ...artifact,
-    id: "artifact-notes",
-    issue_key: null,
-    kind: "doc",
-    name: "Design notes",
-    primary: false,
-    slug: "design-notes",
-  };
-  const { getIssueReferences, listArtifacts, view } = renderTab([artifact], {
-    members: [
-      {
-        artifact: referencedDocument,
-        depth: 1,
-        via: { id: "comment-1", kind: "comment" },
-      },
-    ],
-    truncated: true,
-  });
-
-  try {
-    const summary = await screen.findByText("References (1)");
-    const details = summary.closest("details");
-    expect(details).toBeInstanceOf(HTMLDetailsElement);
-    expect((details as HTMLDetailsElement).open).toBe(false);
-
-    const references = within(view.container).getByRole("region", { name: "References" });
-    expect(within(references).getByRole("link", { name: "Design notes" })).toHaveAttribute(
-      "href",
-      "/projects/CORE/documents/design-notes"
-    );
-    expect(references).toHaveTextContent("CORE");
-    expect(references).toHaveTextContent("via comment");
-    expect(references).toHaveTextContent("depth 1");
-    expect(references).toHaveTextContent("more references beyond 8 hops");
-  } finally {
-    view.unmount();
-    listArtifacts.mockRestore();
-    getIssueReferences.mockRestore();
-  }
-});
-
 // dispatch://INFRA-4704: from an answer with `links`, References lists each node the issue's own
 // content links to, one hop out, and Referenced by under it each node that links to the issue or
 // to its own content, one hop in. A node of both is drawn once, in References, marked as linking
@@ -846,7 +801,6 @@ test("References lists the issue's links and Referenced by the nodes that link t
       ["The parser lands on Friday.", `/issues/CORE-9/comments/${comment}`],
     ]);
     const [projectRow, bothRow, issueRow, commentRow] = referenceRows;
-    // A document's row names its owner, as a member's does.
     expect(projectRow).toHaveTextContent("CORE");
     expect(projectRow).toHaveTextContent("artifact · via comment");
     expect(bothRow).toHaveTextContent("CORE-7");
@@ -951,7 +905,7 @@ const addressedMessage = "ffffffff-0000-4000-8000-000000000008";
 const addressedName = "Decided in dispatch://CORE-2 on **Friday**.";
 
 /** An answer whose one row is OPS-1's `kind` `id`, `addressedComment` unless given, carrying
- *  `nameTree` as its `name_tree`, or none, as a Dispatch from before `name_tree` answers. */
+ *  `nameTree` as its `name_tree`, or no `name_tree` where it is undefined. */
 function addressedAnswer(
   nameTree: DisplayTree | undefined,
   kind: "ask" | "comment" | "message" = "comment",
@@ -1021,10 +975,11 @@ test("a references row reads an issue reference in its name as its key alone", a
   });
 });
 
-// A Dispatch from before `name_tree` sends a row's name with no tree: the tab reads the name's
-// parse on the page in its place, never the characters as written, so the address still reads as
-// its key alone.
-test("a references row with no name_tree reads its name's parse, an issue reference in it as its key alone", async () => {
+// Dispatch sends a row's name with no tree where the tree failed to encode (`pmdoc.DisplayJSONOf`
+// answers none and leaves the reader the markdown beside it): the tab reads the name's parse on
+// the page in its place, never the characters as written, so the address still reads as its key
+// alone.
+test("a references row sent with no name_tree reads its name's parse, an issue reference in it as its key alone", async () => {
   await withAddressedRow(addressedAnswer(undefined), (link) => {
     expect(link).toHaveAttribute("href", `/issues/OPS-1/comments/${addressedComment}`);
     expect(link.textContent).not.toContain("dispatch://");
@@ -1220,6 +1175,57 @@ test("a References row for a block of a deleted comment draws the deleted line a
   }
 });
 
+// An agent's artifact belongs to the session whose conversation holds it, its node's parent
+// (`refs/graph.go`'s `loadArtifactNodes`), so its row names that agent through `AgentName`, a link
+// to its live conversation, where a document of an issue or of a project names those.
+test("a References row for an agent's artifact names the agent whose conversation holds it", async () => {
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([
+      {
+        capabilities: [],
+        dir: "/w",
+        host: "host",
+        last_activity: null,
+        last_seen: 1,
+        machine_id: "host",
+        open_asks: 0,
+        roles: [],
+        session_id: "planner-session",
+        state: "live",
+        title: "Planner",
+      },
+    ])
+  );
+  const { drawnRow, getIssueReferences, listArtifacts, view } = renderReferenceRow("links", {
+    kinds: ["mentions"],
+    name: "shot.png",
+    node: graphNode({
+      id: "artifact-shot",
+      kind: "artifact",
+      parent: { id: "planner-session", kind: "session" },
+      project: "",
+      ref: "dispatch://agent/planner-session/artifact/shot-png",
+    }),
+    via: { id: "comment-1", kind: "comment" },
+  });
+
+  try {
+    const row = await drawnRow();
+    expect(within(row).getByRole("link", { hidden: true, name: "shot.png" })).toHaveAttribute(
+      "href",
+      "/agents/planner-session/artifacts/shot-png"
+    );
+    const owner = await within(row).findByRole("link", { hidden: true, name: "Planner" });
+    expect(owner).toHaveAttribute("href", "/agents/planner-session/live");
+    expect(row).toHaveTextContent("agent Planner · artifact · via comment");
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+    listAgentStates.mockRestore();
+  }
+});
+
 test("a references read cut at its bound says References unavailable with a Retry that reads again", async () => {
   const user = userEvent.setup();
   const refusal =
@@ -1241,54 +1247,6 @@ test("a references read cut at its bound says References unavailable with a Retr
     view.unmount();
     listArtifacts.mockRestore();
     getIssueReferences.mockRestore();
-  }
-});
-
-// A conversation's picture is owned by the agent whose conversation holds it: the References row
-// names that agent through `AgentName`, a link to its live conversation. The answer has no
-// `links`, as a Dispatch from before INFRA-4704 gives, so the row is a member's, with its depth.
-test("From an answer without links, References names the agent that owns a conversation's artifact", async () => {
-  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
-    statesOf([
-      {
-        capabilities: [],
-        dir: "/w",
-        host: "host",
-        last_activity: null,
-        last_seen: 1,
-        machine_id: "host",
-        open_asks: 0,
-        roles: [],
-        session_id: "planner-session",
-        state: "live",
-        title: "Planner",
-      },
-    ])
-  );
-  const picture: Artifact = {
-    ...artifact,
-    id: "artifact-shot",
-    issue_key: null,
-    name: "shot.png",
-    project: "",
-    session_id: "planner-session",
-    slug: "shot-png",
-  };
-  const { getIssueReferences, listArtifacts, view } = renderTab([artifact], {
-    members: [{ artifact: picture, depth: 1, via: { id: "comment-1", kind: "comment" } }],
-    truncated: false,
-  });
-
-  try {
-    const references = await screen.findByRole("region", { name: "References", hidden: true });
-    const owner = await within(references).findByRole("link", { hidden: true, name: "Planner" });
-    expect(owner).toHaveAttribute("href", "/agents/planner-session/live");
-    expect(references).toHaveTextContent("agent Planner · via comment · depth 1");
-  } finally {
-    view.unmount();
-    listArtifacts.mockRestore();
-    getIssueReferences.mockRestore();
-    listAgentStates.mockRestore();
   }
 });
 

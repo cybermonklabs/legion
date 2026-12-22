@@ -9,14 +9,9 @@
  *    both processes serve the proxy's origin as their dashboard origin (`DISPATCH_SERVER_URL`),
  *    which the dev sign-in host fence and the CSRF guard compare against.
  *  - A request carrying `X-Dispatch-E2E-Process: a|b` goes to that process; failing that, one
- *    carrying the cookie of its kind goes to the process it names: `dispatch-e2e-page=a|b` for a
- *    page request (a navigation outside `/api/`, `/auth/` and `/ws/`, `/index.html`, `/assets/*`)
- *    and `dispatch-e2e-api=a|b` for every other request (the API, its live socket and websockets,
- *    `/auth`), so a browser context runs one process's page against the other's server; failing
- *    that, one carrying the cookie `dispatch-e2e-process=a|b` does, which pins every request of a
- *    browser context, websocket upgrades included. The header wins. Any other value of any of
- *    them is refused (400), never read as no pin. A pinned request takes no turn from the
- *    alternation.
+ *    carrying the cookie `dispatch-e2e-process=a|b` does, which pins every request of a browser
+ *    context, websocket upgrades included. The header wins. Any other value of either is refused
+ *    (400), never read as no pin. A pinned request takes no turn from the alternation.
  *  - An HTTP request whose path contains `/_test/` (a `DISPATCH_TEST_HOOKS` route: close every
  *    live socket, quiesce every document) goes to both processes whatever its pin, since each
  *    holds its own connections and rooms, or to the remaining process alone while the other is
@@ -52,11 +47,9 @@ import type { RumEvent } from "@datadog/browser-rum-slim";
 
 import { harnessPorts } from "./harness-ports";
 import {
-  apiPinCookie,
   type DispatchProcess,
   dispatchProcesses,
   isDispatchProcess,
-  pagePinCookie,
   processPinCookie,
   processPinHeader,
   responseAttributionHeader,
@@ -172,22 +165,9 @@ function noProcessRunning(): Response {
   );
 }
 
-/** Whether `request` loads the page rather than talking to the server behind it: a navigation to
- *  an app route, `index.html`, or one of the build's `/assets/`. */
-function isPageRequest(request: Request, pathname: string): boolean {
-  if (/^\/(api|auth|ws)\//.test(pathname)) return false;
-  return (
-    pathname === "/index.html" ||
-    pathname.startsWith("/assets/") ||
-    request.headers.get("sec-fetch-mode") === "navigate"
-  );
-}
-
 /** The process `request` is pinned to, undefined when it names none, or the refusal of a pin
- *  that names no process: the header, else the cookie of the request's kind, else the context's
- *  cookie. Every pin cookie is read, so one of the other kind that names no process is refused
- *  too. */
-function pinOf(request: Request, pathname: string): DispatchProcess | undefined | Response {
+ *  that names no process: the header, else the context's cookie. */
+function pinOf(request: Request): DispatchProcess | undefined | Response {
   const refuse = (source: string, value: string) =>
     Response.json(
       {
@@ -198,21 +178,14 @@ function pinOf(request: Request, pathname: string): DispatchProcess | undefined 
     );
   const header = request.headers.get(processPinHeader);
   if (header !== null) return isDispatchProcess(header) ? header : refuse(processPinHeader, header);
-  const cookies = new Map<string, DispatchProcess>();
   for (const pair of (request.headers.get("cookie") ?? "").split(";")) {
     const separator = pair.indexOf("=");
     const name = separator === -1 ? "" : pair.slice(0, separator).trim();
-    if (![processPinCookie, pagePinCookie, apiPinCookie].includes(name) || cookies.has(name)) {
-      continue;
-    }
+    if (name !== processPinCookie) continue;
     const value = pair.slice(separator + 1).trim();
-    if (!isDispatchProcess(value)) return refuse(`cookie ${name}`, value);
-    cookies.set(name, value);
+    return isDispatchProcess(value) ? value : refuse(`cookie ${name}`, value);
   }
-  return (
-    cookies.get(isPageRequest(request, pathname) ? pagePinCookie : apiPinCookie) ??
-    cookies.get(processPinCookie)
-  );
+  return undefined;
 }
 
 function unreachable(upstream: DispatchProcess, code: string, why: string): Response {
@@ -432,7 +405,7 @@ const listener = Bun.serve<RoundRobinSocket>({
     const { pathname } = new URL(request.url);
     if (pathname.includes("/_proxy/")) return answerOwn(request, pathname);
     if (captureRum && pathname === "/api/v2/rum") return receiveRum(request);
-    const pin = pinOf(request, pathname);
+    const pin = pinOf(request);
     if (pin instanceof Response) return pin;
     const websocket = isWebSocketUpgrade(request);
     const headers = forwardedHeaders(request.headers, websocket);

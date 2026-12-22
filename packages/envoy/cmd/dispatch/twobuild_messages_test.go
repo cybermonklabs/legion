@@ -58,8 +58,8 @@ func settingsPollsAfter(p *dispatchProcess, cursor int, durable string) int {
 
 // previousBuildPollsSettings reports whether the previous build is a build before holds: its
 // server_processes row is at the defaults of the fleet columns (schema_version 0), which
-// legion-envoy-v30.21.0 is the first release to write (firstRolloutRelease). It first waits for
-// both builds' processes to be registered.
+// legion-envoy-v30.21.0 is the first release to write. It first waits for both builds' processes
+// to be registered.
 func previousBuildPollsSettings(t *testing.T, builds *twoBuilds) bool {
 	t.Helper()
 	ctx := testwait.Context(t)

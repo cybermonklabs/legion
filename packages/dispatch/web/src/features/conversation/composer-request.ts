@@ -54,8 +54,8 @@ export function composeRequest(
     draft,
     edit: edit === undefined ? undefined : editOf(edit, saveEdit, draft, followed, snapshot),
     // An edit goes by this build's trim rule for edits (`EDIT_TRIMS_BODY`): its record then keeps
-    // no mark of a send that goes as written (`HeldSends`, `asWritten`), and the build before
-    // makes it again from the record as the request its press made.
+    // no mark of a send that goes as written (`HeldSends`, `asWritten`), so a reload makes it
+    // again from the record as the request its press made.
     ...(edit === undefined ? {} : { trimsBody: EDIT_TRIMS_BODY }),
     kind,
     owner,

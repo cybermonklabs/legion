@@ -240,7 +240,9 @@ GRAPH = {
     "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test": {
         "kind": "sh_test",
         "tags": ["x86_64", "merge-group-excluded", "release-comparison"]},
-    "//packages/dispatch:e2e_cross_build_previous": {
+    # A release-comparison test that runs Playwright on the host: the leg prepares it as it
+    # prepares e2e_ask_card.
+    "//x:release_browser_test": {
         "kind": "sh_test",
         "tags": ["x86_64", "exclusive-if-local", "leg-prepare:dispatch-host", "release-comparison"],
         "data": [E2E_DATA]},
@@ -264,10 +266,11 @@ GRAPH = {
 }
 # The arm64 tests but //a:external_test, which a pull request leaves out and every other route adds.
 ARM = ["//.github/scripts:disk_watch_test", "//a:api_test", "//a:arm2_test", "//a:arm_test", "//b:wrapped_test"]
-X86 = ["//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous",
+X86 = ["//packages/dispatch:e2e_ask_card",
        "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test",
        "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
-       "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test", "//x:smoke_name_test", "//x:x86_test"]
+       "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test", "//x:release_browser_test",
+       "//x:smoke_name_test", "//x:x86_test"]
 # The x86_64 tests tagged merge-group-excluded, which a merge group and a manual full dispatch leave out.
 EXCLUDED = {"//packages/dispatch:e2e_ask_card", "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test"}
 BROWSER = ["//packages/dispatch:e2e_chromium_bus", "//packages/dispatch:e2e_full_shard_1"]
@@ -776,8 +779,8 @@ class Routes(unittest.TestCase):
     def test_release_selects_exactly_the_release_comparison_set(self):
         graph = Graph()
         self.assertEqual(graph.select("release", event="workflow_dispatch", ref="refs/tags/v1").returncode, 0, graph.stderr)
-        self.assertSelected(graph, [], ["//packages/dispatch:e2e_cross_build_previous",
-                                        "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test"], [])
+        self.assertSelected(graph, [], ["//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test",
+                                        "//x:release_browser_test"], [])
         wrong = dict(GRAPH)
         wrong["//a:arm_test"] = {"kind": "go_test", "tags": ["release-comparison"]}
         refused = Graph(wrong)
@@ -1685,9 +1688,9 @@ class Legs(unittest.TestCase):
                 labels = set(entry["labels"])
                 self.assertEqual(entry["bun_checkout"], bool(labels & {"//a:api_test", "//b:wrapped_test"}), entry)
                 self.assertEqual(entry["playwright"], bool(labels & set(BROWSER + [
-                    "//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous"])), entry)
+                    "//packages/dispatch:e2e_ask_card", "//x:release_browser_test"])), entry)
                 self.assertEqual(entry["dispatch_host"], bool(labels & {
-                    "//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous"}), entry)
+                    "//packages/dispatch:e2e_ask_card", "//x:release_browser_test"}), entry)
                 self.assertFalse(entry["docs_chromium"], entry)
                 self.assertEqual(entry["machine_watch"], "//.github/scripts:disk_watch_test" in labels, entry)
                 self.assertEqual(entry["daily"], [label for label in entry["labels"]
@@ -1719,10 +1722,11 @@ class Legs(unittest.TestCase):
 
     def test_dispatch_build_cache_follows_only_selected_rules_declared_inheritance(self):
         cache = "DISPATCH_BUILD_CACHE"
-        consumers = ["//packages/dispatch:e2e_multiprocess",
-                     "//packages/dispatch:e2e_cross_build_previous",
+        consumers = ["//packages/envoy/scripts:dispatch_previous_build",
+                     "//packages/envoy/scripts:dispatch_first_rollout_build",
                      "//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test"]
         nonconsumers = ["//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test",
+                        "//packages/envoy/cmd/dispatch:dispatch_basebuild_test",
                         "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test"]
         fixture = {label: {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": [cache]}
                    for label in consumers}

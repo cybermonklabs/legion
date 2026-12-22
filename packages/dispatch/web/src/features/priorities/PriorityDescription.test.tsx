@@ -719,45 +719,26 @@ test("a writer's editor takes in, as its markdown, a description the server's pa
   expect(onSave.mock.calls).toEqual([[PLAN_WRITTEN, PLAN]]);
 });
 
-test("an answer that says nothing of its reading, a pod's of the build before this one, fills a writer's editor from the markdown and a reader's who may not write from the tree", async () => {
-  // The reading is one that fell back, which such a pod sends with no word on it.
-  const writer = described(PLAN, true, PLAN_AS_TEXT);
-  const { box, handle } = await writer.editor();
-  expect(box.getAttribute("contenteditable")).toBe("true");
-  expect(writer.imports).toEqual([PLAN.length]);
-  expect(within(box).getByRole("heading", { name: "Why" })).toBeDefined();
-  expect(writer.scope.queryByText(NOT_MARKDOWN)).toBeNull();
-  handle.view.focus();
-  writeAtEnd(handle, " Done.");
-  act(() => handle.view.dom.blur());
-  expect(writer.onSave.mock.calls).toEqual([[PLAN_WRITTEN, PLAN]]);
-  writer.view.unmount();
-
-  const reader = described(PLAN, false, PLAN_AS_TEXT);
-  const { box: read } = await reader.editor();
-  expect(read.getAttribute("contenteditable")).toBe("false");
-  expect(reader.imports).toEqual([]);
-  expect(within(read).queryByRole("heading")).toBeNull();
-  expect(read.textContent).toContain("# Why");
-  expect(reader.scope.queryByText(NOT_MARKDOWN)).toBeNull();
-});
-
-test("an editor drawn from the reading of a text the server said it cannot read as markdown takes the text in as markdown once an answer that says nothing of it lets the writer write, so no keystroke writes the reading", async () => {
-  const { editor, imports, onSave, rerender, scope } = described(PLAN, true, PLAN_AS_TEXT, false);
+// The server sends `description_tree_exact` beside every tree it sends. A tree that comes with no
+// word on it is drawn as one the server's parser does not take whole: read-only for a writer too,
+// with the line that says why, and nothing is taken in as markdown or written from it.
+test("a writer's editor draws a tree that comes with no word on whether the server's parser takes it whole read-only, and takes in and writes nothing from it", async () => {
+  const { editor, imports, onSave, view } = described(PLAN, true, PLAN_AS_TEXT);
   const { box, handle } = await editor();
-  expect(box.getAttribute("contenteditable")).toBe("false");
+  drawsReading(box, PLAN);
+  expect(box.getAttribute("aria-readonly")).toBe("true");
   expect(imports).toEqual([]);
-  // A pod of the build before this one answers the same text and reading during a rolling
-  // deploy, and says nothing of the reading.
-  rerender(PLAN, true, PLAN_AS_TEXT, undefined);
-  await waitFor(() => expect(box.getAttribute("contenteditable")).toBe("true"));
-  expect(imports).toEqual([PLAN.length]);
-  expect(within(box).getByRole("heading", { name: "Why" })).toBeDefined();
-  expect(scope.queryByText(NOT_MARKDOWN)).toBeNull();
-  handle.view.focus();
-  writeAtEnd(handle, " Done.");
-  act(() => handle.view.dom.blur());
-  expect(onSave.mock.calls).toEqual([[PLAN_WRITTEN, PLAN]]);
+  // A change that reaches the editor's document, the typing at rest, the page going and the
+  // editor closing write nothing.
+  await onFakeClock(async () => {
+    writeAtEnd(handle, " Done.");
+    await jump(SAVE_AFTER_MS);
+  });
+  act(() => {
+    window.dispatchEvent(new Event("pagehide"));
+  });
+  view.unmount();
+  expect(onSave).not.toHaveBeenCalled();
 });
 
 test("a description the reader has just written is drawn from its own text, never from the tree of the stored one", async () => {
@@ -1047,7 +1028,7 @@ test("a description is drawn from the tree the priorities read sends", async () 
   const tree = displayTree("Ship the **daemon** first.");
   const parses = countEngineParses();
   try {
-    const { editor, imports } = described("Ship the **daemon**.", false, tree);
+    const { editor, imports } = described("Ship the **daemon**.", false, tree, true);
     const { box } = await editor();
     expect(box.textContent).toBe("Ship the daemon first.");
     expect(box.querySelector("strong")?.textContent).toBe("daemon");
@@ -1070,4 +1051,14 @@ test("a writer's editor hosts the reference picker under the description's row o
   const reader = described("Speedruns run again.", false);
   await reader.editor();
   expect(reader.pickers).toEqual([]);
+});
+
+test("an editor drawn from the server's reading for a reader who may not write takes the same text in as markdown once they may write", async () => {
+  const tree = displayTree(PLAN);
+  const { editor, imports, rerender } = described(PLAN, false, tree, true);
+  const { box } = await editor();
+  expect(imports).toEqual([]);
+  rerender(PLAN, true, tree, true);
+  expect(imports).toEqual([PLAN.length]);
+  expect(within(box).getByRole("heading", { name: "Why" })).toBeDefined();
 });

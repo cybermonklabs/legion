@@ -1,8 +1,8 @@
 import type { BrowserContext, Page } from "@playwright/test";
 
-/** Serves every `/api/v1/` answer of `target` with its display trees taken out, which is what a
- *  pod of the build before this one answers while a deploy rolls: the page then holds each
- *  stored text's markdown alone and parses it itself (`MarkdownBody`'s fallback). The rename
+/** Serves every `/api/v1/` answer of `target` with its display trees taken out, as the server
+ *  answers a text whose tree it could not encode: the page then holds each stored text's
+ *  markdown alone and parses it itself (`MarkdownBody`'s fallback). The rename
  *  keeps each member rather than deleting it, so an answer's shape is otherwise untouched and
  *  only the name a reader looks for is gone.
  *

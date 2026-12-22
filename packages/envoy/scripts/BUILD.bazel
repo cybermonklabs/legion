@@ -997,8 +997,8 @@ exports_files(
 # (dispatch-build-prepare.sh, the previous or the first-rollout build): the script, the build script
 # it runs, and the pins file, which .github/workflows/ci-caches.yaml's dispatch-builds fill reads too
 # (dispatch-build-prepare.sh resolve). The newest-release scenario of
-# //packages/envoy/cmd/dispatch (dispatch_build_test, defs.bzl), the cross-build pair and the
-# multiprocess target of //packages/dispatch, and the two builders below run it from the checkout.
+# //packages/envoy/cmd/dispatch (dispatch_build_test, defs.bzl) and the two builders below run it
+# from the checkout.
 filegroup(
     name = "dispatch_build_prepare",
     srcs = [
@@ -1008,7 +1008,6 @@ filegroup(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
-        "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
     ],
 )
@@ -1029,9 +1028,9 @@ sh_binary(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
-# The two builders of the earlier releases the two-build tests read: the previous build and the
-# first-rollout build, each from git history (no-sandbox, and no-cache, since its input is a commit,
-# not a file). Each runs dispatch-build-prepare.sh's builder step from the checkout. Where the
+# The two builders of the earlier releases the two-build tests read: the previous build, and the
+# protocol-0 first-rollout build; each from git history (no-sandbox, and no-cache, since its input is a
+# commit, not a file). Each runs dispatch-build-prepare.sh's builder step from the checkout. Where the
 # build's output variable is set (DISPATCH_PREVIOUS_BUILD, DISPATCH_FIRST_ROLLOUT_BUILD), it builds
 # the commit the caller names (PREVIOUS_COMMIT, FIRST_ROLLOUT_COMMIT) into that directory, which
 # a cache restore may already hold whole. Where it is unset, as in a test leg, the builder resolves
@@ -1041,8 +1040,7 @@ sh_binary(
 # the scripts and the pins: the commits they build are older than the checkout, and the build reads
 # their trees out of git history, not the checkout's files. release-comparison: the release route's
 # population (a two-builds-previous dispatch). merge-group-excluded: nothing reads what they
-# prepare, and the browser cross-build pair of //packages/dispatch runs the same preparation in the
-# merge group, so the scheduled run and the release route run them.
+# prepare; the scheduled run and the release route run them.
 # resources:memory: each build's own, beside it in the list below.
 [
     step_test(

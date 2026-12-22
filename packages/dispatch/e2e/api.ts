@@ -646,8 +646,8 @@ export function getInbox(options: ApiOptions = {}) {
   return get("/api/v1/inbox", {}, options);
 }
 
-/** `GET /api/v1/search`: the palette's own read, so a row's `href` here is the path a reader
- *  lands on by clicking that hit. */
+/** `GET /api/v1/search`, which the same handler answers as the palette's `/api/v1/search/results`,
+ *  so a row's `href` here is the path a reader lands on by clicking that hit. */
 export function search(query: string, options: ApiOptions = {}) {
   return get("/api/v1/search", { query: { q: query } }, options);
 }

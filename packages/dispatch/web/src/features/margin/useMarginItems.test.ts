@@ -24,8 +24,6 @@ import type {
   IssueAskRow,
   IssueDecisions,
 } from "../../api/types";
-import type { DecisionDocuments } from "../decision-card/change-anchor";
-import type { DecisionsRead } from "../issue/decision-entries";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import {
@@ -1316,7 +1314,7 @@ test("an open and a declined ask are no decision beside the spec, and an answere
   }
 });
 
-function DecisionItems({ document, issue }: { document: Artifact; issue?: DecisionDocuments }) {
+function DecisionItems({ document }: { document: Artifact }) {
   const { decisions, items } = useMarginItems(
     { key: "CORE-1", kind: "issue" },
     "comments",
@@ -1327,7 +1325,7 @@ function DecisionItems({ document, issue }: { document: Artifact; issue?: Decisi
       ["p-a", { pos: 12, top: 72 }],
     ]),
     undefined,
-    { documentShown: true, issue }
+    { documentShown: true }
   );
   return createElement(
     "output",
@@ -1344,7 +1342,7 @@ function DecisionItems({ document, issue }: { document: Artifact; issue?: Decisi
   );
 }
 
-function renderDecisionItems(document: Artifact, issue?: DecisionDocuments) {
+function renderDecisionItems(document: Artifact) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -1358,7 +1356,7 @@ function renderDecisionItems(document: Artifact, issue?: DecisionDocuments) {
       createElement(
         QueryClientProvider,
         { client: queryClient },
-        createElement(DecisionItems, { document, issue })
+        createElement(DecisionItems, { document })
       )
     )
   );
@@ -1404,69 +1402,6 @@ test("an issue document that is not its spec reads no decisions and shows none",
       })
     );
     expect(getIssueDecisions).not.toHaveBeenCalled();
-  } finally {
-    view.unmount();
-    getIssueDecisions.mockRestore();
-  }
-});
-
-// A server of the release before answers the Decisions read with no `entries`: its decisions are
-// the sections of the issue's decisions document, an agent's or, where a section cites an ask, a
-// person's, each with the links it shaped. During a roll a page of this build can reach one, and
-// the margin still draws each beside the spec blocks it links, as it draws an entry. Such an entry
-// names no document, so its card's text resolves against the issue's document its address names,
-// found among the documents the issue read lists, as every other view finds it.
-test("a Decisions read of the release before, with no entries, still draws its decisions beside the spec", async () => {
-  const section = (
-    block: string,
-    to: string,
-    kind: string,
-    { replaced = false, unsure = false } = {}
-  ) => ({
-    asks: kind === "person" ? ["ask-1"] : [],
-    block_id: block,
-    changed_at: "2026-10-02T00:00:00Z",
-    changed_version: 2,
-    heading: `Decision ${block}`,
-    kept: null,
-    kind,
-    links: [decisionLink(block, to)],
-    ref: `dispatch://CORE-1/artifact/decisions-md#b-${block}`,
-    replaced,
-    text: `## Decision ${block}\n\nWe decided.`,
-    text_sha256: `sum-${block}`,
-    unsure,
-    waiting_review: kind === "agent" && !replaced,
-  });
-  const before: DecisionsRead = {
-    decisions: [
-      section("h-agent", "p-a", "agent"),
-      section("h-person", "p-b", "person", { unsure: true }),
-      section("h-replaced", "p-a", "agent", { replaced: true }),
-    ],
-    document: "dispatch://CORE-1/artifact/decisions-md",
-    open_questions: [],
-  };
-  const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue(
-    before as IssueDecisions
-  );
-  const view = renderDecisionItems(artifact, {
-    artifacts: [artifact, { id: "decisions-md-id", slug: "decisions-md" }],
-    key: "CORE-1",
-    primary_artifact_id: artifact.id,
-  });
-  try {
-    const agent = "dispatch://CORE-1/artifact/decisions-md#b-h-agent";
-    const person = "dispatch://CORE-1/artifact/decisions-md#b-h-person";
-    await waitFor(() =>
-      expect(JSON.parse(screen.getByLabelText("Margin decisions").textContent ?? "")).toEqual({
-        decisions: [
-          ["p-b", person, true, "decisions-md-id"],
-          ["p-a", agent, false, "decisions-md-id"],
-        ],
-        items: [`decision:${person}:CORE-1/spec#p-b`, `decision:${agent}:CORE-1/spec#p-a`],
-      })
-    );
   } finally {
     view.unmount();
     getIssueDecisions.mockRestore();

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The plan reviewer's check of safe changes says that an open browser page of an earlier build is
+  owed only safe degradation when a contract changes: it is told to reload, loses no write and
+  overwrites no stored data it cannot read, as the planner's own line says.
+time: 2026-12-17T10:15:03.506612034Z
+custom:
+    Issue: INFRA-9171

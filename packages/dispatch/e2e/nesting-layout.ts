@@ -57,8 +57,8 @@ import {
   type TestInfo,
   test,
 } from "./test";
-import { type Dist, distCommit, readDist } from "./two-builds-pair";
 import { asUser } from "./users";
+import { type Dist, distCommit, readDist } from "./web-dist";
 
 /** The window the deep rows draw at, and the two the shallow rows draw at. */
 export const WINDOW = { height: 720, width: 1280 } as const;

@@ -52,8 +52,9 @@ function renderVersionView({
   highlight: { by: string; id: string; quote: string } | undefined;
   markdown: string;
   /** The server's reading of `markdown`, when a row needs the one it built itself; the page's
-   *  own reading of that text otherwise, and `null` for an answer that carries no reading at
-   *  all, which is what a pod of the build before this one sends. */
+   *  own reading of that text otherwise; and none, for an empty text, which the server builds no
+   *  tree for (`text_trees.go`), or `null`, for a text whose tree failed to encode, which the
+   *  server leaves out (`pmdoc/display_json.go`'s `encodeDisplayTree`). */
   markdownTree?: DisplayTree | null;
   /** The answer `/auth/whoami` holds before the first render; `null` leaves the key unset, for a
    *  row where the person arrives after the version's text. */
@@ -74,7 +75,8 @@ function renderVersionView({
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
     markdown,
-    markdown_tree: markdownTree === null ? undefined : (markdownTree ?? treeOf(markdown)),
+    markdown_tree:
+      markdownTree === null || markdown === "" ? undefined : (markdownTree ?? treeOf(markdown)),
     named: false,
     number: 1,
     summary: null,
@@ -336,11 +338,27 @@ test("VersionView shows what refused the version instead of an empty document", 
   }
 });
 
-// A pod of the build before this one answers a version with its markdown and no reading, for as
-// long as a rollout takes. The version is a stored text like every other, so it is drawn by
-// parsing that markdown rather than refused: a reader who is told the version could not be
-// loaded has lost a document the answer carried.
-test("VersionView draws a version whose answer carried no reading from its markdown", async () => {
+// The server builds no reading of an empty text (`text_trees.go`), so a version that holds no
+// text arrives with its markdown alone. It is drawn from that markdown, as the empty document it
+// is, rather than refused as a version that could not be loaded.
+test("VersionView draws a version whose text is empty from its markdown", async () => {
+  const { editors, view } = renderVersionView({ highlight: undefined, markdown: "" });
+
+  try {
+    await waitFor(() => expect(editors[0]?.markdown).toBe(""));
+    expect(editors[0]?.documentJSON).toBeUndefined();
+    expect(within(view.container).queryByText("Could not load this document version.")).toBeNull();
+    expect(within(view.container).getByRole("heading").textContent).toMatch(/^Version 1 · /);
+  } finally {
+    view.unmount();
+  }
+});
+
+// The server leaves out a tree it could not encode, and its reader falls back to the markdown
+// beside it (`pmdoc/display_json.go`'s `encodeDisplayTree`). The version is a stored text like
+// every other, so it is drawn by parsing that markdown rather than refused: a reader who is told
+// the version could not be loaded has lost a document the answer carried.
+test("VersionView draws a version whose tree failed to encode from its markdown", async () => {
   const markdown = "The plan **ships** behind a canary.";
   const { editors, view } = renderVersionView({
     highlight: undefined,
@@ -363,7 +381,7 @@ test("VersionView draws a version whose answer carried no reading from its markd
 // in the editor's own reading of the markdown the view has just drawn. Telling that reader the
 // range is gone, with the quote right there in the text, is the one reading this view must not
 // make.
-test("VersionView marks the highlighted quote of a version drawn from its markdown", async () => {
+test("VersionView marks the highlighted quote of a version whose tree failed to encode", async () => {
   const markdown = "# Plan\n\nThe plan ships behind a canary today.\n";
   const { editors, view } = renderVersionView({
     createEditor: (inner) => async (root, options) => {
@@ -545,8 +563,8 @@ test("VersionView draws the version's tree and parses nothing, on either engine"
 // whose own plugin draws the task form's comment as nothing (`@legion/proof-editor`'s
 // `task-form-comment-plugin.ts`, held by its `tests/task-form-comment.test.ts`). So the view
 // hands that editor the version's tree whole: the comment, the task's box and its block stay in
-// the tree, never a copy with the comment cut out of it, and a version with no reading hands the
-// editor its markdown byte for byte.
+// the tree, never a copy with the comment cut out of it, and a version whose tree failed to
+// encode hands the editor its markdown byte for byte.
 for (const { checked, name } of FORMS) {
   test(`VersionView hands its read-only editor the version's tree of ${name} whole, the comment, the ${checked ? "ticked" : "unticked"} box and the block kept`, async () => {
     const tree = formTree(name);
@@ -571,7 +589,7 @@ for (const { checked, name } of FORMS) {
     }
   });
 
-  test(`VersionView hands a version of ${name} with no reading its markdown, comment and all`, async () => {
+  test(`VersionView hands a version of ${name} whose tree failed to encode its markdown, comment and all`, async () => {
     const { markdown } = fixture(name);
     const { editors, view } = renderVersionView({
       highlight: undefined,

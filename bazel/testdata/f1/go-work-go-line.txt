@@ -716,8 +716,6 @@
 //packages/daemon:worker_image
 //packages/dispatch:e2e_chromium_alone
 //packages/dispatch:e2e_chromium_bus
-//packages/dispatch:e2e_cross_build_first_rollout
-//packages/dispatch:e2e_cross_build_previous
 //packages/dispatch:e2e_data
 //packages/dispatch:e2e_embedder
 //packages/dispatch:e2e_firefox_alone
