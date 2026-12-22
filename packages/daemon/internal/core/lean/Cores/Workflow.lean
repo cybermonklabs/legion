@@ -259,6 +259,7 @@ import Cores.Workflow.Faults.RoundCloseRouted
 import Cores.Workflow.Faults.ApprovalUnbound
 import Cores.Workflow.Faults.SettleBindsTaskPull
 import Cores.Workflow.Faults.RerunRunMarked
+import Cores.Workflow.Faults.RecordedResetsApprovedHead
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

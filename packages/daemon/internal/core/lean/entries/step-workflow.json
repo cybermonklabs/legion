@@ -226,7 +226,8 @@
       "Cores.Workflow.Faults.LinkedRejectionWordsDropped",
       "Cores.Workflow.Faults.RoundOpenRouted",
       "Cores.Workflow.Faults.RoundCloseRouted",
-      "Cores.Workflow.Faults.RerunRunMarked"
+      "Cores.Workflow.Faults.RerunRunMarked",
+      "Cores.Workflow.Faults.RecordedResetsApprovedHead"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -2494,6 +2495,11 @@
       "name": "Workflow.PullRequestRules.covers_new_work_resets",
       "module": "Cores.Workflow.PullRequestRules",
       "test": "TestLean_PullRequestRules_covers_new_work_resets"
+    },
+    {
+      "name": "Workflow.PullRequestRules.covers_return_to_approved_head",
+      "module": "Cores.Workflow.PullRequestRules",
+      "test": "TestLean_PullRequestRules_covers_return_to_approved_head"
     },
     {
       "name": "Workflow.PullRequestRules.covers_keeps_approval",
@@ -11614,6 +11620,26 @@
       "name": "Workflow.Faults.RerunRunMarked.control_here",
       "module": "Cores.Workflow.Faults.RerunRunMarked",
       "test": "TestLean_Faults_RerunRunMarked_control_here"
+    },
+    {
+      "name": "Workflow.Faults.RecordedResetsApprovedHead.fires",
+      "module": "Cores.Workflow.Faults.RecordedResetsApprovedHead",
+      "test": "TestLean_Faults_RecordedResetsApprovedHead_fires"
+    },
+    {
+      "name": "Workflow.Faults.RecordedResetsApprovedHead.refutes",
+      "module": "Cores.Workflow.Faults.RecordedResetsApprovedHead",
+      "test": "TestLean_Faults_RecordedResetsApprovedHead_refutes"
+    },
+    {
+      "name": "Workflow.Faults.RecordedResetsApprovedHead.control",
+      "module": "Cores.Workflow.Faults.RecordedResetsApprovedHead",
+      "test": "TestLean_Faults_RecordedResetsApprovedHead_control"
+    },
+    {
+      "name": "Workflow.Faults.RecordedResetsApprovedHead.control_here",
+      "module": "Cores.Workflow.Faults.RecordedResetsApprovedHead",
+      "test": "TestLean_Faults_RecordedResetsApprovedHead_control_here"
     }
   ],
   "faults": [
@@ -14727,6 +14753,16 @@
       "test": "TestLean_Faults_ResetKeepsApprovedHead_refutes_gate",
       "valid": "Workflow.Faults.ResetKeepsApprovedHead.control_gate",
       "valid_test": "TestLean_Faults_ResetKeepsApprovedHead_control_gate"
+    },
+    {
+      "id": "recorded-resets-approved-head",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RecordedResetsApprovedHead",
+      "refutes": "Workflow.Faults.RecordedResetsApprovedHead.RecordedIsGatePull",
+      "witness": "Workflow.Faults.RecordedResetsApprovedHead.refutes",
+      "test": "TestLean_Faults_RecordedResetsApprovedHead_refutes",
+      "valid": "Workflow.Faults.RecordedResetsApprovedHead.control",
+      "valid_test": "TestLean_Faults_RecordedResetsApprovedHead_control"
     }
   ]
 }

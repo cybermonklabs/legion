@@ -115,9 +115,12 @@ def Reads (pr : PullRequest) : Prop := pr.approval.yes = true
 
 /-- doc.go lines 717-718, with R13's approval (spec v117; R27: "A forward merge of main (R13) is no change of the
 task's work ... and no testing or review round starts again for it"): an approval of `head` stands where `head` is the
-pull request's head, or on the task's own pull request (`own`) its approval reads yes, and no code is on its way. -/
+pull request's head, or on the task's own pull request (`own`) its approval reads yes at that very head, and no code
+is on its way. Since S3's Go c2101c3a the own arm names the approved head (`core/workflow/review.go:287-290`:
+`reviewed == pr.Approval.Head`): a forward merge keeps the round's approval of its own reviewed head, never another
+review's. -/
 def Stands (pr : PullRequest) (own : Bool) (head : String) : Prop :=
-  head ≠ "" ∧ (head = pr.head ∨ own = true ∧ Reads pr) ∧ ¬ CodeOnItsWay pr
+  head ≠ "" ∧ (head = pr.head ∨ own = true ∧ Reads pr ∧ head = pr.approval.head) ∧ ¬ CodeOnItsWay pr
 
 instance (pr : PullRequest) (own : Bool) (head : String) : Decidable (Stands pr own head) := by
   unfold Stands Reads; infer_instance

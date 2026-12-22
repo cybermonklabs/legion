@@ -488,3 +488,25 @@ func TestLean_Faults_SettleBindsTaskPull_control(t *testing.T) {
 func TestLean_Faults_SettleBindsTaskPull_control_here(t *testing.T) {
 	c2101SettleBindsTaskPull.Check(t, "Workflow.Faults.SettleBindsTaskPull.control_here")
 }
+
+var c2101RecordedResetsApprovedHead = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RecordedResetsApprovedHead",
+	"Workflow.Faults.RecordedResetsApprovedHead.fires",
+	"Workflow.Faults.RecordedResetsApprovedHead.refutes",
+	"Workflow.Faults.RecordedResetsApprovedHead.control",
+	"Workflow.Faults.RecordedResetsApprovedHead.control_here")
+
+func TestLean_Faults_RecordedResetsApprovedHead_fires(t *testing.T) {
+	c2101RecordedResetsApprovedHead.Check(t, "Workflow.Faults.RecordedResetsApprovedHead.fires")
+}
+
+func TestLean_Faults_RecordedResetsApprovedHead_refutes(t *testing.T) {
+	c2101RecordedResetsApprovedHead.Check(t, "Workflow.Faults.RecordedResetsApprovedHead.refutes")
+}
+
+func TestLean_Faults_RecordedResetsApprovedHead_control(t *testing.T) {
+	c2101RecordedResetsApprovedHead.Check(t, "Workflow.Faults.RecordedResetsApprovedHead.control")
+}
+
+func TestLean_Faults_RecordedResetsApprovedHead_control_here(t *testing.T) {
+	c2101RecordedResetsApprovedHead.Check(t, "Workflow.Faults.RecordedResetsApprovedHead.control_here")
+}

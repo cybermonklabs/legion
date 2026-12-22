@@ -422,24 +422,24 @@ theorem resetApproval_tasks (st : Stepping) (ti : Nat) (why : String) (stale : L
     · exact Or.inr (rerunAgain_tasks _ _ _ _ _)
     · exact Or.inl rfl
 
-/-- S3 (Go 095e77b9): where the approval reads yes and the task at `ti` stands at its merge, a reset writes the approval
-and runs the stale steps again (`rerunAgain`). -/
+/-- S3 (Go 095e77b9): where the approval reads yes and the task at `ti` stands at its merge, a reset clears the approval
+(since c2101c3a `Approval{}`, its approved head with it) and runs the stale steps again (`rerunAgain`). -/
 theorem resetApproval_merging {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
     (hyes : st.s.pullRequest.approval.yes = true) (hstand : standing (st.s.tasks.getD ti default) = Merging) :
     resetApproval st ti why stale newCommit =
-      rerunAgain { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why } ti why stale
-        newCommit := by
+      rerunAgain { st with s.pullRequest.approval := { yes := false, head := "" }, s.pullRequest.resetWhy := why } ti
+        why stale newCommit := by
   have hc : (standing (st.s.tasks.getD ti default) == Merging) = true := beq_iff_eq.mpr hstand
   unfold resetApproval
   simp only [hyes, hc, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
 
-/-- S3 (Go 095e77b9): where the task at `ti` does not stand at its merge, a reset writes the approval and why it reset
-alone: it joins no reruns and owes nothing. -/
+/-- S3 (Go 095e77b9): where the task at `ti` does not stand at its merge, a reset writes the approval (since c2101c3a
+`Approval{}`) and why it reset alone: it joins no reruns and owes nothing. -/
 theorem resetApproval_off {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
     (hstand : standing (st.s.tasks.getD ti default) ≠ Merging) :
     resetApproval st ti why stale newCommit = st ∨
       resetApproval st ti why stale newCommit =
-        { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why } := by
+        { st with s.pullRequest.approval := { yes := false, head := "" }, s.pullRequest.resetWhy := why } := by
   have hc : (standing (st.s.tasks.getD ti default) == Merging) = false := by simpa using hstand
   cases hy : st.s.pullRequest.approval.yes
   · left

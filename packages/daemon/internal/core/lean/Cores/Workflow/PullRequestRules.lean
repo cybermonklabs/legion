@@ -99,8 +99,14 @@ instance (pr : PullRequest) : Decidable (Applies pr) := by unfold Applies; infer
 
 /-- INFRA-3570 spec v117, R13, with the owner's answer to D7: p carries new work at a new head, a new commit that is no
 merge of main (`newWork`: a change of the task's work, a rebase, a force-push with new commits) at a head other than
-PullRequest's. A merge of main and a change of base carry none. -/
-def NewWork (s : State) (p : PullRequestEvent) : Prop := p.newWork = true ∧ p.pullRequest.head ≠ s.pullRequest.head
+PullRequest's. A merge of main and a change of base carry none. Since S3's Go c2101c3a a return to the exact head the
+approval that reads yes approved is no reset event either (`core/workflow/approval.go:244-247`: returning there needs
+no forward merge from the current head); before it, `NewWork` was `p.newWork = true ∧ p.pullRequest.head ≠
+s.pullRequest.head` alone (`Faults/RecordedResetsApprovedHead.lean` plants it). -/
+def NewWork (s : State) (p : PullRequestEvent) : Prop :=
+  p.newWork = true ∧ p.pullRequest.head ≠ s.pullRequest.head ∧
+    ¬ (s.pullRequest.approval.yes = true ∧ s.pullRequest.approval.head ≠ "" ∧
+       p.pullRequest.head = s.pullRequest.approval.head)
 
 instance (s : State) (p : PullRequestEvent) : Decidable (NewWork s p) := by unfold NewWork; infer_instance
 
@@ -111,16 +117,19 @@ def kept (s : State) (p : PullRequestEvent) : PullRequest :=
                        mergerTold := s.pullRequest.mergerTold, seenAt := s.pullRequest.seenAt,
                        seenId := s.pullRequest.seenId }
 
-/-- Why the approval resets at new work (R13 v117, its first reset event). -/
-def newWorkWhy : String := "a new commit that is no merge of main: a change of the task's work, a rebase or a force-push"
+/-- Why the approval resets at new work (R13 v117, its first reset event), in c2101c3a's words
+(`core/workflow/approval.go:244-248`; before it, "a new commit that is no merge of main: a change of the task's work,
+a rebase or a force-push"). -/
+def newWorkWhy : String := "the head changed without a forward merge of main"
 
 /-- doc.go:667-668, "PullRequest becomes p's, the write its handler made", restated for R13 v117 and D7: PullRequest
-becomes p's with the fields the core alone writes kept (`kept`), and its approval reads no, with why, where it read yes
-and p carries new work at a new head (`NewWork`). -/
+becomes p's with the fields the core alone writes kept (`kept`), and its approval is cleared, with why, where it read
+yes and p carries new work at a new head (`NewWork`). Since c2101c3a the cleared approval names no head either
+(`Approval{}`, `core/workflow/held.go:14-16`); before it the reset wrote `{ yes := false }` and kept the head. -/
 def recorded (s : State) (p : PullRequestEvent) : State :=
   { s with pullRequest :=
       if s.pullRequest.approval.yes = true ∧ NewWork s p then
-        { kept s p with approval := { yes := false }, resetWhy := newWorkWhy }
+        { kept s p with approval := { yes := false, head := "" }, resetWhy := newWorkWhy }
       else kept s p }
 
 /-- The rule's PullRequest is the copy's `gatePull`. -/
@@ -128,7 +137,8 @@ theorem recorded_eq (s : State) (p : PullRequestEvent) :
     recorded s p = { s with pullRequest := gatePull s.pullRequest p } := by
   unfold recorded gatePull NewWork kept resetBy newWorkWhy
   by_cases hw : p.newWork = true <;> by_cases hh : p.pullRequest.head = s.pullRequest.head <;>
-    by_cases hy : s.pullRequest.approval.yes = true <;> simp [hw, hh, hy]
+    by_cases hy : s.pullRequest.approval.yes = true <;> by_cases ha : s.pullRequest.approval.head = "" <;>
+    by_cases hr : p.pullRequest.head = s.pullRequest.approval.head <;> simp [hw, hh, hy, ha, hr]
 
 /-- doc.go:670-671: "carrying row's report under the implement word"; a row's report is "that step's row's Version,
 Role, Session, Commit as Head, Verdict, Summary and Report as Body" (doc.go:695-697). -/
@@ -720,8 +730,10 @@ theorem covers_unjudged :
     step (at_ 2) (prEvent "a" "h9" true) = (recorded (at_ 2) (prEvent "a" "h9" true).pullRequest, []) := by
   decide +kernel
 
-/-- Task `a` at its merge (6), its own pull request's approval reading yes (R13 v117). -/
-def atMergeYes : State := { at_ 6 with pullRequest := { (at_ 6).pullRequest with approval := { yes := true } } }
+/-- Task `a` at its merge (6), its own pull request's approval reading yes at its head `h2` (R13 v117; since c2101c3a
+the approval names the head it approved, `core/workflow/approval.go:356-360`). -/
+def atMergeYes : State :=
+  { at_ 6 with pullRequest := { (at_ 6).pullRequest with approval := { yes := true, head := "h2" } } }
 
 /-- Task `a`'s own pull request event at `head`, its pull request reading no approval, and its new commit no merge of
 main where `work` is false (`newWork`). -/
@@ -739,15 +751,29 @@ theorem covers_merge_of_main :
       [(EffectRoleMessage, "m")] := by
   decide +kernel
 
-/-- Own, new work at the new head `h9` at the merge: the approval reads no, with why (R13 v117, D7), and the merger is
-told to hold at `h9` (A8). -/
+/-- Own, new work at the new head `h9` at the merge: the approval is cleared, its approved head with it, with why (R13
+v117, D7; c2101c3a's `Approval{}` and words, `core/workflow/held.go:14-16`, `approval.go:244-248`), and the merger is
+told to hold at `h9` (A8). Before c2101c3a the second conjunct read `.approval.yes = false` alone, the head kept. -/
 theorem covers_new_work_resets :
     NewWork atMergeYes (mergeEvent "h9" true).pullRequest ∧
-    (step atMergeYes (mergeEvent "h9" true)).1.pullRequest.approval.yes = false ∧
+    (step atMergeYes (mergeEvent "h9" true)).1.pullRequest.approval = { yes := false, head := "" } ∧
     (step atMergeYes (mergeEvent "h9" true)).1.pullRequest.resetWhy = newWorkWhy ∧
     (step atMergeYes (mergeEvent "h9" true)).1.pullRequest.mergerTold = "hold@h9" ∧
     (step atMergeYes (mergeEvent "h9" true)).2.map (fun f => (f.kind, f.message.«to»)) =
       [(EffectRoleMessage, "m")] := by
+  decide +kernel
+
+/-- Task `a` at its merge (6), its own pull request moved on to `h3`, the approval reading yes at `h2`. -/
+def atMergeAway : State :=
+  { at_ 6 with pullRequest := { (at_ 6).pullRequest with head := "h3", approval := { yes := true, head := "h2" } } }
+
+/-- Own, new work back at the approved head `h2` at the merge (c2101c3a, `core/workflow/approval.go:244-247`;
+`TestReturningToTheApprovedHeadKeepsApproval`): no new work, so the approval still reads yes at `h2`, and the merger is
+told to merge at `h2` (A8). -/
+theorem covers_return_to_approved_head :
+    ¬ NewWork atMergeAway (mergeEvent "h2" true).pullRequest ∧
+    (step atMergeAway (mergeEvent "h2" true)).1.pullRequest.approval = { yes := true, head := "h2" } ∧
+    (step atMergeAway (mergeEvent "h2" true)).1.pullRequest.mergerTold = "merge@h2" := by
   decide +kernel
 
 /-- Task `a`'s own pull request event at the completion's head `h9`, its pull request reading its approval yes. -/
@@ -859,6 +885,10 @@ info: 'Workflow.PullRequestRules.covers_off_implementing' depends on axioms: [pr
 info: 'Workflow.PullRequestRules.covers_new_work_resets' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms PullRequestRules.covers_new_work_resets
+/--
+info: 'Workflow.PullRequestRules.covers_return_to_approved_head' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms PullRequestRules.covers_return_to_approved_head
 /--
 info: 'Workflow.PullRequestRules.covers_keeps_approval' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

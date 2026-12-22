@@ -1092,25 +1092,35 @@ def rerunAgain (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (n
   let st := if newCommit || !delivered then oweRerun st ti why else st
   tellMerger st ti
 
+/-- The arm of Go's `resetOn` for an approval that reads yes (`core/workflow/approval.go:304-306` at c2101c3a), kept as
+the copy's own helper so the proofs that read a reset keep their shape: the approval is cleared (`Approval{}`: no, and
+no approved head) with why, and where the task stands at its merge the stale steps run again (`rerunAgain`, with the
+reason the reset just wrote); a task anywhere else gets no reruns (`Faults/ResetJoinsWaiting.lean`). Before c2101c3a
+the reset wrote `approval.yes := false` alone (`Faults/ResetKeepsApprovedHead.lean`). -/
+def resetApproval (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) : Stepping :=
+  if !st.s.pullRequest.approval.yes then st
+  else
+    let reset := { st with s.pullRequest.approval := { yes := false, head := "" }, s.pullRequest.resetWhy := why }
+    if standing (st.s.tasks.getD ti default) == Merging then rerunAgain reset ti why stale newCommit else reset
+
 /-- Go's `resetOn` (`core/workflow/approval.go:296-315` at c2101c3a): where the event `x` of the task's own pull request
-is a reset event (`resetBy`), an approval that reads yes is cleared (`Approval{}`) with why. Where it already reads
-no, only a head change without a forward merge of main (`testing`) at the merge acts, and keeps the reason it last
-reset or else takes this one; a dismissal without an approval has nothing to reset. Where the task stands at its merge
-the steps the event makes stale run again (`rerunAgain`, with the reason `resetWhy` holds); a task anywhere else gets
-no reruns (`Faults/ResetJoinsWaiting.lean`). `resetApproval` is gone with c2101c3a, folded in here. -/
+is a reset event (`resetBy`), an approval that reads yes is cleared with why (`resetApproval`). Where it already reads
+no, only a head change without a forward merge of main (`testing`) at the merge acts (`approval.go:307-314`): it keeps
+the reason the approval last reset or else takes this one, and the steps it makes stale run again (`rerunAgain`); a
+dismissal without an approval has nothing to reset. Before c2101c3a that arm acted only where a rerun was already owed
+(`Faults/ResetNeedsReruns.lean`). -/
 def resetOn (st : Stepping) (ti : Nat) (x : OwnEvent) : Stepping :=
   match resetBy x with
-  | none => st
   | some (why, testing) =>
-    let t := st.s.tasks.getD ti default
-    let atMerge := standing t == Merging
-    if st.s.pullRequest.approval.yes then
-      let st := { st with s.pullRequest.approval := { yes := false, head := "" }, s.pullRequest.resetWhy := why }
-      if atMerge then rerunAgain st ti st.s.pullRequest.resetWhy (stalePlaces st.s t testing) testing else st
-    else if !testing || !atMerge then st
+    let stale := stalePlaces st.s (st.s.tasks.getD ti default) testing
+    if st.s.pullRequest.approval.yes then resetApproval st ti why stale testing
     else
-      let st := if st.s.pullRequest.resetWhy == "" then { st with s.pullRequest.resetWhy := why } else st
-      rerunAgain st ti st.s.pullRequest.resetWhy (stalePlaces st.s t testing) testing
+      let t := st.s.tasks.getD ti default
+      if testing && standing t == Merging then
+        let st := if st.s.pullRequest.resetWhy == "" then { st with s.pullRequest.resetWhy := why } else st
+        rerunAgain st ti st.s.pullRequest.resetWhy stale true
+      else st
+  | none => st
 
 /-- A decision taken back: its review is no decision any more; its told marks stay. -/
 def takenBack (d : ReviewDecision) : ReviewDecision :=
