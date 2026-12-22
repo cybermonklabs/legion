@@ -311,6 +311,43 @@ theorem return_rule : ReturnRule returnWork := by
     simp only [isTold, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at hp
     exact hp
 
+/-- The external input prefix is completed before an own return. The trace names each returned input, or
+its hold while a task verifies. An external-only failure ends the reporting step without returning its task. -/
+def ListedReturnRule (rw : ReturnFn) : Prop :=
+  ∀ st ti rt c reason ended worked, failedFor st ti ≠ [] →
+    let T := st.s.tasks.getD ti default
+    let row := rowAt st.s.rows T.id T.«at» (stepAt T T.«at»).1.role
+    let F := afterFailureTells st ti
+    let ids := failedExternalFor st ti
+    let R := if aTaskVerifies st.s.tasks then holdInputs F ids else (returnInputTrace F T row c ids).2
+    let out := rw st ti rt c reason ended worked
+    (ownFailure st ti = false →
+      out = if T.wait == WaitAttestation then R
+        else (emit R { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultFailed } }).2) ∧
+    (ownFailure st ti = true →
+      let U := R.s.tasks.getD ti default
+      let p := returnPlace U rt
+      out = if p == 0 then R
+        else tailOf (leftFrom R U p) ti { U with wait := "", «at» := p, pass := U.pass + 1 }
+          c reason ended { worked with result := ResultFailed, returnedTo := p })
+
+theorem return_listed_rule : ListedReturnRule returnWork := by
+  intro st ti rt c reason ended worked hn
+  have hp := returnAttested_of_failed st ti c hn
+  dsimp only at hp ⊢
+  unfold returnWork tailOf
+  rw [hp]
+  rw [returnInputs_trace]
+  constructor
+  · intro ho
+    simp only [ho, Bool.not_false, ↓reduceIte, Id.run]
+  · intro ho
+    simp only [ho, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run]
+    split <;> rfl
+
+theorem return_rule : ReturnRule returnWork ∧ ListedReturnRule returnWork :=
+  ⟨return_own_rule, return_listed_rule⟩
+
 /-- info: 'Workflow.Rows.ReturnRule.return_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms return_rule
 
