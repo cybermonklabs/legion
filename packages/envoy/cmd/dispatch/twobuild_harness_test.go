@@ -225,7 +225,7 @@ type twoBuilds struct {
 // server, whose migrate step prepares it: the step records current's release build, which a
 // step-on process of current needs before it is ready (readiness.Check). The template's key names
 // current, so a template made by another candidate is never cloned for it.
-func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecutable) *store.Store { //nolint:unused // used by the twobuild rows
+func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecutable) *store.Store { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	earlier := build.executable()
 	key := "two builds after " + build.dir + ", migrated by " + current.path
@@ -296,7 +296,7 @@ func laneDatabaseFromSolo(t *testing.T, key string, earlier, later twoBuildExecu
 // clearCopiedLaneSteps checks that a copy of a solo template holds the source's order witness,
 // the cold boot of commit alone, and drops it: runLaneSteps records the copy's own steps in a
 // schema it creates, and an inherited boot would otherwise stand as the copy's first step.
-func clearCopiedLaneSteps(ctx context.Context, url, commit string) error {
+func clearCopiedLaneSteps(ctx context.Context, url, commit string) error { //nolint:unused,nolintlint // used by the twobuild rows, through laneDatabaseAfter and in the edited-migration row
 	config, err := store.ConnConfig(url)
 	if err != nil {
 		return err
@@ -321,7 +321,7 @@ func clearCopiedLaneSteps(ctx context.Context, url, commit string) error {
 // lanePageEntry is the entry chunk of the dashboard used by the candidate step and serving boot.
 const lanePageEntry = "/assets/index-twobuild-lane.js"
 
-type laneStep struct { //nolint:unused // used by the twobuild and taskprogressroll rows
+type laneStep struct { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	binary twoBuildExecutable
 	step   string
 }
@@ -331,7 +331,7 @@ type laneStep struct { //nolint:unused // used by the twobuild and taskprogressr
 // candidate with itself. An unsupported binary may boot, but cannot leave a migrate witness. It
 // writes no row in the app's tables, so those hold only what the steps write; the lane's database
 // is migrateLaneDatabase's, which carries the earlier build's seeded rows.
-func migrateInOrder(t *testing.T, dsn string, steps ...laneStep) { //nolint:unused // used by the twobuild rows
+func migrateInOrder(t *testing.T, dsn string, steps ...laneStep) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	runLaneSteps(t, dsn, false, steps)
 }
@@ -340,7 +340,7 @@ func migrateInOrder(t *testing.T, dsn string, steps ...laneStep) { //nolint:unus
 // with the earlier build writing rows through its own API before it stops
 // (seedThroughTheEarlierBuild): the later build's migrations then run over those rows, as a
 // rollout's run over what production holds.
-func migrateLaneDatabase(t *testing.T, dsn string, earlier, later twoBuildExecutable) { //nolint:unused // used by the twobuild and taskprogressroll rows
+func migrateLaneDatabase(t *testing.T, dsn string, earlier, later twoBuildExecutable) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
 	runLaneSteps(t, dsn, true, []laneStep{{earlier, "boot"}, {later, "migrate"}})
 }
@@ -348,7 +348,7 @@ func migrateLaneDatabase(t *testing.T, dsn string, earlier, later twoBuildExecut
 // runLaneSteps runs steps in order on the database dsn names and records each one it completes
 // (migrateInOrder). With seed, the first step's boot writes rows through its own API before it
 // stops (seedThroughTheEarlierBuild).
-func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nolint:unused // used by the twobuild and taskprogressroll rows
+func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
 	db, err := store.Open(testwait.Context(t), dsn)
 	if err != nil {
@@ -400,7 +400,7 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 }
 
 // hasLaneMigrate probes help without inheriting any settings or a database URL.
-func hasLaneMigrate(t *testing.T, binary string) bool { //nolint:unused // used by the twobuild and taskprogressroll rows
+func hasLaneMigrate(t *testing.T, binary string) bool { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
 	cmd := exec.CommandContext(testwait.Context(t), binary, "migrate", "--help")
 	cmd.Env = []string{}
@@ -419,7 +419,7 @@ func hasLaneMigrate(t *testing.T, binary string) bool { //nolint:unused // used 
 
 // laneMigrate is a migrate step started over a lane's database. It runs asynchronously, because
 // some rows hold a lock while migrate runs, and finishLaneMigrate measures it once it has exited.
-type laneMigrate struct { //nolint:unused // used by the twobuild and taskprogressroll rows
+type laneMigrate struct { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	*cmdtest.Process
 	binary twoBuildExecutable
 	// file is binary measured before exec; nil for a harness self-test's stand-in, which names no
@@ -427,7 +427,7 @@ type laneMigrate struct { //nolint:unused // used by the twobuild and taskprogre
 	file *twoBuildFile
 }
 
-func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist string) *laneMigrate { //nolint:unused // used by the twobuild and taskprogressroll rows
+func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist string) *laneMigrate { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
 	cmd := exec.CommandContext(testwait.Context(t), binary.path, "migrate")
 	cmd.Dir = t.TempDir()
@@ -448,7 +448,7 @@ func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist stri
 // finishLaneMigrate records step once it has exited, as runTwoBuildCommand records a subcommand
 // whatever its exit (the executable still at its path, and a command consumption with its exit
 // code), and then requires it to have exited with want.
-func finishLaneMigrate(t *testing.T, step *laneMigrate, want int) { //nolint:unused // used by the twobuild and taskprogressroll rows
+func finishLaneMigrate(t *testing.T, step *laneMigrate, want int) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
 	step.WaitExit(t, "its migrate step")
 	if step.file != nil {
@@ -459,7 +459,7 @@ func finishLaneMigrate(t *testing.T, step *laneMigrate, want int) { //nolint:unu
 
 // requireLaneMigrate checks that migrate exited successfully and the lane holds its dashboard
 // build and asset links. The completion line identifies the stamped commit or executable hash.
-func requireLaneMigrate(t *testing.T, db *store.Store, page string, p *laneMigrate) string { //nolint:unused // used by the twobuild and taskprogressroll rows
+func requireLaneMigrate(t *testing.T, db *store.Store, page string, p *laneMigrate) string { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
 	finishLaneMigrate(t, p, 0)
 	const completed = "migrate: completed release build "
@@ -497,7 +497,7 @@ func lanePage(t *testing.T) string {
 	return writeLanePage(t, lanePageEntry)
 }
 
-func writeLanePage(t *testing.T, entryPath string) string { //nolint:unused // used by the twobuild and taskprogressroll rows
+func writeLanePage(t *testing.T, entryPath string) string { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
 	dir := t.TempDir()
 	entry := filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(entryPath, "/")))
@@ -516,14 +516,14 @@ func writeLanePage(t *testing.T, entryPath string) string { //nolint:unused // u
 
 // requireEarlierBuildFirst fails the test unless the lane recorded an earlier boot and a candidate
 // migrate, in that order. The verdict is also used by the order test's negative controls.
-func requireEarlierBuildFirst(t *testing.T, db *store.Store, earlierCommit string) { //nolint:unused // used by the twobuild and taskprogressroll rows
+func requireEarlierBuildFirst(t *testing.T, db *store.Store, earlierCommit string) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
 	if err := earlierBuildFirst(testwait.Context(t), db, earlierCommit); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func earlierBuildFirst(ctx context.Context, db *store.Store, earlierCommit string) error { //nolint:unused // used by the twobuild and taskprogressroll rows
+func earlierBuildFirst(ctx context.Context, db *store.Store, earlierCommit string) error { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	type record struct {
 		Seq         int
 		BuildCommit string
@@ -571,7 +571,7 @@ func (b *twoBuilds) startCurrent(t *testing.T, env map[string]string) *dispatchP
 	return b.b
 }
 
-func (b *twoBuilds) launchCurrent(t *testing.T, dsn string, env map[string]string) *dispatchProcess { //nolint:unused // used by the twobuild and taskprogressroll rows
+func (b *twoBuilds) launchCurrent(t *testing.T, dsn string, env map[string]string) *dispatchProcess { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
 	values := map[string]string{}
 	maps.Copy(values, env)
@@ -583,18 +583,10 @@ func (b *twoBuilds) launchCurrent(t *testing.T, dsn string, env map[string]strin
 
 // waitTwoBuildReady waits for a step-on process's readiness (waitReadyz) and then records the
 // server it runs, as waitTwoBuildHealthy does for a process that serves once it is healthy.
-func waitTwoBuildReady(t *testing.T, process *dispatchProcess) { //nolint:unused // used by the twobuild and taskprogressroll rows
+func waitTwoBuildReady(t *testing.T, process *dispatchProcess) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
 	waitReadyz(t, process)
 	recordTwoBuildServer(t, process)
-}
-
-// migrateLane runs binary's migrate step over the pair's database with a lane page and requires it
-// to exit 0 and publish that page.
-func (b *twoBuilds) migrateLane(t *testing.T, binary twoBuildExecutable) { //nolint:unused // used by the twobuild rows
-	t.Helper()
-	page := lanePage(t)
-	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page))
 }
 
 func (b *twoBuilds) previous() *dispatchProcess { return b.a }
