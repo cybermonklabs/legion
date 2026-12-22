@@ -1,0 +1,97 @@
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+index 7cb6542178..a3177c88b8 100644
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -24,7 +24,6 @@ import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limit
+ import {
+   type QueryClient,
+   type QueryKey,
+-  type QueryObserverResult,
+   useQuery,
+   useQueryClient,
+ } from "@tanstack/react-query";
+@@ -476,16 +475,6 @@ function useThreadRead(thread: MyReplyThreadRow, owner: RepliesOwner | undefined
+ /** The replies an Agent thread marks when nothing has dwelled yet. */
+ const NO_REPLIES: readonly MessageWithTrees[] = [];
+ 
+-/** What an Agent thread reads of its session's list answer: the props that answer notifies it of.
+- *  A query given `notifyOnChangeProps` tracks no reads of its own, so they are named here. */
+-const LIST_PROPS_READ: (keyof QueryObserverResult)[] = [
+-  "data",
+-  "dataUpdatedAt",
+-  "isError",
+-  "isPending",
+-  "isSuccess",
+-];
+-
+ /**
+  * An Agent row's read mark. Its replies are read by id (`useMarkShownRepliesRead`), never by
+  * moving the session's own read mark, so a reply in the live conversation or in another thread
+@@ -1042,25 +1031,6 @@ function AgentThreadBody({
+   const focusedOptions = agentConversationQuery(sessionId, thread.thread_id);
+   const listOrder = fetchOrder(client, options.queryKey).answered;
+   const focusedOrder = fetchOrder(client, focusedOptions.queryKey);
+-  // While the thread draws the conversation by its root, a list answer that still leaves the root
+-  // out, read before the read by root began, changes nothing drawn: the thread stays drawn by its
+-  // root (`byRoot`) from the same answer (`since`), and no read by root is owed. Such an answer
+-  // renders nothing, so the read by root's answer landing just after it is not drawn behind that
+-  // render and the reads its commit would start. After the loading line or an error line, the
+-  // list's answer changes what is drawn, so it renders.
+-  const rootId = thread.thread_id;
+-  const drewByRoot = useRef(false);
+-  const listDrawsNothing = useCallback(() => {
+-    const listKey = inboxAgentQuery(sessionId).queryKey;
+-    const list = client.getQueryState<readonly MessageRead[]>(listKey);
+-    return (
+-      drewByRoot.current &&
+-      list?.status === "success" &&
+-      list.data?.some((candidate) => candidate.message.id === rootId) === false &&
+-      fetchOrder(client, agentConversationQuery(sessionId, rootId).queryKey).started >
+-        fetchOrder(client, listKey).started
+-    );
+-  }, [client, rootId, sessionId]);
+   const subscribe = useCallback(
+     (onChange: () => void) =>
+       client.getQueryCache().subscribe((event) => {
+@@ -1068,12 +1038,11 @@ function AgentThreadBody({
+         const key = event.query.queryKey;
+         if (key[0] !== "agents" || key[1] !== sessionId || key[2] !== "messages") return;
+         const action = event.action;
+-        if (action.type === "success" && key.length === 3 && listDrawsNothing()) return;
+         if (action.type === "error" || (action.type === "success" && action.manual !== true)) {
+           onChange();
+         }
+       }),
+-    [client, listDrawsNothing, sessionId]
++    [client, sessionId]
+   );
+   useSyncExternalStore(subscribe, () =>
+     Math.max(
+@@ -1083,10 +1052,7 @@ function AgentThreadBody({
+     )
+   );
+   const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.live);
+-  const messages = useQuery({
+-    ...inboxAgentQuery(sessionId, timing.read),
+-    notifyOnChangeProps: () => (listDrawsNothing() ? [] : LIST_PROPS_READ),
+-  });
++  const messages = useQuery(inboxAgentQuery(sessionId, timing.read));
+   const live = useAgentStates({ sessions: [sessionId] });
+   const listed = messages.data?.find((candidate) => candidate.message.id === thread.thread_id);
+   // The list is a window of the newest fifty conversations and the unread ones, so marking this
+@@ -1166,15 +1132,6 @@ function AgentThreadBody({
+     }
+     setReadMark({ root: thread.thread_id, landed: true });
+   });
+-  const drawsByRoot =
+-    byRoot &&
+-    !messages.isPending &&
+-    !messages.isError &&
+-    !refused &&
+-    (answered || read !== undefined);
+-  useLayoutEffect(() => {
+-    drewByRoot.current = drawsByRoot;
+-  });
+   if (messages.isPending || (byRoot && !answered && !refused && read === undefined)) {
+     return <LoadingSkeleton label="Opening the conversation" />;
+   }

@@ -1,0 +1,58 @@
+diff --git a/packages/envoy/internal/dispatch/api/unread_replies.go b/packages/envoy/internal/dispatch/api/unread_replies.go
+index 389686ee21..c806620ca8 100644
+--- a/packages/envoy/internal/dispatch/api/unread_replies.go
++++ b/packages/envoy/internal/dispatch/api/unread_replies.go
+@@ -21,9 +21,10 @@ import "github.com/sjawhar/envoy/internal/dispatch/model"
+ // rather than on a predicate of their own: `GET /api/v1/me/agents/state` counts its rows per
+ // session (`unread_replies`), and `GET /api/v1/agents/{session_id}/messages` unions its roots into
+ // the conversation window, or with `root` reads the one conversation. If the two disagree, a
+-// reply is counted, never shown, then marked read by a watermark that only moves forward, so both
+-// forms share the filter, the walk and the relations it ends in, and differ only in which roots
+-// direct_roots holds.
++// reply is counted, never shown, then marked read by a watermark that only moves forward, so one
++// edit has to move both. The root form shares the
++// filter and the relations it ends in, but spells its own direct_roots and walk: a change to the
++// walk is made in both constants.
+ //
+ // Parameters, in this order, so a query appending its own starts at $4:
+ //
+@@ -43,25 +44,29 @@ const unreadDirectRepliesCTE = `
+ 		select id as root_id, substr(target, length('session:') + 1) as session_id
+ 		from messages
+ 		where ` + unreadDirectRootFilter + `
+-	),` + unreadDirectRepliesWalk
++	),
++	direct_thread as (
++		select m.id, m.author, m.created_at, direct_roots.root_id, direct_roots.session_id
++		from messages m join direct_roots on m.in_reply_to = direct_roots.root_id
++		union all
++		select m.id, m.author, m.created_at, direct_thread.root_id, direct_thread.session_id
++		from messages m join direct_thread on m.in_reply_to = direct_thread.id
++	),` + unreadDirectRepliesOfThreads
+ 
+ // unreadDirectRepliesOfRootCTE is unreadDirectRepliesCTE for the one root $4 names, so that a read
+ // of one conversation reads no other: direct_roots holds that root alone, where it passes the
+-// same filter. Its parameters are unreadDirectRepliesCTE's, then the root.
++// same filter, and the walk below it ends in the same two relations. Its parameters are
++// unreadDirectRepliesCTE's, then the root.
+ //
+-// The OFFSET 0 holds Postgres to the root's key: with the filter beside `id = $4`, Postgres would
+-// read messages_direct_roots, every root this viewer sent the session, to keep the one $4 names.
++// Each OFFSET 0 holds Postgres to one key. With the filter beside `id = $4`, Postgres would read
++// messages_direct_roots, every root this viewer sent the session, to keep the one $4 names; and a
++// join at each depth of the walk can hash every message instead, as loadMessageReplyChains says.
+ const unreadDirectRepliesOfRootCTE = `
+ 	direct_roots as (
+ 		select id as root_id, substr(target, length('session:') + 1) as session_id
+ 		from (select * from messages where id = $4::uuid offset 0) messages
+ 		where ` + unreadDirectRootFilter + `
+-	),` + unreadDirectRepliesWalk
+-
+-// unreadDirectRepliesWalk is every message under direct_roots, each with its root and session.
+-// The OFFSET 0 keeps each depth's lookup keyed by its parent's id: a join at each depth can hash
+-// every message instead, as loadMessageReplyChains says.
+-const unreadDirectRepliesWalk = `
++	),
+ 	direct_thread as (
+ 		select m.id, m.author, m.created_at, direct_roots.root_id, direct_roots.session_id
+ 		from messages m join direct_roots on m.in_reply_to = direct_roots.root_id

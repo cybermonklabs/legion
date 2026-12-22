@@ -1,0 +1,27 @@
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+index 7cb6542178..e99942d04c 100644
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -879,11 +879,9 @@ function LiveTurnNote({
+ 
+ /**
+  * What an Agent thread draws of the answer its body chose: the turns, the composer, and the line of
+- * a session the live list no longer holds. Drawn again only when a prop changes: a list answer that
+- * still leaves the root out changes none, and drawing the turns and the composer again for it would
+- * put the render of the next answer, which does change them, behind that work.
++ * a session the live list no longer holds.
+  */
+-const AgentThreadView = memo(function AgentThreadView({
++function AgentThreadView({
+   dataAt,
+   live,
+   markNewest,
+@@ -1015,7 +1013,7 @@ const AgentThreadView = memo(function AgentThreadView({
+       )}
+     </>
+   );
+-});
++}
+ 
+ /**
+  * A one-off message the reader sent an agent session, with every message under it: the reader's
