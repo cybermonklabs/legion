@@ -13,6 +13,8 @@ body: |-
 
   An operator's retry saves its task on the current run. An automatic review resend can tell
   the reviewer why another turn is needed without replacing the saved task or pull request.
+  When an older child wait has no saved task text, the resumed task still names its own
+  pull request.
 
   The daemon accepts but ignores `linger_hours`. `GET /legion/v1/state` no longer returns
   `lingerUntil` on issues, and the daemon no longer returns `TREE_LINGERING`.

@@ -29,9 +29,8 @@ import (
 // the records).
 //
 // The completion route's side of the return is staleTesterCompletionAfterTheReturn: the tester's
-// completion of its round from before the wait, sent at the same head after the return, is
-// refused HANDOFF_NOT_CURRENT_STEP because that run ended. It moves nothing and records nothing,
-// and the completion of the return's task is taken.
+// report of its old entry is refused HANDOFF_STALE_ENTRY at the same head once the return starts
+// a new entry. It moves nothing and records nothing, and the new entry's report is taken.
 func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	const (
 		parent = "LEGION-300"

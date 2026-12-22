@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -17,8 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// inEngineFact runs fn under the project barrier with the workflow engine's commit hooks and
-// settles the fact before commit. The API harness has no admission pass to call ReturnFromChildren.
+// inEngineFact runs fn under the project barrier and settles the workflow fact before commit.
+// The API harness has no admission pass to reconcile the saved wait.
 func inEngineFact(t *testing.T, h *harness, engine *workflow.Engine, fn func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
 	if err := store.TransactScoped(engine.OpenFact(context.Background()), h.store.Pool(), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
@@ -61,43 +62,52 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 	tester := newLiveClaim(t, h, parent, claim.RoleTester)
 	stopped := takeStart(t, h, tester.token, parent, claim.RoleTester)
 
-	// Seed a wait saved by the old daemon after it ended the tester's run.
+	// Seed a child wait saved by the old daemon. Let the core settle the run and its
+	// owed start together; marking the run ended directly would leave the start owed.
 	old := entryRunOf(t, h, parent, claim.RoleTester)
+	if stopped != 1 || old.Entry.Entry != stopped || old.Mark != record.RunOpen {
+		t.Fatalf("the tester took entry %d, stored run stands on entry %d (%s); want open entry 1", stopped, old.Entry.Entry, old.Mark)
+	}
 	records := record.NewStore()
-	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	inEngineFact(t, h, engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := records.Issue(ctx, tx, parent)
 		if err != nil {
 			return err
 		}
-		if _, ended, err := records.EndRun(ctx, tx, old.Ref, ""); err != nil {
-			return err
-		} else if !ended {
-			return fmt.Errorf("the tester's run of entry %d was not open", stopped)
-		}
 		issue.SetChildrenWait(&record.ChildrenWait{Owner: old.Ref.Task(), Start: phase.Testing, Task: old.Entry.Given,
 			TaskPull: old.Entry.GivenPull, Reason: child + " was open", Since: time.Now().UTC(), Children: []string{child}})
 		return records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.AwaitingChildren})
-	}); err != nil {
-		t.Fatalf("seed the stored child wait: %v", err)
-	}
+	})
 	assertIssuePhase(t, h, phase.AwaitingChildren)
+	if ended := entryRunOf(t, h, parent, claim.RoleTester); ended.Ref != old.Ref || ended.Mark != record.RunEnded {
+		t.Fatalf("the stored wait left the tester on entry %d (%s); want the same run ended", ended.Entry.Entry, ended.Mark)
+	}
 
-	// The child is finished: the next pass takes the parent back.
+	// No child remains open: reconcile the saved start as an admission pass would.
 	inEngineFact(t, h, engine, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := record.NewStore().Issue(ctx, tx, parent)
+		issue, err := records.Issue(ctx, tx, parent)
 		if err != nil {
 			return err
 		}
-		return engine.ReturnFromChildren(ctx, tx, *issue)
+		if issue == nil || !issue.WaitsOnChildren() {
+			return fmt.Errorf("%s has no saved child wait", parent)
+		}
+		moved, err := engine.ReconcileChildrenWait(ctx, tx, *issue, nil)
+		if err == nil && !moved {
+			return fmt.Errorf("reconciliation did not release %s's saved start", parent)
+		}
+		return err
 	})
 
-	// The old turn reports at the same head and step before the tester takes the returned task.
-	// Its run ended at the wait, so the report must not advance the returned run or spend its key.
+	// The new run is open, but the tester still serves entry 1. Its old report at the
+	// same head cannot complete entry 2 or spend the old entry's key.
 	before := recordedCompletions(t, h, claim.RoleTester)
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		Commit: headSHA, Report: tester.report("test", 1)}), http.StatusConflict, "HANDOFF_NOT_CURRENT_STEP")
-	const want = "the tester's completion is not of the run of step 3 of task default of LEGION-208, where the task stands; " +
-		"this completion changed nothing: end this turn without completing; the daemon sends you any next task itself"
+		Commit: headSHA, Report: tester.report("test", 1)}), http.StatusConflict, "HANDOFF_STALE_ENTRY")
+	const want = "LEGION-208 handed the tester phase testing again: this completion is of entry 1, which is 1 behind the entry 2 the phase is on, " +
+		"and this completion is at commit " + headSHA + " while the pull request the record holds is at head " + headSHA +
+		", and the move that handed the phase out again moved the issue back, which asks for this phase's work to be done again, so no verdict on either head answers for it; " +
+		"nothing was recorded. " + coreworkflow.StaleEntryInstruction
 	if message != want {
 		t.Fatalf("the refusal = %q, want %q", message, want)
 	}
@@ -105,8 +115,12 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 		t.Fatalf("%d tester completions are recorded after the refusal, want the %d there were", got, before)
 	}
 	assertIssuePhase(t, h, phase.Testing)
-	if entry := roleEntry(t, h, parent, claim.RoleTester); entry != stopped+1 {
+	returned := entryRunOf(t, h, parent, claim.RoleTester)
+	if entry := returned.Entry.Entry; entry != stopped+1 {
 		t.Fatalf("the tester stands on entry %d, want the return's %d above the stopped %d", entry, stopped+1, stopped)
+	}
+	if returned.Mark != record.RunOpen || returned.Ref == old.Ref || returned.StartCommit != headSHA {
+		t.Fatalf("the returned tester run is %v (%s) on %q; want a new open run on %q", returned.Ref, returned.Mark, returned.StartCommit, headSHA)
 	}
 
 	// The return's task reaches the tester, and the completion of its own round is taken.

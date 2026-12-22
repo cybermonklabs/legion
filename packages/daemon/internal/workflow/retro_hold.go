@@ -40,6 +40,10 @@ func (e *Engine) startTerminalChildWait(ctx context.Context, tx pgx.Tx, s TaskSc
 	if err != nil {
 		return err
 	}
+	if pull.legacy && wait.Task == "" {
+		// A textless wait has no saved prompt with its own pull request line.
+		pull = decidedPull(pull.row)
+	}
 	s.issue.SetChildrenWait(nil)
 	status := PhaseStatus(into)
 	if err := e.status(ctx, tx, parent, status, ""); err != nil {

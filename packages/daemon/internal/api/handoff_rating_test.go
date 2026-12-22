@@ -748,7 +748,8 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 		return HandoffCompleteRequest{Summary: "implemented", Commit: headSHA, Report: c.report("implement", 1)}
 	}
 	stop := map[string]bool{}
-	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, func(o *Options) {
+	github, served := newBaseGitHub(t)
+	h := newWorkflowHandoffHarness(t, served, io.Discard, func(o *Options) {
 		o.Completions = stoppingBeforeCompletion{CompletionRunner: o.Completions, pool: o.Pool, stop: stop}
 	})
 	for i, row := range []struct {
@@ -783,6 +784,11 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 			key := fmt.Sprintf("LEGION-%d", 400+i)
 			seedIssueAt(t, h, key, row.at)
 			implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
+			if row.at == phase.Implementing {
+				// The route checks the open pull request before the workflow judges the rating.
+				github.opens(claim.IssueBranch(key), openPull{number: 42, base: "main", head: headSHA})
+				seedPullRequest(t, h, key, headSHA)
+			}
 			// The harness registers each claim at this daemon's own contract, DaemonAPIVersion, so a
 			// row at any other is put there as a stale claim, which is served in its turn
 			// (staleClaim), and its grant is minted first, as
