@@ -160,7 +160,20 @@ func TestManagingArchitectParksAndResumesItsChild(t *testing.T) {
 
 				requireTaken(t, "the managing architect sets "+move.after, route.write(t, rig, architect, child, move.after, false), http.StatusOK)
 				(ruleRig{database: rig.database}).requireIssue(t, child, move.after, root)
-				requireChildStatusUnchanged(t, rig, before[:1], root)
+				(ruleRig{database: rig.database}).requireIssue(t, root, "in_progress", "")
+				// Dispatch appends child.status on the parent. That advances its event cursor
+				// without moving the parent itself.
+				if got := childStatusSnapshotOf(t, rig, root)[0].events; got != before[0].events+1 {
+					t.Fatalf("%s has %d events after its child's move, want %d", root, got, before[0].events+1)
+				}
+				var parentEvent, childKey, from, to string
+				if err := rig.database.Pool.QueryRow(t.Context(), `select type,
+					coalesce(payload->>'child_key', ''), coalesce(payload->>'from', ''), coalesce(payload->>'to', '')
+					from events where issue_key = $1 order by seq desc limit 1`, root).
+					Scan(&parentEvent, &childKey, &from, &to); err != nil ||
+					parentEvent != "child.status" || childKey != child || from != move.before || to != move.after {
+					t.Fatalf("%s event = %q %q %q to %q, err %v; want only the child.status notification", root, parentEvent, childKey, from, to, err)
+				}
 				var status, statusRole string
 				var rights bool
 				if err := rig.database.Pool.QueryRow(t.Context(), `select payload->>'status',
