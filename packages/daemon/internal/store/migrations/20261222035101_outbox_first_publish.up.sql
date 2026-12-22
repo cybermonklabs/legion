@@ -1,4 +1,4 @@
--- 20261222013901_outbox_first_publish.up.sql — an outbox row keeps the message its first publish
+-- 20261222035101_outbox_first_publish.up.sql — an outbox row keeps the message its first publish
 -- to Envoy sent, so every later attempt of the row sends those bytes again. A row of the state lane
 -- or the worker lane keeps none, since its executor publishes without internal/daemon's
 -- outbox.firstPublish.
@@ -30,6 +30,6 @@
 --
 -- begin;
 -- alter table outbox drop column if exists first_publish;
--- delete from schema_version where version = 20261222013901;
+-- delete from schema_version where version = 20261222035101;
 -- commit;
 alter table outbox add column first_publish jsonb;

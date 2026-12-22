@@ -14,7 +14,7 @@ import (
 // on every row.
 func TestTheOutboxFirstPublishMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
-	const version = 20261222013901
+	const version = 20261222035101
 	ctx := t.Context()
 	st := emptyStore(t)
 	migrateThrough(t, st, version-1)
@@ -55,7 +55,7 @@ func TestTheOutboxFirstPublishMigrationAndItsWayBack(t *testing.T) {
 	if !read(`select count(*) = 1 from outbox where issue = 'LEGION-208' and attempts = 1`) {
 		t.Fatal("the way back took the queued message, want every row still queued as it was")
 	}
-	if !read(`select not exists (select 1 from schema_version where version = 20261222013901)`) {
+	if !read(`select not exists (select 1 from schema_version where version = 20261222035101)`) {
 		t.Fatal("the way back left the migration's version row, so the roll forward would not add the column again")
 	}
 	if _, err := st.Migrate(ctx); err != nil {

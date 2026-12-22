@@ -18,7 +18,7 @@
 -- delete from outbox where kind = 'worker_event';
 -- drop table if exists issue_release_worker_sessions;
 -- alter table pending_task_deliveries drop column if exists prompt_reason;
--- delete from schema_version where version = 20261222013900;
+-- delete from schema_version where version = 20261222035100;
 -- commit;
 alter table pending_task_deliveries add column prompt_reason text not null default '';
 create table issue_release_worker_sessions (

@@ -13,11 +13,11 @@ import (
 // workerPromptReasonVersion is the version of the migration this file tests, so the test can
 // migrate through everything before it whatever lands beside it.
 const (
-	workerPromptReasonVersion   = 20261222013900
-	workerPromptReasonMigration = "20261222013900_worker_prompt_reason.up.sql"
+	workerPromptReasonVersion   = 20261222035100
+	workerPromptReasonMigration = "20261222035100_worker_prompt_reason.up.sql"
 )
 
-// 20261222013900 adds a delivery's prompt reason and the table of the sessions a release suspended.
+// 20261222035100 adds a delivery's prompt reason and the table of the sessions a release suspended.
 // Its way back, the last paragraph of the migration's header (migrations.WayBack), deletes every
 // queued worker_event row, drops both and deletes the migration's version row as one transaction,
 // and runs again with no error; rolling forward makes both again. A queued row of a kind the
@@ -55,7 +55,7 @@ func TestTheWorkerPromptReasonMigrationsWayBackRunsTwice(t *testing.T) {
 	if got := rowsAsText(t, store, shape); !reflect.DeepEqual(got, []string{"<none> 0"}) {
 		t.Fatalf("after the way back: table and prompt_reason column = %v, want neither", got)
 	}
-	const versionQuery = `select count(*)::text from schema_version where version = 20261222013900`
+	const versionQuery = `select count(*)::text from schema_version where version = 20261222035100`
 	if got := rowsAsText(t, store, versionQuery); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("version rows after the way back = %v, want none", got)
 	}
