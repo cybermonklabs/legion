@@ -868,20 +868,20 @@ const (
 // name it, so a fixture below it that reads through record applies it first (applyVersion).
 const coreAgentWaitVersion = 20261217084907
 
-// endedUnmergedVersion and verifyingOverVersion are the versions of 20261221042130_ended_unmerged
-// and 20261221042131_verifying_over, which add plan_tasks.ended_unmerged and verifying_over: record's
+// endedUnmergedVersion and verifyingOverVersion are the versions of 20261222053317_ended_unmerged
+// and 20261222053318_verifying_over, which add plan_tasks.ended_unmerged and verifying_over: record's
 // reads of a plan's tasks name both, so a fixture below them that reads a plan through record applies
 // them with coreAgentWaitVersion (applyVersion). Each only adds a column with a default.
 const (
-	endedUnmergedVersion = 20261221042130
-	verifyingOverVersion = 20261221042131
+	endedUnmergedVersion = 20261222053317
+	verifyingOverVersion = 20261222053318
 )
 
-// carriedTaskAttestationsVersion is the version of 20261221181800_carried_task_attestations, which
+// carriedTaskAttestationsVersion is the version of 20261222053319_carried_task_attestations, which
 // adds issue_plans.carried_task_attestations: record's reads of a plan name it (planTaskAttestations),
 // so a fixture below it that reads a plan through record applies it with the two above
 // (applyVersion). It only adds a nullable column.
-const carriedTaskAttestationsVersion = 20261221181800
+const carriedTaskAttestationsVersion = 20261222053319
 
 // answerRecordVersions are the answer records' seven migrations, 20261202073000 through
 // 20261202073005 and 20261202073007. None carries a way back, so a rollback to a release below

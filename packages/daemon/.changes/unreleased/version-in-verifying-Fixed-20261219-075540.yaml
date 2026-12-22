@@ -23,8 +23,8 @@ body: >-
   and writes the root's status back with why, where it restarted the task at the generation whose
   work merged. A next change that carries a task waiting on a passed need keeps the ended run's
   attestation rules until its own run starts (`issue_plans.carried_task_attestations`), so the need
-  counts at the change's gate and the task starts. The migrations `20261221042130` and `20261221042131` add the two
-  `plan_tasks` columns and `20261221181800` adds the `issue_plans` column; each way back is in its
+  counts at the change's gate and the task starts. The migrations `20261222053317` and `20261222053318` add the two
+  `plan_tasks` columns and `20261222053319` adds the `issue_plans` column; each way back is in its
   header.
 time: 2026-12-19T07:55:40Z
 custom:

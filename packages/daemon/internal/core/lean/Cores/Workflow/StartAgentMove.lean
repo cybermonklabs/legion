@@ -495,7 +495,7 @@ theorem passRecorded_like (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- What `passAttested` leaves. Held at the merge's gate: the invariant whole. Let through: the invariant but for the

@@ -1,0 +1,8 @@
+package insertmarkdown
+
+// versionInsert writes a version's text by naming markdown in its column list.
+func versionInsert(artifactID string, number int, markdown string) (string, []any) {
+	return `
+		insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version)
+		values ($1, $2, $3, '[]', 0)`, []any{artifactID, number, markdown}
+}

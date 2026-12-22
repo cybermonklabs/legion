@@ -114,8 +114,10 @@ func TestRunDoesNotReportACommandItsCallerStoppedAsTimedOut(t *testing.T) {
 // it, while the command still has 900 ms to exit under load; a run that read a timeout from the
 // deadline having passed would report jj's own exit 3 as a timeout. In the second the command
 // exits 0 well inside its budget; a run that took exec.ErrWaitDelay for a failure would report
-// that success as an error. (Ported with RunCommand's own semantics from the shim's
-// runAdoptionCommand, which the adoption now reaches through RunCommand.)
+// that success as an error. Every command RunCommand runs answers this way: those of the shim's
+// workspace read (internal/shim's openWorkspace) and of the pod launcher's (internal/launcher's
+// readWith), of `legion working-copy`'s start at the issue's branch (cmd/legion's
+// startWorkingCopy), and of the launcher's watchman priming (internal/launcher's primeWatchman).
 func TestRunCommandReportsTheCommandsOwnExitWhenAChildHoldsItsPipesPastIt(t *testing.T) {
 	t.Parallel()
 	for name, testCase := range map[string]struct {
@@ -155,9 +157,10 @@ func TestRunCommandReportsTheCommandsOwnExitWhenAChildHoldsItsPipesPastIt(t *tes
 	}
 }
 
-// The commands of one save, one restore, or one adoption share a single budget, so a command can
-// find it already spent before it starts: that is the budget running out, reported as a timeout,
-// never a failure to run.
+// The commands of one request share a single budget — one workspace read, the shim's or the pod
+// launcher's, or one start at the issue's branch by `legion working-copy` — so a command can find
+// it already spent before it starts: that is the budget running out, reported as a timeout, never
+// a failure to run.
 func TestRunCommandReportsABudgetSpentBeforeItStartedAsATimeout(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
