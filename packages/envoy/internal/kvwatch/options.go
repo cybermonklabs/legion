@@ -61,7 +61,7 @@ func (b Backoff) Wait(n int) time.Duration {
 }
 
 // WithRereadBackoff has every re-read the watcher arms wait by backoff, in place of each wait
-// rereadDelay's doc lists, the recreated bucket's none included: the n-th re-read armed since the
+// rereadDelay's doc lists: the n-th re-read armed since the
 // last read that completed waits backoff.Wait(n). Each re-read of a watcher is a new watch of the
 // bucket's last message on each key, which the server serves by walking the stream from the oldest
 // matching message, so a re-read that keeps failing -- a scan that keeps timing out, a stream that
