@@ -144,23 +144,30 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if issue, declared := served.Types[3].Attributes.Lookup("issue"); !declared || issue.Kind != pmdoc.BlockAttributeIssue || issue.Since != 17 || issue.CreatableSince != 19 {
 		t.Fatalf("plan_task issue = %+v (declared %v), want the issue scalar read from 17 and created from 19", issue, declared)
 	}
+	// plan_task's workspace, an enum of issue, worktree and pod, is read from version 22 and
+	// created from 24, so this build reads a task that names one and refuses a write that adds one.
+	if workspace, declared := served.Types[3].Attributes.Lookup("workspace"); !declared || workspace.Kind != pmdoc.BlockAttributeEnum ||
+		!slices.Equal(workspace.Choices, []string{"issue", "worktree", "pod"}) || workspace.Default != nil || workspace.Since != 22 || workspace.CreatableSince != 24 {
+		t.Fatalf("plan_task workspace = %+v (declared %v), want an enum of issue, worktree and pod with no default, read from 22 and created from 24", workspace, declared)
+	}
 
-	// plan_task's pull_request and attests are read from version 20 and created from 22; its
-	// needs keep document scope, and needs into the issue tree are created from 22.
+	// plan_task's pull_request and attests are read from version 20, pull_request created from 23
+	// and attests from 24; its needs keep document scope, and needs into the issue tree are created
+	// from 24.
 	attrs := served.Types[3].Attributes
 	needs, declared := attrs.Lookup("needs")
 	if !declared || needs.Kind != pmdoc.BlockAttributeBlockList || needs.Scope != pmdoc.BlockAttributeScopeDocument ||
-		!slices.Equal(needs.Targets, []string{"plan_task"}) || needs.IssueTreeCreatableSince != 22 {
-		t.Errorf("plan_task.needs = %+v (declared %v), want task pointers with document scope and tree writes staged to 22", needs, declared)
+		!slices.Equal(needs.Targets, []string{"plan_task"}) || needs.IssueTreeCreatableSince != 24 {
+		t.Errorf("plan_task.needs = %+v (declared %v), want task pointers with document scope and tree writes staged to 24", needs, declared)
 	}
 	pr, declared := attrs.Lookup("pull_request")
-	if !declared || pr.Kind != pmdoc.BlockAttributeString || pr.Since != 20 || pr.CreatableSince != 22 {
-		t.Errorf("plan_task.pull_request = %+v (declared %v), want a string read from 20 and created from 22", pr, declared)
+	if !declared || pr.Kind != pmdoc.BlockAttributeString || pr.Since != 20 || pr.CreatableSince != 23 {
+		t.Errorf("plan_task.pull_request = %+v (declared %v), want a string read from 20 and created from 23", pr, declared)
 	}
 	attests, declared := attrs.Lookup("attests")
 	if !declared || attests.Kind != pmdoc.BlockAttributeBlockList || attests.Scope != pmdoc.BlockAttributeScopeDocument ||
-		!slices.Equal(attests.Targets, []string{"plan_task"}) || attests.Since != 20 || attests.CreatableSince != 22 {
-		t.Errorf("plan_task.attests = %+v (declared %v), want same-document task pointers read from 20 and created from 22", attests, declared)
+		!slices.Equal(attests.Targets, []string{"plan_task"}) || attests.Since != 20 || attests.CreatableSince != 24 {
+		t.Errorf("plan_task.attests = %+v (declared %v), want same-document task pointers read from 20 and created from 24", attests, declared)
 	}
 
 	types := map[string][]storeAttributeRead{}
