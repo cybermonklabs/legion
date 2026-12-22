@@ -1114,7 +1114,7 @@ func (c mentionComment) holdFallbackCopy(kind mentionKind, key, destination stri
 // and for the fallback pass, neither of which has lanes. The receipts are published once the
 // transaction has committed, outside the gate.
 func (c mentionComment) settleAbandoned(kind mentionKind, key string) (state mentionState, err error) {
-	ctx, deps, event, commentID := c.ctx, c.deps, c.event, c.id
+	deps, event, commentID := c.deps, c.event, c.id
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("settle the abandoned mention attempts of comment %q for %q: %w", commentID, key, err)
