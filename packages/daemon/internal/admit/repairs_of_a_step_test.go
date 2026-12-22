@@ -367,17 +367,6 @@ func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 						if !tc.covered && !silent[0].BackgroundSince.Equal(wantReport) {
 							t.Fatalf("the silent list records background report %s, want %s", silent[0].BackgroundSince, wantReport)
 						}
-						_, claims, err := admission.quietTrees(ctx, tx, issues, fixedNow)
-						if err != nil {
-							t.Fatal(err)
-						}
-						working, err := admission.workingTrees(ctx, tx, issues, claims, fixedNow)
-						if err != nil {
-							t.Fatal(err)
-						}
-						if _, atWork := working[twoStepsRoot]; atWork != (tc.covered || tc.background) {
-							t.Fatalf("the tree is at work %t, want %t: only b's ready claim can keep it working", atWork, tc.covered || tc.background)
-						}
 					})
 					before := roleStarts(t, pool, twoStepsKey, claim.RoleReviewer)
 					if repair == "admission" {

@@ -24,17 +24,23 @@ const (
 	quietDone  = "LEGION-210"
 )
 
-// A tree's quiet time is measured from the facts of its members and from the steps of their
-// claims (record.QuietTrees), and nothing else moves it. It is read here through the admission
-// pass's own method (Admission.quietTrees), so the store read behind it
-// (record.Store.ProjectClaims) and the measure over it are held to together, exactly as a pass
-// takes them.
-//
-// This test reads the tree's quiet time rather than the issue's record, which is what
-// TestTheRecordKeepsWhenAnIssueLastMoved holds to: between them, one says what a fact writes on
-// an issue and this one says what a tree's stillness is made of. The clock every measure below
-// is read at is the admission's own (Admission.now), set far past every fact, so each quiet time
-// is a value only the fact it names could have given.
+func readQuietTrees(ctx context.Context, tx pgx.Tx, records record.Store, issues []record.Issue, now time.Time) (map[string]record.TreeQuiet, error) {
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		keys = append(keys, issue.Key)
+	}
+	claims, err := records.ProjectClaims(ctx, tx, project, keys)
+	if err != nil {
+		return nil, err
+	}
+	return record.QuietTrees(issues, claims, now), nil
+}
+
+// Claims of completed children and the controller must not move a working tree's clock.
 func TestAQuietTreeIsMeasuredFromItsFactsAndItsSteps(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -90,9 +96,7 @@ func TestAQuietTreeIsMeasuredFromItsFactsAndItsSteps(t *testing.T) {
 	// no tree of this project would ever read as still.
 	putClaim(claim.ControllerToken(project), "", "", claim.RoleController, supervise.StateWorking)
 
-	// measure is the tree's quiet time and whether it is at work, read as the admission pass
-	// reads it: the records of the tree — the done child among them, as the state's own
-	// projection hands the measure every record of the project — and one read of the claims.
+	// Include the claims of completed children so this checks that the measure ignores them.
 	measure := func(what string) record.TreeQuiet {
 		t.Helper()
 		var trees map[string]record.TreeQuiet
@@ -101,7 +105,7 @@ func TestAQuietTreeIsMeasuredFromItsFactsAndItsSteps(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the issues of %s after %s: %v", quietRoot, what, err)
 			}
-			if trees, _, err = admission.quietTrees(ctx, tx, issues, admission.now()); err != nil {
+			if trees, err = readQuietTrees(ctx, tx, record.NewStore(), issues, admission.now()); err != nil {
 				t.Fatalf("measure the trees after %s: %v", what, err)
 			}
 		})

@@ -1383,25 +1383,7 @@ What each part is for:
   suspension holds the round, decimals allowed),
   `pod_update_max_open_rounds` (how many issues may hold an open pod-update round at once) and
   `pod_update_rounds_per_minute` (how many rounds one sweep opens), each a positive integer whose
-  absent key is no limit at all, `stalled_tree_notice_hours` (6: how long a tree the daemon runs
-  may be quiet — no issue of it moving and no agent of it stepping — before the project's
-  controller is told once about that tree, decimals allowed; a tree with a role at work is never
-  told, nor is one every quiet issue of which waits by design — on a person, on a `blocked_by`
-  link, on its open children (before its first phase or in `awaiting_children`), or for a slot it
-  needs and does not hold — while the project's line
-  can still move — some issue of the project holds a slot and waits by no such rule, some claim of it is
-  at work, or an issue of the line that waits on no other issue can start — nor, whether or not
-  the line can move, one whose only quiet issues wait in `verifying` for the checks of their goal
-  or gave their slot back to wait on work outside their tree: a `blocked_by` link to an
-  unfinished issue of any project, or an open child the daemon has released. So a root that
-  waits in `verifying` is never told, whatever else the project runs. Its tree is still told
-  where an issue beneath it has stopped. A wait on a child an architect has not released is no such wait. Where
-  the issue waited on is in this project and its own tree has stopped, that tree is told; a
-  wait on a blocker no tree runs (parked, never admitted, in `icebox`) brings no stall notice,
-  and the waiting issue stands in `admission.waiting`, its `waitingLine` kind `waiting_on_issue`,
-  under `admission.blocked` and in the tick notice's `blocked` list.
-  No value turns the notice off,
-  so a deployment that wants fewer notices raises the number, to 596 at most),
+  absent key is no limit at all,
   `goal_check_interval_minutes` (60: how many minutes apart the daemon wakes a root's architect for a goal check while the root's goal is open; positive decimals allowed),
   `controller_wake_interval_seconds` (3600), and the supervision budgets `launch_failure_limit`
   (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2). `launch_failure_limit` also

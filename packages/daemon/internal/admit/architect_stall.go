@@ -131,10 +131,8 @@ type stallFloor struct {
 
 // readStallFloor is whether the project stands paused and, where it does not, the floor of its
 // stall reading, in one read through tx (store.OpenOrLastPauseTx, the project's open pause or
-// else its newest ended one); a paused project has no floor. Each of its readers reads it once,
-// before anything else, and hands the floor to what counts from it (tellStalledTrees,
-// architectStalls): the admission pass (promoteHolds), the entry sweep's pass (convergeEntries),
-// the sweep's gate (OwesEntryWork) and the state's reading of the arms (ArchitectStallArms).
+// else its newest ended one). A paused project has no floor. Admission, the entry sweep and
+// the state projection share this same lower bound when they judge an architect's stall.
 //
 // The pause is read on the reader's own transaction rather than from the daemon's flag
 // (internal/pause's Service.Paused): the reader then judges the pause in the snapshot it judges
@@ -180,11 +178,9 @@ func (a *Admission) readPauseLetOuts(ctx context.Context, tx pgx.Tx, floor stall
 }
 
 // count is the moment a wait of the project counts its bound from, given the moment the wait
-// names (since): since, or the floor where the floor is later. Each arm counts its bound so, and
-// the stalled-tree notice a tree's quiet time (tellStalledTrees); the second arm hands the
-// floor's moment to workflow.ArchitectRelaunchOf, which counts a queued start's age from no
-// earlier than it. said is what the arm's reason adds where the floor is later, and "" where it
-// is not, so the reason keeps naming the moment the arm names and says where the count began.
+// names (since): since, or the floor where the floor is later. The relaunch arm uses the
+// floor for the age of a queued start.
+// The optional text says when a later pause moved the start of the count.
 func (f stallFloor) count(since time.Time) (from time.Time, said string) {
 	if !f.at.After(since) {
 		return since, ""
@@ -283,9 +279,8 @@ func (a *Admission) readArchitectStalls(ctx context.Context, tx pgx.Tx, root str
 // daemon has already done what it can for.
 //
 // It marks nothing and queues nothing while no controller is registered
-// (record.Store.ControllerSession, one read for the whole pass), which is the daemon's rule
-// for every wake that keeps a mark (wakeController, tellStalledTrees): a controller that
-// registers later reads the project's state at its start (`legion state` and Dispatch), so a
+// (record.Store.ControllerSession, one read for the whole pass). A controller that registers
+// later reads the project's state at its start (`legion state` and Dispatch), so a
 // wake queued before it would wait in the outbox and repeat what it reads, and the mark written
 // beside it would keep that arm from being told again in the run. So a stall read while no
 // controller is registered is told at the first pass after one registers.

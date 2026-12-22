@@ -641,44 +641,30 @@ func TestRankBootPublishesEvenAnEmptyAskOnlyOnCommit(t *testing.T) {
 	}
 }
 
-func TestRankFreshUnreadWaitDoesNotReportAStall(t *testing.T) {
+func TestRankReadPrecedesGrantOfTheFreeSlot(t *testing.T) {
 	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 2)
 	const quietRoot = "LEGION-9"
-	registerController(t, pool)
 	seedQuietRoot(t, pool, quietRoot, "A", phase.Implementing)
 	seedWaiting(t, pool, rankFirst, "B")
-	a.UseStalledTreeNotice(time.Hour)
-	settled := settleMovements(t, pool, quietRoot)
-	a.UseClock(func() time.Time { return settled.Add(2 * time.Hour) })
 
 	rankBoot(t, pool, a)
-	if got := stalledRoots(t, pool); len(got) != 0 {
-		t.Fatalf("the pass reported stalls %v during a fresh unread wait", got)
-	}
 	if holdsSlot(t, pool, rankFirst) {
 		t.Fatalf("%s got a slot before the rank read", rankFirst)
 	}
 	drainRank(t, pool, a)
-	if got := stalledRoots(t, pool); !slices.Equal(got, []string{quietRoot}) {
-		t.Fatalf("after the decision, stalled roots = %v, want %s alone", got, quietRoot)
-	}
 	if !holdsSlot(t, pool, rankFirst) {
 		t.Fatalf("%s did not get the free slot after the rank read", rankFirst)
 	}
 }
 
-func TestRankUnreadPastTheNoticePeriodReportsAStall(t *testing.T) {
+func TestRankReadThatDispatchRefusesDoesNotGrantTheFreeSlot(t *testing.T) {
 	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 2)
 	const quietRoot = "LEGION-9"
 	const period = time.Hour
-	registerController(t, pool)
-	// With a current decision, the free slot lets the queued entry move and
-	// silences the quiet root's wait on a person.
 	seedQuietRoot(t, pool, quietRoot, "A", phase.AwaitingPerson)
 	seedWaiting(t, pool, rankFirst, "B")
-	a.UseStalledTreeNotice(period)
 	since := settleMovements(t, pool, quietRoot).Add(2 * period)
 	now := since
 	a.UseClock(func() time.Time { return now })
@@ -697,24 +683,16 @@ func TestRankUnreadPastTheNoticePeriodReportsAStall(t *testing.T) {
 	}
 	now = since.Add(period / 2)
 	refuse()
-	if got := stalledRoots(t, pool); len(got) != 0 {
-		t.Fatalf("the controller was told of %v inside the notice period", got)
-	}
 	now = since.Add(period + time.Second)
 	refuse()
-	if got := stalledRoots(t, pool); !slices.Equal(got, []string{quietRoot}) {
-		t.Fatalf("the controller was told of %v after the notice period, want %s alone", got, quietRoot)
-	}
 }
 
-func TestRankNewWaitingIssueDoesNotReportAStallFromAnOldDecision(t *testing.T) {
+func TestRankNewWaitingIssueStartsAReadDespiteAnOldDecision(t *testing.T) {
 	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 2)
 	const quietRoot = "LEGION-9"
 	const period = time.Hour
-	registerController(t, pool)
 	seedQuietRoot(t, pool, quietRoot, "A", phase.AwaitingPerson)
-	a.UseStalledTreeNotice(period)
 	now := settleMovements(t, pool, quietRoot)
 	a.UseClock(func() time.Time { return now })
 	seedFixtureRank(t, pool, a)
@@ -722,9 +700,6 @@ func TestRankNewWaitingIssueDoesNotReportAStallFromAnOldDecision(t *testing.T) {
 	now = now.Add(2 * period)
 	seedWaiting(t, pool, rankFirst, "B")
 	rankFact(t, pool, a, "line-changed", intake.ControllerTick{})
-	if got := stalledRoots(t, pool); len(got) != 0 {
-		t.Fatalf("the first pass after the line changed reported stalls %v, want none", got)
-	}
 	if got := readTestRank(t, pool, a).Unread; got == nil || !got.Since.Equal(now) {
 		t.Fatalf("unread after the line changed = %+v, want a wait starting at %v", got, now)
 	}

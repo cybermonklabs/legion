@@ -1057,6 +1057,10 @@
       "needs": "a Linux build Job with Go, Bun, PostgreSQL with pgvector on loopback (LEGION_TEST_PG_DSN), network access for toolchain dependencies, and Oh My Pi (LEGION_OMP_PATH)"
     },
     {
+      "script": "controller-quiet-tree.sh",
+      "needs": "a Linux build Job with Go, Bun, jq, loopback PostgreSQL with pgvector, and Oh My Pi; the control that restores the old notice runs from a separate source tree"
+    },
+    {
       "script": "controller-sweep-kind.sh",
       "needs": "a throwaway kind cluster with gVisor on an amd64 Linux host, with docker, go, kubectl, curl, zstd, a tar that supports --zstd and kind, and a worker image by digest (LEGION_E2E_IMAGE)"
     },

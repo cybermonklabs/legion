@@ -428,7 +428,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "stalled_tree_notice_hours", Default: "`6`", RequiredBy: "no",
-			Description: "How many hours a tree this daemon runs may be quiet — no issue of it moving and no agent of it stepping — before the project's controller is told once that the tree has stopped; decimals allowed. A tree with a role at work is never told, and neither is one whose every quiet issue waits by design while the project's line can still move.",
+			Description: "A legacy setting accepted for existing deployments. It no longer sends a quiet-tree notice.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.StalledTreeNotice = v }),
 		},
 		{

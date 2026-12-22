@@ -3939,8 +3939,7 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // which the controller runs its prioritization pass and its deployment's intake, and `tick`, its
 // periodic wake (admit.Admission.wakeController and its callers say when; the tick alone carries
 // `openCapabilities`, the deployment capabilities with no decision,
-// admit.Admission.ReportCapabilities); a tree of the project that has stopped (`tree-stalled`,
-// admit's tellStalledTrees, once for each stall); a root whose own architect is not taking the
+// admit.Admission.ReportCapabilities); a root whose own architect is not taking the
 // work the daemon states it is owed (`architect-stalled`, admit's wakeStalledArchitects, once for
 // each arm and run of its tree); a person's decision on a tree Legion is not running
 // (`parked-decision`, the outbox's parkDecision and workflow's relayParkedDecision); a hold the
@@ -4054,6 +4053,9 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 		if err := r.alerts.Deliver(ctx, alert); err != nil {
 			return fmt.Errorf("deliver the %s alert for %s: %w", payload.Kind, row.Issue, err)
 		}
+		return nil
+	}
+	if payload.Kind == record.TreeStalledNotice {
 		return nil
 	}
 	if r.notices == nil {

@@ -95,14 +95,7 @@ func (n ControllerNotice) validateObligation() error {
 // chain's bottom refusing deterministically costs one request every ten minutes. It is one of the
 // two kinds of these that an architect is told as well, in a notice row of its own, with
 // claim-write-refused below (validNoticeKinds; the daemon's providerErrorRunReached says which
-// architect, and for which run none). A tree-stalled notice names a root of the daemon's own
-// whose tree has stopped: nothing of the tree has moved for longer than
-// `stalled_tree_notice_hours`, no claim of it is at work, and it does not wait by design (admit's
-// tellStalledTrees says which trees are told). Its issue is that root,
-// and its Reason names the tree's quiet hours, each issue the workflow still runs with its phase,
-// the role whose turn it is and the state of its pull request, and what the controller is to
-// decide. It is told once for each stall: the daemon marks the root with the movement the notice
-// was told for, and tells again only once the tree moves past that mark. When admission sends
+// architect, and for which run none). The tree-stalled kind remains readable for old rows. When admission sends
 // each of the others is its rule (admit.Admission.wakeController and its callers,
 // admit.Admission.TellController).
 //
@@ -302,21 +295,12 @@ const AgentDecisionNotice NoticeKind = "agent-decision"
 // issue, the role and the claim that name it (Notice.Claim, none for the role's own claim) —
 // rather than one per project (admit.Admission.wakeController reads it before it queues a wake).
 //
-// Two kinds answer true. A provider-errors notice names the claim whose turns keep ending in a
-// provider error, and in an outage every claim of the project has a notice of its own to send.
+// A provider-errors notice names the claim whose turns keep ending in a provider error.
+// In an outage, every claim of the project has a notice of its own to send.
 // It is told at exactly the sixth turn in a row and once for each run (supervise.Claim's
 // ProviderErrorRun says what ends a run), so a second claim's notice dropped behind the first
 // claim's would never be sent at all. Two claims of one issue are two such claims — an issue's
 // architect and its workers can fail in the same outage. Each stored run's claim has its own key.
-//
-// A tree-stalled notice names one root whose tree has stopped, and carries no role: the stall
-// is the whole tree's and not one agent's. So its key is the issue alone, which is what an
-// empty role gives it — the role is a term the pending read leaves out when the caller names
-// none (Store.ControllerNoticePending) — and the issue is the tree's root. It is keyed that way
-// because a project can have two trees stopped at once, which is the very shape its controller
-// most needs to read: keyed per project, the second tree's notice would be dropped for as long
-// as the first tree's waited in the outbox, and no pass could tell the controller of it until
-// that first notice was published.
 //
 // Every other kind that wakeController queues says something about the project — a free slot, a
 // todo issue, the day's tick — which one wake carries however many facts find it pending. A
@@ -324,7 +308,7 @@ const AgentDecisionNotice NoticeKind = "agent-decision"
 // kill. Nor does a claim-write-refused notice: the workflow queues its row in the fact that tells
 // the refusal, which the daemon applies once for each claim, generation, SQLSTATE and constraint.
 func NoticePerClaim(kind NoticeKind) bool {
-	return kind == ProviderErrorsNotice || kind == TreeStalledNotice
+	return kind == ProviderErrorsNotice
 }
 
 // PRMergedIntoBaseNotice is the architect's notice of a merge into another Legion issue's branch:

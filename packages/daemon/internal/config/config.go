@@ -289,23 +289,7 @@ type Config struct {
 	// past it. It is a decimal number of minutes, as `worker_silence_minutes` is, so a live proof
 	// can drive the bound inside one run.
 	PodUpdateGrace time.Duration
-	// StalledTreeNotice bounds the stalled-tree notice (`stalled_tree_notice_hours`, six hours by
-	// default, a decimal number of hours as `production_check_hours` is): when a tree this daemon
-	// runs has been quiet for longer than this and nothing of it is at work, the daemon tells the
-	// project's controller once for that tree, unless the tree waits by design (admit's
-	// tellStalledTrees, dispatch://INFRA-2560 R5). The quiet time and the work are what
-	// `record.QuietTrees` measures — the tree's own now less the newest movement of its root, of
-	// the issues under it the workflow still runs and of those issues' claims' steps — and it is
-	// the one measure both the admission pass and the
-	// state read, so a notice and a reported quiet time can never disagree. The pass that sends
-	// the notice is the admission pass (admit's tellStalledTrees), which reads this key on every
-	// pass it makes and tells the controller once for each stall: the root it names carries the
-	// movement it was told for, and the tree is told again only once it moves past that mark.
-	//
-	// No value turns the notice off: readHours refuses zero here as it does for every key in
-	// hours, and a deployment told about more trees than it wants to read raises the number, to
-	// 596 hours at most. Six is the default because a tree between two turns is quiet for minutes
-	// rather than hours, so a tree still quiet after six has stopped rather than paused.
+	// StalledTreeNotice retains the value of the legacy option for configuration and API compatibility.
 	StalledTreeNotice time.Duration
 	GoalCheckInterval time.Duration
 	// WorkerSilence is how long a phase worker's last recorded step may be in the past before the

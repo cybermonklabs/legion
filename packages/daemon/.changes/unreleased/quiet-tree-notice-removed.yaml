@@ -1,0 +1,4 @@
+kind: Removed
+body: |
+  Legion does not send the controller a notice when a tree stops moving.
+  The root architect reads the open task, worker state, and last movement during the goal check.

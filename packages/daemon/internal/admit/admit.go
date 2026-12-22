@@ -49,13 +49,6 @@ type Admission struct {
 	// random source (workflow.Engine's ExperimentSource), the one source of the daemon's draws
 	// (workflow.Config.ExperimentSource).
 	experiments []config.Experiment
-	// stalledTreeNotice is `stalled_tree_notice_hours` (UseStalledTreeNotice), how long a tree
-	// of this project may be quiet before the pass tells the project's controller once that it
-	// has stopped (tellStalledTrees). Zero is no bound and tells nobody, which is the
-	// admission a test that configures none builds: a daemon always sets a positive number,
-	// since the loader refuses zero for a key in hours and gives six hours to a file that
-	// names none (config.Config.StalledTreeNotice).
-	stalledTreeNotice time.Duration
 
 	// mu guards pending, stamps, target, catchingUp, retroHeldReads, retroHeldPass, waitsLogged,
 	// waitsPass, unclassifiedLogged, the catch-up releases and the owed pass's state.
@@ -156,9 +149,8 @@ type Admission struct {
 
 	// workerSilence is how long a phase worker's last recorded step may be in the past before
 	// the tick notice names its issue silent (config.Config.WorkerSilence,
-	// `worker_silence_minutes`), the one bound the sweep, the silence handler, this list and
-	// the stalled-tree measure's reading of a claim at work (workingTrees) are
-	// all read against (workflow.SilentPhaseWorker). workerBackground is how long a worker's own
+	// `worker_silence_minutes`), read by the sweep, silence handler and tick (workflow.SilentPhaseWorker).
+	// workerBackground is how long a worker's own
 	// session's report of background work may stand before the tick names it all the same
 	// (config.Config.WorkerBackground, `worker_background_hours`,
 	// workflow.BackgroundStalledWorker). An admission nobody registered the bounds with holds
@@ -242,16 +234,6 @@ func (a *Admission) UseReleasedWakes(read func(ctx context.Context, tx pgx.Tx, c
 // every test that admits anything builds an admission, and most of them declare no experiment.
 func (a *Admission) UseExperiments(experiments []config.Experiment) {
 	a.experiments = experiments
-}
-
-// UseStalledTreeNotice registers how long a tree of this project may be quiet before the
-// admission pass tells the project's controller that it has stopped (`stalled_tree_notice_hours`,
-// config.Config.StalledTreeNotice, tellStalledTrees). It is a setter rather than a parameter of
-// New because every test that admits anything builds an admission, and the stall rule is no part
-// of what most of them are about. A bound of zero or less is no bound and
-// tells nobody, which is what such a test leaves.
-func (a *Admission) UseStalledTreeNotice(bound time.Duration) {
-	a.stalledTreeNotice = bound
 }
 
 // UseWorkerSilence registers the two bounds a phase worker's quiet is read against, which every
@@ -603,7 +585,7 @@ func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 		reading := *read.slots
 		pg.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
 	}
-	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
+	err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
 		Blocked: read.blocked, Silent: read.silent, Slots: read.slots}, a.project, a.now())
 	return err
 }
@@ -882,7 +864,7 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		if err != nil || !a.slotFree(judged) {
 			return released, nil, err
 		}
-		_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TodoNotice}, observation.Key, now.Add(todoWakeDelay))
+		err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TodoNotice}, observation.Key, now.Add(todoWakeDelay))
 		return released, nil, err
 	}
 	a.mu.Lock()
@@ -1036,8 +1018,7 @@ func (a *Admission) wakeForFreeSlot(ctx context.Context, tx pgx.Tx, released []s
 	if err != nil || !a.slotFree(judged) {
 		return err
 	}
-	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.SlotFreeNotice}, released[0], a.now())
-	return err
+	return a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.SlotFreeNotice}, released[0], a.now())
 }
 
 // todoWakeDelay is how long a `todo` controller notice waits in the outbox before it is published.
@@ -1067,9 +1048,7 @@ const todoWakeDelay = 30 * time.Second
 // that starts a P0 issue outside the cap (record.SlotRule.StartsNow) a P0 holder takes none of the
 // cap's slots (record.HoldersOf, record.SlotRule.CapCounted), and a P0 candidate the line would
 // start is no taker of one either, since it starts outside the cap
-// (record.SlotRule.StartsOutsideCap, capLets); under a rule that starts none there, every holder
-// is the cap's. The promotion, the stall measure's free-slot term (lineCanMove) and this read
-// count the same holders of one record.
+// (record.SlotRule.StartsOutsideCap, capLets). This read and promotion count the same slot holders.
 func (a *Admission) slotFree(judged *passJudgement) bool {
 	if a.cap <= 0 {
 		return false
@@ -1110,22 +1089,11 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 // own, and the machine tells at exactly the sixth turn in a row, so a notice dropped because
 // another claim's still waited would never be sent. Two claims of one issue, an architect and
 // its worker, or a role's second claim (a second agent of the role on its own numbered claim),
-// are two such claims, which is why the role and the claim are part of the key. The tree-stalled
-// notice is keyed the same way with no role and no claim at all, which keys it by its issue alone:
-// a role and a claim that are empty are terms the pending read leaves out.
-//
-// It answers whether it queued a row. Two of its own rules queue nothing and are no error: no
-// controller is registered, and the controller that registers next reads the project's state at
-// its start, so a wake queued now would only repeat it; and an older notice of the same
-// kind, issue, role and claim still waits unsent. A caller that records something of its own about
-// the wake must know which happened, and one does: the stalled-tree rule marks a root only for
-// a notice that went into the outbox, in this same transaction, so a tree that stopped while
-// no controller ran is told at a later pass instead of being marked told and lost
-// (tellStalledTrees). Every other caller has nothing to record and drops the answer.
-func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string, dueAt time.Time) (bool, error) {
+// are two such claims, which is why the role and the claim are part of the key.
+func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string, dueAt time.Time) error {
 	session, err := a.store.ControllerSession(ctx, tx, a.project)
 	if err != nil || session == "" {
-		return false, err
+		return err
 	}
 	of, from, named := "", claim.Role(""), claim.Token("")
 	if record.NoticePerClaim(notice.Kind) {
@@ -1133,15 +1101,12 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 	}
 	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, notice.Kind, of, from, named)
 	if err != nil || pending {
-		return false, err
+		return err
 	}
 	if notice.Kind == record.TickNotice && a.openCapabilities != nil {
 		notice.OpenCapabilities = a.openCapabilities()
 	}
-	if err := a.enqueue(ctx, tx, issue, notice, dueAt); err != nil {
-		return false, err
-	}
-	return true, nil
+	return a.enqueue(ctx, tx, issue, notice, dueAt)
 }
 
 // TellController queues notice on issue in the caller's transaction, for a caller outside any
@@ -1151,8 +1116,7 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 // notice the same wake already waits to send stops this one, so a run of the same cause on the
 // same claim is one wake and another claim's run is a wake of its own (record.NoticePerClaim).
 func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string) error {
-	_, err := a.wakeController(ctx, tx, notice, issue, a.now())
-	return err
+	return a.wakeController(ctx, tx, notice, issue, a.now())
 }
 
 // queuePersonHandover queues the todo write of a person's handover of key: a root a person handed
@@ -3213,8 +3177,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// entry, no stalled-tree notice and no children-first notice. The tick's wake of the
 	// controller is the caller's and still runs, and the resume applies one pass of its own. The
 	// read that answers whether the project is paused also gives the floor of the pass's stall
-	// readings, which is handed to the stalled-tree notice and to the architect-stalled arms
-	// (tellStalledTrees, resumeSlottedWorkers), so the pass reads the pause once.
+	// readings, which the architect-stalled arms share with this pass.
 	floor, paused, err := a.readStallFloor(ctx, tx)
 	// A paused project asks for no rank read either: the resume's own pass finds the line with no
 	// current decision and asks then, and a pass the pause stops reads nothing of the project.
@@ -3384,27 +3347,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		if err := a.tellDesignReportNeeded(ctx, tx, issues, facts); err != nil {
 			return 0, released, err
 		}
-	}
-	// Every tree of this project that has stopped is told to the controller here, after the
-	// releases and the line's judgement: the rule reads the facts this pass already holds —
-	// what a blocker holds, what waits for its children, and the slot rows the line was judged
-	// from, which name every holder of the cap and not only the holders standing in the line —
-	// and no pass may read them twice. Why the daemon starts no issue of the project now is
-	// handed over with them, from the walk that built the line this pass judged above: the line
-	// itself and the rows it left behind with their words (record.Waiting through
-	// blockers.JudgeLine), so the measure and the line are one reading of one project, they
-	// cannot disagree about what holds an issue, and no pass walks the project's issues a second
-	// time to say it. The slots are what the rule's liveness clause is read from: a project is
-	// stopped for good when no slot holder of it can finish, no agent of it is at work and no
-	// free slot is left for an entry of the line that the promotion below would start, and a
-	// holder in a phase of its own stands in no line (lineCanMove, which reads the mirror rows
-	// for that last term as the promotion reads them). They are this pass's own
-	// rows, read again after every release it made, so the rule judges the slots the project
-	// holds now. It runs before the cap check below, because a deployment whose cap admits
-	// nothing still runs the trees it opened before and still owes its controller the news that
-	// one has stopped.
-	if err := a.tellStalledTrees(ctx, tx, issues, facts, slots, line, dropped, rows, floor, gate); err != nil {
-		return 0, released, err
 	}
 	// Where the decision is not current, the pass asks for a fresh read and still promotes the
 	// entries the last decision ranks, in its order (record.LineFacts.RankRanked): an entry it does
@@ -3877,11 +3819,6 @@ func slotFor(entry record.LineEntry, facts record.LineFacts) bool {
 // a P0 among it, since the promotion does not run under it. It answers the cap's half alone: what
 // an entry waits on is the other half (blockers.LineWaitsOn), which each reader asks beside this,
 // so every hold on a start but the cap holds a P0 as it holds any other entry.
-//
-// It is the one statement of the cap's half, and two readers ask it: the promotion itself
-// (promoteHolds) and the stall measure's free-slot term (lineCanMove). Read apart, the measure
-// said the cap held a queued root in accepting, retro or merging that the promotion of the same pass started,
-// and told the controller of a stall that was not one.
 func (a *Admission) capLets(entry record.LineEntry, held record.SlotHolders, facts record.LineFacts, gate passGate) bool {
 	return a.capHold(entry, held, facts, gate) == ""
 }

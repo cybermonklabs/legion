@@ -113,12 +113,7 @@ type Settings struct {
 	// (internal/daemon's roundEnd.holding), and no answer, turn or background work holds the round
 	// past it. It is a decimal so a live proof can drive the bound inside one run.
 	PodUpdateGraceMinutes float64 `json:"pod_update_grace_minutes"`
-	// StalledTreeNoticeHours is `stalled_tree_notice_hours`, a decimal number of hours as the two
-	// hour keys above are: how long a tree this daemon runs may be quiet before the daemon tells the
-	// project's controller once for that tree; which quiet trees are told is admit's
-	// tellStalledTrees (dispatch://INFRA-2560 R5). No value turns that notice off, since the
-	// loader refuses zero for every key in hours; a deployment that wants fewer notices raises the
-	// number.
+	// StalledTreeNoticeHours is reported for clients that read the legacy setting.
 	StalledTreeNoticeHours float64 `json:"stalled_tree_notice_hours"`
 	// Omit the key below the goal-check contract; zero is not a valid interval.
 	GoalCheckIntervalMinutes float64 `json:"goal_check_interval_minutes,omitempty"`

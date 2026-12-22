@@ -167,12 +167,7 @@ func TestAControllerNoticeWhoseHolderLapsesBeforeThePublishWaits(t *testing.T) {
 	}
 }
 
-// R2 (e): every kind of controller notice goes to the controller's role topic, a project's tick
-// (keyed by the Dispatch project alone) and a stopped tree's notice among them, each under its
-// own row's key.
-//
-// The control is the code before this change: there both go to the controller topic.
-func TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic(t *testing.T) {
+func TestAPendingTreeStalledRowFinishesUnsent(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -182,42 +177,31 @@ func TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic(t *testing.T) {
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
-	var keys []string
+	var tickKey string
 	for _, row := range []record.OutboxRow{
 		mustOutboxRow(t, "LEGION", record.ControllerNotice{Kind: record.TickNotice}, clock),
 		mustOutboxRow(t, "LEGION-1", record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: "the tree of LEGION-1 has not moved"}, clock),
 	} {
 		enqueueOutbox(t, pool, records, row)
-		var id int64
-		if err := pool.QueryRow(context.Background(), "select id from outbox where issue = $1", row.Issue).Scan(&id); err != nil {
-			t.Fatalf("read the id of %s's row: %v", row.Issue, err)
+		if row.Issue == "LEGION" {
+			var id int64
+			if err := pool.QueryRow(context.Background(), "select id from outbox where issue = $1", row.Issue).Scan(&id); err != nil {
+				t.Fatalf("read the id of the tick row: %v", err)
+			}
+			tickKey = rowKey(t, pool, id)
 		}
-		keys = append(keys, row.Issue+" "+rowKey(t, pool, id))
 	}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
 		notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
 	}
-	var messages, published []string
-	for _, p := range listener.publishes() {
-		if p.Topic != controllerRoleTopic {
-			t.Fatalf("published %q to %s, want every controller notice on %s", p.Message, p.Topic, controllerRoleTopic)
-		}
-		messages = append(messages, p.Message)
-		_, issue, _ := strings.Cut(p.Message, " on ")
-		published = append(published, issue+" "+p.DedupeKey)
-	}
-	slices.Sort(messages)
-	if want := []string{"tick on LEGION", "tree-stalled on LEGION-1"}; !slices.Equal(messages, want) {
-		t.Fatalf("published %v, want %v on %s", messages, want, controllerRoleTopic)
-	}
-	slices.Sort(published)
-	if slices.Sort(keys); !slices.Equal(published, keys) {
-		t.Fatalf("published under the keys %v, want each notice under its own row's key, %v", published, keys)
+	got := listener.publishes()
+	if len(got) != 1 || got[0].Topic != controllerRoleTopic || got[0].Message != "tick on LEGION" || got[0].DedupeKey != tickKey {
+		t.Fatalf("pending-quiet-tree-row: publications = %+v, want only the tick on %s with key %s", got, controllerRoleTopic, tickKey)
 	}
 	if rows := outboxRows(t, pool); rows != 0 {
-		t.Fatalf("%d outbox rows once both were published, want none", rows)
+		t.Fatalf("%d rows after the tick and old notice settled, want none", rows)
 	}
 }
 

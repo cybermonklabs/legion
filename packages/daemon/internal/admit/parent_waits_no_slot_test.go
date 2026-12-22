@@ -1654,26 +1654,14 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pnInNeitherList(t, state, member)
 	})
 
-	// The stalled-tree measure of dispatch://INFRA-2560, on main, reads a parent in awaiting_children
-	// as it reads a parent whose first phase waits on its children: a wait on a child filed and not
-	// released is a wait by design while the project's line can move, and the line moves here
-	// because a claim of another tree is at work.
-	t.Run("a tree whose root waits only on a child filed and not released, quiet past the measure's bound, raises no stalled notice", func(t *testing.T) {
-		const (
-			root    = "LEGION-950"
-			child   = "LEGION-951"
-			working = "LEGION-960"
-		)
+	t.Run("another tree working does not end the parent's wait", func(t *testing.T) {
+		const root, child, working = "LEGION-950", "LEGION-951", "LEGION-960"
 		pool, admission := awaitingRun(t)
 		seedMirrorChild(t, pool, child, "backlog", root)
 		seedQuietRoot(t, pool, working, "B", phase.Implementing)
 		seedMirror(t, pool, working, "in_progress")
 		seedClaim(t, claimStore(t, pool), working, working, claim.RoleImplementer, supervise.StateWorking)
-		for pass, roots := range waitPasses(t, pool, admission, nil, root, working) {
-			if roots != nil {
-				t.Fatalf("pass %d told the controller of %v, want nothing: %s waits by design on its child", pass+1, roots, root)
-			}
-		}
+		tick(t, pool, admission, "working-while-parent-waits")
 		if got := issue(t, pool, root); got.Phase != phase.AwaitingChildren {
 			t.Fatalf("%s after the passes = %s, want it waiting still", root, got.Phase)
 		}

@@ -82,6 +82,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A new implementation step waits instead for the approval of the version and scope its task cites; a step already started runs on through drafts.
   The daemon publishes each unfinished issue's tree gate state to Dispatch, an unknown state when its tree root is unavailable, and retries the publication through the outbox.
 
+- The root architect's goal check reads unfinished work through the same issue record that serves its workers, tasks and pull requests.
+  A tree's last movement stays readable independently of whether any agent is active.
+
 - Handoffs are Dispatch records, not commits, so the branch carries only work.
   A worker's `handoff_complete` carries its report, and the completion route writes the record itself, under the session the claim registered and keyed by the completion, before it applies the fact:
   a retry after a lost answer advances nothing twice, and a retry with another report is refused (`HANDOFF_RETRY_CHANGED`).

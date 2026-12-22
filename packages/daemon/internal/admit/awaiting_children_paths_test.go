@@ -111,68 +111,16 @@ func TestTheEntrySweepStartsNoRoleOfAWaitingParent(t *testing.T) {
 	}
 }
 
-// awaitingRun is a quiet project whose root LEGION-950 waits in awaiting_children, under the cap
-// of four the stalled-tree tests take, with its architect idle and a controller registered to be
-// told, measured at the deployment's own bound.
+// awaitingRun starts with a root that has not finished waiting on its child.
 func awaitingRun(t *testing.T) (*pgxpool.Pool, *Admission) {
 	t.Helper()
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
-	admission.UseStalledTreeNotice(deploymentBound(t, ""))
-	registerController(t, pool)
 	spWaiting(t, pool, "LEGION-950", phase.Implementing, "Continue LEGION-950. Issue: LEGION-950. Phase: implementing.",
 		"a review asked for changes, while these Dispatch children of LEGION-950 were open: LEGION-951", nil)
 	seedMirror(t, pool, "LEGION-950", "in_progress")
 	seedClaim(t, claimStore(t, pool), "LEGION-950", "LEGION-950", claim.RoleArchitect, supervise.StateIdle)
 	return pool, admission
-}
-
-// The stalled-tree measure reads a parent in awaiting_children as it reads a parent whose own first
-// phase waits on its children (dispatch://INFRA-3320 R13; dispatch://INFRA-3036's rule, which
-// lineHolds.waitsOnWorkOutsideItsTree states): a wait on children the daemon has released is a
-// wait by design whatever the line does, and a wait on a child nobody released is a wait by
-// design only while the project's line can move, since releasing that child is the tree's own
-// work. Each project is the waiting root alone, quiet past the bound, measured over three passes.
-// The case of a line that moves, because a claim of another tree is at work, is a subtest of
-// TestParentWaitsHoldsNoSlotAndComesBack, over the same seed.
-func TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait(t *testing.T) {
-	t.Parallel()
-	const (
-		root  = "LEGION-950"
-		child = "LEGION-951"
-		other = "OTHER-9"
-	)
-
-	t.Run("a child nobody released, the line stopped", func(t *testing.T) {
-		pool, admission := awaitingRun(t)
-		seedMirrorChild(t, pool, child, "backlog", root)
-		for pass, roots := range waitPasses(t, pool, admission, nil, root) {
-			if want := []string{root}; !reflect.DeepEqual(roots, want) {
-				t.Fatalf("after pass %d the controller was told of %v, want %v: a wait on a child nobody released is the tree's own work", pass+1, roots, want)
-			}
-		}
-	})
-
-	t.Run("a child the daemon released, the line stopped", func(t *testing.T) {
-		pool, admission := awaitingRun(t)
-		// The released child: recorded in the tree, in implementing, and itself waiting on an
-		// issue of another project, so it gave its own slot back and nothing of the project can
-		// move. Neither wait is the tree's own work.
-		seedQuietChild(t, pool, root, child, "A1", phase.Implementing, "in_progress")
-		takeSlot(t, pool, child)
-		seedMirrorChild(t, pool, child, "in_progress", root, other)
-		seedMirrorIn(t, pool, "OTHER", other, "in_progress")
-		seedClaim(t, claimStore(t, pool), root, child, claim.RoleImplementer, supervise.StateIdle)
-		for pass, roots := range waitPasses(t, pool, admission, []string{child}, root, child) {
-			if roots != nil {
-				t.Fatalf("pass %d told the controller of %v, want nothing: %s waits on a child the daemon released, and that child waits on %s",
-					pass+1, roots, root, other)
-			}
-		}
-		if got := issue(t, pool, root); got.Phase != phase.AwaitingChildren {
-			t.Fatalf("%s after the passes = %s, want it waiting still on its released child", root, got.Phase)
-		}
-	})
 }
 
 // A root that waited in awaiting_children and that a person moved to the backlog lingers at done

@@ -544,31 +544,6 @@ func slotRuleReaders() []slotRuleReader {
 			why:     "the issues whose work came back stand oldest first, or by rank under a rule that orders them so",
 		},
 		slotRuleReader{
-			reader:  "admit's capLets in lineCanMove",
-			changes: []string{"BindsPastReview"},
-			rule:    keepingByPhaseAlone(),
-			outcome: func(t *testing.T, rule record.SlotRule) string {
-				t.Helper()
-				pool := migratedPool(t)
-				const awaiting, carried = "ACME-140", "ACME-141"
-				registerControllerFor(t, pool, acmeProject)
-				acmeRoot(t, pool, awaiting, phase.AwaitingPerson, "in_progress", "a", nil, nil)
-				takeSlot(t, pool, awaiting)
-				seedClaimForProject(t, claimStore(t, pool), acmeProject, awaiting, awaiting, claim.RoleArchitect, supervise.StateIdle)
-				carriedRootForProject(t, pool, acmeProject, carried, phase.Accepting, "b")
-				settled := settleMovements(t, pool, awaiting)
-				admission := ruledAdmission(t, 1, rule, silent())
-				admission.UseStalledTreeNotice(deploymentBound(t, ""))
-				admission.now = func() time.Time { return settled.Add(7 * time.Hour) }
-				tickThrough(t, pool, admission, "the measure")
-				return stalledWord(stalledRoots(t, pool))
-			},
-			main:    "the controller is told of no stopped tree",
-			changed: "the controller is told that [ACME-140] stopped",
-			why: "the stall measure asks the cap what promotion asks it: the unbound carried root in accepting opens under a full cap " +
-				"when it needs no slot, but when the phase alone keeps a slot the cap holds it and the line stops",
-		},
-		slotRuleReader{
 			reader:  "record.LineFacts.InSlotlessPhase in readSlotHolders",
 			changes: []string{"BindsPastReview"},
 			rule:    keepingByPhaseAlone(),
@@ -634,60 +609,6 @@ func slotRuleReaders() []slotRuleReader {
 			why: "under main, which starts a P0 outside the cap, an issue whose own priority is P0 starts whatever the slots in use, " +
 				"and one that takes P0 from its tree root alone, or is P1, waits; under a rule that starts none there, a full cap lets " +
 				"no start through that needs a slot",
-		},
-		slotRuleReader{
-			reader:  "admit's capLets in lineCanMove: a P0 starts outside the cap",
-			changes: []string{"StartsNow"},
-			rule:    beforeP0Rule(),
-			outcome: func(t *testing.T, rule record.SlotRule) string {
-				t.Helper()
-				pool := migratedPool(t)
-				const awaiting, urgent = "ACME-225", "ACME-226"
-				registerControllerFor(t, pool, acmeProject)
-				acmeRoot(t, pool, awaiting, phase.AwaitingPerson, "in_progress", "a", nil, nil)
-				takeSlot(t, pool, awaiting)
-				seedClaimForProject(t, claimStore(t, pool), acmeProject, awaiting, awaiting, claim.RoleArchitect, supervise.StateIdle)
-				acmeQueuedRoot(t, pool, urgent, "b")
-				settled := settleMovements(t, pool, awaiting)
-				admission := prioritizedAdmission(t, 1, rule, map[string]record.Priority{urgent: record.P0})
-				admission.UseStalledTreeNotice(deploymentBound(t, ""))
-				admission.now = func() time.Time { return settled.Add(7 * time.Hour) }
-				tickThrough(t, pool, admission, "the measure")
-				return stalledWord(stalledRoots(t, pool))
-			},
-			main:    "the controller is told of no stopped tree",
-			changed: "the controller is told that [ACME-225] stopped",
-			why: "the stall measure's free-slot term asks the cap what the promotion asks it: under main, which starts a P0 outside " +
-				"the cap, a root at P0 starts and the line moves; under a rule that starts none there, a root that never ran is held " +
-				"by a full cap and the line is stopped",
-		},
-		slotRuleReader{
-			// The holders' count of the stall measure: the one holder is a P0 root that waits on
-			// a person, and the root that waits in the line is at P1, so only the count decides.
-			reader:  "admit's lineCanMove: the cap counts no P0 holder",
-			changes: []string{"StartsNow"},
-			rule:    beforeP0Rule(),
-			outcome: func(t *testing.T, rule record.SlotRule) string {
-				t.Helper()
-				pool := migratedPool(t)
-				const awaiting, ranked = "ACME-227", "ACME-228"
-				registerControllerFor(t, pool, acmeProject)
-				acmeRoot(t, pool, awaiting, phase.AwaitingPerson, "in_progress", "a", nil, nil)
-				takeSlot(t, pool, awaiting)
-				seedClaimForProject(t, claimStore(t, pool), acmeProject, awaiting, awaiting, claim.RoleArchitect, supervise.StateIdle)
-				acmeQueuedRoot(t, pool, ranked, "b")
-				settled := settleMovements(t, pool, awaiting)
-				admission := prioritizedAdmission(t, 1, rule, map[string]record.Priority{awaiting: record.P0, ranked: record.P1})
-				admission.UseStalledTreeNotice(deploymentBound(t, ""))
-				admission.now = func() time.Time { return settled.Add(7 * time.Hour) }
-				tickThrough(t, pool, admission, "the measure")
-				return stalledWord(stalledRoots(t, pool))
-			},
-			main:    "the controller is told of no stopped tree",
-			changed: "the controller is told that [ACME-227] stopped",
-			why: "the stall measure counts the holders the cap counts: under main, which starts a P0 outside the cap, a P0 holder " +
-				"fills none of it, so the root at P1 starts and the line moves; under a rule that starts none there, a holder that " +
-				"waits on a person fills the cap of one and the line is stopped",
 		},
 		slotRuleReader{
 			// The holders' count of the promotion and the P0 bound: a P0 holder fills the cap of
@@ -1125,14 +1046,6 @@ func owedWord(t *testing.T, pool *pgxpool.Pool, key string) string {
 		return "the project owes " + key + " a start that waits for a slot"
 	}
 	return "the project owes " + key + " no start that waits for a slot"
-}
-
-// stalledWord is the roots the tree-stalled notices name.
-func stalledWord(roots []string) string {
-	if len(roots) == 0 {
-		return "the controller is told of no stopped tree"
-	}
-	return "the controller is told that [" + strings.Join(roots, " ") + "] stopped"
 }
 
 // whyWord is the answer of `why` the state, read under rule, serves key (projection.Project).

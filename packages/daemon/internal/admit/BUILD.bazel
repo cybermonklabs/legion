@@ -14,7 +14,6 @@ OPERATION_RACE_TESTS = [
 # keep
 GO_LIST_TESTS = [
     "TestTheHeldReasonListIsWhatTheSourceDeclares",
-    "TestTheMeasureAnswersEveryHeldReason",
 ]
 
 go_library(
@@ -30,7 +29,6 @@ go_library(
         "pass_record.go",
         "rank.go",
         "signal_gate.go",
-        "stalled.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/admit",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -131,11 +129,11 @@ go_test(
         "look_task_retire_test.go",
         "lost_kept_decisions_test.go",
         "main_test.go",
-        "member_claims_test.go",
         "memory_test.go",
         "merged_new_work_test.go",
         "next_change_start_test.go",
         "next_change_write_test.go",
+        "no_tree_stalled_test.go",
         "open_change_orphan_test.go",
         "operation_race_test.go",
         "operator_tree_test.go",
