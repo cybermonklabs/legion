@@ -17,12 +17,12 @@ func TestTheParkedResumeWayBackKeepsDecisionsWithoutRestartingThem(t *testing.T)
 		t.Fatalf("applied %d migrations, want the parked-resume migration alone", applied)
 	}
 	ctx := t.Context()
-	_, err := st.Pool().Exec(ctx, `insert into outbox (id, kind, issue, payload, next_at) values
-		(101, 'dispatch_status', 'LEGION-1', '{"kind":"parked-resume","status":"todo","observedStatus":"backlog","observedSeq":4,"resumeGate":"spec-1"}', now()),
-		(102, 'person_ask', 'LEGION-2', '{"question":"Resume?","options":["Resume","Keep it parked"],"episode":"parked-resume:LEGION-2:1:4:decision"}', now()),
-		(103, 'dispatch_status', 'OTHER-1', '{"kind":"parked-resume","status":"todo","observedStatus":"backlog","observedSeq":4}', now()),
-		(104, 'person_ask', 'LEGION-1', '{"question":"Acknowledge the fault?","episode":"late-check:root"}', now()),
-		(105, 'notice', 'LEGION-1', '{"kind":"carried-gate-opened","actor":"user:alice","artifact":"spec-1","review":{"seq":5}}', now())`)
+	_, err := st.Pool().Exec(ctx, `insert into outbox (id, kind, issue, payload, attempts, next_at, last_error, lease_token) values
+		(101, 'dispatch_status', 'LEGION-1', '{"kind":"parked-resume","status":"todo","observedStatus":"backlog","observedSeq":4,"resumeGate":"spec-1"}', 0, now(), '', ''),
+		(102, 'person_ask', 'LEGION-2', '{"question":"Resume?","options":["Resume","Keep it parked"],"episode":"parked-resume:LEGION-2:1:4:decision"}', 0, now(), '', ''),
+		(103, 'dispatch_status', 'OTHER-1', '{"kind":"parked-resume","status":"todo","observedStatus":"backlog","observedSeq":4}', 0, now(), '', ''),
+		(104, 'person_ask', 'LEGION-1', '{"question":"Acknowledge the fault?","episode":"late-check:root"}', 0, now(), '', ''),
+		(105, 'notice', 'LEGION-1', '{"kind":"carried-gate-opened","actor":"user:alice","artifact":"spec-1","review":{"seq":5}}', 0, now(), '', '')`)
 	if err != nil {
 		t.Fatal(err)
 	}
