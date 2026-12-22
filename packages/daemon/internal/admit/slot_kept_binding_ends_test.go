@@ -125,7 +125,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		pool, admission, binding, kept := setup(t, true, false)
 		stop(t, pool, admission)
 		assertLiveApproval(t, pool, work, binding)
-		applyOwnersCall(t, pool, admission, "change-stopped-task", version(t, 2, binding.Task, plan.Step{Role: "implementer"}))
+		applyOwnersCall(t, pool, admission, "change-stopped-task", version(t, 2, binding.Task, plan.Step{Role: "implementer"}, plan.Step{Role: "tester"}))
 		assertEndedApproval(t, pool, work, "the new plan changed task a's steps")
 		if task := taskOf(t, pool, work); task.Task != binding.Task || task.PlanVersion != 2 || task.Place.Position != 1 {
 			t.Fatalf("changed task = %s at %+v of version %d, want task %s at step 1 of version 2", task.Task, task.Place, task.PlanVersion, binding.Task)
@@ -135,12 +135,15 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		assertBindingEndsStartHeld(t, pool, competitor)
 		assertBindingEndsStart(t, pool, work, phase.Implementing, true)
 
-		// Task a now has no reviewer. Finishing its first step starts its retro on no slot. The
-		// completion comes from the claim that runs the step, the only one the step-worker fence
-		// takes (intake.StepWorkerFence).
+		// Task a now has no reviewer: its tester attests its work, and its pass starts its retro on no
+		// slot. Each completion comes from the claim that runs the step, the only one the
+		// step-worker fence takes (intake.StepWorkerFence).
 		accepted(t, pool, "changed-implemented", intake.HandoffComplete{Issue: work, Role: claim.RoleImplementer,
 			Generation: 1, Claim: roleToken(t, work, claim.RoleImplementer), Commit: "head-42",
 			Summary: "Implemented task a.", HandoffRecord: "implement-a", HandoffVersion: 1}, admission.engine, admission)
+		accepted(t, pool, "changed-tested", intake.HandoffComplete{Issue: work, Role: claim.RoleTester,
+			Generation: 1, Claim: roleToken(t, work, claim.RoleTester), Commit: "head-42", Verdict: "pass",
+			Summary: "Tested task a.", HandoffRecord: "test-a", HandoffVersion: 1}, admission.engine, admission)
 		standsIn(t, pool, work, phase.Retro, "the changed task has no review or acceptance step")
 		assertEndedApproval(t, pool, work, "the changed task reached retro without a review")
 		assertBindingEndsStart(t, pool, work, phase.Retro, false)
