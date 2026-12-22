@@ -4,11 +4,12 @@ set -euo pipefail
 
 
 daemon_go_results() {
-  local log=$1 names=$2 module=$3
+  local log=$1 names=$2 module=$3 whole=${4:-false}
   # A step's names can pass the 128 KiB cap on one argument once written as JSON, so jq reads them
   # from a file.
-  jq -nr --slurpfile names <(printf '%s' "$names") --arg module "$module" '
+  jq -nr --slurpfile names <(printf '%s' "$names") --arg module "$module" --argjson whole "$whole" '
     $names[0] as $names |
+    INDEX($names[]; .) as $wanted |
     def package_name:
       if . == $module then "."
       elif startswith($module + "/") then "./" + .[(($module | length) + 1):]
@@ -17,17 +18,35 @@ daemon_go_results() {
       if ($event | type) == "object" and
          ($event.Test | type) == "string" and ($event.Package | type) == "string" and
          (["pass", "skip", "fail"] | index($event.Action)) != null and
-         ($names | index($event.Test)) != null
+         ($event.Test | if $whole then test("^Test[\\p{L}\\p{Nd}_]*$") else $wanted[.] != null end)
       then
         (if $event.Action == "fail" then 3 elif $event.Action == "skip" then 2 else 1 end) as $rank |
         .[$event.Test][$event.Package] = ([.[$event.Test][$event.Package] // 0, $rank] | max)
       else . end)) as $results |
+    if $whole then
+      [$results | keys[] | select($wanted[.] == null)] as $extra |
+      if ($extra | length > 0) then
+        error("Go ran tests outside the whole-package inventory: \($extra | join(", "))")
+      else . end
+    else . end |
     $names[] as $name |
     ($results[$name] // {}) as $packages |
     ([$packages[]] | max // 0) as $rank |
     ($packages | keys | map(package_name) | sort | if length == 0 then "none" else join(",") end) as $where |
     [$name, (["MISSING", "PASS", "SKIP", "FAIL"][$rank]), $where] | @tsv
   ' "$log"
+}
+
+# Captures both statuses: a log write failure must not be reported as a test result.
+daemon_go_run_tests() {
+  local log=$1 err=$2
+  shift 2
+  set +e
+  "$@" 2>>"$err" | tee -a "$log"
+  local -a statuses=("${PIPESTATUS[@]}")
+  set -e
+  [ "${statuses[1]}" -eq 0 ] || { echo "step could not write its log: $log" >&2; return 3; }
+  status=${statuses[0]}
 }
 
 # daemon_go_nats_server <dir> [<config>]: puts at <dir>/nats-server the nats-server release CI pins.
@@ -106,7 +125,7 @@ daemon_go_module_downloads() {
 
 daemon_go_main() {
   local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages tests status name result where row port nats_pid='' server postgresql
-  local -a verdict_rows=() step_codes=()
+  local -a verdict_rows=() step_codes=() race=() database=() go_flags=() go_test=()
   # shellcheck disable=SC1091
   source "$(dirname "$0")/report-port.sh"
   mkdir -p "$out/artifacts" "$scratch/bin" "$scratch/nats"
@@ -196,36 +215,75 @@ daemon_go_main() {
       echo "NATS image helper: $scratch/bin/natsimage, running nats-server $release as a process"
     fi
   fi
+  local whole actual_steps=$scratch/executed-steps.ndjson
+  [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
+  go_flags=(-count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}")
+  : >"$actual_steps"
   while IFS= read -r step; do
     n=$((n + 1))
     dir=$(jq -r '.dir' <<<"$step")
     mapfile -t packages < <(jq -r '.packages[]' <<<"$step")
-    mapfile -t tests < <(jq -r '.tests[]' <<<"$step")
-    local module names
+    local module names pattern logged errors pg_names pg_pattern listing step_status
     module=$(go -C "$dir" mod edit -json | jq -er '.Module.Path')
+    go_test=(go -C "$dir" test)
+    logged=$out/step-$n.log errors=$out/step-$n.stderr.log
+    : >"$logged"
+    : >"$errors"
     names=$(jq -c '.tests' <<<"$step")
-    local pattern
-    local -a race=() database=()
-    pattern=$(IFS='|'; echo "${tests[*]}")
-    [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
-    # A step the client put on the pg_stat server reads it as CI's targets there do: storetest
-    # opens the server DISPATCH_TEST_DATABASE_URL_FROM names.
-    case $(jq -r '.database // "postgres"' <<<"$step") in
-      postgres) ;;
-      pg_stat) database=(DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL) ;;
-      *) echo "step $n names a database the Job does not run: $(jq -c '.database' <<<"$step")" >&2; return 3 ;;
-    esac
-    # A test can print a framing byte itself; the shared process identity remains trusted.
-    set +e
-    env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM "${database[@]}" go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
-    local -a statuses=("${PIPESTATUS[@]}")
-    set -e
-    [ "${statuses[1]}" -eq 0 ] || { echo "step $n: could not write its log" >&2; return 3; }
-    status=${statuses[0]}
-    step_codes+=("$status")
-    gcloud storage cp "$out/step-$n.log" "$destination/step-$n.log"
-    gcloud storage cp "$out/step-$n.stderr.log" "$destination/step-$n.stderr.log"
-    daemon_go_results "$out/step-$n.log" "$names" "$module" > "$out/step-$n.verdict" || return 3
+    whole=$(jq -r '.whole_package // false' <<<"$step")
+    step_status=0
+    if [ "$whole" = true ]; then
+      # Ask Go on the Job: the checked-out sources, build flags and cgo must be those of the run.
+      if ! listing=$(env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
+        "${go_test[@]}" -list '^Test' "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
+        printf 'step %s: Go could not list %s tests\n%s\n' "$n" "${packages[0]}" "$listing" >&2
+        cat "$errors" >&2
+        return 3
+      fi
+      if ! names=$(jq -Rsec '
+        [splits("\n") | select(test("^Test[\\p{L}\\p{Nd}_]*$"))] |
+        if length == 0 then error("Go listed no tests")
+        elif length != (unique | length) then error("Go listed duplicate test names")
+        else sort end' <<<"$listing"); then
+        echo "step $n: invalid Go test inventory for ${packages[0]}" >&2
+        return 3
+      fi
+      pg_names=$(jq -c --slurpfile names <(printf '%s' "$names") '
+        [.pg_stat_tests[] | select(. as $name | $names[0] | index($name) != null)] | unique' <<<"$step")
+      pg_pattern=$(jq -r 'join("|")' <<<"$pg_names")
+      # A large package can have too many names for one -run argument. Exclude only the pg_stat
+      # names from the ordinary server, then run those names together on their own server.
+      if [ "$(jq length <<<"$pg_names")" -lt "$(jq length <<<"$names")" ]; then
+        local -a skip=()
+        [ -z "$pg_pattern" ] || skip=(-skip "^($pg_pattern)\$")
+        daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
+          "${go_test[@]}" -json "${go_flags[@]}" -run '^Test' "${skip[@]}" "${packages[@]}" || return 3
+        step_status=$status
+      fi
+      if [ -n "$pg_pattern" ]; then
+        daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT \
+          DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL \
+          "${go_test[@]}" -json "${go_flags[@]}" -run "^($pg_pattern)\$" "${packages[@]}" || return 3
+        [ "$status" -eq 0 ] || step_status=$status
+      fi
+    else
+      mapfile -t tests < <(jq -r '.tests[]' <<<"$step")
+      pattern=$(IFS='|'; echo "${tests[*]}")
+      database=()
+      case $(jq -r '.database // "postgres"' <<<"$step") in
+        postgres) ;;
+        pg_stat) database=(DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL) ;;
+        *) echo "step $n names a database the Job does not run: $(jq -c '.database' <<<"$step")" >&2; return 3 ;;
+      esac
+      daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
+        "${database[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${packages[@]}" || return 3
+      step_status=$status
+    fi
+    jq -c --slurpfile names <(printf '%s' "$names") '.tests = $names[0]' <<<"$step" >>"$actual_steps"
+    step_codes+=("$step_status")
+    gcloud storage cp "$logged" "$destination/step-$n.log"
+    gcloud storage cp "$errors" "$destination/step-$n.stderr.log"
+    daemon_go_results "$logged" "$names" "$module" "$whole" > "$out/step-$n.verdict" || return 3
     while IFS=$'\t' read -r name result where; do
       printf -v row '%s\t%s\t%s\t%s' "$n" "$name" "$result" "$where"
       verdict_rows+=("$row")
@@ -234,9 +292,9 @@ daemon_go_main() {
   [ -z "$nats_pid" ] || kill "$nats_pid" 2>/dev/null || true
   local status_json
   status_json=$(printf '%s\n' "${step_codes[@]}" | jq -s '.')
-  jq --arg job "${JOB_NAME:-}" --argjson postgresql "$postgresql" --argjson statuses "$status_json" '
+  jq --arg job "${JOB_NAME:-}" --argjson postgresql "$postgresql" --argjson statuses "$status_json" --slurpfile steps "$actual_steps" '
       del(.go_module_cache_misses, .go_module_cache_miss_count) |
-      .job = $job | .step_exit_codes = $statuses | .postgresql = $postgresql
+      .job = $job | .steps = $steps | .step_exit_codes = $statuses | .postgresql = $postgresql
     ' "$config" > "$out/run.json"
   if ! { [ -n "$cache_baseline" ] &&
     daemon_go_module_downloads "$download_cache" > "$scratch/module-downloads-after" &&

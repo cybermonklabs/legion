@@ -69,28 +69,47 @@ daemon_go_tools_tar() {
 # names its tests in its -test.run list. It exits 1, naming the target, where such a target names
 # no list it can read, since its tests would then run on the other server with nothing to say so.
 daemon_go_pg_stat_tests() {
-  python3 -c 'import re, sys
+  python3 -c 'import ast, re, sys
 for part in re.findall(r"go_test_part\((.*?)\n\)", sys.stdin.read(), re.S):
-    if not re.search(r"\"DISPATCH_TEST_DATABASE_URL_FROM\":\s*\"DISPATCH_PG_STAT_DATABASE_URL\"", part):
-        continue
+    if not re.search(r"(?:\"DISPATCH_TEST_DATABASE_URL_FROM\"\s*:|\bDISPATCH_TEST_DATABASE_URL_FROM\s*=)\s*\"DISPATCH_PG_STAT_DATABASE_URL\"", part):
+        if not re.search(r"services\s*=\s*\[[^\]]*\"postgres_pg_stat\"", part):
+            continue
     run = re.search(r"\"-test\.run\",\s*anchored\(\[(.*?)\]\)", part, re.S)
-    if not run:
+    try:
+        tests = ast.literal_eval("[" + run.group(1) + "]") if run else []
+    except (SyntaxError, ValueError):
+        tests = []
+    if not tests or not all(isinstance(test, str) and re.fullmatch(r"Test\w*", test) for test in tests):
         name = re.search(r"name\s*=\s*\"([^\"]+)\"", part)
         sys.exit("cannot read the tests of %s, which runs on the pg_stat server" % (name.group(1) if name else "a go_test_part"))
-    print("\n".join(re.findall(r"\"(Test\w*)\"", run.group(1))))'
+    print("\n".join(tests))'
 }
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'
+mkdir -p "${TMPDIR:-$HOME/.cache}"
+work=$(mktemp -d "${TMPDIR:-$HOME/.cache}/daemon-go-job.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
+if [ -n "$patch" ]; then
+  [ -f "$patch" ] || refuse 'patch is not a file'
+  patch=$(realpath "$patch")
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" apply --cached "$patch" || refuse 'patch does not apply to the ref'
+fi
 step_json='[]'
 for step in "${steps[@]}"; do
   [[ $step != *$'\n'* && $step != *$'\r'* && $step == *:*:* && ${step//[^:]/} == '::' ]] || refuse "invalid step: $step"
   IFS=: read -r dir pkgs tests <<< "$step"
   [[ $dir =~ ^[A-Za-z0-9_./-]+$ && $dir != /* && /$dir/ != *'/../'* && -n $pkgs && -n $tests ]] || refuse "invalid step: $step"
-  git -C "$root" cat-file -e "$ref:$dir/go.mod" 2>/dev/null || refuse "no go.mod at $dir in $ref"
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" cat-file -e ":$dir/go.mod" 2>/dev/null || refuse "no go.mod at $dir in the tested tree"
   [[ $pkgs != ,* && $pkgs != *, && $pkgs != *,,* && $tests != ,* && $tests != *, && $tests != *,,* ]] || refuse "empty package or test in $step"
   IFS=, read -r -a package_list <<< "$pkgs"
   for name in "${package_list[@]}"; do [[ $name =~ ^[A-Za-z0-9_./-]+$ && $name != -* ]] || refuse "invalid package: $name"; done
-  IFS=, read -r -a test_list <<< "$tests"
-  for name in "${test_list[@]}"; do [[ $name =~ ^Test[A-Za-z0-9_]*$ ]] || refuse "invalid test: $name"; done
+  if [ "$tests" = '*' ]; then
+    [[ ${#package_list[@]} = 1 && ( $pkgs = . || ( $pkgs = ./* && /$pkgs/ != *'/../'* ) ) ]] ||
+      refuse "whole-package step must name one local package: $step"
+  else
+    IFS=, read -r -a test_list <<< "$tests"
+    for name in "${test_list[@]}"; do [[ $name =~ ^Test[A-Za-z0-9_]*$ ]] || refuse "invalid test: $name"; done
+  fi
   # CI runs a test on //bazel/postgres:server, a server of CI's service settings, unless a target
   # of its package's BUILD.bazel runs it on server_pg_stat, which also preloads pg_stat_statements
   # (daemon_go_pg_stat_tests). The Job runs both (daemon-go-job.yaml), and each step on the server
@@ -104,17 +123,23 @@ for step in "${steps[@]}"; do
     build=$dir/${name#./}
     build=${build%/}
     [ "$name" != . ] || build=$dir
-    git -C "$root" show "$ref:$build/BUILD.bazel" 2>/dev/null || true
+    if GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files --error-unmatch -- "$build/BUILD.bazel" >/dev/null 2>&1; then
+      GIT_INDEX_FILE="$work/tree.index" git -C "$root" show ":$build/BUILD.bazel" || exit 1
+    fi
   done | daemon_go_pg_stat_tests) || refuse "cannot tell which server CI runs $step on"
   pg_stat_tests=$(jq -Rsc '[splits("\n") | select(length > 0)]' <<<"$pg_stat_tests")
   # Linux caps one argument or environment string at 128 KiB (MAX_ARG_STRLEN), and the step list
   # of a whole package's tests passes it, so the list travels on stdin and in files, never as one.
   step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --argjson pg_stat "$pg_stat_tests" --slurpfile list <(printf '%s' "$step_json") '
     {dir:$dir, packages:($pkgs|split(","))} as $step | split(",") as $tests |
-    ($tests | map(select(. as $t | $pg_stat | index($t) == null))) as $service |
-    ($tests | map(select(. as $t | $pg_stat | index($t) != null))) as $stat |
-    $list[0] + [if ($service | length) > 0 then $step + {tests:$service} else empty end,
-      if ($stat | length) > 0 then $step + {tests:$stat, database:"pg_stat"} else empty end]')
+    $list[0] + (if $tests == ["*"] then
+      [$step + {whole_package:true, tests:[], pg_stat_tests:$pg_stat}]
+    else
+      ($tests | map(select(. as $t | $pg_stat | index($t) == null))) as $service |
+      ($tests | map(select(. as $t | $pg_stat | index($t) != null))) as $stat |
+      [if ($service | length) > 0 then $step + {tests:$service} else empty end,
+        if ($stat | length) > 0 then $step + {tests:$stat, database:"pg_stat"} else empty end]
+    end)')
 done
 # The Job's steps, which a split step (above) makes more than the --step flags.
 job_steps=$(jq length <<<"$step_json")
@@ -127,13 +152,12 @@ if [ -e "$out" ] || [ -L "$out" ]; then
   existing=$(find -L "$out" -mindepth 1 -maxdepth 1 -print -quit) || refuse "cannot read --out: $out"
   [ -z "$existing" ] || refuse "--out is not empty: $out"
 fi
-if [ -z "$title" ] && command -v envoy >/dev/null; then
-  title=$(timeout 5s envoy ps --json 2>/dev/null | jq -r --arg id "$session" '[.[] | select(.session_id == $id) | .title | select(type == "string" and length > 0)] | first // empty') || true
+if [ -z "$title" ] && command -v envoy >/dev/null && sessions=$(timeout 5s envoy ps --json 2>/dev/null); then
+  title=$(jq -r --arg id "$session" '[.[] | select(.session_id == $id) | .title | select(type == "string" and length > 0)] | first // empty' <<<"$sessions" 2>/dev/null) || title=''
 fi
 title=${title:-Daemon Go test Job}
 trap 'echo "daemon-go-job: could not obtain a verdict" >&2; exit 3' ERR
-mkdir -p "${TMPDIR:-$HOME/.cache}" "$out"
-work=$(mktemp -d "${TMPDIR:-$HOME/.cache}/daemon-go-job.XXXXXXXX")
+mkdir -p "$out"
 job='' downloaded=false finished=false create_started=false
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
@@ -167,12 +191,6 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-if [ -n "$patch" ]; then
-  [ -f "$patch" ] || refuse 'patch is not a file'
-  patch=$(realpath "$patch")
-  GIT_INDEX_FILE="$work/check.index" git -C "$root" read-tree "$ref"
-  GIT_INDEX_FILE="$work/check.index" git -C "$root" apply --cached --check "$patch" || refuse 'patch does not apply to the ref'
-fi
 bucket=$(jq -r .bucket "$settings")
 project=$(jq -r .project "$settings")
 label_domain=$(jq -r .labelDomain "$settings")
@@ -256,8 +274,6 @@ if [ "$dry" = false ]; then
     refuse 'reading the jj and nats-server rows of .github/ci-tools.yaml needs python3 with PyYAML (python3-yaml); install it'
   # The recorder is the build of this checkout's install-strace, so the tree the Job tests (REF, with
   # the patch) must hold the same one.
-  GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
-  [ -z "$patch" ] || GIT_INDEX_FILE="$work/tree.index" git -C "$root" apply --cached "$patch"
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" diff --quiet -- .github/actions/install-strace ||
     refuse "the tree the Job tests (--ref with --patch) holds another .github/actions/install-strace than this checkout, whose build the Job would use; run the client from a checkout that holds the tested tree's install-strace"
   strace_identity=$(bash "$root/.github/actions/install-strace/install.sh" --identity) || refuse 'install-strace --identity failed'
@@ -438,11 +454,23 @@ while [ "$SECONDS" -lt "$wait_end" ]; do
   sleep 15
 done
 [[ $complete = true && $downloaded = true && -s "$out/verdict.tsv" ]] || { echo 'no completed verdict' >&2; exit 3; }
+gcloud storage cp "$output/run.json" "$out/run.json" || exit 3
+if jq -e 'any(.[]; .whole_package)' <<<"$step_json" >/dev/null; then
+  # Only a whole-package step gets its names from Go on the Job. All other request fields stay fixed.
+  step_json=$(jq -ce --slurpfile requested <(printf '%s' "$step_json") '
+    .steps as $steps |
+    if ([$steps[] | if .whole_package then .tests = [] else . end] != $requested[0])
+      then error("Job changed a requested step")
+    elif any($steps[] | select(.whole_package); .tests |
+        (type != "array" or length == 0 or length != (unique | length) or
+          any(.[]; type != "string" or (test("^Test[\\p{L}\\p{Nd}_]*$") | not))))
+      then error("whole-package step has no valid Go test inventory")
+    else $steps end' "$out/run.json") || exit 3
+fi
 jq -r 'to_entries[] as $s | $s.value.tests[] | "\($s.key + 1)\t\(.)"' <<<"$step_json" > "$work/expected"
 awk -F '\t' 'NF != 4 { exit 1 }' "$out/verdict.tsv" || { echo 'malformed verdict' >&2; exit 3; }
 cut -f 1,2 "$out/verdict.tsv" > "$work/actual"
 diff -u "$work/expected" "$work/actual" || { echo 'verdict does not match the requested tests' >&2; exit 3; }
-gcloud storage cp "$output/run.json" "$out/run.json" || exit 3
 for ((n=1; n<=job_steps; n++)); do
   gcloud storage cp "$output/step-$n.log" "$out/step-$n.log" || exit 3
   gcloud storage cp "$output/step-$n.stderr.log" "$out/step-$n.stderr.log" || exit 3

@@ -20,8 +20,9 @@ The Job records the settings and the database's locale in `run.json`.
 The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, and `LEGION_E2E_PG_DSN`.
 The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`: the same settings plus the arguments that target adds in `bazel/postgres/BUILD.bazel`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
 A step runs on the server that CI runs its tests on.
-A test runs on the pg_stat server where a `go_test_part` target of its package's `BUILD.bazel` at the commit sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
-The client splits a step that names tests of both servers into two steps, the pg_stat tests second, and `config.json` marks such a step with `"database": "pg_stat"`.
+A test runs on the pg_stat server where a `go_test_part` target of its package's `BUILD.bazel` in the tested tree sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
+The client splits a step that names tests of both servers into two steps, the pg_stat tests second, and `config.json` marks the second step with `"database": "pg_stat"`.
+For a whole-package step, the Job runs the two sets on their respective servers and reports their results under the same step number.
 The client refuses a step when such a target names no list it can read.
 The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
 The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh`, of the relay and of the push step copies its check into that directory whenever it is there, and refuses where it cannot write it.
@@ -63,7 +64,11 @@ scripts/e2e/daemon-go-job.sh --ref HEAD \
 
 Repeat `--step` to run steps in order in one pod.
 Each step is `<module directory>:<comma-separated packages>:<comma-separated top-level test names>`.
-One step is one argument, which Linux caps at 128 KiB, so a package with more test names than fit splits across several steps.
+A named step is one argument, which Linux caps at 128 KiB, so a longer explicit list must be split across steps.
+To run a whole package, use a quoted step such as `--step 'packages/envoy:./internal/dispatch/api:*'`.
+This form names one package, not a package pattern.
+The Job reads the complete inventory from `go test -list` on the tested checkout, with the same build flags as the test run.
+It records those names in `run.json` even if one does not produce a result.
 The directory is relative to the repository root.
 The Job reads its staged inputs from the build bucket.
 A test that reads a file of another commit can still fetch it from GitHub.
@@ -134,6 +139,7 @@ Otherwise it is skip when a named test skipped, and the line names each one: `VE
 The runner reads the top-level test events from `go test -json`.
 For each name, it reports the worst result among packages that emitted an event: fail, then skip, then pass.
 A name that appears in no listed package is missing.
+A whole-package step that lists no tests or runs one outside the inventory produces no verdict; the Job reports which check failed.
 The package list names the packages that emitted a result for that name.
 A nonzero Go exit makes the overall verdict fail even if every named test emitted a pass.
 The client waits for the Job to complete before it reports the final failed-pod count.
