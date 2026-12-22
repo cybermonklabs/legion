@@ -227,3 +227,24 @@ func TestTheSlicesWaysBackFromThisReleaseLeaveTheReleaseBeforeAndRollForward(t *
 		t.Fatalf("after the roll forward the database holds %q this release's does not, and lacks %q", extra, missing)
 	}
 }
+
+// The tree write fence is already installed when the idle-release removal runs.
+// Rollback restores the removed tables and both triggers on each of them.
+func TestIdleReleaseRemovalAndRollbackAfterTheTreeFence(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, treeFenceVersion-1)
+	applyVersion(t, st, treeFenceVersion)
+	if got := fenceTriggers(t, st); got != treeFenceTriggers {
+		t.Fatalf("before removal: %d fence triggers, want %d", got, treeFenceTriggers)
+	}
+	applyVersion(t, st, idleReleaseRemovedVersion)
+	const afterRemoval = treeFenceTriggers - 5*2
+	if got := fenceTriggers(t, st); got != afterRemoval {
+		t.Fatalf("after removal: %d fence triggers, want %d", got, afterRemoval)
+	}
+	execAll(t, st, wayBackOf(t, idleReleaseRemovedVersion, idleReleaseRemovedRelease))
+	if got := fenceTriggers(t, st); got != treeFenceTriggers {
+		t.Fatalf("after rolling back removal: %d fence triggers, want %d", got, treeFenceTriggers)
+	}
+}
