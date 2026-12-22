@@ -132,9 +132,9 @@ func (m mergingIssue) assertVerifyingOnB(t *testing.T) {
 //     its pull request #45 is open.
 //   - openChecksIfMerged, on the merges a leave reads for it (openCheckOfMerge): no production
 //     check opens, and once #45 merges one opens on #45.
-//   - closeAwaitingMerge, the take of a merge in hand whose wait on the issue's set is judged again
-//     (judgeMergeWait): it takes no merge while #45 is open, and once #45 merges it takes b's merge
-//     as the issue's, as the boot's sweep does.
+//   - recheckMerges, the workflow core's recheck of a merge in hand whose wait on the issue's set
+//     is judged again (judgeMergeWait): it takes no merge while #45 is open, and once #45 merges it
+//     takes b's merge as the issue's, as the boot's sweep does.
 //   - unfinishedHandOvers: under a root a person parked, the issue is handed over as one holding an
 //     open pull request, and is not once #45 merges.
 //   - mergeCanLand: after its tree's linger closed, the merge can still land, and cannot once #45

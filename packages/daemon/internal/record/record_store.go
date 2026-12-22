@@ -369,8 +369,9 @@ type Store interface {
 	// has a merge (MergePullRequest's rule), as the run of that task's place names it at the issue's
 	// generation, open or ended (PullRequestRowOfLatestRun), and MergePullRequestRow's where that
 	// place has no run there or the issue has no plan rows: the merge a reader of that task's work
-	// judges (workflow's PhaseFinished, MergingAt, closeMerged's callers; FillIdleClaimsAt's
-	// MergedInMerging). PutPullRequest refuses its record, naming the read.
+	// judges (workflow's PhaseFinished, MergingAt, the take's readers stoppedMergeVerifies,
+	// recheckMerges and sweepMerged; FillIdleClaimsAt's MergedInMerging). PutPullRequest refuses
+	// its record, naming the read.
 	MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error)
 	TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
 	// TaskPullRequestRowsOf is TaskPullRequestRows for each of issues, by issue key, in one read

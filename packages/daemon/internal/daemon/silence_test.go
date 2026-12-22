@@ -657,7 +657,7 @@ func TestSilentPhaseWorkerExits(t *testing.T) {
 		},
 		// The merger merged the pull request, which ends its phase, and the root stands in
 		// merging, where record.AtWork holds it at work, until the daemon takes the merge, which
-		// moves it on to verifying (workflow's closeMerged). That merger is owed no turn, and only
+		// moves it on to verifying (workflow's takeCarried). That merger is owed no turn, and only
 		// the record's pull request says so (workflow.PhaseFinished): its silence is the ordinary
 		// shape of a finished merger.
 		"the merge its phase is for is already recorded": {
@@ -1106,7 +1106,7 @@ func TestWorkerBackgroundStalledIsToldAgainForAStretchThatBeganAgain(t *testing.
 
 // A merged root's merger whose own session's report of background work has stood past the bound
 // tells nobody: the merge ends its phase (workflow.PhaseFinished), the root stands in merging
-// until the daemon takes the merge, which moves it on to verifying (workflow's closeMerged), and an
+// until the daemon takes the merge, which moves it on to verifying (workflow's takeCarried), and an
 // architect told of that worker's background work would be asked to decide about a worker of a
 // phase that is over. The handler of this fact reads the same record the silence handler reads
 // (workflow's phaseWorkerRecord), and this case holds that record to the exclusion for this fact

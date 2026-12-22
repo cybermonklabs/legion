@@ -1020,7 +1020,7 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 // It replaces no row and holds no close (D1, D4), so the merge of #42 stands on both lines.
 // On the old line, the parent is held from retro. On the beside-merge line, it is held from merging.
 // Once Dispatch shows the child done, the release leads the parent into merging, which takes #42
-// with no merger started (closeMerged). The parent stands in verifying for its close.
+// with no merger started (takeCarried). The parent stands in verifying for its close.
 // On the beside-merge line, the release itself takes the merge (StartHeldRetro).
 // On the old line, the completion of the retro the release starts takes it.
 func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge(t *testing.T) {

@@ -121,7 +121,7 @@ func TestACoreMoveOutOfTheAcceptanceIsTheSignOff(t *testing.T) {
 // reviewer's report, on the walk of a run with no plan rows (todaysWalk), the one walk such a run
 // has. No held issue is a case here, since none reaches a move's end: no row of the table leaves
 // held, so transition returns before it names an end, and the moves out of a hold clear it first
-// (retryPhase, closeMerged).
+// (retryPhase, takeCarried).
 func TestTheEndOfAMoveReadsWhereTheIssueStands(t *testing.T) {
 	t.Parallel()
 	review := record.PhaseRow{Role: claim.RoleReviewer, HandoffRecord: "6f1d2c3b-review"}

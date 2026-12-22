@@ -466,7 +466,7 @@ func MergedIntoIssueBranch(pr *PullRequest) bool {
 
 // MergedInMerging is whether the issue stands in merging (at) with pr, its pull request, merged:
 // the fact that finishes merging, by the rule workflow.PhaseFinished applies, since the merger
-// merges and the merge then moves the issue on to verifying (workflow's closeMerged), where its
+// merges and the merge then moves the issue on to verifying (workflow's takeCarried), where its
 // close waits for its checks and for the issues beneath it; a merge into another issue's branch
 // (PullRequest.MergedIntoIssueBase) moves nothing, and still leaves the merger nothing to merge. A
 // merger in merging owes nothing once it holds (PhaseOwed), and owes the merge while the pull

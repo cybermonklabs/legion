@@ -1978,7 +1978,7 @@ func (e *Engine) reopenLeftRow(ctx context.Context, tx pgx.Tx, fact intake.PullR
 // moves the task again, no merger is owed a turn and nobody is told. Its merge or close is the task's
 // whatever its date, and its handler takes it as it takes a change of the run: a close keeps the row
 // closed and tells the architect (`pr-closed-others-open`, or `pr-closed-unmerged` at the end of the
-// branch read or at once), and a merge keeps the row merged and takes the task's merge (closeMerged).
+// branch read or at once), and a merge keeps the row merged and takes the task's merge (takeCarried).
 func (e *Engine) earlierRunChange(ctx context.Context, tx pgx.Tx, pr record.PullRequest, what string, made time.Time) (bool, error) {
 	if pr.State == record.PullRequestMerged || made.IsZero() {
 		return false, nil

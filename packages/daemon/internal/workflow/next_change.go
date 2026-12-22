@@ -701,10 +701,9 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 // the merge of s's task (an entry's task stands on its run, read on s's walk, entryRunOn), and its
 // completion has not landed. The issue's mark (Issue.MergerCompletionOwed) is whether any task of the
 // generation still owes one, so another task's debt outlasts this merge's. The check an earlier run
-// of the issue left open closes, replaced by this merge (closeEarlierCheck). Both entries into
-// verifying from a merge take it, the table's (enterVerifying) and a lingering tree's
-// (closeMerged). It answers the change's end (changeMerged), nil where the merge ended no open
-// change.
+// of the issue left open closes, replaced by this merge (closeEarlierCheck). Both writers of a take
+// call it, a tree that runs (enterVerifying) and a lingering tree (takeLingering). It answers the
+// change's end (changeMerged), nil where the merge ended no open change.
 func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *record.PullRequest, now time.Time) (*record.WaitChangeEnd, error) {
 	issue := s.issue
 	at := issue.Merge.MergedAt

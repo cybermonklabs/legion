@@ -316,16 +316,17 @@ func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {
 // it stood, and the table's transitions of a running tree do not run in it. Among the facts a
 // lingering tree still takes, which move a member or start an agent there, are these: a member's
 // close on the checks of its goal writes it done (workflow's closeOnChecks, closeLingeringMember);
-// a merge that lands stands its member in verifying (workflow's closeMerged, through takeMerge); a
-// stacked merge that a later merge carries on opens the member's production check, whose look's
-// start wakes the checking role's suspended claim (workflow's openStackedChecks, openCheck); the
-// next look of a production check the close spared starts that check's role, which reads no linger
-// (workflow's checkWakeDue and checkBound, through startLook; the wake of its pod allows it after
-// a close, workflow's CheckWakeOf); a finding its agent publishes of a retro after the close wakes
-// the root's architect, suspended by a rule, or retired (workflow's retroWake, RetroWakeOf); a
-// later done on a root a park lingered opens that root's retro after its close, whose start
-// resumes the root's agent (workflow's leave, retroAtClose); and the linger's end hands each
-// member it names over to a tree of its own (workflow's lingerExpired, through handOver).
+// a merge that lands stands its member in verifying (workflow's takeLingering, through
+// takeCarried); a stacked merge that a later merge carries on opens the member's production
+// check, whose look's start wakes the checking role's suspended claim (workflow's
+// openStackedChecks, openCheck); the next look of a production check the close spared starts that
+// check's role, which reads no linger (workflow's checkWakeDue and checkBound, through startLook;
+// the wake of its pod allows it after a close, workflow's CheckWakeOf); a finding its agent
+// publishes of a retro after the close wakes the root's architect, suspended by a rule, or retired
+// (workflow's retroWake, RetroWakeOf); a later done on a root a park lingered opens that root's
+// retro after its close, whose start resumes the root's agent (workflow's leave, retroAtClose);
+// and the linger's end hands each member it names over to a tree of its own (workflow's
+// lingerExpired, through handOver).
 func TreeLingers(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool, error) {
 	root, err := store.Issue(ctx, tx, tree)
 	return root != nil && root.Lingers(), err

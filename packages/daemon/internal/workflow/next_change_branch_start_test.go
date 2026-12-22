@@ -137,7 +137,7 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 		}
 
 		// The first change's run merges acme/deploy#7001 alone. The facts leave the issue in
-		// merging, since no merge of its own moves it out (closeAwaitingMerge), and no fact of this
+		// merging, since no merge of its own moves it out (recheckMerges), and no fact of this
 		// rig ends the change there, so the test ends it (Issue.NextChange) and stands the issue in
 		// verifying at that merge, as verifiesAtTheLinkedMerge does, where the judge of a close
 		// starts the next change (startChangeIfDue).
@@ -189,7 +189,7 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 // verifiesAtTheLinkedMerge stands key, whose own pull request closed with no merge and whose linked
 // merge stands in its run, in verifying at the status testing with that linked merge as its merge
 // snapshot, where the judge of a close starts a next change (startChangeIfDue). The facts leave it
-// in merging with its architect told, since no merge of its own moves it out (closeAwaitingMerge).
+// in merging with its architect told, since no merge of its own moves it out (recheckMerges).
 func verifiesAtTheLinkedMerge(t *testing.T, pool *pgxpool.Pool, key string, linked intake.PullRequestMerged) {
 	t.Helper()
 	issue := storedIssue(t, pool, key)

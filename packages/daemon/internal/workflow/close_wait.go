@@ -2009,7 +2009,8 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 // stays held instead. Any other writer's done on such a child is only set back, and its notice says
 // that the child stays held and that only the done of the architect that owns it stands it in
 // verifying, since nothing reads the checks of a held child and it has no close-wait.md. The done
-// on a child held from merging, whose merge moves it (closeMerged), is only set back.
+// on a child held from merging, whose merge the workflow core takes (Engine.TakeMerge), is only
+// set back.
 //
 // The set-back is the daemon's status re-asserted over the done (record.ReassertStatusWrite), at
 // the status the child holds once its move is judged: the move's own where the move was made, and
