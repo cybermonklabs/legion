@@ -48,9 +48,9 @@ import (
 // live outbox, and the two boot recorders (readIssuesAtStart, DaemonBooted.Links).
 
 // bootedReplayWait bounds every wait of the booted rig for something the daemon does but one:
-// boot's wait for GitHub's answer to a read of every row (startRead), which the test binary's
-// deadline bounds, since the start read reads the rows one after another and that wait grows with
-// the rows of the boot.
+// boot's wait for GitHub's answer to a read of every row (startRead), which testwait.Until bounds,
+// since the start read reads the rows one after another and that wait grows with the rows of the
+// boot.
 const bootedReplayWait = 60 * time.Second
 
 // replayNumbers numbers the pull requests of every row of this process: the hooks are keyed by the
@@ -1537,7 +1537,9 @@ func (r *replayRow) connectImplementer() {
 	held := r.b.d.claim(r.implementer)
 	session := held.Session
 	if session == "" {
-		session = "ses_impl_" + randomSuffix(t)[:6]
+		// One booted daemon serves every row and refuses a session another of its claims recorded
+		// (claim.SessionHeldRefusal), so each row's implementer takes a session named for its issue.
+		session = "ses_impl_" + r.key
 	}
 	status, body := r.b.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{BootToken: launch.BootToken, SessionID: session,
 		OmpSessionFile: "/sessions/" + session + ".jsonl", AgentID: "agent-" + r.key, PluginContract: api.DaemonAPIVersion()}, false)

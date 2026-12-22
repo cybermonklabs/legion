@@ -19,12 +19,10 @@
 # - a variable the tool sets names that same runfile (LEGION_TEST_OMP for omp);
 # - for pyyaml: PYTHONPATH names a runfile directory, and python3 imports yaml from it, at the
 #   release its row file names, whether or not the host holds a yaml of its own;
-# - for pyflakes: pyflakes is the declared wrapper, LEGION_PYFLAKES names a runfile directory, the
-#   pyflakes python3 imports there comes from it, and pyflakes reports an unused import on its
-#   standard input and passes a clean module, as actionlint hands it a `shell: python` step;
-# - for go: go is the release go.work's go line names, its modules come from the declared tree
-#   (GOPROXY=file://...), every module of the workspace and the nats-server releases
-#   forced-order.sh hooks download from that tree, and a module the tree lacks fails to
+# - for go: go is the release go.work's go line names, each file of the src/ of the SDK it resolves
+#   to, outside a testdata directory, is in the runfiles' copy of that SDK, its modules come from
+#   the declared tree (GOPROXY=file://...), every module of the workspace and the nats-server
+#   releases forced-order.sh hooks download from that tree, and a module the tree lacks fails to
 #   download, so no network source stands behind it; its caches are this test's own;
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
 #   one unlisted;
@@ -102,6 +100,9 @@ case $tool in
   changie) declared changie >/dev/null && prints "$release" changie --version ;;
   crane) declared crane >/dev/null && prints "$release" crane version ;;
   docker_compose | docker_compose_2_12_2)
+    if [[ $tool == docker_compose ]]; then
+      release=5.8.1 # The executable pinned directly in MODULE.bazel has no manifest row.
+    fi
     variable=DOCKER_COMPOSE${tool#docker_compose}
     variable=${variable^^}
     case ${!variable:-} in "$runfiles"/*) ;; *) fail "$variable is '${!variable:-}', which is no runfile" ;; esac
@@ -120,6 +121,10 @@ case $tool in
     names LEGION_TEST_CODEX codex
     prints "$release" codex --version
     ;;
+  gh)
+    names LEGION_TEST_GH gh
+    prints "$release" gh --version
+    ;;
   helm) declared helm >/dev/null && prints "v$release" helm version --short ;;
   jj) declared jj >/dev/null && prints --commit "$release" jj --version ;;
   jq) declared jq >/dev/null && prints "$release" jq --version ;;
@@ -132,20 +137,6 @@ case $tool in
     declared pulumi >/dev/null
     export PULUMI_SKIP_UPDATE_CHECK=true
     prints "v$release" pulumi version
-    ;;
-  pyflakes)
-    declared pyflakes >/dev/null
-    case ${LEGION_PYFLAKES:-} in "$runfiles"/*) ;; *) fail "LEGION_PYFLAKES is '${LEGION_PYFLAKES:-}', which is no runfile directory" ;; esac
-    prints "$release" pyflakes --version
-    # The import as the wrapper makes it, with the host's site directories after LEGION_PYFLAKES.
-    file=$(PYTHONPATH="$LEGION_PYFLAKES" python3 -c 'import pyflakes; print(pyflakes.__file__)') || fail "python3 could not import pyflakes from LEGION_PYFLAKES=$LEGION_PYFLAKES"
-    case $file in "$LEGION_PYFLAKES"/pyflakes/*) ;; *) fail "python3 imported pyflakes from $file, outside LEGION_PYFLAKES=$LEGION_PYFLAKES" ;; esac
-    if reported=$(printf 'import os\n' | pyflakes 2>&1); then
-      fail "pyflakes passed a module whose one import is unused"
-    fi
-    [[ $reported == *"'os' imported but unused"* ]] || fail "pyflakes reported '$reported' for a module whose one import is unused"
-    printf 'import os\nprint(os.sep)\n' | pyflakes >/dev/null 2>&1 || fail "pyflakes refused a module with no fault"
-    echo "tools.test.sh $tool: pyflakes $release from $file reports '$reported'"
     ;;
   pyyaml)
     case ${PYTHONPATH:-} in "$runfiles"/*) ;; *) fail "PYTHONPATH is '${PYTHONPATH:-}', which is no runfile directory" ;; esac
@@ -251,9 +242,24 @@ case $tool in
     echo "tools.test.sh $tool: the tree holds the $(printf '%s\n' "$want" | wc -l) declared files as real files, and checkout.sh runs there"
     ;;
   go)
-    declared go >/dev/null
+    go_link=$(declared go) || exit 1
     pinned=$(sed -n 's/^go //p' go.work)
     prints "go$pinned" go version
+    # go reads the standard library from GOROOT, the SDK's own directory (with-tools.sh), and opens
+    # every .go file of a package it loads, its _test.go files among them.
+    sdk=$(realpath "$go_link")
+    sdk=${sdk%/*/*}
+    copy=${go_link%/*/*}
+    files=0 missing=0 first=
+    while IFS= read -r file; do
+      files=$((files + 1))
+      [ -e "$copy/$file" ] && continue
+      missing=$((missing + 1))
+      first=${first:-$sdk/$file}
+    done < <(cd "$sdk" && find src -type f -not -path '*/testdata/*' | LC_ALL=C sort)
+    [ "$files" -gt 0 ] || fail "the SDK $sdk holds no file under src/ outside testdata"
+    [ "$missing" -eq 0 ] || fail "$missing of the $files files of $sdk/src outside testdata are not in the runfiles' copy $copy, the first $first"
+    echo "tools.test.sh $tool: each of the $files files of $sdk/src outside testdata is in the runfiles' copy $copy"
     [ "$(go env GOPROXY)" = "file://${LEGION_GO_PROXY:-}" ] || fail "go env GOPROXY is $(go env GOPROXY), not the declared tree file://${LEGION_GO_PROXY:-}"
     case $LEGION_GO_PROXY in "$runfiles"/*) ;; *) fail "LEGION_GO_PROXY is $LEGION_GO_PROXY, which is no runfile" ;; esac
     for variable in GOMODCACHE GOCACHE GOPATH; do

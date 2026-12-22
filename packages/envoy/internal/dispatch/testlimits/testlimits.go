@@ -24,8 +24,8 @@ import (
 // since FewestProcesses is this number.
 //
 // The server cost is connections: 8 x store.ConnectionsPerTestProcess + SuiteHeadroom + 3
-// reserved = 1055 (FullSizeServerConnections plus the reserve), the 1055 every CI Postgres
-// service allows (.github/scripts/postgres-service-settings.sh).
+// reserved = 1055 at this writing (FullSizeServerConnections plus the reserve), below the ceiling
+// of 1255 every CI Postgres service allows (.github/scripts/postgres-service-settings.sh).
 //
 // A test that comes to need more than MaxProcessesAtOnce is refused by name, and
 // MaxProcessesAtOnce is raised to what it runs.
@@ -69,7 +69,7 @@ const ServerConnections = RequiredConnections + SuiteHeadroom
 // FullSizeServerConnections is the fewest connections beyond its superuser reserve
 // (superuser_reserved_connections) at which a test server gets no budget from PoolBudget:
 // MaxProcessesAtOnce processes of store.ConnectionsPerTestProcess each, the test hooks' listener
-// counted, beside SuiteHeadroom. Every CI Postgres service allows it
+// counted, beside SuiteHeadroom. Every CI Postgres service allows it, with room above it
 // (.github/scripts/postgres-service-settings.sh), and .github/scripts/pg-connection-ceiling.sh
 // checks it.
 const FullSizeServerConnections = MaxProcessesAtOnce*store.ConnectionsPerTestProcess + SuiteHeadroom
