@@ -73,9 +73,9 @@ func TestTheExamplePlanRunsItsTasksAtOneTime(t *testing.T) {
 // of e (plan row 2).
 //
 // Its controls: the join of a task's needs merging its first need alone, under which the start of
-// d lacks the last commit of c (startsFrom of d fails); and the adoption of a working copy naming
-// no branch, under which the directory the implementer of b is told holds no working copy (the
-// walk fails in implement).
+// d lacks the last commit of c (startsFrom of d fails); and `legion working-copy` naming no branch
+// (the rig's tasksPod.dropsBranch), under which the directory the implementer of b is told holds no
+// working copy (the walk fails in implement).
 func TestEachTaskOfTheExamplePlanWorksInItsOwnCopyFromItsJoin(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
@@ -219,7 +219,7 @@ func (r *tasksRig) startsFrom(task string, from ...string) {
 	branch := claim.TaskBranch(r.key, task)
 	made, ok := r.copyOf(branch)
 	if !ok {
-		r.t.Fatalf("no adoption made the working copy of %s on %s", task, branch)
+		r.t.Fatalf("no `legion working-copy` made the working copy of %s on %s", task, branch)
 	}
 	for _, need := range from {
 		last := r.lasts[need]

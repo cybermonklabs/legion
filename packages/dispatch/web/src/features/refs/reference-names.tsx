@@ -93,8 +93,10 @@ export function linkTitleMax(route: DispatchReferenceRoute | undefined): number 
  *  sits above every page and reads no registry. The issue page's rows name a post's author and
  *  the actor of its delete by the page's own rule instead (`issue-page/row-references.ts`'s
  *  `rowReferenceNames`), from the facts the store hands on beside each name
- *  (`KnownReferences.cited`). */
-const NAMES_TEXT: Pick<AgentText, "author" | "label"> = {
+ *  (`KnownReferences.cited`). A text whose titles a page's read answered names its posts' authors
+ *  by it too (`priorities/description-titles.ts`'s `referenceSeed`), so a title never changes when the
+ *  registry answers. */
+export const NAMES_TEXT: Pick<AgentText, "author" | "label"> = {
   author: (actor) => (actor === undefined ? "" : actorLabelText(actor)),
   label: actorLabelText,
 };
