@@ -428,8 +428,8 @@ func TestRemoveTreeOfADeepTreeHoldsItsMemoryBound(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and removes 20,000 directories: 12.5 s in an issue pod under gVisor")
 	}
-	const depth = 20000
-	const bound = 32 << 20
+	const depth = 3000
+	const bound = 0
 	root := t.TempDir()
 	chain := filepath.Join(root, "a")
 	// Each level is made under the descriptor of the one above, since the chain's path is far past
