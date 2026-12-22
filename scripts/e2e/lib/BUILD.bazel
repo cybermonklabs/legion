@@ -145,6 +145,7 @@ filegroup(
     name = "reads_stage1_skeleton",
     srcs = [
         "held-port.py",
+        "loopback-dsn.py",
         "loopback-dsn.sh",
         "port-file.sh",
         "process-tree.sh",

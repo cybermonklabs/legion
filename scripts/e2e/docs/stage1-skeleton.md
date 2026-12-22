@@ -11,11 +11,12 @@
 bazel test --config=ci //scripts:stage1_skeleton_test
 ```
 
-Bazel runs the `legion` binary it built, with a declared tmux and PostgreSQL service.
+Bazel runs the `legion` binary it built, with a declared tmux, the pinned `psql` and a PostgreSQL service of its own.
 It does not need a checkout at runtime, a job database, Docker or a host Go compiler.
+The host's Python and libpq read the service's URL ([`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)).
 
 The hosted end-to-end workflow also runs `bash scripts/e2e/stage1-skeleton.sh` directly.
-A direct run needs a checkout, Go, jq, curl, Python 3 and tmux.
+A direct run needs a checkout, Go, jq, curl, Python 3, tmux, and `psql` with libpq, the PostgreSQL client library.
 It builds `legion` and checks its revision against the checkout.
 If tmux on `PATH` is a mise shim, the script resolves the real binary before changing `HOME`.
 
@@ -39,6 +40,13 @@ The real gate against a real Oh My Pi is proven where a proof installs the plugi
 For a direct run, `LEGION_E2E_PG_DSN` names a PostgreSQL server that checks passwords.
 If it is unset, the script needs Docker to start its own PostgreSQL 18 container on an ephemeral loopback port.
 The Bazel test instead gets `LEGION_TEST_PG_DSN` from its own PostgreSQL service.
+The script uses the database that URL names only to connect with `psql` and create or drop a separate database.
+Every daemon in that run uses the separate database, including its restart and the daemon behind the proxy.
+The URL must name one loopback host (`127.0.0.1`, `localhost` or `::1`) and include a user and password.
+The role must be able to create a database and drop it with `FORCE`; the server must enforce password authentication.
+The [libpq reader](./lib/loopback-dsn.md#libloopback-dsnpy) resolves the URL parameters before the script creates a database.
+If the URL omits the port, the proxy and daemons use `PGPORT` or, if unset, 5432.
+The Bazel service is a server for that test alone, but a direct run's server can serve other proofs at the same time, so both paths take a database of their own.
 
 Everything the run takes is its own, so two runs on one box
 — a CI job and a devbox session, or two sessions — neither collide nor report each other as a leftover:
@@ -58,6 +66,8 @@ Everything the run takes is its own, so two runs on one box
   the proxied daemon and the second daemon of the project each have a port and a keeper of their own, and the proxy a port the kernel chose;
   and on the devbox path the container `legion-e2e-pg-<pid>`.
 
+- a database named `legion_e2e_stage1_<pid>_<six hex digits>` on the Postgres server
+
 After each of the main daemon's two healthy starts, the first and the restart, the run checks that the socket the daemon serves on is held by the daemon's and the keeper's processes alone (`held_only_by`:
 the socket's inode from the `LISTEN` row of `127.0.0.1:PORT` in `/proc/net/tcp`, its holders from `/proc/*/fd`):
 a copy that leaked into the daemon's tmux server, a pane or a `legion` CLI call would keep the port listening after the daemon stops.
@@ -73,8 +83,10 @@ It then runs `legion project set-p0-bound --bound 0 --reason …` and requires e
 Stage 1's daemon has no `dispatch_url`, so it runs no workflow and refuses every valid live change `P0_BOUND_UNAVAILABLE`, and an invalid bound `INVALID_P0_BOUND` first;
 this step proves the configured bound and the floor of 1 on the real binary, so it reads neither the counts the `P0:` line gives before the bound nor the words of the refusal.
 
-The exit trap signals the daemons, proxy and port keepers, and removes the container if the script started one.
-A failed run prints each nonempty log from `<work>/logs`.
+The script stops its daemons and proxy before it drops its database.
+A successful run leaves no database behind; if the drop fails, the proof fails.
+On any other exit, cleanup stops the run's processes, attempts the drop if the run created the database, and removes its container if it started one.
+A failed run prints each log of `<work>/logs` that holds anything: the three daemons' (`daemon.log`, `retry_daemon.log`, `second_daemon.log`), the proxy's and the keepers'.
 
 ## How it fails
 
@@ -94,4 +106,4 @@ The container's setup can answer on its Unix socket before it listens on TCP.
 
 The `test-x86_64` job in `.github/workflows/ci.yaml` runs the Bazel test.
 The separate `.github/workflows/e2e.yaml` workflow invokes the script directly with its job's PostgreSQL server.
-That workflow supplies tmux and Go for the direct run.
+That workflow supplies tmux and Go for the direct run, and its runner supplies `psql` and libpq.
