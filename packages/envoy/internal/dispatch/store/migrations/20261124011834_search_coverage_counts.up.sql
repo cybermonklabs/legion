@@ -121,9 +121,10 @@
 -- commit. The migration reads no row, so it holds those locks for as long as its catalog writes
 -- take. The functions come first, since creating one writes pg_proc and locks no table, and the
 -- triggers after them, table by table in one fixed order: issues, artifacts, artifact_versions,
--- embeddings, components, check_results, handoffs, then search_coverage_issues, the order the
--- server's own writes take them in (an issue's write, then its document's, then 0140's enqueue
--- into embeddings), as 20261101182522_search_term_queue_triggers takes its five in one order. The
+-- embeddings, components, check_results, handoffs, then search_coverage_issues, as
+-- 20261101182522_search_term_queue_triggers takes its five in one order. The server's own writes
+-- do not all take these tables in that order: an issue's create writes issues, then embeddings
+-- (its title's enqueue, through 0073's trigger), then artifacts and artifact_versions. The
 -- migration still holds each table's lock while it waits for the next, so a writer that takes two
 -- of these tables in another order closes a cycle with it. The lock_timeout below, 500 ms, is
 -- shorter than deadlock_timeout (1 s by default), so against any such writer the migration gives
