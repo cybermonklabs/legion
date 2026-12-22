@@ -50,6 +50,7 @@ func TestStagedChildBindingFencesAnOldStartAndReplaysItsOutcome(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			waiting, resume := make(chan struct{}), make(chan struct{})
 			release := sync.OnceFunc(func() { close(resume) })
+			defer release()
 			lost := errors.New("lost committed reply")
 			var sends atomic.Int32
 			var lostOnce atomic.Bool
@@ -92,7 +93,6 @@ func TestStagedChildBindingFencesAnOldStartAndReplaysItsOutcome(t *testing.T) {
 					proxy.ServeHTTP(w, req)
 				}))
 				t.Cleanup(server.Close)
-				t.Cleanup(release)
 				return server.URL
 			})
 			parent, owner := r.key, r.worker(claim.RoleArchitect)
@@ -118,32 +118,54 @@ func TestStagedChildBindingFencesAnOldStartAndReplaysItsOutcome(t *testing.T) {
 				return status, body, answer
 			}
 			owner.ownTurn()
-			priorContract := api.DaemonAPIVersion()
-			for _, entry := range api.NumberedEntries() {
-				if entry.Slug == "plan-staged" {
-					priorContract = entry.Number - 1
-					break
+			var oldOperation string
+			if !rejected {
+				var priorContract int
+				for _, entry := range api.NumberedEntries() {
+					if entry.Slug == "plan-staged" {
+						priorContract = entry.Number - 1
+						break
+					}
 				}
-			}
-			oldBody, err := json.Marshal(api.PlanRegisterRequest{GrantID: owner.grant(), Issue: parent, ArtifactID: doc, Version: 1})
-			if err != nil {
-				t.Fatal(err)
-			}
-			old, err := http.NewRequestWithContext(t.Context(), http.MethodPost, r.d.base+"/legion/v1/plans/register", bytes.NewReader(oldBody))
-			if err != nil {
-				t.Fatal(err)
-			}
-			old.Header.Set("Content-Type", "application/json")
-			old.Header.Set("Legion-Plugin-Contract", strconv.Itoa(priorContract))
-			tooOld, answer := r.send(old)
-			wantWorkflowRefusal(t, tooOld, string(answer), "PLAN_STAGING_UNSUPPORTED")
-			if r.workflowCount(`select count(*) from staged_plan_versions where issue=$1`, parent) != 0 ||
-				r.workflowCount(`select count(*) from take_ins where $1=any(issues)`, child) != 0 || sends.Load() != 0 {
-				t.Fatal("the old client left a staged version or a management reservation")
+				if priorContract <= 0 {
+					t.Fatal("no contract preceding plan-staged")
+				}
+				oldBody, err := json.Marshal(api.PlanRegisterRequest{GrantID: owner.grant(), Issue: parent, ArtifactID: doc, Version: 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				old, err := http.NewRequestWithContext(t.Context(), http.MethodPost, r.d.base+"/legion/v1/plans/register", bytes.NewReader(oldBody))
+				if err != nil {
+					t.Fatal(err)
+				}
+				old.Header.Set("Content-Type", "application/json")
+				old.Header.Set("Legion-Plugin-Contract", strconv.Itoa(priorContract))
+				status, body := r.send(old)
+				if status != http.StatusAccepted {
+					t.Fatalf("old contract registering a child binding = %d %s; want 202", status, body)
+				}
+				var answer map[string]json.RawMessage
+				if err := json.Unmarshal(body, &answer); err != nil || answer == nil {
+					t.Fatalf("old contract did not receive a JSON object: %s (%v)", body, err)
+				}
+				if answer["plan"] != nil || answer["staged"] != nil {
+					t.Fatalf("old contract response %s claims a selected plan or exposes the staged field", body)
+				}
+				// Read the reservation before a current client can create it.
+				if err := r.st.Pool().QueryRow(t.Context(), `select p.operation::text
+					from staged_plan_versions p join take_ins t on t.operation=p.operation
+					where p.issue=$1 and p.artifact_id=$2 and p.version=1 and p.state='pending'
+					and t.parent=p.issue and t.kind='sub_workflow' and t.state='pending' and $3=any(t.issues)`,
+					parent, doc, child).Scan(&oldOperation); err != nil {
+					t.Fatalf("old contract left no pending reservation for %s: %v", child, err)
+				}
 			}
 			status, body, first := readStatus(1)
 			if status != http.StatusAccepted || first.Staged.State != "pending" || first.Staged.Operation == "" {
 				t.Fatalf("the initial child binding did not stage: %d %s", status, body)
+			}
+			if !rejected && first.Staged.Operation != oldOperation {
+				t.Fatalf("current client did not recover the old client's reservation %s: %s", oldOperation, body)
 			}
 			select {
 			case <-waiting:
@@ -157,10 +179,29 @@ func TestStagedChildBindingFencesAnOldStartAndReplaysItsOutcome(t *testing.T) {
 			if status, body, again := readStatus(1); status != http.StatusAccepted || again.Staged != first.Staged {
 				t.Fatalf("while the send was held, retry changed the pending operation: %d %s", status, body)
 			}
-			p.steps = map[string]string{"f": "implementer tester"}
-			version := r.writeComposition(p)
-			status, body, _ = readStatus(version)
-			wantWorkflowRefusal(t, status, body, "PLAN_STAGING_PENDING", first.Staged.Operation, "1")
+			if rejected {
+				p.steps = map[string]string{"f": "implementer tester"}
+				version := r.writeComposition(p)
+				denied, refusal := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+					GrantID: "unknown", Issue: parent, ArtifactID: doc, Version: version,
+				}, false)
+				var failure api.Failure
+				if denied != http.StatusForbidden || json.Unmarshal(refusal, &failure) != nil || failure.Code != "GRANT_UNAVAILABLE" {
+					t.Fatalf("competing registration without a valid grant = %d %s; want 403 GRANT_UNAVAILABLE", denied, refusal)
+				}
+				status, body, competing := readStatus(version)
+				if status != http.StatusAccepted || competing.Staged != first.Staged {
+					t.Fatalf("competing version %d = %d %s; want 202 for the same pending operation %s",
+						version, status, body, first.Staged.Operation)
+				}
+				versions := r.workflowCount(`select count(*) from staged_plan_versions where issue=$1`, parent)
+				reservations := r.workflowCount(`select count(*) from take_ins where $1=any(issues)`, child)
+				selected := r.workflowCount(`select count(*) from issue_plans where issue=$1`, parent)
+				if versions != 1 || reservations != 1 || selected != 0 {
+					t.Fatalf("competing registration left %d staged versions, %d child reservations and %d selected plans; want 1, 1 and 0",
+						versions, reservations, selected)
+				}
+			}
 			r.exec(`drop trigger delay_take_in_root_start on outbox; drop function delay_take_in_root_start()`)
 			var releasedAt time.Time
 			if err := r.st.Pool().QueryRow(t.Context(), `update outbox set next_at=now() where id=$1 returning next_at`, oldStart).Scan(&releasedAt); err != nil {

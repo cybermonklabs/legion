@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const subWorkflowReference = "parts"
@@ -451,5 +452,87 @@ func TestContainingMergeUsesOnlyTheCurrentBoundChildReport(t *testing.T) {
 	rig.stands(waitChild, phase.Done, "done")
 	if got := rig.statusWrites(waitChild, "done"); got != 1 {
 		t.Fatalf("the canonical child's done writes = %d, want 1", got)
+	}
+}
+
+func TestAnEmptyBoundChildReportStartsVerificationWithoutAMerge(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	seedContainingPlan(t, rig, true)
+	seedTreeLifecycle(t, rig.pool, waitChild)
+	seedArchitectClaimIn(t, rig.pool, waitChild, waitChild, waitGeneration, supervise.StateWorking, "")
+	ctx := t.Context()
+	owner, err := record.OwnerClaim(rig.issue(waitChild))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const version = 2
+	records := record.NewStore()
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		if err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: waitChild, Generation: waitGeneration, Version: version,
+			Source: record.PlanSourceOwner, ArtifactID: "empty-child-plan", GivenBy: owner, GivenAt: rig.now, PartsOnly: true}, nil, nil); err != nil {
+			return err
+		}
+		if err := records.MarkSubWorkflowStarted(ctx, tx, waitChild); err != nil {
+			return err
+		}
+		m, err := SubWorkflowMilestone(ctx, tx, records, waitChild)
+		if err != nil {
+			return err
+		}
+		if m.Binding.Child != waitChild || m.Binding.View || !m.Binding.Started || m.Binding.ReportCurrent ||
+			m.Generation != waitGeneration || m.Version != version || len(m.Pending)+len(m.Tasks)+len(m.Nested)+len(m.Inputs) != 0 {
+			t.Fatalf("child milestone before the report = %+v, want the started binding and selected empty plan without a report", m)
+		}
+		return nil
+	})
+	if got := rig.rows(waitChild, string(record.OutboxKindCloseRead)); got != 0 {
+		t.Fatalf("close reads before the report = %d, want none", got)
+	}
+
+	report := intake.SubWorkflowReported{Issue: waitChild, Generation: waitGeneration, Version: version, By: owner,
+		Heads: map[string]string{}, Tasks: map[string]record.SubWorkflowTaskFence{}, Nested: map[string]record.SubWorkflowNestedFence{}}
+	actor := intake.WithArchitectSession(ctx, owner, "ses")
+	apply := func(id string) intake.Result {
+		t.Helper()
+		result, err := intake.ApplyFact(actor, corePool(rig.pool), "api", id, report, rig.engine, admissionStub{})
+		if err != nil {
+			t.Fatalf("apply %s: %v", id, err)
+		}
+		return result
+	}
+	assertReceipt := func() {
+		t.Helper()
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			b, found, err := records.SubWorkflowOf(ctx, tx, waitChild)
+			if err != nil {
+				return err
+			}
+			if !found || !b.ReportCurrent || b.ReportRevision != 1 || b.ReportedGeneration != waitGeneration || b.ReportedVersion != version ||
+				len(b.ReportedHeads)+len(b.ReportedTasks)+len(b.ReportedNested) != 0 {
+				t.Fatalf("empty report receipt = %+v, want current revision 1 of generation %d version %d with no heads, steps or nested receipts", b, waitGeneration, version)
+			}
+			return nil
+		})
+	}
+	mustTake(t, "empty bound child report", apply("empty-child-report"))
+	assertReceipt()
+	if child := rig.issue(waitChild); child.Phase != phase.Verifying || child.Generation != waitGeneration || child.Merge != (record.Merge{}) {
+		t.Fatalf("child after empty report: phase %s, generation %d, merge %+v; want verifying on generation %d without a merge", child.Phase, child.Generation, child.Merge, waitGeneration)
+	}
+	if wait := rig.stored(waitChild); wait.Entered.IsZero() {
+		t.Fatalf("child's stored verification wait = %+v, want an entry", wait)
+	}
+	if got := rig.rows(waitChild, string(record.OutboxKindCloseRead)); got != 1 {
+		t.Fatalf("child's queued check reads = %d, want one", got)
+	}
+
+	// Use a distinct event ID so the receipt, not intake's event deduplication, decides the replay.
+	if replay := apply("empty-child-report-replay"); !replay.Duplicate || replay.Refusal != nil {
+		t.Fatalf("identical empty report = %+v (refusal %+v), want unchanged", replay, replay.Refusal)
+	}
+	assertReceipt()
+	if got := rig.rows(waitChild, string(record.OutboxKindCloseRead)); got != 1 {
+		t.Fatalf("child's queued check reads after replay = %d, want one", got)
 	}
 }

@@ -278,6 +278,16 @@ func TestSubWorkflowBindingCreatesOneViewOnReplay(t *testing.T) {
 	if next.Child != first.Child || next.Revision <= first.Revision || !next.View {
 		t.Errorf("new generation receipt = %+v; want a fresh revision for the same view", next)
 	}
+
+	// The new key reaches the reservation conflict, but replaying the original key still
+	// returns its original receipt, not the conflict or the newer generation's receipt.
+	expectRefusal(t, "reserve the old generation again", send(parent, uuid.NewString(), view),
+		http.StatusConflict, apicode.SubWorkflowBindingConflict.Name(), "already has a reservation")
+	replayed := wantStatus(t, "replay the first reservation after the child is reserved again",
+		send(parent, key, view), http.StatusOK)
+	if got := decodeBody[subWorkflowTestReceipt](t, replayed); got != first || replayed.Header().Get("Idempotency-Replayed") != "?1" {
+		t.Fatalf("same-key replay = %+v; want the original receipt %+v and a replay marker", got, first)
+	}
 }
 
 // Applying the ordinary create's scope to the view request prevents the view from

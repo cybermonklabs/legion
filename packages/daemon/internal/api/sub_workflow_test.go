@@ -5,12 +5,16 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // An old client must not activate a binding it cannot read. The ordinary plan is the control:
@@ -67,6 +71,79 @@ func TestAnUnboundIssueCannotReportASubWorkflow(t *testing.T) {
 	if ans.Code != http.StatusConflict || !strings.Contains(ans.Body.String(), `"code":"REPORT_STALE"`) {
 		t.Errorf("report from an unbound issue = %d %s; want REPORT_STALE", ans.Code, ans.Body)
 	}
+}
+
+func TestSubWorkflowReportAcceptsAnEmptySelectedPlan(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()})
+	const parent, child, task = "LEGION-208", "LEGION-209", "bound"
+	const generation, version = 1, 2
+	seedIssueAt(t, h, parent, phase.Admitted)
+	seedIssueAt(t, h, child, phase.Admitted)
+	parentOwner := newLiveClaim(t, h, parent, claim.RoleArchitect)
+	childOwner := newLiveClaim(t, h, child, claim.RoleArchitect)
+	records := record.NewStore()
+	now := time.Now()
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		parentPlan := record.PlanVersion{Issue: parent, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
+			ArtifactID: planDoc, GivenBy: parentOwner.token, GivenAt: now}
+		if err := records.PutPlan(ctx, tx, parentPlan, []record.PlanTask{{Issue: parent, Generation: generation, PlanVersion: 1,
+			Task: task, BlockID: "bound-block", Owner: "architect", State: record.TaskWaiting}}, nil); err != nil {
+			return err
+		}
+		if err := records.PutSubWorkflows(ctx, tx, parent, generation, []record.SubWorkflow{{Child: child,
+			Issue: parent, Generation: generation, Task: task, Owner: "architect"}}); err != nil {
+			return err
+		}
+		childPlan := record.PlanVersion{Issue: child, Generation: generation, Version: version, Source: record.PlanSourceOwner,
+			ArtifactID: childDoc, GivenBy: childOwner.token, GivenAt: now, PartsOnly: true}
+		if err := records.PutPlan(ctx, tx, childPlan, nil, nil); err != nil {
+			return err
+		}
+		return records.MarkSubWorkflowStarted(ctx, tx, child)
+	}); err != nil {
+		t.Fatalf("seed the selected empty plan and its started binding: %v", err)
+	}
+
+	req := SubWorkflowReportRequest{GrantID: childOwner.grant(t), Issue: child, Generation: generation, Version: version,
+		Heads: []SubWorkflowReportHead{}, Tasks: []SubWorkflowReportTask{}}
+	const route = "/legion/v1/sub-workflows/report"
+	assertReceipt := func() {
+		t.Helper()
+		if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			b, found, err := records.SubWorkflowOf(ctx, tx, child)
+			if err != nil {
+				return err
+			}
+			if !found || !b.ReportCurrent || b.ReportRevision != 1 || b.ReportedGeneration != generation || b.ReportedVersion != version ||
+				len(b.ReportedHeads)+len(b.ReportedTasks)+len(b.ReportedNested) != 0 {
+				t.Fatalf("empty report receipt = %+v, want current revision 1 of generation %d version %d with no heads, steps or nested receipts", b, generation, version)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []SubWorkflowReportResponse{{Taken: true}, {Unchanged: true}} {
+		answer := h.requestUnsettled(http.MethodPost, route, req, nil)
+		if answer.Code != http.StatusOK {
+			t.Fatalf("report of the selected empty plan = %d %s, want 200 with %+v", answer.Code, answer.Body, want)
+		}
+		var got SubWorkflowReportResponse
+		decodeInto(t, answer, &got)
+		if got != want {
+			t.Fatalf("report of the selected empty plan = %+v, want %+v", got, want)
+		}
+		assertReceipt()
+	}
+
+	req.Heads = []SubWorkflowReportHead{{Repo: "acme/widgets", Head: strings.Repeat("a", 40)}}
+	answer := h.requestUnsettled(http.MethodPost, route, req, nil)
+	if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), `"code":"PARTS_NOT_JOINED"`) {
+		t.Fatalf("empty plan report with an unrelated head = %d %s, want PARTS_NOT_JOINED", answer.Code, answer.Body)
+	}
+	assertReceipt()
 }
 
 // The issue's owner cannot write the first parts on behalf of a sub-owner. The same plan
