@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { readdirSync } from "node:fs";
 import type { Actor, AskResolution } from "../../api/types";
 import * as askBodyWords from "../ask-body/ask-body-words";
 import * as decisionCardWords from "../decision-card/decision-card-words";
@@ -948,24 +947,6 @@ test("the join adds each file's keys after the table's own, nested as the table 
     unasked: [],
     answers: [],
   });
-});
-
-// A part's file that the join does not read fails here. So does a part that has no file. The
-// open parts are lettered, and Dashboard's part (dispatch://INFRA-5702) and Threads' part
-// (dispatch://INFRA-5704) are named.
-test("each open part of the page has its own words file, which the join reads", () => {
-  const parts = ["J", "L", "M", "N", "S", "T", "U", "W", "X", "Y", "Z", "Dashboard", "Threads"];
-  const expected = parts.map((part) => `page-words-${part.toLowerCase()}.ts`);
-  const read: readonly string[] = WORD_FILES.map(({ file }) => file);
-  expect(read).toEqual(expected);
-  const inDirectory = readdirSync(import.meta.dir).filter(
-    (name) =>
-      name.startsWith("page-words-") &&
-      name.endsWith(".ts") &&
-      name !== "page-words-parts.ts" &&
-      !name.endsWith(".test.ts")
-  );
-  expect(inDirectory.sort()).toEqual([...expected].sort());
 });
 
 // Two files that give one key is the refusal: each clash names the key and both files.

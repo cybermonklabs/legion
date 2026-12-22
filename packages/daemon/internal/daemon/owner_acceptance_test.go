@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -663,6 +664,11 @@ const signOffTimeMigration = 20261217084900
 // runs; the release before writes those columns.
 const noRoundCountMigration = 20261217084908
 
+// ownerPlanSelectionMigration reads each run's generation and plan version, columns the step runs
+// add to step_starts (20261221115720_experiment_owner_plan_selections), so it applies only after
+// the step runs.
+const ownerPlanSelectionMigration = 20261221115720
+
 // A database the release before wrote, filled by plain SQL in the columns of that release, holds
 // one issue at accepting on the default steps and another at retro, each with its open run that
 // an earlier release started with no agent. It boots on this release (Store.Migrate applies the
@@ -676,7 +682,7 @@ const noRoundCountMigration = 20261217084908
 func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Database(t, "legion_owner_told_upgrade"))
+	st, err := testpg.OpenStore(ctx, testdb.Database(t, "legion_owner_told_upgrade"))
 	if err != nil {
 		t.Fatalf("open the database of the release before: %v", err)
 	}
@@ -688,7 +694,8 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
 			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
-			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration
+			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration ||
+			migration.Version == ownerPlanSelectionMigration
 	}))
 	pool := st.Pool()
 	records := record.NewStore()

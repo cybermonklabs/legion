@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -994,6 +995,38 @@ func TestIncludeParentIsAcceptedAndIgnored(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestIncludeParentPatchResumesAfterTheNamedStep(t *testing.T) {
+	t.Parallel()
+	rig := newRepeatRig(t)
+	parent := rig.file(t, "Parent stays on the backlog", "backlog", "")
+	named := rig.file(t, "Child moves to todo", "backlog", parent)
+	write := ruleWrite{http.MethodPatch, "/api/v2/issues/" + named, map[string]any{
+		"status": "todo", "include_parent": true,
+	}}
+	const key = "resume-include-parent"
+	resume := rig.stopAfterStep(t, write, key, 0)
+	held := rig.keyRow(t, key)
+	if held.status != nil || !slices.Equal(held.pointKeys(), []string{named}) || held.point.Finished {
+		t.Fatalf("the first write left %+v with recovery point %+v; want only the named step committed and no answer", held, held.point)
+	}
+	rig.requireIssue(t, parent, "backlog", "")
+	rig.requireIssue(t, named, "todo", parent)
+
+	rig.lapse(t, key)
+	answer := rig.keyedStatusChange(t, write, key)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("retry after the lease lapsed: status=%d body=%s", answer.Code, answer.Body.String())
+	}
+	if got := changedOf(t, answer); !slices.Equal(got, []string{named + " todo under " + parent}) {
+		t.Fatalf("retry changed entries: %v, want only %s in todo under %s", got, named, parent)
+	}
+	if recovered := rig.keyRow(t, key); recovered.attempt != 2 || recovered.point == nil || !recovered.point.Finished {
+		t.Fatalf("the retry left %+v with recovery point %+v; want the second attempt to finish", recovered, recovered.point)
+	}
+	rig.requireIssue(t, parent, "backlog", "")
+	resume()
 }
 
 // statusChangeCase is a call with one option over issues it seeds first, in a state that keeps
@@ -2241,7 +2274,7 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 	if count := fmt.Sprintf("- and %d more, each with a comment of its own", len(all)-listed); lines[listed] != count {
 		t.Errorf("the last line of the list is %q, want %q", lines[listed], count)
 	}
-	if units := itemblocks.Units16(blocks[1].Text); units < contracts.DispatchBlockUnits-200 {
+	if units := text.Units16(blocks[1].Text); units < contracts.DispatchBlockUnits-200 {
 		t.Errorf("the list is %d units, want it to stop close to the bound of %d", units, contracts.DispatchBlockUnits)
 	}
 

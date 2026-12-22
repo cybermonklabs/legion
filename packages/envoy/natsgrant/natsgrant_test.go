@@ -158,7 +158,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.Listener[id], id)))), natsgrant.Listener(id)},
 			"ListenerHost": {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.ListenerHost[id], id)))), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withRoomSubjects(withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))), natsgrant.Dispatch(id)},
+			"Dispatch":     {withRoomSubjects(withRunnerEventsDurable(t, withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))))), natsgrant.Dispatch(id)},
 			"Host":         {withoutStreamConfiguration(t, withStateBuckets(t, base.Host[id], id)), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
@@ -238,6 +238,22 @@ func withUnfilteredDeliveryCreate(t *testing.T, dispatch set) set {
 	require.GreaterOrEqual(t, after, 0, "the fixture's Dispatch set holds no %s", filtered)
 	return set{
 		Publish:   slices.Insert(slices.Clone(dispatch.Publish), after+1, strings.TrimSuffix(filtered, ".>")),
+		Subscribe: dispatch.Subscribe,
+	}
+}
+
+func withRunnerEventsDurable(t *testing.T, dispatch set) set {
+	t.Helper()
+	after := slices.Index(dispatch.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>")
+	require.GreaterOrEqual(t, after, 0)
+	return set{
+		Publish: slices.Insert(slices.Clone(dispatch.Publish), after+1,
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events.>",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.merge-bot-runner-events.>",
+		),
 		Subscribe: dispatch.Subscribe,
 	}
 }
@@ -1363,53 +1379,22 @@ func TestNamesSystemSubject(t *testing.T) {
 	}
 }
 
-// grantTable is every grant this package builds, keyed by the call that builds it: the function's
-// name, with its argument in parentheses where it takes one. TestTheGrantTableNamesEveryGrant holds
-// it to the declarations of the package's non-test files, so a new grant function fails that test
-// until it is listed here, and every test that walks the table walks the new grant too.
+// grantTable is natsgrant.Grants for one session, three machine ids and one project: every grant
+// this package builds, keyed by the call that builds it. TestTheGrantTableNamesEveryGrant holds
+// Grants to the declarations of the package's non-test files, so a new grant function fails that
+// test until Grants lists it, and every test that walks the table walks the new grant too.
 func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
-	session, err := natsgrant.Session("ses_a")
+	grants, err := natsgrant.Grants("ses_a", []string{"example-host-a", "example-dispatch", "example-hub"}, []string{"PRIV"})
 	require.NoError(t, err)
-	frontier, err := natsgrant.ProofFrontier([]string{"EX"})
-	require.NoError(t, err)
-	grants := map[string]natsgrant.Permissions{
-		"SessionPattern()":    natsgrant.SessionPattern(),
-		"Session(ses_a)":      session,
-		"Daemon()":            natsgrant.Daemon(),
-		"Measure()":           natsgrant.Measure(),
-		"IntakeReceiver()":    natsgrant.IntakeReceiver(),
-		"JSRead()":            natsgrant.JSRead(),
-		"ProofFrontier(EX)":   frontier,
-		"StepDown()":          natsgrant.StepDown(),
-		"OSSVFind()":          natsgrant.OSSVFind(),
-		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
-		"Topology()":          natsgrant.Topology(),
-		"ClickHouse()":        natsgrant.ClickHouse(),
-		"ConsumerAge()":       natsgrant.ConsumerAge(),
-		"ConsumerDrill()":     natsgrant.ConsumerDrill(),
-		"CaptureRead()":       natsgrant.CaptureRead(),
-		"HoldProbe()":         natsgrant.HoldProbe(),
-		"Operator(released)":  natsgrant.Operator(natsgrant.OperatorPhaseReleased),
-		"Operator(prepare)":   natsgrant.Operator(natsgrant.OperatorPhasePrepare),
-		"Operator(held)":      natsgrant.Operator(natsgrant.OperatorPhaseHeld),
-	}
-	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
-		grants["Listener("+id+")"] = natsgrant.Listener(id)
-		grants["WebhookListener("+id+")"] = natsgrant.WebhookListener(id)
-		grants["WebhookListenerHost("+id+")"] = natsgrant.WebhookListenerHost(id)
-		grants["ListenerHost("+id+")"] = natsgrant.ListenerHost(id)
-		grants["Dispatch("+id+")"] = natsgrant.Dispatch(id)
-		grants["Host("+id+")"] = natsgrant.Host(id)
-		grants["Edge("+id+", PRIV)"] = edge(t, id, "PRIV")
-	}
 	return grants
 }
 
 // Every exported function a non-test .go file of the package declares that returns Permissions,
-// read from the source by go/ast, has a row in grantTable, and every row names one of them: a grant
-// added to the package, in natsgrant.go or in a file beside it such as lanes.go, is walked by every
-// test that reads the table, or this test names it.
+// read from the source by go/ast, has a row in natsgrant.Grants (grantTable), and every row names
+// one of them: a grant added to the package, in natsgrant.go or in a file beside it such as
+// lanes.go, is walked by every test that reads Grants, the auth service's among them, or this test
+// names it.
 func TestTheGrantTableNamesEveryGrant(t *testing.T) {
 	// It globs *.go, the only files it reads: a Go test's data holds no BUILD file or document of
 	// its package (bazel/go/defs.bzl, test_files).
@@ -1437,11 +1422,11 @@ func TestTheGrantTableNamesEveryGrant(t *testing.T) {
 	listed := map[string]bool{}
 	for call := range grantTable(t) {
 		name, _, _ := strings.Cut(call, "(")
-		require.NotEmpty(t, declared[name], "grantTable lists %s, which no file of the package declares as a grant", call)
+		require.NotEmpty(t, declared[name], "natsgrant.Grants lists %s, which no file of the package declares as a grant", call)
 		listed[name] = true
 	}
 	for name, path := range declared {
-		require.True(t, listed[name], "%s declares the grant %s, which grantTable does not list", path, name)
+		require.True(t, listed[name], "%s declares the grant %s, which natsgrant.Grants does not list", path, name)
 	}
 }
 
