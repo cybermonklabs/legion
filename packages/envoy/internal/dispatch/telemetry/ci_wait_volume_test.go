@@ -127,7 +127,7 @@ FROM numbers(500000)`,
 // indexed IN clause, so the control takes the same join over the whole table.
 func removeCIJobIndexFilter(t *testing.T, store *telemetrytest.Store) func() {
 	t.Helper()
-	text, err := telemetry.SchemaFiles.ReadFile("schema/20261222110821_issue_ci_wait.up.sql")
+	text, err := telemetry.SchemaFiles.ReadFile("schema/20261222145357_issue_ci_wait.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}

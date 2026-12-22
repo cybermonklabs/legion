@@ -70,6 +70,35 @@ describe("EnvelopeSchema", () => {
     });
   });
 
+  test("keeps GitHub's event and body, or the marker that stands for a body too large", () => {
+    const github = {
+      source: "github",
+      topic: githubSubject("acme", "widgets", "pr.7"),
+      dedupe_key: "github.d-7",
+      payload: '{"kind":"pr"}',
+      github_event: "pull_request",
+    };
+    const whole = EnvelopeSchema.parse(buildEnvelope({ ...github, github_body: '{"number":7}' }));
+    expect(whole).toMatchObject({ github_event: "pull_request", github_body: '{"number":7}' });
+    const omitted = {
+      body_omitted: "past max_payload less the headroom",
+      body_bytes: 2_000_000,
+      event: "pull_request",
+      action: "opened",
+      delivery: "d-7",
+      repository: "acme/widgets",
+      object_id: "1000001",
+      number: "7",
+      head_sha: "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
+    };
+    const marker = EnvelopeSchema.parse(buildEnvelope({ ...github, github_body_omitted: omitted }));
+    expect(marker.github_body_omitted).toEqual(omitted);
+    expectInvalidFields({ ...github, github_body: "" }, ["github_body"]);
+    expectInvalidFields({ ...github, github_body_omitted: { ...omitted, repository: "" } }, [
+      "github_body_omitted.repository",
+    ]);
+  });
+
   test("accepts optional envelope fields", () => {
     const item = EnvelopeSchema.parse(
       buildEnvelope({
@@ -159,6 +188,21 @@ describe("EnvelopeSchema", () => {
       source: "ghostwispr",
       topic: ghostWisprSubject("20260326041405", "session.ended"),
     });
+  });
+
+  test("accepts legion-daemon source, a Legion daemon's github_rate message", () => {
+    const id =
+      "github-rate.legion-daemon.box-lnx-7.box-lnx-7/4242.1797642123456000000.app.5341305.1";
+    const item = EnvelopeSchema.parse(
+      buildEnvelope({
+        source: "legion-daemon",
+        source_event_id: id,
+        topic: "notifications.envoy.github_rate._app.5341305",
+        dedupe_key: id,
+      })
+    );
+
+    expect(item).toMatchObject({ source: "legion-daemon", dedupe_key: id });
   });
 
   test("accepts human source", () => {

@@ -546,7 +546,7 @@ func (l *holdingLimits) Wait(_ context.Context, scope string) (time.Duration, ti
 	return 0, time.Time{}, nil
 }
 
-func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Duration) error {
+func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Duration, _ ratelimit.Cause) (ratelimit.Limit, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.recorded = append(l.recorded, scope)
@@ -554,11 +554,11 @@ func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Durati
 		l.waits = map[string]time.Duration{}
 	}
 	l.waits[scope] = wait
-	return nil
+	return ratelimit.Limit{Scope: scope, Wait: wait}, nil
 }
 
-func (l *holdingLimits) Strike(ctx context.Context, scope string, wait time.Duration) (ratelimit.Limit, error) {
-	return ratelimit.Limit{Scope: scope, Wait: wait}, l.Record(ctx, scope, wait)
+func (l *holdingLimits) Strike(ctx context.Context, scope string, wait time.Duration, cause ratelimit.Cause) (ratelimit.Limit, error) {
+	return l.Record(ctx, scope, wait, cause)
 }
 
 func (l *holdingLimits) recordedScopes() []string {

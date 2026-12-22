@@ -1,0 +1,34 @@
+-- 20261222150153_github_rate_limits_cause.up.sql
+--
+-- Why each hold in github_rate_limits was set, which Dispatch process set it, and when it began, so
+-- every hold reaches the github_rate messages with its cause and one id
+-- (internal/dispatch/githubapp/ratelimit).
+--
+--   cause       why the hold in force was set: 'primary_limit' (GitHub answered that no request
+--               is left), 'secondary_limit' (GitHub's secondary limit: its wording, or a
+--               Retry-After), 'budget_floor' (the webhook redelivery sweep holding until the App's
+--               budget resets) or 'own_backoff' (the sweep's own doubling back-off after
+--               rate-limited answers).
+--   set_by      the process that set it, the pod or host name and the pid (<host>/<pid>,
+--               githubrate.ProcessName).
+--   started_at  when the hold in force began. A message names the hold <scope>@<started_at in Unix
+--               milliseconds>, so one continuous hold has one id whichever process extends it.
+--
+-- Record and Strike write cause and set_by where their write sets the row's end, and leave both as
+-- they were where it leaves an end already recorded later, so the row names the hold in force and
+-- the process that set it. started_at is kept by every write while the row holds a live hold of
+-- the same cause, and set to now() by a write that sets the end of a new hold: on a row whose
+-- hold has ended, or one of another cause. All three are null on a row an older build wrote; the
+-- first write of this build that touches such a row fills them. No backfill writes them: a row
+-- ends within the hour GitHub's longest wait allows, and the cause of a row an older build wrote
+-- is not known.
+--
+-- Three plain nullable adds with no default are catalog changes that rewrite no row, so they hold
+-- github_rate_limits (one row per scope, of which a deployment has a handful) ACCESS EXCLUSIVE for
+-- milliseconds. The release before this one neither reads nor writes the columns, so the two roll
+-- side by side (internal/dispatch/store/README.md, "Rolling releases"): its writes leave the
+-- columns as they were, so during a roll, and after a rollback to it, a row it extends keeps the
+-- cause, the process and the start of the write before, and a hold it sets on a row whose hold had
+-- ended keeps the old start until this build writes the row again. Rolling back past this
+-- migration is an image rollback alone; the columns left behind are read by nothing.
+alter table github_rate_limits add column cause text, add column set_by text, add column started_at timestamptz;

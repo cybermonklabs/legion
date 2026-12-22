@@ -32,8 +32,8 @@ const Stream = "ENVOY_NOTIFICATIONS"
 // election all keep it. The stream's Created time is no identity: a restore changes it, and after
 // a clustered restore the servers can report different Created times (per nats-server's clustered
 // restore code), so it can change again at a later leader election. Every relay frame carries the
-// key's value in its Envoy-Stream-Id header (cmd/listener/session_relay.go), so a session can tell
-// a cursor of its own apart from one belonging to a stream that was restored. It is the library's
+// key's value in its Envoy-Stream-Id header (RelayFrameHeader), so a session can tell a cursor
+// of its own apart from one belonging to a stream that was restored. It is the library's
 // key (consumernames.StreamIdentityMetadataKey), so a last floor every family records is read
 // against the one identity.
 const StreamIDMetadataKey = consumernames.StreamIdentityMetadataKey
@@ -548,7 +548,7 @@ func SessionReplies(sessionID string) string {
 // relay subject (DeliverSubject), with the value "1", and no body: a core request whose answer, or
 // a second of silence, says something still subscribes the subject, and whose no-responders says
 // nothing does (cmd/listener/connection_probe.go). It is not a relay frame header (Envoy-Subject
-// and the rest, cmd/listener/session_relay.go): the probe carries none of those, since a message on
+// and the rest, RelayFrameHeader): the probe carries none of those, since a message on
 // the relay subject that carried them would be read as a frame and move the session's resume point
 // past the messages it stands for. Every subscriber of a relay subject that stands for a session -
 // the plugins, and each stand-in for one in the tests, the load test and the end-to-end scripts -
@@ -739,13 +739,21 @@ func listenerOwnLanePrefix(lane string) string {
 	return strings.TrimSuffix(lane, ">")
 }
 
-// streamCarriedSubjects is every subject the stream itself carries: the notification subjects
-// and the listener's own lanes (listenerOwnStreamLanes).
-var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes)
+// readerOwnStreamLanes are the subjects the stream carries for a reader outside the listener: each
+// program's GitHub API use (contracts.GithubRateTopicPrefix), which ClickHouse's durable reads
+// (clickHouseFilters). No consumer filter the listener builds over the stream's subjects takes one
+// (consumerFilterSubjects, StreamSubjects), so the listener's fan-out reads none.
+var readerOwnStreamLanes = []string{contracts.GithubRateTopicPrefix + ">"}
+
+// streamCarriedSubjects is every subject the stream itself carries: the notification subjects,
+// the listener's own lanes (listenerOwnStreamLanes) and the lanes of a reader outside it
+// (readerOwnStreamLanes).
+var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes, readerOwnStreamLanes)
 
 // privateStreamSubjects are the subjects of streamCarriedSubjects a topic under which ever carries
 // one agent session's private payload, read from the code that publishes it. A session may register
-// no interest reaching one but its own agent subject and its own project's controller notice lane
+// no interest reaching one but its own agent subject, exact task-subagent subjects it owns, and
+// its own project's controller notice lane
 // (ReachesPrivateStreamSubject, which POST /v1/interests/subscribe applies), since a registered
 // interest is any topic a caller names and the stored topics drive both the listener's fan-out and
 // the session's own consumer filter. Every other stream subject is deliberately absent, which
@@ -839,12 +847,23 @@ func NamesControllerNoticeLane(topics []string) bool {
 	})
 }
 
+// IsTaskSubagentAgentTopic includes malformed aliases so they cannot fall back to ordinary agent subjects.
+func IsTaskSubagentAgentTopic(topic string) bool {
+	rest, ok := strings.CutPrefix(topic, contracts.AgentTopicPrefix)
+	if !ok {
+		return false
+	}
+	_, target, _ := strings.Cut(rest, ".")
+	return strings.HasPrefix(rest, contracts.TaskSubagentPrefix) || strings.HasPrefix(target, contracts.TaskSubagentPrefix)
+}
+
 // ReachesPrivateStreamSubject reports whether a topic sessionID registers as an interest reaches a
 // private stream subject (privateStreamSubjects) that is not its own: it overlaps one under NATS
 // wildcard rules (subjectsOverlap), so another session's inbox, a failed-delivery lane (a session's
 // own included), another project's controller notice lane, and wildcards reaching any of them
-// (notifications.>, notifications.*.<x>, notifications.envoy.>) count. Two literal subjects are a
-// session's own: its agent subject, in either form (contracts.LegacyAgentSubject, and
+// (notifications.>, notifications.*.<x>, notifications.envoy.>) count. It permits an exact
+// task-subagent subject that names this session as parent, with no wildcard in either form. It
+// also permits the session's agent subject, in either form (contracts.LegacyAgentSubject, and
 // contracts.AgentSubject under a project, NoProject or a wildcard over every project, whose old
 // form contracts.LegacyTwin reads back), and the controller notice lane of a project whose
 // controller role roles names (ControllerNoticeRole), which its holder registers because a session
@@ -860,6 +879,10 @@ func ReachesPrivateStreamSubject(sessionID, topic string, roles []string) bool {
 	}
 	if role, lane := ControllerNoticeRole(topic); lane {
 		return !slices.Contains(roles, role)
+	}
+	if IsTaskSubagentAgentTopic(topic) {
+		owner, ok := contracts.TaskSubagentTopicOwner(topic)
+		return !ok || owner != sessionID || strings.ContainsAny(topic, "*>")
 	}
 	own := contracts.LegacyAgentSubject(sessionID)
 	twin, _ := contracts.LegacyTwin(topic)
@@ -883,8 +906,8 @@ func StreamSubjects() []string {
 }
 
 // StreamCarriedSubjects reports every subject the stream itself carries (streamCarriedSubjects):
-// the notification subjects and the listener's own kept and resume lanes. A caller that builds or
-// checks the stream takes it, where a consumer's filter takes StreamSubjects.
+// the notification subjects, the listener's own lanes and the lanes of a reader outside it. A
+// caller that builds or checks the stream takes it, where a consumer's filter takes StreamSubjects.
 func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
@@ -947,7 +970,7 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 // reverts what the newer one set. The consumer cap (streamMaxConsumers) takes none: like the
 // copies and the byte limit it is only ever raised, so two builds that compile different caps
 // never lower each other's.
-const streamConfigGeneration = 7
+const streamConfigGeneration = 8
 
 // streamGenerationKey is the stream metadata key that holds the generation of its settings. A
 // stream without it was last set by a build before generations: generation 0.
@@ -1178,12 +1201,14 @@ func purgeLegacyRoleMessages(js nats.JetStreamContext) error {
 	return nil
 }
 
-// consumerFilterSubjects is subjects without the listener's own lanes
-// (listenerOwnStreamLanes), the list a consumer's filter may carry: the stream's own list holds
-// both prefixes (streamCarriedSubjects) and no consumer filter ever does.
+// consumerFilterSubjects is subjects without the listener's own lanes (listenerOwnStreamLanes)
+// and the lanes of a reader outside it (readerOwnStreamLanes), the list a consumer's filter may
+// carry: the stream's own list holds them all (streamCarriedSubjects) and no consumer filter ever
+// does.
 func consumerFilterSubjects(subjects []string) []string {
+	lanes := slices.Concat(listenerOwnStreamLanes, readerOwnStreamLanes)
 	return slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool {
-		return slices.ContainsFunc(listenerOwnStreamLanes, func(lane string) bool {
+		return slices.ContainsFunc(lanes, func(lane string) bool {
 			return subjectsOverlap(subject, lane)
 		})
 	})

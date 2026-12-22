@@ -67,6 +67,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var grants *credential.Grants
 	var claimReady func(supervise.Claim)
 	var handoffCompleted func(issue, task string)
+	var confirmReportedMerge func(context.Context, record.PullRequest, string, string) (bool, error)
 	var roleHoldersChanged func(context.Context, supervise.Claim) error
 	var prepare func(context.Context, intake.DispatchIssue) (intake.DispatchIssue, error)
 	var unread func(string) bool
@@ -104,6 +105,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
 		claimReady, prepare, unread, await = workflow.claimReady, workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
 		handoffCompleted = workflow.handoffCompleted
+		confirmReportedMerge = workflow.confirmReportedMerge
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
 		consumerLag = workflow.consumers.Lag
@@ -129,6 +131,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var keeper *controllerKeeper
 	if cfg.ControllerLaunch == config.ControllerLaunchDaemon {
 		keeper = newControllerKeeper(s.supervisor.ctx, s.supervisor, p.project, p.controllerRetry, cfg.ControllerTurnBound, s.log)
+		keeper.release = p.release
 		keeper.recordLaunchesIn(s.runtime, st)
 	}
 	// The runtime's read of which pod an issue's Sandbox holds now, which the confirmation of an
@@ -194,12 +197,15 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Experiments:          cfg.ExperimentsDeclared(),
 		ClaimReady:           claimReadyHook(keeper, claimReady),
 		HandoffCompleted:     handoffCompleted,
+		ConfirmReportedMerge: confirmReportedMerge,
 		WorkingCopyArg:       workingCopyArg,
 		PromptAgents:         promptAgents(p.roleReferences),
 		CapabilityReported:   s.capabilityReported,
 		RoleHoldersChanged:   roleHoldersChanged,
 		ReleaseRecords:       st,
 		ClaimActivity:        st,
+		ProjectReleaseHolds:  p.release.held,
+		ProjectRelease:       newProjectReleaser(s, st, workflow),
 		// Three test seams alone (overrides.gateRegistrationRead, overrides.statusWriteRead,
 		// overrides.afterSignOffStatusWrite); nil in production.
 		GateRegistrationRead:    p.gateRegistrationRead,
@@ -289,7 +295,13 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		}
 		return err
 	})
+	stopRates := func() {}
 	if workflow != nil {
+		// The daemon's github_rate pass starts beside the workflow's loops and outlives serving:
+		// it stops below, once the group has waited for the API's drain and those loops, so its
+		// final messages count the calls they make while they end, and its stop ends by the stop
+		// budget's end (stopBy).
+		stopRates = workflow.startRateEvents(pg.Worker(serving, pg.ClassSupervise), func() time.Time { return s.stopBy })
 		// The workflow's loops, the boot fact, the orphan keeper and the controller watch each run
 		// for the life of the process beside the others, so each takes a hold mark of its own
 		// (pg.Worker): a mark they shared would have one loop's open transaction
@@ -313,7 +325,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		watchController(pg.Worker(serving, pg.ClassSupervise), st, cfg, p, s.log)
 		return nil
 	})
-	return group.Wait()
+	err := group.Wait()
+	stopRates()
+	return err
 }
 
 // callerPodOf is rt's pod at an address when rt is the Sandbox runtime, the one runtime that runs

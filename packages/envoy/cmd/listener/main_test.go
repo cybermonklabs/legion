@@ -361,7 +361,7 @@ func TestPublishHandler_RejectsInvalidSource(t *testing.T) {
 	if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
 		t.Fatalf("decode JSON error: %v", err)
 	}
-	const want = "source must be one of: agent, human, envoy, github, slack, whatsapp, ghostwispr, dispatch"
+	const want = "source must be one of: agent, human, envoy, github, slack, whatsapp, ghostwispr, dispatch, legion-daemon"
 	if response.Error != want {
 		t.Fatalf("error = %q, want %q", response.Error, want)
 	}
@@ -889,6 +889,10 @@ func TestPublishHandler_SourceFieldWithNATS(t *testing.T) {
 			name: "refuses github source, which only the listener that receives GitHub's webhook writes",
 			body: `{"source":"github","topic":"notifications.team.acme-widgets.pr","message":"{}"}`,
 		},
+		{
+			name: "refuses legion-daemon source, which only a Legion daemon's own NATS connection writes",
+			body: `{"source":"legion-daemon","topic":"notifications.team.acme-widgets.pr","message":"{}"}`,
+		},
 	}
 
 	for _, tc := range cases {
@@ -997,7 +1001,7 @@ func TestSendHandler_RejectsInvalidSource(t *testing.T) {
 	if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
 		t.Fatalf("decode JSON error: %v", err)
 	}
-	const want = "source must be one of: agent, human, envoy, github, slack, whatsapp, ghostwispr, dispatch"
+	const want = "source must be one of: agent, human, envoy, github, slack, whatsapp, ghostwispr, dispatch, legion-daemon"
 	if response.Error != want {
 		t.Fatalf("error = %q, want %q", response.Error, want)
 	}

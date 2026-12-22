@@ -394,7 +394,7 @@ func readPasses(t *testing.T, client *githubapp.Client, written *logtest.Buffer,
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		readRates(ctx, client, slog.New(slog.NewJSONHandler(written, nil)), fake, githubrate.BeforeReset)
+		readRates(ctx, client, slog.New(slog.NewJSONHandler(written, nil)), fake, githubrate.BeforeReset, nil)
 	}()
 
 	for handled := 0; handled < c.passes; {
@@ -490,12 +490,13 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 		rateInstallation{id: 103, owner: "example-user", repository: "example-user/tools", failure: mintRefused,
 			permissions: map[string]string{"metadata": "read"}},
 	)
-	counter := githubrate.NewCounter()
+	var warnings logtest.Buffer
+	counter := newDispatchGitHubCounter(&warnings)
 
 	// Another client of the same process, as the API's and the CI reconcile's are, counting into
 	// the one Counter: it mints the first installation's token and spends it.
 	other := rateReadingClient(t, base, githubapp.WithRateCounter(counter))
-	token, err := other.Token(t.Context(), 101)
+	token, err := other.Token(githubrate.WithCaller(t.Context(), "api"), 101)
 	if err != nil {
 		t.Fatalf("mint installation 101's token: %v", err)
 	}
@@ -504,6 +505,21 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 	}
 	if _, status, _, err := other.GraphQL(t.Context(), token, "query { viewer { login } }", nil); err != nil || status != http.StatusOK {
 		t.Fatalf("query as no caller: status %d, %v", status, err)
+	}
+	var warning struct {
+		Level        string   `json:"level"`
+		Message      string   `json:"msg"`
+		Method       string   `json:"method"`
+		Path         string   `json:"path"`
+		Installation string   `json:"installation"`
+		Stack        []string `json:"stack"`
+	}
+	if err := json.Unmarshal([]byte(warnings.String()), &warning); err != nil {
+		t.Fatalf("decode the untagged GitHub warning as one JSON record: %v: %q", err, warnings.String())
+	}
+	if warning.Level != "WARN" || warning.Message != githubrate.UntaggedMsg || warning.Method != http.MethodPost ||
+		warning.Path != "/graphql" || warning.Installation != "101" || len(warning.Stack) == 0 {
+		t.Fatalf("untagged GitHub warning did not identify the query: %+v", warning)
 	}
 
 	client := rateReadingClient(t, base, githubapp.WithRateCounter(counter))
@@ -672,7 +688,7 @@ func TestTheRateReadingSleepsOnItsClockUntilTheNextPass(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		readRates(ctx, rateReadingClient(t, base), slog.New(slog.NewJSONHandler(&written, nil)), fake, githubrate.BeforeReset)
+		readRates(ctx, rateReadingClient(t, base), slog.New(slog.NewJSONHandler(&written, nil)), fake, githubrate.BeforeReset, nil)
 	}()
 
 	if armed := fake.AwaitArmedAt(t, "the reading's wait for its pass before installation 101's core reset", beforeReset); len(armed) != 1 {
@@ -1483,9 +1499,11 @@ func (h heldInstallation) Wait(_ context.Context, scope string) (time.Duration, 
 	return 0, time.Time{}, nil
 }
 
-func (h heldInstallation) Record(context.Context, string, time.Duration) error { return nil }
+func (h heldInstallation) Record(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
 
-func (h heldInstallation) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+func (h heldInstallation) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	return ratelimit.Limit{}, nil
 }
 
@@ -1644,7 +1662,7 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 }
 
 // intakeKind is the caller kind both delivery intakes tag their calls with (delivery's
-// intakeCaller), which the binary test reads its counts under.
+// IntakeCaller), which the binary test reads its counts under.
 const intakeKind = "webhook_intake"
 
 // The intakes' reads the binary test's GitHub counts: the GitHub intake's of the merged pull

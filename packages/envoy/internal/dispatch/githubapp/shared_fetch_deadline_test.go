@@ -45,9 +45,11 @@ func (l *stalledLimits) Wait(ctx context.Context, scope string) (time.Duration, 
 	}
 }
 
-func (l *stalledLimits) Record(context.Context, string, time.Duration) error { return nil }
+func (l *stalledLimits) Record(_ context.Context, scope string, wait time.Duration, _ ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{Scope: scope, Wait: wait}, nil
+}
 
-func (l *stalledLimits) Strike(_ context.Context, scope string, wait time.Duration) (ratelimit.Limit, error) {
+func (l *stalledLimits) Strike(_ context.Context, scope string, wait time.Duration, _ ratelimit.Cause) (ratelimit.Limit, error) {
 	return ratelimit.Limit{Scope: scope, Wait: wait}, nil
 }
 

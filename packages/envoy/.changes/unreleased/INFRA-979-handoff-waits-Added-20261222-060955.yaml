@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  Dispatch's `handoff.recorded` carries `waits_for`, the hand-off body's `waits_for` where that is
+  a non-empty list of texts, in the body's order (each U+0000 in a wait's text as U+FFFD, since the
+  event is jsonb); it is absent where the body names no wait, and the event still never carries the
+  body. The event store reads it: `events.issue_facts` gains a sorted `waits_for` column, and
+  `events.stage_visits` keeps a visit open while its hand-offs name waits, with each wait in new
+  `wait_at` and `waits_for` columns, until a hand-off that names no wait or the visit's own end
+  record ends it, as agent-infra's `issue-stages-fill.py` reads a hand-off. A hand-off that joins no
+  visit and names a wait makes a visit that its session's next hand-offs of that stage join.
+  `events.stage_visits` also takes two more of the fill's rules: a step run and an overlapping
+  `Stage started` launch of the same stage and session are one visit, and `Stage ended: <launch>,
+  exit ` with no code ends its launch's visit, whose later `Stage ended` comments a return can name.
+  `events.issue_type_summaries` leaves a waiting visit out of `open_visits` and counts it in a new
+  `waiting_visits`. Migration `20261222145917_handoff_waits`, which Dispatch applies at boot, adds
+  the column and the stored rows' two new fields and makes the views again; an event stored before
+  it names no wait. A build with the field lists `handoff.recorded:waits_for` in its `server.started`
+  announcement's `emits_fields` and its row of `server_build_announcements`.
+time: 2026-12-22T06:09:55Z
+custom:
+  Issue: INFRA-979

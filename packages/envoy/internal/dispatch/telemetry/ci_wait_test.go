@@ -154,7 +154,7 @@ VALUES ('ZZ',88000,'2026-12-10 09:00:00','acme/widgets',91,'ZZ-91','2026-12-10 0
 // restores it on cleanup.
 func changeCIHeadFilter(t *testing.T, store *telemetrytest.Store, condition string) {
 	t.Helper()
-	text, err := telemetry.SchemaFiles.ReadFile("schema/20261222110821_issue_ci_wait.up.sql")
+	text, err := telemetry.SchemaFiles.ReadFile("schema/20261222145357_issue_ci_wait.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}

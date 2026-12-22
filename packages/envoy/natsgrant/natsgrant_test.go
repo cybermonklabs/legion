@@ -158,7 +158,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.Listener[id], id)))), natsgrant.Listener(id)},
 			"ListenerHost": {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.ListenerHost[id], id)))), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withRoomSubjects(withRunnerEventsDurable(t, withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))))), natsgrant.Dispatch(id)},
+			"Dispatch":     {withRoomSubjects(withClickHouseDurableInfo(t, withRunnerEventsDurable(t, withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))))), natsgrant.Dispatch(id)},
 			"Host":         {withoutStreamConfiguration(t, withStateBuckets(t, base.Host[id], id)), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
@@ -166,7 +166,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}
 	}
 	requireSet(t, base.SessionPattern, natsgrant.SessionPattern(), "SessionPattern()")
-	requireSet(t, base.Daemon, natsgrant.Daemon(), "Daemon()")
+	requireSet(t, withGithubRateLane(base.Daemon), natsgrant.Daemon(), "Daemon()")
 	require.NotEmpty(t, base.DispatchDurables)
 	require.Equal(t, append(slices.Clone(base.DispatchDurables), "legion-state-events"), natsgrant.DispatchDurables())
 }
@@ -228,6 +228,20 @@ func withLegionStateDurable(t *testing.T, dispatch set) set {
 	}
 }
 
+// withClickHouseDurableInfo is dispatch, a Dispatch set of the merge-base fixture, with the info of
+// ClickHouse's durable, which each pass of Dispatch's github_rate messages reads before it
+// publishes (githubrateevents.DurableReads), just before every session's agent stream control
+// subject in the publish list.
+func withClickHouseDurableInfo(t *testing.T, dispatch set) set {
+	t.Helper()
+	before := slices.Index(dispatch.Publish, contracts.AgentStreamControlSubject("*"))
+	require.GreaterOrEqual(t, before, 0, "the fixture's Dispatch set holds no agent stream control subject")
+	return set{
+		Publish:   slices.Insert(slices.Clone(dispatch.Publish), before, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications"),
+		Subscribe: dispatch.Subscribe,
+	}
+}
+
 // withUnfilteredDeliveryCreate is dispatch, a Dispatch set of the merge-base fixture, with the
 // create of the delivery intake's durable that names no filter right after the one that does: the
 // durable has several filter subjects, and the create of such a consumer names none in its subject.
@@ -239,6 +253,18 @@ func withUnfilteredDeliveryCreate(t *testing.T, dispatch set) set {
 	return set{
 		Publish:   slices.Insert(slices.Clone(dispatch.Publish), after+1, strings.TrimSuffix(filtered, ".>")),
 		Subscribe: dispatch.Subscribe,
+	}
+}
+
+// withGithubRateLane is daemon, the daemon's set of the merge-base fixture, with the one grant it
+// gained after the merge base: the publish of its github_rate messages,
+// notifications.envoy.github_rate.> (each of the three subject forms contracts.GithubRateSubject
+// builds), as the last entry of its publish list. Its acknowledgements arrive on _INBOX.>, which
+// the fixture's set already subscribes.
+func withGithubRateLane(daemon set) set {
+	return set{
+		Publish:   slices.Concat(daemon.Publish, []string{"notifications.envoy.github_rate.>"}),
+		Subscribe: daemon.Subscribe,
 	}
 }
 
