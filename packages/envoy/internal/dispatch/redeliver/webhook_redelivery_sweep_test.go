@@ -173,6 +173,10 @@ func (r refusingRecorder) RecordSuite(context.Context, contracts.CIObservation) 
 	return r.refuse("suite")
 }
 
+func (r refusingRecorder) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
+	return nil, r.refuse("held")
+}
+
 func hmacHex(secret, message string) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(message))
