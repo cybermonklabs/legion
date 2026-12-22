@@ -235,12 +235,6 @@ theorem KeepsDone.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineS
   rw [hra]
   exact KeepsDone.mk h rfl rfl rfl
 
-theorem KeepsDone.rememberHeldRetroAgent {a x : Stepping} {task : String} (h : KeepsDone a x) :
-    KeepsDone a (rememberHeldRetroAgent x task) := by
-  obtain ⟨ra, hra⟩ := rememberHeldRetroAgent_eq x task
-  rw [hra]
-  exact KeepsDone.mk h rfl rfl rfl
-
 theorem KeepsDone.removeAgentWait {a x : Stepping} {i : Nat} (h : KeepsDone a x) :
     KeepsDone a (removeAgentWait x i) :=
   KeepsDone.mk h rfl rfl rfl
@@ -636,14 +630,6 @@ theorem KeepsDone.stuckRound {a x : Stepping} {t : Task} {row : Row} {before r :
   ok_unfold [Workflow.stuckRound]
   repeat' kd_step
 
-theorem KeepsDone.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice}
-    (h : KeepsDone a x) (ht : TaskOK a.s ti t) : KeepsDone a (holdRetro x ti t hold n) := by
-  ok_unfold [Workflow.holdRetro]
-  repeat' kd_step
-  all_goals first
-    | exact TaskOK.notDone ht rfl (by dsimp only; decide)
-    | (split <;> exact TaskOK.notDone ht rfl (by dsimp only; decide))
-
 theorem KeepsDone.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
     {reason : String} {kids : List OpenChild} (h : KeepsDone a x) (ht : TaskOK a.s ti t) :
     KeepsDone a (awaitChildren x ti t mb c n reason kids) := by
@@ -935,7 +921,7 @@ theorem DoneOnly.entry_state {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
       · rw [hout (h3 hh hc ha)]; exact hw _ (Or.inl rfl)
@@ -1031,17 +1017,6 @@ theorem KeepsDone.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c :
   have hdm := DoneOnly.moveOn_doneBefore (c := c) (n := n) (w := w) h' hti hd
   unfold Workflow.applyOnMain
   exact KeepsDone.put hm rfl rfl rfl (DoneOnly.TaskOK.recorded (hm.task ti) hdm rfl rfl)
-
-theorem KeepsDone.releaseHeldRetro {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (releaseHeldRetro x) := by
-  ok_unfold [Workflow.releaseHeldRetro]
-  repeat' kd_step
-  all_goals
-    rename_i ti y hy hc _ _
-    by_cases hti : ti < y.s.tasks.length
-    · exact EnterOK.notDone (KeepsDone.fresh_at hy hti) rfl (by dsimp only; decide)
-    · exfalso
-      rw [getD_default_of_le (by omega)] at hc
-      exact hc (by decide)
 
 /-- The sign-off pass moves tasks on through `moveOn` and writes nothing else a task's done reads (INFRA-6532 S4).
 Each moves a task signed off, which runs, so the gate of the walk did not make it done. -/

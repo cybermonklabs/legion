@@ -18,8 +18,6 @@ not attest.
 - `outside_refused` (accepting_test.go:80): at the reviewer's step, SIGNOFF_OUTSIDE_ACCEPTING, "phase reviewing".
 - `beneath_refused` (`TestSignOffIsRefusedWhileAnIssueBeneathIsInTheWorkflow`, accepted_parent_test.go:45):
   SIGNOFF_CHILD_IN_WORKFLOW naming LEGION-209 and LEGION-210, changing nothing.
-- `resting_refused` (`TestRestingRootsHoldTheAncestorSignOff`, resting_roots_test.go:169):
-  SIGNOFF_RESTING_ROOT_IN_WORKFLOW naming the resting root.
 - `open_child_refused`, `open_child_back_none`: SIGNOFF_CHILD_OPEN asks the owner to sign off again after
   the included work finishes, regardless of the preceding phase.
 - `waiting_refused` (`TestABackwardMoveAndASignOffOfAWaitingParentAreRefused`, awaiting_children_test.go:743):
@@ -35,7 +33,6 @@ not attest.
   words.
 - `first_step_moves`: an acceptance that is the task's first step: the sign-off writes the acceptance's row and moves
   the task on to its retro with no report (Go's `signOff` has no early return, `acceptedReport` hands on none).
-- `lingering_writes_row`: in a tree that lingers the sign-off writes the acceptance's row and moves nothing.
 - `attesting_writes_row` (`TestStepSignOffEventMoves`, step_signoff_event_test.go:255): on an attesting plan, where
   `a` waits at its acceptance for its attestation on a line with no merge, the sign-off writes the row and the
   attestation settle of the same step (each round settles the sign-offs, then the attestations) moves `a` to its retro,
@@ -102,15 +99,6 @@ theorem beneath_refused :
       [(signOffChildInWorkflow, signOffHoldWords signOffChildInWorkflow "LEGION-208" "LEGION-209, LEGION-210")] := by
   decide +kernel
 
-def restingOne : State := { accepting with resting := [{ key := "LEGION-20", steps := ["spec"], phase := Implementing }] }
-
-theorem resting_refused :
-    let out := step restingOne (NewSignOff 300 "")
-    out.1 = { restingOne with lastEffect := restingOne.lastEffect + 1 } ∧
-    out.2.map (fun f => (f.refuse.code, f.refuse.words)) =
-      [(signOffRestingRoot, signOffHoldWords signOffRestingRoot "LEGION-208" (restingNames restingOne.resting))] := by
-  decide +kernel
-
 def openChild : State := { accepting with openChildren := [{ key := "LEGION-209", status := "todo", cycle := "" }] }
 
 theorem open_child_refused :
@@ -128,8 +116,7 @@ def shortLine : List LineStep :=
 def openChildShort : State := { openChild with
   tasks := [{ (default : Task) with id := "a", «at» := 2, state := TaskRunning, line := shortLine }] }
 
-/-- On implementer and acceptance a held acceptance goes back to the start it held, named by no step
-(resting_roots_test.go:586). -/
+/-- On implementer and acceptance a child refusal leaves the task at its acceptance. -/
 theorem open_child_back_none :
     let out := step openChildShort (NewSignOff 300 "")
     out.1.tasks = openChildShort.tasks ∧
@@ -155,7 +142,6 @@ example :
     (signOffJudged { live with explicitPlan := true } "").1 = "" ∧
     (signOffJudged own "").1 = "" ∧
     (signOffJudged { own with pullRequest.mergedIntoIssueBase := true } "").1 = signOffChildInWorkflow ∧
-    (signOffJudged { live with explicitPlan := true, resting := restingOne.resting } "").1 = signOffRestingRoot ∧
     (step { waiting with
       explicitPlan := true
       childrenWait := { (default : ChildrenWait) with owner := "a", start := Reviewing } } e).2.map (·.refuse.code) =
@@ -225,13 +211,6 @@ theorem first_step_moves :
     out.2.any (fun f => f.kind == EffectOweTask && f.owe.task == "a" && decide (f.owe.report = default)) = true := by
   decide +kernel
 
-def lingering : State := { accepting with lingers := true }
-
-theorem lingering_writes_row :
-    let out := step lingering (NewSignOff 300 "")
-    out.2 = [] ∧ out.1.tasks = lingering.tasks ∧ (rowAt out.1.rows "a" 3 Architect).completed = 300 := by
-  decide +kernel
-
 /-- On an attesting plan, `a` waits for attestation at its acceptance of a line with no merge (implementer, reviewer,
 the acceptance, retro), so no merge gate holds its move. -/
 def attesting : State := { accepting with
@@ -277,8 +256,6 @@ theorem attesting_settle_silent :
 #guard_msgs in #print axioms back_reviewing
 /-- info: 'Workflow.SignOffEventCases.beneath_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms beneath_refused
-/-- info: 'Workflow.SignOffEventCases.resting_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms resting_refused
 /-- info: 'Workflow.SignOffEventCases.open_child_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms open_child_refused
 /-- info: 'Workflow.SignOffEventCases.open_child_back_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -295,8 +272,6 @@ theorem attesting_settle_silent :
 #guard_msgs in #print axioms no_plan_refused
 /-- info: 'Workflow.SignOffEventCases.first_step_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms first_step_moves
-/-- info: 'Workflow.SignOffEventCases.lingering_writes_row' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms lingering_writes_row
 /-- info: 'Workflow.SignOffEventCases.attesting_writes_row' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms attesting_writes_row
 /--

@@ -4,7 +4,7 @@ import Cores.Workflow.Proofs
 /-!
 # The settle of the attestations, read from doc.go: `settle_moves`
 
-In one pass of doc.go's "To settle the attestations", where the plan attests and the tree does not linger, each
+In one pass of doc.go's "To settle the attestations", where the plan attests, each
 task whose attestation is complete is made done (`AttestationComplete`). Then each task whose join is ready is
 settled: one that implements nothing goes back to its first attesting place (`Rejoins`: `RejoinsIdle`,
 `RejoinsWaiting`, and `RejoinsUnjoined`, which carries the join); another awaiting attestation moves on where its
@@ -1227,7 +1227,7 @@ theorem gateOpensAt_iff {st X : Stepping} (h : Keeps3 st.s X.s) (k : Nat) :
 /-! ## The stepping at a task's move -/
 
 theorem settlePass_eq (st : Stepping) :
-    settlePass st = if (!st.s.attests || st.s.lingers) = true then st
+    settlePass st = if (!st.s.attests) = true then st
       else Id.run (forIn (finishAttested st).s.tasks (finishAttested st) (settleBody (finishAttested st).s)) := by
   unfold settlePass
   rfl
@@ -1943,7 +1943,7 @@ theorem entry_tasks {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
       · exact ⟨_, hout (h3 hh hc ha)⟩
@@ -2138,7 +2138,7 @@ theorem acceptedMove_held (x : Stepping) (j : Nat) (hj : j < x.s.tasks.length) (
   rw [he, acceptedEffects_quiet p t _ _ hq, ← he]
 
 theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
-    (hlin : st.s.lingers = false) : LoopQ st (finishAttested st).s.tasks.length (settlePass st) := by
+    : LoopQ st (finishAttested st).s.tasks.length (settlePass st) := by
   have hW := whole_finishAttested st
   obtain ⟨hRows, hView⟩ := finishAttested_rows_view st
   have hids : (finishAttested st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := hW.1.2.2.1
@@ -2152,7 +2152,7 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
     · exact Or.inl h
     · exact Or.inr (Or.inl ⟨hp, h⟩)
   rw [settlePass_eq]
-  simp only [ha, hlin, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
+  simp only [ha, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   refine forIn_pos (P := LoopQ st) _ _ _ h0 ?_
   intro n hn x hQ
   suffices H : ∀ y, settleBody (finishAttested st).s ((finishAttested st).s.tasks.getD n default) x =
@@ -2626,13 +2626,12 @@ theorem grows_finish (st : Stepping) : Grows (finishPass st) (finishAttested st)
   · exact grows_of_frame (finishRounds_frame _ _)
 
 /-- The settle asks the ancestry read of each passed task whose read is due in its input. -/
-theorem settle_reads (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
-    (hlin : st.s.lingers = false) :
+theorem settle_reads (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true) :
     ∀ j, j < st.s.tasks.length → (st.s.tasks.getD j default).state = TaskPassed →
       ReadDue st.s (st.s.tasks.getD j default) →
       AsksRead st.s (st.s.tasks.getD j default) (settlePass st).effects := by
   intro j hj hp hd
-  have hL := settle_loop st hN ha hlin
+  have hL := settle_loop st hN ha
   rw [hL.2.2.2.2.1]
   exact (finishPass_reads st j hj hp hd).grow ((grows_finish st).trans (grows_settleAt st _))
 
@@ -2684,8 +2683,8 @@ def SettleChain (st A : Stepping) : Prop :=
 
 /-- The copy's pass of the settle of the attestations (`settlePass`) is such a chain. -/
 theorem settle_chain (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
-    (hlin : st.s.lingers = false) : SettleChain st (settlePass st) := by
-  have hL := settle_loop st hN ha hlin
+    : SettleChain st (settlePass st) := by
+  have hL := settle_loop st hN ha
   rw [finishAttested_tasks] at hL
   refine ⟨settleAt st, ?_, finishAttested_frame st, ?_, hL.2.2.2.2.1.symm, hL.2.2.2.2.2.1,
     roundsWrite_finishAttested st⟩
@@ -2777,7 +2776,7 @@ theorem entry_unique {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hando
   dsimp only at h1 h2
   obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := h1
   obtain ⟨b1, b2, b3, b4, b5, b6, b7⟩ := h2
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
       · exact entryOutput_unique (a3 hh hc ha) (b3 hh hc ha)
@@ -2858,11 +2857,10 @@ theorem chain_determines {st A A' : Stepping} (h : SettleChain st A) (h' : Settl
       exact settleStep_unique h1 (hs' k (by omega))
   rw [← hend, ← hend', key _ (Nat.le_refl _)]
 
-/-- Where the tasks' ids are distinct, a chain from an attesting input whose tree does not linger is the copy's pass
-of the settle (`settlePass`). -/
+/-- Where the tasks' ids are distinct, a chain from an attesting input is the copy's pass of the settle. -/
 theorem chain_is_the_copy {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
-    (hlin : st.s.lingers = false) (h : SettleChain st A) : A = settlePass st :=
-  chain_determines h (settle_chain st hN ha hlin)
+    (h : SettleChain st A) : A = settlePass st :=
+  chain_determines h (settle_chain st hN ha)
 
 /-- info: 'Workflow.SettleAttest.chain_left' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms chain_left
@@ -2877,11 +2875,10 @@ theorem chain_is_the_copy {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup
 /-- info: 'Workflow.SettleAttest.DoneInv.move' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms DoneInv.move
 
-theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
-    (hlin : st.s.lingers = false) :
+theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true) :
     ∃ m, (settlePass st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
       AttestRule st j ((settlePass st).s.tasks.getD j default) m := by
-  have hL := settle_loop st hN ha hlin
+  have hL := settle_loop st hN ha
   have hlen : (finishAttested st).s.tasks.length = st.s.tasks.length :=
     length_of_ids (whole_finishAttested st).1.2.2.1
   obtain ⟨m, hm, -⟩ := hL.1.1.2.2.2
@@ -2905,7 +2902,7 @@ theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
   · rw [← finishAttested_tasks] at hd ⊢
     exact hL.2.1 j hd
   · rw [← hm]
-    exact settle_reads st hN ha hlin j hj hp hd
+    exact settle_reads st hN ha j hj hp hd
 
 /-- An attesting plan with one task `x` that implements, passed at head `h` with its own head covered, the read having
 compared the inputs `x` needs now (none): its attestation is complete. -/
@@ -2991,7 +2988,7 @@ theorem entry_task_at {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
       · rw [hout (h3 hh hc ha)]; exact hw _ rfl
@@ -3062,7 +3059,7 @@ def verifyingForwardPrefix (st : Stepping) : Nat → List Effect × Core.EffectI
 
 /-- The inactive pass emits nothing; otherwise its effect frame is the entire snapshot traversal. -/
 def verifyingForwardWrites (st : Stepping) : List Effect × Core.EffectID :=
-  if (!st.s.attests || st.s.lingers) = true then ([], st.s.lastEffect)
+  if (!st.s.attests) = true then ([], st.s.lastEffect)
   else verifyingForwardPrefix st st.s.tasks.length
 
 private theorem verifyingForwardPrefix_lastEffect (st : Stepping) (n : Nat) :
@@ -3088,7 +3085,7 @@ private theorem verifyingForwardPrefix_lastEffect (st : Stepping) (n : Nat) :
 /-- The effect identifier advances once for each read appended by the pass. -/
 theorem verifyingForwardWrites_lastEffect (st : Stepping) :
     (verifyingForwardWrites st).2 = st.s.lastEffect + Int64.ofNat (verifyingForwardWrites st).1.length := by
-  by_cases hg : (!st.s.attests || st.s.lingers) = true
+  by_cases hg : (!st.s.attests) = true
   · rw [verifyingForwardWrites, ite_eq_left hg] <;> exact (Int64.add_zero _).symm
   · simpa only [verifyingForwardWrites, ite_eq_right hg] using
       verifyingForwardPrefix_lastEffect st st.s.tasks.length
@@ -3130,18 +3127,18 @@ theorem returnLacking_verifying_full (st : Stepping) (hnd : (st.s.tasks.map (·.
           s := { st.s with tasks := L, lastEffect := st.s.lastEffect + Int64.ofNat (verifyingForwardWrites st).1.length },
           effects := st.effects ++ (verifyingForwardWrites st).1 }) := by
   have hcount := verifyingForwardWrites_lastEffect st
-  by_cases hg : (!st.s.attests || st.s.lingers) = true
+  by_cases hg : (!st.s.attests) = true
   · rw [returnLacking_eq, ite_eq_left hg, verifyingForwardWrites, ite_eq_left hg]
     simp only [verifyingForwardWrites, ite_eq_left hg] at hcount
-    simp only [Bool.or_eq_true, Bool.not_eq_true'] at hg
+    simp only [Bool.not_eq_true'] at hg
     refine ⟨st.s.tasks, rfl, rfl, rfl, fun j _ => ⟨fun hr _ => ?_, fun hu _ _ _ => ?_,
       fun _ => Or.inl rfl, fun _ _ => rfl⟩, (List.append_nil _).symm, rfl, hcount, ?_⟩
     · exfalso
       unfold returnsLacking at hr
-      rcases hg with hg | hg <;> simp [hg] at hr
+      simp [hg] at hr
     · exfalso
       unfold rejoinsUnread at hu
-      rcases hg with hg | hg <;> simp [hg] at hu
+      simp [hg] at hu
     · rw [← hcount, List.append_nil]
   · rw [returnLacking_eq, ite_eq_right hg, verifyingForwardWrites, ite_eq_right hg]
     simp only [verifyingForwardWrites, ite_eq_right hg] at hcount
@@ -3336,8 +3333,8 @@ end SettleAttest
 open SettleFrame SettleAttest
 
 /--
-One pass of doc.go's "To settle the attestations" (`settlePass`). It does nothing on a plan that does not attest
-or a tree that lingers. Otherwise it keeps the keys, `movedAt` and task ids, and only adds effects `m`.
+One pass of doc.go's "To settle the attestations" (`settlePass`) does nothing on a plan that does not attest.
+Otherwise it keeps the keys, `movedAt` and task ids, and only adds effects `m`.
 `pass_moves_frame` bounds which tasks it can change, a task held for a verifying (`holdable`: passed, or running and
 waiting for its attestation) waiting for it among them, and `AttestRule` says what happens to each:
 a passed task whose attestation is complete becomes done; an attester goes back to its first attesting place
@@ -3352,7 +3349,7 @@ pass until a pass changes nothing (`SettleFixpoint.settle_repeats`).
 -/
 theorem settle_moves (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     let out := settlePass st
-    ((st.s.attests = false ∨ st.s.lingers = true) → out = st) ∧
+    (st.s.attests = false → out = st) ∧
     out.s.applied = st.s.applied ∧ out.s.movedAt = st.s.movedAt ∧ out.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
     ∃ m, out.effects = st.effects ++ m ∧
       (∀ j, out.s.tasks.getD j default = st.s.tasks.getD j default ∨
@@ -3363,19 +3360,19 @@ theorem settle_moves (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
                       (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
            (holdable (st.s.tasks.getD j default) = true ∧
             out.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
-      (st.s.attests = true → st.s.lingers = false →
+      (st.s.attests = true →
         (∀ j, j < st.s.tasks.length → AttestRule st j (out.s.tasks.getD j default) m) ∧
         SettleChain st out) := by
   intro out
   obtain ⟨h1, h2, h3, h4, m, hm, hall⟩ := pass_moves_frame st hN
-  refine ⟨h1, h2, h3, h4, m, hm, ?_, fun ha hl => ⟨fun j hj => ?_, settle_chain st hN ha hl⟩⟩
+  refine ⟨h1, h2, h3, h4, m, hm, ?_, fun ha => ⟨fun j hj => ?_, settle_chain st hN ha⟩⟩
   · intro j
     rcases hall j with h | h | h | ⟨hp, -, -, he⟩
     · exact Or.inl h
     · exact Or.inr (Or.inl h)
     · exact Or.inr (Or.inr (Or.inl h))
     · exact Or.inr (Or.inr (Or.inr ⟨hp, he⟩))
-  obtain ⟨m', hm', hr⟩ := settle_rule st hN ha hl
+  obtain ⟨m', hm', hr⟩ := settle_rule st hN ha
   rw [hm] at hm'
   have := List.append_cancel_left hm'
   subst this
@@ -3410,7 +3407,7 @@ namespace Acceptance.Settle
 /-- The body of `Workflow.settle_moves` for the input `st` and the output `out` (`settleMovesFor_copy` checks it is the
 statement word for word). -/
 def MovesBody (st out : Stepping) : Prop :=
-    ((st.s.attests = false ∨ st.s.lingers = true) → out = st) ∧
+    (st.s.attests = false → out = st) ∧
     out.s.applied = st.s.applied ∧ out.s.movedAt = st.s.movedAt ∧ out.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
     ∃ m, out.effects = st.effects ++ m ∧
       (∀ j, out.s.tasks.getD j default = st.s.tasks.getD j default ∨
@@ -3421,7 +3418,7 @@ def MovesBody (st out : Stepping) : Prop :=
                       (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
            (holdable (st.s.tasks.getD j default) = true ∧
             out.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
-      (st.s.attests = true → st.s.lingers = false →
+      (st.s.attests = true →
         (∀ j, j < st.s.tasks.length → AttestRule st j (out.s.tasks.getD j default) m) ∧
         SettleChain st out)
 

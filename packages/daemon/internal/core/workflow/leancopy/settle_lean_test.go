@@ -259,11 +259,60 @@ func TestLean_Faults_RunEndOwnEnds_refutes(t *testing.T) {
 	runEndOwnEnds.Check(t, "Workflow.Faults.RunEndOwnEnds.refutes")
 }
 
-var settleReleaseFirst = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SettleReleaseFirst",
-	"Workflow.Faults.SettleReleaseFirst.refutes")
+var migratedTerminal = leanlink.NewTheorems("../../lean", "Cores.Workflow.MigratedTerminal",
+	"Workflow.MigratedTerminal.entered_delivery",
+	"Workflow.MigratedTerminal.stale_promotion_veto_refuted")
 
-func TestLean_Faults_SettleReleaseFirst_refutes(t *testing.T) {
-	settleReleaseFirst.Check(t, "Workflow.Faults.SettleReleaseFirst.refutes")
+func TestLean_MigratedTerminal_entered_delivery(t *testing.T) {
+	migratedTerminal.Check(t, "Workflow.MigratedTerminal.entered_delivery")
+}
+
+func TestLean_MigratedTerminal_stale_promotion_veto_refuted(t *testing.T) {
+	migratedTerminal.Check(t, "Workflow.MigratedTerminal.stale_promotion_veto_refuted")
+}
+
+var childWaitMove = leanlink.NewTheorems("../../lean", "Cores.Workflow.ChildWaitMove",
+	"Workflow.ChildWaitMove.holdsStart_sets_move",
+	"Workflow.ChildWaitMove.holdsStart_words")
+
+func TestLean_ChildWaitMove_holdsStart_sets_move(t *testing.T) {
+	childWaitMove.Check(t, "Workflow.ChildWaitMove.holdsStart_sets_move")
+}
+
+func TestLean_ChildWaitMove_holdsStart_words(t *testing.T) {
+	childWaitMove.Check(t, "Workflow.ChildWaitMove.holdsStart_words")
+}
+
+var holdCutover = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HoldCutover",
+	"Workflow.Faults.HoldCutover.unrelated_terminal_child_refuted",
+	"Workflow.Faults.HoldCutover.blanket_child_veto_refuted",
+	"Workflow.Faults.HoldCutover.resting_root_veto_refuted",
+	"Workflow.Faults.HoldCutover.terminal_occupant_refuted",
+	"Workflow.Faults.HoldCutover.generic_held_loader_refuted",
+	"Workflow.Faults.HoldCutover.stop_unreturned_refuted")
+
+func TestLean_HoldCutover_unrelated_terminal_child_refuted(t *testing.T) {
+	holdCutover.Check(t, "Workflow.Faults.HoldCutover.unrelated_terminal_child_refuted")
+}
+
+func TestLean_HoldCutover_blanket_child_veto_refuted(t *testing.T) {
+	holdCutover.Check(t, "Workflow.Faults.HoldCutover.blanket_child_veto_refuted")
+}
+
+func TestLean_HoldCutover_resting_root_veto_refuted(t *testing.T) {
+	holdCutover.Check(t, "Workflow.Faults.HoldCutover.resting_root_veto_refuted")
+}
+
+func TestLean_HoldCutover_terminal_occupant_refuted(t *testing.T) {
+	holdCutover.Check(t, "Workflow.Faults.HoldCutover.terminal_occupant_refuted")
+}
+
+func TestLean_HoldCutover_generic_held_loader_refuted(t *testing.T) {
+	holdCutover.Check(t, "Workflow.Faults.HoldCutover.generic_held_loader_refuted")
+}
+
+func TestLean_HoldCutover_stop_unreturned_refuted(t *testing.T) {
+	holdCutover.Check(t, "Workflow.Faults.HoldCutover.stop_unreturned_refuted")
 }
 
 var c5SettleRunEnd = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Settle",

@@ -65,19 +65,18 @@ structure Keeps (a b : State) : Prop where
   runs : b.runs = a.runs
   issue : b.issue = a.issue
   generation : b.generation = a.generation
-  lingers : b.lingers = a.lingers
 
 theorem Keeps.told3 {a b : Stepping} (h : Told3 a b) : Keeps a.s b.s := by
   obtain ⟨h1, -, -⟩ := h
-  exact ⟨by rw [h1], by rw [h1], by rw [h1], by rw [h1], by rw [h1], by rw [h1]⟩
+  exact ⟨by rw [h1], by rw [h1], by rw [h1], by rw [h1], by rw [h1]⟩
 
 theorem Keeps.trans {a b c : State} (h1 : Keeps a b) (h2 : Keeps b c) : Keeps a c :=
-  ⟨h2.1.trans h1.1, h2.2.trans h1.2, h2.3.trans h1.3, h2.4.trans h1.4, h2.5.trans h1.5, h2.6.trans h1.6⟩
+  ⟨h2.1.trans h1.1, h2.2.trans h1.2, h2.3.trans h1.3, h2.4.trans h1.4, h2.5.trans h1.5⟩
 
 theorem keeps_rejoinedFrom {X : Stepping} {k : Nat} {carried : Bool} (hv : aTaskVerifies X.s.tasks = false) :
     Keeps X.s (rejoinedFrom X k carried).s := by
   have hS := (rejoinedFrom_quiet X k (carried := carried) hv).1
-  exact ⟨by rw [hS], by rw [hS], by rw [hS], by rw [hS], by rw [hS], by rw [hS]⟩
+  exact ⟨by rw [hS], by rw [hS], by rw [hS], by rw [hS], by rw [hS]⟩
 
 theorem keeps3_finish (x : Stepping) : Keeps3 x.s (finishAttested x).s :=
   finishRounds_inv (fun y => Keeps3 x.s y.s) (fun y hy => hy.trans (keeps3_finishPass y)) _ _ (Keeps3.refl _)
@@ -85,7 +84,7 @@ theorem keeps3_finish (x : Stepping) : Keeps3 x.s (finishAttested x).s :=
 theorem keeps_finish (x : Stepping) : Keeps x.s (finishAttested x).s := by
   have h3 := keeps3_finish x
   unfold Keeps3 at h3
-  exact ⟨by rw [h3], by rw [h3], by rw [h3], by rw [h3], by rw [h3], by rw [h3]⟩
+  exact ⟨by rw [h3], by rw [h3], by rw [h3], by rw [h3], by rw [h3]⟩
 
 /-- The rows of each task the pass has not rejoined before task `k` are as `x` holds them: a rejoin clears the rows of
 its own task's entered step alone (`rejoinedFrom`). -/
@@ -304,7 +303,7 @@ theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm
         rw [rejoinedFrom_verifying c k (hcv.trans hvt)]
         have hfr := held_rec c k
         refine ⟨⟨by rw [(waitVerifying_tasks c k).1, hlen], fun j hj => ?_,
-          finished_waitVerifying hF hi, hK.trans (by rw [hfr]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩),
+          finished_waitVerifying hF hi, hK.trans (by rw [hfr]; exact ⟨rfl, rfl, rfl, rfl, rfl⟩),
           fun id hid p r => ?_⟩, fun h => absurd h hnm⟩
         · by_cases hjk : j = k
           · subst hjk
@@ -364,9 +363,9 @@ theorem claim_zero (x : Stepping) : Claim x 0 (settleAt x 0) := by
     fun id _ p r => by rw [h3]⟩
 
 theorem claim_all {x : Stepping} (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.s.attests = true)
-    (hl : x.s.lingers = false) (hm : NoMove x) :
+    (hm : NoMove x) :
     ∀ k, k ≤ x.s.tasks.length → Claim x k (settleAt x k) := by
-  have hL := settle_loop x hN ha hl
+  have hL := settle_loop x hN ha
   have hlen : (finishAttested x).s.tasks.length = x.s.tasks.length :=
     length_of_ids (whole_finishAttested x).1.2.2.1
   rw [hlen] at hL
@@ -544,12 +543,12 @@ task waits for its join), and holds nothing anew (a task it would hold, the pass
 verifying already); and each task it moves on is one the pass held at the gate, whose gate stays shut, since a rejoin or
 a hold opens no gate (`gateOpen_rej`), and whose ancestry read the hold asked. -/
 theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.s.attests = true)
-    (hl : x.s.lingers = false) (hm : NoMove x) : settlePass (settlePass x) = settlePass x := by
-  have hL := settle_loop x hN ha hl
+    (hm : NoMove x) : settlePass (settlePass x) = settlePass x := by
+  have hL := settle_loop x hN ha
   have hlenF : (finishAttested x).s.tasks.length = x.s.tasks.length :=
     length_of_ids (whole_finishAttested x).1.2.2.1
   rw [hlenF] at hL
-  have hall := claim_all hN ha hl hm
+  have hall := claim_all hN ha hm
   have hY : settlePass x = settleAt x x.s.tasks.length := hL.2.2.2.2.1
   have hyN0 : ((settlePass x).s.tasks.map (·.id)).Nodup := by
     rw [(settled_pass x hN).2.2.1]; exact hN
@@ -558,7 +557,7 @@ theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha
   obtain ⟨hylen, hytasks, hyF, hyK, hyR⟩ := hQ
   have hQy : Claim x x.s.tasks.length y := ⟨hylen, hytasks, hyF, hyK, hyR⟩
   have hfin : finishAttested y = y := finish_finished hyF
-  refine (chain_is_the_copy hyN0 (hyK.attests.trans ha) (hyK.lingers.trans hl) ?_).symm
+  refine (chain_is_the_copy hyN0 (hyK.attests.trans ha) ?_).symm
   have hft : y.s.tasks = finishedTasks y.s := by rw [← SettleAttest.finishAttested_tasks y, hfin]
   refine ⟨fun _ => y, Keeps3.refl _, AttestFrame.refl _, hft, rfl, fun k hk => ?_, (rounds_finished hyF _).symm⟩
   rw [← hft, hylen] at hk

@@ -128,10 +128,10 @@ theorem forwardWaits_no_state (s : State) (t : Task) (hs : t.state ≠ TaskPasse
 
 /-- Forward reads depend on the plan, the tree, and this task's own row, not other tasks' rows. -/
 theorem forwardWaits_rows (a b : Stepping) (t : Task) (ha : b.s.attests = a.s.attests)
-    (hl : b.s.lingers = a.s.lingers) (hr : RowsOf t.id a b) :
+    (hr : RowsOf t.id a b) :
     forwardWaits b.s t = forwardWaits a.s t := by
   unfold forwardWaits
-  rw [ha, hl]
+  rw [ha]
   unfold rowAt
   rw [hr t.«at» (stepAt t t.«at»).1.role]
 
@@ -155,7 +155,7 @@ theorem returnLacking_verifying_waited (st : Stepping) (hc : Contract st.s)
 /-- A verifying hold changes no input read by the return and rejoin guards. -/
 theorem returnLacking_verifying_guards (st : Stepping) (hc : Contract st.s)
     (hv : aTaskVerifies st.s.tasks = true) (ha : (returnLacking st).s.attests = st.s.attests)
-    (hl : (returnLacking st).s.lingers = st.s.lingers) (t : Task) :
+    (t : Task) :
     returnsLacking (returnLacking st).s t = returnsLacking st.s t ∧
       rejoinsUnread (returnLacking st).s t = rejoinsUnread st.s t := by
   have hKD := KeepsDone.returnLacking (KeepsDone.refl st hc.1)
@@ -194,12 +194,12 @@ theorem returnLacking_verifying_guards (st : Stepping) (hc : Contract st.s)
   have hruns : (returnLacking st).s.runs = st.s.runs := by
     rw [hframe]
   simp only [returnsLacking, rejoinsUnread, readLacksInput, unreadable, passMoved,
-    ha, hl, hdone, hread, hstands, hcurrent, hcontains, hruns, true_and]
+    ha, hdone, hread, hstands, hcurrent, hcontains, hruns, true_and]
 
 /-- A forward read due in the output's fallback was already asked by the first pass. -/
 theorem returnLacking_forward_asked_of_flags (st : Stepping) (hc : Contract st.s)
     (ha : (returnLacking st).s.attests = st.s.attests)
-    (hl : (returnLacking st).s.lingers = st.s.lingers) (t : Task)
+    (t : Task)
     (ht : t ∈ (returnLacking st).s.tasks)
     (hr : (returnsLacking (returnLacking st).s t && lastImplementation t != 0) = false)
     (hq : (rejoinsUnread (returnLacking st).s t && !t.line.isEmpty) = false)
@@ -218,9 +218,9 @@ theorem returnLacking_forward_asked_of_flags (st : Stepping) (hc : Contract st.s
       rw [htX] at hr hq hf ⊢
       obtain ⟨L, -, hrows, -, -, -⟩ := returnLacking_verifying_full st hc.1 hv
       have hforward : forwardWaits (returnLacking st).s X = forwardWaits st.s X :=
-        forwardWaits_rows st (returnLacking st) X ha hl (RowsOf.of_eq hrows)
-      rw [(returnLacking_verifying_guards st hc hv ha hl X).1] at hr
-      rw [(returnLacking_verifying_guards st hc hv ha hl X).2] at hq
+        forwardWaits_rows st (returnLacking st) X ha (RowsOf.of_eq hrows)
+      rw [(returnLacking_verifying_guards st hc hv ha X).1] at hr
+      rw [(returnLacking_verifying_guards st hc hv ha X).2] at hq
       rw [hforward] at hf ⊢
       exact returnLacking_asked_input st hc X (getD_mem hj') hr hq hf
     · have htX : t = Waited X := hget.symm.trans he
@@ -256,9 +256,9 @@ theorem returnLacking_forward_asked_of_flags (st : Stepping) (hc : Contract st.s
         simp only [rejoinsUnread, hmain, hstate, hpass, beq_self_eq_true, Bool.true_or,
           himpl, hunread, hmoved]
       have hforward : forwardWaits (returnLacking st).s (Waited X) = forwardWaits st.s X := by
-        simp [forwardWaits, Waited, ha, hl, hpass, onMain, onMainByOwnPullRequest, forwardDue]
-      rw [(returnLacking_verifying_guards st hc hv ha hl (Waited X)).1, hreturn] at hr
-      rw [(returnLacking_verifying_guards st hc hv ha hl (Waited X)).2, hrejoin] at hq
+        simp [forwardWaits, Waited, ha, hpass, onMain, onMainByOwnPullRequest, forwardDue]
+      rw [(returnLacking_verifying_guards st hc hv ha (Waited X)).1, hreturn] at hr
+      rw [(returnLacking_verifying_guards st hc hv ha (Waited X)).2, hrejoin] at hq
       rw [hforward] at hf ⊢
       exact returnLacking_asked_input st hc X (getD_mem hj') hr hq hf
   have hv' : aTaskVerifies st.s.tasks = false := Bool.eq_false_iff.mpr hv
@@ -304,7 +304,7 @@ theorem returnLacking_forward_asked_of_flags (st : Stepping) (hc : Contract st.s
   obtain ⟨he, hguard, hstep⟩ := hstay
   have hrows := ((Progress.Close.returnLacking_tasks st hc).2 j hj').2.2.2 hret hstep
   have hforward : forwardWaits (returnLacking st).s X = forwardWaits st.s X :=
-    forwardWaits_rows st (returnLacking st) X ha hl hrows
+    forwardWaits_rows st (returnLacking st) X ha hrows
   rw [he, hforward] at hf ⊢
   exact returnLacking_asked_input st hc X (getD_mem hj') (by simp [hret]) hguard hf
 

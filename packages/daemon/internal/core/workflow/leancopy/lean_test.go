@@ -335,16 +335,19 @@ func TestLean_start_point(t *testing.T)       { proofs.Check(t, "Workflow.start_
 func TestLean_agent_available(t *testing.T)   { proofs.Check(t, "Workflow.agent_available") }
 
 var restated = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.Restated",
-	"Workflow.Witnesses.live_hold_keeps_record_and_obligations", "Workflow.Witnesses.held_pass_ends_run",
+	"Workflow.Witnesses.terminal_wait_keeps_obligations", "Workflow.Witnesses.held_pass_ends_run",
 	"Workflow.Witnesses.late_review_reports_step", "Workflow.Witnesses.row_falls_back_to_latest_run",
-	"Workflow.Witnesses.busy_retro_start_holds_for_open_child")
+	"Workflow.Witnesses.busy_retro_starts_when_agent_frees", "Workflow.Witnesses.busy_retro_start_holds_for_open_child")
 
 func TestLean_Witnesses_busy_retro_start_holds_for_open_child(t *testing.T) {
 	restated.Check(t, "Workflow.Witnesses.busy_retro_start_holds_for_open_child")
 }
 
-func TestLean_Witnesses_live_hold_keeps_record_and_obligations(t *testing.T) {
-	restated.Check(t, "Workflow.Witnesses.live_hold_keeps_record_and_obligations")
+func TestLean_Witnesses_terminal_wait_keeps_obligations(t *testing.T) {
+	restated.Check(t, "Workflow.Witnesses.terminal_wait_keeps_obligations")
+}
+func TestLean_Witnesses_busy_retro_starts_when_agent_frees(t *testing.T) {
+	restated.Check(t, "Workflow.Witnesses.busy_retro_starts_when_agent_frees")
 }
 func TestLean_Witnesses_held_pass_ends_run(t *testing.T) {
 	restated.Check(t, "Workflow.Witnesses.held_pass_ends_run")

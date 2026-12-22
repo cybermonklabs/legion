@@ -42,7 +42,8 @@ def TaskRunning : TaskState := "running"
 def TaskPassed : TaskState := "passed"
 def TaskVerifying : TaskState := "verifying"
 def TaskDone : TaskState := "done"
-def TaskHeld : TaskState := "held"
+/-- An explicitly stopped task has wire state `stopped` and is displayed as `Held`. -/
+def TaskHeld : TaskState := "stopped"
 
 def PullRequestOpen : String := "open"
 def PullRequestMerged : String := "merged"
@@ -180,13 +181,6 @@ structure OpenChild where
   cycle : String
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.RestingRoot` (`tree.go`). -/
-structure RestingRoot where
-  key : String
-  steps : List String
-  phase : Phase
-  deriving DecidableEq, Repr, Inhabited
-
 /-- `workflow.Input` (`attest.go`). -/
 structure Input where
   key : String
@@ -226,7 +220,6 @@ structure Task where
   state : TaskState
   pass : Int64
   ownersRetro : Bool
-  retroHeldTold : List String
   needs : List String
   passedHead : String
   joinedHead : String
@@ -239,10 +232,6 @@ structure Task where
   pullHead : String
   pullMergeForward : MergeForward
   pullMergedIntoIssueBase : Bool := false
-  /-- The task, held for its children before its retro, was held by a move back out of merging: the hold sets it from
-  its move's `movedBack` (`holdsStart`), each later tell of the same hold reads it (`retroHeldWords`), and the release
-  clears it. The engine keeps it as its mark `retro-held-moved-back` of the run (`workflow/retro_hold.go:100-124`). -/
-  retroHeldMovedBack : Bool := false
   /-- The task's work is on main without its own pull request: its last passed head is an ancestor of the head of the
   issue's base branch, from the ancestry read the engine makes, so a task whose work is already on main does not
   return: it merged by itself, or a person merged it outside Legion's
@@ -283,6 +272,9 @@ structure Run where
   phase : Phase
   reviewType : Bool
   beforeWait : Bool
+  ended : Bool
+  /-- The phase the recorded start moved this task from (`workflow/types.go`, `Run.From`). -/
+  fromPhase : Phase
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ReviewRead` (`review.go`). -/

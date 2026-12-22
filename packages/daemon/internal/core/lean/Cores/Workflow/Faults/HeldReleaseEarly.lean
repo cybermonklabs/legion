@@ -54,7 +54,7 @@ theorem fixed :
 
 theorem refutes : ¬ ReleasesHeld closeToday := by
   intro h
-  exact h before 300 startU [uStart] (by decide +kernel) (by decide +kernel) 0 fires.2.2.2.2.2
+  exact h before 300 startU [uStart] (by decide +kernel) 0 fires.2.2.2.2.2
 
 /-- The Go test's control with `a`'s work point still due: after today's close, the point starts `a`. -/
 theorem control_point :
