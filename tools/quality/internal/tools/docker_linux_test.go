@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +64,7 @@ func startDockerContainer(t *testing.T, parent context.Context, root, image stri
 		}
 	})
 	go func() {
-		_, c.err = dockerRunNamed(ctx, root, c.name, dockerCleanupWait, "--cpus", "0.25", "--memory", "64m", "--entrypoint", "sh", image,
+		_, c.err = dockerRunNamed(ctx, root, c.name, dockerCleanupWait, "--pull=never", "--network=none", "--cpus", "0.25", "--memory", "64m", "--entrypoint", "sh", image,
 			"-c", "echo quality-container-ready; exec sleep 300")
 		close(c.done)
 	}()

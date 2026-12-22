@@ -30,20 +30,22 @@ func dockerTestImage(t *testing.T) string {
 
 func TestIntegrationDockerMountReadsARootHoldingAColon(t *testing.T) {
 	image := dockerTestImage(t)
-	root := filepath.Join(t.TempDir(), "a:b,c")
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	const want = "the file inside the selected mount\n"
-	if err := os.WriteFile(filepath.Join(root, "fixture"), []byte(want), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	res, err := dockerRun(context.Background(), root, "--mount", DockerMount(root, "/repo"), image, "cat", "/repo/fixture")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Exit != 0 || string(res.Stdout) != want {
-		t.Fatalf("Docker mount of %q: exit=%d stdout=%q stderr=%q", root, res.Exit, res.Stdout, res.Stderr)
+	for _, name := range []string{"a:b,c", `a,b"c`} {
+		root := filepath.Join(t.TempDir(), name)
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		const want = "the file inside the selected mount\n"
+		if err := os.WriteFile(filepath.Join(root, "fixture"), []byte(want), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res, err := dockerRun(context.Background(), root, "--pull=never", "--network=none", "--mount", DockerMount(root, "/repo"), image, "cat", "/repo/fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Exit != 0 || string(res.Stdout) != want {
+			t.Fatalf("Docker mount of %q: exit=%d stdout=%q stderr=%q", root, res.Exit, res.Stdout, res.Stderr)
+		}
 	}
 }
 
@@ -314,6 +316,9 @@ func TestCaptureTailPreservesTheWritePosition(t *testing.T) {
 func requireTools(t *testing.T, programs ...string) {
 	t.Helper()
 	if os.Getenv("QUALITY_REQUIRE_TOOLS") != "1" {
+		if os.Getenv("TEST_SRCDIR") != "" {
+			t.Fatal("Bazel did not enable the declared quality-tool integrations")
+		}
 		t.Skip("an integration test: set QUALITY_REQUIRE_TOOLS=1 to run it against the real tools")
 	}
 	for _, p := range programs {

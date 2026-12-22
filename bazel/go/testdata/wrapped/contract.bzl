@@ -2,7 +2,7 @@
 
 load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
 load("//bazel/go:defs.bzl", "go_test", "go_test_part", "shared_deadline_refusal")
-load("//bazel/go:services.bzl", "service_test_tags")
+load("//bazel/go:services.bzl", "external_job_env_inherit", "service_test_tags")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load("//bazel/sh:defs.bzl", "docker_refusal", "job_url_inherit", "test_tags")
 
@@ -10,10 +10,8 @@ _DOCKER_IMAGE = "//bazel/images:ci_busybox"
 _LINUX = ["@platforms//os:linux"]
 _USER_ENV = {"WRAPPER_USER_ENV": "kept"}
 
-
 def _run(test):
     return ["-test.run", "^%s$$" % test]
-
 
 def _exit_policy_test_impl(ctx):
     env = unittest.begin(ctx)
@@ -21,6 +19,7 @@ def _exit_policy_test_impl(ctx):
         ([], False, []),
         (["no-sandbox"], False, ["external", "no-sandbox"]),
         (["no-sandbox"], True, ["no-sandbox"]),
+        (["local"], True, ["local"]),
         (["external"], True, ["external"]),
         (["requires-network"], True, ["external", "requires-network"]),
     ]:
@@ -33,11 +32,18 @@ def _exit_policy_test_impl(ctx):
         asserts.equals(env, expected, sorted(service_test_tags(tags)), "service execution policy for %r" % tags)
     asserts.false(env, "LEGION_TEST_PG_DSN" in job_url_inherit([], []))
     asserts.true(env, "LEGION_TEST_PG_DSN" in job_url_inherit([], ["external"]))
+    inherited = external_job_env_inherit(
+        ["USER_INPUT", "LEGION_TEST_NATS_MONITOR_URL", "LEGION_TEST_PG_DSN"],
+        {"LEGION_TEST_NATS_URL": "fixture", "LEGION_TEST_NATS_MONITOR_URL": ""},
+    )
+    asserts.false(env, "LEGION_TEST_NATS_URL" in inherited)
+    asserts.false(env, "LEGION_TEST_NATS_MONITOR_URL" in inherited)
+    asserts.equals(env, ["LEGION_TEST_PG_DSN"], [key for key in inherited if key == "LEGION_TEST_PG_DSN"])
+    asserts.true(env, "BROKER_TEST_DATABASE_URL" in inherited)
+    asserts.true(env, "USER_INPUT" in inherited)
     return unittest.end(env)
 
-
 _exit_policy_test = unittest.make(_exit_policy_test_impl)
-
 
 def _declaration_test_impl(ctx):
     env = unittest.begin(ctx)
@@ -62,9 +68,7 @@ def _declaration_test_impl(ctx):
         asserts.equals(env, accepted, not shared_deadline_refusal("base", {"tags": tags}, deadline), "shared deadline %r %r" % (tags, deadline))
     return unittest.end(env)
 
-
 _declaration_test = unittest.make(_declaration_test_impl)
-
 
 def wrapper_contract_tests():
     _exit_policy_test(name = "exit_policy_test", size = "small")

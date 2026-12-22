@@ -33,6 +33,7 @@ go_library(
 npm_cache(name = "npm_cache")
 
 _DOCKER_CASES = "^Test(DockerCancellationRemovesOnlyItsOwnedContainer|IntegrationDockerMountReadsARootHoldingAColon)$$"
+
 _DOCKER_IMAGE = "//bazel/images:ci_busybox"
 
 go_test(
@@ -101,13 +102,13 @@ go_test(
 
 go_test_part(
     name = "tools_docker_test",
+    size = "medium",
     of = "tools_test",
     args = ["-test.run=" + _DOCKER_CASES],
     data = [],
     deadline = 180,
     env = {"QUALITY_TEST_DOCKER_IMAGE": IMAGE_TAGS[_DOCKER_IMAGE]},
     images = [_DOCKER_IMAGE],
-    size = "medium",
     tags = ["requires-docker"],
 )
 

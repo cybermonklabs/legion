@@ -39,8 +39,10 @@ func TestTools(t *testing.T) {
 	if _, err := os.Stat(proxy); err != nil {
 		t.Fatal(err)
 	}
-	if got := os.Getenv("WRAPPER_TEST_INHERITED"); got != "" && got != "caller-fixture" {
-		t.Fatalf("inherited user env = %q, want caller-fixture", got)
+	if want := os.Getenv("WRAPPER_EXPECT_INHERITED"); want != "" {
+		if got := os.Getenv("WRAPPER_TEST_INHERITED"); got != want {
+			t.Fatalf("inherited user env = %q, want %q", got, want)
+		}
 	}
 	// The real post-test checker requires this line in the inner's retained output.
 	println("declared tool and user env reached the inner")

@@ -17,7 +17,10 @@ harness_test(
     name = "service_deadline_test",
     size = "small",
     src = "service.test.sh",
-    args = ["timed", "forwarded"],
+    args = [
+        "timed",
+        "forwarded",
+    ],
     deadline = 65,
     env = {"SERVICE_TEST_USER_ENV": "kept"},
     services = ["postgres"],
@@ -27,7 +30,10 @@ harness_test(
     name = "no_exit_service_test",
     size = "small",
     src = "service.test.sh",
-    args = ["untimed", "forwarded"],
+    args = [
+        "untimed",
+        "forwarded",
+    ],
     env = {"SERVICE_TEST_USER_ENV": "kept"},
     services = ["postgres"],
 )
