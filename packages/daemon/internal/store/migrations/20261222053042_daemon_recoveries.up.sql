@@ -2,6 +2,7 @@
 -- that distinguish recovery's next provider error from a new run of errors.
 --
 -- Way back: stop every daemon of the database before running these statements.
+--
 -- begin;
 -- delete from outbox where kind = 'supervise' and payload->>'op' in ('compact', 'fresh_session');
 -- drop index if exists outbox_pause_due;
