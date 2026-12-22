@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -18,17 +19,7 @@ import (
 
 const (
 	// repairPage is the most events one read of Dispatch's global log answers.
-	repairPage = 1000
-	// dispatchReorderWindow is how far apart in time two events of different owners can be
-	// published out of their id order. Dispatch's outbox keeps the order of one owner's events
-	// (an issue's, a document's or a project's) and publishes owners side by side: an owner whose
-	// send failed is retried with a back-off that grows to five minutes, so its events reach the
-	// stream after later events of other owners, and after a consumer created in between. A
-	// Dispatch repair therefore reads the global log from events created this long before its
-	// checkpoint's message, or before the consumer's chain start if later, to events created this
-	// long after the first message the stream still holds, and processed_events drops what applied
-	// already. So a repair may apply an event created up to this long before the consumer existed,
-	// which the boot's listing had covered, and an event held back longer than this is beyond it.
+	repairPage            = 1000
 	dispatchReorderWindow = time.Hour
 )
 
@@ -61,17 +52,16 @@ func storedDispatchFact(spec ConsumerSpec, kind dispatchEventKind, key string, e
 	if err != nil {
 		return decodedMessage{}, err
 	}
-	return decodedMessage{Source: "dispatch", EventID: dispatchMark(spec, kind, stored.id), EnvelopeID: DispatchEventID(stored.id),
+	envelopeID := DispatchEventID(stored.id)
+	return decodedMessage{Source: "dispatch", EventID: dispatchMark(spec.Project, kind, envelopeID), EnvelopeID: envelopeID,
 		Fact: stored.fact, Unread: stored.unread}, nil
 }
 
-// dispatchMark is the processed_events id under which an event of kind, Dispatch's event id, is
-// marked applied.
-func dispatchMark(spec ConsumerSpec, kind dispatchEventKind, id int64) string {
+func dispatchMark(project string, kind dispatchEventKind, envelopeID string) string {
 	if kind == issueKind {
-		return DispatchEventID(id)
+		return envelopeID
 	}
-	return rankEventID(spec.Project, DispatchEventID(id))
+	return rankEventID(project, envelopeID)
 }
 
 // repairEvent is the part of an event of Dispatch's global log a repair routes it by. Seq is the
@@ -97,7 +87,6 @@ func (e repairEvent) kind(project string) (dispatchEventKind, string) {
 	}
 }
 
-// heardBy says whether a durable filtering on filters heard event.
 func (e repairEvent) heardBy(filters []string) bool {
 	if slices.Contains(projectRankEventTypes, e.Type) {
 		return slices.Contains(filters, projectEventSubject(e.Project, e.Type))
@@ -225,29 +214,14 @@ func (c *Consumers) noteRepairError(ctx context.Context, consumer string, epoch 
 	}
 }
 
-// warnAndWait logs text at Warn with attributes, then waits delay before the repair loop's next
-// pass; false is ctx's end, before or during the wait, which ends the loop.
 func (c *Consumers) warnAndWait(ctx context.Context, delay time.Duration, text string, attributes ...any) bool {
 	if ctx.Err() != nil {
 		return false
 	}
 	c.spec.Logger.Warn(text, attributes...)
-	return repairWait(ctx, delay)
+	return backoff.Sleep(ctx, delay) == nil
 }
 
-func repairWait(ctx context.Context, delay time.Duration) bool {
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
-}
-
-// gapResolution is how a repaired gap closes: the note it keeps, and whether it gave its lost
-// messages up (record.IntakeGap.GivenUp).
 type gapResolution struct {
 	note    string
 	givenUp bool
@@ -310,7 +284,6 @@ func (c *Consumers) repairDispatch(ctx context.Context, epoch record.IntakeEpoch
 		scope.filters = epoch.Filters
 		c.spec.Logger.Warn("intake: lost filters were not recorded; repair uses the new filters", "consumer", epoch.Consumer)
 	}
-	// The stream time of the first message the new durable is given; its payload is not read.
 	first, err := c.firstStoredAfter(ctx, epoch.Filters, epoch.StartSeq-1)
 	if err != nil {
 		return gapResolution{}, fmt.Errorf("read the first message the stream holds after the gap: %w", err)
@@ -333,7 +306,7 @@ func (c *Consumers) repairDispatch(ctx context.Context, epoch record.IntakeEpoch
 		}
 		*progress = repairProgress{epoch: epoch.Epoch, started: true, from: after, after: after}
 	}
-	applied, err := c.repairRange(ctx, scope, progress, progress.after, 0, applyPass)
+	applied, err := c.repairRange(ctx, scope, progress, progress.after, 0, applyUntilBlocked)
 	progress.after = applied.reached
 	if err != nil {
 		return gapResolution{}, err
@@ -356,7 +329,7 @@ func (c *Consumers) repairDispatch(ctx context.Context, epoch record.IntakeEpoch
 	known := slices.DeleteFunc(progress.pending, func(run unreadableRunError) bool { return run.run.after < firstRun.run.through })
 	progress.pending = nil
 	for i, run := range known {
-		noted, err := c.repairRange(ctx, scope, progress, run.run.after, run.run.through, notePass)
+		noted, err := c.repairRange(ctx, scope, progress, run.run.after, run.run.through, recordRunsOnly)
 		if err != nil {
 			// The run is noted again whole, and so is every one after it; the runs found in it
 			// before the error are not kept beside it, so each counts one try a pass.
@@ -366,7 +339,7 @@ func (c *Consumers) repairDispatch(ctx context.Context, epoch record.IntakeEpoch
 		progress.pending = append(progress.pending, noted.pending...)
 	}
 	if !progress.notedAll {
-		noted, err := c.repairRange(ctx, scope, progress, max(progress.notedThrough, firstRun.run.through), 0, notePass)
+		noted, err := c.repairRange(ctx, scope, progress, max(progress.notedThrough, firstRun.run.through), 0, recordRunsOnly)
 		progress.notedThrough = noted.reached
 		progress.pending = append(progress.pending, noted.pending...)
 		if err != nil {
@@ -374,7 +347,7 @@ func (c *Consumers) repairDispatch(ctx context.Context, epoch record.IntakeEpoch
 		}
 		progress.notedAll = noted.done
 	}
-	return gapResolution{}, pendingRunsError{runs: append([]unreadableRunError{firstRun}, progress.pending...)}
+	return gapResolution{}, pendingRunsError{count: 1 + len(progress.pending), first: firstRun}
 }
 
 // repairProgress is how far the passes of one Dispatch gap's repair got, kept in memory between
@@ -401,9 +374,6 @@ type repairProgress struct {
 	newestSeq         uint64
 }
 
-// repairCounts is what a Dispatch repair did with the events it read: applied, found applied
-// already, skipped as older than an applied issue event of their issue, gave up, and held back as
-// created before the window (repairDispatch).
 type repairCounts struct{ applied, already, older, givenUp, heldBack int }
 
 func (c *repairCounts) add(other repairCounts) {
@@ -414,8 +384,6 @@ func (c *repairCounts) add(other repairCounts) {
 	c.heldBack += other.heldBack
 }
 
-// givenUpRun notes run as given up, once whatever the number of passes that meet it: a run's
-// record is the one of its last event.
 func (p *repairProgress) givenUpRun(run unreadableRun) {
 	if p.givenUpRuns == nil {
 		p.givenUpRuns = map[int64]bool{}
@@ -436,13 +404,16 @@ type repairScope struct {
 
 // pendingRunsError is a pass that left runs of events whose reads fail, not given up yet: the gap
 // stays open, and the next pass tries each again.
-type pendingRunsError struct{ runs []unreadableRunError }
+type pendingRunsError struct {
+	count int
+	first unreadableRunError
+}
 
 func (e pendingRunsError) Error() string {
-	if len(e.runs) == 1 {
-		return e.runs[0].Error()
+	if e.count == 1 {
+		return e.first.Error()
 	}
-	return fmt.Sprintf("%d runs of Dispatch's global log that cannot be read are not given up yet, the first: %v", len(e.runs), e.runs[0])
+	return fmt.Sprintf("%d runs of Dispatch's global log that cannot be read are not given up yet, the first: %v", e.count, e.first)
 }
 
 // rangeResult is what repairRange read: how far (reached; on an error, where the page or run it
@@ -454,22 +425,18 @@ type rangeResult struct {
 	done    bool
 }
 
-// repairMode is how repairRange treats the events it reads: applyPass applies them, and stops at the
-// first run it does not give up; notePass applies none, and notes each run and reads on past it.
 type repairMode int
 
 const (
-	applyPass repairMode = iota
-	notePass
+	applyUntilBlocked repairMode = iota
+	recordRunsOnly
 )
 
 // repairRange reads Dispatch's global log after `after` through until (0 for no bound: to the
 // first event created past the window's end, or the log's end). A run of events whose reads fail is
 // noted on its record (noteUnreadableRun): one given up is passed and counted once (givenUpRun).
-// In applyPass it applies the events of each page as repairDispatch says, counting a page's events
-// once the page is done (applyLogPage), and stops at the first run it does not give up, applying
-// nothing past it. In notePass it applies and counts no event, and notes each run and reads on past
-// it.
+// In applyUntilBlocked it counts a page's events once the page is done (applyLogPage), applying
+// nothing past the first run it does not give up.
 func (c *Consumers) repairRange(ctx context.Context, scope repairScope, progress *repairProgress, after, until int64, mode repairMode) (rangeResult, error) {
 	result := rangeResult{reached: after}
 	for until == 0 || result.reached < until {
@@ -484,7 +451,7 @@ func (c *Consumers) repairRange(ctx context.Context, scope repairScope, progress
 				progress.givenUpRun(unreadable.run)
 			} else {
 				result.pending = append(result.pending, unreadable)
-				if mode == applyPass {
+				if mode == applyUntilBlocked {
 					return result, nil
 				}
 			}
@@ -509,7 +476,7 @@ func (c *Consumers) repairRange(ctx context.Context, scope repairScope, progress
 				done, read = true, event.ID
 				break
 			}
-			if mode == notePass || !event.heardBy(scope.filters) {
+			if mode == recordRunsOnly || !event.heardBy(scope.filters) {
 				continue
 			}
 			item := repairItemOf(c.spec, event, page[i])
@@ -523,7 +490,7 @@ func (c *Consumers) repairRange(ctx context.Context, scope repairScope, progress
 		if err := c.closeCoveredRuns(ctx, scope.epoch.Consumer, result.reached, read); err != nil {
 			return result, err
 		}
-		if mode == applyPass {
+		if mode == applyUntilBlocked {
 			counts, err := c.applyLogPage(ctx, scope, items, early)
 			if err != nil {
 				return result, err
@@ -581,9 +548,6 @@ func (c *Consumers) applyLogPage(ctx context.Context, scope repairScope, items, 
 	return counts, nil
 }
 
-// repairItem is an event of Dispatch's global log a repair read: the event, as the log holds it
-// (raw), how it is decoded and of which key (repairEvent.kind), and the mark it is applied under
-// (dispatchMark).
 type repairItem struct {
 	event repairEvent
 	raw   json.RawMessage
@@ -592,11 +556,9 @@ type repairItem struct {
 	mark  string
 }
 
-// repairItemOf is event, as the log holds it (raw), as the daemon of spec decodes and marks it:
-// the item a repair and a replay of a run read.
 func repairItemOf(spec ConsumerSpec, event repairEvent, raw json.RawMessage) repairItem {
 	kind, key := event.kind(spec.Project)
-	return repairItem{event: event, raw: raw, kind: kind, key: key, mark: dispatchMark(spec, kind, event.ID)}
+	return repairItem{event: event, raw: raw, kind: kind, key: key, mark: dispatchMark(spec.Project, kind, DispatchEventID(event.ID))}
 }
 
 // issueKeysOf is the issue of each issue event of the daemon's project among items, once each, in
@@ -840,8 +802,8 @@ func (c *Consumers) repairDispatchEvent(ctx context.Context, consumer string, it
 				return repairGivenUp, nil
 			}
 		}
-		if !repairWait(ctx, delay) {
-			return repairNoFact, ctx.Err()
+		if err := backoff.Sleep(ctx, delay); err != nil {
+			return repairNoFact, err
 		}
 	}
 }

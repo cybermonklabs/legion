@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// durableKind tells the project's three durable consumers apart.
 type durableKind int
 
 const (
@@ -60,6 +59,12 @@ func (c *Consumers) configFor(kind durableKind) jetstream.ConsumerConfig {
 	}
 }
 
+func keepConsumerStart(config *jetstream.ConsumerConfig, current *jetstream.ConsumerInfo) {
+	config.DeliverPolicy = current.Config.DeliverPolicy
+	config.OptStartSeq = current.Config.OptStartSeq
+	config.OptStartTime = current.Config.OptStartTime
+}
+
 func wakeConsumerConfig(spec ConsumerSpec) jetstream.ConsumerConfig {
 	return jetstream.ConsumerConfig{
 		Durable:       WakeConsumerName(spec.Project),
@@ -106,8 +111,6 @@ func (c *Consumers) unresolvedGaps(ctx context.Context, name string) (gaps []rec
 	return
 }
 
-// shownGaps reads what Lag shows of name's coverage: its oldest unresolved gap, and its gap that
-// closed as given up at since or later (ConsumerLag.GivenUpGap), each nil for none.
 func (c *Consumers) shownGaps(ctx context.Context, name string, since time.Time) (open, givenUp *record.IntakeGap, err error) {
 	err = readTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
 		gaps, err := record.UnresolvedIntakeGaps(ctx, tx, []string{name})

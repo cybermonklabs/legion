@@ -89,8 +89,6 @@ func (c *Consumers) checkpointMetadata(ctx context.Context, stream jetstream.Str
 	return message.Time.Truncate(time.Microsecond), id, true
 }
 
-// dispatchEnvelopeEventID is the Dispatch event id the envelope data names (dispatchEventNumber),
-// and whether it names one.
 func dispatchEnvelopeEventID(data []byte) (int64, bool) {
 	var envelope struct {
 		EventID string `json:"event_id"`
@@ -122,8 +120,7 @@ func (c *Consumers) openFixedEpoch(ctx context.Context, d *durable, stream jetst
 	previous record.IntakeEpoch, found bool) (jetstream.Consumer, error) {
 	existing, err := c.stream.Consumer(ctx, d.name)
 	if err == nil {
-		created := existing.CachedInfo().Config
-		config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
+		keepConsumerStart(&config, existing.CachedInfo())
 		return c.stream.UpdateConsumer(ctx, config)
 	}
 	if fault.NATS(fault.NATSConsumerGet, err).Class != fault.Gone {
@@ -154,15 +151,16 @@ func (c *Consumers) openFixedEpoch(ctx context.Context, d *durable, stream jetst
 func (c *Consumers) openFreshEpoch(ctx context.Context, d *durable, names *durableNames, stream jetstream.Stream,
 	config jetstream.ConsumerConfig, previous record.IntakeEpoch, found bool) (jetstream.Consumer, error) {
 	hasCheckpoint := found && !previous.StreamCreated.IsZero()
+	var measured record.IntakeEpoch
 	var lower uint64
 	first := names.first
 	if hasCheckpoint {
-		start := c.measureEpoch(ctx, d, stream, config, previous, true).StartSeq
+		measured = c.measureEpoch(ctx, d, stream, config, previous, true)
+		lower = measured.StartSeq
 		identity, err := names.streamID(ctx)
 		if err != nil {
 			return nil, err
 		}
-		lower = start
 		first = func(ctx context.Context) (consumernames.Start, error) {
 			current, _, err := names.store.Read(ctx, d.name)
 			if err != nil {
@@ -176,13 +174,16 @@ func (c *Consumers) openFreshEpoch(ctx context.Context, d *durable, names *durab
 				return names.first(ctx)
 			}
 			if state.ReplayFrom > 0 {
-				return consumernames.Start{Seq: min(start, state.ReplayFrom)}, nil
+				return consumernames.Start{Seq: min(lower, state.ReplayFrom)}, nil
 			}
-			return consumernames.Start{Seq: start}, nil
+			return consumernames.Start{Seq: lower}, nil
 		}
 	}
 	return names.openWithStart(ctx, config, first, lower, func(ctx context.Context, physical string, reserved consumernames.Start) error {
-		epoch := c.measureEpoch(ctx, d, stream, config, previous, hasCheckpoint)
+		epoch := measured
+		if !hasCheckpoint {
+			epoch = c.measureEpoch(ctx, d, stream, config, previous, false)
+		}
 		if reserved.Native == "" {
 			// The reserved start includes an operator's earlier replay boundary.
 			epoch.StartSeq = reserved.Seq

@@ -125,7 +125,6 @@ func LatestOpenedIntakeEpoch(ctx context.Context, tx pg.Tx, consumer string) (In
 		where consumer = $1 and opened_at is not null order by epoch desc limit 1`, consumer)
 }
 
-// oneIntakeEpoch reads the one epoch statement selects with args, and false for none.
 func oneIntakeEpoch(ctx context.Context, tx pg.Tx, statement string, args ...any) (IntakeEpoch, bool, error) {
 	epoch, err := scanIntakeEpoch(tx.QueryRow(ctx, pg.Read(statement, args...)))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -134,8 +133,6 @@ func oneIntakeEpoch(ctx context.Context, tx pg.Tx, statement string, args ...any
 	return epoch, err == nil, err
 }
 
-// abandonedEpochNote is the note of the gap of an epoch whose durable was never created: the next
-// epoch measures the stream again, and its own gap covers this one's.
 const abandonedEpochNote = "abandoned: the durable was never created, and the next epoch measured the stream again"
 
 // StartIntakeEpoch inserts an epoch before the durable is created, numbered after every epoch of

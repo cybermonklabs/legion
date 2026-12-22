@@ -50,6 +50,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/alertline",
+        "//packages/daemon/internal/backoff",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock",
         "//packages/daemon/internal/config",

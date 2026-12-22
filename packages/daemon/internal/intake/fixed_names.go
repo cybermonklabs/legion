@@ -61,8 +61,7 @@ func (f *fixedNaming) open(ctx context.Context, config jetstream.ConsumerConfig)
 	if err != nil {
 		return nil, err
 	}
-	created := existing.CachedInfo().Config
-	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
+	keepConsumerStart(&config, existing.CachedInfo())
 	return f.stream.UpdateConsumer(ctx, config)
 }
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -217,11 +218,7 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 		if err := json.Unmarshal(given.Payload, &event); err != nil {
 			return g.failed(ctx, replayed, err)
 		}
-		var fact bool
-		decoded, fact, err = repairFactOf(g.spec, repairItemOf(g.spec, event, given.Payload))
-		if err == nil && !fact {
-			return g.closeAlone(ctx, replayed, record.IntakeNoFact, caller)
-		}
+		decoded, _, err = repairFactOf(g.spec, repairItemOf(g.spec, event, given.Payload))
 	} else {
 		decoded, err = decodeMessage(given.Subject, g.spec.Project, g.repositories(), g.links, given.Payload, g.spec.RankWatch)
 	}
@@ -340,13 +337,9 @@ func (g *GiveUps) replayUnreadableRun(ctx context.Context, given record.IntakeFa
 	if err != nil {
 		return g.failed(ctx, replayed, err)
 	}
-	var apply []repairItem
-	for _, item := range items {
-		if item.superseded(applied) {
-			continue
-		}
-		apply = append(apply, item)
-	}
+	apply := slices.DeleteFunc(items, func(item repairItem) bool {
+		return item.superseded(applied)
+	})
 	// The record's close comes with the apply of the run's last event that applies something
 	// (replayOne), so an event at the end of the run that applies nothing is given up first.
 	for len(apply) > 0 {

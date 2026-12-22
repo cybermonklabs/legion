@@ -736,29 +736,22 @@ func (s *Postgres) OpenIntakeGiveUps(ctx context.Context, tx pgx.Tx, project str
 	if err != nil {
 		return IntakeGiveUps{}, fmt.Errorf("count %s's open give-ups: %w", project, err)
 	}
-	type counts struct {
-		stream  IntakeGiveUpCount
-		repairs int
-	}
-	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (counts, error) {
-		var count counts
-		var seq int64
-		err := row.Scan(&count.stream.Consumer, &count.stream.Open, &seq, &count.repairs)
-		count.stream.NewestSeq = uint64(seq)
-		return count, err
-	})
-	if err != nil {
-		return IntakeGiveUps{}, fmt.Errorf("count %s's open give-ups: %w", project, err)
-	}
 	var consumers []IntakeGiveUpCount
 	var repairs []IntakeRepairGiveUpCount
-	for _, count := range read {
-		if count.stream.Open != 0 {
-			consumers = append(consumers, count.stream)
+	var stream IntakeGiveUpCount
+	var newestSeq int64
+	var repairCount int
+	if _, err := pgx.ForEachRow(rows, []any{&stream.Consumer, &stream.Open, &newestSeq, &repairCount}, func() error {
+		if stream.Open != 0 {
+			stream.NewestSeq = uint64(newestSeq)
+			consumers = append(consumers, stream)
 		}
-		if count.repairs != 0 {
-			repairs = append(repairs, IntakeRepairGiveUpCount{Consumer: count.stream.Consumer, Open: count.repairs})
+		if repairCount != 0 {
+			repairs = append(repairs, IntakeRepairGiveUpCount{Consumer: stream.Consumer, Open: repairCount})
 		}
+		return nil
+	}); err != nil {
+		return IntakeGiveUps{}, fmt.Errorf("count %s's open give-ups: %w", project, err)
 	}
 	rows, err = tx.Query(ctx, `select `+intakeGiveUpColumns+` from intake_failures
 		where project = $1 and `+openGiveUp+`

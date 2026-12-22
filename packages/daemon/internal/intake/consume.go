@@ -491,7 +491,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 		if err != nil {
 			return nil, fmt.Errorf("open the %s durable consumer: %w", d.name, err)
 		}
-		d.consumer, d.progress = consumer, &consumerProgress{name: d.name, opened: now}
+		d.consumer, d.progress = consumer, &consumerProgress{opened: now}
 	}
 	deletePreviousConsumers(ctx, stream, spec)
 	opened = true
@@ -819,7 +819,7 @@ func (c *Consumers) consumerPosition(ctx context.Context, name, label string) (p
 	}
 	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
 	defer cancel()
-	stored, err := c.firstStoredAfter(read, consumerFilters(info.Config), info.Delivered.Stream)
+	stored, err := c.firstStoredAfter(read, epoch.Filters, info.Delivered.Stream)
 	if err != nil {
 		if ctx.Err() != nil {
 			return DispatchConsumerPosition{}, 0, nil, nil, fmt.Errorf("read the %s consumer's next stored message: %w", label, err)
@@ -858,9 +858,7 @@ const (
 	// stalled consumer is stuck in a handler, or every message it has waiting keeps failing: a
 	// message it naks holds up none stored after it, which the consumer hands on as it reaches them.
 	consumerStallAfter = 60 * time.Second
-	// givenUpGapShown is how long Lag shows a consumer's coverage gap after it closed as given up
-	// (GivenUpGap): a day, so the operator who reads the state once a day sees every such gap.
-	givenUpGapShown = 24 * time.Hour
+	givenUpGapShown    = 24 * time.Hour
 )
 
 // ConsumerLag is one durable consumer's lag as Lag reads it.
@@ -898,7 +896,6 @@ type ConsumerLag struct {
 // this daemon opened it (OpenConsumers) and when it last handled a message of it (Run). Run's
 // consumer loop writes handled while a state read reads it, so it is kept under mu.
 type consumerProgress struct {
-	name   string
 	opened time.Time
 
 	mu      sync.Mutex
@@ -1079,7 +1076,6 @@ func (c *Consumers) remakeConsumer(ctx context.Context, d *durable) error {
 	return nil
 }
 
-// consumerGone says whether JetStream answers that d's durable does not exist.
 func (c *Consumers) consumerGone(ctx context.Context, d *durable) bool {
 	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerLagBound)
 	defer cancel()
@@ -1181,7 +1177,6 @@ func (c *Consumers) consumeConsumer(ctx context.Context, d *durable, handlers []
 	}
 }
 
-// fetchParkedLine is the line a durable's fetch writes when it waits for its coverage repair.
 const fetchParkedLine = "intake: the durable consumer's fetch waits for its coverage repair"
 
 // issueNames counts, for one durable consumer, the issue events it read named in the old form and
@@ -1667,7 +1662,6 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 	return applyStored(work, log, position, spec, pool, decoded, handlers)
 }
 
-// applyStored prepares and applies a decoded fact from either live delivery or repair.
 func applyStored(work context.Context, log messageLog, position *streamPosition, spec ConsumerSpec, pool store.TxPool, decoded decodedMessage, handlers []Handler) messageOutcome {
 	// A review of a pull request the daemon does not record goes to its transaction with no read
 	// of GitHub, where it is kept for the path that records the pull request, which reads the pull

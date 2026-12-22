@@ -212,7 +212,6 @@ func (c *Consumers) readNewestPastGap(ctx context.Context, epoch record.IntakeEp
 			return 0, err
 		}
 		if before == nil {
-			// No message from `from` on names an event, so none raises newest.
 			progress.newestSeq = last.Sequence
 			return progress.newest, nil
 		}
@@ -229,7 +228,6 @@ func (c *Consumers) readNewestPastGap(ctx context.Context, epoch record.IntakeEp
 	return progress.newest, nil
 }
 
-// dispatchSubjects is the subject filter of every Dispatch message the stream holds.
 const dispatchSubjects = "notifications.dispatch.>"
 
 // nextDispatchMessage is the first Dispatch message the stream holds at or after stream sequence
@@ -296,8 +294,6 @@ func (c *Consumers) dispatchBefore(ctx context.Context, from, seq uint64) (*jets
 	return found, nil
 }
 
-// readDispatchIDs reads the Dispatch messages from first through `through` and raises
-// progress.newest to the largest event id among them.
 func (c *Consumers) readDispatchIDs(ctx context.Context, first *jetstream.RawStreamMsg, through uint64, progress *repairProgress) error {
 	for message := first; message != nil && message.Sequence <= through; {
 		if id, ok := dispatchEnvelopeEventID(message.Data); ok {
