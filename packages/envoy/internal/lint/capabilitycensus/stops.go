@@ -1438,8 +1438,8 @@ var walkStops = map[string]WalkStop{
 		"and unpark) and sends the attempts a comment queued once its transaction committed (enqueue): it answers nothing, and a send that fails is logged " +
 		"where it is made (sendCommentMention), so no refusal beneath it is the call's answer"},
 	"api.drainingWriter.begin": {Kind: Holds, Reason: "the drain's answer to a body past the route's limit (BodyLimit), that limit's 413, which it writes in place of whatever " +
-		"answer the handler began, whatever error that answer was made of: judgeStep holds a step's JSON body to the same limit (decodeV2Body), " +
-		"and an upload's step comes in a capability request held to a JSON body's limit, below an upload's"},
+		"answer the handler began, whatever error that answer was made of: judgeStep holds a step's body to the same limit and refusal first " +
+		"(judgeBodyDrain, through bodyBoundOf), and an upload's step comes in a capability request held to a JSON body's limit, below an upload's"},
 }
 
 // siteStops are the refusals of the server the census does not count, by the function that makes
