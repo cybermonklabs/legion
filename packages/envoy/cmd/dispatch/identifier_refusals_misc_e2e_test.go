@@ -930,9 +930,9 @@ func (m famMiscMixed) buildIn(t *testing.T, label string, b famMiscBuild, entry 
 // (refs.OwedBlockIndexDebts, which binds the marking rule as $1), the rows of block_grammar_owed
 // and of refs_grammar_owed, and the comments, messages and asks whose blocks are owed an index;
 // and the owners owed their windows, each as the window arm lists them: a document marked so that
-// holds a version, a block or a retirement (documentsOwedWindowsQuery, refs/blocks.go:1487-1498 at
+// holds a version, a block or a retirement (documentsOwedWindowsQuery, refs/blocks.go:1493-1504 at
 // B), and a comment, message or ask marked so that holds a body digest or a placed block
-// (itemsOwedWindowsQuery, refs/item_blocks.go:1747-1760 at B).
+// (itemsOwedWindowsQuery, refs/item_blocks.go:1750-1763 at B).
 var famMiscBlockIndexOwedSQL = `select
 	(select count(*) from (` + refs.OwedBlockIndexDebts + `) owed),
 	(select count(*) from block_grammar_owed),
@@ -1508,7 +1508,7 @@ func famMiscPresentedToken(rows []famMiscTokenRow, authorization string) (famMis
 // under its lease (legionfacts.Lease, legionfacts/consumer.go:28 at B da72fb0f and H), and a pass
 // records the build of the process that ran it as issue_facts_computed.computed_build
 // (markComputedWhole, consumer.go:1017, Deps.Build = processBuild(),
-// startup_late_background.go:44), so on a database H serves beside B a row B's request owed can
+// startup_late_background.go:45), so on a database H serves beside B a row B's request owed can
 // carry H's build (identifierFactsPassBuild).
 func famMiscFactsProcesses(win identifierTimeWindow, stacks ...*identifierRoleStack) []identifierFactsProcess {
 	out := make([]identifierFactsProcess, 0, len(stacks))
@@ -1538,7 +1538,7 @@ func famMiscFactsPassesIn(output string, win identifierTimeWindow) int {
 // lines of each pass, the end line with the events the pass consumed (legionfacts/consumer.go:406
 // and :515), and the whole read's line (legion/whole_read.go:93), logged once its record has
 // announced itself on the state channel the consumer wakes on (legion/store.go:302,
-// cmd/dispatch/startup_wakes.go:61).
+// cmd/dispatch/startup_wakes.go:62).
 func famMiscFactsLines(output string, win identifierTimeWindow) []string {
 	var lines []string
 	for line := range strings.Lines(output) {
@@ -3791,12 +3791,12 @@ type famMiscViewerParams struct {
 }
 
 // famMiscViewerParamsOf is the famMiscViewerParams of kind, a request's credential, as B resolves
-// its actor (at B 7e7470c1): a browser's cookie is its person at a browser, Kind "user" with no act
-// (api/server.go:1891); a personal token acts for its owner as a session with no list
-// (api/agent_tokens.go:452); a broker token is the session the broker proved for its person, with
+// its actor (at B da72fb0f): a browser's cookie is its person at a browser, Kind "user" with no act
+// (api/server.go:1927); a personal token acts for its owner as a session with no list
+// (api/agent_tokens.go:447); a broker token is the session the broker proved for its person, with
 // the projects its answer lists (api/broker_token.go:349), which the rig's stub broker answers with
 // idRefPersonEmail and no project (newIdentifierSharedRig's broker.Says); the shared agent token
-// holds no person (api/server.go:1889); and no credential resolves none.
+// holds no person (api/server.go:1925); and no credential resolves none.
 func famMiscViewerParamsOf(kind identifierCredentialKind) famMiscViewerParams {
 	person := idRefPersonEmail
 	switch kind {
@@ -7009,7 +7009,7 @@ func famMiscRefusalChecks(label string, wantStatus int, wantCode string, words [
 // TestShadowedAskRewordJudgesItsQueueRowAsAWrite holds a shadowed reword's windows, which wait
 // after the request for the cursor workers alone (famMiscSendSettled), to the row the
 // asks_search_items_queue trigger queues for the reworded ask
-// (store/migrations/20261201082432_search_items_queue.up.sql:136-138): an accepted reword's queue
+// (store/migrations/20261201082432_search_items_queue.up.sql:135-137): an accepted reword's queue
 // row on W or B is a write of the route's compared set, so the table guard finds nothing outside
 // that set, and the same row on H still fails the refusal's no-effect check, naming the table.
 func TestShadowedAskRewordJudgesItsQueueRowAsAWrite(t *testing.T) {

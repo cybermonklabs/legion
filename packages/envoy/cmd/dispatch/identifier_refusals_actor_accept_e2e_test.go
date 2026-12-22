@@ -24,7 +24,7 @@ import (
 //
 // No session that owns a delivery holds a lone CR (the inventory's noControl names the checks), so
 // a lone-CR actor.id that W's and B's request and credential checks admit - bearerSessionActor's
-// unbound branch only warns, server.go:1864-1867 at W 6cece6d2 and :2063-2066 at B 9021eea7 - is
+// unbound branch only warns, server.go:1864-1867 at W 6cece6d2 and :2103-2106 at B da72fb0f - is
 // refused by the stored-data ownership check after the key layer claimed the key:
 //
 //   - POST /api/v1/messages/{id}/deliveries/{attempt}/accept. W: request_keys.go:546-547 names the
@@ -41,15 +41,15 @@ import (
 // same 403 with no key row.
 //
 // The guard-removal mutant is H with loneCRActorIDRefusal (line_feeds.go:68-76) refusing nothing.
-// A keyed request then passes the pre-claim rule (request_keys.go:552-557; lone_cr_keyed.go:695 for
-// v1, :675 and :116 for v2), has its key named back and claimed (request_keys.go:569-570), passes
-// bearerSessionActor (server.go:2066-2068), and acceptDeliveryAs answers it 403 ACCEPT_FORBIDDEN at
+// A keyed request then passes the pre-claim rule (request_keys.go:552-557; lone_cr_keyed.go:702 for
+// v1, :682 and :116 for v2), has its key named back and claimed (request_keys.go:569-570), passes
+// bearerSessionActor (server.go:2106-2108), and acceptDeliveryAs answers it 403 ACCEPT_FORBIDDEN at
 // message_delivery.go:286-287, which settleRequestKey (request_keys.go:606) stores; an unkeyed one
 // reaches the same 403 through request_keys.go:493-498. That is B's answer on this path, so
 // actorAcceptMutant states it, W's and B's answers must equal it, and H's must differ from it in
 // status and code and, keyed, in the key named back and the row stored. Removing only the
 // pre-claim call leaves a keyed 400 stored under a named-back key, and removing only the
-// server.go:2066 call leaves an unkeyed 403: the keyed and the unkeyed fresh H cases fail them.
+// server.go:2106 call leaves an unkeyed 403: the keyed and the unkeyed fresh H cases fail them.
 
 const (
 	actorAcceptRoleW = "W-accept"
@@ -393,7 +393,7 @@ func actorAcceptLoneCR(t *testing.T, kind string, stack *identifierRoleStack, id
 
 // actorAcceptCompat sends a compat form, inside a window of its own and in a request capture of its
 // own (actorSendObserved). The only form is blank after the trim, so it is no nonblank lone-CR form:
-// every build answers it at bearerSessionActor's blank check (server.go: 1864-1865 at W, :1953-1954
+// every build answers it at bearerSessionActor's blank check (server.go: 1864-1865 at W, :2103-2104
 // at B and H) with the inventory's compat answer, which a key stores.
 func actorAcceptCompat(
 	t *testing.T,

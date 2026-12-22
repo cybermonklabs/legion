@@ -3438,7 +3438,7 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 		start := time.Now().UTC()
 		keepFalse := false
 		// Record the empirical native-capture finding: source:"dispatch" with keep:false
-		// (and no dispatch_post / keep_for) is refused 400 first at cmd/listener/api.go:1787 at B, :1788 at H.
+		// (and no dispatch_post / keep_for) is refused 400 first at cmd/listener/api.go:1798 at B, :1799 at H.
 		var dispObs, envObs identifierObservedAnswer
 		keepFalseDispatch, dispObs = r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/messages/publish"), dispatchBearer, map[string]any{
 			"source":  "dispatch",
@@ -4274,17 +4274,17 @@ const (
 
 // r4NativeMovedRoleOffPathReads are the reads a listener makes beside a moved-role send, off the
 // send's path, which a cut may find answered or in flight without moving where it falls. The send's
-// own reads, at W 6cece6d2 and B 9021eea7 alike, are the role's claim from the role bucket stream's
+// own reads, at W 6cece6d2 and B da72fb0f alike, are the role's claim from the role bucket stream's
 // leader, read by the send route (readRoleClaimHolder: cmd/listener/api.go:1100 and
-// role_keep.go:1503-1506 at W, api.go:1149 and role_keep.go:1947-1950 at B), the same claim again by
+// role_keep.go:1503-1506 at W, api.go:1160 and role_keep.go:1947-1950 at B), the same claim again by
 // the resolution from the leaders (send_role.go:67 at W and :68 at B, role_holder.go:126-127 and
 // internal/roles/roles.go:266 at both; leaderRoleClaims, role_keep.go:1524-1525 at W and
-// :1968-1969 at B; internal/store/roles.go:1198-1200 at W and :1220-1222 at B), and then the
+// :1968-1969 at B; internal/store/roles.go:1198-1200 at W and :1231-1233 at B), and then the
 // holder's session record from the session bucket stream's leader, the target read
 // (internal/roles/roles.go:274 at both; role_holder.go:110-111 and :271-274 at W, :110-111 and
-// :281-284 at B; internal/session/registry.go:1512-1514 at W and :1651-1653 at B). Nothing the
+// :281-284 at B; internal/session/registry.go:1512-1514 at W and :1887-1889 at B). Nothing the
 // route does before the first claim read sends a request: B's size check sends nothing
-// (bus.Client.TooLargeToPublish, internal/bus/nats.go:3788), and the sender limit is the process's
+// (bus.Client.TooLargeToPublish, internal/bus/nats.go:3841), and the sender limit is the process's
 // own count. Each entry names its bucket's stream and the key it reads, and the worker that reads
 // it.
 var r4NativeMovedRoleOffPathReads = []struct{ subject, lastBySubj string }{
@@ -4351,22 +4351,22 @@ func r4NativeMovedRoleCutMisplaced(landing r4NativeNATSCutLanding, isClaim func(
 
 // r4NativeMovedRoleBackgroundStreamInfos are the reads of a stream's state a listener sends on its
 // own timers beside a moved-role send, each by its whole subject, with the worker that sends it at
-// W 6cece6d2 and B 9021eea7; none sends a body. Each KV watcher reads its bucket's stream every 2 s
-// (streamProbeInterval, armProbe and probe: internal/kvwatch/stream.go:18, :202-208 and :217-231
-// at both; confirmStream, :115-128; armed at each watch's install, kvwatch.go:627 at W and :646 at
-// B) through bus.KeyValue.ReadStreamState (internal/bus/kv.go:1246-1247 at W, :1941-1942 at B),
-// whose jetstream Stream sends none (jetstream/jetstream.go:823-827 and jetstream/api.go:127-132
-// of nats.go@v1.55.0 at W and of nats.go@v1.56.1-0.20261214110948-3817e088bf1f at B). The
-// listener's watchers are the role claims' (internal/store/kv.go:416 at W, :420 at B), the session
-// registry's (internal/session/registry.go:623 at W, :756 at B), the interest registry's
-// (store/kv.go:399 at W, :403 at B) and the known session store's (session/known.go:584 at W, :543
-// at B). The notification stream is read by the stream keeper every 30 s
-// (internal/bus/keeper.go:19, :170 and :254 at W, :19, :156 and :372 at B), which a listener that
-// is no edge runs, since it owns the stream (cmd/listener/edge_nats.go:62 at W, :72 at B), and by
-// the read of its subjects every 60 s
+// W 6cece6d2 and B da72fb0f; none sends a body. Each KV watcher reads its bucket's stream every 2 s
+// (streamProbeInterval, armProbe and probe: internal/kvwatch/stream.go:20, :206-212 and :221-235
+// at B, :18, :202-208 and :217-231 at W; confirmStream, :119-132 at B, :115-128 at W; armed at
+// each watch's install, kvwatch.go:627 at W and :666 at B) through bus.KeyValue.ReadStreamState
+// (internal/bus/kv.go:1246-1247 at W, :2025-2026 at B), whose jetstream Stream sends none
+// (jetstream/jetstream.go:823-827 and jetstream/api.go:127-132 of nats.go@v1.55.0 at W and of
+// nats.go@v1.56.1-0.20261214110948-3817e088bf1f at B). The listener's watchers are the role claims'
+// (internal/store/kv.go:416 at W, :420 at B), the session registry's
+// (internal/session/registry.go:623 at W, :756 at B), the interest registry's (store/kv.go:399
+// at W, :403 at B) and the known session store's (session/known.go:584 at W, :568 at B). The
+// notification stream is read by the stream keeper every 30 s (internal/bus/keeper.go:19, :170 and
+// :254 at W, :19, :156 and :372 at B), which a listener that is no edge runs, since it owns the
+// stream (cmd/listener/edge_nats.go:62 at W, :72 at B), and by the read of its subjects every 60 s
 // (followDeployedSubjects and readDeployedSubjectsAs, internal/bus/nats.go:1377, :1586 and
-// :1518-1522 at W, :1510, :1716 and :1648-1652 at B; readStreamSubjects, stream.go:819-820 at W,
-// :891-892 at B), both through a legacy StreamInfo with no request options, which sends none
+// :1518-1522 at W, :1535, :1769 and :1701-1705 at B; readStreamSubjects, stream.go:819-820 at W,
+// :902-903 at B), both through a legacy StreamInfo with no request options, which sends none
 // (jsm.go:987-1006 of W's nats.go, :988-1007 of B's).
 var r4NativeMovedRoleBackgroundStreamInfos = []string{
 	"$JS.API.STREAM.INFO.KV_envoy_roles",
@@ -4458,7 +4458,7 @@ func r4NativeMovedRoleBackgroundStreamInfo(landing r4NativeNATSCutLanding, isCla
 
 // r4NativeMovedRoleMiss names the miss a moved-role try's answer shows, the listener's answer to
 // the send (its status and its body's error) for role, whose holder holder the listener's build
-// shows as shown: each miss is the text its source writes, the same at W 6cece6d2, B 9021eea7 and
+// shows as shown: each miss is the text its source writes, the same at W 6cece6d2, B da72fb0f and
 // H, but for the holder's shown form.
 //
 //   - r4NativeMissHolderLapsed, a 404: the target read answered before the listener's client read
@@ -4471,9 +4471,9 @@ func r4NativeMovedRoleBackgroundStreamInfo(landing r4NativeNATSCutLanding, isCla
 //     B's and H's claim read from the stream's leader (roles.go:1177, which W lacks), of
 //     kv_leader_read.go:449's "read key %s of KV bucket %s from its stream's leader: %w" of it.
 //   - r4NativeMissTargetOvertook: the cut overtook a target read already started, which BoundedOn
-//     waits for until its context ends (internal/bus/kv.go:792-794 at H): the holder's read
+//     waits for until its context ends (internal/bus/kv.go:795-797 at H): the holder's read
 //     (internal/roles/roles.go:167) of RefreshFromLeader's "read session %s from the bucket: %w"
-//     (internal/session/registry.go:1516 and :1519 at W, :1658 and :1661 at B, :1659 and :1662 at H)
+//     (internal/session/registry.go:1516 and :1519 at W, :1891 and :1894 at B, :1892 and :1895 at H)
 //     with the context's deadline.
 //   - r4NativeMissTargetLost: the drop took a target read already sent: the same read of the lost
 //     request, as BoundedOn answers it where the connection's loss ended the call it bounds, or of
@@ -4482,14 +4482,14 @@ func r4NativeMovedRoleBackgroundStreamInfo(landing r4NativeNATSCutLanding, isCla
 //     leader read's JetStream context refused it at once (kv_leader_read.go:449 of bus's
 //     ErrReconnecting, reconnecting.go:26 at W, B and H), so BoundedOn answered and RefreshFromLeader
 //     handed the error on as applyRead returns it, with no "read session" of its own
-//     (registry.go:1521 at W, :1663 at B, :1664 at H). Only a holder nats.go's key alphabet accepts
+//     (registry.go:1521 at W, :1896 at B, :1897 at H). Only a holder nats.go's key alphabet accepts
 //     reaches that read (RefusesRead, r4NativeNATSKeyValid); the same text with any other holder is
 //     r4NativeTargetRefusedBadKey, a path the case does not expect, and names no miss.
 //
 // The last four are 503s of writeBusUnavailable, the bus-unanswered prefix
-// (contracts.BusUnansweredPrefix, generated.go:903 at W, :999 at B and H) and the error
-// (cmd/listener/api.go:413 at W, :414 at B, :415 at H). The lost request is a JetStream call's
-// (internal/bus/kv.go:759 at W, :1129 at B and H) ErrRequestLostWithConnection (request_lost.go:36
+// (contracts.BusUnansweredPrefix, generated.go:903 at W, :1002 at B and H) and the error
+// (cmd/listener/api.go:413 at W, :425 at B, :426 at H). The lost request is a JetStream call's
+// (internal/bus/kv.go:759 at W, :1132 at B and H) ErrRequestLostWithConnection (request_lost.go:36
 // at W, :69 at B and H). Any other answer names no miss.
 func r4NativeMovedRoleMiss(role, holder, shown string, status int, errText string) (string, bool) {
 	const lost = "bus: a JetStream call: bus: the request was lost with its NATS connection"
@@ -4537,8 +4537,8 @@ func r4NativeMovedRoleHit(holder, shown string, status int, errText string) bool
 	return false
 }
 
-// r4NativeNATSKeyValid is bus's natsKeyValid (internal/bus/kv.go:926 at W 6cece6d2, :1297 at B
-// e8e1d26b and H), nats.go's key alphabet, which RefusesRead runs on a key before any read of it:
+// r4NativeNATSKeyValid is bus's natsKeyValid (internal/bus/kv.go:926 at W 6cece6d2, :1283 at B
+// da72fb0f and H), nats.go's key alphabet, which RefusesRead runs on a key before any read of it:
 // a key that is not empty, neither starts nor ends in a dot, and holds only "-", "/", "_", "=",
 // ".", letters and digits.
 func r4NativeNATSKeyValid(key string) bool {
@@ -5061,8 +5061,8 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 	}
 	// shownBy is the holder as role's build shows it in a refusal: H shows a lone-CR holder by its
 	// words (lonecr.Diagnostic, cmd/listener/role_holder.go:162 and
-	// internal/session/registry.go:1656 at H), W and B whole (role_holder.go:161, registry.go:1516
-	// at W and :1655 at B), and so does the rehearsal head, which keeps B's raw values.
+	// internal/session/registry.go:1892 at H), W and B whole (role_holder.go:161, registry.go:1516
+	// at W and :1891 at B), and so does the rehearsal head, which keeps B's raw values.
 	shownBy := func(role string) string {
 		if role == "H" && !raw {
 			return form.shown()
