@@ -34,6 +34,11 @@ const dispatchSOCKS5Port = 1055
 // issue, so the kubelet mints it for exactly that and rewrites it before it expires.
 const agentSecretsTokenSeconds = 3600
 
+// dispatchMergeBotRunnerAccount is the merge bot runner's ServiceAccount in the component's
+// namespace. Its name is fixed rather than <hostname>-merge-bot-runner because the deployment's
+// Workload Identity grant, made outside this component, names it.
+const dispatchMergeBotRunnerAccount = "merge-bot-runner"
+
 // clusterLocal is the in-cluster DNS name of Service name in namespace: what one pod calls
 // another workload's Service at.
 func clusterLocal(name, namespace string) string {
@@ -740,6 +745,15 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		}
 	}
 
+	// The merge bot runner's account, rendered before any runner exists so that the deployment can
+	// grant it its Google account first. It automounts no token: the runner calls no Kubernetes API.
+	if _, err := corev1.NewServiceAccount(ctx, s.hostname+"-"+dispatchMergeBotRunnerAccount, &corev1.ServiceAccountArgs{
+		Metadata:                     googleAccountMeta(metadata(dispatchMergeBotRunnerAccount), args.MergeBotRunnerGoogleServiceAccount),
+		AutomountServiceAccountToken: pulumi.Bool(false),
+	}, child...); err != nil {
+		return dispatchAccountUIDs{}, err
+	}
+
 	// The front door, one thing and registered as one: the Tailscale Service svc:<hostname> itself
 	// (newDispatchTailscaleService), with tailnetAuthKey the Secret holding the key its pods join the
 	// tailnet with, the children newDispatchFrontDoor builds and renders its pod from (its TLS
@@ -973,7 +987,13 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.issueCreateScope {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_SCOPE", "on"))
 	}
-	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"),
+	// DISPATCH_NATIVE_REMOVAL_STEP renders in every mode, on or off but never absent, so that a later
+	// Dispatch build that refuses to start without it can reach a stack that already renders it.
+	nativeRemovalStep := "off"
+	if s.nativeRemovalStep {
+		nativeRemovalStep = "on"
+	}
+	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"), valueEnv("DISPATCH_NATIVE_REMOVAL_STEP", nativeRemovalStep),
 		corev1.EnvVarArgs{Name: pulumi.String("NATS_URLS"), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
 	// The proxy renders only in the SOCKS5 mode. The replica count follows it, only when set.
 	// The stream's byte limit renders in the listener's environment alone (dispatchListenerEnv).
