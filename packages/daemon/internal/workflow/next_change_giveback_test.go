@@ -40,10 +40,10 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 		return err
 	})
 	rig.standIn(waitRoot, phase.Retro, "retro")
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
-	reported := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: "implementer-claim", Text: text, Head: headTwo})
+	retroWorker := seedTaskRetroForDefect(t, rig, changeGeneration, "a", "impl-a")
+	reported := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: retroWorker, Text: text, Head: headTwo})
 	if reported.Refusal != nil || reported.Defect == nil {
-		t.Fatalf("the report in a's retro on the change = %+v, want it recorded", reported)
+		t.Fatalf("the report in a's retro on the change = %+v (refusal %+v), want it recorded", reported, reported.Refusal)
 	}
 	id := reported.Defect.Defect
 	mustTake(t, "the retro's return of a", rig.fact(intake.BackwardMove{Issue: waitRoot, Requester: claim.RoleImplementer, To: phase.Implementing,
