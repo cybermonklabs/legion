@@ -50,9 +50,16 @@ const functions = [
 // the proof human's broker reason read; and lib/workflow.sh's proof_human_login, which that reason
 // names too.
 const globals = [
-  ...["repo", "role_issue", "deployment_tag", "deployment_label", "rig_path", "proof_human_bin", "github_route", "airlock_bundle"].map(
-    assignment
-  ),
+  ...[
+    "repo",
+    "role_issue",
+    "deployment_tag",
+    "deployment_label",
+    "rig_path",
+    "proof_human_bin",
+    "github_route",
+    "airlock_bundle",
+  ].map(assignment),
   scriptAssignments(workflow)("proof_human_login"),
 ].join("\n");
 
@@ -125,7 +132,15 @@ function standIn(path: string, body: string) {
 // this file builds none of it either.
 beforeAll(() => {
   if (host.missing) return;
-  for (const made of [hostBin, dockerBin, wrapperBin, agentSecretsBin, nativeGhBin, airlockBin, clockBin]) {
+  for (const made of [
+    hostBin,
+    dockerBin,
+    wrapperBin,
+    agentSecretsBin,
+    nativeGhBin,
+    airlockBin,
+    clockBin,
+  ]) {
     mkdirSync(made);
   }
   for (const [name, path] of found) {
@@ -163,9 +178,9 @@ echo "the real gh's viewer"`
   // profile its first argument names, the proxy's address in HTTPS_PROXY, and in GIT_SSL_CAINFO a
   // certificate bundle of the run's own, a file it writes in a directory named, as the real
   // client names it, for the run's grant and a hash (`<grant id>.<hash>`), the grant an id of the
-  // run's pid that holds a dot, as a broker's id may; then it runs that command, by exec, as the
-  // real client does. Its arguments reach jq NUL-delimited on stdin, since jq reads an argument
-  // after `--args` that begins with `-` as an option of its own.
+  // run's pid that holds a dot, so only a cut at the name's last dot gives it whole; then it runs
+  // that command, by exec, as the real client does. Its arguments reach jq NUL-delimited on stdin,
+  // since jq reads an argument after `--args` that begins with `-` as an option of its own.
   standIn(
     join(airlockBin, "agent-secrets"),
     `name=$1
@@ -180,8 +195,11 @@ shift
 export "$name=agent-secrets-placeholder-$name" HTTPS_PROXY=${airlockProxy} GIT_SSL_CAINFO="$bundle"
 exec "$@"`
   );
-  standIn(join(clockBin, "date"), `[ "$*" = +%s ] || { echo "the clock stand-in reads only +%s, not $*" >&2; exit 2; }
-printf '%s\\n' "$CLOCK"`);
+  standIn(
+    join(clockBin, "date"),
+    `[ "$*" = +%s ] || { echo "the clock stand-in reads only +%s, not $*" >&2; exit 2; }
+printf '%s\\n' "$CLOCK"`
+  );
 });
 
 interface Run {
@@ -419,7 +437,9 @@ fact path "$PATH"`;
         Object.entries(role).filter(([name]) => /^(PI_|OMP_|OMPCODE$|NATS_)/.test(name))
       );
       const own = Object.fromEntries(
-        Object.entries(role).filter(([name]) => !/^(PI_|OMP_|OMPCODE$|NATS_|LEGION_ROLE$)/.test(name))
+        Object.entries(role).filter(
+          ([name]) => !/^(PI_|OMP_|OMPCODE$|NATS_|LEGION_ROLE$)/.test(name)
+        )
       );
       const r = run(scrub, [hostBin], { ...own, ...session, ...kept });
       expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
@@ -427,7 +447,8 @@ fact path "$PATH"`;
       expect((r.facts.get("dropped") ?? "").split(" ").sort()).toEqual(Object.keys(session).sort());
       const left = (r.facts.get("left") ?? "").split(" ");
       for (const name of Object.keys(session)) expect(left).not.toContain(name);
-      for (const name of [...Object.keys(own), ...Object.keys(kept), "PATH"]) expect(left).toContain(name);
+      for (const name of [...Object.keys(own), ...Object.keys(kept), "PATH"])
+        expect(left).toContain(name);
     },
     slow
   );
@@ -644,7 +665,9 @@ pg_url=postgres://stand-in@127.0.0.1:5 model_base_url=\${MODEL_BASE_URL-}`;
             // The whole half hour asks one lifetime, so it is handed one grant.
             expect(lifetime).toBe(lifetimes[lifetimes.length - 1] ?? Number.NaN);
             // The release parses as the daemon reads one: its token is the run's placeholder.
-            expect(firstInstallationToken(minted.out, field, new Date(clock * 1000))).toBe(placeholder(profile));
+            expect(firstInstallationToken(minted.out, field, new Date(clock * 1000))).toBe(
+              placeholder(profile)
+            );
             const release = JSON.parse(minted.out) as {
               installations: Record<string, { installation_id: unknown; expires_at: string }>;
             };

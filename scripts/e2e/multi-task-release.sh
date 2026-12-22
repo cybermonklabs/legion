@@ -296,14 +296,15 @@ agent_descendant() {
 # objects as its API answered them, and its sender is GitHub's `merged_by` of a merged pull request
 # and its `user` otherwise.
 # Each delivery is a line of $evidence/github-deliveries.log with the listener's answer; a read that
-# fails is a line of $evidence/github-relay-errors.log. A change whose read fails or whose delivery
-# the listener does not answer 2xx is not marked seen and keeps its delivery id, and the list's ETag
-# is kept only once every change it showed was delivered, so the next poll reads the list whole
-# again and sends that change again under the same id, as GitHub redelivers an event, so the
-# listener's stream keeps one copy of an event it took but did not answer 2xx: a lost merge event
-# would hold its issue in merging for good. It runs in the background for the whole run, with
-# errexit and the ERR trap off, so a command of it that fails ends neither it nor the run and prints
-# no check's FAIL line.
+# fails is a line of $evidence/github-relay-errors.log. A change whose read fails is posted at a
+# later poll; one whose delivery the listener does not answer 2xx is not marked seen and keeps its
+# delivery id, keyed by the pull request's number, state, head and whether it merged, so a merge at
+# a head an unmerged close was posted at gets an id of its own. The list's ETag is kept only once
+# every change it showed was delivered, so the next poll reads the list whole again and sends that
+# change again under the same id, as GitHub redelivers an event, and the listener's stream keeps one
+# copy of an event it took but did not answer 2xx: a lost merge event would hold its issue in
+# merging for good. It runs in the background for the whole run, with errexit and the ERR trap off,
+# so a command of it that fails ends neither it nor the run and prints no check's FAIL line.
 relay_sign() {
   python3 -c 'import hashlib, hmac, sys
 key = open(sys.argv[1], "rb").read().strip()
@@ -325,7 +326,7 @@ relay_post() {
   [[ $status == 2[0-9][0-9] ]]
 }
 github_relay() {
-  local dir=$work/github-relay etag='' answer listed delivered number state head seen action pending
+  local dir=$work/github-relay etag='' answer listed delivered number state head seen action merged pending
   set +e
   trap - ERR
   mkdir -p "$dir"
@@ -358,10 +359,11 @@ github_relay() {
         else
           action=synchronize
         fi
-        pending=$(awk -F '\t' -v n="$number" -v s="$state" -v h="$head" '$1 == n && $2 == s && $3 == h { print $4 }' "$dir/pending.tsv")
+        merged=$(jq -r '.merged // false' "$dir/pull.json")
+        pending=$(awk -F '\t' -v n="$number" -v s="$state" -v h="$head" -v m="$merged" '$1 == n && $2 == s && $3 == h && $4 == m { print $5 }' "$dir/pending.tsv")
         if [ -z "$pending" ]; then
           pending=$(</proc/sys/kernel/random/uuid)
-          printf '%s\t%s\t%s\t%s\n' "$number" "$state" "$head" "$pending" >>"$dir/pending.tsv"
+          printf '%s\t%s\t%s\t%s\t%s\n' "$number" "$state" "$head" "$merged" "$pending" >>"$dir/pending.tsv"
         fi
         relay_post "$action" "$dir/pull.json" "$(cut -f3 <<<"$seen")" "$pending" || {
           delivered=
@@ -384,10 +386,10 @@ github_relay() {
 # session. airlock_guard END ends the daemon and its tmux server five minutes before END, or at the
 # first `placeholder after the swap` refusal in the daemon's log, whichever comes first, and writes
 # why to the file a production guard aborts the run's next wait with (lib/rig.sh's until_true), so
-# the run ends before its grant does and within 10 s of the first such line. A refusal
-# only a pane meets is not in that log, and a pane process outside tmux's process groups lasts until
-# the cleanup's sweep. It polls every 10 s in the background, with errexit and the ERR trap off, as
-# github_relay does.
+# the run ends before its grant does, and at its next wait after the guard reads such a line. A
+# refusal only a pane meets is not in that log, and a pane process outside tmux's process groups
+# lasts until the cleanup's sweep. It reads the log every 10 s in the background, with errexit and
+# the ERR trap off, as github_relay does.
 airlock_guard() {
   local end=$1 why refusal
   set +e
