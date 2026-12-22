@@ -5,6 +5,7 @@ body: |-
   router's next copy step, which asks no owner at a source of fan-out's own. It also excuses, logged
   once, a copy the delivery-promise model's rebuild stores again after an expire between two of its
   rebuild steps, which the router arm's rebuild, run whole at its start, came before.
+  It sends a restarted owner the same re-route, and its wait for a recovery fails after 50 turns.
 time: 2026-12-22T08:30:00Z
 custom:
   Issue: INFRA-8633

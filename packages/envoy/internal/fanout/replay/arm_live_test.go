@@ -615,8 +615,10 @@ type routerArm struct {
 	// watch is a storage connection no hold cuts, on which resumedThrough asks an owner its
 	// position.
 	watch *natsgo.Conn
-	// held is routed as the last heal left it: the router routed each source at or below it before
-	// a restore of ENVOY_MAILBOXES may have taken the copies its owners confirmed.
+	// held is the newest source the router routed before an event that may leave the owner it
+	// routes to behind it: a restore of ENVOY_MAILBOXES, as the last heal left it, which may have
+	// taken the copies its owners confirmed, or a restart, whose owner resumes from its checkpoint
+	// (restarted).
 	held uint64
 	// window is each source the router routed to partition 0's owner, in order, those past routed
 	// aside: the sources the router's re-route sends again (reroute).
@@ -840,15 +842,23 @@ func (a *routerArm) awaitTurn(term int) {
 // copyThrough has the router route each source up to seq, one copy step each: the owner it
 // routes to decides each and confirms it.
 //
-// A source the router routed before a restore of ENVOY_MAILBOXES is taken again by term's owner
-// where that owner has not taken it, as after a forced restart, which resumes from the checkpoint:
-// the restore may have taken the copies the earlier owner stored, which the model's copy step
-// stores again. The router routes such a source again only once an owner it asks answers that it
-// is behind, at its next copy or commit step of a source that concerns the partition, which may
-// not come within the model's copy step; its commit step would also commit and acknowledge past
-// it. So the arm sends the owner the router's re-route itself (reroute). Without such a restore
-// every earlier copy is still stored, so routing the source again would store nothing, and the arm
-// takes no step.
+// A source the router routed before a restore of ENVOY_MAILBOXES or a restart (held) is taken
+// again by term's owner where that owner has not taken it. A restart's owner, as a forced
+// restart's, resumes from the checkpoint, below sources the router routed to the owner before it,
+// and the model's copy step has the new process decide them again: a registration among them
+// registers its context in the new owner's core, and the owner's recovery in place from a later
+// restore marks only the contexts its core registers. A restore may also have taken the copies the
+// earlier owner stored, which the model's copy step stores again. The router routes such a source
+// again only once an owner it asks answers that it is behind, at its next copy or commit step of a
+// source that concerns the partition, which may not come within the model's copy step; its commit
+// step would also commit and acknowledge past it. So the arm asks the owner its position
+// (resumedThrough) and sends it the router's re-route itself (reroute). The question is a route,
+// after which the owner's run takes a turn the model does not. After a restart that turn stores no
+// pass: restartOwner's question gave the owner its first turn, at which it passed; each later move
+// of its clock past its pass interval comes with a turn of its own (advance, startPass); and the
+// question moves no clock. A takeover's owner gets no such re-route: the deposed owner may still
+// run beside it and answer partition 0's routes, so the question could reach either; the router
+// routes it what it missed at the router's next step that concerns the partition.
 func (a *routerArm) copyThrough(term int, seq uint64) error {
 	for a.routed < seq {
 		if err := a.routeNext(); err != nil {
@@ -858,11 +868,22 @@ func (a *routerArm) copyThrough(term int, seq uint64) error {
 	if seq > a.held {
 		return nil
 	}
+	// A stopped owner answers no route, so no question would come back.
+	if o, ok := a.owners[term]; ok && o.Err() != nil {
+		return nil
+	}
 	at, err := a.resumedThrough(term)
 	if err != nil || at.seq >= seq {
 		return err
 	}
 	return a.reroute(term, at.seq, seq)
+}
+
+// restarted records a restart of the owner the router routes to, once resumedThrough has asked the
+// restarted owner its position: the owner resumed from its checkpoint, below each source the router
+// routed to the owner it replaced, which copyThrough re-routes to it.
+func (a *routerArm) restarted() {
+	a.held = max(a.held, a.routed)
 }
 
 // reroute routes term's owner, which has taken the sources through seen, each source of the

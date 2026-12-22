@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -180,6 +179,9 @@ func (r *replay) restartOwner(before, after modelState) error {
 	}
 	if got, want := r.modelAt(through.identity, through.seq), after.fanout.procs[n].cur-1; got != want {
 		return fmt.Errorf("the restarted owner of model term %d resumed through model source %d, want %d (arm source %s:%d)", n, got, want, through.identity, through.seq)
+	}
+	if ra, ok := r.arm.(*routerArm); ok {
+		ra.restarted()
 	}
 	return nil
 }
@@ -659,10 +661,18 @@ func (r *replay) writerPass(before, after modelState) error {
 	return nil
 }
 
+// recoveryTurns bounds the turns of its run that awaitRecovery gives a recovering owner, so a wait
+// for a marker the owner never stores fails by name rather than at the test binary's deadline. The
+// moves of the owner's clock, 1 s and then a retry interval per turn, add up to 6 s, short of
+// passEvery, the shortest interval the model's steps move, so none of them fires a pass the model
+// does not take.
+const recoveryTurns = 50
+
 // awaitRecovery moves term's owner's clock past its retry interval, so its run's next turn reads
-// the restore and runs its rebuild, and waits until each of contexts' mailboxes holds a
-// rebuild_complete marker past those it held, or the owner stops; with wantStopped, until the
-// owner stops.
+// the restore and runs its rebuild, and then one retry interval at each poll, a turn of its run
+// each, as production's run takes its next turn a retry interval later on the wall clock, until
+// each of contexts' mailboxes holds a rebuild_complete marker past those it held, or the owner
+// stops; with wantStopped, until the owner stops. It fails once recoveryTurns turns have passed.
 func (a *routerArm) awaitRecovery(term int, contexts []string, wantStopped bool) error {
 	o, err := a.owner(term)
 	if err != nil {
@@ -672,22 +682,41 @@ func (a *routerArm) awaitRecovery(term int, contexts []string, wantStopped bool)
 	for _, c := range contexts {
 		counts[c] = a.completes(c)
 	}
-	a.advance(term, time.Second)
-	testwait.Until(a.w.t, "the router arm's owner's rebuild after the restore", func() (bool, bool) {
+	recovered := func() bool {
 		if o.Err() != nil {
-			return true, true
+			return true
 		}
 		if wantStopped {
-			return false, false
+			return false
 		}
 		for _, c := range contexts {
 			if a.completes(c) <= counts[c] {
-				return false, false
+				return false
 			}
 		}
-		return true, true
-	})
-	return nil
+		return true
+	}
+	a.advance(term, time.Second)
+	for range recoveryTurns {
+		if recovered() {
+			return nil
+		}
+		a.advance(term, retryEvery)
+	}
+	if recovered() {
+		return nil
+	}
+	if wantStopped {
+		return fmt.Errorf("term %d's owner did not stop within %d turns of its run after the restore", term, recoveryTurns)
+	}
+	held := map[string][]string{}
+	for _, c := range contexts {
+		for _, m := range a.w.mailbox(c) {
+			held[c] = append(held[c], m.kind)
+		}
+	}
+	return fmt.Errorf("term %d's owner did not store a rebuild_complete marker in each of %v past those it held (%v) within %d turns of its run after the restore; the mailboxes hold %v",
+		term, contexts, counts, recoveryTurns, held)
 }
 
 // completes is how many rebuild_complete markers context c's mailbox holds.
