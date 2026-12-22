@@ -111,7 +111,9 @@ type githubReviewCreate struct {
 // recovery is refused. GitHub's review ID is written in the transaction that applies the review
 // to the workflow (submissionRecorder). Submissions on one pull request share a lock, so another
 // request cannot mistake an in-flight create for its own. A supplied Head must still match the
-// record, so a push during a reviewer's turn cannot credit its approval to unread code.
+// record, so a push during a reviewer's turn cannot credit its approval to unread code. A claim
+// that runs the rerun of its step at the merge and serves another entry than that rerun's is
+// refused before anything is recorded or posted (rerunEntryRefusal).
 func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	var req ReviewSubmitRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}) {
@@ -172,6 +174,10 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, entry := position.servingWork(c, role)
+	if refusal := rerunEntryRefusal(position, role, entry); refusal != nil {
+		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+		return
+	}
 	submitted := record.SubmittedReview{Issue: grant.Issue, Repo: target.Repo, Number: target.Number, Head: target.HeadSHA, Event: req.Event,
 		Claim: grant.Claim, Session: c.Session, Entry: entry, RecordedAt: s.now().UTC()}
 	submitted.Request = reviewRequestKey(submitted, req)
@@ -226,6 +232,25 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeAnswer(w, r, AnswerReviewSubmit, http.StatusOK, ReviewSubmitResponse{ReviewID: review.ID, Head: submitted.Head})
+}
+
+// rerunEntryRefusal is the refusal of a submission whose claim runs the rerun of its step at the
+// merge (completionPosition.rerun) and serves another entry than that rerun's, nil for any other: a
+// claim that took no task of the rerun serves entry 0, or the entry of an earlier task. Its review
+// would name no entry of the rerun, so the route posts nothing and records nothing for it, and the
+// workflow core takes no App review of a rerun that names no entry (reviewOn).
+func rerunEntryRefusal(position completionPosition, role claim.Role, entry int64) *intake.Refusal {
+	rerun := position.run.Entry.Entry
+	if !position.rerun || entry == rerun {
+		return nil
+	}
+	served := "no entry"
+	if entry != 0 {
+		served = fmt.Sprintf("entry %d", entry)
+	}
+	return &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_RERUN_ENTRY_NOT_SERVED", Message: fmt.Sprintf(
+		"the %s's step of %s runs again at its merge on entry %d, and this claim serves %s; nothing was posted or recorded. Take the task of entry %d, then submit the review again",
+		role, position.issue.Key, rerun, served, rerun)}
 }
 
 // reviewRequestRefusal is the refusal of a request whose event, body or inline findings no review

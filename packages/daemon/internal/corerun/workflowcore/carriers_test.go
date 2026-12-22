@@ -249,7 +249,9 @@ func TestALateReviewTellsTheReviewersReport(t *testing.T) {
 // (returnLacking), carrying no report: its start reads no row. Such a task gets main's words
 // (cybermonklabs/legion#9982, workflow/attestation.go:787-808 at 22fa0ba1): the inputs not contained
 // as key=head, sorted as main sorts those strings, or that its step has no run in this generation;
-// one that names neither names the task's own head.
+// one that names neither names the task's own head. Each return of a failed input is a move back, as
+// the core owes it (returnInput enters the task moved back, core/workflow/attest.go:912-915), which
+// is how the carrier tells a return that carries no report from a forward move (reportOf).
 func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 	t.Parallel()
 	planned := workflow.Handoff{Word: "plan", Version: 1, Role: "planner", Session: "ses-planner", Head: "c1", Summary: "planned", Body: planBody}
@@ -288,7 +290,7 @@ func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 			s := r.load(workflow.Event{})
 			implementer := s.Tasks[0].Line[1].Claim
 			owe := workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2, Phase: workflow.Implementing, Entry: 1,
-				Report: tc.report, Reason: tc.reason, Failed: tc.failed}
+				MovedBack: tc.failed.Input != "", Report: tc.report, Reason: tc.reason, Failed: tc.failed}
 			r.carry("move", func(s *workflow.State) { s.Tasks[0].At = 2 },
 				workflow.Effect{Kind: workflow.EffectOweTask, Owe: owe}, opens(owe),
 				workflow.Effect{Kind: workflow.EffectEndStep, Step: workflow.StepRecord{Task: "default", Place: 1, Role: "planner", Entry: 1,

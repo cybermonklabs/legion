@@ -49,8 +49,8 @@ func promotesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine, at ti
 
 // mergeStateUnknown records GitHub's answer `unknown` for headOne, LEGION-208's head, which GitHub
 // gives while it computes the merge state: an approval of that head waits on GitHub's next answer
-// rather than ending its round (classify.RoundWaitsOnMergeState), so the issue stays in reviewing.
-// A re-admission keeps it, as it keeps the pull request's mergeability beside it
+// rather than ending its round (the workflow core's RoundWaitsOnMergeState), so the issue stays in
+// reviewing. A re-admission keeps it, as it keeps the pull request's mergeability beside it
 // (record.Store.ClearTreeGeneration).
 func mergeStateUnknown(t *testing.T, apply func(string, intake.Fact) intake.Result) {
 	t.Helper()

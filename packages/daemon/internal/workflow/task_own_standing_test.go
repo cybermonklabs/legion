@@ -200,11 +200,9 @@ func TestADeferredReviewOfATaskAheadOfAnotherExpires(t *testing.T) {
 		StepTask: "b", StepPlace: 3, Entry: 1, CompletedAt: engine.now().Add(-classify.NullMergeableTellAfter - time.Minute),
 		HandoffCommit: ownTaskHeadB, HandoffRecord: "review-b", HandoffVersion: 1, Decision: &record.ReviewDecision{
 			DeferredStuck: &record.DeferredReviewStuck{Repo: "sjawhar/legion", Number: 45, Head: ownTaskHeadB, HandoffRecord: "review-b", HandoffVersion: 1}}})
-	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-		return engine.expireDeferredReviews(t.Context(), tx)
-	}); err != nil {
-		t.Fatalf("expireDeferredReviews: %v", err)
-	}
+	// The expiry runs as the entry sweep's fact runs it (factTx): it hands the core its event in the
+	// fact's transaction (corerun.Runner.ApplyIn), which needs its commit scope.
+	factTx(t, pool, engine, engine.expireDeferredReviews)
 	if notices := noticesOf(t, pool, "LEGION-208", "review-stuck"); len(notices) != 1 {
 		t.Fatalf("the review-stuck notices = %+v, want one of b's stuck round", notices)
 	}
@@ -277,13 +275,11 @@ func TestADeferredReviewOfATaskHeldFromReviewingOutlivesTheHold(t *testing.T) {
 				StepTask: tc.task, StepPlace: tc.place, Entry: 1, CompletedAt: engine.now().Add(-classify.NullMergeableTellAfter - time.Minute),
 				HandoffCommit: tc.head, HandoffRecord: "review-held", HandoffVersion: 1, Decision: &record.ReviewDecision{
 					DeferredStuck: &record.DeferredReviewStuck{Repo: "sjawhar/legion", Number: tc.number, Head: tc.head, HandoffRecord: "review-held", HandoffVersion: 1}}})
+			// Each expiry runs as the entry sweep's fact runs it (factTx): it hands the core its event
+			// in the fact's transaction (corerun.Runner.ApplyIn), which needs its commit scope.
 			expire := func() {
 				t.Helper()
-				if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-					return engine.expireDeferredReviews(t.Context(), tx)
-				}); err != nil {
-					t.Fatalf("expireDeferredReviews: %v", err)
-				}
+				factTx(t, pool, engine, engine.expireDeferredReviews)
 			}
 			due := func() bool {
 				t.Helper()

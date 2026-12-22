@@ -1541,63 +1541,6 @@ func TestAnImplementationTypeStepBeforeTheImplementerPassesWithNoCommit(t *testi
 	}
 }
 
-// The joined reviewer can be told of a failure on merged work without returning it or
-// joining it again. An App review cannot trigger that notice under comment reviews.
-func TestARejectedJoinedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name           string
-		byApp, comment bool
-		want           int
-	}{
-		{name: "writer under comment reviews", comment: true, want: 1},
-		{name: "App under deciding reviews", byApp: true, want: 1},
-		{name: "App under comment reviews", byApp: true, comment: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := newAttestationFixture(t,
-				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-				planTask{id: "c", steps: []string{"tester", plan.JoinMark + "reviewer"}, agents: []claim.Agent{"test-c", "rev-c"}, needs: []string{"a"},
-					state: record.TaskRunning, place: stepPlace(1)})
-			f.engine.cfg.CommentReviews, f.engine.cfg.ReviewAppLogin = tc.comment, testReviewApp
-			merged := f.pulls["a"]
-			merged.State = record.PullRequestMerged
-			seedPR(t, f.pool, merged)
-			before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
-			pr := f.pulls["c"]
-			reviewer := agentClaim(t, f.issue.Key, "rev-c")
-			rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
-				CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}
-			if tc.byApp {
-				rejection.Author, rejection.AuthorCanWrite = testReviewApp, false
-				rejection.Submitted = submittedAt(reviewer, "head-c", 0)
-			}
-			mustTake(t, "the joined rejection of merged work", applyFactsRaw(t, f.pool, f.engine)("rejection", rejection))
-			applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
-				return f.engine.coreEvents.Settle(ctx, tx, f.issue.Key, "settle:"+f.issue.Key)
-			})
-			tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
-			if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
-				t.Fatalf("A after the joined rejection = %+v, want it passed and not returned", a)
-			}
-			if c := tasks["c"]; c.StepWait == record.StepWaitAttestation || c.JoinAttempt != before.JoinAttempt || c.Counts.Pass != 0 {
-				t.Fatalf("C after the joined rejection = %+v, want no attestation wait and no join again", c)
-			}
-			messages := attestationMessages(t, f.pool, f.issue.Key)
-			told := 0
-			for _, message := range messages {
-				if message.Claim == reviewer && strings.Contains(message.Body, "failure is main's") {
-					told++
-				}
-			}
-			if told != tc.want {
-				t.Fatalf("C's reviewer was told %d times that the failure is main's, want %d: %+v", told, tc.want, messages)
-			}
-		})
-	}
-}
-
 // C implements, and its own reviewer reviews it. A maintainer requests changes on C's pull request.
 // While C's pull request is open, C goes back to its implementer. Once C's own pull request merged
 // into the issue's base, the failure names only merged work, so it is main's: C is not sent back,

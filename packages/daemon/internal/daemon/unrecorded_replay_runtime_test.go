@@ -209,10 +209,16 @@ func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
 				t.Fatalf("after the queued read #86 recorded %v with %d kept facts, want it recorded with none", r.recorded86(), keptOf(t, pool, 86))
 			}
 			// The boot itself ends CAPTURE-1's round on this fixture (its reviewer completed), with or
-			// without a kept review, so the reviews are read off #86's row: the newest deciding one
-			// applied.
-			if _, pr := capturePhase(t, pool); pr == nil || pr.ReviewSeen.ID != next-1 {
-				t.Fatalf("#86 after the queued read = %+v, want its newest applied review %d", pr, next-1)
+			// without a kept review, so each review kept for #86 that the read applies stands in no
+			// review round: the workflow core applies it, and #86's row records nothing of it
+			// (INFRA-3570 S3: a review outside a standing round does nothing).
+			for id := int64(601); id < next; id++ {
+				if !coreReviewApplied(t, pool, "CAPTURE-1", "acme/widgets", 86, id) {
+					t.Fatalf("the workflow core applied no review %d of #86 after the queued read, want every review kept for #86 applied", id)
+				}
+			}
+			if _, pr := capturePhase(t, pool); pr == nil || pr.ReviewSeen.ID != 0 || !pr.ReviewSeen.SubmittedAt.IsZero() {
+				t.Fatalf("#86 after the queued read = %+v, want it recorded with no review seen: its reviews came after the boot ended the round", pr)
 			}
 			if tc.everyRead {
 				if _, err := intake.ApplyFact(context.Background(), r.w.pool, "outbox", "link-read:CAPTURE-1:87:queued", bootLinkRead(87, "contrib/widgets-87"), r.w.handlers...); err != nil {

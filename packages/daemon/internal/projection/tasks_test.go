@@ -12,6 +12,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -19,7 +21,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
+
+// workflowCoreJudge is the workflow core's judge of the review rounds records holds, as the daemon
+// hands it to the state (workflow.Engine.RoundsWaitOnMergeState, over the core a test's engine
+// builds, workflowtest.Core).
+func workflowCoreJudge(records record.Store) RoundJudge {
+	return workflow.New(records, workflow.Config{Project: "LEGION"}, nil, workflowtest.Core)
+}
 
 func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, generation uint64, task string) record.TaskID {
 	t.Helper()
@@ -114,7 +125,7 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 	var state api.State
 	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
 		var err error
-		state, err = Project(ctx, Inputs{Tx: tx, Store: records, Project: "LEGION", Now: now.Add(time.Hour)})
+		state, err = Project(ctx, Inputs{Tx: tx, Store: records, Project: "LEGION", Now: now.Add(time.Hour), Rounds: workflowCoreJudge(records)})
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -378,7 +389,7 @@ func TestAnIssueOfOneTaskServesItsTasksMergeWait(t *testing.T) {
 			if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
 				requireRankedAndRunOwned(t, tx, records, tc.key, "a")
 				var err error
-				state, err = Project(ctx, Inputs{Tx: tx, Store: records, Project: "LEGION", Now: now.Add(time.Hour)})
+				state, err = Project(ctx, Inputs{Tx: tx, Store: records, Project: "LEGION", Now: now.Add(time.Hour), Rounds: workflowCoreJudge(records)})
 				return err
 			}); err != nil {
 				t.Fatal(err)
@@ -427,7 +438,7 @@ func TestAnIssueOfSeveralTasksServesItsMergingTasksMergeWait(t *testing.T) {
 	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
 		requireRankedAndRunOwned(t, tx, records, key, "m")
 		var err error
-		state, err = Project(ctx, Inputs{Tx: tx, Store: records, Project: "LEGION", Now: now.Add(time.Hour)})
+		state, err = Project(ctx, Inputs{Tx: tx, Store: records, Project: "LEGION", Now: now.Add(time.Hour), Rounds: workflowCoreJudge(records)})
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -678,87 +689,73 @@ func TestARunOfAnEarlierGenerationCountsNoTaskOfThePlanInForce(t *testing.T) {
 	}
 }
 
-func TestMergeWaitForJoinedReviewAtTesting(t *testing.T) {
-	reviewer := record.PhaseRow{Decision: &record.ReviewDecision{State: "approved", Head: "h1"}}
-	pr := &record.PullRequest{HeadSHA: "h1", State: record.PullRequestOpen, MergeState: record.MergeStateBehind}
-	for _, tc := range []struct {
-		name  string
-		issue record.Issue
-		want  bool
-	}{
-		{"joined reviewer", record.Issue{Phase: phase.Testing, JoinedReviewTasks: []string{"a"}}, true},
-		{"testing without joined reviewer", record.Issue{Phase: phase.Testing}, false},
-		{"ordinary review", record.Issue{Phase: phase.Reviewing}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := mergeWaitView(tc.issue, reviewer, pr)
-			if (got != nil) != tc.want {
-				t.Fatalf("mergeWaitView = %+v, want present %t", got, tc.want)
-			}
-		})
-	}
+// countedStates is the workflow core's runner with each load of an issue's state counted
+// (workflowcore.EventsRunner.StateIn), by issue.
+type countedStates struct {
+	workflowcore.EventsRunner
+	loads map[string]int
 }
 
-func TestTaskMergeWaitUsesOnlyItsOwnJoinedReview(t *testing.T) {
+func (c countedStates) StateIn(ctx context.Context, tx pgx.Tx, subject string, e composed.WorkflowEvent) (composed.WorkflowState, error) {
+	c.loads[subject]++
+	return c.EventsRunner.StateIn(ctx, tx, subject, e)
+}
+
+// The state judges every review round of an issue on one load of the issue's state as the workflow
+// core holds it. LEGION-404's tasks b and c each stand at their reviewer's step, each approved at
+// the head of its own pull request, which GitHub holds blocked with nothing of its mergeability
+// read: both rounds wait on GitHub, and both task views serve the wait. The state loads the issue's
+// core state once for the two, not once for each task: the load reads every task of the plan, so a
+// load per task costs the state build reads in the square of the tasks.
+func TestTheStateJudgesAnIssuesRoundsOnOneLoadOfItsState(t *testing.T) {
 	t.Parallel()
-	const key = "LEGION-701"
+	const key = "LEGION-404"
 	ctx := t.Context()
-	st := testpg.CloneStore(t, "legion_projection_join")
+	st := testpg.CloneStore(t, "legion_projection_test")
 	records := record.NewStore()
-	now := time.Now().UTC()
-	issue := record.Issue{Key: key, Tree: key, Project: "LEGION", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
-		Generation: 1, Phase: phase.Testing, JoinedReviewTasks: []string{"a"}}
-	tasks := []record.PlanTask{
-		{Issue: key, Generation: 1, PlanVersion: 1, Task: "a", BlockText: "Work a", State: record.TaskRunning, Place: stepAt(1)},
-		{Issue: key, Generation: 1, PlanVersion: 1, Task: "b", BlockText: "Work b", State: record.TaskRunning, Place: stepAt(1)},
-	}
-	var runs []record.Run
-	var rows []record.PhaseRow
-	err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
-		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
-			return err
+	now := time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC)
+	heads := map[string]string{"b": "hb", "c": "hc"}
+	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+		issue := taskIssue(key, key, 1)
+		mustTaskWrite(t, recordtest.WriteIssue(ctx, tx, records, issue))
+		putTaskPlan(t, tx, records, issue, now, []claim.Role{claim.RoleImplementer, claim.RoleReviewer},
+			record.PlanTask{Task: "b", State: record.TaskRunning, Place: stepAt(2)},
+			record.PlanTask{Task: "c", State: record.TaskRunning, Place: stepAt(2)},
+			record.PlanTask{Task: "m", State: record.TaskWaiting, Needs: []string{"b", "c"}, Merges: true})
+		for i, task := range []string{"b", "c"} {
+			branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, task))
+			mustTaskWrite(t, err)
+			mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branch, "main", 42+i, heads[task], record.MergeStateBlocked)))
+			token := claim.Token("legion-legion-legion-404-reviewer-" + task)
+			mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: token,
+				Decision: &record.ReviewDecision{State: "approved", Body: "ship it", Head: heads[task]}, StepTask: task, StepPlace: 2, Entry: int64(i + 1)}))
+			startStepRun(t, tx, records, key, 1, task, 2, token, int64(i+1), now)
 		}
-		var steps []record.PlanStep
-		for _, task := range tasks {
-			steps = append(steps,
-				record.PlanStep{Issue: key, Generation: 1, Task: task.Task, Position: 1, Role: "tester", Type: plan.TypeTesting, Agent: claim.Agent("tester-" + task.Task)},
-				record.PlanStep{Issue: key, Generation: 1, Task: task.Task, Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: claim.Agent("reviewer-" + task.Task), Together: task.Task == "a"})
-		}
-		if err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-701", Source: record.PlanSourceOwner, GivenAt: now}, tasks, steps); err != nil {
-			return err
-		}
-		for _, task := range tasks {
-			run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, task.Task), stepAt(2), record.RunStart{
-				Claim: claim.Token("legion-legion-legion-701-reviewer-" + task.Task), StartedAt: now,
-				Entry: record.RunEntry{Entry: 1},
-				Record: func(record.StepRef) record.StepRecord {
-					return record.StepRecord{Task: task.Task, Step: 2, Kind: record.PlaceStep, Role: "reviewer", Generation: 1, StartedAt: &now}
-				},
-			})
-			if err != nil {
-				return err
-			}
-			if task.Task == "b" {
-				run, _, err = records.EndRun(ctx, tx, run.Ref, "")
-				if err != nil {
-					return err
-				}
-			}
-			runs = append(runs, run)
-			rows = append(rows, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, StepTask: task.Task, StepPlace: 2,
-				Decision: &record.ReviewDecision{State: "approved", Head: "h1"}})
-		}
-		return nil
-	})
-	if err != nil {
+		_, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Implementing)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
-	pr := &record.PullRequest{Issue: key, HeadSHA: "h1", State: record.PullRequestOpen, MergeState: record.MergeStateBehind}
-	act := record.RunningStep{Phase: phase.Testing, Role: claim.RoleTester}
-	for i, want := range []bool{true, false} {
-		view := taskView(&issue, &tasks[i], act, pr, rows, runs, nil, "legion")
-		if (view.MergeWait != nil) != want {
-			t.Errorf("task %s merge wait = %+v, want present %t", tasks[i].Task, view.MergeWait, want)
+	loads := map[string]int{}
+	door := func(held record.Store, e *workflow.Engine) workflow.CoreEvents {
+		adapter := workflowcore.New(held, e)
+		return workflowcore.NewEvents(countedStates{EventsRunner: workflowcore.Runner(nil, adapter).WithClock(e), loads: loads}, adapter)
+	}
+	var state api.State
+	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+		var err error
+		state, err = Project(ctx, Inputs{Tx: tx, Store: records, Project: "LEGION", Now: now.Add(time.Hour),
+			Rounds: workflow.New(records, workflow.Config{Project: "LEGION"}, nil, door)})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range state.Issues[key].Tasks {
+		if head, reviewing := heads[view.ID]; reviewing && (view.MergeWait == nil || view.MergeWait.WaitsOn != head) {
+			t.Errorf("task %s serves the wait %+v, want one on %s: its round waits on GitHub, the premise of the case", view.ID, view.MergeWait, head)
 		}
+	}
+	if loads[key] != 1 {
+		t.Fatalf("the state loaded %s's core state %d times for its two waiting rounds, want once: a load per round reads every task again", key, loads[key])
 	}
 }

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -134,8 +136,10 @@ func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *test
 // phase. A CI settlement of a's head is told to a's tester, the implementer whose code it ran on and
 // the architect, each message naming a's pull request and head, and never to b's reviewer. A
 // person's request for changes on b's pull request returns b to its implementer's step and leaves
-// a testing. A request for changes on c's pull request is recorded on c's row and moves no task.
-// Each fact writes its own pull request's row and leaves the other two as they were.
+// a testing. A request for changes on c's pull request reaches the workflow core, which applies it;
+// c is done, so the review stands in no review round and records nothing on c's row (INFRA-3570 S3:
+// a review outside a standing round does nothing), and it moves no task. Each fact writes at most its
+// own pull request's row and leaves the other two as they were.
 //
 // Each of a and b runs a step of its own role: two tasks whose steps share a role share that
 // role's phases row, which is keyed by the issue and the role.
@@ -143,8 +147,10 @@ func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *test
 // The fault it catches is a fact of one task's pull request read as the issue's, or as another
 // task's (its control: the read of a pull request fact's task answers the issue's first running
 // task, a, so the request for changes on b's pull request is read at a's testing and returns
-// nothing), and a write keyed by the issue alone (its control, under which the other rows take
-// each fact's writes).
+// nothing), a write keyed by the issue alone (its control, under which the other rows take each
+// fact's writes), and a review of a done task's pull request recorded as the newest deciding review
+// it has seen (its control: roundEvent in internal/core/workflow/approval.go consuming a deciding
+// review where no round stands, as main's engine did, under which c's row has seen review 2).
 func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -193,15 +199,31 @@ func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 	done := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 46, ID: 2, State: "changes_requested", CommitID: "head-c",
 		Author: "a-writer", AuthorCanWrite: true, Body: "rename it too", SubmittedAt: time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)}
 	mustTake(t, "the request for changes on c's pull request", apply("c-changes", done))
+	if !reviewApplied(t, pool, root.Key, "sjawhar/legion", 46, done.ID) {
+		t.Fatalf("the workflow core applied no review %d of c's pull request sjawhar/legion#46, want it applied: a fact of a done task's pull request reaches the core", done.ID)
+	}
 	last := pullRequestsOf(t, pool, root.Key)
-	if got := last[46].ReviewSeen; got.ID != done.ID || !got.SubmittedAt.Equal(done.SubmittedAt) {
-		t.Fatalf("c's pull request has seen the review %+v, want review %d of %s: a fact of a done task's pull request is recorded", got, done.ID, done.SubmittedAt)
+	if got, was := last[46].ReviewSeen, reviewed[46].ReviewSeen; got.ID != was.ID || !got.SubmittedAt.Equal(was.SubmittedAt) {
+		t.Fatalf("c's pull request has seen the review %+v after the request for changes, want %+v as before: c is done, so the review stands in no review round and records nothing", got, was)
 	}
 	assertOtherRowsKept(t, "the request for changes on c's pull request", 46, reviewed, last)
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "c", record.TaskDone, stepPlace(1))
 	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(2))
+}
+
+// reviewApplied says whether the workflow core's runner applied, on issue, an event of GitHub's
+// review id of repo#number: whether it spent a key the review handler names it by (reviewEventKey).
+func reviewApplied(t *testing.T, pool *pgxpool.Pool, issue, repo string, number int, id int64) bool {
+	t.Helper()
+	prefix := fmt.Sprintf("pull_request:review:%s#%d:%d:", repo, number, id)
+	var applied bool
+	if err := pool.QueryRow(t.Context(), `select exists (select 1 from core_events where core = $1 and subject = $2 and left(key, length($3)) = $3)`,
+		workflowcore.Name, issue, prefix).Scan(&applied); err != nil {
+		t.Fatalf("read whether the workflow core applied review %d of %s#%d on %s: %v", id, repo, number, issue, err)
+	}
+	return applied
 }
 
 // assertOpen fails unless key stands short of done and out of status done: no fact closed it.

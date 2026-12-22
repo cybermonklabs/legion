@@ -49,7 +49,7 @@ func TestTheEngineEndRuleKeepsTheRerunsOpenRun(t *testing.T) {
 			reviewer := record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 4}
 			seedRunAt(t, pool, "LEGION-209", 3, reviewer, wakeTokenOf(t, "LEGION-209", claim.RoleReviewer), record.RunEntry{Entry: 2}, stepClock, true)
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().SetTaskReruns(t.Context(), tx, "LEGION-209", 3, defaultTask, c.reruns)
+				return record.NewStore().SetTaskReruns(t.Context(), tx, "LEGION-209", 3, defaultTask, c.reruns, "")
 			})
 			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				runs, err := factRunsOf(ctx)

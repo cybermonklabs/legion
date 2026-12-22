@@ -1894,9 +1894,10 @@ const DaemonAPIFirstFloor = 293
 //
 // 133: dispatch://INFRA-3027 -- the issue record of `GET /legion/v1/state` gains `mergeWait`, what
 // the issue's review round waits on from GitHub (api.MergeWaitView, which projection's
-// mergeWaitView builds for exactly the rounds classify.RoundWaitsOnMergeState names — the one rule
-// the engine reads to decide whether to ask GitHub about a round at all, so the object is on the
-// view for every round the daemon is reading for and for no other). Its fields are `waitsOn`, the
+// mergeWaitView builds for exactly the rounds one judge names — classify.RoundWaitsOnMergeState
+// then, the workflow core's RoundWaitsOnMergeState since INFRA-3570 — the one rule the engine reads
+// to decide whether to ask GitHub about a round at all, so the object is on the view for every
+// round the daemon is reading for and for no other). Its fields are `waitsOn`, the
 // head the round waits on, which is the pull request's current head and the head the reviewer's
 // approval stands on; `mergeState`, the merge state the record holds for that head in GitHub's own
 // lowercase spelling (`blocked`, `behind`, `dirty`, `draft`, `unknown`), absent when the record

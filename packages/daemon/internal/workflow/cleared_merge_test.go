@@ -67,8 +67,11 @@ func TestATreesReadmissionInItsLingerBringsBackNoClearedMerge(t *testing.T) {
 	own := intake.PullRequestLink{Repo: "sjawhar/legion", Number: 43}
 	holder := intake.PullRequestLink{Repo: deployLink.Repo, Number: 7000}
 	closed := intake.PullRequestLink{Repo: deployLink.Repo, Number: 7001}
+	// ownMerged is GitHub's merge of #43 at the head the record holds, the head its review approved:
+	// a merge at a head nobody reviewed waits at the merge for the review to pass again
+	// (TestAMergeThatFirstShowsNewWorkWaitsAtItsSavedRerun), which is no part of this test.
 	ownMerged := func(at time.Time) intake.PullRequestMerged {
-		return intake.PullRequestMerged{Repo: own.Repo, Number: own.Number, MergeSHA: "merge-43", HeadSHA: "head-" + child, MergedAt: at}
+		return intake.PullRequestMerged{Repo: own.Repo, Number: own.Number, MergeSHA: "merge-43", HeadSHA: retroHead(own.Number), MergedAt: at}
 	}
 	// running is the rig with the member in merging, at 10 minutes, and its links, each read open
 	// on a branch of its own but the member's own #43, which the record holds already.
@@ -138,7 +141,7 @@ func TestATreesReadmissionInItsLingerBringsBackNoClearedMerge(t *testing.T) {
 
 		readmitted(t, r)
 		ownRead := linkRead(child, own.Repo, own.Number, record.PullRequestMerged, "legion/"+child)
-		ownRead.HeadSHA, ownRead.MergeSHA, ownRead.MergedAt, ownRead.UpdatedAt = "head-"+child, "merge-43", mergedOwn, mergedOwn.Add(time.Minute)
+		ownRead.HeadSHA, ownRead.MergeSHA, ownRead.MergedAt, ownRead.UpdatedAt = retroHead(own.Number), "merge-43", mergedOwn, mergedOwn.Add(time.Minute)
 		cleared(t, r, ownRead, mergedDeployRead(child, mergedDeploy, mergedDeploy.Add(time.Minute)))
 
 		r.at(time.Hour)

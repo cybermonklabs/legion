@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+    `POST /legion/v1/reviews/submit` refuses `409 REVIEW_RERUN_ENTRY_NOT_SERVED` when the claim's
+    step runs again at its task's merge and the claim serves another entry than that rerun's: no
+    task of the rerun was delivered to it, or a task of another entry was. Nothing is recorded or
+    posted. The workflow core takes a review from the app as the decision of a rerun only when the
+    review names the entry of the rerun's own run: not when it names no entry, and not when it names
+    the run before the rerun while the rerun's start waits for its agent or a later entry is owed.
+time: 2026-12-21T19:35:44Z
+custom:
+    Issue: INFRA-3570

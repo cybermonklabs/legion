@@ -92,11 +92,16 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 			t.Errorf("the synchronize of #42 asked the merge-state reads %v; want %v, the read of #42 alone: the fact names its pull request's number", *asked, want)
 		}
 
+		// The push reaches both pull requests (b2), and asks a read for each the workflow core's
+		// round owes one for (RoundReadOwed): #42, the task's own, whose approval stands. #43 is
+		// another open pull request on the task's branch that the issue does not link: no round
+		// reviews it (the core's round holds the task's own pull request and its links), so GitHub's
+		// answer about it can end no round, and no read of it is owed.
 		pool, engine, asked = rig(t)
 		mustSpend(t, "the push of the branch", applyFacts(t, pool, engine)("push", intake.Push{
 			Repo: "sjawhar/legion", Branch: sharedBranch, Before: headEarlier, After: headOne, Pusher: "a-writer", Sender: "a-writer"}))
-		if want := []string{"sjawhar/legion#42", "sjawhar/legion#43"}; !slices.Equal(*asked, want) {
-			t.Errorf("the push of %s asked the merge-state reads %v; want each of %v, its two open pull requests, #42 and #43: a push names a branch and no number",
+		if want := []string{"sjawhar/legion#42"}; !slices.Equal(*asked, want) {
+			t.Errorf("the push of %s asked the merge-state reads %v; want %v, the read of the round's own #42 alone: #43 is on the branch but in no round",
 				sharedBranch, *asked, want)
 		}
 	})

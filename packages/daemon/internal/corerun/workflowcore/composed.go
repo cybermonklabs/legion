@@ -69,11 +69,8 @@ func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject st
 		return 0, fmt.Errorf("read the project obligation table: %w", err)
 	}
 	if !held {
-		prefix := "point:" + project + ":"
-		if _, err := tx.Exec(ctx, `insert into core_obligation_tables (core, project, state)
-			select $1, $2, jsonb_build_object('Table', jsonb_build_object('LastEffect', coalesce(max(substr(key, length($3) + 1)::bigint), 0)))
-			from core_events where core = $1 and left(key, length($3)) = $3 and substr(key, length($3) + 1) ~ '^[0-9]+$'
-			on conflict (core, project) do nothing`, Name, project, prefix); err != nil {
+		if _, err := tx.Exec(ctx, `insert into core_obligation_tables (core, project, state) values ($1, $3, (`+freshTableState+`))
+			on conflict (core, project) do nothing`, Name, pointKeys(project), project); err != nil {
 			return 0, fmt.Errorf("create the project obligation table: %w", err)
 		}
 	}
@@ -82,6 +79,18 @@ func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject st
 		return 0, fmt.Errorf("lock the project obligation table: %w", err)
 	}
 	return now, nil
+}
+
+// freshTableState selects the state of a project's obligation table before its first apply
+// (LockComposition), $1 the core and $2 the prefix of the project's point keys (pointKeys): an empty
+// table whose LastEffect is the highest point id the runner spent for the project, 0 for none.
+const freshTableState = `select jsonb_build_object('Table', jsonb_build_object('LastEffect', coalesce(max(substr(key, length($2) + 1)::bigint), 0)))
+	from core_events where core = $1 and left(key, length($2)) = $2 and substr(key, length($2) + 1) ~ '^[0-9]+$'`
+
+// pointKeys is the prefix of the key of each point of project the runner applies
+// (corerun.Runner.DeliverPoint): point:<project>:.
+func pointKeys(project string) string {
+	return "point:" + project + ":"
 }
 
 // At gives the composed step the event at runner time at, and answers the source time the event
@@ -411,10 +420,18 @@ func (c composedCore) startErrorOf(ctx context.Context, tx pgx.Tx, project strin
 	return issue, text, found, nil
 }
 
+// readProject is the composed state of project, its obligation table. A project no apply has locked
+// yet holds no table (LockComposition creates it), and reads as the table that lock would create
+// (freshTableState): a read of the state that applies nothing (corerun.Runner.StateIn, which the
+// engine's retry of a stuck round reads its reason through) takes no lock and writes nothing.
 func (c composedCore) readProject(ctx context.Context, tx pgx.Tx, project string) (composed.WorkflowState, error) {
 	var body []byte
-	if err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, project).Scan(&body); err != nil {
-		return composed.WorkflowState{}, err
+	err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, project).Scan(&body)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = tx.QueryRow(ctx, freshTableState, Name, pointKeys(project)).Scan(&body)
+	}
+	if err != nil {
+		return composed.WorkflowState{}, fmt.Errorf("read the obligation table of %s: %w", project, err)
 	}
 	state, err := decodeProjectState(body)
 	if err != nil {
