@@ -22,7 +22,9 @@ import {
   changing,
   commit,
   controlRows,
+  type Duplicate,
   driverLine,
+  type Extra,
   firstGeneration,
   jobFiles,
   judging,
@@ -36,6 +38,7 @@ import {
   run,
   type Shard,
   type Status,
+  type StubRecord,
   sealKey,
   stubs,
 } from "./structural-witness-job-rig";
@@ -435,10 +438,12 @@ test("a run of every row could not run where a row of the merge base has no row 
 });
 
 // A merge-base row of class `recorded only` asserts nothing, so it passes whatever main did: a run
-// of every row judges it by the losses of its witness record's judgement.
+// of every row judges it by its witness record: the judgement's lost, duplicated and extra, and the
+// order of the words of its case on each surface both records hold.
 
 const recordedOnly = (title: string) => `${title} [main: recorded only]`;
 const [firstRow, secondRow] = rows(100, 2) as [string, string];
+const words = ["Intro", "CHARLIE", "DELTA"];
 const roomCharlie: Loss = {
   surface: "room:a",
   process: "a",
@@ -458,19 +463,32 @@ const storedStrong: Loss = {
   what: "strong of DELTA",
   detail: "the surface holds no DELTA",
 };
+const storedTwice: Duplicate = {
+  surface: "stored",
+  kind: "word",
+  text: "CHARLIE",
+  of: "CHARLIE",
+  within: "CHARLIE",
+};
+const storedAlpha: Extra = {
+  surface: "stored",
+  kind: "deleted word",
+  text: "ALPHA",
+  within: "ALPHA",
+};
 
 /** `bothSides`, with the merge base's one-process rows classed `recorded only` as its run names
  *  them and the records `base` gives, by the row's own title, and the head's one-process shard
  *  changed by `head`. */
 function recordedOnlyRun(
-  base: Readonly<Record<string, readonly Loss[] | null>>,
+  base: Readonly<Record<string, StubRecord | null>>,
   head: Partial<Shard>
 ): Shard[] {
   return bothSides().map((shard) => {
     if (shard.processes !== 1) return shard;
     if (shard.side === "head") return { ...shard, ...head };
     const named = shard.ran.map(recordedOnly);
-    const records = Object.entries(base).map(([title, lost]) => [recordedOnly(title), lost]);
+    const records = Object.entries(base).map(([title, record]) => [recordedOnly(title), record]);
     return {
       ...shard,
       listed: named,
@@ -481,19 +499,32 @@ function recordedOnlyRun(
   });
 }
 
-test("a run of every row lists no recorded-only row of the merge base whose head loses what its record loses, or less, failed or passed", () => {
+test("a run of every row lists no recorded-only row of the merge base whose head's record holds no more than its record, in the same order, failed or passed", () => {
   const result = judge(
     scratch("all-rows-recorded-same"),
     recordedOnlyRun(
-      { [firstRow]: [roomCharlie, storedStrong], [secondRow]: [roomCharlie, storedStrong] },
+      {
+        [firstRow]: {
+          lost: [roomCharlie, storedStrong],
+          duplicated: [storedTwice],
+          words,
+          stored: ["Intro CHARLIE DELTA"],
+        },
+        [secondRow]: { lost: [roomCharlie, storedCharlie], words, stored: ["Intro DELTA"] },
+      },
       {
         failed: [firstRow],
         records: {
-          [firstRow]: [
-            { ...storedStrong, detail: "the surface holds DELTA without strong over all of it" },
-            roomCharlie,
-          ],
-          [secondRow]: [roomCharlie],
+          [firstRow]: {
+            lost: [
+              { ...storedStrong, detail: "the surface holds DELTA without strong over all of it" },
+              roomCharlie,
+            ],
+            duplicated: [{ ...storedTwice, within: "CHARLIEDELTA" }],
+            words,
+            stored: ["Intro", "CHARLIE DELTA"],
+          },
+          [secondRow]: { lost: [roomCharlie], words, stored: ["Intro CHARLIE DELTA"] },
         },
       }
     ),
@@ -509,7 +540,7 @@ test("a run of every row lists no recorded-only row of the merge base whose head
 test("a run of every row could not run where a recorded-only row of the merge base recorded no judgement, and lists it", () => {
   const result = judge(
     scratch("all-rows-recorded-unjudged"),
-    recordedOnlyRun({ [firstRow]: null }, { records: { [firstRow]: [], [secondRow]: [] } }),
+    recordedOnlyRun({ [firstRow]: null }, { records: { [firstRow]: {}, [secondRow]: {} } }),
     { rows: "all" }
   );
   const titles = [firstRow, secondRow].map(
@@ -533,7 +564,7 @@ test("a run of every row lists a head row with no judgement against a recorded-o
   const result = judge(
     scratch("all-rows-recorded-head-unjudged"),
     recordedOnlyRun(
-      { [firstRow]: [roomCharlie], [secondRow]: [roomCharlie] },
+      { [firstRow]: { lost: [roomCharlie] }, [secondRow]: { lost: [roomCharlie] } },
       { failed: [firstRow], records: { [firstRow]: null } }
     ),
     { rows: "all" }
@@ -542,7 +573,13 @@ test("a run of every row lists a head row with no judgement against a recorded-o
     `  regression: 1 process(es): ${firstTitle} is recorded only at the merge base and unexpected at the head, whose record holds no judgement`
   );
   expect(result.summary.regressions).toEqual([
-    { processes: 1, title: firstTitle, head: "unexpected", class: "recorded only", lost: null },
+    {
+      processes: 1,
+      title: firstTitle,
+      head: "unexpected",
+      class: "recorded only",
+      judgement: null,
+    },
   ]);
   expect(result.out).toContain(
     `  unjudged row: 1 process(es): ${secondTitle} is expected at the head, whose record holds no judgement, and recorded only at the merge base`
@@ -556,10 +593,13 @@ test("a run of every row lists a recorded-only row of the merge base where the h
   const result = judge(
     scratch("all-rows-recorded-more"),
     recordedOnlyRun(
-      { [firstRow]: [roomCharlie], [secondRow]: [roomCharlie] },
+      { [firstRow]: { lost: [roomCharlie] }, [secondRow]: { lost: [roomCharlie] } },
       {
         failed: [secondRow],
-        records: { [firstRow]: [roomCharlie, storedCharlie], [secondRow]: [storedCharlie] },
+        records: {
+          [firstRow]: { lost: [roomCharlie, storedCharlie] },
+          [secondRow]: { lost: [storedCharlie] },
+        },
       }
     ),
     { rows: "all" }
@@ -569,7 +609,7 @@ test("a run of every row lists a recorded-only row of the merge base where the h
     [secondTitle, "unexpected"],
   ]) {
     expect(result.out).toContain(
-      `  regression: 1 process(es): ${title} is recorded only at the merge base and ${head} at the head, which loses what the record of the merge base does not: stored: word CHARLIE`
+      `  regression: 1 process(es): ${title} is recorded only at the merge base and ${head} at the head, unlike the record of the merge base: it loses stored: word CHARLIE`
     );
   }
   expect(result.out).toContain("  regressions: 2");
@@ -579,6 +619,94 @@ test("a run of every row lists a recorded-only row of the merge base where the h
     { processes: 1, title: secondTitle, head: "unexpected", class: "recorded only", lost },
   ]);
   expect(result.summary.verdict).toBe("fail");
+  expect(result.code).toBe(1);
+});
+
+test("a run of every row lists a recorded-only row of the merge base where the head doubles or keeps anything its record does not, passed or failed", () => {
+  const result = judge(
+    scratch("all-rows-recorded-doubles"),
+    recordedOnlyRun(
+      { [firstRow]: { lost: [roomCharlie] }, [secondRow]: { lost: [roomCharlie] } },
+      {
+        failed: [secondRow],
+        records: {
+          [firstRow]: { lost: [roomCharlie], duplicated: [storedTwice] },
+          [secondRow]: { lost: [roomCharlie], extra: [storedAlpha] },
+        },
+      }
+    ),
+    { rows: "all" }
+  );
+  const differs = "is recorded only at the merge base and";
+  expect(result.out).toContain(
+    `  regression: 1 process(es): ${firstTitle} ${differs} expected at the head, unlike the record of the merge base: it doubles stored: word CHARLIE`
+  );
+  expect(result.out).toContain(
+    `  regression: 1 process(es): ${secondTitle} ${differs} unexpected at the head, unlike the record of the merge base: it keeps stored: deleted word ALPHA`
+  );
+  expect(result.summary.regressions).toEqual([
+    {
+      processes: 1,
+      title: firstTitle,
+      head: "expected",
+      class: "recorded only",
+      duplicated: [{ surface: "stored", kind: "word", text: "CHARLIE" }],
+    },
+    {
+      processes: 1,
+      title: secondTitle,
+      head: "unexpected",
+      class: "recorded only",
+      extra: [{ surface: "stored", kind: "deleted word", text: "ALPHA" }],
+    },
+  ]);
+  expect(result.code).toBe(1);
+});
+
+test("a run of every row lists a recorded-only row of the merge base where a surface both records hold holds the words of its case in another order, passed or failed", () => {
+  const ordered = {
+    words,
+    stored: ["Intro", "CHARLIE", "DELTA"],
+    live: "Intro\n\nCHARLIE **DELTA**\n",
+  };
+  const result = judge(
+    scratch("all-rows-recorded-order"),
+    recordedOnlyRun(
+      { [firstRow]: ordered, [secondRow]: ordered },
+      {
+        failed: [secondRow],
+        records: {
+          [firstRow]: { ...ordered, stored: ["Intro", "DELTA", "CHARLIE"] },
+          [secondRow]: { ...ordered, live: "Intro\n\n**DELTA** CHARLIE\n" },
+        },
+      }
+    ),
+    { rows: "all" }
+  );
+  const differs = "is recorded only at the merge base and";
+  expect(result.out).toContain(
+    `  regression: 1 process(es): ${firstTitle} ${differs} expected at the head, unlike the record of the merge base: it orders stored as Intro DELTA CHARLIE, not Intro CHARLIE DELTA`
+  );
+  expect(result.out).toContain(
+    `  regression: 1 process(es): ${secondTitle} ${differs} unexpected at the head, unlike the record of the merge base: it orders live:a as Intro DELTA CHARLIE, not Intro CHARLIE DELTA`
+  );
+  const swapped = { head: ["Intro", "DELTA", "CHARLIE"], base: ["Intro", "CHARLIE", "DELTA"] };
+  expect(result.summary.regressions).toEqual([
+    {
+      processes: 1,
+      title: firstTitle,
+      head: "expected",
+      class: "recorded only",
+      order: [{ surface: "stored", ...swapped }],
+    },
+    {
+      processes: 1,
+      title: secondTitle,
+      head: "unexpected",
+      class: "recorded only",
+      order: [{ surface: "live:a", ...swapped }],
+    },
+  ]);
   expect(result.code).toBe(1);
 });
 

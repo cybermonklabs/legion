@@ -74,14 +74,23 @@
 # <processes> process(es): <title> is <status> at the merge base, and the head has no row of that
 # title`, then `  unmatched rows: <count>`, recorded in summary.json as unmatched, and makes the
 # run one that could not run. A row the merge base classes `recorded only` asserts nothing there,
-# so it passes whatever main did, and the driver judges it by the losses its witness record's
-# judgement names instead (the one record in the row's output directory, which the row's last
-# result attaches), a loss being its surface, kind and what, counted. The head's row is then a
-# regression where its judgement loses anything the merge base's does not, whatever either row's
-# status, printed as `  regression: <processes> process(es): <title> is recorded only at the merge
-# base and <status> at the head, which loses what the record of the merge base does not:
-# <surface>: <kind> <what>, ...` and recorded with its class and those losses (lost); where the
-# head's record holds no judgement, it is a regression only where it failed, with lost null. A
+# so it passes whatever main did, and the driver judges it by its witness record instead (the one
+# record in the row's output directory, which the row's last result attaches). The head's row is
+# then a regression, whatever either row's status, where its judgement loses, doubles or keeps
+# anything the merge base's does not: each of the judgement's lists, lost, duplicated and extra,
+# is compared by what names an entry (a loss's surface, kind and what; a duplicate's or an extra's
+# surface, kind and text), counted. It is a regression too where a surface both records hold a
+# text of holds the words of the case in another order, over the words both texts hold: the merged
+# tree (merged), the final stored state (stored), each process's live Markdown and newest version
+# (live:<p>, version:<p>), each writer's page (page:<w>) and reloaded page (reloaded:<w>), and
+# each process's fresh reader (reader:<p>); the words are the fixture's and those the judgement
+# expects, each in the order a text first holds it as a word of its own. Such a regression is
+# printed as `  regression: <processes> process(es): <title> is recorded only at the merge base
+# and <status> at the head, unlike the record of the merge base: it loses <surface>: <kind>
+# <what>, ...; it doubles ...; it keeps ...; it orders <surface> as <words>, not <words>`, naming
+# only what differs, and recorded with its class and each list that differs (lost, duplicated,
+# extra, order, each order with its surface and both sides' words); where the head's record holds
+# no judgement, it is a regression only where it failed, recorded with judgement null. A
 # merge-base row of that class whose record holds no judgement, and a head row that passed with
 # none opposite one whose record holds one, cannot be judged: each is printed as `  unjudged row:
 # <processes> process(es): <title> is <status> at the merge base, whose record holds no
@@ -331,8 +340,9 @@
 #
 #   0  every control passed and skipped nothing in every Job, every row passed in every Job (where
 #      --rows all, every row that passed at the merge base passed at the head, every row of the
-#      head lost nothing that the record of a merge-base row of class recorded only did not, and
-#      every row of the merge base matched one of the head and, where of that class, recorded a
+#      head lost, doubled and kept nothing that the record of a merge-base row of class recorded
+#      only did not, nor held its words in another order on a surface both records hold, and every
+#      row of the merge base matched one of the head and, where of that class, recorded a
 #      judgement) and
 #      none skipped but, on the base side, exactly the report rows its listing holds, every Job kept
 #      its witness records, every shard's record is the commit and script this driver named, the
@@ -346,8 +356,9 @@
 #      another commit or script than this driver's, or a file of its checkout that it ran differs
 #      from its blob at the commit; where --rows all, a row that fails fails the run only where it
 #      passed at the merge base, other than one the merge base classes recorded only, which fails
-#      it where its judgement loses what the merge base's record does not, failed or passed, or
-#      where it failed with no judgement; and a report of the rows that holds an error outside its
+#      it where its judgement loses, doubles or keeps what the merge base's record does not, or a
+#      surface both records hold holds its words in another order, failed or passed, or where it
+#      failed with no judgement; and a report of the rows that holds an error outside its
 #      rows fails it too. A controls or rows report that ran no test and holds an error
 #      is never one: it says the harness did not start, which is a 2 or, where each of its errors
 #      is a wait that ran out, a 3.
@@ -2397,53 +2408,95 @@ done
 # it; a row of the merge base that matches no row of the head is unmatched, and the run, which then
 # cannot judge that row, could not run.
 # A merge-base row of class `recorded only` asserts nothing (resultFailures in expectations.ts), so
-# it passes whatever main did, and its status says nothing: it is judged by its witness record's
-# judgement instead. The head's row regresses where its judgement loses anything the merge base's
-# does not, a loss being its surface, kind and what, whatever either row's status; where the head's
-# record holds no judgement, it regresses only where it failed. A merge-base row whose record holds
-# no judgement, and a head row that passed with none opposite one that holds one, cannot be judged:
-# they are unjudged, and the run could not run.
+# it passes whatever main did, and its status says nothing: it is judged by its witness record
+# instead. The head's row regresses, whatever either row's status, where its judgement loses,
+# doubles or keeps anything the merge base's does not (the judgement's lost, duplicated and extra),
+# or where a surface both records hold holds the words of the case in another order. Where the
+# head's record holds no judgement, it regresses only where it failed. A merge-base row whose
+# record holds no judgement, and a head row that passed with none opposite one that holds one,
+# cannot be judged: they are unjudged, and the run could not run.
 
 # structural_witness_records_of <Job dir>: one line for each witness record the Job kept after its
-# rows, {dir, lost}: dir the record's directory under results/collect, which is its row's output
-# directory under packages/dispatch in the Job, and lost each loss its judgement names, as
-# {surface, kind, what}, or null where it holds no judgement. Each record is read by a jq of its
-# own, so one that cannot be read is absent alone.
-# shellcheck disable=SC2016 # $root is jq's own variable
-record_filter='{dir: (input_filename | ltrimstr($root + "/") | split("/") | .[:-1] | join("/")),
-  lost: (.judgement | if type == "object" then [(.lost // [])[] | {surface, kind, what}] else null end)}'
+# rows, {dir, judged, orders}. dir is the record's directory under results/collect, which is its
+# row's output directory under packages/dispatch in the Job. judged holds the judgement's lists,
+# each entry by what names it, its detail and the token it stands within left out: lost as
+# {surface, kind, what}, duplicated and extra as {surface, kind, text}; null where it holds no
+# judgement. orders holds, for each surface the record holds a text of, named as the judge names
+# it (rows.ts) and the merged tree as merged, the words of the case in the order the text first
+# holds each as a word of its own: the fixture's words, those a step deletes among them, and the
+# words the judgement expects, which add those a step types. A text block's text nodes are joined
+# with nothing between them, since a mark can split a word into two of them, and Markdown's
+# emphasis marks are dropped, since they can stand inside a word (**STRONG**TAIL). Each record is
+# read by a jq of its own, so one that cannot be read is absent alone.
+# shellcheck disable=SC2016 # $root, $words, $content, $word and $process are jq's own variables
+record_filter='
+  def flat: if .type == "text" then (.text // "")
+    elif ((.content // []) | length) == 0 then " "
+    else .content as $content
+      | $content | map(flat) | join(if any($content[]; .type == "text") then "" else " " end) end;
+  def order($words): reduce (scan("[A-Za-z0-9]+") | select(IN($words[]))) as $word
+    ([]; if any(.[]; . == $word) then . else . + [$word] end);
+  (((.fixture.words // []) + (.judgement.expected.words? // [])) | unique) as $words
+  | {dir: (input_filename | ltrimstr($root + "/") | split("/") | .[:-1] | join("/")),
+     judged: (.judgement | if type == "object" then
+         {lost: [(.lost // [])[] | {surface, kind, what}],
+          duplicated: [(.duplicated // [])[] | {surface, kind, text}],
+          extra: [(.extra // [])[] | {surface, kind, text}]}
+       else null end),
+     orders: (
+       (([{key: "merged", value: .merged.tree?}, {key: "stored", value: .stored.final.tree?}]
+         + [(.live.pages // {}) | to_entries[] | {key: "page:\(.key)", value: .value.tree?}]
+         + [(.reloaded.pages // {}) | to_entries[] | {key: "reloaded:\(.key)", value: .value.tree?}]
+         + [(.reloaded.readers // {}) | to_entries[] | {key: "reader:\(.key)", value: .value.tree?}])
+        | map(select(.value != null) | .value |= (flat | order($words))))
+       + [(.markdown // {}) | to_entries[] | .key as $process
+          | {key: "live:\($process)", value: .value.live.markdown?},
+            {key: "version:\($process)", value: .value.newest.markdown?}
+          | select(.value | type == "string") | .value |= (gsub("[*_~`]"; "") | order($words))]
+       | from_entries)}'
+# find's -exec would put each record's path in place of every {} of the filter, so the records are
+# read in a loop of their own.
 structural_witness_records_of() {
-  find "$1/results/collect" -name 'witness-*.json' -not -path '*/attachments/*' \
-    -exec jq -c --arg root "$1/results/collect" "$record_filter" {} \; 2> /dev/null || true
+  local record
+  while IFS= read -r -d '' record; do
+    jq -c --arg root "$1/results/collect" "$record_filter" "$record" 2> /dev/null || true
+  done < <(find "$1/results/collect" -name 'witness-*.json' -not -path '*/attachments/*' -print0 2> /dev/null)
 }
 # structural_witness_part_rows_of <Job dir> <1 where it kept its records>: one JSON array of the rows
-# of the Job's report of its rows, each {key, title, status, class, lost}: key the title without the
-# merge base's ` [main: <class>]`, and class that class, or null; lost the losses of the one record
-# in the row's output directory, which the row's last result attaches as its witness record, or null
-# where it attaches none, its directory holds no record or more than one, or the record holds no
-# judgement. The attachment's path is the record's in the Job, whose results keep the record under
-# results/collect by its path under packages/dispatch.
-# shellcheck disable=SC2016 # $records, $lost and $dir are jq's own variables
+# of the Job's report of its rows, each {key, title, status, class, judged, orders}: key the title
+# without the merge base's ` [main: <class>]`, and class that class, or null; judged and orders
+# those of the one record in the row's output directory (structural_witness_records_of), which the
+# row's last result attaches as its witness record, or null and {} where it attaches none or its
+# directory holds no record or more than one. The attachment's path is the record's in the Job,
+# whose results keep the record under results/collect by its path under packages/dispatch.
+# shellcheck disable=SC2016 # $records, $held, $dir and $record are jq's own variables
 part_rows_filter="$specs_filter"'
-  ($records | group_by(.dir) | map(select(length == 1) | {key: .[0].dir, value: .[0].lost}) | from_entries) as $lost
+  ($records | group_by(.dir) | map(select(length == 1) | {key: .[0].dir, value: .[0]}) | from_entries) as $held
   | [titles[]
      | ((.records | if length == 1 then .[0] | capture("/packages/dispatch/(?<dir>.+)/attachments/[^/]+$").dir else empty end) // null) as $dir
+     | (if $dir == null then null else $held[$dir] end) as $record
      | {key: (.title | sub(" \\[main: [^\\]]*\\]$"; "")), title, status: .statuses[0],
         class: ((.title | capture(" \\[main: (?<class>[^\\]]*)\\]$").class) // null),
-        lost: (if $dir == null then null else $lost[$dir] end)}]'
+        judged: $record.judged, orders: ($record.orders // {})}]'
 structural_witness_part_rows_of() {
   jq -c --slurpfile records <(if [ "$2" = 1 ]; then structural_witness_records_of "$1"; fi) \
     "$part_rows_filter" "$1/collect-report.json"
 }
 # structural_witness_rows_found_of <processes> <head rows> <base rows>: {regressions, unmatched,
 # unjudged} of a process count, from each side's rows, one array a Job as
-# structural_witness_part_rows_of writes it. Losses are counted, since a fixture can hold a word
-# twice and a surface lose it once or twice.
+# structural_witness_part_rows_of writes it. A list's entries are counted, since a fixture can hold
+# a word twice and a surface lose it once or twice. A surface's order is compared over the words
+# both its texts hold, so a word lost on one side, which lost names, is no change of order.
 # shellcheck disable=SC2016 # $processes, $head, $base and the rest are jq's own variables
 regressions_filter='
   def counted: group_by(.) | map({key: (.[0] | tojson), value: length}) | from_entries;
   def beyond($other): ($other | counted) as $known | counted | to_entries
     | map(select(.value > ($known[.key] // 0)) | .key | fromjson);
+  def misordered($other): . as $mine
+    | [keys[] as $surface | select($other[$surface] != null)
+       | $mine[$surface] as $at | $other[$surface] as $there
+       | select([$at[] | select(IN($there[]))] != [$there[] | select(IN($at[]))])
+       | {surface: $surface, head: $at, base: $there}];
   def keyed($parts): [$parts[][] | {key, value: .}] | from_entries;
   keyed($head) as $at_head
   | [keyed($base)[] | {base: ., head: $at_head[.key]}] as $pairs
@@ -2451,18 +2504,22 @@ regressions_filter='
        | if $b.class != "recorded only" then
            select($b.status == "expected" and $h.status != "expected")
            | {processes: $processes, title: $b.key, head: $h.status}
-         elif $b.lost == null then empty
-         elif $h.lost == null then
+         elif $b.judged == null then empty
+         elif $h.judged == null then
            select($h.status != "expected")
-           | {processes: $processes, title: $b.key, head: $h.status, class: $b.class, lost: null}
+           | {processes: $processes, title: $b.key, head: $h.status, class: $b.class, judgement: null}
          else
-           ($h.lost | beyond($b.lost)) as $more | select($more != [])
-           | {processes: $processes, title: $b.key, head: $h.status, class: $b.class, lost: $more}
+           {lost: ($h.judged.lost | beyond($b.judged.lost)),
+            duplicated: ($h.judged.duplicated | beyond($b.judged.duplicated)),
+            extra: ($h.judged.extra | beyond($b.judged.extra)),
+            order: ($h.orders | misordered($b.orders))}
+           | with_entries(select(.value != [])) | select(. != {})
+           | {processes: $processes, title: $b.key, head: $h.status, class: $b.class} + .
          end],
      unmatched: [$pairs[] | select(.head == null) | .base | {processes: $processes, title, base: .status}],
      unjudged: [$pairs[] | select(.head != null and .base.class == "recorded only")
-       | if .base.lost == null then .base | {processes: $processes, title, base: .status}
-         elif .head.lost == null and .head.status == "expected" then .head | {processes: $processes, title, head: .status}
+       | if .base.judged == null then .base | {processes: $processes, title, base: .status}
+         elif .head.judged == null and .head.status == "expected" then .head | {processes: $processes, title, head: .status}
          else empty end]}'
 structural_witness_rows_found_of() {
   jq -nc --argjson processes "$1" --slurpfile head "$2" --slurpfile base "$3" "$regressions_filter"
@@ -2504,14 +2561,20 @@ if [ "$row_selection" = all ] && [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ];
       <(for part in "${head_parts[@]}"; do structural_witness_part_rows_of "$out/jobs/$part" "${collected_part[$part]:-0}"; done) \
       <(for part in "${base_parts[@]}"; do structural_witness_part_rows_of "$out/jobs/$part" "${collected_part[$part]:-0}"; done))")
   done
-  # The lists, with each regression's losses, can outgrow one argument, so jq reads them as input.
+  # The lists, with what each regression's record differs in, can outgrow one argument, so jq reads
+  # them as input.
   regressions=$(printf '%s\n' "${found[@]}" | jq -sc 'map(.regressions[])')
   unmatched=$(printf '%s\n' "${found[@]}" | jq -sc 'map(.unmatched[])')
   unjudged=$(printf '%s\n' "${found[@]}" | jq -sc 'map(.unjudged[])')
   jq -r '.[] | "  regression: \(.processes) process(es): \(.title) "
     + (if .class == null then "passes at the merge base and is \(.head) at the head"
-       elif .lost == null then "is \(.class) at the merge base and \(.head) at the head, whose record holds no judgement"
-       else "is \(.class) at the merge base and \(.head) at the head, which loses what the record of the merge base does not: \(.lost | map("\(.surface): \(.kind) \(.what)") | join(", "))" end)' <<< "$regressions"
+       elif has("judgement") then "is \(.class) at the merge base and \(.head) at the head, whose record holds no judgement"
+       else "is \(.class) at the merge base and \(.head) at the head, unlike the record of the merge base: "
+         + ([(.lost | select(. != null) | "it loses \(map("\(.surface): \(.kind) \(.what)") | join(", "))"),
+             (.duplicated | select(. != null) | "it doubles \(map("\(.surface): \(.kind) \(.text)") | join(", "))"),
+             (.extra | select(. != null) | "it keeps \(map("\(.surface): \(.kind) \(.text)") | join(", "))"),
+             (.order | select(. != null) | "it orders \(map("\(.surface) as \(.head | join(" ")), not \(.base | join(" "))") | join(", "))")]
+            | join("; ")) end)' <<< "$regressions"
   echo "  regressions: $(jq length <<< "$regressions")"
   jq -r '.[] | "  unmatched row: \(.processes) process(es): \(.title) is \(.base) at the merge base, and the head has no row of that title"' <<< "$unmatched"
   echo "  unmatched rows: $(jq length <<< "$unmatched")"

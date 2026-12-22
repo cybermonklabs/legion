@@ -207,7 +207,8 @@ export const jobFiles = {
   builder: "packages/envoy/scripts/build-dispatch-build.sh",
 };
 
-/** A loss a witness record's judgement names (`Loss` in packages/dispatch/e2e/witness/judge.ts). */
+/** A loss, a duplicate and an extra a witness record's judgement names (`Loss`, `Duplicate` and
+ *  `Extra` in packages/dispatch/e2e/witness/judge.ts). */
 export interface Loss {
   surface: string;
   kind: "word" | "mark" | "box";
@@ -215,13 +216,38 @@ export interface Loss {
   process?: string;
   detail: string;
 }
+export interface Duplicate {
+  surface: string;
+  kind: "word" | "fragment";
+  text: string;
+  of: string;
+  within: string;
+}
+export interface Extra {
+  surface: string;
+  kind: "deleted word" | "other";
+  text: string;
+  within: string;
+}
+
+/** A stub row's witness record: its judgement's lists, the words of its case's fixture, and the
+ *  text of its final stored state, a paragraph for each string, and of process a's live Markdown,
+ *  each where it gives one. */
+export interface StubRecord {
+  lost?: readonly Loss[];
+  duplicated?: readonly Duplicate[];
+  extra?: readonly Extra[];
+  words?: readonly string[];
+  stored?: readonly string[];
+  live?: string;
+}
 
 /** One Job of a run whose every step passed, or where `late` whose rows reached their time budget
  *  and left no report: `listed` its listing of the file, `given` its listing of its shard, `ran` the
  *  rows its report holds, each passed but those of `skipped`, which skipped, and of `failed`, which
  *  failed; each row of `ran` that `records` names wrote its witness record in its output directory,
- *  which its result attaches, with a judgement that loses those losses, or with none where null;
- *  `files`, by name, are written over what such a Job writes. */
+ *  which its result attaches, as that record gives it, or with no judgement where null; `files`, by
+ *  name, are written over what such a Job writes. */
 export interface Shard {
   side: Side;
   processes: 1 | 2;
@@ -233,7 +259,7 @@ export interface Shard {
   late?: boolean;
   skipped?: readonly string[];
   failed?: readonly string[];
-  records?: Readonly<Record<string, readonly Loss[] | null>>;
+  records?: Readonly<Record<string, StubRecord | null>>;
   files?: Readonly<Record<string, string>>;
 }
 
@@ -255,9 +281,7 @@ interface Verdict {
     rows: { side: Side; processes: number; exhaustive: boolean; reason?: string }[];
     comparisons: { processes: number; exit: number | null; reason?: string }[];
     jobs: { part: string; verdict: string; reasons: string[]; results_generation: string | null }[];
-    regressions?:
-      | { processes: number; title: string; head: string; class?: string; lost?: unknown }[]
-      | null;
+    regressions?: { processes: number; title: string; head: string; class?: string }[] | null;
     unmatched?: { processes: number; title: string; base: string }[] | null;
     unjudged?: { processes: number; title: string; base?: string; head?: string }[] | null;
   };
@@ -361,11 +385,32 @@ export function writeJob(dir: string, shard: Shard): void {
     // and under which the Job's results keep it.
     const outputOf = (title: string) =>
       `e2e/test-results/witness-${shard.side}/${shard.processes === 1 ? "one" : "two"}/row-${shard.ran.indexOf(title)}-chromium`;
-    for (const [title, lost] of Object.entries(records)) {
+    for (const [title, record] of Object.entries(records)) {
       const output = join("results", "collect", outputOf(title));
       mkdirSync(join(dir, output), { recursive: true });
+      if (record === null) {
+        json(join(output, "witness-record.json"), { judgement: null });
+        continue;
+      }
+      const lost = record.lost ?? [];
+      const content = (record.stored ?? []).map((text) => ({
+        type: "paragraph",
+        content: [{ type: "text", text }],
+      }));
       json(join(output, "witness-record.json"), {
-        judgement: lost === null ? null : { verdict: lost.length > 0 ? "loss" : "no loss", lost },
+        fixture: { words: record.words ?? [] },
+        judgement: {
+          verdict: lost.length > 0 ? "loss" : "no loss",
+          lost,
+          duplicated: record.duplicated ?? [],
+          extra: record.extra ?? [],
+        },
+        ...(record.stored === undefined
+          ? {}
+          : { stored: { final: { tree: { type: "doc", content } } } }),
+        ...(record.live === undefined
+          ? {}
+          : { markdown: { a: { live: { status: 200, markdown: record.live } } } }),
       });
     }
     json(
