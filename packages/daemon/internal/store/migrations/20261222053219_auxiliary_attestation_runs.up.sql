@@ -4,6 +4,9 @@
 --
 -- do $$
 -- begin
+--   if not exists (select 1 from schema_version where version = 20261222053219) then
+--     return;
+--   end if;
 --   if exists (select 1 from step_starts s join issues i on i.key = s.issue
 --       where s.auxiliary_read is not null and (s.run = 'open' or
 --         (i.generation = s.generation and i.phase <> 'done')))

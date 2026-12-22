@@ -421,7 +421,7 @@ func (st *stepping) approveAttestation(t Task, row Row) bool {
 		}
 		read = read && of && a.SourceHead == input.PassedHead && a.ReadHead == head && a.Verdict == VerdictRead
 		constructed := head == input.PassedHead || t.JoinedHead == head && headOf(t.JoinedInputs, id) == input.PassedHead
-		if input.PassedHead == "" || id != t.ID && !stepsPassed(input) || !constructed && !read {
+		if input.PassedHead == "" || id != t.ID && !attestationInputPassed(input) || !constructed && !read {
 			return false
 		}
 		approvals = append(approvals, Attestation{Task: id, Attester: t.ID, Position: t.At, Entry: entry.Entry,

@@ -40,25 +40,44 @@ func TestAnAuxiliaryRunKeepsTheOriginalTaskAndReportAcrossLoads(t *testing.T) {
 		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleTester,
 			StepTask: "t", StepPlace: 1, HandoffCommit: "ht", HandoffRecord: "ordinary-report", CompletedAt: epoch.Add(-time.Minute)})
 	})
-	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 5, Task: "t", Given: "ordinary work"})
+	line := r.load(workflow.Event{}).Tasks[2].Line[0]
+	worker := line.Claim
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		old, found, err := records.LatestRun(ctx, tx, issueKey, record.StepPlace{Task: "t", Kind: record.PlaceStep, Place: 1})
-		if err != nil || !found {
+		stored, err := records.Plan(ctx, tx, issueKey, generation)
+		if err != nil {
+			return err
+		}
+		tester, found := stored.TaskOf("t")
+		if !found {
+			t.Fatal("the fixture has no task t")
+		}
+		old, err := records.StartRun(ctx, tx, tester.ID, contractStep(1), record.RunStart{
+			Claim: claim.Token(worker), StartedAt: epoch.Add(-time.Minute),
+			Entry:  record.RunEntry{Entry: 5, Task: "ordinary work", Given: "ordinary work"},
+			Record: func(record.StepRef) record.StepRecord { return record.StepRecord{} },
+		})
+		if err != nil {
 			return err
 		}
 		_, _, err = records.EndRun(ctx, tx, old.Ref, "ht")
 		return err
 	})
 	before := r.load(workflow.Event{})
-	worker := before.Tasks[2].Line[0].Claim
 	read := &workflow.AuxiliaryRead{Head: "ht", Inputs: []workflow.Input{{Key: "b", Head: "hb"}}}
 	asked := workflow.NewAwaitAgent(ms(epoch), workflow.Owe{Task: "t", Place: 1, Phase: workflow.Testing,
 		Role: workflow.Tester, Claim: worker, AuxiliaryRead: read})
 	r.apply("extra-at-hb", asked)
 	starts := r.starts()
-	if len(starts) != 1 || starts[0].PlanTask != "t" || starts[0].Role != claim.RoleTester ||
-		string(starts[0].Claim) != worker || starts[0].Entry != 6 || !starts[0].Auxiliary {
-		t.Fatalf("want one exact start of t at fresh entry 6; got %+v", starts)
+	if len(starts) != 1 {
+		t.Fatalf("want one queued start, got %d: %+v", len(starts), starts)
+	}
+	start := starts[0]
+	if start.PlanTask != "t" || start.Role != claim.RoleTester || start.Entry != 6 || !start.Auxiliary {
+		t.Fatalf("want the extra tester start of t at fresh entry 6, got %s/%s/%d (extra %t)", start.PlanTask, start.Role, start.Entry, start.Auxiliary)
+	}
+	runClaim, err := start.ClaimOf("legion", issueKey)
+	if err != nil || string(runClaim) != worker {
+		t.Fatalf("the queued start names claim %q (resolved %q), want t's claim %q: %v", start.Claim, runClaim, worker, err)
 	}
 	open := r.load(workflow.Event{})
 	if !reflect.DeepEqual(before.Tasks, open.Tasks) || !reflect.DeepEqual(before.Rows, open.Rows) || len(open.OpenRuns) != 1 ||

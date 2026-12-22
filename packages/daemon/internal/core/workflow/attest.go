@@ -186,6 +186,11 @@ func stepsPassed(t Task) bool {
 	return t.State == TaskPassed || t.State == TaskVerifying || t.State == TaskDone
 }
 
+// An attester can read or reject the passed head at a merge gate before the merge takes it.
+func attestationInputPassed(t Task) bool {
+	return stepsPassed(t) || t.State == TaskRunning && WaitsAtMergeGate(t)
+}
+
 func isDone(t Task) bool {
 	return t.State == TaskVerifying || t.State == TaskDone
 }
@@ -230,7 +235,7 @@ func onMain(t Task) bool {
 // passed and its work is not on main (onMain: a merge into another issue's branch leaves it
 // revocable).
 func revocable(t Task) bool {
-	return stepsPassed(t) && !onMain(t)
+	return attestationInputPassed(t) && !onMain(t)
 }
 
 // standsOnMain says whether t's steps passed and its work is on main (onMain), whoever put it
@@ -396,7 +401,7 @@ func joinInputs(tasks []Task, t Task) ([]Input, bool) {
 	var inputs []Input
 	for _, id := range joinIds(tasks, t) {
 		need, ok := taskOf(tasks, id)
-		if !ok || !stepsPassed(need) || need.PassedHead == "" {
+		if !ok || !attestationInputPassed(need) || need.PassedHead == "" {
 			return nil, false
 		}
 		inputs = putInput(inputs, Input{Key: id, Head: need.PassedHead})
@@ -431,7 +436,7 @@ func completionInputs(s State, t Task, place int64) ([]Input, bool) {
 	}
 	for _, id := range attestedInputs(s, t, place) {
 		input, _ := taskOf(s.Tasks, id)
-		if input.PassedHead == "" || id != t.ID && !stepsPassed(input) {
+		if input.PassedHead == "" || id != t.ID && !attestationInputPassed(input) {
 			return nil, false
 		}
 		inputs = putInput(inputs, Input{Key: id, Head: input.PassedHead})
@@ -1438,7 +1443,7 @@ func attesterCovered(s State, t Task) bool {
 func attestationCovered(s State, attester Task, place int64, id string) bool {
 	input, _ := taskOf(s.Tasks, id)
 	a, ok := evidenceOf(s.Evidence, id, attester.ID, place)
-	return ok && input.PassedHead != "" && (id == attester.ID || stepsPassed(input)) &&
+	return ok && input.PassedHead != "" && (id == attester.ID || attestationInputPassed(input)) &&
 		a.SourceHead == input.PassedHead && a.Verdict == VerdictPass && a.ReadHead != ""
 }
 
