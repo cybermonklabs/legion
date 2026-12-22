@@ -269,7 +269,7 @@ func (w *BacklinkWorker) sweep(ctx context.Context) (backlinkSwept, error) {
 	if err != nil {
 		return swept, err
 	}
-	for _, issue := range issues {
+	for _, issue := range issues[:min(len(issues), 100)] {
 		if err := ctx.Err(); err != nil {
 			return swept, err
 		}
