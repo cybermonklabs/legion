@@ -740,6 +740,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)
+	// planted control: one comment line the grant does not name
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
 	previousRecords := hasTable(t, builds.database, "artifact_version_forms")
