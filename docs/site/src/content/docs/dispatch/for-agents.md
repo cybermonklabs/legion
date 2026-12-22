@@ -491,7 +491,9 @@ dispatch://PROJECT/artifact/<document>
 dispatch://PROJECT/artifact/<document>/comment/<id>#b-<block>[@v<N>]
 ```
 
-`dispatch read` on any of them shows what it is and everything that references it.
+`dispatch read` on any of them shows what it is and everything that references it. A message is
+the comment of the same id, so a `message` reference reads as that comment, and each of its blocks
+as the comment's block of the same id.
 
 Write each id whole. Where one reaches you short, Dispatch still resolves it: 8 or more of the
 characters an id starts with name the one ask, comment, message, document or block that carries
@@ -515,8 +517,9 @@ A comment or message is made of blocks, one per paragraph, list or other top-lev
 starts at the block that holds it. A comment block keeps its id when its author moves, rewords or
 splits it in the dashboard (a split block's id stays with the part holding its start), and
 `@v<N>` pins it to revision N of the comment, so `dispatch read` shows the text it had then and
-whether it has changed or been removed since. A message records no revisions, so its blocks take
-no pin.
+whether it has changed or been removed since. A block reference in the `message` form takes no
+pin: to pin a block of a message, write it in the `comment` form,
+`dispatch://KEY/comment/<id>#b-<block>@v<N>`.
 
 An ask is made of parts the same way: its question, each of its options and its answer.
 `#b-<part>` names one, and `@v<N>` pins it to a revision of the ask's parts. `dispatch read` of

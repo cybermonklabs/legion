@@ -58,6 +58,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
+- A post is a comment whose owner is an issue, a document or one session (`comments_one_owner_or_session`); a post owned by a session is a direct post of that session's conversation (`comments.direct_session_id`).
+  Every stored message is the comment of the same id, and the message routes are adapters over comments, so an older caller loses no write.
+  While a build that reads messages may still serve on the database, triggers of the migrations keep each moved post's two sides equal; they make no twin until the arm, after every trigger and just before the copy, sets `mirror_carry_armed`.
+  No Go code of this build reads or writes a message table, but the copy of the moved posts' vectors (`docs.CopyMovedEmbeddings`), until the message tables are deleted (`internal/lint/messagetables`); the store's README, "Every stored message is a comment with the same id", has the mirror's rules.
+
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, Dispatch applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
