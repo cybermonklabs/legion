@@ -144,13 +144,7 @@ func readSessionIssues(ctx context.Context, pool *store.Pool, issues []string) (
 	var pairs []sessionIssue
 	var err error
 	if issues == nil {
-		read, cancel := context.WithTimeout(ctx, sessionPairsDeadline)
-		defer cancel()
-		err = pool.RunReadOnly(read, pgx.TxOptions{BeginQuery: sessionPairsBegin}, func(tx pgx.Tx) error {
-			var err error
-			pairs, err = scanSessionIssues(tx.Query(read, everySessionPair))
-			return err
-		})
+		pairs, err = scanSessionIssues(pool.Query(ctx, everySessionPair))
 	} else {
 		pairs, err = scanSessionIssues(pool.Query(ctx, `select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`, issues))
 	}
