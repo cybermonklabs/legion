@@ -393,21 +393,13 @@ theorem ContractBase.withMembers {s : State} (h : ContractBase s) (hm : MemberCo
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := h
   exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, hm⟩
 
-/-! ## No hold: the holds R29, R41 and R42 forbid (#10082) -/
+/-! ## State with no live hold -/
 
-/-- The tree does not linger, no issue beneath, resting root or open child can hold a move, and no
-task is held or awaits children. A start parked while a task awaits children is excluded by the task
-state, not by a second hold on its waiter. `ProgressFinal.lean` splits on this predicate at the first
-state and after each write; the top-level progress statement does not assume it. -/
+/-- This internal progress case has no linger, included work or open child, and no stopped task
+or saved child start. The top-level progress statements do not assume it. -/
 def NoHolds (s : State) : Prop :=
-  s.lingers = false ∧ s.beneath = [] ∧ s.resting = [] ∧ s.openChildren = [] ∧
-    ∀ t ∈ s.tasks, t.state ≠ TaskHeld ∧ t.state ≠ TaskHeldForChildren ∧ t.state ≠ TaskAwaitingChildren ∧ (∀ o ∈ s.runningAgents, o.childrenHeld = false)
-
-theorem NoHolds.waiters {s : State} (h : NoHolds s) : ∀ w ∈ s.agentWaiters, w.childrenHeld = false :=
-  h.2.2.2.2.2.1
-
-theorem NoHolds.occupants {s : State} (h : NoHolds s) : ∀ o ∈ s.runningAgents, o.childrenHeld = false :=
-  h.2.2.2.2.2.2
+  s.lingers = false ∧ s.beneath = [] ∧ s.openChildren = [] ∧
+    ∀ t ∈ s.tasks, t.state ≠ TaskStopped ∧ t.state ≠ TaskAwaitingChildren
 
 /-! ## What a task carries from one fact to the next -/
 

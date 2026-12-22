@@ -48,4 +48,25 @@ theorem plant_refuted : StagedLinger (bypassReportVeto lingering report).1 ∧
     vetoed (bypassReportVeto lingering report) = false := by
   exact ⟨rfl, by decide +kernel⟩
 
+/-- For this current planner run, the staged branch spends the report and refuses it without
+moving the task or owing another start (`core/workflow/step.go:213–214`). The same admitted
+report on a loaded state with no linger owes the implementing start.
+
+The loader uses the tree's stored linger (`corerun/workflowcore/load.go:67–80`). Expiry alone
+does not clear that flag (`record/record.go:639–650`). Readmission clears it
+(`admit/admit.go:2387–2399`); an accepted next-change request, or its accepted merge-read
+answer, clears it through `continueChange` (`admit/merged_new_work.go:109–112`). Those are
+daemon record writes before a later load, not `Workflow.step` events. The second branch is
+a fresh input after that boundary, not replay of the spent report. -/
+theorem staged_report_outcome (flag : Bool) :
+    let s := { planning with lingers := flag }
+    let (out, effects) := step s report
+    if flag then
+      StagedLinger out ∧ vetoed (out, effects) = true ∧
+        out.tasks = s.tasks ∧ out.runs = s.runs ∧ out.owed = s.owed
+    else
+      ¬ StagedLinger out ∧ vetoed (out, effects) = false ∧
+        out.owed.any (fun o => o.task == "a" && o.place == 2 && o.role == Implementer) = true := by
+  cases flag <;> unfold StagedLinger <;> decide +kernel
+
 end Workflow.Faults.HoldLinger

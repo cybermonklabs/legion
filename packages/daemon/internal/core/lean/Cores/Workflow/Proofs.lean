@@ -2421,6 +2421,40 @@ theorem enterReady_owe (st : Stepping) (t : Task) (step : LineStep) (claim : Str
       mootAgentTask_spec, List.append_assoc] <;>
     split <;> rfl
 
+/-- The part of a grouped member's ready entry before the take, merged-base, or owe branch:
+withdraw only that member's waiter, write its entered row, then withdraw its superseded owe. -/
+def groupedReadyPrefix (st : Stepping) (t : Task) (step : LineStep) : Stepping :=
+  let st := mootAgentMember st t.id t.«at» Core.EntrySuperseded
+  let row := enteredRow st.s t step
+  let st := if row.2 then { st with s.rows := putRow st.s.rows row.1 } else st
+  mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
+
+/-- Grouped entries withdraw only that member's wait. The join runner uses this on step places;
+`enterReady` uses the same member-only prefix if given a merge step. -/
+theorem enterReady_grouped (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
+    (c : Handoff) (reason : String) (n : Notice) (hg : grouped t = true) (fresh : Bool := false) :
+    let P := groupedReadyPrefix st t step
+    enterReady st t step claim mb c reason n false default fresh =
+      if step.phase == Merging && takesMergeAtMove P.s t then takeMerge P t step claim n
+      else if step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase then
+        tellEnded P n
+      else
+        let entry := max (highestEntry P.s.runs step.role) (roleEntry P.s.entries step.role) + 1
+        let runs := putRun P.s.runs { (default : Run) with
+          task := t.id, place := t.«at», role := step.role, claim, entry, movedBack := mb, given := true,
+          startHead := c.head }
+        let linked := if step.role == Reviewer then withoutLinkedDecisions P.s.linked else P.s.linked
+        let Q := owe { P with s.runs := runs, s.linked := linked } EffectOweTask { (default : Owe) with
+          claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, entry, movedBack := mb,
+          report := c, reason, fresh, groupReports := P.carry }
+        let Q := tellEnded (rememberRunningAgent Q t step claim) n
+        if step.phase == Merging && onMainByOwnPullRequest t then
+          (emit Q { (default : Effect) with kind := EffectTellCloseHolds,
+            merge := { repo := t.pullRepo, number := t.pullNumber } }).2
+        else Q := by
+  simp only [enterReady, groupedReadyPrefix, hg, Bool.not_false, ↓reduceIte, Id.run_bind, Id.run_pure]
+  repeat' split <;> rfl
+
 /-- A held start's ready entry at a merge the issue may take: the reviewer's decision no person made cleared, the old
 entry withdrawn, then the merge taken. -/
 theorem enterReady_agent_take (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)

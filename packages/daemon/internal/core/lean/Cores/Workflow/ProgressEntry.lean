@@ -1041,6 +1041,19 @@ theorem grows_mootAgentWait (st : Stepping) (i : Nat) (by_ : Core.Withdrawal) : 
   unfold mootAgentWait
   exact (grows_emit _ _).trans (grows_removeAgentWait _ _)
 
+/-- Withdrawing waits only adds effects. -/
+private theorem grows_mootAgentWaits (st : Stepping) (of : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    Grows st (mootAgentWaits st of by_) := by
+  unfold mootAgentWaits
+  simp only [Id.run_bind, Id.run_pure]
+  refine forIn_invariant (β := Stepping × Nat) _ _ _ (fun p => Grows st p.1) (Grows.refl st) ?_
+  intro _ b hb
+  split
+  · exact hb
+  · split
+    · exact hb.trans (grows_removeAgentWait _ _)
+    · exact hb.trans (grows_mootAgentWait _ _ _)
+
 theorem startWithdrawals_last (issue : String) (g : Int64) (task : String) (by_ : Core.Withdrawal) :
     ∀ (L : Core.EffectID) (ws : List AgentWaiter),
       startWithdrawals issue g task by_ L ws = [] ∨
@@ -1090,6 +1103,23 @@ theorem mootAgentTask_keeps {P : List (String × Int64)} {st : Stepping} (h : Ke
     simp only [bne_iff_ne, ne_eq, decide_eq_true_eq]
     intro he
     exact hr t ht ((heldW_task hW).symm.trans he) hrun hwa
+
+/-- Withdrawing one member's waiter leaves unrelated tasks' waits intact. -/
+private theorem mootAgentMember_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st)
+    (task : String) (place : Int64) (by_ : Core.Withdrawal)
+    (hr : ∀ t ∈ st.s.tasks, t.id = task → t.state = TaskRunning → t.wait ≠ WaitAgent) :
+    Keeps P (mootAgentMember st task place by_) := by
+  have hg : Grows st (mootAgentMember st task place by_) := grows_mootAgentWaits _ _ _
+  rw [Rows.EnterExact.mootAgentMember_spec] at hg ⊢
+  refine h.step hg fun hi => Or.inr ?_
+  have hc := (invAt_iff.mp hi).1
+  refine core_waiters hc (by same_rfl) (fun w hm => ?_) ?_
+  · have hm' := (List.mem_filter.mp hm).1
+    exact ⟨hc.contract.episodes w hm', hc.contract.noMergeWaits w hm'⟩
+  · intro t ht hrun hwa ⟨w, hm, hW⟩
+    refine ⟨w, List.mem_filter.mpr ⟨hm, ?_⟩, hW⟩
+    have hne : w.task ≠ task := fun he => hr t ht ((heldW_task hW).symm.trans he) hrun hwa
+    simp [hne]
 
 /-! ## The runs -/
 
@@ -1717,10 +1747,10 @@ theorem core_entered {P : List (String × Int64)} {a : State} (h : Core P a) {t 
 def nextEntryOf (a : State) (role : String) : Int64 := max (highestEntry a.runs role) (roleEntry a.entries role) + 1
 
 /-- The run an entry keeps for its start. -/
-def readyRun (a : State) (t : Task) (step : LineStep) (claim : String) (mb : Bool) : Run :=
+def readyRun (a : State) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (startHead : String := "") : Run :=
   { (default : Run) with
     task := t.id, place := t.«at», role := step.role, claim := claim, entry := nextEntryOf a step.role,
-    movedBack := mb, given := true }
+    movedBack := mb, given := true, startHead }
 
 /-- The start an entry owes, of the effect `eff`. -/
 def readyOwed (a : State) (t : Task) (step : LineStep) (claim : String) (eff : Int64) : Owed :=
@@ -1734,36 +1764,36 @@ theorem core_readyOwe {P Q : List (String × Int64)} {a : State} (h : Core P a) 
     (hcl : step.phase = Merging → t.pullState = PullRequestMerged →
       t.pullMergedIntoIssueBase = true ∨ a.closeHeld = true)
     (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (claim : String) (mb : Bool) (linked : List PullRequest)
-    (eff L : Int64) :
-    Core Q { a with runs := putRun a.runs (readyRun a t step claim mb), linked := linked,
+    (eff L : Int64) (startHead : String := "") :
+    Core Q { a with runs := putRun a.runs (readyRun a t step claim mb startHead), linked := linked,
                     owed := a.owed ++ [readyOwed a t step claim eff], lastEffect := L } := by
   have htm : t ∈ a.tasks := ht ▸ getD_mem hi
   have hEB := h.contract.below
   have hRA := h.contract.runsApart
-  have hmono := highestEntry_mono (putRun_keeps_entries a.runs (readyRun a t step claim mb))
-  have h1 := core_runs (b := { a with runs := putRun a.runs (readyRun a t step claim mb) }) h (by same_rfl) hmono (by
+  have hmono := highestEntry_mono (putRun_keeps_entries a.runs (readyRun a t step claim mb startHead))
+  have h1 := core_runs (b := { a with runs := putRun a.runs (readyRun a t step claim mb startHead) }) h (by same_rfl) hmono (by
     intro r hr u hu e1 e2 e3 e4
-    have hu' : u ∈ putRun a.runs (readyRun a t step claim mb) := hu
+    have hu' : u ∈ putRun a.runs (readyRun a t step claim mb startHead) := hu
     unfold putRun at hu'
     rcases mem_put_cases hu' with hu | rfl
     · exact hRA r hr u hu e1 e2 e3 e4
     · exact (fresh_open hEB step.role r hr e2 e3 e4).elim)
-  have h2 := core_same (b := { a with runs := putRun a.runs (readyRun a t step claim mb), linked := linked })
+  have h2 := core_same (b := { a with runs := putRun a.runs (readyRun a t step claim mb startHead), linked := linked })
     (by same_rfl) h1
   have h3 := core_owed (b := { a with
-      runs := putRun a.runs (readyRun a t step claim mb), linked := linked,
+      runs := putRun a.runs (readyRun a t step claim mb startHead), linked := linked,
       owed := a.owed ++ [readyOwed a t step claim eff] }) h2 (by same_rfl)
     (fun o ho => by
       rcases List.mem_append.mp ho with ho | ho
       · exact Or.inl ho
       · rw [List.mem_singleton] at ho
         subst ho
-        refine Or.inr ⟨fresh_below a.runs a.entries (readyRun a t step claim mb) step.role rfl,
+        refine Or.inr ⟨fresh_below a.runs a.entries (readyRun a t step claim mb startHead) step.role rfl,
           fun r hr e1 e2 e3 e4 => ?_⟩
         exact (fresh_open hEB step.role r hr e2 e3 e4).elim)
     (fun u _ _ _ ⟨o, ho, e1, e2⟩ => Or.inl ⟨o, List.mem_append_left _ ho, e1, e2⟩)
   have h4 := core_same (b := { a with
-      runs := putRun a.runs (readyRun a t step claim mb), linked := linked,
+      runs := putRun a.runs (readyRun a t step claim mb startHead), linked := linked,
       owed := a.owed ++ [readyOwed a t step claim eff], lastEffect := L }) (by same_rfl) h3
   refine core_discharge h4 htm ?_ hPQ
   refine carried_idle hrun hw hstep (fun hm => ?_) (Or.inl ⟨_, List.mem_append_right _ (List.mem_singleton_self _),
@@ -1779,10 +1809,9 @@ abbrev entryMatch (t : Task) (step : LineStep) : Owed → Bool :=
 the rows as `rows`, the effects `pre` and the counter `L0` first, then the withdrawal of the task's owed starts. -/
 def entered (st : Stepping) (t : Task) (step : LineStep) (ws : List AgentWaiter) (rows : List Row)
     (pre : List Effect) (L0 : Int64) : Stepping :=
-  { s := { st.s with agentWaiters := ws, rows := rows, owed := st.s.owed.filter (fun o => !entryMatch t step o),
-                     lastEffect := lastAfter L0 (st.s.owed.filter (entryMatch t step)) },
-    effects := pre ++ emitted (mootOf st.s.issue Core.EntrySuperseded) L0 (st.s.owed.filter (entryMatch t step)),
-    «at» := st.«at» }
+  { st with s := { st.s with agentWaiters := ws, rows := rows, owed := st.s.owed.filter (fun o => !entryMatch t step o),
+                             lastEffect := lastAfter L0 (st.s.owed.filter (entryMatch t step)) },
+    effects := pre ++ emitted (mootOf st.s.issue Core.EntrySuperseded) L0 (st.s.owed.filter (entryMatch t step)) }
 
 theorem grows_entered (st : Stepping) (t : Task) (step : LineStep) (ws : List AgentWaiter) (rows : List Row)
     (pre : List Effect) (L0 : Int64) (hL0 : Grows st { st with s.lastEffect := L0, effects := pre }) :
@@ -1837,15 +1866,14 @@ theorem keeps_oweStep {P Q : List (String × Int64)} {E : Stepping} (h : Keeps P
     (hcl : step.phase = Merging → t.pullState = PullRequestMerged →
       t.pullMergedIntoIssueBase = true ∨ E.s.closeHeld = true)
     (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (claim : String) (mb : Bool) (linked : List PullRequest) (s0 : State)
-    (o : Owe) :
-    Keeps Q { s := { E.s with
-                runs := putRun E.s.runs (readyRun E.s t step claim mb), linked := linked,
+    (o : Owe) (startHead : String := "") :
+    Keeps Q { E with s := { E.s with
+                runs := putRun E.s.runs (readyRun E.s t step claim mb startHead), linked := linked,
                 owed := E.s.owed ++ [readyOwed E.s t step claim (E.s.lastEffect + 1)],
                 lastEffect := E.s.lastEffect + 1 + 1 },
-              effects := E.effects ++ owedEffects s0 EffectOweTask (E.s.lastEffect + 1) o,
-              «at» := E.«at» } :=
+              effects := E.effects ++ owedEffects s0 EffectOweTask (E.s.lastEffect + 1) o } :=
   h.step (grows_owed _ _ _ _ _ rfl rfl) fun hI =>
-    Or.inr (core_readyOwe (invAt_iff.mp hI).1 hi ht hrun hw hstep hstp hcl hPQ claim mb linked _ _)
+    Or.inr (core_readyOwe (invAt_iff.mp hI).1 hi ht hrun hw hstep hstp hcl hPQ claim mb linked _ _ startHead)
 
 /-- An entry's take of the merge (`takeMerge_eq`): the task, at index `i`, verifying; its exemption gone. -/
 theorem keeps_takeStep {P Q : List (String × Int64)} {E : Stepping} (h : Keeps P E) {i : Nat}
@@ -1883,23 +1911,45 @@ theorem grows_oweStep (E : Stepping) (runs : List Run) (linked : List PullReques
 theorem grows_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (fresh : Bool := false) :
     Grows st (enterReady st t step claim mb c reason n false default fresh) := by
-  have hE := grows_entered st t step (st.s.agentWaiters.filter (·.task != t.id))
-    (if (enteredRow st.s t step).2 = true then putRow st.s.rows (enteredRow st.s t step).1 else st.s.rows) _ _
-    (grows_withdrawals st t.id)
-  cases hT : (step.phase == Merging && takesMergeAtMove st.s t)
-  · cases hB : (step.phase == Merging && t.pullState == PullRequestMerged &&
-        t.pullMergedIntoIssueBase)
-    · rw [enterReady_owe st t step claim mb c reason n hT hB]
+  cases hg : grouped t
+  · have hE := grows_entered st t step (st.s.agentWaiters.filter (·.task != t.id))
+      (if (enteredRow st.s t step).2 = true then putRow st.s.rows (enteredRow st.s t step).1 else st.s.rows) _ _
+      (grows_withdrawals st t.id)
+    cases hT : (step.phase == Merging && takesMergeAtMove st.s t)
+    · cases hB : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase)
+      · rw [enterReady_owe st t step claim mb c reason n hT hB hg]
+        dsimp only
+        split
+        · exact (((hE.trans (grows_oweStep _ _ _ _ _ _ _)).trans (grows_rememberRunningAgent _ t step claim)).trans
+            (grows_tellEnded _ n)).trans (grows_emit _ _)
+        · exact ((hE.trans (grows_oweStep _ _ _ _ _ _ _)).trans (grows_rememberRunningAgent _ t step claim)).trans
+            (grows_tellEnded _ n)
+      · rw [enterReady_mergedBase st t step claim mb c reason n hT hB hg]
+        exact hE.trans (grows_tellEnded _ n)
+    · rw [enterReady_take st t step claim mb c reason n hT hg, takeMerge_eq]
+      exact ((hE.trans (grows_mergerTasks _ _ _)).trans (grows_tellEnded _ n)).trans (grows_emit _ _)
+  · have hP : Grows st (groupedReadyPrefix st t step) := by
+      unfold groupedReadyPrefix
       dsimp only
+      refine (Grows.trans ?_ (grows_mootOwed _ _ _))
+      have hM : Grows st (mootAgentMember st t.id t.«at» Core.EntrySuperseded) :=
+        grows_mootAgentWaits _ _ _
       split
-      · exact (((hE.trans (grows_oweStep _ _ _ _ _ _ _)).trans (grows_rememberRunningAgent _ t step claim)).trans
-          (grows_tellEnded _ n)).trans (grows_emit _ _)
-      · exact ((hE.trans (grows_oweStep _ _ _ _ _ _ _)).trans (grows_rememberRunningAgent _ t step claim)).trans
-          (grows_tellEnded _ n)
-    · rw [enterReady_mergedBase st t step claim mb c reason n hT hB]
-      exact hE.trans (grows_tellEnded _ n)
-  · rw [enterReady_take st t step claim mb c reason n hT, takeMerge_eq]
-    exact ((hE.trans (grows_mergerTasks _ _ _)).trans (grows_tellEnded _ n)).trans (grows_emit _ _)
+      · exact hM.trans (grows_of_eq rfl rfl)
+      · exact hM
+    rw [enterReady_grouped st t step claim mb c reason n hg fresh]
+    dsimp only
+    refine hP.trans ?_
+    split
+    · rw [takeMerge_eq]
+      exact ((grows_mergerTasks _ _ _).trans (grows_tellEnded _ n)).trans (grows_emit _ _)
+    · split
+      · exact grows_tellEnded _ n
+      · split
+        · exact ((((grows_of_eq rfl rfl).trans (grows_owe _ _ _)).trans
+            (grows_rememberRunningAgent _ t step claim)).trans (grows_tellEnded _ n)).trans (grows_emit _ _)
+        · exact (((grows_of_eq rfl rfl).trans (grows_owe _ _ _)).trans
+            (grows_rememberRunningAgent _ t step claim)).trans (grows_tellEnded _ n)
 
 /-- `enterReady` from an entry (`fromAgent` false, as `enter` calls it) keeps the invariant: the entered task, idle at
 its step and exempt, is owed its start, or takes the merge into verifying, or stands at a merge into another issue's
@@ -1916,35 +1966,100 @@ theorem enterReady_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
   · exact Or.inl (hb.grows (grows_enterReady st t step claim mb c reason n fresh))
   have h : Keeps P st := Or.inr hI
   have htm : t ∈ st.s.tasks := ht ▸ getD_mem hi
-  have hE := keeps_entered h (fun _ => htm) hw hP step _ (Or.inr rfl)
-    (if (enteredRow st.s t step).2 = true then putRow st.s.rows (enteredRow st.s t step).1 else st.s.rows) _ _
-    (grows_withdrawals st t.id)
-  cases hT : (step.phase == Merging && takesMergeAtMove st.s t)
-  · cases hB : (step.phase == Merging && t.pullState == PullRequestMerged &&
-        t.pullMergedIntoIssueBase)
-    · rw [enterReady_owe st t step claim mb c reason n hT hB]
+  cases hg : grouped t
+  · have hE := keeps_entered h (fun _ => htm) hw hP step _ (Or.inr rfl)
+      (if (enteredRow st.s t step).2 = true then putRow st.s.rows (enteredRow st.s t step).1 else st.s.rows) _ _
+      (grows_withdrawals st t.id)
+    cases hT : (step.phase == Merging && takesMergeAtMove st.s t)
+    · cases hB : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase)
+      · rw [enterReady_owe st t step claim mb c reason n hT hB hg]
+        dsimp only
+        have hO := keeps_oweStep (Q := Q) hE hi ht hrun hw hstep hstp (untaken hT) hPQ claim mb
+          (if (step.role == Reviewer) = true then withoutLinkedDecisions st.s.linked else st.s.linked) st.s
+          { (default : Owe) with
+            claim := claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
+            entry := nextEntryOf st.s step.role, movedBack := mb, report := c, reason := reason, fresh := fresh,
+            groupReports := st.carry }
+        have hR := tellEnded_keeps (rememberRunningAgent_keeps hO t step claim
+          ⟨t, htm, rfl, Or.inl ⟨⟨hrun, hw⟩, hstep⟩⟩) n
+        split
+        · exact emit_keeps hR _
+        · exact hR
+      · rw [enterReady_mergedBase st t step claim mb c reason n hT hB hg]
+        dsimp only
+        refine tellEnded_keeps (hE.discharge htm (fun _ => ?_) hPQ) n
+        simp only [Bool.and_eq_true, beq_iff_eq] at hB
+        have hph : phaseAt t = Merging := by rw [phaseAt, ← hstp]; exact hB.1.1
+        exact carried_idle hrun hw hstep (fun _ _ => Or.inl hB.2)
+          (Or.inr (Or.inr (Or.inr (Or.inl ⟨hph, hB.1.2, hB.2⟩))))
+    · rw [enterReady_take st t step claim mb c reason n hT hg, takeMerge_eq]
       dsimp only
-      have hO := keeps_oweStep (Q := Q) hE hi ht hrun hw hstep hstp (untaken hT) hPQ claim mb
-        (if (step.role == Reviewer) = true then withoutLinkedDecisions st.s.linked else st.s.linked) st.s
-        { (default : Owe) with
-          claim := claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-          entry := nextEntryOf st.s step.role, movedBack := mb, report := c, reason := reason, fresh := fresh }
-      have hR := tellEnded_keeps (rememberRunningAgent_keeps hO t step claim
-        ⟨t, htm, rfl, Or.inl ⟨⟨hrun, hw⟩, hstep⟩⟩) n
-      split
-      · exact emit_keeps hR _
-      · exact hR
-    · rw [enterReady_mergedBase st t step claim mb c reason n hT hB]
-      dsimp only
-      refine tellEnded_keeps (hE.discharge htm (fun _ => ?_) hPQ) n
-      simp only [Bool.and_eq_true, beq_iff_eq] at hB
-      have hph : phaseAt t = Merging := by rw [phaseAt, ← hstp]; exact hB.1.1
-      exact carried_idle hrun hw hstep (fun _ _ => Or.inl hB.2)
-        (Or.inr (Or.inr (Or.inr (Or.inl ⟨hph, hB.1.2, hB.2⟩))))
-  · rw [enterReady_take st t step claim mb c reason n hT, takeMerge_eq]
+      have hm : step.phase = Merging := by simp only [Bool.and_eq_true, beq_iff_eq] at hT; exact hT.1
+      exact emit_keeps (tellEnded_keeps (keeps_takeStep hE hi ht hw (fun _ => hocc hm hI) hPQ _) n) _
+  · let M := mootAgentMember st t.id t.«at» Core.EntrySuperseded
+    have hM : Keeps P M := mootAgentMember_keeps h t.id t.«at» Core.EntrySuperseded (fun u hu hid _ hwa => by
+      have he := C5Frames.eq_of_ids_nodup hI.1.1.1 hu htm hid
+      rw [he, hw] at hwa
+      exact absurd hwa (by decide))
+    let rows := if (enteredRow M.s t step).2 then putRow M.s.rows (enteredRow M.s t step).1 else M.s.rows
+    let E := groupedReadyPrefix st t step
+    have hEq : E = entered M t step M.s.agentWaiters rows M.effects M.s.lastEffect := by
+      change mootOwed
+        (if (enteredRow M.s t step).2 then { M with s.rows := putRow M.s.rows (enteredRow M.s t step).1 } else M)
+        (entryMatch t step) Core.EntrySuperseded = _
+      by_cases hr : (enteredRow M.s t step).2 = true <;>
+        simp only [rows, hr, if_true, if_false, mootOwed_eq, entered] <;> rfl
+    have hEt : E.s.tasks = st.s.tasks := by
+      rw [hEq]
+      change M.s.tasks = st.s.tasks
+      dsimp only [M]
+      rw [Rows.EnterExact.mootAgentMember_spec]
+    have hEr : E.s.runningAgents = st.s.runningAgents := by
+      rw [hEq]
+      change M.s.runningAgents = st.s.runningAgents
+      dsimp only [M]
+      rw [Rows.EnterExact.mootAgentMember_spec]
+    have htmM : t ∈ M.s.tasks := by dsimp only [M]; rw [Rows.EnterExact.mootAgentMember_spec]; exact htm
+    have hE : Keeps P E := by
+      rw [hEq]
+      exact keeps_entered hM (fun _ => htmM) hw hP step M.s.agentWaiters (Or.inl rfl) rows M.effects
+        M.s.lastEffect (Grows.refl _)
+    have hiE : i < E.s.tasks.length := hEt ▸ hi
+    have htE : E.s.tasks.getD i default = t := hEt ▸ ht
+    have htmE : t ∈ E.s.tasks := hEt ▸ htm
+    rw [enterReady_grouped st t step claim mb c reason n hg fresh]
     dsimp only
-    have hm : step.phase = Merging := by simp only [Bool.and_eq_true, beq_iff_eq] at hT; exact hT.1
-    exact emit_keeps (tellEnded_keeps (keeps_takeStep hE hi ht hw (fun _ => hocc hm hI) hPQ _) n) _
+    split
+    · rename_i htaken
+      rw [takeMerge_eq]
+      have hm : step.phase = Merging := by
+        simp only [Bool.and_eq_true, beq_iff_eq] at htaken
+        exact htaken.1
+      exact emit_keeps (tellEnded_keeps (keeps_takeStep hE hiE htE hw
+        (fun _ => hEr ▸ hocc hm hI) hPQ _) n) _
+    · rename_i htaken
+      split
+      · rename_i hB
+        refine tellEnded_keeps (hE.discharge htmE (fun _ => ?_) hPQ) n
+        simp only [Bool.and_eq_true, beq_iff_eq] at hB
+        have hph : phaseAt t = Merging := by rw [phaseAt, ← hstp]; exact hB.1.1
+        exact carried_idle hrun hw hstep (fun _ _ => Or.inl hB.2)
+          (Or.inr (Or.inr (Or.inr (Or.inl ⟨hph, hB.1.2, hB.2⟩))))
+      · let linked := if step.role == Reviewer then withoutLinkedDecisions E.s.linked else E.s.linked
+        let pre := { E with s.runs := putRun E.s.runs (readyRun E.s t step claim mb c.head), s.linked := linked }
+        let o : Owe := { (default : Owe) with
+          claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
+          entry := nextEntryOf E.s step.role, movedBack := mb, report := c, reason, fresh, groupReports := E.carry }
+        have htaken' : (step.phase == Merging && takesMergeAtMove E.s t) = false := by
+          simpa only [Bool.not_eq_true'] using htaken
+        have hO : Keeps Q (owe pre EffectOweTask o) := by
+          rw [owe_eq]
+          exact keeps_oweStep (Q := Q) hE hiE htE hrun hw hstep hstp (untaken htaken') hPQ claim mb linked pre.s o c.head
+        have hR := tellEnded_keeps (rememberRunningAgent_keeps hO t step claim
+          ⟨t, htmE, rfl, Or.inl ⟨⟨hrun, hw⟩, hstep⟩⟩) n
+        split
+        · exact emit_keeps hR _
+        · exact hR
 
 /-! ## `enterReady` from a held start -/
 
@@ -1998,7 +2113,8 @@ theorem enterReady_agent_keeps {P Q : List (String × Int64)} {st : Stepping} (h
         { (default : Owe) with
           claim := claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
           entry := nextEntryOf st.s step.role, movedBack := mb, report := c, reason := reason, failed := failed,
-          fromAgentWait := true, fresh := fresh }
+          fromAgentWait := true, fresh := fresh, groupReports := st.carry }
+        (if grouped t then c.head else "")
       have hR := tellEnded_keeps (rememberRunningAgent_keeps hO t step claim
         ⟨t, htm, rfl, Or.inl ⟨⟨hrun, hw⟩, hstep⟩⟩) n
       split

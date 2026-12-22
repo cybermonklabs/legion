@@ -303,7 +303,7 @@ func TestLean_MigratedTerminal_stale_promotion_veto_refuted(t *testing.T) {
 
 var stagedLinger = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HoldLinger",
 	"Workflow.Faults.HoldLinger.witness", "Workflow.Faults.HoldLinger.control",
-	"Workflow.Faults.HoldLinger.plant_refuted")
+	"Workflow.Faults.HoldLinger.plant_refuted", "Workflow.Faults.HoldLinger.staged_report_outcome")
 
 func TestLean_Faults_HoldLinger_witness(t *testing.T) {
 	stagedLinger.Check(t, "Workflow.Faults.HoldLinger.witness")
@@ -313,6 +313,10 @@ func TestLean_Faults_HoldLinger_control(t *testing.T) {
 }
 func TestLean_Faults_HoldLinger_plant_refuted(t *testing.T) {
 	stagedLinger.Check(t, "Workflow.Faults.HoldLinger.plant_refuted")
+}
+
+func TestLean_Faults_HoldLinger_staged_report_outcome(t *testing.T) {
+	stagedLinger.Check(t, "Workflow.Faults.HoldLinger.staged_report_outcome")
 }
 
 var holdCutover = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HoldCutover",

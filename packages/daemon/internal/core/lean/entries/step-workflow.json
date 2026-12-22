@@ -247,6 +247,11 @@
       "test": "TestLean_Faults_HoldLinger_plant_refuted"
     },
     {
+      "name": "Workflow.Faults.HoldLinger.staged_report_outcome",
+      "module": "Cores.Workflow.Faults.HoldLinger",
+      "test": "TestLean_Faults_HoldLinger_staged_report_outcome"
+    },
+    {
       "name": "Workflow.Faults.HoldCutover.unrelated_terminal_child_refuted",
       "module": "Cores.Workflow.Faults.HoldCutover",
       "test": "TestLean_Faults_HoldCutover_unrelated_terminal_child_refuted"
