@@ -32,8 +32,7 @@ const Margin = 30 * time.Second
 // together by the tests that build `legion` alone (`-ldflags "-X
 // github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline=<t> -X
 // github.com/sjawhar/legion/daemon/internal/programbound.linkedSpan=<d>"`): cmd/legion's
-// (legionLinkFlags) and the push step's harness in internal/leakguard (buildKit); both empty in
-// every other build, release and image builds included.
+// (legionLinkFlags); both empty in every other build, release and image builds included.
 var linkedDeadline, linkedSpan string
 
 var (
@@ -101,8 +100,14 @@ func SetDeadline(end time.Time, within time.Duration) {
 	if !testing.Testing() {
 		panic("programbound: SetDeadline outside a test binary")
 	}
+	setDeadline(end, within)
+}
+
+// setDeadline is SetDeadline's work, which the pre-push fixture build reaches too
+// (SetPrepushFixtureDeadline). A non-zero end with a span of zero or less panics.
+func setDeadline(end time.Time, within time.Duration) {
 	if !end.IsZero() && within <= 0 {
-		panic(fmt.Sprintf("programbound: SetDeadline(%s, %s) gives a deadline no positive span", end.Format(time.RFC3339Nano), within))
+		panic(fmt.Sprintf("programbound: a deadline of %s is given no positive span (%s)", end.Format(time.RFC3339Nano), within))
 	}
 	mu.Lock()
 	defer mu.Unlock()
