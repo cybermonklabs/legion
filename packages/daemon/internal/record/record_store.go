@@ -794,6 +794,14 @@ type Store interface {
 	PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
 	SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string, id int64) (*SubmittedReview, error)
 	SubmittedReviewsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]SubmittedReview, error)
+	// AdmitCloseComment, ReattemptCloseComment, RecordCloseComment and ClearCloseCommentAttempt are
+	// the comments a close of task pull requests writes (CloseComment, close_comments): the close
+	// admits a comment's key before it sends it, and a run after a send whose outcome is not known
+	// reads the pull request's comments for the row's marker before it sends again.
+	AdmitCloseComment(ctx context.Context, tx pgx.Tx, c CloseComment, now time.Time) (CloseCommentAdmission, error)
+	ReattemptCloseComment(ctx context.Context, tx pgx.Tx, key string, attempted, now time.Time) (time.Time, bool, error)
+	RecordCloseComment(ctx context.Context, tx pgx.Tx, key string, commentID int64, now time.Time) error
+	ClearCloseCommentAttempt(ctx context.Context, tx pgx.Tx, key string, attempted time.Time) error
 	// IssueClaims is every stored claim of issue in project (the claims' project token), in any
 	// state, with its stored role, ordered by token: what a walk over every claim of an issue
 	// reads (workflow's claimTargets), so each row it writes names one stored claim.
@@ -1060,6 +1068,11 @@ type Store interface {
 	TakeSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (SignOffTaken, error)
 	// UnprovedSignOffs counts unfinished issues of project with an unproved sign-off.
 	UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error)
+	// QueueOpenAttestations queues the write onto Dispatch of each attestation an open issue of
+	// project holds at its current generation that no queued row already writes, and answers how
+	// many it queued (Postgres.QueueOpenAttestations): the boot's send of what an earlier release
+	// wrote and queued no row of.
+	QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error)
 	// OpenStep is the open run of a step of issue at generation, of task where task is not "",
 	// whose start wrote the latest moment, of the several an issue can have open (Postgres.OpenStep),
 	// and the zero StepEntry where none is open.

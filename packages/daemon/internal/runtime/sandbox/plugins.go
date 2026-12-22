@@ -177,7 +177,7 @@ func installLockWait(boot time.Duration, intervals int) int {
 // `--backend=copyfile` governs only how files leave the cache. How many of the six fail is not a
 // property to rely on: four runs of the rendered pair left 3, 4, 2 and 3 of six failed, so the
 // failure is reliable and its rate is not (the one probe whose rate was measured, over chalk and
-// lodash, is scoped where it belongs, under "Sharing BUN_INSTALL_CACHE_DIR" in docs/kubernetes.md).
+// lodash, is scoped where it belongs, under "Sharing BUN_INSTALL_CACHE_DIR" in docs/kubernetes/anatomy-of-a-sandbox-pod.md).
 // This script is exposed to that race because the issue's roles share one install cache
 // (roleEnvironment, manifest.go) and an installing launch renders it for every role of a kept pod
 // whose recorded contract differs from the daemon's, so a plugin-version bump makes the pair cold

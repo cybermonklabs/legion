@@ -360,7 +360,7 @@ func (e *edgeRepositories) standing(projects []string) (repositories []string, c
 // (contracts.SanitizeSubjectSegment), so acme/a.b and acme/a_b publish on one subject, and an
 // answer naming one must not admit the other's events.
 func (e *edgeRepositories) relayVerdict(projects []string, subject string, data []byte) frameVerdict {
-	owner, name, named, err := eventRepository(data)
+	owner, name, named, err := eventRepository(subject, data)
 	if err != nil {
 		return frameKeyWithheld(err)
 	}
@@ -377,19 +377,9 @@ func (e *edgeRepositories) relayVerdict(projects []string, subject string, data 
 	return frameAnswerUnknownVerdict()
 }
 
-// eventRepository is the owner and name of the repository a GitHub event names, data being its
-// stored envelope: the payload's repo, which every GitHub event carries (contracts' githubPayload,
-// and the CI settlement's summary), and false for an event that names none, whose envelope or
-// payload is no JSON object encoding/json reads (frameIsJSON, json.Valid: text JSON.parse refuses
-// too, which the plugin shows raw, or a document nested deeper than 10,000), or whose repo is no
-// owner/name. The payload and its repo are each read by their exact keys, as the plugin reads the
-// event it shows the session (exactFramePayload, exactJSONString), and an event that names either
-// under more than one key, or under a key that differs from its name only in case, is
-// errAmbiguousFrameKey: encoding/json, which read both before, takes the last key of any case, so
-// a later "Payload" or "Repo" key passed an event under a repository of the session's projects
-// that the session then read as another repository's. An envelope or payload with a top-level
-// "__proto__" key is errPrototypeFrameKey.
-func eventRepository(data []byte) (owner, name string, named bool, err error) {
+// eventRepository reads the repository from the payload, not from lossy subject tokens.
+// Exact-key readers refuse keys that could make the edge and the session disagree.
+func eventRepository(subject string, data []byte) (owner, name string, named bool, err error) {
 	if !frameIsJSON(data) {
 		return "", "", false, nil
 	}
@@ -397,7 +387,13 @@ func eventRepository(data []byte) (owner, name string, named bool, err error) {
 	if err != nil || !named {
 		return "", "", false, err
 	}
-	repo, named, err := exactJSONString(payload, "repo")
+	var repo string
+	ci := contracts.IsGithubCIKindSubject(subject)
+	if ci {
+		repo, named, err = ciFrameRepository(payload)
+	} else {
+		repo, named, err = exactJSONString(payload, "repo")
+	}
 	if err != nil || !named {
 		return "", "", false, err
 	}
@@ -405,7 +401,45 @@ func eventRepository(data []byte) (owner, name string, named bool, err error) {
 	if !found || owner == "" || name == "" || strings.Contains(name, "/") {
 		return "", "", false, nil
 	}
+	if ci {
+		subjectOwner, subjectRepo, ok := githubSubjectRepository(subject)
+		if !ok || !strings.EqualFold(subjectOwner, contracts.SanitizeSubjectSegment(owner)) ||
+			!strings.EqualFold(subjectRepo, contracts.SanitizeSubjectSegment(name)) {
+			return "", "", false, nil
+		}
+	}
 	return owner, name, true, nil
+}
+
+// ciFrameRepository uses the raw GitHub repository object or the generated marker's repository
+// string. A normalized repo field does not authorize either representation.
+func ciFrameRepository(payload []byte) (string, bool, error) {
+	repository, found, err := exactJSONField(payload, "repository")
+	if err != nil || !found {
+		return "", false, err
+	}
+	var markerRepo string
+	if err := json.Unmarshal(repository, &markerRepo); err == nil && markerRepo != "" {
+		_, marker, err := exactJSONString(payload, "body_omitted")
+		return markerRepo, marker, err
+	}
+	fullName, found, err := exactJSONString(repository, "full_name")
+	if err != nil || found {
+		return fullName, found, err
+	}
+	holder, found, err := exactJSONField(repository, "owner")
+	if err != nil || !found {
+		return "", false, err
+	}
+	owner, found, err := exactJSONString(holder, "login")
+	if err != nil || !found {
+		return "", false, err
+	}
+	name, found, err := exactJSONString(repository, "name")
+	if err != nil || !found {
+		return "", false, err
+	}
+	return owner + "/" + name, true, nil
 }
 
 // repositoryNamed reports whether one of repositories, each owner/name as Dispatch answers it,
