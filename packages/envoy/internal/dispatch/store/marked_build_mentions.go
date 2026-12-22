@@ -47,13 +47,16 @@ const releaseFirst = "the previous release does not list the index as no longer 
 // (pgmigrate.DefinedBelow, followed by pgmigrate.FollowCalls); a statement the statement reader
 // cannot read, a call it cannot follow, and an execute template's placeholder where an index or a
 // table is named or where the column of a drop or rename of a column of the build's table is; and,
-// for a unique build, an insert … on conflict on its table whose target is its key or names none,
-// and a foreign key that references its key. It refuses, unless noLongerOwed holds the index, each
-// rename or schema move of the build's table whatever the statement calls the relation, each rename
-// or drop of a column the build names, and a table made under the table's name, created or renamed
-// to it, after a statement that dropped it. It also refuses each entry of retired that a marked
-// build declares, unless noLongerOwed holds it. Each refusal names the migration and its line, or
-// the retired list, and the index.
+// for a unique build, an insert … on conflict on its table that names no target, and one whose
+// target is its key or a foreign key that references its key where no primary key, unique
+// constraint or unique index of a migration that is not marked has that key at that statement
+// (uniqueKeys), since PostgreSQL takes no index that is not valid as an arbiter or a foreign key's
+// target. It refuses, unless noLongerOwed holds the index, each rename or schema move of the
+// build's table whatever the statement calls the relation, each rename or drop of a column the
+// build names, and a table made under the table's name, created or renamed to it, after a
+// statement that dropped it. It also refuses each entry of retired that a marked build declares,
+// unless noLongerOwed holds it. Each refusal names the migration and its line, or the retired
+// list, and the index.
 func MarkedBuildRefusals(set []pgmigrate.Migration, retired, noLongerOwed []string) []string {
 	builds, findings, refusals := readLaterMigrations(set)
 	for _, f := range findings {
@@ -143,12 +146,17 @@ func readLaterMigrations(set []pgmigrate.Migration) (builds []*markedBuild, find
 		}
 	}
 	dropped := map[*markedBuild]bool{}
+	var keys uniqueKeys
 	for i, m := range ordered {
 		reading := readings[i]
 		if len(builds) > 0 && !laterMigrationExceptions[m.Version] {
-			j := judge{migration: m, builds: builds, dropped: dropped, calls: &calls}
+			j := judge{migration: m, builds: builds, dropped: dropped, calls: &calls, keys: &keys}
 			j.read(reading)
 			findings = append(findings, j.findings...)
+		} else {
+			for _, s := range reading.statements {
+				keys.apply(s.keys, m.NonTransactional)
+			}
 		}
 		if !m.NonTransactional {
 			continue
@@ -206,6 +214,7 @@ type judge struct {
 	builds    []*markedBuild
 	dropped   map[*markedBuild]bool // the builds whose table a statement since the build dropped
 	calls     *callLookup
+	keys      *uniqueKeys // the keys a foreign key may reference, as the statements so far leave them
 	findings  []laterFinding
 }
 
@@ -244,6 +253,7 @@ func (j *judge) read(reading *migrationReading) {
 		for _, problem := range problems {
 			j.cannotTell(s.line, problem)
 		}
+		j.keys.apply(s.keys, j.migration.NonTransactional)
 	}
 }
 
@@ -333,12 +343,17 @@ func (j *judge) form(f form, b *markedBuild) (text string, listed, ok bool) {
 			return remade(f.relation, b), true, true
 		}
 	case upsertForm:
-		if on && b.unique && (f.anyTarget || covers(f.columns, b.key)) {
+		switch {
+		case on && b.unique && f.anyTarget:
 			return "its insert … on conflict relies on the unique index " + b.described() + reliesOnValid, false, true
+		case on && b.unique && covers(f.columns, b.key) && !j.keys.holds(f.relation, f.columns):
+			return fmt.Sprintf("its insert … on conflict (%s) on %s has a target only the unique index %s covers: PostgreSQL infers no arbiter from an index that is not valid, so the statement fails (SQLSTATE 42P10) while the index is owed, and a store task runs it once the index is valid, never a migration",
+				strings.Join(f.columns, ", "), relationText(f.relation), b.described()), false, true
 		}
 	case referenceForm:
-		if on && b.unique && covers(f.columns, b.key) {
-			return "its foreign key references the key of the unique index " + b.described() + reliesOnValid, false, true
+		if on && b.unique && covers(f.columns, b.key) && !j.keys.holds(f.relation, f.columns) {
+			return fmt.Sprintf("its foreign key references the key (%s) of %s, which only the unique index %s covers: PostgreSQL takes no index that is not valid as a foreign key's target, and the index is not valid while it is owed, so a store task adds such a foreign key once the index is valid, never a migration",
+				strings.Join(f.columns, ", "), relationText(f.relation), b.described()), false, true
 		}
 	}
 	return "", false, false
@@ -378,11 +393,14 @@ func relationText(n pgmigrate.RelationName) string {
 }
 
 // typedProblem is why the statement reader's reading of st leaves the rule unable to tell what it
-// changes, or "": SQL it cannot read, or an execute template's placeholder where an index or a
-// table is named.
+// changes, or "": SQL it cannot read, a constraint a placeholder stands for, which may reference or
+// build any key, or an execute template's placeholder where an index or a table is named.
 func typedProblem(st pgmigrate.Statement) string {
-	if _, ok := st.(pgmigrate.DynamicSQL); ok {
+	switch st.(type) {
+	case pgmigrate.DynamicSQL:
 		return "it runs SQL that the statement reader cannot read (pgmigrate.DynamicSQL)"
+	case pgmigrate.PlaceholderConstraint:
+		return "an execute template's placeholder stands for a whole constraint (pgmigrate.PlaceholderConstraint)"
 	}
 	for _, n := range relationsOf(st) {
 		if n.Placeholder != "" {
@@ -484,6 +502,156 @@ type statementReading struct {
 	scan     textScan
 	problems []string // why the statement reader leaves the rule unable to tell what it changes
 	calls    []pgmigrate.RelationName
+	keys     keyChange
+}
+
+// uniqueKey is a key PostgreSQL takes as a foreign key's target once its statement has run: a
+// primary key, a unique constraint that is not deferrable, or a unique index, of columns alone and
+// with no predicate, that a migration builds by name.
+type uniqueKey struct {
+	table   pgmigrate.RelationName
+	columns []string // sorted
+	index   string   // the index's name, for a unique index
+}
+
+// keyChange is what one statement does to the unique keys: the keys its own text adds, and each
+// table and index whose keys it may take away, its bodies' statements included.
+type keyChange struct {
+	added   []uniqueKey
+	tables  []pgmigrate.RelationName // each table it drops, renames or moves, or drops or renames a column or drops a constraint of
+	indexes []string                 // each index it drops or renames
+}
+
+// uniqueKeys is the unique keys a set's statements have made so far, in order.
+type uniqueKeys []uniqueKey
+
+// apply moves k past a statement whose change is c, in a migration marked where marked says: a
+// marked migration's unique index is a marked build, not valid while it is owed.
+func (k *uniqueKeys) apply(c keyChange, marked bool) {
+	for _, key := range c.added {
+		if key.index == "" || !marked {
+			*k = append(*k, key)
+		}
+	}
+	if len(c.tables) == 0 && len(c.indexes) == 0 {
+		return
+	}
+	*k = slices.DeleteFunc(*k, func(key uniqueKey) bool {
+		return slices.ContainsFunc(c.tables, func(table pgmigrate.RelationName) bool { return sameTable(table, key.table) }) ||
+			key.index != "" && slices.Contains(c.indexes, key.index)
+	})
+}
+
+// holds says whether a key of table is columns, in any order.
+func (k uniqueKeys) holds(table pgmigrate.RelationName, columns []string) bool {
+	sorted := slices.Sorted(slices.Values(columns))
+	return slices.ContainsFunc(k, func(key uniqueKey) bool { return key.table == table && slices.Equal(key.columns, sorted) })
+}
+
+// keyChangeOf reads what stmt, which the statement reader reads as statements, does to the unique
+// keys: the keys a create table, an alter table's added constraint or column, or a create unique
+// index adds, from libpg_query's tree, each read only where its statement surely makes it (no if
+// not exists, no using index); and, from statements, each table a drop, a rename, a schema move, a
+// drop or rename of a column or a drop of a constraint touches, and each index a drop or a rename
+// names.
+func keyChangeOf(stmt *pg_query.Node, statements []pgmigrate.Statement) keyChange {
+	var c keyChange
+	add := func(rv *pg_query.RangeVar, index string, columns []string) {
+		if len(columns) > 0 {
+			c.added = append(c.added, uniqueKey{table: rangeRelation(rv), columns: slices.Sorted(slices.Values(columns)), index: index})
+		}
+	}
+	constraint := func(rv *pg_query.RangeVar, node *pg_query.Node, column string) {
+		con := node.GetConstraint()
+		if con == nil || con.GetIndexname() != "" || con.GetDeferrable() ||
+			con.GetContype() != pg_query.ConstrType_CONSTR_PRIMARY && con.GetContype() != pg_query.ConstrType_CONSTR_UNIQUE {
+			return
+		}
+		columns := []string{column}
+		if column == "" {
+			columns = nil
+			for _, key := range con.GetKeys() {
+				columns = append(columns, key.GetString_().GetSval())
+			}
+		}
+		add(rv, "", columns)
+	}
+	columnDef := func(rv *pg_query.RangeVar, def *pg_query.ColumnDef) {
+		for _, node := range def.GetConstraints() {
+			constraint(rv, node, def.GetColname())
+		}
+	}
+	switch n := stmt.GetNode().(type) {
+	case *pg_query.Node_CreateStmt:
+		if !n.CreateStmt.GetIfNotExists() {
+			rv := n.CreateStmt.GetRelation()
+			for _, elt := range n.CreateStmt.GetTableElts() {
+				if def := elt.GetColumnDef(); def != nil {
+					columnDef(rv, def)
+				} else {
+					constraint(rv, elt, "")
+				}
+			}
+		}
+	case *pg_query.Node_AlterTableStmt:
+		if n.AlterTableStmt.GetObjtype() == pg_query.ObjectType_OBJECT_TABLE {
+			rv := n.AlterTableStmt.GetRelation()
+			for _, node := range n.AlterTableStmt.GetCmds() {
+				switch cmd := node.GetAlterTableCmd(); cmd.GetSubtype() {
+				case pg_query.AlterTableType_AT_AddConstraint:
+					constraint(rv, cmd.GetDef(), "")
+				case pg_query.AlterTableType_AT_AddColumn:
+					columnDef(rv, cmd.GetDef().GetColumnDef())
+				}
+			}
+		}
+	case *pg_query.Node_IndexStmt:
+		s := n.IndexStmt
+		if s.GetUnique() && s.GetWhereClause() == nil && s.GetIdxname() != "" && !s.GetIfNotExists() {
+			var columns []string
+			for _, param := range s.GetIndexParams() {
+				if param.GetIndexElem().GetName() == "" {
+					return c
+				}
+				columns = append(columns, param.GetIndexElem().GetName())
+			}
+			add(s.GetRelation(), s.GetIdxname(), columns)
+		}
+	}
+	for _, st := range statements {
+		switch s := st.(type) {
+		case pgmigrate.NoTable:
+			if s.DropKind == pgmigrate.DropTable {
+				c.tables = append(c.tables, s.Dropped...)
+			}
+		case pgmigrate.RenameRelation:
+			c.tables = append(c.tables, s.Relation)
+			c.indexes = append(c.indexes, s.Relation.Name)
+		case pgmigrate.DropConstraint:
+			c.tables = append(c.tables, s.Table)
+		case pgmigrate.RenameColumn:
+			c.tables = append(c.tables, s.Table)
+		case pgmigrate.TableStatement:
+			if s.DropsColumn {
+				c.tables = append(c.tables, s.Table)
+			}
+		case pgmigrate.IndexDropStatement:
+			for _, index := range s.Indexes {
+				c.indexes = append(c.indexes, index.Name)
+			}
+		}
+	}
+	return c
+}
+
+// rangeRelation is rv's table as the statement reader keeps a name: a schema written public reads
+// as empty.
+func rangeRelation(rv *pg_query.RangeVar) pgmigrate.RelationName {
+	table := pgmigrate.RelationName{Schema: rv.GetSchemaname(), Name: rv.GetRelname()}
+	if table.Schema == "public" {
+		table.Schema = ""
+	}
+	return table
 }
 
 func readMigration(sql string) *migrationReading {
@@ -523,6 +691,7 @@ func readMigration(sql string) *migrationReading {
 				s.problems = append(s.problems, problem)
 			}
 		}
+		s.keys = keyChangeOf(raw.GetStmt(), statements)
 		if err == nil {
 			if s.calls, err = pgmigrate.CalledNames(text); err != nil {
 				s.problems = append(s.problems, fmt.Sprintf("the statement reader cannot read its calls (%v)", err))

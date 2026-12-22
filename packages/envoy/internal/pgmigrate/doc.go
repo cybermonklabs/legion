@@ -171,30 +171,40 @@
 // constraint, renames to or renames a constraint to, and each name PostgreSQL gives a base table's
 // key (<table>_pkey, <table>_…_key, <table>_…_excl). It refuses, with no waiver, each kind
 // [RefusedAtAnySize] names (a statement the reader does not know, dynamic SQL the reader cannot
-// read, a composite type's attribute change, a rename of a function or a schema), a text the reader
-// refuses, a call it cannot follow, and a definition of a function or a procedure whose body runs a
-// statement other than a data statement (a row write, a read or a truncate) ([DefinitionRefusals]),
-// on any table and whether or not anything calls it. A do body's statement other than a data
-// statement is judged where it stands and then not followed: each name it touches is a table of the
-// base for each later statement, and from a loop's first statement for a statement of the loop,
-// until a plain create table of the name with its schema written holds in the same statement list,
-// never in its block's exception handler ([NameEffect], [KnownNames]). On a table of the base it
-// refuses an index build without concurrently but on only a partitioned table, a unique constraint
-// or an inline unique, a reindex table, and a reindex index of any index but one the change alone
-// built by that name on a table it creates.
+// read, among it a format template of any shape but the one the reader reads, a template whose
+// format call a function named format outside pg_catalog in the base or the change may take, which
+// the refusal names ([Shadows]), and a body or an execute string a plain string of which holds a
+// backslash right before a quote, a template's placeholder for a whole constraint, a composite
+// type's attribute change, a rename of a function or a schema), each naming its route, a text the
+// reader refuses, a call it cannot follow, and a definition of a function or a procedure whose
+// body runs a statement other than a data statement (a row write, a read, a truncate or a lock)
+// ([DefinitionRefusals]), on any table and whether or not anything calls it. A grant, a revoke, a
+// policy, a role and default privileges build nothing and touch no table's storage, at top level
+// and in a do body, where they leave every name known. A do body's statement other than a data
+// statement is judged where it stands and then not followed: each name it touches is a table of
+// the base for each later statement, and from a loop's first statement for a statement of the
+// loop, until a plain create table of the name with its schema written holds in the same statement
+// list, never in its block's exception handler ([NameEffect], [KnownNames]). On a table of the base
+// it refuses an index build without concurrently but on only a partitioned table, a unique
+// constraint or an inline unique, a reindex table, and a reindex index of any index but one the
+// change alone built by that name on a table it creates.
 // Each of these has a marked build as its route, and no comment changes them, a -- squawk-ignore
 // line among them. On a table of the base, a rewrite (set expression, set logged or unlogged, set
 // access method), a column type change, an added column that is a primary key, stored generated,
 // identity, of a serial type or with a default calling a function other than now,
-// statement_timestamp and transaction_timestamp, cluster, a primary-key or exclusion constraint, an
+// statement_timestamp and transaction_timestamp, or whose type or default's function names
+// something the base or the change defines outside pg_catalog ([Shadows]: a type, a domain or a
+// table of a pg_catalog type's name, other than a keyword type or a pg_catalog-qualified one, or a
+// function of the default's function's name), cluster, a primary-key or exclusion constraint, an
 // attach partition of a table of the base, and an alter index other than set, reset or rename of an
 // index the change did not build on a table it creates have no cheap route. Each of them passes
 // only where a -- pgmigrate:large-table-reviewed <reason> comment stands between the end of the
 // statement before it and its first token, or before the do block, create function or call that
 // holds it; its reason says that the table stays below the guard's bound in production or that the
 // release accepts the guard's refusal, and the guard judges the statement at the step either way.
-// An added column of a domain type is left to the guard: text cannot tell a domain from a base
-// type. An alter table subcommand the reader does not classify (UnclassifiedAlter) is the store's
+// An added column of a domain type is left to the guard where no pg_catalog type bears its name:
+// text cannot tell a domain from a base type. An alter table subcommand the reader does not
+// classify (UnclassifiedAlter) is the store's
 // TestEveryAlterTableSubcommandOfTheEmbeddedSetIsClassified's to refuse, in any migration of the
 // embedded set.
 //

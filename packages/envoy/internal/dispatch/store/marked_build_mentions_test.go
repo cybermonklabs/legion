@@ -104,7 +104,12 @@ func renamingCall(qualified bool) []string {
 
 // The owed set is read by an index's name and table, so a later migration that changes a marked
 // build's index, renames or moves its table, renames or drops a column its statement names, or
-// makes its dropped table again would leave an owed index no build declares, or none at all.
+// makes its dropped table again would leave an owed index no build declares, or none at all. A
+// foreign key whose referenced key only a marked unique build's index covers, and an insert … on
+// conflict whose target only that index covers, fail while the index is owed, since PostgreSQL
+// takes no index that is not valid as a foreign key's target or a conflict's arbiter; where a
+// primary key, a unique constraint or a unique index of a migration that is not marked has that key
+// too, they pass. An on conflict on constraint or a using index that names the index is refused.
 func TestALaterMigrationKeepsOffAMarkedBuildsIndex(t *testing.T) {
 	t.Parallel()
 	set, err := embeddedMigrations()
@@ -153,6 +158,8 @@ func TestALaterMigrationKeepsOffAMarkedBuildsIndex(t *testing.T) {
 		{name: "takes a template that names no index or table of a build",
 			files: []string{"do $$ begin execute format('alter role %I in database %I set statement_timeout = %L', current_user, current_database(), '30s'); end $$"}},
 		{name: "refuses an execute it cannot read", files: []string{"do $$ begin execute 'drop index ' || 'graph_tuples_current_in'; end $$"},
+			want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}},
+		{name: "refuses a template whose placeholder stands for a whole constraint", files: []string{"do $$ begin execute format('alter table graph_tuples add constraint ib_k %s', 'unique (asserted)'); end $$"},
 			want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}},
 		{name: "refuses a migration libpg_query cannot parse", files: []string{"-- a statement cut short\nalter table graph_tuples rename to"},
 			want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}},
@@ -211,6 +218,43 @@ func TestALaterMigrationKeepsOffAMarkedBuildsIndex(t *testing.T) {
 			{name: "in another schema", files: renamingCall(true), want: []wantRefusal{atLine(3, 2, "public.ib_t_a")}},
 			{name: "in another schema once no longer owed", files: renamingCall(true), noLongerOwed: ibIndex},
 		})
+	})
+	t.Run("refuses a foreign key or an on conflict whose key only a marked unique build's index covers", func(t *testing.T) {
+		t.Parallel()
+		const tables = "create table ib_t (a int, b int);\ncreate table ib_u (x int, y int)"
+		const build = "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists ib_t_ab on ib_t (a, b)"
+		const fk = "alter table ib_u add foreign key (x, y) references ib_t (a, b)"
+		const upsert = "insert into ib_t (a, b) values (1, 2) on conflict (b, a) do nothing"
+		const (
+			target  = "PostgreSQL takes no index that is not valid as a foreign key's target"
+			arbiter = "PostgreSQL infers no arbiter from an index that is not valid"
+			names   = "it names the index"
+		)
+		ibIndex := "public.ib_t_ab"
+		for _, row := range []struct {
+			row
+			words string
+		}{
+			{row{name: "a foreign key on the build's key", files: []string{tables, build, fk}, want: []wantRefusal{atLine(3, 1, ibIndex)}}, target},
+			{row{name: "its columns in another order", files: []string{tables, build, "alter table ib_u add foreign key (y, x) references ib_t (b, a)"}, want: []wantRefusal{atLine(3, 1, ibIndex)}}, target},
+			{row{name: "a partial unique index of the key", files: []string{tables + ";\ncreate unique index ib_t_ab_part on ib_t (a, b) where a > 0", build, fk}, want: []wantRefusal{atLine(3, 1, ibIndex)}}, target},
+			{row{name: "a unique constraint of the key dropped before the foreign key",
+				files: []string{"create table ib_t (a int, b int, constraint ib_t_ab_key unique (a, b));\ncreate table ib_u (x int, y int)", build, "alter table ib_t drop constraint ib_t_ab_key;\n" + fk},
+				want:  []wantRefusal{atLine(3, 2, ibIndex)}}, target},
+			{row{name: "takes a primary key of the key", files: []string{"create table ib_t (a int, b int, primary key (a, b));\ncreate table ib_u (x int, y int)", build, fk}}, target},
+			{row{name: "takes a unique constraint an earlier statement adds", files: []string{tables, build, "alter table ib_t add constraint ib_t_ab_key unique (b, a);\n" + fk}}, target},
+			{row{name: "takes a unique index of a migration that is not marked", files: []string{tables + ";\ncreate unique index ib_t_ab_plain on ib_t (b, a)", build, fk}}, target},
+			{row{name: "an on conflict on the build's key", files: []string{tables, build, upsert}, want: []wantRefusal{atLine(3, 1, ibIndex)}}, arbiter},
+			{row{name: "takes an on conflict whose key a unique constraint has", files: []string{"create table ib_t (a int, b int, unique (a, b));\ncreate table ib_u (x int, y int)", build, upsert}}, arbiter},
+			{row{name: "takes an on conflict whose key a unique index of a migration that is not marked has", files: []string{tables + ";\ncreate unique index ib_t_ab_plain on ib_t (a, b)", build, upsert}}, arbiter},
+			{row{name: "an on conflict on constraint that names the build's index", files: []string{tables, build, "insert into ib_t (a, b) values (1, 2) on conflict on constraint ib_t_ab do nothing"}, want: []wantRefusal{atLine(3, 1, ibIndex)}}, names},
+			{row{name: "a constraint added using the build's index", files: []string{tables, build, "alter table ib_t add constraint ib_t_ab_key unique using index ib_t_ab"}, want: []wantRefusal{atLine(3, 1, ibIndex)}}, names},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				checkRefusals(t, MarkedBuildRefusals(setWith(t, row.files...), nil, nil), len(row.files), row.want, row.words)
+			})
+		}
 	})
 	t.Run("takes a rename, a set schema, a column rename and a column drop of an index no longer owed", func(t *testing.T) {
 		t.Parallel()

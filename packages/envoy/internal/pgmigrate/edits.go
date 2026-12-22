@@ -1,6 +1,7 @@
 package pgmigrate
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"slices"
@@ -228,10 +229,13 @@ const (
 	markedBuildRoute  = "an added migration builds no index of a table of its base without `concurrently`: write a marked build in a migration of its own, whose first line is `-- pgmigrate:non-transactional`"
 	uniqueBuildRoute  = "an added migration builds no index of a table of its base without `concurrently`: drop the constraint if it exists, then write a marked unique build whose index holds the key, with no constraint, in a migration of its own, whose first line is `-- pgmigrate:non-transactional`"
 	reindexBuildRoute = "an added migration rebuilds no index of a table of its base without `concurrently`: write a marked build of the same definition under a new name, in a migration of its own whose first line is `-- pgmigrate:non-transactional`, and retire the old index (store.RetiredIndexes)"
-	readableSQLRoute  = "an added migration runs through a dynamic `execute` only SQL that the reader can read: write each statement out with its names in a string literal; a `format` template may use a bare `%I` or `%L` only for a part no check judges (such as an `alter role`'s role), never for a table's or an index's name, which the later-migrations rule refuses in a placeholder; it may use a bare `%s` only for a variable declared `smallint`, `integer`, `int`, `int2`, `int4`, `int8` or `bigint` by the nearest enclosing block or for loop that declares it, and only where a number can stand: after a space, tab or line break, `(` or `,`, before a space, tab or line break, `)`, `,` or the template's end, and outside a string, a quoted name and a comment"
-	renameRoute       = "no waiver admits it; write a new create function under the new name"
+	readableSQLRoute  = "an added migration runs through a dynamic `execute` only SQL that the reader can read: write each statement out with its names in a string literal; a `format` template holds no quote of either kind, no backslash, no comment and no dollar quote, and each of its placeholders is a plain `%I` or `%L`, only for a part no check judges (such as an `alter role`'s role) and never for a table's or an index's name, which the later-migrations rule refuses in a placeholder, or a plain `%s` of a variable declared with the keyword type `smallint`, `integer`, `int` or `bigint` by the nearest enclosing block or for loop that declares it, standing between a space, `(`, `,` or `.` and a space, `)`, `,`, `.` or the template's end, where the base and the change define no function named `format` outside `pg_catalog`, which PostgreSQL would call in its place; and no do body, function body or execute string holds a backslash right before a `'` in a plain string, which ends the string elsewhere once `standard_conforming_strings` is off: write the string as an `E'…'` literal with the backslash doubled, which reads alike whatever that setting says"
+	renameRoute       = "no waiver admits it; define the function under the new name with a new create function, and drop the old one in a later migration"
+	schemaRenameRoute = "no waiver admits it; no migration route renames a schema: a person plans such a change outside the migrations"
+	typeRoute         = "no waiver admits it; create a new type, and a column of it by the new-column route (store/README.md, \"Rolling releases\")"
+	constraintRoute   = "no waiver admits it; write the constraint out in the template's text, its kind and its columns (check, foreign key, unique, primary key or exclude), so the reader can tell whether it builds an index: a placeholder never stands for a whole constraint"
 	reviewedRoute     = "this form has no cheap route, and the guard refuses it at the step on a table above its bound: merge it only with a " + largeTableReviewed + " <reason> line before the statement, or before the do block, create function or call that holds it, whose reason says that the table stays below the bound in production or that the release accepts the guard's refusal"
-	definitionRoute   = "no waiver admits it; move the statement out of the body to the top level of a migration, outside any function or procedure, where the guard judges its table's size and follows its names and trees, and where its own route applies (a marked build for an index); a function's or a procedure's body runs data statements alone (row writes, reads and truncate, with PL/pgSQL's control and messages)"
+	definitionRoute   = "no waiver admits it; move the statement out of the body to the top level of a migration, outside any function or procedure, where the guard judges its table's size and follows its names and trees, and where its own route applies (a marked build for an index); a function's or a procedure's body runs data statements alone (row writes, reads, truncate and lock, with PL/pgSQL's control and messages)"
 )
 
 // CheckAdded reads each migration head adds to base, one whose version base lacks (both sets as
@@ -287,6 +291,7 @@ func CheckAdded(base, head []Migration) []error {
 			continue
 		}
 		for _, st := range statements {
+			rule.shadows.Note(st)
 			switch s := st.(type) {
 			case CreateTable:
 				rule.create(s, false)
@@ -335,7 +340,9 @@ type addedTable struct {
 // names by its constraint, check constraints among them, or renames a constraint to) and of each
 // index or constraint of the base the change renames, the indexes the change has built by a known
 // name on a table it creates, the names the change's do bodies leave unknown, the arms of the
-// statement it judges and whether it follows that statement (NameEffect), and its refusals.
+// statement it judges and whether it follows that statement (NameEffect), what the base and the
+// change hold outside pg_catalog that a format template's reading takes as pg_catalog's (Shadows),
+// and its refusals.
 type addedRule struct {
 	tables   map[string]addedTable
 	indexes  map[string]bool
@@ -343,6 +350,7 @@ type addedRule struct {
 	known    KnownNames
 	arms     []int
 	follow   bool
+	shadows  Shadows
 	refusals []error
 }
 
@@ -463,6 +471,7 @@ func (r *addedRule) read(head []Migration, migration Migration) {
 			effects := reader.nameEffects()
 			r.known.NextText()
 			for i, st := range reader.statements {
+				st = r.shadows.Read(st, effects[i].Template)
 				r.known.Apply(effects[i])
 				r.arms, r.follow = effects[i].Arms, !effects[i].Unfollowed
 				if rename, ok := st.(RenameRelation); ok && r.follow {
@@ -472,6 +481,7 @@ func (r *addedRule) read(head []Migration, migration Migration) {
 					r.judge(migration.Name, st, waived)
 				}
 				r.known.Settle(effects[i])
+				r.shadows.Note(st)
 			}
 			r.arms, r.follow = nil, true
 			if len(reader.calls) > 0 {
@@ -483,7 +493,9 @@ func (r *addedRule) read(head []Migration, migration Migration) {
 					r.refuse("%s: no check can follow what it calls: %v", migration.Name, err)
 				}
 				for _, f := range followed {
-					r.judge(migration.Name+" calls "+qualifiedName(f.Function)+", whose body", f.Statement, waived)
+					st := r.shadows.Read(f.Statement, f.Template)
+					r.judge(migration.Name+" calls "+qualifiedName(f.Function)+", whose body", st, waived)
+					r.shadows.Note(st)
 				}
 			}
 		}
@@ -528,7 +540,7 @@ func (r *addedRule) judge(at string, st Statement, waived bool) {
 		case err != nil:
 			r.refuse("%s defines the function %s, whose body the statement reader refuses, so no check can judge what it runs: %v", at, qualifiedName(s.Name), err)
 		case len(forms) > 0:
-			r.refuse("%s defines the function %s, whose body runs %s, which CI and the guard refuse in a body at any size: a body runs data statements alone (row writes, reads and truncate), whether or not anything calls it, since a trigger or a default may run it on a table no check judged and each reads its branches and loops as one straight line; %s", at, qualifiedName(s.Name), strings.Join(forms, ", "), definitionRoute)
+			r.refuse("%s defines the function %s, whose body runs %s, which CI and the guard refuse in a body at any size: a body runs data statements alone (row writes, reads, truncate and lock), whether or not anything calls it, since a trigger or a default may run it on a table no check judged and each reads its branches and loops as one straight line; %s", at, qualifiedName(s.Name), strings.Join(forms, ", "), definitionRoute)
 		}
 	case NoTable:
 		if s.DropKind == DropTable && r.follow {
@@ -595,7 +607,7 @@ func (r *addedRule) judge(at string, st Statement, waived bool) {
 			r.refuse("%s adds the column %s with an inline unique to %s, a table of its base: %s", at, column.Name, tableName(s.Table), uniqueBuildRoute)
 			break
 		}
-		if form := columnRewrite(column); form != "" && !waived {
+		if form := cmp.Or(columnRewrite(column), r.shadowedColumn(column)); form != "" && !waived {
 			r.refuse("%s runs add column %s %s on %s, a table of its base: %s", at, column.Name, form, tableName(s.Table), reviewedRoute)
 		}
 	case ReindexTable:
@@ -642,13 +654,20 @@ func (r *addedRule) refuseAtAnySize(at string, st Statement) {
 	case Unclassified:
 		r.refuse("%s runs %q, a statement the reader does not know, which the guard refuses at any size: no waiver admits it; classify the head in pgmigrate's statement reader, with its libpg_query row (TestReadStatementsReadsEachMigrationAsLibpgQueryDoes)", at, s.Head)
 	case AlterTypeAttribute:
-		r.refuse("%s runs alter type %s with an attribute change, which rewrites each table with a column of the type, and which the guard refuses at any size: no waiver admits it; create a new type instead", at, qualifiedName(s.Type))
+		r.refuse("%s runs alter type %s with an attribute change, which rewrites each table with a column of the type, and which the guard refuses at any size: %s", at, qualifiedName(s.Type), typeRoute)
 	case DynamicSQL:
+		if s.Format != "" {
+			r.refuse("%s runs through a dynamic execute a `format` template that %s, a function named `format` outside `pg_catalog`, may run in place of `pg_catalog.format`, so the reader cannot read the SQL it runs, which the guard refuses at any size: no waiver admits it; %s", at, s.Format, readableSQLRoute)
+			return
+		}
 		r.refuse("%s runs through a dynamic execute SQL the reader cannot read, which the guard refuses at any size: no waiver admits it; %s", at, readableSQLRoute)
+	case PlaceholderConstraint:
+		r.refuse("%s runs alter table %s add constraint %s %s, a template whose %s stands for the whole constraint, so no check can tell whether it builds an index, which the guard refuses at any size: %s",
+			at, qualifiedName(s.Table), s.Name, s.Placeholder, s.Placeholder, constraintRoute)
 	case RenameFunction:
 		r.refuse("%s renames or moves the function %s to %s, so a call by the new name would run a body no check reads, which the guard refuses at any size: %s", at, qualifiedName(s.Function), qualifiedName(s.To), renameRoute)
 	case RenameSchema:
-		r.refuse("%s renames the schema %s to %s, so a call qualified by the new name would run a body no check reads, which the guard refuses at any size: %s", at, s.Schema, s.To, renameRoute)
+		r.refuse("%s renames the schema %s to %s, so a call qualified by the new name would run a body no check reads, which the guard refuses at any size: %s", at, s.Schema, s.To, schemaRenameRoute)
 	default:
 		r.refuse("%s runs %T, which the guard refuses at any size: no waiver admits it", at, st)
 	}
@@ -685,4 +704,42 @@ func prefixed(prefix, s string) string {
 		return ""
 	}
 	return prefix + s
+}
+
+// shadowedColumn is why CheckAdded cannot read what an added column's names resolve to, else "":
+// its type, neither a keyword type nor written pg_catalog-qualified, is a pg_catalog type's name
+// under which the base or the change holds a type, a domain or a table outside pg_catalog, or its
+// default calls a function of a name the base or the change defines outside pg_catalog
+// (Shadows). CheckAdded reads no catalog, so a name with no pg_catalog twin is judged as the text
+// says, and a default calling another function than now, statement_timestamp and
+// transaction_timestamp is refused already (columnRewrite).
+func (r *addedRule) shadowedColumn(column AddedColumn) string {
+	typ := strings.TrimSuffix(column.Type, "[]")
+	if shadow := r.shadows.Types[typ]; shadow != "" && !column.Catalog && catalogTypes[typ] {
+		return "of the type " + typ + ", which may name " + shadow + ", a type outside `pg_catalog`,"
+	}
+	for _, call := range column.DefaultCalls {
+		if shadow := r.shadows.Functions[call]; shadow != "" {
+			return "with a default that calls " + call + ", which may name " + shadow + ", a function outside `pg_catalog`,"
+		}
+	}
+	return ""
+}
+
+// catalogTypes are the names of PostgreSQL 18's pg_catalog base, range and multirange types, array
+// types left out (TestCheckAddedKnowsTheServersCatalogTypeNames).
+var catalogTypes = map[string]bool{
+	"aclitem": true, "bit": true, "bool": true, "box": true, "bpchar": true, "bytea": true, "char": true, "cid": true, "cidr": true,
+	"circle": true, "date": true, "datemultirange": true, "daterange": true, "float4": true, "float8": true, "gtsvector": true,
+	"inet": true, "int2": true, "int2vector": true, "int4": true, "int4multirange": true, "int4range": true, "int8": true,
+	"int8multirange": true, "int8range": true, "interval": true, "json": true, "jsonb": true, "jsonpath": true, "line": true,
+	"lseg": true, "macaddr": true, "macaddr8": true, "money": true, "name": true, "numeric": true, "nummultirange": true,
+	"numrange": true, "oid": true, "oidvector": true, "path": true, "pg_brin_bloom_summary": true,
+	"pg_brin_minmax_multi_summary": true, "pg_dependencies": true, "pg_lsn": true, "pg_mcv_list": true, "pg_ndistinct": true,
+	"pg_node_tree": true, "pg_snapshot": true, "point": true, "polygon": true, "refcursor": true, "regclass": true,
+	"regcollation": true, "regconfig": true, "regdictionary": true, "regnamespace": true, "regoper": true, "regoperator": true,
+	"regproc": true, "regprocedure": true, "regrole": true, "regtype": true, "text": true, "tid": true, "time": true,
+	"timestamp": true, "timestamptz": true, "timetz": true, "tsmultirange": true, "tsquery": true, "tsrange": true,
+	"tstzmultirange": true, "tstzrange": true, "tsvector": true, "txid_snapshot": true, "uuid": true, "varbit": true,
+	"varchar": true, "xid": true, "xid8": true, "xml": true,
 }

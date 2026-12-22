@@ -414,7 +414,8 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 	case *pg_query.Node_VariableSetStmt, *pg_query.Node_CreateSeqStmt, *pg_query.Node_AlterSeqStmt,
 		*pg_query.Node_CreateExtensionStmt, *pg_query.Node_AlterExtensionStmt, *pg_query.Node_AlterExtensionContentsStmt,
 		*pg_query.Node_ViewStmt, *pg_query.Node_AlterRoleStmt, *pg_query.Node_AlterRoleSetStmt, *pg_query.Node_AlterEnumStmt,
-		*pg_query.Node_ConstraintsSetStmt, *pg_query.Node_GrantRoleStmt:
+		*pg_query.Node_ConstraintsSetStmt, *pg_query.Node_GrantRoleStmt, *pg_query.Node_CreateRoleStmt,
+		*pg_query.Node_AlterDefaultPrivilegesStmt:
 		w.emit(NoTable{}, whole)
 	default:
 		w.emit(Unclassified{}, whole)
@@ -644,8 +645,12 @@ func (w *libpgQueryWalk) alterTable(s *pg_query.AlterTableStmt, whole []protoref
 	}
 }
 
+// addedColumn reads def as AddedColumn does. The tree writes a keyword type pg_catalog-qualified,
+// as a type written so, which is what AddedColumn.Catalog says.
 func addedColumn(def *pg_query.ColumnDef, w *libpgQueryWalk) AddedColumn {
-	column := AddedColumn{Name: def.Colname, Type: lastTypeName(def.TypeName, false)}
+	names := def.TypeName.Names
+	column := AddedColumn{Name: def.Colname, Type: lastTypeName(def.TypeName, false),
+		Catalog: len(names) >= 2 && names[len(names)-2].GetString_().GetSval() == "pg_catalog"}
 	for _, node := range def.Constraints {
 		c := node.GetConstraint()
 		switch c.Contype {
@@ -770,10 +775,10 @@ func datumTypes(v any) map[string][]string {
 	return types
 }
 
-// integerTypeNames are the type names, trimmed and lower case, the walk reads a datum as an
+// integerTypeNames are the keyword types, trimmed and lower case, the walk reads a datum as an
 // integer by: the tree writes a declaration's type as written (a parameter's and a for loop's as
-// pg_catalog's), so int[], integer array and pg_catalog.int4 are none of them.
-var integerTypeNames = map[string]bool{"smallint": true, "integer": true, "int": true, "int2": true, "int4": true, "int8": true, "bigint": true}
+// pg_catalog's), so int[], integer array, int4 and pg_catalog.int4 are none of them.
+var integerTypeNames = map[string]bool{"smallint": true, "integer": true, "int": true, "bigint": true}
 
 // integerVariable says whether argument, one of format's, is one name that exactly one datum of
 // the function has, of an integer type.

@@ -185,8 +185,20 @@ type AlterDomain struct{ Domain RelationName }
 type RenameSchema struct{ Schema, To string }
 
 // DynamicSQL is EXECUTE in a do body or a function body of SQL the reader cannot read: neither a
-// string literal nor a format template it reads (formatTemplate).
-type DynamicSQL struct{}
+// string literal nor a format template it reads (formatTemplate), or a template whose format call a
+// function outside pg_catalog may take (Shadows.Read).
+type DynamicSQL struct {
+	Format string // the schema-qualified name of that function, or ""
+}
+
+// PlaceholderConstraint is ALTER TABLE … ADD CONSTRAINT n p in a format template, where p, a %s, %I
+// or %L, stands for the whole constraint: it may build an index (unique, primary key, exclude) or
+// none (check, foreign key), and no check can tell which.
+type PlaceholderConstraint struct {
+	Table       RelationName
+	Name        string // the constraint's name, or the placeholder that stands for it
+	Placeholder string // the placeholder that stands for the constraint
+}
 
 // CreateFunction is CREATE [OR REPLACE] FUNCTION or PROCEDURE: read so that a later migration's
 // call can be followed.
@@ -197,41 +209,101 @@ type CreateFunction struct {
 	Body     string
 }
 
-func (DML) isStatement()                 {}
-func (TableStatement) isStatement()      {}
-func (NoTable) isStatement()             {}
-func (RenameColumn) isStatement()        {}
-func (RenameType) isStatement()          {}
-func (DropConstraint) isStatement()      {}
-func (Truncate) isStatement()            {}
-func (CreateType) isStatement()          {}
-func (AlterTypeAttribute) isStatement()  {}
-func (AlterIndexOther) isStatement()     {}
-func (Unclassified) isStatement()        {}
-func (CreateTable) isStatement()         {}
-func (RenameRelation) isStatement()      {}
-func (IndexBuildStatement) isStatement() {}
-func (IndexDropStatement) isStatement()  {}
-func (ReindexTable) isStatement()        {}
-func (ReindexIndex) isStatement()        {}
-func (ClusterTable) isStatement()        {}
-func (AddIndexConstraint) isStatement()  {}
-func (AddColumn) isStatement()           {}
-func (AlterColumnType) isStatement()     {}
-func (TableRewrite) isStatement()        {}
-func (AttachPartition) isStatement()     {}
-func (UnclassifiedAlter) isStatement()   {}
-func (RenameFunction) isStatement()      {}
-func (AlterFunction) isStatement()       {}
-func (AlterDomain) isStatement()         {}
-func (RenameSchema) isStatement()        {}
-func (DynamicSQL) isStatement()          {}
-func (CreateFunction) isStatement()      {}
+func (DML) isStatement()                   {}
+func (TableStatement) isStatement()        {}
+func (NoTable) isStatement()               {}
+func (RenameColumn) isStatement()          {}
+func (RenameType) isStatement()            {}
+func (DropConstraint) isStatement()        {}
+func (Truncate) isStatement()              {}
+func (CreateType) isStatement()            {}
+func (AlterTypeAttribute) isStatement()    {}
+func (AlterIndexOther) isStatement()       {}
+func (Unclassified) isStatement()          {}
+func (CreateTable) isStatement()           {}
+func (RenameRelation) isStatement()        {}
+func (IndexBuildStatement) isStatement()   {}
+func (IndexDropStatement) isStatement()    {}
+func (ReindexTable) isStatement()          {}
+func (ReindexIndex) isStatement()          {}
+func (ClusterTable) isStatement()          {}
+func (AddIndexConstraint) isStatement()    {}
+func (AddColumn) isStatement()             {}
+func (AlterColumnType) isStatement()       {}
+func (TableRewrite) isStatement()          {}
+func (AttachPartition) isStatement()       {}
+func (UnclassifiedAlter) isStatement()     {}
+func (RenameFunction) isStatement()        {}
+func (AlterFunction) isStatement()         {}
+func (AlterDomain) isStatement()           {}
+func (RenameSchema) isStatement()          {}
+func (DynamicSQL) isStatement()            {}
+func (PlaceholderConstraint) isStatement() {}
+func (CreateFunction) isStatement()        {}
 
-// FollowedStatement is a statement of a called function's body, with the function it came from.
+// FollowedStatement is a statement of a called function's body, with the function it came from and
+// whether an execute's format template gave it.
 type FollowedStatement struct {
 	Function  RelationName
 	Statement Statement
+	Template  bool
+}
+
+// Shadows is what a database, a base, a change or a run holds outside pg_catalog under a name the
+// checks resolve, which PostgreSQL may take in place of pg_catalog's object of that name: a type,
+// a domain or a table, whose row type is a type, and a function. PostgreSQL resolves a type name
+// along the search_path, pg_temp first for a type, and format('…', h) to the candidate with the
+// most exact argument types, whatever its schema, so the checks judge these names across schemas,
+// as they judge a relation's. Each map holds, by last name, the schema-qualified name of the first
+// such object.
+type Shadows struct {
+	Types, Functions map[string]string
+}
+
+// Note adds what st, a statement of the base, the change or the run, defines or renames to outside
+// pg_catalog: a type, a domain, a table or a function. The reader reads a written public as empty,
+// and an unqualified definition lands in public unless the search_path says otherwise.
+func (s *Shadows) Note(st Statement) {
+	add := func(held *map[string]string, n RelationName, schema string) {
+		if !n.Known() || n.Schema == "pg_catalog" {
+			return
+		}
+		if *held == nil {
+			*held = map[string]string{}
+		}
+		if _, ok := (*held)[n.Name]; !ok {
+			(*held)[n.Name] = cmp.Or(schema, n.Schema, "public") + "." + n.Name
+		}
+	}
+	switch t := st.(type) {
+	case CreateFunction:
+		add(&s.Functions, t.Name, "")
+	case RenameFunction:
+		add(&s.Functions, t.To, "")
+	case CreateType:
+		add(&s.Types, t.Type, "")
+	case AlterDomain:
+		add(&s.Types, t.Domain, "")
+	case RenameType:
+		add(&s.Types, t.To, "")
+	case CreateTable:
+		temporary := ""
+		if t.Temporary {
+			temporary = "pg_temp"
+		}
+		add(&s.Types, t.Table, temporary)
+	case RenameRelation:
+		add(&s.Types, t.To, "")
+	}
+}
+
+// Read is st as the checks judge it: where a format template gave st (template) and s holds a
+// function named format outside pg_catalog, SQL the reader cannot read, which names it.
+func (s Shadows) Read(st Statement, template bool) Statement {
+	if format := s.Functions["format"]; template && format != "" {
+		return DynamicSQL{Format: format}
+	}
+	return st
 }
 
 // TableKind is the kind of a TableStatement.
@@ -292,6 +364,7 @@ const (
 type AddedColumn struct {
 	Name                                          string
 	Type                                          string // the type's last name as PostgreSQL's grammar reads it: int and integer read int4, bigint int8, boolean bool; serial, bigserial, smallserial and their aliases serial2, serial4 and serial8, and a domain's name, as written, with [] kept for an array, which is its own type (a nullable array column with no default rewrites nothing, whatever its element)
+	Catalog                                       bool   // the type is pg_catalog's whatever the search_path: a keyword type (int, varchar, timestamp, …) or one written pg_catalog-qualified; another name may name a type of any schema (Shadows)
 	Unique, PrimaryKey, StoredGenerated, Identity bool
 	DefaultCalls                                  []string // each function the default calls, lower case, unqualified, in the order written
 }
@@ -417,16 +490,16 @@ func StatementKinds() []Statement {
 		IndexBuildStatement{}, IndexDropStatement{}, ReindexTable{}, ReindexIndex{}, ClusterTable{},
 		AddIndexConstraint{}, AddColumn{}, AlterColumnType{}, TableRewrite{}, AttachPartition{},
 		UnclassifiedAlter{}, RenameFunction{}, AlterFunction{}, AlterDomain{}, RenameSchema{}, DynamicSQL{},
-		CreateFunction{},
+		PlaceholderConstraint{}, CreateFunction{},
 	}
 }
 
 // RefusedAtAnySize names the kinds refused whatever a table's size: Unclassified, DynamicSQL,
-// AlterTypeAttribute, RenameFunction and RenameSchema. The store's largeTableRule and CheckAdded
-// both call it, so the two lists cannot drift.
+// PlaceholderConstraint, AlterTypeAttribute, RenameFunction and RenameSchema. The store's
+// largeTableRule and CheckAdded both call it, so the two lists cannot drift.
 func RefusedAtAnySize(st Statement) bool {
 	switch st.(type) {
-	case Unclassified, DynamicSQL, AlterTypeAttribute, RenameFunction, RenameSchema:
+	case Unclassified, DynamicSQL, PlaceholderConstraint, AlterTypeAttribute, RenameFunction, RenameSchema:
 		return true
 	}
 	return false
@@ -484,6 +557,9 @@ type NameEffect struct {
 	// Arms is the do body, block, exception handler and if or case arm that hold the statement,
 	// outermost first, each a number no other arm of the text has; nil outside a do body.
 	Arms []int
+	// Template says an execute's format template gave the statement, whose reading takes format
+	// as pg_catalog's (Shadows).
+	Template bool
 }
 
 // ReadWithEffects reads sql as ReadStatementsAndCalls does, with the NameEffect of each statement.
@@ -556,6 +632,9 @@ func (r *statementReader) nameEffects() []NameEffect {
 	}
 	for i, place := range r.places {
 		effects[i].Arms = place.arms
+	}
+	for i := range effects {
+		effects[i].Template = r.templated(i)
 	}
 	return effects
 }
@@ -696,13 +775,15 @@ func (k *KnownNames) Unknown(name RelationName, arms []int) bool {
 }
 
 // dataStatement says whether st is a statement a body may run at any size: a row write or a read
-// (DML, a call and a perform among them) or a truncate. PL/pgSQL's control, assignments and
-// messages (if, case, loop, return, raise, exit, continue, null, get diagnostics) give the reader no
-// statement.
+// (DML, a call and a perform among them), a truncate, or a lock of tables, which changes no fact
+// either check reads. PL/pgSQL's control, assignments and messages (if, case, loop, return, raise,
+// exit, continue, null, get diagnostics) give the reader no statement.
 func dataStatement(st Statement) bool {
-	switch st.(type) {
+	switch s := st.(type) {
 	case DML, Truncate:
 		return true
+	case TableStatement:
+		return s.Kind == TableLock
 	}
 	return false
 }
@@ -768,9 +849,9 @@ func bodyMove(st Statement) string {
 
 // bodyRebuild is st's form where it builds an index, runs reindex or cluster, or changes a table or
 // an index by a form the guard refuses on a large table, else "": an index build, a reindex, a
-// cluster, an alter index other than of its storage parameters, and each alter table subcommand
-// the guard's allow-list does not admit outright, an added column only where it builds an index or
-// its own text says it rewrites the table (columnRewrite).
+// cluster, an alter index other than of its storage parameters, a constraint a placeholder stands
+// for, and each alter table subcommand the guard's allow-list does not admit outright, an added
+// column only where it builds an index or its own text says it rewrites the table (columnRewrite).
 func bodyRebuild(st Statement) string {
 	switch s := st.(type) {
 	case IndexBuildStatement:
@@ -785,6 +866,8 @@ func bodyRebuild(st Statement) string {
 		return "alter index " + qualifiedName(s.Index)
 	case AddIndexConstraint:
 		return "add " + s.Kind.String() + " constraint on " + qualifiedName(s.Table)
+	case PlaceholderConstraint:
+		return "add constraint " + s.Name + " " + s.Placeholder + " on " + qualifiedName(s.Table)
 	case TableRewrite:
 		return s.Kind.String() + " on " + qualifiedName(s.Table)
 	case AlterColumnType:
@@ -871,12 +954,13 @@ func NoBuildAlterSubcommands() []string { return slices.Clone(noBuildSubcommands
 // IndexBuildStatement and an AlterColumnType TouchIndexes of the table (a type change also
 // TouchColumn), and so do the kinds refused on a large table that rebuild its indexes
 // (ReindexTable, ClusterTable, AddIndexConstraint, which also gives TouchConstraint where named,
-// TableRewrite, UnclassifiedAlter); an IndexDropStatement, a ReindexIndex and an AlterIndexOther
-// TouchIndexes by the index; a CreateFunction, AlterFunction, drop function, procedure or routine,
-// or RenameFunction TouchFunction; a placeholder name sets Any. DML, Truncate, triggers, policies,
-// COMMENT, GRANT, REVOKE, LOCK, ANALYZE, the other NoTable statements, RenameSchema, Unclassified
-// and DynamicSQL give none. The guard's conditional entries refuse where an earlier statement of
-// the run touched what they read.
+// PlaceholderConstraint, TableRewrite, UnclassifiedAlter); an IndexDropStatement, a ReindexIndex
+// and an AlterIndexOther TouchIndexes by the index; a CreateFunction, AlterFunction, drop function,
+// procedure or routine, or RenameFunction TouchFunction; a placeholder name sets Any. DML,
+// Truncate, triggers, policies, COMMENT, GRANT, REVOKE, LOCK, ANALYZE, the other NoTable
+// statements (a role and default privileges among them), RenameSchema, Unclassified and DynamicSQL
+// give none. The guard's conditional entries refuse where an earlier statement of the run touched
+// what they read.
 func Touches(st Statement) []Touch {
 	var touches []Touch
 	on := func(kind TouchKind, relation RelationName, object string) {
@@ -947,6 +1031,8 @@ func Touches(st Statement) []Touch {
 		if s.Name != "" {
 			on(TouchConstraint, s.Table, s.Name)
 		}
+	case PlaceholderConstraint:
+		on(TouchIndexes, s.Table, "")
 	case IndexDropStatement:
 		for _, index := range s.Indexes {
 			byIndex(index)
@@ -971,19 +1057,23 @@ func Touches(st Statement) []Touch {
 // whole, and reads an alter table as one statement for each subcommand. It also reads, as
 // statements of the same migration, the body of each do block and of each function or procedure of
 // language plpgsql or sql the text defines, written as a string literal (an E'…' holding a
-// backslash and a U&'…' give DynamicSQL, since the reader does not decode their escapes), and the
-// SQL of each execute in such a body that it can read: a string literal, or format's literal
-// template, whose bare %I and %L placeholders read as names it does not know (RelationName's
-// Placeholder), and whose bare %s reads as the number 0 where its argument is one name that the
-// innermost enclosing block or for loop declaring it declares in its declare section as smallint,
-// integer, int, int2, int4, int8 or bigint, sqlstate and sqlerrm never, at a place only a number
-// can stand (formatTemplate). A placeholder of a statement of a judged kind (any kind but DML,
+// backslash and a U&'…' give DynamicSQL, since the reader does not decode their escapes, and so
+// does a body or an execute string a plain string of which holds a backslash right before a
+// quote, backslashBeforeQuote), and the SQL of each execute in such a body that it can read: a
+// string literal, or format's literal template of the one shape formatTemplate reads, whose %I and
+// %L placeholders read as names it does not know (RelationName's Placeholder), and whose %s reads
+// as the number 0 where its argument is one name that the innermost enclosing block or for loop
+// declaring it declares in its declare section as smallint, integer, int or bigint, sqlstate and
+// sqlerrm never. A placeholder of a statement of a judged kind (any kind but DML,
 // TableStatement, Truncate, NoTable and CreateType) anywhere but its own table's name or a
 // build's, a reindex's or a drop's index name makes that statement DynamicSQL, and so does any
-// other execute: the reader fails closed on a place it does not know. It runs on this package's
-// own scanner, not libpg_query; TestReadStatementsReadsEachMigrationAsLibpgQueryDoes holds it to
-// libpg_query's reading. A text the lexer refuses, and a PL/pgSQL body whose structure it cannot
-// follow, is an error.
+// other execute: the reader fails closed on a place it does not know. An alter table's add
+// constraint n whose whole constraint a %I or %L stands for reads as PlaceholderConstraint, and so
+// does a template whose one statement is such a subcommand with a %s there, whatever the %s's
+// argument, so the refusal names the statement. It runs on this package's own scanner, not
+// libpg_query; TestReadStatementsReadsEachMigrationAsLibpgQueryDoes holds it to libpg_query's
+// reading. A text the lexer refuses, and a PL/pgSQL body whose structure it cannot follow, is an
+// error.
 func ReadStatements(sql string) ([]Statement, error) {
 	statements, _, err := ReadStatementsAndCalls(sql)
 	return statements, err
@@ -1019,34 +1109,43 @@ func ReadStatementsAndCalls(sql string) ([]Statement, []RelationName, error) {
 }
 
 // ReadFunctionBody reads a CreateFunction's body: a plpgsql body as the reader reads a do body, a
-// sql body (begin atomic included) as SQL; a body of another language gives DynamicSQL, as a do
-// block in that language does. It returns the body's statements and the names it calls.
+// sql body (begin atomic included) as SQL; a body of another language, and one a plain string of
+// which holds a backslash right before a quote (backslashBeforeQuote), gives DynamicSQL, as a do
+// block of either does. It returns the body's statements and the names it calls.
 func ReadFunctionBody(f CreateFunction) ([]Statement, []RelationName, error) {
-	var r statementReader
-	var err error
-	switch f.Language {
-	case "plpgsql":
-		err = r.readPlpgsql(f.Body)
-	case "sql":
-		err = r.readSQL(f.Body)
-	default:
-		r.statements = append(r.statements, DynamicSQL{})
-	}
+	r, err := readFunctionBody(f)
 	if err != nil {
 		return nil, nil, err
 	}
 	return r.statements, r.calls, nil
 }
 
+// readFunctionBody is ReadFunctionBody's reader, which keeps which statements a format template
+// gave.
+func readFunctionBody(f CreateFunction) (statementReader, error) {
+	var r statementReader
+	var err error
+	switch {
+	case f.Language != "plpgsql" && f.Language != "sql", backslashBeforeQuote(f.Body):
+		r.statements = append(r.statements, DynamicSQL{})
+	case f.Language == "plpgsql":
+		err = r.readPlpgsql(f.Body)
+	default:
+		err = r.readSQL(f.Body)
+	}
+	return r, err
+}
+
 // FollowCalls reads the body of each function of calls that define finds, every overload of the
 // name, and of each function those bodies call, each once (a cycle ends), and returns their
-// statements in call order, each with its function. define is asked with the name as the reader
-// keeps it (public written as empty): an unqualified call matches a definition of that name in any
-// schema, and an unqualified definition matches a call of that name qualified by any schema, since
-// search_path decides either; a qualified call matches a qualified definition only of its schema;
-// it gives every overload it holds (the last definition of each Args), and none for a name no
-// earlier migration defines, which is not read. A call whose name is a placeholder is returned as
-// an error, which every caller (the guard, CheckAdded and store's later-migrations rule) refuses.
+// statements in call order, each with its function and whether a format template gave it. define
+// is asked with the name as the reader keeps it (public written as empty): an unqualified call
+// matches a definition of that name in any schema, and an unqualified definition matches a call
+// of that name qualified by any schema, since search_path decides either; a qualified call matches
+// a qualified definition only of its schema; it gives every overload it holds (the last definition
+// of each Args), and none for a name no earlier migration defines, which is not read. A call whose
+// name is a placeholder is returned as an error, which every caller (the guard, CheckAdded and
+// store's later-migrations rule) refuses.
 func FollowCalls(calls []RelationName, define func(RelationName) []CreateFunction) ([]FollowedStatement, error) {
 	return new(FunctionBodies).FollowCalls(calls, define)
 }
@@ -1061,22 +1160,31 @@ type functionBody struct{ language, body string }
 
 type bodyReading struct {
 	statements []Statement
+	templated  []bool // whether a format template gave statements[i]
 	calls      []RelationName
 	err        error
 }
 
-// read is ReadFunctionBody(f), read once for each language and body.
-func (b *FunctionBodies) read(f CreateFunction) ([]Statement, []RelationName, error) {
+// read is ReadFunctionBody(f), read once for each language and body, with whether a format
+// template gave each statement.
+func (b *FunctionBodies) read(f CreateFunction) bodyReading {
 	key := functionBody{f.Language, f.Body}
 	if r, ok := b.readings[key]; ok {
-		return r.statements, r.calls, r.err
+		return r
 	}
-	statements, calls, err := ReadFunctionBody(f)
+	r, err := readFunctionBody(f)
+	reading := bodyReading{err: err}
+	if err == nil {
+		reading.statements, reading.calls = r.statements, r.calls
+		for i := range r.statements {
+			reading.templated = append(reading.templated, r.templated(i))
+		}
+	}
 	if b.readings == nil {
 		b.readings = map[functionBody]bodyReading{}
 	}
-	b.readings[key] = bodyReading{statements, calls, err}
-	return statements, calls, err
+	b.readings[key] = reading
+	return reading
 }
 
 // FollowCalls is the package's FollowCalls, reading each body through b.
@@ -1095,14 +1203,14 @@ func (b *FunctionBodies) FollowCalls(calls []RelationName, define func(RelationN
 					continue
 				}
 				read[identity] = true
-				statements, inner, err := b.read(f)
-				if err != nil {
-					return fmt.Errorf("read the body of %s(%s): %w", qualifiedName(f.Name), f.Args, err)
+				reading := b.read(f)
+				if reading.err != nil {
+					return fmt.Errorf("read the body of %s(%s): %w", qualifiedName(f.Name), f.Args, reading.err)
 				}
-				for _, st := range statements {
-					followed = append(followed, FollowedStatement{Function: f.Name, Statement: st})
+				for i, st := range reading.statements {
+					followed = append(followed, FollowedStatement{Function: f.Name, Statement: st, Template: reading.templated[i]})
 				}
-				if err := follow(inner); err != nil {
+				if err := follow(reading.calls); err != nil {
 					return err
 				}
 			}
@@ -1186,6 +1294,21 @@ type statementReader struct {
 	lastArm   int
 	loop      int
 	qualified map[int]bool
+	// templates holds the statements each execute's format template gave.
+	templates []templateRange
+}
+
+// templateRange is the statements from up to to of a reader, which one format template gave.
+type templateRange struct{ from, to int }
+
+// templated says whether a format template gave the reader's statement i.
+func (r *statementReader) templated(i int) bool {
+	for _, t := range r.templates {
+		if t.from <= i && i < t.to {
+			return true
+		}
+	}
+	return false
 }
 
 // significantTokens is text's tokens but space and comments, as Postgres reads it with
@@ -1299,13 +1422,16 @@ func (r *statementReader) readDynamicText(text string, template bool) error {
 	return err
 }
 
-// dynamic reads the SQL expression of an execute, whose tokens are tokens: a string literal as SQL,
-// format of a string literal as a template, anything else as DynamicSQL. integer says whether a
-// name is an integer variable where the execute stands (plBody.integer).
+// dynamic reads the SQL expression of an execute, whose tokens are tokens: a string literal as SQL
+// where no plain string of it holds a backslash right before a quote (backslashBeforeQuote),
+// format of a string literal as a template, or as the PlaceholderConstraint it is
+// (placeholderConstraint), anything else as DynamicSQL; it keeps which statements a template gave
+// (templated). integer says whether a name is an integer variable where the execute stands
+// (plBody.integer).
 func (r *statementReader) dynamic(sql string, tokens []sqlToken, integer func(name string) bool) error {
 	switch {
 	case len(tokens) == 1:
-		if value, ok := literalValue(sql, tokens[0]); ok {
+		if value, ok := literalValue(sql, tokens[0]); ok && !backslashBeforeQuote(value) {
 			return r.readDynamicText(value, false)
 		}
 	case len(tokens) >= 4 && wordAt(sql, tokens, 0) == "format" && punctAt(sql, tokens, 1, "(") &&
@@ -1320,7 +1446,14 @@ func (r *statementReader) dynamic(sql string, tokens []sqlToken, integer func(na
 				return a.to == a.from+1 && isNamePart(tokens[a.from].kind) && integer(identifierAt(sql, tokens, a.from))
 			}
 			if text, ok := formatTemplate(value, templatePlaceholder, integerArgument); ok {
-				return r.readDynamicText(text, true)
+				from := len(r.statements)
+				err := r.readDynamicText(text, true)
+				r.templates = append(r.templates, templateRange{from: from, to: len(r.statements)})
+				return err
+			}
+			if st, ok := placeholderConstraint(value); ok {
+				r.statements = append(r.statements, st)
+				return nil
 			}
 		}
 	}
@@ -1328,20 +1461,39 @@ func (r *statementReader) dynamic(sql string, tokens []sqlToken, integer func(na
 	return nil
 }
 
-// formatTemplate is format, the literal template of a format call, with each bare %I or %L
-// replaced by name(placeholder), each bare %s whose argument integer says is an integer variable
-// replaced by the number 0, and each %% a %. integer is asked with the index of the %s's argument
-// after the template, each %I, %L and %s taking the next one. ok is false for any other format
-// form (%1$I, %-10s, %*s, a lone %), which can stand for any SQL; for a placeholder beside a byte
-// of an identifier or a quoted name, whose argument would join that word; and for a %s of any
-// other argument, or one not between a space, tab, line break, ( or , and a space, tab, line
-// break, ), , or the template's end, or that lands in a string, a quoted name or a comment of the
-// SQL written: an integer's text is digits with an optional minus sign, so it can stand only for
-// a number there, where -%s would open a -- comment and x%s would join a word.
+// placeholderConstraint reads format, a template formatTemplate refuses, with each %s a name as a
+// %I is, and gives the PlaceholderConstraint it reads where that is the template's one statement:
+// a %s may stand for any SQL, so the reader takes nothing else from such a template.
+func placeholderConstraint(format string) (PlaceholderConstraint, bool) {
+	text, ok := formatTemplate(format, templatePlaceholder, nil)
+	if !ok {
+		return PlaceholderConstraint{}, false
+	}
+	r := statementReader{template: true}
+	if err := r.readSQL(text); err != nil || len(r.statements) != 1 {
+		return PlaceholderConstraint{}, false
+	}
+	st, ok := r.statements[0].(PlaceholderConstraint)
+	return st, ok
+}
+
+// formatTemplate is format, the literal template of a format call, with each %I or %L replaced by
+// name(placeholder), each %s whose argument integer says is an integer variable by the number 0
+// (where integer is nil, each %s as a %I is), and each %% by a %. integer is asked with the index
+// of the %s's argument after the template, each placeholder taking the next one. ok is false
+// unless the template has the one shape the reader reads as PostgreSQL will: it holds no quote of
+// either kind, no backslash, no comment and no dollar quote, and each placeholder is a plain %I,
+// %L or such a %s that stands between a space, a (, a , or a . and a space, a ), a ,, a . or the
+// template's end. A %s of any other value inserts raw SQL, a placeholder with a position, a flag or
+// a width (%1$I, %-s, %*s) or a lone % can stand for anything, and a placeholder beside a quote or
+// an identifier's character, or a negative integer after a -, can join or end a token of the
+// template, so the reader reads no other template.
 func formatTemplate(format string, name func(placeholder string) string, integer func(argument int) bool) (string, bool) {
+	if strings.ContainsAny(format, `'"\`) {
+		return "", false
+	}
+	space := func(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
 	var b strings.Builder
-	var numbers []int
-	joins := func(c byte) bool { return isIdentCont(c) || c == '"' }
 	argument := 0
 	for i := 0; i < len(format); i++ {
 		if format[i] != '%' {
@@ -1351,40 +1503,50 @@ func formatTemplate(format string, name func(placeholder string) string, integer
 		if i+1 == len(format) {
 			return "", false
 		}
-		switch format[i+1] {
-		case '%':
+		c := format[i+1]
+		if c == '%' {
 			b.WriteByte('%')
-		case 'I', 'L':
-			written := b.String()
-			if written != "" && joins(written[len(written)-1]) || i+2 < len(format) && joins(format[i+2]) {
-				return "", false
-			}
+			i++
+			continue
+		}
+		if c != 'I' && c != 'L' && c != 's' || i == 0 ||
+			!space(format[i-1]) && strings.IndexByte("(,.", format[i-1]) < 0 ||
+			i+2 < len(format) && !space(format[i+2]) && strings.IndexByte("),.", format[i+2]) < 0 {
+			return "", false
+		}
+		switch {
+		case c != 's' || integer == nil:
 			b.WriteString(name(format[i : i+2]))
-			argument++
-		case 's':
-			if i == 0 || strings.IndexByte(" \t\n\r(,", format[i-1]) < 0 ||
-				i+2 < len(format) && strings.IndexByte(" \t\n\r),", format[i+2]) < 0 || !integer(argument) {
-				return "", false
-			}
-			numbers = append(numbers, b.Len())
+		case integer(argument):
 			b.WriteByte('0')
-			argument++
 		default:
 			return "", false
 		}
+		argument++
 		i++
 	}
 	text := b.String()
-	if len(numbers) > 0 {
-		for _, token := range readingOf(text, true).tokens {
-			for _, at := range numbers {
-				if token.start <= at && at < token.end && (token.kind != sqlNumber || token.start != at || token.end != at+1) {
-					return "", false
-				}
-			}
+	for _, token := range readingOf(text, true).tokens {
+		if token.kind == sqlComment || token.kind == sqlDollarString {
+			return "", false
 		}
 	}
 	return text, true
+}
+
+// backslashBeforeQuote says whether text, read with standard_conforming_strings on, holds a plain
+// string (neither E'…' nor a dollar quote) with a backslash right before a quote. PostgreSQL reads
+// a body or an execute string when it runs, with the standard_conforming_strings of that moment,
+// which a statement of the migration can turn off, and then such a backslash ends the string at
+// another place.
+func backslashBeforeQuote(text string) bool {
+	for _, token := range readingOf(text, true).tokens {
+		literal := text[token.start:token.end]
+		if token.kind == sqlString && literal[0] != 'e' && literal[0] != 'E' && strings.Contains(literal, `\'`) {
+			return true
+		}
+	}
+	return false
 }
 
 // templatePlaceholder is the quoted name the reader writes for a placeholder: a byte no migration's
@@ -1513,6 +1675,8 @@ func (r *statementReader) placeholderAt(tokens []sqlToken, i int) string {
 		return "%I"
 	case "\x01L":
 		return "%L"
+	case "\x01s":
+		return "%s"
 	}
 	return ""
 }
@@ -1844,7 +2008,8 @@ func (s *stmt) create() error {
 			return nil
 		}
 		s.noTable()
-	case s.is(i, "sequence"), s.is(i, "extension"), s.is(i, "view"), s.is(i, "recursive", "view"), s.is(i, "materialized", "view"):
+	case s.is(i, "sequence"), s.is(i, "extension"), s.is(i, "view"), s.is(i, "recursive", "view"), s.is(i, "materialized", "view"),
+		s.is(i, "role"), s.is(i, "group"), s.is(i, "user") && !s.is(i+1, "mapping"):
 		s.noTable()
 	default:
 		s.unclassified()
@@ -2002,7 +2167,7 @@ func (s *stmt) createFunction(i int) error {
 		return nil
 	}
 	switch {
-	case !decoded:
+	case !decoded, backslashBeforeQuote(f.Body):
 		s.r.statements = append(s.r.statements, DynamicSQL{})
 		return nil
 	case f.Language == "plpgsql":
@@ -2089,10 +2254,14 @@ func (t pgType) last(modifier bool) string {
 	return name
 }
 
+// catalog says whether the type is pg_catalog's whatever the search_path: a keyword type, which
+// typeAt writes pg_catalog-qualified as the grammar does, or one written so.
+func (t pgType) catalog() bool { return len(t.parts) == 2 && t.parts[0] == "pg_catalog" }
+
 // typeAt reads the type name at i, and says where it ends.
 func (s *stmt) typeAt(i int) (pgType, int, bool) {
 	var t pgType
-	system := func(name string, next int) { t.parts, i = []string{name}, next }
+	system := func(name string, next int) { t.parts, i = []string{"pg_catalog", name}, next }
 	modifiers := func() {
 		if s.punct(i, "(") {
 			end := s.closing(i)
@@ -2127,7 +2296,7 @@ func (s *stmt) typeAt(i int) (pgType, int, bool) {
 		if s.punct(i, "(") {
 			if i+1 < len(s.toks) {
 				if precision, err := strconv.Atoi(s.sql[s.toks[i+1].start:s.toks[i+1].end]); err == nil && precision <= 24 {
-					t.parts = []string{"float4"}
+					t.parts = []string{"pg_catalog", "float4"}
 				}
 			}
 			i = s.closing(i) + 1
@@ -2174,13 +2343,13 @@ func (s *stmt) typeAt(i int) (pgType, int, bool) {
 		case s.is(i, "without", "time", "zone"):
 			i += 3
 		}
-		t.parts = []string{name}
+		t.parts = []string{"pg_catalog", name}
 	case "interval":
 		i++
 		for s.is(i, "year") || s.is(i, "month") || s.is(i, "day") || s.is(i, "hour") || s.is(i, "minute") || s.is(i, "second") || s.is(i, "to") {
 			i++
 		}
-		t.parts = []string{"interval"}
+		t.parts = []string{"pg_catalog", "interval"}
 		modifiers()
 	default:
 		n := s.name(i)
@@ -2287,9 +2456,9 @@ func (s *stmt) alter() {
 		s.onTable(TableRename, 2)
 	case s.is(1, "policy"):
 		s.onTable(TablePolicy, 2)
-	case s.is(1, "user", "mapping"), s.is(1, "default"), s.is(1, "system"):
+	case s.is(1, "user", "mapping"), s.is(1, "system"):
 		s.unclassified()
-	case s.is(1, "extension"), s.is(1, "role"), s.is(1, "user"), s.is(1, "group"):
+	case s.is(1, "extension"), s.is(1, "role"), s.is(1, "user"), s.is(1, "group"), s.is(1, "default", "privileges"):
 		s.noTable()
 	case s.find(2, "rename", "to") >= 0, s.find(2, "owner", "to") >= 0:
 		s.noTable()
@@ -2401,7 +2570,7 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 			unclassified()
 			return
 		}
-		column.Type = typ.last(false)
+		column.Type, column.Catalog = typ.last(false), typ.catalog()
 		s.columnConstraints(&column, next, b)
 		s.emit(AddColumn{Table: t, Column: column}, scope, table.span())
 	case "drop":
@@ -2492,7 +2661,8 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 }
 
 // addConstraint reads an add [constraint n] check | foreign key | unique | primary key | exclude
-// subcommand from a up to b of table.
+// subcommand from a up to b of table, or an add constraint n whose whole constraint a template's
+// placeholder stands for.
 func (s *stmt) addConstraint(table nameRef, a, b int, safe func(form, column, constraint string), unclassified func()) {
 	scope := []span{table.span(), {a, b}}
 	i, name := a+1, ""
@@ -2500,7 +2670,10 @@ func (s *stmt) addConstraint(table nameRef, a, b int, safe func(form, column, co
 		name = s.single(i + 1)
 		i += 2
 	}
-	switch {
+	switch placeholder := s.r.placeholderAt(s.toks, i); {
+	case placeholder != "" && name != "":
+		named := cmp.Or(s.r.placeholderAt(s.toks, i-1), name)
+		s.emit(PlaceholderConstraint{Table: table.name, Name: named, Placeholder: placeholder}, scope, table.span(), span{i - 1, i + 1})
 	case s.is(i, "check"):
 		safe("add check", "", name)
 	case s.is(i, "foreign"):
@@ -2821,7 +2994,8 @@ func (s *stmt) drop() {
 }
 
 // do reads a do block: its body, written as a string literal the reader decodes, in language
-// plpgsql or sql; any other is DynamicSQL.
+// plpgsql or sql; any other, and a body a plain string of which holds a backslash right before a
+// quote (backslashBeforeQuote), is DynamicSQL.
 func (s *stmt) do() error {
 	language, body := "plpgsql", -1
 	for i := 1; i < len(s.toks); i++ {
@@ -2841,6 +3015,7 @@ func (s *stmt) do() error {
 		return nil
 	}
 	value, ok := literalValue(s.sql, s.toks[body])
+	ok = ok && !backslashBeforeQuote(value)
 	if ok && (language == "plpgsql" || language == "sql") && s.r.places != nil {
 		s.r.place()
 		s.r.inDo++
@@ -3024,8 +3199,10 @@ var plSimple = map[string]bool{
 	"close": true, "null": true, "commit": true, "rollback": true,
 }
 
-// integerTypes are the type names, each one word, a declaration names an integer by.
-var integerTypes = map[string]bool{"smallint": true, "integer": true, "int": true, "int2": true, "int4": true, "int8": true, "bigint": true}
+// integerTypes are the keyword types a declaration names an integer by. A keyword always names
+// pg_catalog's type, where a name such as int4 can name a type, a domain or a relation's row type
+// of any schema, a temporary one included, whose text a %s writes as raw SQL.
+var integerTypes = map[string]bool{"smallint": true, "integer": true, "int": true, "bigint": true}
 
 func (r *statementReader) readPlpgsql(body string) error {
 	tokens, err := significantTokens(body)

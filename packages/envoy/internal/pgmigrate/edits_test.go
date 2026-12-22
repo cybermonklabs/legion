@@ -1,13 +1,45 @@
 package pgmigrate
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/sjawhar/envoy/internal/testpg"
 )
+
+// catalogTypes, the names CheckAdded counts as pg_catalog's types, are the test server's
+// pg_catalog base, range and multirange types, array types left out.
+func TestCheckAddedKnowsTheServersCatalogTypeNames(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	rows, err := conn.Query(ctx, `select typname::text from pg_type
+		where typnamespace = 'pg_catalog'::regnamespace and typtype in ('b', 'r', 'm') and typname not like '\_%'
+		order by typname`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var server []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		server = append(server, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if checked := slices.Sorted(maps.Keys(catalogTypes)); !slices.Equal(checked, server) {
+		t.Fatalf("CheckAdded's pg_catalog type names %q, the server's %q", checked, server)
+	}
+}
 
 // loadSet is the set Load gives of files, each name a file of the migrations directory and each
 // value its text.
@@ -430,7 +462,7 @@ const (
 	buildRoute   = "an added migration builds no index of a table of its base without `concurrently`: write a marked build in a migration of its own, whose first line is `-- pgmigrate:non-transactional`"
 	uniqueRoute  = "an added migration builds no index of a table of its base without `concurrently`: drop the constraint if it exists, then write a marked unique build"
 	reindexRoute = "write a marked build of the same definition under a new name"
-	dynamicRoute = "an added migration runs through a dynamic `execute` only SQL that the reader can read: write each statement out with its names in a string literal; a `format` template may use a bare `%I` or `%L` only for a part no check judges (such as an `alter role`'s role), never for a table's or an index's name, which the later-migrations rule refuses in a placeholder; it may use a bare `%s` only for a variable declared `smallint`, `integer`, `int`, `int2`, `int4`, `int8` or `bigint` by the nearest enclosing block or for loop that declares it, and only where a number can stand: after a space, tab or line break, `(` or `,`, before a space, tab or line break, `)`, `,` or the template's end, and outside a string, a quoted name and a comment"
+	dynamicRoute = "an added migration runs through a dynamic `execute` only SQL that the reader can read: write each statement out with its names in a string literal; a `format` template holds no quote of either kind, no backslash, no comment and no dollar quote, and each of its placeholders is a plain `%I` or `%L`, only for a part no check judges (such as an `alter role`'s role) and never for a table's or an index's name, which the later-migrations rule refuses in a placeholder, or a plain `%s` of a variable declared with the keyword type `smallint`, `integer`, `int` or `bigint` by the nearest enclosing block or for loop that declares it, standing between a space, `(`, `,` or `.` and a space, `)`, `,`, `.` or the template's end, where the base and the change define no function named `format` outside `pg_catalog`, which PostgreSQL would call in its place; and no do body, function body or execute string holds a backslash right before a `'` in a plain string, which ends the string elsewhere once `standard_conforming_strings` is off: write the string as an `E'…'` literal with the backslash doubled, which reads alike whatever that setting says"
 	waiverRoute  = "merge it only with a -- pgmigrate:large-table-reviewed <reason> line before the statement"
 	noWaiver     = "no waiver admits it"
 	waiver       = "-- pgmigrate:large-table-reviewed t stays below 64 MiB in production\n"
@@ -481,12 +513,14 @@ func requireAdded(t *testing.T, base, added map[string]string, count int, refuse
 // unique, or a plain reindex of a table of the base (one the change does not create, a renamed,
 // moved or placeholder table among them) is refused with a marked build as its route, whatever
 // -- squawk-ignore or waiver line stands before it; so is dynamic SQL the reader cannot read, a
-// statement it does not know, a composite type's attribute change and a rename of a function or a
-// schema. A rewrite form, cluster, a primary key, attach partition and an index alter other than
+// statement it does not know, a template's placeholder for a whole constraint, on any table, a
+// composite type's attribute change and a rename of a function or a schema, each naming its own
+// route. A rewrite form, cluster, a primary key, attach partition and an index alter other than
 // set or reset of a base table's index are refused unless a -- pgmigrate:large-table-reviewed line
 // with a reason stands right before the statement or before the do block that holds it. A table
-// the change creates takes every form, and a trigger's execute function and the alter role
-// template run nothing the reader cannot read.
+// the change creates takes every form; a trigger's execute function and the alter role template
+// run nothing the reader cannot read; and a role, its grants, default privileges, a policy and a
+// function's options pass, at top level and in a do body.
 func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{"0001_t.up.sql": "create table t (c int, k int);\ncreate table r (c int);\nalter table r rename to r2;\ncreate table p (id int) partition by list (id);\n"}
@@ -505,7 +539,7 @@ func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *test
 	}{
 		{name: "the map moves the base's t into s", added: one("create table s (c int);\nalter table s rename to s_old;\nalter index t rename to s;\ncreate index s_c on s (c);\n"), refused: []string{refusedAt + "runs create index s_c on s, a table of its base", buildRoute}},
 		{name: "an if not exists over a table of the base", added: one("create table if not exists t (c int);\ncreate index t_c2 on t (c);\n"), refused: []string{refusedAt + "runs create index t_c2 on t,", buildRoute}},
-		{name: "a composite type's attribute change", added: one("alter type ib_comp add attribute b int;\n"), refused: []string{refusedAt + "runs alter type ib_comp", noWaiver}},
+		{name: "a composite type's attribute change", added: one("alter type ib_comp add attribute b int;\n"), refused: []string{refusedAt + "runs alter type ib_comp", noWaiver, "create a new type, and a column of it by the new-column route"}},
 		{name: "a waived composite type's attribute change", added: one(waiver + "alter type ib_comp add attribute b int;\n"), refused: []string{refusedAt + "runs alter type ib_comp", noWaiver}},
 		{name: "a statement the reader does not know", added: one("refresh materialized view m;\n"), refused: []string{refusedAt + `runs "refresh materialized", a statement the reader does not know`, noWaiver, "classify the head in pgmigrate's statement reader, with its libpg_query row"}},
 		{name: "an event trigger", added: one("create event trigger ib_et on ddl_command_start execute function f();\n"), refused: []string{refusedAt + "runs ", "a statement the reader does not know", noWaiver}},
@@ -526,11 +560,73 @@ func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *test
 		{name: "a reindex of an index of the base", added: one("reindex index t_pkey;\n"), refused: []string{refusedAt + "runs reindex index t_pkey,", reindexRoute}},
 		{name: "a reindex of a marked build's index of a base table", added: map[string]string{"0002_t_new.up.sql": marker + "create index concurrently if not exists t_new on t (c);\n", "0003_reindex.up.sql": "reindex index t_new;\n"}, refused: []string{"REFUSED 0003_reindex.up.sql runs reindex index t_new,", reindexRoute}},
 		{name: "a build of a template's table", added: one("do $$ begin execute format('create index t_c on %I (c)', 't'); end $$;\n"), refused: []string{refusedAt + "runs create index t_c on the table an execute template names with %I,", buildRoute}},
-		{name: "a function's rename", added: one("alter function ib_f() rename to ib_safe;\n"), refused: []string{refusedAt + "renames or moves the function ib_f", noWaiver, "write a new create function under the new name"}},
-		{name: "a schema's rename", added: one("alter schema ib rename to ib2;\n"), refused: []string{refusedAt + "renames the schema ib to ib2", noWaiver, "write a new create function under the new name"}},
+		{name: "a function's rename", added: one("alter function ib_f() rename to ib_safe;\n"), refused: []string{refusedAt + "renames or moves the function ib_f", noWaiver, "define the function under the new name with a new create function, and drop the old one in a later migration"}},
+		{name: "a schema's rename", added: one("alter schema ib rename to ib2;\n"), refused: []string{refusedAt + "renames the schema ib to ib2", noWaiver, "no migration route renames a schema", "a person plans"}},
+		{name: "a template's whole constraint", added: one("do $$ begin execute format('alter table t add constraint t_k %s', 'unique (k)'); end $$;\n"),
+			refused: []string{refusedAt + "runs alter table t add constraint t_k %s, a template whose %s stands for the whole constraint,", noWaiver, "write the constraint out in the template's text"}},
+		{name: "a waived template's whole constraint on a table the change creates", added: one("create table u (c int);\n" + waiver + "do $$ begin execute format('alter table u add constraint u_k %I', 'x'); end $$;\n"),
+			refused: []string{refusedAt + "runs alter table u add constraint u_k %I, a template whose %I stands for the whole constraint,", noWaiver}},
+		{name: "a function's template of a whole constraint", added: one("create function ib_k() returns void language plpgsql as $f$ begin execute format('alter table t add constraint t_k %s', 'check (c > 0)'); end $f$;\n"), count: 2,
+			refused: []string{refusedAt + "runs alter table t add constraint t_k %s,", refusedAt + "defines the function ib_k, whose body runs add constraint t_k %s on t,", definitionRoute}},
+		{name: "a role, its grants, default privileges, a policy and a function's options", added: one("create role ib_reader nologin;\ngrant usage on schema public to ib_reader;\n" +
+			"grant select (c) on t to ib_reader;\nrevoke all on all tables in schema public from ib_reader;\nalter default privileges revoke all on tables from ib_reader;\n" +
+			"create policy t_read on t for select to ib_reader using (true);\nalter function ib_f(text) security definer;\nalter function ib_f(text) set search_path = public, pg_temp;\n")},
+		{name: "a role made in a do body where it does not exist", added: one("do $$ begin if not exists (select from pg_roles where rolname = 'ib_reader') then create role ib_reader nologin; end if; end $$;\n")},
 		{name: "an attach of a base table to a new parent", added: one("create table p2 (id int primary key) partition by list (id);\nalter table p2 attach partition t for values in (1);\n"), refused: []string{refusedAt + "attaches to p2 the partition t, a table of its base", waiverRoute}},
 		{name: "a template's volatile default", added: one("do $$ begin execute format('alter table t add column u uuid default %s', 'gen_random_uuid()'); end $$;\n"), refused: []string{refusedAt + "runs through a dynamic execute SQL the reader cannot read", dynamicRoute}},
 		{name: "a template's new table name", added: one("do $$ begin execute format('alter table t rename to %I', 't2'); end $$;\n"), refused: []string{refusedAt + "runs through a dynamic execute", dynamicRoute}},
+		{name: "a template's %L inside a string literal", added: one("do $$ declare v text := '), add constraint j unique (k) --'; begin execute format('alter table t add constraint t_c check (c = '' %L '')', v); end $$;\n"),
+			refused: []string{refusedAt + "runs through a dynamic execute SQL the reader cannot read", dynamicRoute}},
+		{name: "a template's %I inside a comment", added: one("do $$ begin execute format('create table u (c int) -- %I', 'x'); end $$;\n"),
+			refused: []string{refusedAt + "runs through a dynamic execute SQL the reader cannot read", dynamicRoute}},
+		{name: "a raise's format of a %s that is no integer", added: one("do $$ declare v text := 'x'; begin raise notice '%', format('select %s from %I where c = ''%L''', v, 't', v); end $$;\n")},
+		{name: "a template's check of a text variable", added: one("do $$ declare v text := '1'; begin execute format('alter table t add constraint t_c check (c = %s)', v); end $$;\n"),
+			refused: []string{refusedAt + "runs through a dynamic execute SQL the reader cannot read", dynamicRoute}},
+		{name: "a template's ' right after a %L", added: one(`do $$ declare v text := 'a\b'; begin execute format('alter table t add constraint t_c check (c = %L''\'' ), add constraint j unique (k) --'')', v); end $$;` + "\n"),
+			refused: []string{refusedAt + "runs through a dynamic execute SQL the reader cannot read", dynamicRoute}},
+		{name: "a template's -%s of an integer before a %L that starts a new line", added: one("do $$ declare h integer := -1; v text := E'x\\n0), add constraint j unique (k) --'; begin execute format('alter table t add constraint t_c check (c = -%s), add constraint t_m check (c = %L) not valid', h, v); end $$;\n"),
+			refused: []string{refusedAt + "runs through a dynamic execute SQL the reader cannot read", dynamicRoute}},
+		{name: "a template's %-s of a text variable", added: one("do $$ declare v text := 'true), add constraint j unique (k'; begin execute format('alter table t add constraint t_c check (%-s)', v); end $$;\n"),
+			refused: []string{refusedAt + "runs through a dynamic execute SQL the reader cannot read", dynamicRoute}},
+		{name: "a template with a comment", added: one("do $$ begin execute format('create index t_c on %I (c) /* a */', 't'); end $$;\n"),
+			refused: []string{refusedAt + "runs through a dynamic execute SQL the reader cannot read", dynamicRoute}},
+		{name: "a template with a quote", added: one("do $$ begin execute format('alter table %I add constraint t_q check (c <> ''x'')', 't'); end $$;\n"),
+			refused: []string{refusedAt + "runs through a dynamic execute SQL the reader cannot read", dynamicRoute}},
+		{name: "an execute string's backslash before a quote after standard_conforming_strings off", added: one(`do $$ begin perform set_config('standard_conforming_strings', 'off', true); execute $e$select 'a\'' ; alter table t add constraint j unique (k); --'$e$; end $$;` + "\n"),
+			refused: []string{refusedAt + "runs through a dynamic execute SQL the reader cannot read", dynamicRoute}},
+		{name: "a do body's backslash before a quote after a set local", added: one("set local standard_conforming_strings = off;\n" + `do $$ begin perform 'a\'' ; alter table t add constraint j unique (k); --'; end $$;` + "\n"),
+			refused: []string{refusedAt + "runs through a dynamic execute SQL the reader cannot read", dynamicRoute}},
+		{name: "a function body's backslash before a quote", added: one(`create function ib_bq() returns void language plpgsql as $f$ begin perform 'a\'' ; alter table t add constraint j unique (k); --'; end $f$;` + "\n"),
+			refused: []string{refusedAt + "runs through a dynamic execute SQL the reader cannot read", dynamicRoute}},
+		{name: "a do body's escape string and a plain string of doubled backslashes", added: one(`do $$ begin perform E'a\'b', substring('v12' from '(\\d+)'); end $$;` + "\n")},
+		{name: "a procedure body's backslash before a quote", added: one(`create procedure ib_bp() language plpgsql as $p$ begin perform 'a\'' ; alter table t add constraint j unique (k); --'; end $p$;` + "\n"),
+			refused: []string{refusedAt + "runs through a dynamic execute SQL the reader cannot read", "write the string as an `E'…'` literal with the backslash doubled"}},
+		{name: "a template after a format function of the change", added: map[string]string{
+			"0002_format.up.sql":   "create function public.format(text, integer) returns text language sql immutable as $$ select 'alter table public.t add constraint j unique (k)' $$;\n",
+			"0003_template.up.sql": "do $$ declare h integer := 1; begin execute format('alter table t add constraint t_c check (c > %s)', h); end $$;\n"},
+			refused: []string{"REFUSED 0003_template.up.sql runs through a dynamic execute a `format` template that public.format, a function named `format` outside `pg_catalog`, may run in place of `pg_catalog.format`", dynamicRoute}},
+		{name: "a template of an int4 variable after a temporary table named int4", added: one("create temporary table int4 (a text, b text);\n" +
+			"do $$ declare h int4 := row('0) not valid, add constraint j unique (k', ''); begin execute format('alter table t add constraint t_c check (c = %s) not valid', h); end $$;\n"),
+			refused: []string{refusedAt + "runs through a dynamic execute SQL the reader cannot read", dynamicRoute}},
+		{name: "a template of an integer variable after a domain named int4", added: map[string]string{
+			"0002_int4.up.sql":     "create domain public.int4 as text;\n",
+			"0003_template.up.sql": "do $$ declare h integer := 1; begin execute format('alter table t add constraint t_c check (c > %s)', h); end $$;\n"}},
+		{name: "a template of an int4 variable", added: one("do $$ declare h int4 := 1; begin execute format('alter table t add constraint t_c check (c > %s)', h); end $$;\n"),
+			refused: []string{refusedAt + "runs through a dynamic execute SQL the reader cannot read", dynamicRoute}},
+		{name: "a column of text after a temporary domain named text", added: one("create domain pg_temp.text as pg_catalog.text check (value is distinct from 'x');\nalter table t add column x text;\n"),
+			refused: []string{refusedAt + "runs add column x of the type text, which may name pg_temp.text, a type outside `pg_catalog`, on t, a table of its base:", waiverRoute}},
+		{name: "a column of int4 after a temporary table named int4", added: one("create temporary table int4 (a text);\nalter table t add column x int4;\n"),
+			refused: []string{refusedAt + "runs add column x of the type int4, which may name pg_temp.int4, a type outside `pg_catalog`, on t, a table of its base:", waiverRoute}},
+		{name: "a default of now() after a function public.now of the change", added: map[string]string{
+			"0002_now.up.sql":    "create function public.now() returns timestamptz language sql volatile as $$ select clock_timestamp() $$;\n",
+			"0003_column.up.sql": "set local search_path = public, pg_catalog;\nalter table t add column y timestamptz default now();\n"},
+			refused: []string{"REFUSED 0003_column.up.sql runs add column y with a default that calls now, which may name public.now, a function outside `pg_catalog`, on t, a table of its base:", waiverRoute}},
+		{name: "a waived column of text after a temporary domain named text", added: one("create domain pg_temp.text as pg_catalog.text check (value is distinct from 'x');\n" + waiver + "alter table t add column x text;\n")},
+		{name: "a column of text", added: one("alter table t add column x text;\n")},
+		{name: "a column of pg_catalog.text after a temporary domain named text", added: one("create domain pg_temp.text as pg_catalog.text check (value is not null);\nalter table t add column x pg_catalog.text;\n")},
+		{name: "a column of int after a temporary domain named int4", added: one("create domain pg_temp.int4 as pg_catalog.text check (value is not null);\nalter table t add column x int;\n")},
+		{name: "a column of an enum the change creates", added: one("create type mood as enum ('a');\nalter table t add column m mood;\n")},
+		{name: "a default of now()", added: one("alter table t add column y timestamptz default now();\n")},
 		{name: "a template's %s call of an added function", added: withIbF("do $$ begin execute format('select %s', 'ib_f()'); end $$;\n"), count: 3, refused: []string{"REFUSED 0002_f.up.sql runs create index t_f on t,", "REFUSED 0002_f.up.sql defines the function ib_f, whose body runs create index t_f on t,", "REFUSED 0003_call.up.sql runs through a dynamic execute", dynamicRoute}},
 		{name: "a for loop over a template's %s call", added: withIbF("do $$ declare r record; begin for r in execute format('select %s', 'ib_f()') loop end loop; end $$;\n"), count: 3, refused: []string{"REFUSED 0003_call.up.sql runs through a dynamic execute", dynamicRoute}},
 		{name: "a cursor opened for an execute that calls an added function", added: withIbF("do $$ declare c refcursor; x text; begin open c no scroll for execute 'select ib_f()'; fetch c into x; end $$;\n"), count: 3, refused: []string{"REFUSED 0003_call.up.sql calls ib_f, whose body runs create index t_f on t,", buildRoute}},
@@ -757,11 +853,12 @@ func TestCheckAddedCountsACreatedTableAsTheBasesOnceABaseTableJoinsItsTree(t *te
 }
 
 // A definition of a function or a procedure whose body runs a statement other than a data
-// statement (a row write, a read or a truncate) is refused with no waiver, on any table, a table
-// the change creates included, whether or not anything calls it: one that builds an index, runs
-// reindex or cluster, changes a table, takes a relation away from its name or its tree, drops a
-// column or a constraint, or adds an inheritance parent or a nullable column; so is a body of a
-// language the reader does not read. A body of data statements passes.
+// statement (a row write, a read, a truncate or a lock) is refused with no waiver, on any table, a
+// table the change creates included, whether or not anything calls it: one that builds an index,
+// runs reindex or cluster, changes a table, takes a relation away from its name or its tree, drops a
+// column or a constraint, adds an inheritance parent or a nullable column, grants, makes a policy
+// or a role; so is a body of a language the reader does not read. A body of data statements, a
+// trigger's lock of tables among them, passes.
 func TestCheckAddedRefusesABodyThatRebuildsOrMovesARelation(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{"0001_t.up.sql": "create table t (c int, k int);\n"}
@@ -804,7 +901,12 @@ func TestCheckAddedRefusesABodyThatRebuildsOrMovesARelation(t *testing.T) {
 			refused: []string{refusedAt + "defines the function ib_ok, whose body runs add column z on t,", noWaiver}},
 		{name: "a function's create table", added: "create function ib_ct() returns void language plpgsql as $f$ begin create table ib_x (c int); end $f$;\n",
 			refused: []string{refusedAt + "defines the function ib_ct, whose body runs create table ib_x,", noWaiver}},
+		{name: "a function's grant", added: "create function ib_gr() returns void language plpgsql as $f$ begin grant select on t to public; end $f$;\n",
+			refused: []string{refusedAt + "defines the function ib_gr, whose body runs grant on t,", noWaiver}},
+		{name: "a function's policy and role", added: "create function ib_po() returns void language plpgsql as $f$ begin create policy t_p on t using (true); create role ib_r; end $f$;\n",
+			refused: []string{refusedAt + "defines the function ib_po, whose body runs policy on t, create role,", noWaiver}},
 		{name: "a body of data statements", added: "create function ib_ok() returns void language plpgsql as $f$ begin update t set c = c; insert into t values (1, 1); perform 1; truncate t; raise notice 'n'; end $f$;\n"},
+		{name: "a trigger function that locks tables", added: u + "create function ib_lk() returns trigger language plpgsql as $f$ begin if tg_op = 'INSERT' then lock table t, u in row exclusive mode; end if; return new; end $f$;\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -822,7 +924,9 @@ func TestCheckAddedRefusesABodyThatRebuildsOrMovesARelation(t *testing.T) {
 // constraint or a column of, or gave a primary key, in a branch that may never run, is refused, and
 // so is a loop's volatile default on a table the change creates, and a loop's build on a table the
 // change creates that the loop attaches a base table to; a build in the same arm as the
-// plain create passes, and so does a do body of data statements, in a loop too. A detach at top
+// plain create passes, and so does a do body of data statements, in a loop too, a lock among them,
+// and a loop of grants, revokes, a policy, a role and default privileges on a table the change
+// creates, which touch nothing either check reads, before a build of that table. A detach at top
 // level is not refused, though a build after it on a parent that held a table of the base still
 // is: CI does not follow the detach back.
 func TestCheckAddedCountsADoBodysNamesAsTheBases(t *testing.T) {
@@ -859,6 +963,10 @@ func TestCheckAddedCountsADoBodysNamesAsTheBases(t *testing.T) {
 			refused: []string{refusedAt + "runs create index t_c on t, a table of its base:", buildRoute}},
 		{name: "a build in the same arm as a plain create", added: "do $$ begin if true then drop table public.t; create table public.t (c int); create index t_c on public.t (c); end if; end $$;\n"},
 		{name: "a do body of data statements", added: "do $$ begin update t set c = c; for i in 1..2 loop delete from t where c = i; end loop; end $$;\n"},
+		{name: "a do body's lock in a loop, then a build of a table the change creates", added: "create table u (c int);\ndo $$ begin for i in 1..2 loop lock table u, t in share mode; end loop; end $$;\ncreate index u_c on u (c);\n"},
+		{name: "a do body's grants, policy, role and default privileges in a loop, then a build of a table the change creates", added: "create table u (c int);\n" +
+			"do $$ begin for i in 1..2 loop grant select on u to public; revoke select on u from public; create policy u_p on u using (true); create role ib_r; alter default privileges grant select on tables to public; end loop; end $$;\n" +
+			"create index u_c on u (c);\n"},
 		{name: "a detach at top level, which CI does not follow back, before a build on the parent", added: "create table p (c int) partition by list (c);\n" + waiver + "alter table p attach partition t for values in (1);\nalter table p detach partition t;\ncreate index on p (c);\n",
 			refused: []string{refusedAt + "runs create index on p, a table of its base:", buildRoute}},
 	} {
