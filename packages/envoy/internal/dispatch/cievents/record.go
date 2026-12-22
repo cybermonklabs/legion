@@ -352,7 +352,7 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	if err := head.readStatuses(ctx, q, repo, sha, &newest, cutoff, ruled); err != nil {
 		return Head{}, fmt.Errorf("cievents: read the statuses of %s@%s: %w", repo, sha, err)
 	}
-	head.StatusOnly = head.Known && !checksKnown
+	head.StatusOnly = false && head.Known && !checksKnown
 	if err := head.readGaveUp(ctx, q, repo, sha, held); err != nil {
 		return Head{}, fmt.Errorf("cievents: read the given-up repairs of %s@%s: %w", repo, sha, err)
 	}
