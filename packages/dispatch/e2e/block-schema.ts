@@ -235,63 +235,17 @@ export async function restoreStagedType(): Promise<void> {
   await writeStagedCreatableSince(shippedStagedCreatableSince());
 }
 
-/** The typed blocks whose supertags declare the list-bearing content shape (`content_versions`'
- *  `block+` entry), read and never created by this release. */
-const CONTENT_SHAPE_TYPES = ["requirement", "check", "plan_task", "reading"] as const;
-
-/** Writes `version`, or null, as the creatable_since of the `block+` content shape of each of the
- *  four types' supertags, in one statement: the write announces itself, as
- *  `writeStagedCreatableSince`'s does, and the server installs the schema the nodes then build. */
-async function writeContentCapability(version: number | null): Promise<void> {
-  const value = version === null ? "'null'::jsonb" : `to_jsonb(${version}::int)`;
-  await sql(
-    `update graph_nodes set attributes = jsonb_set(attributes, '{content_versions,block+,creatable_since}', ${value})
-     where kind = 'supertag' and id in (${CONTENT_SHAPE_TYPES.map((type) => `'${type}'`).join(", ")})
-       and attributes->'content_versions'->'block+' is not null`
-  );
-}
-
-/** The list-bearing content shape's entry of `schema`, read on requirement: the four types' entries
- *  move together (`writeContentCapability`), so one is read for them all. Undefined where the
- *  schema declares no such entry. */
+/** The list-bearing content shape's entry of `schema`, read on requirement: blocks.json gives the
+ *  four types one entry, so one is read for them all. Undefined where the schema declares no such
+ *  entry. */
 function contentShapeOf(schema: BlockSchema): BlockContentVersions | undefined {
   return schema.types.find((type) => type.name === "requirement")?.content_versions?.["block+"];
 }
 
-/** The list-bearing content shape as blocks.json ships it, which the migration that ships
- *  blocks.json writes onto the four types' nodes: the version that reads it and the one that
- *  creates it, null where none does. It is what a page of this build is built with. */
-export function shippedContentShape(): BlockContentVersions {
-  const shape = contentShapeOf(shippedSchema);
-  if (shape === undefined) {
-    throw new Error("blocks.json declares no list-bearing content shape for requirement");
-  }
-  return shape;
-}
-
-/** Has the store create the four types' list-bearing shape from this build's own version, where
- *  it ships read and never created: the test-only way to seed a widened block into a stack whose
- *  served creation is off. A caller then waits for the server to serve it so, writes the blocks,
- *  and puts it back with `restoreContentCapability`. */
-export async function makeContentCapabilityCreatable(): Promise<void> {
-  await writeContentCapability(builtSchemaVersion);
-}
-
-/** Puts the four types' list-bearing shape back to the creatable_since blocks.json ships it with
- *  (`shippedContentShape`), null at this build's head. A build whose blocks.json creates the shape
- *  keeps it created: its pages present a creatable version that a store left at null would hold
- *  read-only. A caller then waits for the server to serve it so. */
-export async function restoreContentCapability(): Promise<void> {
-  await writeContentCapability(shippedContentShape().creatable_since);
-}
-
-/** The creatable_since of requirement's `block+` content shape in the schema one process serves
- *  now: null while no version creates it, and undefined where the schema declares no such entry.
- *  With `process` the read is pinned to that process of the two-process lane. */
-export async function servedContentCapability(
-  process?: DispatchProcess
-): Promise<number | null | undefined> {
-  return contentShapeOf(await installedSchema(process))?.creatable_since;
+/** The creatable_since of requirement's `block+` content shape in the schema the server serves
+ *  now: null while no version creates it, and undefined where the schema declares no such entry. */
+export async function servedContentCapability(): Promise<number | null | undefined> {
+  return contentShapeOf(await installedSchema())?.creatable_since;
 }
 
 /** The creatable_since of `plan_role` in the schema the server serves now, 1 where it names none,

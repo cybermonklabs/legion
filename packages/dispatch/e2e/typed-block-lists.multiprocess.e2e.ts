@@ -1,74 +1,34 @@
-/** A requirement, a check, a plan task and a reading read a list and other blocks inside them and
- *  this release creates none: a page of this build, served beside a process of main, adds no list
- *  to any of them however the person types, pastes or retypes, a block a store holds that way
- *  survives the reader editor's typing, and a page holding the largest such document records its
- *  heap.
+/** A requirement, a check, a plan task and a reading hold a list and other blocks inside them on
+ *  two processes of this build: such a block a store holds survives the editor's typing beside it
+ *  and inside it, and a page holding the largest such document records its heap.
  *
- *  @stack real two Dispatch processes over one Postgres, the first a build of main where a row
- *  starts one, each process's room and store read at its own port, and a schema change the store
- *  announces to both */
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+ *  @stack real two Dispatch processes of this build over one Postgres, each process's room and
+ *  store read at its own port */
 import { createIssue, createProject } from "./api";
-import {
-  builtSchemaVersion,
-  makeContentCapabilityCreatable,
-  restoreContentCapability,
-  servedContentCapability,
-  shippedContentShape,
-} from "./block-schema";
 import {
   answerAndAddReadings,
   corpusMarkdown,
   largestCorpusFile,
   withoutAskReadings,
 } from "./content-shapes-corpus";
-import { contextOn, routedPage, servingCommits } from "./document-checks";
-import { insertMenu } from "./document-pages";
-import { connectedDot, documentEditor, mountedEditorHandle, paste, placeCaret } from "./editor";
+import { contextOn, routedPage } from "./document-checks";
+import { connectedDot, documentEditor, mountedEditorHandle, placeCaret } from "./editor";
 import type { DispatchProcess } from "./harness-processes";
 import { liveHeapBytes } from "./live-views";
-import { restoreProcesses, startProcess } from "./process-control";
-import { processRequest, readTree, type TreeNode, treeText, yjsStateOn } from "./process-hooks";
+import { readTree, type TreeNode, treeText, yjsStateOn } from "./process-hooks";
 import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
-
-/** An envoy-dispatch built from `main`, which the first row runs as Dispatch A: a path, absolute
- *  or from packages/envoy. */
-const mainBinary = process.env.DISPATCH_E2E_MAIN_BINARY;
 
 const PROJECT = "LISTS";
 
-/** The four types whose list-bearing content this release reads and never creates. */
+/** The four types whose content may go past their paragraph-only base rule. */
 const CONTENT_SHAPE_TYPES = ["requirement", "check", "plan_task", "reading"];
 
-/** Each of the four types' blocks of the page row's document: its id and its one paragraph. */
-const PAGE_BLOCKS = [
-  { id: "r-page", words: "Requirement words on the page." },
-  { id: "c-page", words: "Check words on the page." },
-  { id: "t-page", words: "Task words on the page." },
-  { id: "g-page", words: "Reading words under the decision." },
-  { id: "h-page", words: "Reading words under the ask." },
-] as const;
-
-/** The page row's document: a paragraph-only block of each type, a reading under a decision and
- *  one under an ask, and a list at the document's level for the retype. */
-const PAGE_SEED = [
-  "Opening paragraph of the page.",
-  ":::requirement{#r-page}\nRequirement words on the page.\n:::",
-  ":::check{#c-page}\nCheck words on the page.\n:::",
-  ":::plan_task{#t-page}\nTask words on the page.\n:::",
-  "::::decision{#d-page}\nDecided on the page.\n\n:::reading{#g-page}\nReading words under the decision.\n:::\n::::",
-  '::::ask{#q-page urgency="med" multiple="false"}\nWhich reading on the page?\n\n:::reading{#h-page}\nReading words under the ask.\n:::\n::::',
-  "- A listed item at the document's level",
-  "Closing paragraph of the page.",
-].join("\n\n");
-
-/** The list-bearing requirement the second row seeds, as the content-versions corpus holds it, and
- *  its id. */
+/** The id of the corpus's list-bearing requirement (`corpusMarkdown`'s paragraph-then-list),
+ *  which the editor row seeds. */
 const WIDENED_ID = "r-paragraph-then-list";
 
 /** Each block of `tree` of the four types that holds a child other than a paragraph, as
- *  `type#blockId`: a block no writer of this release may store in a document that holds none. */
+ *  `type#blockId`. */
 function widenedIn(tree: readonly TreeNode[]): string[] {
   const found: string[] = [];
   const walk = (nodes: readonly TreeNode[]) => {
@@ -164,19 +124,6 @@ function widenedInEditor(page: Page): Promise<string[]> {
   }, CONTENT_SHAPE_TYPES);
 }
 
-/** The id of the first top-level node of type `type` in the page's mounted editor. */
-function topLevelBlockId(page: Page, type: string): Promise<string | undefined> {
-  return documentEditor(page).evaluate((dom, type) => {
-    const handle = window.__dispatchEditorHandles?.get(dom);
-    if (handle === undefined) throw new Error("the page's document editor has no handle");
-    let found: string | undefined;
-    handle.view.state.doc.forEach((node) => {
-      if (found === undefined && node.type.name === type) found = String(node.attrs.blockId);
-    });
-    return found;
-  }, type);
-}
-
 /** Opens issue `issueKey`'s spec as alice on Dispatch `target`, and waits until its editor shows
  *  `text`, is connected, admitted writable and mounted. */
 async function openOn(
@@ -200,184 +147,8 @@ async function openOn(
   return { context, page };
 }
 
-/** The words of `markdown` a reader reads: every run of letters, digits and inner dashes or
- *  apostrophes, outside the directive's fence lines. */
-function wordsOf(markdown: string): string[] {
-  return markdown
-    .split("\n")
-    .filter((line) => !line.startsWith(":::"))
-    .flatMap((line) => line.match(/[\p{L}\p{N}][\p{L}\p{N}'-]*/gu) ?? []);
-}
-
-/** Waits until both processes serve `creatableSince` as the creatable_since of the content shape. */
-async function servedOnBoth(creatableSince: number | null): Promise<void> {
-  await expect
-    .poll(() => Promise.all([servedContentCapability("a"), servedContentCapability("b")]), {
-      message: `both processes serve the content shape's creatable_since ${creatableSince}`,
-    })
-    .toEqual([creatableSince, creatableSince]);
-}
-
-/** Puts the four types' list-bearing shape back to the creatable_since blocks.json ships it with,
- *  never created at this build's head, and waits until both processes serve it so. The second row
- *  has the store create the shape while it seeds (`makeContentCapabilityCreatable`), and the reset
- *  keeps the schema's own nodes (e2e/reset.ts), so every row does this before and after as well:
- *  a row that failed before its end must not leave the next one on a store that creates the
- *  shape. */
-async function shipContentCapability(): Promise<void> {
-  await restoreContentCapability();
-  await servedOnBoth(shippedContentShape().creatable_since);
-}
-
-test.beforeEach(shipContentCapability);
-test.afterEach(shipContentCapability);
-
-// SLOW(>=2s): two processes and a seeded schema change
-test("a reader page adds no list through either build", async ({ browser }, testInfo) => {
-  test.skip(
-    mainBinary === undefined || mainBinary === "",
-    "DISPATCH_E2E_MAIN_BINARY names no envoy-dispatch built from main to run beside this build"
-  );
-  if (mainBinary === undefined) return;
-  test.setTimeout(420_000);
-  const binary = resolve(fileURLToPath(new URL("../../envoy", import.meta.url)), mainBinary);
-  try {
-    await startProcess("a", { binary });
-    testInfo.annotations.push({
-      description: JSON.stringify(await servingCommits()),
-      type: "serving commits, main as A",
-    });
-    await createProject({ key: PROJECT, name: "Typed block lists" });
-    const seed = withoutAskReadings(PAGE_SEED);
-    const issue = await createIssue({
-      project: PROJECT,
-      spec: seed.markdown,
-      title: "A reader page",
-    });
-    const id = issue.primary_artifact_id;
-    await answerAndAddReadings(issue.key, id, seed.readings);
-    const { context, page } = await openOn(
-      browser,
-      "b",
-      issue.key,
-      "Opening paragraph of the page."
-    );
-    try {
-      const handle = await mountedEditorHandle(page);
-      for (const block of PAGE_BLOCKS) {
-        await test.step(`the editor keys inside ${block.id}`, async () => {
-          await placeCaret(page, "after", block.words);
-          await page.keyboard.press("Enter");
-          await page.keyboard.type(`- dash words ${block.id}`);
-          await page.keyboard.press("Enter");
-          await page.keyboard.type(`1. numbered words ${block.id}`);
-          await page.keyboard.press("Enter");
-          await page.keyboard.press("/");
-          await expect(insertMenu(page)).toBeVisible();
-          for (const label of ["Bullet list", "Numbered list", "Task list"]) {
-            await expect(
-              insertMenu(page).getByRole("menuitem", { exact: true, name: label }),
-              `the insert menu inside ${block.id} offers no ${label}`
-            ).toHaveCount(0);
-          }
-          // Backspace takes the slash back, which closes the menu and leaves the caret in the
-          // editor. No Tab follows: outside a list item the editor leaves Tab to the page, which
-          // moves the focus out of the editor.
-          await page.keyboard.press("Backspace");
-          await expect(insertMenu(page)).toBeHidden();
-          expect(await widenedInEditor(page), `the keys inside ${block.id}`).toEqual([]);
-        });
-      }
-      const plain = corpusMarkdown("requirement", "paragraph-then-list");
-      const html =
-        '<section data-proof-block-type="requirement"><p>Pasted html requirement words</p>' +
-        "<ul><li><p>pasted-html-item-word</p></li></ul></section>";
-      await test.step("a plain and an HTML paste of a list-bearing requirement", async () => {
-        await placeCaret(page, "after", "Closing paragraph of the page.");
-        await page.keyboard.press("Enter");
-        await paste(page, { html: "", text: plain });
-        await page.keyboard.press("Enter");
-        await paste(page, { html, text: "" });
-        expect(await widenedInEditor(page), "the pastes").toEqual([]);
-      });
-      await test.step("a retype of a list into a requirement", async () => {
-        const list = await topLevelBlockId(page, "bullet_list");
-        expect(list, "the document holds a list at its level").toBeDefined();
-        const retyped = await handle.evaluate(
-          (mounted, list) => mounted.retypeBlock(list, "requirement"),
-          list ?? ""
-        );
-        testInfo.annotations.push({ description: String(retyped), type: "retypeBlock answered" });
-        expect(await widenedInEditor(page), "the retype").toEqual([]);
-      });
-      await test.step("a paragraph-only requirement is created and edited", async () => {
-        await placeCaret(page, "after", "Opening paragraph of the page.");
-        await page.keyboard.press("Enter");
-        await paste(page, {
-          html: "",
-          text: ":::requirement{#r-made}\nA requirement the page made.\n:::\n",
-        });
-        await placeCaret(page, "after", "A requirement the page made.");
-        await page.keyboard.type(" Edited on the page.");
-        await placeCaret(page, "after", "Requirement words on the page.");
-        await page.keyboard.type(" Edited too.");
-      });
-      await handle.dispose();
-
-      const typed = [
-        ...PAGE_BLOCKS.flatMap((block) => [
-          `- dash words ${block.id}`,
-          `1. numbered words ${block.id}`,
-        ]),
-        "A requirement the page made. Edited on the page.",
-        "Requirement words on the page. Edited too.",
-        "pasted-html-item-word",
-        ...wordsOf(plain),
-      ];
-      for (const target of ["a", "b"] as const) {
-        await expect
-          .poll(
-            async () => {
-              const text = await storedText(target, id);
-              return typed.filter((words) => !text.includes(words));
-            },
-            {
-              message: `every word the page typed and pasted is stored, read on ${target.toUpperCase()}`,
-              timeout: 30_000,
-            }
-          )
-          .toEqual([]);
-      }
-      for (const { where, tree } of await heldOn(id)) {
-        expect(widenedIn(tree), `${where} holds no widened block`).toEqual([]);
-        const made = tree.flatMap((node) =>
-          "name" in node &&
-          node.name === "requirement" &&
-          textOf(node).includes("A requirement the page made.")
-            ? [node]
-            : []
-        );
-        expect(made, `${where} holds the requirement the page made, paragraph-only`).toHaveLength(
-          1
-        );
-      }
-      for (const target of ["a", "b"] as const) {
-        const read = await processRequest(target, "GET", `/api/v1/artifacts/${id}/text`);
-        expect(read.status, `${target.toUpperCase()} reads the document`).toBe(200);
-        expect(read.body, `${target.toUpperCase()}'s read holds the typed words`).toContain(
-          "Edited on the page."
-        );
-      }
-    } finally {
-      await context.close();
-    }
-  } finally {
-    await restoreProcesses();
-  }
-});
-
-/** The page row's seed of the second row: enough paragraphs that the widened requirement stands
- *  below the first screen, the requirement, and a paragraph after it. */
+/** The editor row's seed: enough paragraphs that the widened requirement stands below the first
+ *  screen, the requirement, and a paragraph after it. */
 function widenedSeed(requirement: string): string {
   const lead = Array.from(
     { length: 40 },
@@ -389,19 +160,16 @@ function widenedSeed(requirement: string): string {
   );
 }
 
-// SLOW(>=2s): two processes and a seeded schema change
+// SLOW(>=2s): two processes and a seeded list-bearing document
 test("a seeded widened block survives the reader editor", async ({ browser }) => {
   test.setTimeout(240_000);
   const requirement = corpusMarkdown("requirement", "paragraph-then-list");
   await createProject({ key: PROJECT, name: "Typed block lists" });
-  await makeContentCapabilityCreatable();
-  await servedOnBoth(builtSchemaVersion);
   const issue = await createIssue({
     project: PROJECT,
     spec: widenedSeed(requirement),
     title: "A seeded widened block",
   });
-  await shipContentCapability();
   const id = issue.primary_artifact_id;
 
   const blockBefore = async (target: DispatchProcess) => {
@@ -463,13 +231,11 @@ test("a seeded widened block survives the reader editor", async ({ browser }) =>
   }
 });
 
-// SLOW(>=2s): two processes and a seeded schema change
+// SLOW(>=2s): two processes and a seeded list-bearing document
 test("a page holding the largest corpus file records its heap", async ({ browser }, testInfo) => {
   test.setTimeout(240_000);
   const { markdown, name } = largestCorpusFile();
   await createProject({ key: PROJECT, name: "Typed block lists" });
-  await makeContentCapabilityCreatable();
-  await servedOnBoth(builtSchemaVersion);
   const seed = withoutAskReadings(markdown);
   const issue = await createIssue({
     project: PROJECT,
@@ -477,7 +243,6 @@ test("a page holding the largest corpus file records its heap", async ({ browser
     title: "The largest corpus file",
   });
   await answerAndAddReadings(issue.key, issue.primary_artifact_id, seed.readings);
-  await shipContentCapability();
   const prose = markdown
     .split("\n")
     .filter((line) => line.trim() !== "" && !line.startsWith(":::") && !line.startsWith("```"));

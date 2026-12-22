@@ -5,7 +5,8 @@
  *  person leaves it.
  *
  *  @stack real one Dispatch process over one Postgres, whose store creates the list-bearing shape
- *  only while the test seeds it, and every route and page that reads the seeded blocks */
+ *  as this build ships it, with no live process of an earlier release and no named Legion daemon
+ *  to hold a document's first list, and every route and page that reads the seeded blocks */
 import {
   createIssue,
   createIssueArtifact,
@@ -25,12 +26,7 @@ import {
   listPriorities,
   search,
 } from "./api";
-import {
-  builtSchemaVersion,
-  makeContentCapabilityCreatable,
-  restoreContentCapability,
-  servedContentCapability,
-} from "./block-schema";
+import { builtSchemaVersion, servedContentCapability } from "./block-schema";
 import { answerAndAddReadings, corpusMarkdown, withoutAskReadings } from "./content-shapes-corpus";
 import { documentEditor } from "./editor";
 import { inboxPane } from "./inbox-pane";
@@ -138,20 +134,7 @@ function typedBlock(scope: Locator, block: CorpusBlock): Locator {
   return scope.locator(`[data-proof-block-type="${block.type}"][data-block-id="${block.id}"]`);
 }
 
-/** Puts the four types' list-bearing shape back to never created, as the store ships it, and
- *  waits until the server serves it so. The row has the store create the shape while it seeds
- *  (`makeContentCapabilityCreatable`), and the reset keeps the schema's own nodes (e2e/reset.ts),
- *  so every row does this before and after as well: a row that failed before its end must not
- *  leave the next one on a store that creates the shape. */
-async function shipContentCapability(): Promise<void> {
-  await restoreContentCapability();
-  await expect.poll(() => servedContentCapability()).toBeNull();
-}
-
-test.beforeEach(shipContentCapability);
-test.afterEach(shipContentCapability);
-
-// SLOW(>=2s): one process and a seeded schema change, then every route and page that reads it
+// SLOW(>=2s): one process and a seeded corpus, then every route and page that reads it
 test("every reader keeps a list-bearing requirement, check, plan task and reading", async ({
   page,
 }) => {
@@ -176,8 +159,10 @@ test("every reader keeps a list-bearing requirement, check, plan task and readin
   if (widened === undefined || askReading === undefined) return;
 
   await createProject({ key: "READ", name: "Readers of typed block lists" });
-  await makeContentCapabilityCreatable();
-  await expect.poll(() => servedContentCapability()).toBe(builtSchemaVersion);
+  expect(
+    await servedContentCapability(),
+    "the server creates the four types' list-bearing shape from this build's version"
+  ).toBe(builtSchemaVersion);
   const unread = withoutAskReadings(spec);
   const issue = await createIssue({
     project: "READ",
@@ -187,8 +172,11 @@ test("every reader keeps a list-bearing requirement, check, plan task and readin
   await answerAndAddReadings(issue.key, issue.primary_artifact_id, unread.readings);
   await createIssueArtifact(issue.key, { content: plan, name: "plan.md" });
   await createIssueArtifact(issue.key, { content: verification, name: "verification.md" });
-  const priority = await createPriority({ description, owner: "alice", title: "A held list" });
-  await shipContentCapability();
+  const priority = await createPriority({
+    description,
+    owner: "alice",
+    title: "A description holding a list",
+  });
   const specId = issue.primary_artifact_id;
   const specText = (await getArtifactText(specId)).markdown;
 
@@ -354,12 +342,16 @@ test("every reader keeps a list-bearing requirement, check, plan task and readin
     await page.goto(`/priorities/${priority.id}`);
     const editor = page.getByRole("textbox", { exact: true, name: "Description" });
     for (const line of widened.lines) await expect(editor).toContainText(line);
-    await expect(editor).toHaveAttribute("aria-readonly", "true");
+    await expect(editor, "the writer edits the description").toHaveAttribute(
+      "contenteditable",
+      "true"
+    );
+    await expect(editor).not.toHaveAttribute("aria-readonly", "true");
     await expect(
       page.getByText(
         "This version of Dispatch can show this description but not edit it, because it holds content that this version cannot create."
       )
-    ).toBeVisible();
+    ).toHaveCount(0);
     await expect(page.getByText(/^This description could not be drawn/)).toHaveCount(0);
     await page.goto(`/issues/${issue.key}`);
     expect(await stored(), "leaving the description writes nothing").toBe(before);
