@@ -19,12 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// windowQueue is a read of a repository's default branch and merge queue, and of the repository's
+// windowQueue is a read of a repository's default branch and merge queue, of the repository's
 // name as GitHub spells it (nameWithOwner), by which the rest of a complete pass records what it
-// reads.
+// reads, and of whether the repository is private.
 type windowQueue struct {
 	branch, base  string
 	nameWithOwner string
+	private       bool
 	started       time.Time
 }
 
@@ -113,6 +114,7 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		var data struct {
 			Repository *struct {
 				NameWithOwner string `json:"nameWithOwner"`
+				IsPrivate     bool   `json:"isPrivate"`
 				Default       *struct {
 					Name   string `json:"name"`
 					Target *struct {
@@ -137,7 +139,7 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 				} `json:"mergeQueue"`
 			} `json:"repository"`
 		}
-		started, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner defaultBranchRef{name target{oid}} mergeQueue{entries(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{headCommit{oid} position state pullRequest{number headRefOid}}}}}rateLimit{cost}}`,
+		started, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner isPrivate defaultBranchRef{name target{oid}} mergeQueue{entries(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{headCommit{oid} position state pullRequest{number headRefOid}}}}}rateLimit{cost}}`,
 			map[string]any{"owner": repo.owner, "name": repo.name, "cursor": cursor}, &data, cost)
 		if err != nil {
 			return read, err
@@ -152,7 +154,7 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 			return read, errors.New("the repository's name could not be read")
 		}
 		read.branch, read.base = data.Repository.Default.Name, data.Repository.Default.Target.OID
-		read.nameWithOwner = data.Repository.NameWithOwner
+		read.nameWithOwner, read.private = data.Repository.NameWithOwner, data.Repository.IsPrivate
 		// A null queue is a repository with no merge queue: a read, not a refusal.
 		if data.Repository.Queue == nil {
 			break
