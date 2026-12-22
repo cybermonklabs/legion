@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/daemon/notice_exceptions.go b/packages/daemon/internal/daemon/notice_exceptions.go
+index adb3f40a28..51825dc3b6 100644
+--- a/packages/daemon/internal/daemon/notice_exceptions.go
++++ b/packages/daemon/internal/daemon/notice_exceptions.go
+@@ -255,10 +255,8 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
+ 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect,
+ 			"not delivered: its architect's session does not take the notice's delivery mode")
+ 	case errors.As(published, &denied):
+-		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect,
+-			"the listener's NATS grant denied the forward to its architect"); err != nil {
+-			return err
+-		}
++		// Mutant l4i-grant-denied: a telling whose forward the listener's NATS grant denied is neither
++		// written on its issue nor alerted.
+ 		r.log.Warn("outbox notice finished undelivered: the listener's NATS grant denied the forward to its architect",
+ 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "reason", denied.Message)
+ 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect,
