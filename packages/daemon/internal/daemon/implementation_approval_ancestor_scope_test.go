@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strconv"
 	"strings"
 	"testing"
@@ -33,6 +35,8 @@ type ancestorScopeDispatch struct {
 	rootUnapproved      bool
 	dropRootRequirement bool
 	ancestorUnreadable  bool
+	ancestorDetached    bool
+	wrongVerification   bool
 	rootVerification    []dispatch.Review
 }
 
@@ -40,7 +44,11 @@ func (d *ancestorScopeDispatch) IssueRow(ctx context.Context, key string) (dispa
 	if d.ancestorUnreadable && key == startsRoot {
 		return dispatch.Issue{}, errors.New("ancestor read unavailable")
 	}
-	return d.implementationApprovalDispatch.IssueRow(ctx, key)
+	issue, err := d.implementationApprovalDispatch.IssueRow(ctx, key)
+	if err == nil && key == startsChild && d.ancestorDetached {
+		issue.Parent = nil
+	}
+	return issue, err
 }
 
 func (d *ancestorScopeDispatch) PlanDocument(ctx context.Context, artifact string, version int) (dispatch.DocumentVersion, error) {
@@ -48,6 +56,9 @@ func (d *ancestorScopeDispatch) PlanDocument(ctx context.Context, artifact strin
 		doc, err := d.implementationApprovalDispatch.PlanDocument(ctx, artifact, version)
 		if d.dropRootRequirement && artifact == startsRoot+"-spec" && version == 3 {
 			doc.Blocks = nil
+		}
+		if d.wrongVerification && artifact == startsRoot+"-verification" {
+			doc.ArtifactID = startsChild + "-verification"
 		}
 		return doc, err
 	}
@@ -354,8 +365,7 @@ func TestImplementationApprovalWaitIsRoutineAndWakesOnApproval(t *testing.T) {
 	start := implementationStart(startsRoot, ancestorApprovalTask, claim.RoleImplementer, phase.Implementing)
 	seedImplementationStarts(t, r, startsRoot, start)
 	err := r.execute(startsRoot, start)
-	var routine routineWaiting
-	if !errors.Is(err, wait.ErrWaiting) || !errors.As(err, &routine) {
+	if !errors.Is(err, wait.ErrWaiting) || !routineWait(err) {
 		t.Errorf("implementation start without a person's approval: %v; want a routine wait", err)
 	}
 	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, startsRoot, start, r.clock))
@@ -386,6 +396,118 @@ func TestImplementationApprovalWaitIsRoutineAndWakesOnApproval(t *testing.T) {
 	if drained, _ := r.runner.drain(t.Context(), startsRoot, []record.OutboxKind{record.OutboxKindSupervise}); !drained || r.spawns() != 1 {
 		t.Fatalf("approval event did not wake its original start: drained=%t, spawns=%d; want one spawn", drained, r.spawns())
 	}
+}
+
+func implementationWaitWhy(t *testing.T, r *startsRig, issue string) *api.WhyView {
+	t.Helper()
+	state, err := store.ReadOnly(t.Context(), r.pool, "project the issue's record", func(ctx context.Context, tx pgx.Tx) (api.State, error) {
+		return projection.Project(ctx, projection.Inputs{Tx: tx, Store: r.records, Project: "LEGION", Issue: issue, Cap: 2, Now: r.clock})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state.Issues[issue].Why
+}
+
+func TestImplementationApprovalWaitDoesNotRideOnAReplacementStart(t *testing.T) {
+	t.Parallel()
+	r := newStartsRig(t, []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria}, nil)
+	d := &ancestorScopeDispatch{implementationApprovalDispatch: implementationApprovalDispatch{approvedSpec: 2, latestSpec: 3}}
+	r.runner.dispatch = d
+	earlier := implementationStart(startsRoot, "changed", claim.RoleImplementer, phase.Implementing)
+	seedImplementationStarts(t, r, startsRoot, earlier)
+	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, startsRoot, earlier, r.clock))
+	drain := func() {
+		t.Helper()
+		if err := r.runner.RunOnce(t.Context()); err != nil || r.spawns() != 0 {
+			t.Fatalf("drain the implementation start: %v, spawns=%d; want a wait", err, r.spawns())
+		}
+	}
+	type attempt struct {
+		id           int64
+		tries        int
+		due          time.Time
+		reason, task string
+	}
+	read := func() attempt {
+		t.Helper()
+		var row attempt
+		if err := r.pool.QueryRow(t.Context(), `select id, attempts, next_at, last_error, payload->>'planTask'
+			from outbox where issue = $1 and kind = 'supervise'`, startsRoot).
+			Scan(&row.id, &row.tries, &row.due, &row.reason, &row.task); err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	drain()
+	first := read()
+	if why := implementationWaitWhy(t, r, startsRoot); why == nil || why.State != api.WhyWaiting || why.Reason != first.reason ||
+		!strings.Contains(why.Reason, earlier.PlanTask) || !first.due.After(r.clock) || first.tries != 1 {
+		t.Fatalf("first start=%+v, why=%+v; want a recorded approval wait and a later retry", first, why)
+	}
+
+	replacement := implementationStart(startsRoot, "still-ready", claim.RoleImplementer, phase.Implementing)
+	replacement.Entry++
+	seedImplementationStarts(t, r, startsRoot, replacement)
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.EnqueueStart(ctx, tx, mustOutboxRow(t, startsRoot, replacement, r.clock))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	second := read()
+	if second.id == first.id || second.task != replacement.PlanTask || second.tries != first.tries ||
+		!second.due.Equal(first.due) || second.reason != first.reason {
+		t.Fatalf("replacement=%+v; want a fresh start with the first start's backoff and diagnostic text %+v", second, first)
+	}
+	if why := implementationWaitWhy(t, r, startsRoot); why != nil && why.Reason == first.reason {
+		t.Fatalf("the untried replacement shows the earlier task's approval wait: %+v", why)
+	}
+
+	d.rootVerification = []dispatch.Review{}
+	r.clock = second.due
+	drain()
+	if why := implementationWaitWhy(t, r, startsRoot); why == nil || why.State != api.WhyWaiting ||
+		!strings.Contains(why.Reason, replacement.PlanTask) || !strings.Contains(why.Reason, "Verification approval") {
+		t.Fatalf("after its own attempt the replacement's why=%+v; want its own Verification approval wait", why)
+	}
+}
+
+func TestImplementationApprovalWaitShowsAChildAwaitingItsNewTree(t *testing.T) {
+	t.Parallel()
+	r := newStartsRig(t, []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria}, nil)
+	r.runner.dispatch = &ancestorScopeDispatch{planIssue: startsChild, ancestorDetached: true}
+	start := implementationStart(startsRoot, ancestorApprovalTask, claim.RoleImplementer, phase.Implementing)
+	seedImplementationStarts(t, r, startsChild, start)
+	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, startsChild, start, r.clock))
+	if err := r.runner.RunOnce(t.Context()); err != nil || r.spawns() != 0 {
+		t.Fatalf("start of the child with an out-of-date tree: %v, spawns=%d; want a wait", err, r.spawns())
+	}
+	why := implementationWaitWhy(t, r, startsChild)
+	if why == nil || why.State != api.WhyWaiting || !strings.Contains(why.Reason, startsRoot+" is not an ancestor of "+startsChild+" in Dispatch") ||
+		!strings.Contains(why.Reason, "new tree") {
+		t.Fatalf("child's served why=%+v; want a wait naming the stale tree root and its resolution", why)
+	}
+}
+
+func TestImplementationApprovalLogsADifferentVerificationAsAnError(t *testing.T) {
+	t.Parallel()
+	r := newStartsRig(t, []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria}, nil)
+	d := &ancestorScopeDispatch{wrongVerification: true}
+	r.runner.dispatch = d
+	var logs bytes.Buffer
+	r.runner.log = slog.New(slog.NewTextHandler(&logs, nil))
+	start := implementationStart(startsRoot, "old", claim.RoleImplementer, phase.Implementing)
+	seedImplementationStarts(t, r, startsRoot, start)
+	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, startsRoot, start, r.clock))
+	if err := r.runner.RunOnce(t.Context()); err != nil || r.spawns() != 0 {
+		t.Fatalf("start with the wrong document: %v, spawns=%d; want no spawn", err, r.spawns())
+	}
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "level=ERROR") && strings.Contains(line, "Dispatch did not return document "+startsRoot+"-verification") {
+			return
+		}
+	}
+	t.Fatalf("want an ERROR naming the wrong Verification response, got:\n%s", &logs)
 }
 
 type independentSpecApprovalDispatch struct {

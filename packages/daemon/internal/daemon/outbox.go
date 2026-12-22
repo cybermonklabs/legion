@@ -1249,14 +1249,16 @@ func retryDelay(kind record.OutboxKind, attempts int) time.Duration {
 // (runtime.ErrAwaitsPodUpdate, roleWaitsForItsPod) hands the store now by the outbox's clock,
 // which the row keeps as the moment its wait began; any other cause hands none, and the store
 // clears the wait (record.Store.RetryOutbox).
+// An implementation approval wait sets its own marker. Display text can outlive either wait.
 func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.Time, cause error) error {
-	var awaitsPodAt *time.Time
+	var approvalWait implementationApprovalWaiting
+	waiting := record.OutboxRetryWait{ImplementationApproval: errors.As(cause, &approvalWait)}
 	if errors.Is(cause, runtime.ErrAwaitsPodUpdate) {
 		now := r.now().UTC()
-		awaitsPodAt = &now
+		waiting.PodAt = &now
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
+		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), waiting)
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
 	}

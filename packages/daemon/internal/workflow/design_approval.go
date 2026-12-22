@@ -81,8 +81,8 @@ func (e *Engine) takeDesignApproval(ctx context.Context, tx pgx.Tx, issue record
 			return err
 		}
 	}
-	// A restored root approval can release waiting children without adding an approval receipt.
-	if record.OutOfWorkflow(issue.Status) || !(added || (verdict.BecameApproved && claim.IsTreeRoot(issue.Key, issue.Tree))) {
+	// A restored approval can release waiting implementation starts without adding an approval receipt.
+	if record.OutOfWorkflow(issue.Status) || !(added || verdict.BecameApproved) {
 		return nil
 	}
 	now := e.now()

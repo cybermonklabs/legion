@@ -24,6 +24,7 @@
 -- drop table if exists design_opening_backfills;
 -- drop table if exists design_approvals;
 -- drop table if exists design_openings;
+-- alter table outbox drop column if exists awaits_implementation_approval;
 -- delete from schema_version where version = 20261221083923;
 -- commit;
 
@@ -56,3 +57,5 @@ create table design_review_verdicts (
 create table design_opening_backfills (project text primary key);
 insert into design_opening_backfills (project)
 select distinct project from issues where project <> '';
+
+alter table outbox add column awaits_implementation_approval boolean not null default false;

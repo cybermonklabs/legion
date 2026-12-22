@@ -668,17 +668,15 @@ func (s *Postgres) PendingStatusWrites(ctx context.Context, tx pgx.Tx, project s
 	return pending, nil
 }
 
-const ImplementationApprovalWaitPrefix = "Implementation approval: "
-
 var implementationApprovalWaitsSQL = builtSQL(`select distinct on (outbox.issue) outbox.issue, outbox.last_error
 	from outbox where project = $1 and ($2 = '' or issue = $2)
-		and kind = 'supervise' and payload->>'op' = 'start' and starts_with(last_error, $3)
+		and kind = 'supervise' and payload->>'op' = 'start' and awaits_implementation_approval
 		and ` + queuedStartStandsSQL("outbox") + ` order by outbox.issue, id`)
 
 // ImplementationApprovalWaits returns the oldest current approval wait per issue.
 // A stale start can stay queued after the task or generation it named ended.
 func (s *Postgres) ImplementationApprovalWaits(ctx context.Context, tx pgx.Tx, project, issue string) (map[string]string, error) {
-	rows, err := tx.Query(ctx, string(implementationApprovalWaitsSQL), project, issue, ImplementationApprovalWaitPrefix)
+	rows, err := tx.Query(ctx, string(implementationApprovalWaitsSQL), project, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read implementation approval waits of %s: %w", project, err)
 	}
