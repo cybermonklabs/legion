@@ -781,10 +781,26 @@ func (s *Postgres) LastRunOfRole(ctx context.Context, tx pgx.Tx, issue string, g
 // the claim a run stores is the claim that reports it. A plan step's agent name is no claim: a
 // keyed agent of the implementer named on a tester step runs that step on the tester's claim.
 func (s *Postgres) RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (Run, bool, error) {
-	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from step_starts
-		where issue = $1 and generation = $3 and claim = $2
-		order by run = 'open' desc, started_at desc nulls last, starts desc, task, kind, place limit 1`,
-		issue, string(token), int64(generation)))
+	return readClaimRun(ctx, tx, claimRunQuery, issue, generation, token)
+}
+
+var claimRunSelect = `select ` + string(runColumns) + ` from step_starts
+	where issue = $1 and generation = $3 and claim = $2`
+
+const claimRunOrder = ` order by run = 'open' desc, started_at desc nulls last, starts desc, task, kind, place limit 1`
+
+var claimRunQuery = claimRunSelect + claimRunOrder
+var phaseClaimRunQuery = claimRunSelect + ` and not (kind = 'retro' and entry = 0 and exists (
+	select 1 from task_retros r where r.issue = step_starts.issue and r.generation = step_starts.generation
+		and r.task = step_starts.task and r.agent = step_starts.claim and r.opened_at is not null and r.entry = 0))` + claimRunOrder
+
+// A retro delivered without a phase has a step record but no phase entry.
+func (s *Postgres) PhaseRunOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (Run, bool, error) {
+	return readClaimRun(ctx, tx, phaseClaimRunQuery, issue, generation, token)
+}
+
+func readClaimRun(ctx context.Context, tx pgx.Tx, query, issue string, generation uint64, token claim.Token) (Run, bool, error) {
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, query, issue, string(token), int64(generation)))
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read the run of %s that %s runs: %w", issue, token, err)
 	}

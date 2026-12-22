@@ -6,6 +6,7 @@ go_library(
     srcs = [
         "acceptance.go",
         "attestations.go",
+        "bindings.go",
         "plans.go",
         "read.go",
         "workflowstore.go",
