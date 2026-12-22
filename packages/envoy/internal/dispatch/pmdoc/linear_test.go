@@ -750,16 +750,15 @@ func updateShapes() []countedShape {
 
 // Update readings (Go 1.27.3, ygo v1.55.1-legion.20). The rows but "replacing every other block"
 // were read again on .20 with the writer's shared buffers, from five clean runs (b their median).
-// "seeding paragraphs" was read again at block schema 19, whose manifest stages no element, so
-// refuseUncreatableIn walks no block: 862 operation-only statements a block, the same in three
-// runs, where the build of 18 counts 880; its bytes did not move.
+// Schema 20 stages attributes, so refuseUncreatableIn walks the blocks. The
+// 128- and 1,024-block readings give a slope of 890 statements per block; the maximum is 892.46875.
 var updateReadings = map[string]linearReading{
 	"replacing a quote of headings with a quote of rules/Update": {128, countedReading{past: 865.875, most: 864.57421875, pastMost: 1107.47420625, bytesPastMost: 2934.9083946428577, targetC: 0.23302392578125, bytesTargetC: 0.7756380615234375}},
 	"replacing every other block/Update":                         {512, countedReading{past: 935.3646763392857, most: 934.33740234375, pastMost: 3219.6424363392857, bytesPastMost: 10297.287132857144, targetC: 0.5508, bytesTargetC: 2.0466}},
 	"replacing every other heading with a paragraph/Update":      {128, countedReading{past: 1991.7566964285713, most: 1989.78125, pastMost: 2591.0463972098214, bytesPastMost: 5815.122157142857, targetC: 0.5780186157226562, bytesTargetC: 1.6943134765625}},
 	"replacing headings with paragraphs/Update":                  {128, countedReading{past: 1322.205357142857, most: 1320.41015625, pastMost: 1505.8663154436385, bytesPastMost: 3713.230737053572, targetC: 0.17714212799072265, bytesTargetC: 0.6324486389160157}},
 	"seeding a quote of rules/Update":                            {128, countedReading{past: 379, most: 384.59375, pastMost: 482.55285214843747, bytesPastMost: 1914.0402267857144, targetC: 0.09987736511230469, bytesTargetC: 0.5150059814453125}},
-	"seeding paragraphs/Update":                                  {128, countedReading{past: 862, most: 864.34375, pastMost: 980.4410120605469, bytesPastMost: 3157.121688392858, targetC: 0.11423708724975586, bytesTargetC: 0.49578594970703127}},
+	"seeding paragraphs/Update":                                  {128, countedReading{past: 890, most: 892.46875, pastMost: 1008.4410120605469, bytesPastMost: 3157.121688392858, targetC: 0.11423708724975586, bytesTargetC: 0.49578594970703127}},
 }
 
 // alternatingAllowance is how many items a block Update may reach replacing every other block
