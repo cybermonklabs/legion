@@ -183,7 +183,7 @@ func (r *composedHandoverRig) handoverIndependent(taker string) map[string]any {
 	}
 	verdict := r.awaitStep(key, "retained", 2, tester.session, "passed")
 	failedStep := r.attempt(key, "retained", 3)
-	if failedStep.ID == "" || failedStep.Starts != 1 || failedStep.Agent != failed {
+	if failedStep.ID == "" || failedStep.Starts != 1 || failedStep.Claim != failed {
 		t.Fatalf("the failed reviewer has no original step attempt: %+v", failedStep)
 	}
 	old := r.architects[key].session
@@ -248,7 +248,7 @@ func (r *composedHandoverRig) handoverLive(taker string) map[string]any {
 	worker := r.workerFor(key, "continuing", 1)
 	working := r.takeStep(worker, "continuing", 1)
 	attempt := r.attempt(key, "continuing", 1)
-	if attempt.ID == "" || attempt.Agent != worker.launch.Claim || attempt.Starts != 1 || attempt.Run != "open" ||
+	if attempt.ID == "" || attempt.Claim != worker.launch.Claim || attempt.Starts != 1 || attempt.Run != "open" ||
 		r.count(`select count(*) from plan_tasks where issue = $1 and task = 'reviewable' and state = 'running' and position = 2`, key) != 1 {
 		t.Fatalf("the live source must have a first running attempt and an acceptance ready for sign-off: %+v", attempt)
 	}
@@ -359,7 +359,7 @@ func (r *composedHandoverRig) handoverLive(taker string) map[string]any {
 	commit := r.pushWork(key, working)
 	r.completeStep(worker, working, commit, "implement", "")
 	finished := r.awaitStep(key, "continuing", 1, worker.session, "passed")
-	if got := r.attempt(key, "continuing", 1); finished.ID != attempt.ID || got.ID != attempt.ID || got.Agent != attempt.Agent ||
+	if got := r.attempt(key, "continuing", 1); finished.ID != attempt.ID || got.ID != attempt.ID || got.Claim != attempt.Claim ||
 		got.Generation != attempt.Generation || got.Starts != attempt.Starts || got.Entry != attempt.Entry || got.Run != "ended" || got.EndCommit != commit {
 		t.Fatalf("the original worker did not complete its original attempt: before %+v, after %+v, Dispatch %+v", attempt, got, finished)
 	}
@@ -430,7 +430,7 @@ func (r *composedHandoverRig) freshArchitect(key, tree, old string) string {
 	t.Helper()
 	token := r.architectToken(key)
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the added task to reach its own architect's acceptance", func() bool {
-		return r.count(`select count(*) from step_starts where issue = $1 and task = 'added' and place = 2 and agent = $2 and run = 'open'`, key, token) == 1
+		return r.count(`select count(*) from step_starts where issue = $1 and task = 'added' and place = 2 and claim = $2 and run = 'open'`, key, token) == 1
 	})
 	var launch runtime.SpawnSpec
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the taken issue to start its architect for acceptance", func() bool {
@@ -574,7 +574,7 @@ func (r *composedHandoverRig) savedWork(key string) handoverSavedWork {
 		version: r.count(`select coalesce(max(version), 0) from issue_plans where issue = $1 and generation = $2`, key, i.Generation),
 		tasks: read(`select coalesce(jsonb_agg(jsonb_build_array(generation, task, block_id, state, position, running_kind, branch, passed_head, hold_reason, needs, plan_version)
 			order by generation, task), '[]')::text from plan_tasks where issue = $1`),
-		attempts: read(`select coalesce(jsonb_agg(jsonb_build_array(generation, task, kind, place, starts, agent, entry, run, record->>'id', start_commit, end_commit)
+		attempts: read(`select coalesce(jsonb_agg(jsonb_build_array(generation, task, kind, place, starts, claim, entry, run, record->>'id', start_commit, end_commit)
 			order by generation, task, kind, place, starts), '[]')::text from step_starts where issue = $1`),
 		verdicts: read(`select coalesce(jsonb_agg(jsonb_build_array(role, step_task, step_place, verdict, handoff_commit, handoff_session)
 			order by step_task, step_place, role), '[]')::text from phases where issue = $1 and verdict <> ''`),
@@ -606,7 +606,7 @@ func (r *composedHandoverRig) dispatchCount(query string, args ...any) int {
 
 type handoverAttempt struct {
 	ID             string
-	Agent          claim.Token
+	Claim          claim.Token
 	Generation     uint64
 	Starts, Entry  int64
 	Version        int
@@ -616,9 +616,9 @@ type handoverAttempt struct {
 func (r *composedHandoverRig) attempt(key, task string, place int) handoverAttempt {
 	r.t.Helper()
 	var a handoverAttempt
-	if err := r.pool.QueryRow(r.t.Context(), `select record->>'id', agent, generation, starts, entry, plan_version, run, end_commit
+	if err := r.pool.QueryRow(r.t.Context(), `select record->>'id', claim, generation, starts, entry, plan_version, run, end_commit
 		from step_starts where issue = $1 and task = $2 and kind = 'step' and place = $3 order by generation desc, starts desc limit 1`,
-		key, task, place).Scan(&a.ID, &a.Agent, &a.Generation, &a.Starts, &a.Entry, &a.Version, &a.Run, &a.EndCommit); err != nil {
+		key, task, place).Scan(&a.ID, &a.Claim, &a.Generation, &a.Starts, &a.Entry, &a.Version, &a.Run, &a.EndCommit); err != nil {
 		r.t.Fatalf("read %s/%s step %d: %v", key, task, place, err)
 	}
 	return a
@@ -667,7 +667,7 @@ func (r *composedHandoverRig) workerFor(key, task string, place int) *handoverWo
 	var launch runtime.SpawnSpec
 	testwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, "the launch of "+key+"/"+task, func() bool {
 		var token claim.Token
-		err := r.pool.QueryRow(r.t.Context(), `select coalesce((select agent from step_starts where issue = $1 and task = $2
+		err := r.pool.QueryRow(r.t.Context(), `select coalesce((select claim from step_starts where issue = $1 and task = $2
 			and place = $3 and kind = 'step' and run = 'open' limit 1), '')`, key, task, place).Scan(&token)
 		if err != nil {
 			r.t.Fatal(err)
