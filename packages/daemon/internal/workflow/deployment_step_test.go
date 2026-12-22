@@ -1392,9 +1392,8 @@ func TestAConfigWithoutADeploymentStartsLegionsRoles(t *testing.T) {
 		if got := stepsOfTask(planStandingOf(t, pool, engine, root.Key, root.Generation).plan, "a"); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the stored steps of the owner's task = %v, want Legion's own roles with theirs, %v", got, want)
 		}
-		// Task a works its own pull request (seedTaskPRs), at head-a: an implementation passes only at
-		// its task's own pull request's head (#11578).
-		stepReportsAt(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1", "head-a")
+		// The first task owns the root fixture's pull request.
+		stepReportsAt(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1", stepRootHead)
 		testerRuns(t, pool, engine, root.Key)
 	})
 }
