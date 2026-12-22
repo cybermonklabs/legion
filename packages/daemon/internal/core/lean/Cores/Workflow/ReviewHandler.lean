@@ -193,6 +193,11 @@ def reviewRoundStands (t : Task) : Bool :=
 def reviewRoundOpen (t : Task) : Bool :=
   engineStanding t == Reviewing || engineReviewerRunsAt t (engineStanding t)
 
+private def engineReviewerClaim (s : State) (t : Task) : String :=
+  let place := rolePlace t Reviewer
+  let (run, ran) := entryRun s.runs t.id place Reviewer
+  if ran then run.claim else (stepAt t place).1.claim
+
 /-- The pre-completion engine judged a stored rejection and recognized a completed row by its
 commit or record (`Review.lean:162–165,185–188` at `e3ffe20c`). These rules apply only here. -/
 private def enginePreCompletionPullRound («at» : Core.Time) (row : Row) (own : Option PullRequest) : Round :=
@@ -343,7 +348,7 @@ request the review rejected (0 for the task's own), which names the pull request
 (`attestation.go:561-567`). The engine enqueues a `record.CapPrompt`; the copy's effects have no kind for a prompt, so
 the role message stands for it, with no id. The reviewer it tells is `entryWorker`'s (`:557`,
 `engine_workers.go:426-447`): the claim of the reviewer's run at its entry, else the claim its step's start runs it on,
-the copy's `reviewerClaim`; it errs only where the issue's project names no token, which the copy's state cannot hold. -/
+`engineReviewerClaim`; it errs only where the issue's project names no token, which the copy's state cannot hold. -/
 def engineRejectionReturnsWork (st : Stepping) (t : Task) (row : Row) (failed : List String) (other : Nat) :
     Bool × Stepping := Id.run do
   if !engineFailureOnMain st.s failed then
@@ -360,7 +365,7 @@ def engineRejectionReturnsWork (st : Stepping) (t : Task) (row : Row) (failed : 
   if st.s.told.contains told then
     return (false, st)
   let mut st := { st with s.told := putTold st.s.told told }
-  let reviewer := reviewerClaim st.s t
+  let reviewer := engineReviewerClaim st.s t
   st := engineTell st { (default : Effect) with
     kind := EffectRoleMessage
     message := { «to» := reviewer, role := Reviewer,
@@ -382,7 +387,7 @@ def engineTellOwnOnMain (st : Stepping) (t : Task) (row : Row) (other : Nat) : B
   if st.s.told.contains told then
     return (false, st)
   let mut st := { st with s.told := putTold st.s.told told }
-  let reviewer := reviewerClaim st.s t
+  let reviewer := engineReviewerClaim st.s t
   st := engineTell st { (default : Effect) with
     kind := EffectRoleMessage
     message := { «to» := reviewer, role := Reviewer, body := failureOnMainWords pull head t.id [t.id] } }
@@ -587,7 +592,7 @@ def engineTellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round)
   let findings := toldFindings d r.head
   if findings.contains finding then
     return st
-  let reviewer := reviewerClaim st.s t
+  let reviewer := engineReviewerClaim st.s t
   if reviewer != "" && isIssueKey st.s.issue then
     st := engineTell st { (default : Effect) with
       kind := EffectRoleMessage
@@ -627,7 +632,7 @@ def engineStuckRound (st : Stepping) (t : Task) (row : Row) (before r : Round) (
   if r.stuckAs before then
     return st
   let mut topic := ""
-  let reviewer := reviewerClaim st.s t
+  let reviewer := engineReviewerClaim st.s t
   if reviewer != "" && isIssueKey st.s.issue then
     topic := roleTopicPrefix ++ reviewer
   st := engineTell st { (default : Effect) with

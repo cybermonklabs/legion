@@ -89,7 +89,8 @@ def agentWaitSubject (issue : String) (w : AgentWaiter) : String :=
 /-- S3 (LEGION, 2026-12-17 23:31Z, point 3): `t` stands at its merge and holds the start of its first stale step at
 `place`, keyed to that place: `t` itself waits for nothing. -/
 def rerunWaits (t : Task) (place : Int64) : Bool :=
-  t.state == TaskRunning && t.wait == "" && (stepAt t t.«at»).1.phase == Merging && t.reruns.head? == some place
+  (t.state == TaskRunning || t.state == TaskHeld) && t.wait == "" &&
+    (stepAt t t.«at»).1.phase == Merging && t.reruns.head? == some place
 
 def invalidAgentWait (s : State) (w : AgentWaiter) : Core.Withdrawal := Id.run do
   if w.generation != s.generation then return Core.RunEnd
@@ -273,7 +274,7 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
   let entry := max (highestEntry st.s.runs step.role) (roleEntry st.s.entries step.role) + 1
   st := { st with s.runs := putRun st.s.runs { (default : Run) with task := t.id, place := t.«at», role := step.role,
                                                                     claim, entry, movedBack, given := true } }
-  if step.role == Reviewer then
+  if reviewStep step then
     st := { st with s.linked := withoutLinkedDecisions st.s.linked }
   st := owe st EffectOweTask { (default : Owe) with
     claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, entry, movedBack, report := carried,
@@ -316,27 +317,51 @@ def gateStalePlaces (s : State) (t : Task) (testing : Bool) : List Int64 :=
     p < mergePlace t && isStepPlace t p &&
       (p == rolePlace t Reviewer || !(attestedInputs s t p).isEmpty && (testing || (stepAt t p).1.type == TypeReview))
 
-/-- The steps of `t` before its merge whose pass a reset of the approval makes stale and that run again in place there
-(INFRA-3570 R13, R24; LEGION's Q3, a dismissal and a change of base: "The review step runs again in place"; Q1, the
-approver's own commit; with `testing`, Q9: "A non-forward commit at the merge reruns the tester and reviewer in place").
-
-They are exactly the steps whose current pass at the head the merge waits for, so the two rules cannot drift (LEGION
-2026-12-18 18:37Z: "exactly those whose current pass at the head the merge's gate waits for"; 18:41Z: keep the plan
-reviews the gate counts; Main applied both, as one definition):
-- on a plan whose tasks attest (`s.attests`), the approval's own step and the gate's own places (`gateStalePlaces`).
-  The merge waits for both: the approval (A8; without the reviewer's run again it never stands again, a stall that
-  `S3Sheet.GateTie` found, where the reviewer's step reads no attested inputs, being before the last
-  implementation step or of another type) and the gate. A planner-role review the gate counts is among them: R24 says a
-  step of type testing or review attests, and a plan step runs at its role's phase (Go `plan/plan.go:664-668`), so a
-  planner-role review attests (Go `record/attestations.go:18-19`; `attestedInputs`, `Attest.lean:118-125`), and the gate
-  waits for its current pass (`attesterCovered`, `Attest.lean:650-661`, read by `mergeAttested`). A narrower selection
-  leaves the merge waiting on a stale step that never runs again; a broader one runs again a step the merge never waits
-  for (a tester before the last implementation step);
-- on a plan without attestations the merge's gate is the approval itself (A8), so the steps it waits for are the review
-  steps and, on a non-forward commit, the testers (`typedStalePlaces`). `attestedInputs` reads nothing there, so the
-  gate's places would owe no rerun and the merger would hold for ever at an approval that reads no. -/
+/-- New code invalidates the final acceptance as well as stale review and test steps. -/
 def stalePlaces (s : State) (t : Task) (testing : Bool) : List Int64 :=
-  if s.attests then gateStalePlaces s t testing else typedStalePlaces t testing
+  let merge := mergePlace t
+  let reviewer := rolePlace t Reviewer
+  let rec collect (place : Int64) : List LineStep → List Int64
+    | [] => []
+    | step :: rest =>
+      if place >= merge then []
+      else
+        let keep := if testing && lastAcceptance t place step then true
+          else if !s.attests then typedStaleStep step testing
+          else step.phase != Retro && step.phase != Merging && !step.owner && step.phase != Accepting &&
+            (place == reviewer || !(attestedInputs s t place).isEmpty && (testing || step.type == TypeReview))
+        if keep then place :: collect (place + 1) rest else collect (place + 1) rest
+  collect 1 t.line
+
+def acceptanceRerun (t : Task) : Int64 :=
+  if standing t != Merging then 0
+  else match t.reruns.head? with
+    | none => 0
+    | some place =>
+      let (step, ok) := stepAt t place
+      if ok && lastAcceptance t place step then place else 0
+
+def ToldStaleAcceptance : String := "stale-acceptance"
+
+private def tellStaleAcceptance (st : Stepping) (t : Task) (place : Int64) : Stepping :=
+  let pr := st.s.pullRequest
+  let head := if taskOwnsApproval t pr && pr.head != "" then pr.head else t.pullHead
+  let mark : Told := { kind := ToldStaleAcceptance, key := s!"{st.s.issue}:{st.s.generation}:{t.id}:{place}:{head}" }
+  if st.s.told.contains mark then st
+  else (emit { st with s.told := putTold st.s.told mark } { (default : Effect) with
+    kind := EffectNotice, notice := { (default : Notice) with
+      to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place,
+      why := s!"New work at head {head} made task {t.id}'s acceptance stale. Read the new work and call sign_off again before the merger proceeds." } }).2
+
+private def clearAcceptance (st : Stepping) (t : Task) (places : List Int64) : Stepping :=
+  places.foldl (fun st place =>
+    let step := (stepAt t place).1
+    if !lastAcceptance t place step then st
+    else
+      let (row, found) := rowOf st.s.rows t.id place step.role
+      if found && row.completed != 0 then
+        { st with s.rows := putRow st.s.rows { row with completed := 0 } }
+      else st) st
 
 /-- `t`'s reruns joined with `stale`, each place once, in line order. -/
 def joinReruns (t : Task) (stale : List Int64) : List Int64 :=
@@ -374,8 +399,9 @@ def oweRerun (st : Stepping) (ti : Nat) (why : String) : Stepping :=
   | none => st
   | some place =>
     if (stepAt t place).2 && standing t == Merging then
-      { rerunStart (forgetRunningAgent st t.id) { t with «at» := place } (stepAt t place).1 (claimOf st.s t place)
-          (rerunWords t why) with s.tasks := st.s.tasks }
+      if acceptanceRerun t != 0 then tellStaleAcceptance st t place
+      else { rerunStart (forgetRunningAgent st t.id) { t with «at» := place } (stepAt t place).1 (claimOf st.s t place)
+               (rerunWords t why) with s.tasks := st.s.tasks }
     else st
 
 def approvalRerunUnavailable : String := "no reviewer step can run again before this merge"
@@ -383,7 +409,9 @@ def missingPriorApproval : String := "no recorded approval names the prior head"
 
 /-- Give the exact hold reason when no reviewer can run; otherwise explain how to regain approval. -/
 def holdWhy (pr : PullRequest) (t : Task) : String :=
-  if rolePlace t Reviewer != 0 && !pr.approval.yes then
+  if t.reruns.any (fun p => let (step, ok) := stepAt t p; ok && lastAcceptance t p step) then
+    "the owner must sign off again after the other stale steps report"
+  else if rolePlace t Reviewer != 0 && !pr.approval.yes then
     if pr.resetWhy == approvalRerunUnavailable then pr.resetWhy else
       let why := if pr.resetWhy == "" then "" else s!" ({pr.resetWhy})"
       s!"its approval reads no{why}; a review that approves the head sets it to yes"
@@ -423,6 +451,7 @@ def rerunAgain (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (n
   let st := bindMergePull st ti
   let before := st.s.tasks.getD ti default
   let joined := joinReruns before stale
+  let st := if newCommit then clearAcceptance st before stale else st
   let delivered := match joined.head? with
     | none => false
     | some first => before.reruns.contains first && rerunDelivered st.s before first
@@ -477,12 +506,20 @@ def checkMergerApproval (st : Stepping) (ti : Nat) : Bool × Stepping :=
     if discarded then (true, carryLegacyApproval st ti pr.head true) else (false, st)
   else (false, st)
 
+private def reviewFailureAllowsMerge (s : State) (t : Task) (pr : PullRequest) : Bool :=
+  taskOwnsApproval t pr && pr.head != "" && !codeOnItsWay pr &&
+    s.rows.any fun row =>
+      row.task == t.id && (row.commit == pr.head || t.pullHead == pr.head && carriedTo t row.commit) &&
+        reviewFailureOnMain s t row &&
+        let (entry, ok) := entryRun s.runs t.id row.place row.role
+        ok && entry.entry == row.decision.entry
+
 /-- Tell the merger once for each head and permission, using the checked approval. -/
 def tellMergerApproval (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let pr := st.s.pullRequest
   if standing t != Merging || pr.state != PullRequestOpen || !taskOwnsApproval t pr then return st
-  let needsReview := rolePlace t Reviewer != 0
+  let needsReview := rolePlace t Reviewer != 0 && !reviewFailureAllowsMerge st.s t pr
   if needsReview && !pr.approval.yes && pr.resetWhy == "" && t.reruns.isEmpty then return st
   let merges := t.reruns.isEmpty && (!needsReview || pr.approval.yes)
   let status := if merges then "merge" else "hold"
@@ -514,7 +551,8 @@ def tellMerger (st : Stepping) (ti : Nat) : Stepping :=
 def prepareDeferredApprovalRerun (st : Stepping) (ti : Nat) (t : Task) : Task × Stepping := Id.run do
   let pr := st.s.pullRequest
   if t.state != TaskRunning || standing t != Merging || !t.reruns.isEmpty ||
-      !taskOwnsApproval t pr || pr.approval.yes || pr.resetWhy == "" || pr.resetWhy == approvalRerunUnavailable then
+      !taskOwnsApproval t pr || pr.approval.yes || reviewFailureAllowsMerge st.s t pr ||
+      pr.resetWhy == "" || pr.resetWhy == approvalRerunUnavailable then
     return (t, st)
   let mut reruns := []
   if pr.resetWhy == missingPriorApproval then
@@ -528,6 +566,7 @@ def prepareDeferredApprovalRerun (st : Stepping) (ti : Nat) (t : Task) : Task ×
     reruns := stalePlaces st.s t true
   if reruns.isEmpty then return (t, st)
   let t := { t with reruns, rerunWhy := pr.resetWhy }
+  let st := clearAcceptance st t reruns
   return (t, { st with s.tasks := putTask st.s.tasks ti t })
 
 /-- S3: after a task's entry at `step`, a task that reaches its merge with steps whose pass went stale on the way runs
@@ -540,7 +579,8 @@ def afterEntry (st : Stepping) (t : Task) (step : LineStep) : Stepping :=
     let carries := !t.reruns.isEmpty
     let st := if carries then oweRerun st ti (st.s.tasks.getD ti default).rerunWhy else st
     let (changed, st) := checkMergerApproval st ti
-    if changed || carries || st.s.pullRequest.resetWhy == approvalRerunUnavailable then tellMergerApproval st ti else st
+    if changed || carries || st.s.pullRequest.resetWhy == approvalRerunUnavailable ||
+        reviewFailureAllowsMerge st.s t st.s.pullRequest then tellMergerApproval st ti else st
 
 /-- A sign-off is of one visit (INFRA-6532 S4, the visit guard): the entry of `t` into its owner's acceptance clears
 the completion of each row of that place and the step's role, a sign-off of an earlier visit, so no settle reads it as
@@ -894,7 +934,8 @@ def rerunPassed (st : Stepping) (ti : Nat) (place : Int64) (worked : StepRecord)
   let t := { t with reruns := rest, rerunWhy := if rest.isEmpty then "" else t.rerunWhy }
   let st := { st with s.tasks := putTask st.s.tasks ti t }
   let st := forgetRunningAgent st t.id
-  let st := (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultPassed } }).2
+  let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
+  let st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   let (step, ok) := stepAt t t.«at»
   if ok && takesMergeNow st.s t then
     return takeMerge st t step (claimOf st.s t t.«at») default
@@ -982,16 +1023,13 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
   let t := st.s.tasks.getD ti default
   let r := reviewRound st.s t row «at»
   if r.outcome == .roundRejected then
-    if onMain t then
-      -- The failure is main's. Outside the reviewer's completion nothing moves, as main's engine applied no such
-      -- rejection (2b8147d7 `workflow/attestation.go:541-575`): the reviewer is told once, approves, then passes the
-      -- step. At the completion the run passes: at a rerun that is `rerunPassed`, the next stale step runs, and the
-      -- merger is told once they all passed (LEGION 2026-12-18 15:32Z); elsewhere the task moves on (N4).
+    if reviewFailureOnMain st.s t row then
       let told := tellRejection st t row r.other by_
       if by_ != byCompletion then
         return told
+      let worked := { worked with result := ResultFailed }
       if reviewRerun t then
-        return rerunPassed told ti (rolePlace t Reviewer) worked
+        return rerunPassed told ti row.place worked
       return moveOn told ti carried ended worked
     let (returns, st') := rejectedAttestation st t row
     st := st'
@@ -1009,6 +1047,8 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
       return roundOpens st ti by_
     if reviewRerun t then
       return rerunPassed st ti row.place worked
+    if row.role != Reviewer && (!worksLinks t || st.s.pullRequest.state == "" || !taskOwnsApproval t st.s.pullRequest) then
+      return moveOn st ti carried ended worked
     return moveOnWithApproval st ti carried ended worked row.decision.head st.s.pullRequest.number
   else if r.outcome == .roundStuck then
     return roundOpens (tellStuck st t row r by_) ti by_
@@ -1082,13 +1122,13 @@ def settlePass (st : Stepping) : Stepping := Id.run do
       if !implements t && t.joinedHead == "" && !(latestRunAt settled.runs t.id (firstAttesting t)).2 then
         st := rejoinAttester st ti true
       continue
-    let rejected := waitingReviewRejected settled.evidence step.phase t row
-    if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+    let failedOnMain := reviewFailureOnMain settled t row
+    if !implements t && (row.verdict == VerdictFail && !failedOnMain || unreported row || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
       continue
     let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
     let approved := reviewAttestationApproved step.phase row entry ran
-    if step.phase == Reviewing && !onMain t &&
+    if step.phase == Reviewing && !onMain t && !failedOnMain &&
         (!reviewAttestationStands settled.pullRequest t row || !approved) then
       continue
     -- A merge cannot leave its place until every owed rerun passes again.
@@ -1097,6 +1137,7 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     let (word, writer) := handoffOf step.phase
     let word := if writer != row.role then "" else word
     let (ended, worked) := moveEnding st.s t step.phase row entry
+    let worked := if failedOnMain then { worked with result := ResultFailed } else worked
     st := acceptedMove step.phase t st.effects.length
       (moveOnWithApproval st ti
         { word, version := row.version, role := row.role, session := row.session, head := row.commit,
@@ -1158,10 +1199,31 @@ def settleSignOffs (st : Stepping) : Stepping := Id.run do
     st := acceptedMove step.phase t st.effects.length (moveOn st ti (acceptedReport st.s t) default worked)
   return st
 
-/-- One round of Go's loop in `settleAttestations`: the owner's sign-off pass (`settleSignOffs`), then the whole pass
-of the attestation settle (`settlePass`). -/
+/-- A signed-off stale acceptance completes in place, after the earlier stale steps. -/
+private def settleAcceptanceReruns (st : Stepping) : Stepping := Id.run do
+  if st.s.lingers || signOffHeld st.s then return st
+  let mut st := st
+  for ti in [0:st.s.tasks.length] do
+    let t := st.s.tasks.getD ti default
+    let place := acceptanceRerun t
+    if place == 0 then continue
+    let step := (stepAt t place).1
+    let row := rowAt st.s.rows t.id place step.role
+    if row.completed == 0 then continue
+    let (_, worked) := endingOf st.s { t with «at» := place } Accepting row default
+    let pr := st.s.pullRequest
+    let head := if taskOwnsApproval t pr then pr.head else t.pullHead
+    if st.s.attests && head != "" then
+      let next := if implements t then t else
+        { t with passedHeadOnMain := t.passedHeadOnMain && t.passedHead == head, passedHead := head }
+      let next := { next with joinedHead := head }
+      st := { st with s.tasks := putTask st.s.tasks ti next }
+    st := rerunPassed st ti place { worked with commit := head }
+  return st
+
+/-- Settle ordinary sign-offs, in-place sign-offs, then attestation waits. -/
 def attestRound (st : Stepping) : Stepping :=
-  settlePass (settleSignOffs st)
+  settlePass (settleAcceptanceReruns (settleSignOffs st))
 
 /-- Go's loop in `settleAttestations`: the round again, at most `fuel` rounds, returning early when a round changes
 nothing. A round changes nothing where it emits no effect, makes no task done and sets no task waiting for a verifying
@@ -1669,11 +1731,11 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let mut st := st
   if !st.s.lingers then
-    let place := rolePlace t Reviewer
-    let mut row := rowAt st.s.rows t.id place Reviewer
     let pr := st.s.pullRequest
     let standingRound := roundStands t
     let view := if t.wait == WaitVerifying then { t with wait := "" } else t
+    let (place, lineStep, _) := currentReviewStep view
+    let mut row := rowAt st.s.rows t.id place lineStep.role
     let readEnds := roundStands view && by_ == CauseMergeState && taskOwnsApproval t pr && deferredFor row pr &&
       (pr.mergeability == MergeabilityMergeable ||
         conflictRound pr && pr.mergeability == MergeabilityConflicting && pr.headChecks == HeadChecksConcluded)
@@ -1681,10 +1743,10 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
       row := withoutDeferred row
       st := { st with s.rows := putRow st.s.rows row }
     if standingRound then
-      let (word, writer) := handoffOf Reviewing
+      let (word, writer) := handoffOf lineStep.phase
       let word := if writer != row.role then "" else word
-      let (entry, _) := entryRun st.s.runs t.id place Reviewer
-      let (ended, worked) := endingOf st.s { view with «at» := place } Reviewing row entry
+      let (entry, _) := entryRun st.s.runs t.id place lineStep.role
+      let (ended, worked) := endingOf st.s { view with «at» := place } lineStep.phase row entry
       st := settleRound st ti row (summaryOf by_) st.«at»
         { word, version := row.version, role := row.role, session := row.session, head := row.commit,
           verdict := row.verdict, summary := row.summary, body := row.report } ended worked
@@ -1701,16 +1763,20 @@ def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State �
   let t := s.tasks.getD ti default
   if p.cause == CauseDeferredReviewExpired then
     let pr := p.pullRequest
-    let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
-    if s.lingers || !taskOwnsApproval t pr || !deferredFor row pr then return (s, [])
-    let row := withoutDeferred row
+    if s.lingers || !taskOwnsApproval t pr then return (s, [])
+    let some found := s.rows.find? (fun row => row.task == t.id && row.decision.deferred != default &&
+      deferredFor row pr) | return (s, [])
+    let row := withoutDeferred found
     let st : Stepping := { s := { s with rows := putRow s.rows row }, effects := [], «at» }
-    let st := if owedMergeForward st.s pr Reviewing then st else tellDeferredReviewExpired st t row «at»
+    let (place, lineStep, reviewing) := currentReviewStep t
+    if !reviewing || row.place != place || row.role != lineStep.role || owedMergeForward st.s pr Reviewing then
+      return (st.s, st.effects)
+    let st := tellDeferredReviewExpired st t row «at»
     return (st.s, st.effects)
   if roundOnly p.cause && !roundStands t && !roundHeld t then
     let pr := p.pullRequest
     let view := { t with wait := "" }
-    let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
+    let row := reviewRoundRow s view
     let answers := p.cause == CauseMergeState && taskOwnsApproval t pr && deferredFor row pr &&
       (pr.mergeability == MergeabilityMergeable ||
         conflictRound pr && pr.mergeability == MergeabilityConflicting && pr.headChecks == HeadChecksConcluded)
@@ -1770,15 +1836,17 @@ def runsAt (s : State) (p : Phase) (role : String) : Bool := Id.run do
 
 /-- The role or its run can identify a review even when the report uses `StepPhase`. -/
 def effectiveReview (t : Task) (place : Int64) (entry : Run) (r : Report) : Bool :=
-  r.role == Reviewer || (stepAt t place).1.type == TypeReview || entry.reviewType
+  r.role == Reviewer || reviewStep (stepAt t place).1 || entry.reviewType
 
 def completionLinked (decides : Bool) (initial : List PullRequest) (t : Task) (entry : Run)
     (decision : ReviewDecision) : List PullRequest := Id.run do
-  if !decides || !roundStands t || entry.role != Reviewer || !worksLinks t then return initial
+  let (place, step, reviewing) := currentReviewStep t
+  if !decides || t.wait == WaitVerifying || !reviewing || place != entry.place || step.role != entry.role ||
+      !worksLinks t then return initial
   let mut linked := initial
   for read in entry.linkedPulls do
-    let (i, found) := linkedIndex linked read.repo read.number
-    if found && read.head != "" then
+    if let some i := linked.findIdx? (fun pr => pr.number == read.number && linkedRepoEqual pr.repo read.repo) then
+      if read.head == "" then continue
       let pr := linked.getD i default
       let d := { takenBack pr.decision with
         state := decision.state, head := read.head, body := decision.body, entry := entry.entry }
@@ -1807,8 +1875,8 @@ def reviewRefusal (ran : Bool) (entry : Run) (r : Report) (raised : Bool := true
     some (400, "REVIEWER_VERDICT_REQUIRED", "a review completion must report approve or changes")
   else none
 
-def reviewAlreadyDecided (decides : Bool) (d : ReviewDecision) (entry : Run) : Bool :=
-  decides && d.entry == entry.entry && d.state != "" && d.review == 0 && !d.person
+def reviewAlreadyDecided (decides : Bool) (row : Row) (entry : Run) : Bool :=
+  decides && row.decision.entry == entry.entry && completionDecided row row.decision
 
 def reviewAlreadyDecidedWords (d : ReviewDecision) : String :=
   let verdict := if d.state == DecisionChangesRequested then "changes" else "approve"
@@ -1819,7 +1887,7 @@ def reviewAdmission (reviews ran decides : Bool) (row : Row) (entry : Run) (r : 
   match if reviews then reviewRefusal ran entry r raised else none with
   | some refusal => some refusal
   | none =>
-    if reviewAlreadyDecided decides row.decision entry then
+    if reviewAlreadyDecided decides row entry then
       some (409, "REVIEW_ALREADY_DECIDED", reviewAlreadyDecidedWords row.decision)
     else none
 
@@ -1949,8 +2017,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     return refuseSpent st r "ACCEPTANCE_IS_SIGN_OFF" (signOffWords s.issue)
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
-  let lateReview := current && lateReviewReport s t row entry r
-  let decides := reviews && current && !lateReview
+  let decides := reviews && current
   if let some (status, code, words) := reviewAdmission reviews ran decides row entry r
       (!rerun || rerunEntryRaised s t place entry) then
     return refuse st status code words
@@ -1968,7 +2035,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   row := reviewRow decides row entry r
   let decision := row.decision
   let attestingPlace := if rerun then place else t.«at»
-  let (kept, code, words) := attestationOfAt s t row entry r attestingPlace current lateReview
+  let (kept, code, words) := attestationOfAt s t row entry r attestingPlace current false
   if code != "" then
     return refuse st 409 code words
   let (word, writer) := handoffOf reported
@@ -2018,24 +2085,19 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
                              head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
-  if lateReview then
-    let (run, _) := reportedRun s r
-    st := tellLateReview st ti run.entry carried row
-    if row.record != "" then
-      st := (emit st { (default : Effect) with
-        kind := EffectReportStep
-        step := { (default : StepRecord) with
-          task := entry.task, place := entry.place, role := r.role,
-          claim := row.claim, entry := entry.entry, record := row.record } }).2
-    return settleStep st
   let phase := if rerun then (stepAt t place).1.phase else stands
   let (ended, worked) := endingOf s (if rerun then { t with «at» := place } else t) phase row entry
   let pr := s.pullRequest
   -- A step that runs again in place at the merge records its pass and moves nothing, at every phase (LEGION
   -- 2026-12-17 23:31Z, point 2: "a pass records and moves nothing, a fail returns the task as R24 says"): its pass is
   -- `rerunPassed`, never `moveOn`, so the task does not leave its merge while a rerun is owed (16:27Z).
-  let answeredRound := if phase == Reviewing then t.round else 0
-  if phase == Planning || phase == Retro then
+  let endsRound := phase == Reviewing || phase == StepPhase && reviewStep (stepAt t place).1
+  let (answeredRound, ready) := if endsRound then clearRound st ti else (0, st)
+  st := ready
+  if endsRound then
+    st := settleRound st ti row byCompletion «at» carried ended worked r.returnTo
+    st := endRound st ti
+  else if phase == Planning || phase == Retro then
     st := if rerun then rerunPassed st ti place worked else moveOn st ti carried ended worked
   else if phase == Implementing then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
@@ -2058,9 +2120,6 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
           -- the merge (Q2), and the approval reads no.
           st := clearReruns st ti
         st := returnWork st ti r.returnTo carried "" ended worked
-  else if phase == Reviewing then
-    st := settleRound (clearRound st ti).2 ti row byCompletion «at» carried ended worked r.returnTo
-    st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro
@@ -2920,7 +2979,9 @@ def settleStart (s : State) (at_ : Core.Time) (starting : StartPlace) : State ×
 
 /-- The indices of the tasks that stand at their owner's acceptance (`taskStandingOf`), in task order. -/
 def acceptingTasks (s : State) : List Nat :=
-  (List.range s.tasks.length).filter fun i => taskStandingOf s (s.tasks.getD i default) == Accepting
+  (List.range s.tasks.length).filter fun i =>
+    let t := s.tasks.getD i default
+    taskStandingOf s t == Accepting || acceptanceRerun t != 0
 
 /-- The task a sign-off of `task` acts on, "" where the call names none, as the engine's `actScope` finds it
 (`workflow/scope.go:752-798`): its index, or the refusal's code and words. A named task of a run with no plan rows (the
@@ -2933,7 +2994,8 @@ def signOffTaskOf (s : State) (task : String) : Except (String × String) Nat :=
       .error ("TASK_NOT_AT_PHASE", taskOfNoPlanWords s.issue task)
     else if !(taskIndex s.tasks task).2 then
       .error ("TASK_NOT_AT_PHASE", taskNotAtPhaseWords s.issue task "" Accepting)
-    else if taskStandingOf s (s.tasks.getD (taskIndex s.tasks task).1 default) != Accepting then
+    else if taskStandingOf s (s.tasks.getD (taskIndex s.tasks task).1 default) != Accepting &&
+        acceptanceRerun (s.tasks.getD (taskIndex s.tasks task).1 default) == 0 then
       .error ("TASK_NOT_AT_PHASE",
         taskNotAtPhaseWords s.issue task (taskStandingOf s (s.tasks.getD (taskIndex s.tasks task).1 default)) Accepting)
     else .ok (taskIndex s.tasks task).1
@@ -2990,6 +3052,8 @@ def signOff (s : State) (at_ : Core.Time) (task : String) : State × List Effect
   if j.1 != "" then refuse { s, effects := [], «at» := at_ } 409 j.1 j.2.1
   else
     let t := s.tasks.getD j.2.2 default
+    let place := acceptanceRerun t
+    let t := if place == 0 then t else { t with «at» := place }
     let st := settleAttestations
       { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
     (st.s, st.effects)

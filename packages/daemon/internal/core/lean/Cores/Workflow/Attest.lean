@@ -444,26 +444,21 @@ def attestationStepID (s : State) (entry : Run) (r : Report) : String :=
       | some run => run.stepID
       | none => ""
 
-/-- One row per input the step attests, at the standing entry and join attempt, with the reporting step ID.
-Each row records the report's commit: `fail` for a failed input, else `read` for a reviewer's approval, else `pass`. -/
-def attestationsKeptAt (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (place : Int64) (stepID : String) :
-    List Attestation := Id.run do
+private def attestationEvidence (t : Task) (entry : Run) (r : Report) (place : Int64) (stepID : String)
+    (inputs failed : List String) (expected : List Input) (fails : Bool) : List Attestation :=
+  inputs.map fun id =>
+    let verdict := if failed.contains id then VerdictFail
+      else if r.role == Reviewer && !fails then VerdictRead else VerdictPass
+    { task := id, attester := t.id, position := place, entry := entry.entry, stepID,
+      attempt := t.joinAttempt, sourceHead := headOf expected id, readHead := r.commit, verdict, report := r.record }
+
+def attestationsKeptAt (s : State) (t : Task) (_row : Row) (entry : Run) (r : Report) (place : Int64) (stepID : String) :
+    List Attestation :=
   let inputs := attestedInputs s t place
-  let fails := r.verdict == VerdictFail ||
-    r.role == Reviewer && (r.failedTasks.length > 0 || row.decision.state == DecisionChangesRequested)
+  let review := r.role == Reviewer || (stepAt t place).1.type == TypeReview || entry.reviewType
+  let fails := r.verdict == VerdictFail || review && !r.failedTasks.isEmpty
   let failed := (attestationReport t.id inputs r.failedTasks fails).1
-  let expected := (completionInputs s t place).1
-  let mut kept : List Attestation := []
-  for id in inputs do
-    let mut verdict := VerdictPass
-    if r.role == Reviewer && !fails then
-      verdict := VerdictRead
-    if failed.contains id then
-      verdict := VerdictFail
-    kept := kept ++ [{ task := id, attester := t.id, position := place, entry := entry.entry, stepID,
-                       attempt := t.joinAttempt, sourceHead := headOf expected id, readHead := r.commit,
-                       verdict, report := r.record }]
-  return kept
+  attestationEvidence t entry r place stepID inputs failed (completionInputs s t place).1 fails
 
 def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Report)
     (stepID : String := entry.stepID) : List Attestation :=
@@ -483,6 +478,19 @@ evidence (`:510-529`, with `failureOnMain` answering false for an empty list, `:
 shared rule, kept on `infra-6532/row7-late-refusal` for a decision against R7. -/
 def onMainFailure (s : State) (failed : List String) : Bool :=
   !failed.isEmpty && failed.all fun id => onMain (taskOf s.tasks id).1
+
+/-- A verdict counts only if the completed run records it at the same commit. -/
+def completionDecided (row : Row) (d : ReviewDecision) : Bool :=
+  row.completed != 0 && row.commit != "" && d.head == row.commit && d.entry > 0 &&
+    d.review == 0 && !d.person &&
+    (row.verdict == VerdictPass && d.state == DecisionApproved ||
+      row.verdict == VerdictFail && d.state == DecisionChangesRequested)
+
+def reviewFailureOnMain (s : State) (t : Task) (row : Row) : Bool :=
+  if row.verdict != VerdictFail || !completionDecided row row.decision then false
+  else
+    let failed := failedInputs s t row.place row.decision.entry
+    if failed.isEmpty then onMain t else onMainFailure s failed
 
 /-- The tests and configured steps return directly. A review handles rejection in its round. -/
 def returnsTask (t : Task) (_row : Row) (r : Report) : Bool :=
@@ -534,8 +542,10 @@ def settledPullRequestWords (task commit : String) (pr : PullRequest) : String :
   if pr.state == PullRequestClosed then closedPullRequestWords task pr else mergedAtAnotherHeadWords task commit pr
 
 def attestationOfAt (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (place : Int64)
-    (current late : Bool) : List Attestation × String × String := Id.run do
-  if current && ownOnMainFailure t row r then
+    (current _late : Bool) : List Attestation × String × String := Id.run do
+  let step := (stepAt t place).1
+  let review := r.role == Reviewer || step.type == TypeReview || entry.reviewType
+  if current && !review && ownOnMainFailure t row r then
     return ([], "FAILED_INPUTS_ON_MAIN", ownOnMainWords t.id)
   if current && implementsOnSettledPullRequest s t r then
     return ([], "HANDOFF_NO_PULL_REQUEST", settledPullRequestWords t.id r.commit s.pullRequest)
@@ -544,18 +554,17 @@ def attestationOfAt (s : State) (t : Task) (row : Row) (entry : Run) (r : Report
       return ([], "FAILED_TASKS_UNEXPECTED", failedTasksUnexpectedWords)
     return ([], "", "")
   let inputs := attestedInputs s t place
-  let fails := r.verdict == VerdictFail ||
-    r.role == Reviewer && (r.failedTasks.length > 0 || row.decision.state == DecisionChangesRequested)
+  let fails := r.verdict == VerdictFail || review && !r.failedTasks.isEmpty
   let (failed, code, words) := attestationReport t.id inputs r.failedTasks fails
   if code != "" then
     return ([], code, words)
-  else if r.role == Reviewer && failed.length > 0 && row.decision.state == DecisionApproved then
+  else if review && failed.length > 0 && r.verdict == VerdictPass then
     return ([], "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords)
-  else if (r.role == Reviewer || place != t.«at») && fails && onMain t then
+  else if (review || place != t.«at») && fails && onMain t then
     return ([], "", "")
-  else if !late && onMainFailure s failed then
+  else if !review && onMainFailure s failed then
     return ([], "FAILED_INPUTS_ON_MAIN", onMainWords t.id failed)
-  else if inputs.length == 0 && !(stepAt t place).1.implements || late then
+  else if inputs.length == 0 && !step.implements then
     return ([], "", "")
   else if t.wait != "" then
     return ([], "ATTESTATION_WAITING", attestationWaitingWords)
@@ -572,7 +581,7 @@ def attestationOfAt (s : State) (t : Task) (row : Row) (entry : Run) (r : Report
         proved) then
       return ([], "ATTESTATION_OLD_HEAD", oldHeadWords r.commit «in».key «in».head)
   let stepID := attestationStepID s entry r
-  return (attestationsKeptAt s t row entry r place stepID, "", "")
+  return (attestationEvidence t entry r place stepID inputs failed expected fails, "", "")
 
 def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
     List Attestation × String × String := attestationOfAt s t row entry r t.«at» current late
@@ -728,13 +737,19 @@ def ownHeadCovered (t : Task) : Bool :=
 
 def attesterCovered (s : State) (t : Task) : Bool := Id.run do
   let mut p : Int64 := 1
-  for _ in t.line do
+  for step in t.line do
     if isStepPlace t p then
       for id in attestedInputs s t p do
         let (input, _) := taskOf s.tasks id
         let (a, ok) := evidenceOf s.evidence id t.id p
         if !ok || input.passedHead == "" || id != t.id && !stepsPassed input ||
-            a.sourceHead != input.passedHead || a.verdict != VerdictPass || a.readHead == "" then
+            a.sourceHead != input.passedHead || a.readHead == "" then
+          return false
+        if a.verdict == VerdictPass then
+          continue
+        let row := rowAt s.rows t.id p step.role
+        if a.verdict != VerdictFail || !onMain input || a.attempt != t.joinAttempt ||
+            a.entry != row.decision.entry || a.readHead != row.commit || !reviewFailureOnMain s t row then
           return false
     p := p + 1
   return true
@@ -1014,15 +1029,9 @@ It follows `returnAttested` in `attest.go`, whose copy is in `Step.lean`. -/
 def ownPull (t : Task) : PullRequest :=
   { (default : PullRequest) with state := t.pullState, head := t.pullHead, mergeForward := t.pullMergeForward }
 
-/-- Go's `stepHead`: the head a step's pass names, its row's commit or, at a review, the approved head; where neither
-names one, the head of the task's own pull request. -/
-def stepHead (t : Task) (step : LineStep) (row : Row) : String := Id.run do
-  let mut head := row.commit
-  if step.phase == Reviewing && row.decision.state == DecisionApproved then
-    head := row.decision.head
-  if head == "" && t.pullState != "" then
-    head := t.pullHead
-  return head
+/-- A completed step names the report's commit, or the task's pull head if the report has none. -/
+def stepHead (t : Task) (_step : LineStep) (row : Row) : String :=
+  if row.commit != "" then row.commit else if t.pullState != "" then t.pullHead else ""
 
 /-- Go's `acceptedHead`: the head the owner's sign-off names, read as the engine's sign-off reads it: from the report of
 the step it accepts (the step before the acceptance, the engine's `acceptedRoleOn`), that row's commit or, at a review,

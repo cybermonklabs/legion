@@ -404,13 +404,20 @@ def tellEnded (st : Stepping) (ended : Notice) : Stepping :=
   if ended.kind != "" then (emit st { (default : Effect) with kind := EffectNotice, notice := ended }).2
   else st
 
+/-- A review can be a configured step, not just the built-in review phase. -/
+def reviewStep (step : LineStep) : Bool :=
+  !step.owner && step.phase != Accepting && (step.phase == Reviewing || step.type == TypeReview)
+
+def lastAcceptance (t : Task) (place : Int64) (step : LineStep) : Bool :=
+  step.phase == Accepting && !isStepPlace t (place + 1)
+
 def endingOf (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) : Notice × StepRecord := Id.run do
   let (ending, _) := stepAt t t.«at»
   let ended : Notice := { (default : Notice) with
     to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at», role := ending.role, phase := stands,
     summary := row.summary, verdict := row.verdict }
   let mut endCommit := row.commit
-  if stands == Reviewing && row.decision.state != "" then
+  if reviewStep ending && row.decision.state != "" then
     endCommit := row.decision.head
   return (ended, { (default : StepRecord) with
     task := t.id, place := t.«at», role := ending.role, claim := row.claim, entry := entry.entry, record := row.record,
