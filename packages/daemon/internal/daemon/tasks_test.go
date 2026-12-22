@@ -491,10 +491,16 @@ func TestDefectsReachTheIssueWhileItsEarlyMergeRetroAndAnotherTaskRun(t *testing
 	y.endTurn()
 	y.waitState(supervise.StateIdle)
 	merger, a, retro, retroStep := r.reachEarlyMerge(starts["a"])
+	const reported = "The widget's new response drops its units."
+	beforeReport := r.stepStartsOfGeneration(r.key, 1)
+	retroOpened := r.openEarlyRetro(retro.token)
+	id := r.reportEarlyMergeDefect(merger, a)
+	if after := r.stepStartsOfGeneration(r.key, 1); !slices.Equal(beforeReport, after) {
+		t.Fatalf("the merger's defect changed a running attempt before the merge: before %v; after %v", beforeReport, after)
+	}
 	number, aMerge := r.completeAndPublishEarlyMerge(merger, a)
 	r.requireEarlyMerge("a", "b")
 	before := r.stepStartsOfGeneration(r.key, 1)
-	retroOpened := r.openEarlyRetro(retro.token)
 	preserved := func(what string) {
 		t.Helper()
 		r.requireEarlyMerge("a", "b")
@@ -505,8 +511,6 @@ func TestDefectsReachTheIssueWhileItsEarlyMergeRetroAndAnotherTaskRun(t *testing
 			t.Fatalf("%s reopened A's retro: opened at %s instead of %s", what, after, retroOpened)
 		}
 	}
-	const reported = "The widget's new response drops its units."
-	id := r.reportEarlyMergeDefect(merger, a)
 	d.awaitCloseWaitDocument(r.key, "merger's defect while both attempts run", reported)
 	r.awaitEarlyMergeMessage("defect-reported", "reported defect "+id+" of")
 	preserved("the merger's defect")
