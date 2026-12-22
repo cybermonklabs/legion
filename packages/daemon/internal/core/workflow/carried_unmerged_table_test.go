@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 )
@@ -81,15 +82,17 @@ func TestAReturnedCarriedTaskIsItsChangesWork(t *testing.T) {
 			t.Errorf("t's attested inputs over the reworked a = %v, want [a]", got)
 		}
 	})
-	t.Run("rejoinAttester", func(t *testing.T) {
-		t.Parallel()
-		s := msBase()
-		s.Tasks = []Task{{ID: "a", State: TaskPassed, At: 1, PassedHead: "h1", Line: []LineStep{impl}},
-			{ID: "t", State: TaskPassed, At: 1, Needs: []string{"a"}, Line: []LineStep{test}, EndedUnmerged: true}}
-		st := &stepping{s: s, at: 200}
-		st.rejoinAttester(1)
-		if tester := st.s.Tasks[1]; tester.EndedUnmerged || tester.State != TaskRunning {
-			t.Errorf("t after its rejoin = %s, marked %t; want running with no mark", tester.State, tester.EndedUnmerged)
-		}
-	})
+	for _, carried := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rejoinAttester carried=%t", carried), func(t *testing.T) {
+			t.Parallel()
+			s := msBase()
+			s.Tasks = []Task{{ID: "a", State: TaskPassed, At: 1, PassedHead: "h1", Line: []LineStep{impl}},
+				{ID: "t", State: TaskPassed, At: 1, Needs: []string{"a"}, Line: []LineStep{test}, EndedUnmerged: true}}
+			st := &stepping{s: s, at: 200}
+			st.rejoinAttester(1, carried)
+			if tester := st.s.Tasks[1]; tester.EndedUnmerged || tester.State != TaskRunning {
+				t.Errorf("t after its rejoin = %s, marked %t; want running with no mark", tester.State, tester.EndedUnmerged)
+			}
+		})
+	}
 }
