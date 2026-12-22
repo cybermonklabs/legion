@@ -613,7 +613,8 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 	if !parked {
 		return keys, nil
 	}
-	key, reason := member.Key, notice.Reason+"."+moverOf(fact)
+	mover, byPerson := moverOf(fact)
+	key, reason := member.Key, notice.Reason+"."+mover
 	send := func(ctx context.Context, tx pgx.Tx) error {
 		var restarted []string
 		for i, started := range queued {
@@ -626,7 +627,11 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 		} else {
 			reason += " Restarted merger work for " + strings.Join(restarted, ", ") + " (start queued)."
 		}
-		reason += " Other paused work stays paused; set only paused issues to todo to resume them."
+		if byPerson {
+			reason += " Set paused issues to todo separately if they should resume."
+		} else {
+			reason += " Decide whether to resume paused issues. Set each issue you resume to todo separately."
+		}
 		return e.enqueue(ctx, tx, key, record.ControllerNotice{Kind: record.TreeMemberMovedNotice, Reason: reason})
 	}
 	pending := 0
@@ -805,22 +810,21 @@ func (e *Engine) JoinTree(ctx context.Context, tx pgx.Tx, issues []record.Issue,
 	return true, nil
 }
 
-// moverOf is what the controller's notice of a parked tree's move says of who moved the member,
-// where fact is the member's own event that moved the link, or nil for a move that waited
-// (memberMoveOwed).
-func moverOf(fact *intake.DispatchIssue) string {
+// moverOf identifies the mover for the controller's notice. It also distinguishes
+// a person's move from a request the controller still needs to judge for itself.
+func moverOf(fact *intake.DispatchIssue) (string, bool) {
 	switch {
 	case fact == nil:
 		return " The move waited for the old linger to end and the destination parent to be recorded in a live tree." +
 			" It also waited for pending Dispatch summaries on either side of the move, open runs, and slots." +
-			" A restart needs the destination tree running."
+			" A restart needs the destination tree running.", false
 	case fact.ParentChanged && fact.DispatchUser() != "":
-		return fmt.Sprintf(" %s moved it.", fact.DispatchUser())
+		return fmt.Sprintf(" %s moved it.", fact.DispatchUser()), true
 	case fact.ParentChanged && fact.PersonsOwnStatus() && fact.ActorSession != "":
-		return fmt.Sprintf(" A person moved it through session %s.", fact.ActorSession)
+		return fmt.Sprintf(" A person moved it through session %s.", fact.ActorSession), true
 	case fact.ParentChanged && fact.StatusSession() != "":
-		return fmt.Sprintf(" Session %s requested the move.", fact.StatusSession())
+		return fmt.Sprintf(" Session %s requested the move.", fact.StatusSession()), false
 	default:
-		return " Dispatch did not identify the mover in this observation."
+		return " Dispatch did not identify the mover in this observation.", false
 	}
 }
