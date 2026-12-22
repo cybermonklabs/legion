@@ -111,6 +111,12 @@
         "null"
       ]
     },
+    "people": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "question_document": {
       "type": [
         "string",
