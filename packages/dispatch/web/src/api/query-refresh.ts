@@ -4,6 +4,7 @@ import {
   type Query,
   type QueryClient,
   type QueryKey,
+  skipToken,
 } from "@tanstack/react-query";
 
 import { queryScreenState } from "../features/shell/useQueriesOnScreen";
@@ -116,6 +117,13 @@ export function owesRefresh(queryClient: QueryClient, query: Pick<Query, "queryH
   return (
     state !== undefined && (state.owed.has(query.queryHash) || state.deferred.has(query.queryHash))
   );
+}
+
+/** How many reads this scheduler owes a fetch it has not started (`owe`): each held back by the
+ *  one-a-second rule, by a fetch of it still out, or by a hidden page. The test build's activity
+ *  reading counts them (`api/query-activity.ts`): each starts a read with no further event. */
+export function owedRefreshes(queryClient: QueryClient): number {
+  return schedulers.get(queryClient)?.owed.size ?? 0;
 }
 
 function schedulerFor(queryClient: QueryClient): SchedulerState {
@@ -262,6 +270,24 @@ function owe(state: SchedulerState, query: Query, requestedAt: number): void {
   state.owed.set(hash, Math.max(state.owed.get(hash) ?? requestedAt, requestedAt));
 }
 
+/**
+ * The options a refresh of `query` runs. TanStack runs a fetch with the options an observer wrote
+ * last, and two observers of one key can read it two ways: a page that gathers its reads sends the
+ * read inside its read of several records (`readTogetherOptions`, whose options carry
+ * `meta.referenceReadGathered`), another reader sends it alone. Which of them drew last is no rule,
+ * so the refresh takes the readers there are now: the page's reads only while every enabled
+ * observer gathers the read, a single read where any enabled observer reads it alone, and, where no
+ * observer is enabled (a query an owner holds, `ownQuery`), the options the query holds.
+ */
+function refreshOptions(query: Query) {
+  const enabled = query.observers.filter((observer) => {
+    const { enabled: on, queryFn } = observer.options;
+    return queryFn !== skipToken && (typeof on === "function" ? on(query) : on) !== false;
+  });
+  const alone = enabled.find((observer) => observer.options.meta?.referenceReadGathered !== true);
+  return (alone ?? enabled[0])?.options;
+}
+
 /** Starts the fetch a query owes, now or once the in-flight, interval and hidden-page rules allow
  *  it. */
 function drive(state: SchedulerState, queryClient: QueryClient, hash: string): void {
@@ -312,7 +338,7 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     return;
   }
   forgive(state, hash);
-  void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
+  void query.fetch(refreshOptions(query), { cancelRefetch: false }).catch(() => undefined);
 }
 
 /** Subscribes, once, to the page's visibility while the hidden page holds a fetch back; the page

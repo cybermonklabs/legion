@@ -333,6 +333,8 @@ func newIdentityRigOn(t *testing.T, envoyURL string) *identityRig {
 				Origins:   []string{testServerURL},
 				Replay:    dpopreplay.NewDPoPProofs(database.Pool),
 				Address:   auth.ForwardedAddress,
+				// As stubBrokerTokens arms it: these tests read the broker's answers, not its bound.
+				WaitArm: testwait.BoundArm(t),
 			})
 			if err != nil {
 				t.Fatalf("build the broker token verifier: %v", err)

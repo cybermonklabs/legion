@@ -90,14 +90,14 @@ func installedDefinitionMD5(t *testing.T, q store.Queryer, signature string) str
 	return sum
 }
 
-// countedColumnTypeMigration changes the type of graph_nodes.attributes, a column the statement
-// reads, to a domain over jsonb, so every read and write of it works as before. Postgres refuses
+// countedColumnTypeMigration changes the type of block_refs.artifact_id, a column the statement
+// reads, to a domain over uuid, so every read and write of it works as before. Postgres refuses
 // to change the type of a column that a trigger's WHEN clause or column list or a view names
-// (SQLSTATE 0A000); of the columns the statement reads, attributes is the one none names that no
-// foreign key ties to another column's type.
+// (SQLSTATE 0A000); of the columns the statement reads, artifact_id is one none names, since the
+// marking triggers of the ask's kept count name graph_nodes' columns in their WHEN clauses.
 const countedColumnTypeMigration = `
-	create domain public.graph_node_attributes as jsonb;
-	alter table public.graph_nodes alter column attributes type public.graph_node_attributes`
+	create domain public.block_ref_artifact as uuid;
+	alter table public.block_refs alter column artifact_id type public.block_ref_artifact`
 
 // For each input the check reads the definition before and after a change
 // of that input alone, the catalog's changes in a transaction of their own that rolls back, and
@@ -158,7 +158,7 @@ func TestDefinitionChanges(t *testing.T) {
 		{"relation", buildOnly(func(t *testing.T, changed *backlinkBuild) {
 			changed.relations = append(changed.relations, "projects:key")
 		})},
-		{"column", catalogOnly("change the type of graph_nodes.attributes, which the statement reads", countedColumnTypeMigration)},
+		{"column", catalogOnly("change the type of block_refs.artifact_id, which the statement reads", countedColumnTypeMigration)},
 		{"function-body", func(t *testing.T, tx pgx.Tx) (BacklinkDefinition, BacklinkDefinition) {
 			return catalogOnly("replace block_ref_listed's body", changedFunctionDefinition(t, tx, blockRefListedFunction, "the check's change"))(t, tx)
 		}},
@@ -1044,7 +1044,7 @@ func TestTwoBuildsKeepTheirOwnDependencyLists(t *testing.T) {
 	requireBacklinkCountsAreQ(t, database, a.Definition, backlinkReaders)
 	readB := func(when string) {
 		t.Helper()
-		statement, args := storedBacklinkCountStatement("ACME-2", bWorker.Definition, b, model.Actor{})
+		statement, args := storedBacklinkCountStatement("ACME-2", bWorker.Definition, b, VisibilityArg(model.Actor{}))
 		rows, err := database.Pool.Query(ctx, statement, args...)
 		if err != nil {
 			t.Fatalf("B's stored read %s: %v", when, err)

@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"regexp"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -35,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -97,6 +100,7 @@ var checkKinds = map[string]checkClass{
 	"kept_delivery_expiries.kept_delivery_expiries_post_kind_check":            words("bus.ValidDispatchPost's kinds, listenerwire.DispatchPostComment and DispatchPostMessage", func() []string { return []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} }, false),
 	"legion_reads.legion_reads_kind_check":                                     words("legion.ReadKinds", goWords(&legion.ReadKinds), false),
 	"merge_bot_merges.merge_bot_merges_action_check":                           words("mergebot.MergeActions", goWords(&mergebot.MergeActions), false),
+	"merge_bot_merges.merge_bot_merges_refused_kind_check":                     words("mergebot.RefusalKinds, and \"\" for a row no refusal stopped", mergeBotRefusalKinds, false),
 	"merge_bot_outcomes.merge_bot_outcomes_kind_check":                         words("mergebot.Outcome kinds", mergeBotOutcomeKinds, false),
 	"merge_bot_run_causes.merge_bot_run_causes_verdict_check":                  words("mergebot.Bot.recordCause stores CauseVerdict values or unknown", mergeBotRunCauseVerdicts, false),
 	"merge_group_cancel_calls.merge_group_cancel_calls_state_check":            words("cancel.CallStates", goWords(&cancel.CallStates), false),
@@ -140,15 +144,20 @@ var checkKinds = map[string]checkClass{
 		"edited", "posted_as_written", "rewrite_posted", "posted_unreviewed", "reviewed_after"),
 
 	// Predicate probes use the same Go decision as the writer. Private decisions stay in-package.
+	"artifact_version_forms.artifact_version_forms_shape": {
+		kind: predicate, reason: "versions.Insert and versions.Form.CopyRow refuse a schema_version below 1 through versions.CheckSchemaVersion (versions.ErrInvalidSchemaVersion)",
+		rows: versionFormShapeRows, unmirroredClause: "the delta fields' shape (text_form, delta, delta_base, text_sha256 and text_length all null, or text_form 2 with delta and delta_base set, a 32-byte text_sha256 and text_length >= 0) and a null schema_version",
+		clauseReason: "no build writes a delta form row outside tests, and every writer writes a whole version's form row with its delta fields null, so no Go predicate checks the delta shape (TestTheVersionRowShapeRefusesEveryInvalidDelta holds the check to each invalid shape); a null schema_version is a form row that records no schema version, which no Go writer writes",
+	},
 	"check_results.check_results_check":                    testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
-	"check_results.check_results_commit_sha_check":         testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
+	"check_results.check_results_commit_sha_check":         testedBy("commitid.Valid", commitIDRows("commit_sha")),
 	"check_results.check_results_excluded_check":           testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"check_results.check_results_failed_check":             testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"check_results.check_results_skipped_check":            testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"check_results.check_results_verdict_check":            testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"comment_deliveries.comment_deliveries_delivery_check": testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
 	"comment_mentions.comment_mentions_delivery_check":     testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
-	"deploys.deploys_commit_sha_check":                     testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
+	"deploys.deploys_commit_sha_check":                     testedBy("commitid.Valid", commitIDRows("commit_sha")),
 	"deploys.deploys_program_check":                        testedIn("api.deployProgram", "api.TestTheCheckRowsAgreeWithDeployProgram"),
 	"deploys.deploys_config_fingerprint_check":             testedIn("api.validDeployFingerprint", "api.TestTheCheckRowsAgreeWithDeployInput"),
 	"deploys.deploys_generation_check":                     testedIn("api.validDeployGeneration", "api.TestTheCheckRowsAgreeWithDeployInput"),
@@ -156,7 +165,10 @@ var checkKinds = map[string]checkClass{
 	"github_read_attempts.github_read_attempts_cause_fits": testedBy("githubreads.Cause", causeLengthRows),
 	"handoffs.handoffs_phase_check":                        testedBy("contracts.HandoffPhasePattern", handoffPhaseRows),
 	"issues.issues_priority_check":                         testedIn("api.parseIssuePriority", "api.TestTheCheckRowsAgreeWithParseIssuePriority"),
-	"merge_bot_run_causes.merge_bot_run_causes_check":      testedIn("mergebot.Bot.recordCause names members only for leaves or splits", "mergebot.TestRunCauseKeepsVerdictMembersTestsAndCancellation"),
+
+	"merge_bot_pull_request_claims.merge_bot_pull_request_claims_body_issue_key_check": testedIn("delivery.dispatchClaimKey: the stored key is its answer for a body's standalone Dispatch line, or \"\" for none", "delivery.TestTheCheckRowsAgreeWithDispatchClaimKey"),
+
+	"merge_bot_run_causes.merge_bot_run_causes_check": testedIn("mergebot.Bot.recordCause names members only for leaves or splits", "mergebot.TestRunCauseKeepsVerdictMembersTestsAndCancellation"),
 	"message_deliveries.message_deliveries_command_outcome_check": {
 		kind: predicate, reason: "model.SessionAnswerCommandOutcome.Terminal, as used by api.answerMessageDelivery",
 		rows: commandOutcomeRows, unmirroredClause: "command_outcome/command_outcome_at null pairing and non-null accepted_at for a recorded outcome",
@@ -165,7 +177,7 @@ var checkKinds = map[string]checkClass{
 	"message_deliveries.message_deliveries_delivery_check":     testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
 	"message_deliveries.message_deliveries_urgency_check":      testedIn("api.validMessageUrgency", "api.TestTheCheckRowsAgreeWithValidMessageUrgency"),
 	"projects.projects_key_check":                              testedBy("contracts.ProjectKeyPattern", projectKeyRows),
-	"spec_check_results.spec_check_results_commit_sha_check":   testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
+	"spec_check_results.spec_check_results_commit_sha_check":   testedBy("commitid.Valid", commitIDRows("commit_sha")),
 	"spec_check_results.spec_check_results_attempt_check":      testedBy("oauthwire.ParseCIRun", ciRunNumberRows("attempt")),
 	"spec_check_results.spec_check_results_check_run_id_check": testedBy("oauthwire.ParseCIRun", ciRunNumberRows("check_run_id")),
 	"spec_check_results.spec_check_results_run_id_check":       testedBy("oauthwire.ParseCIRun", ciRunNumberRows("run_id")),
@@ -217,6 +229,7 @@ var checkKinds = map[string]checkClass{
 	"asks.asks_resolution_state_check":                                                rowInvariant,
 	"ask_rewrites.ask_rewrites_finished":                                              rowInvariant,
 	"ask_blocks.ask_blocks_check":                                                     rowInvariant,
+	"backlink_count_epochs.backlink_count_epochs_id_check":                            singleton,
 	"block_grammar_owed.block_grammar_owed_kind_check":                                onlySQL("migrations seed this queue; Go drains it but does not choose its stored kinds"),
 	"broker_revocations.broker_revocations_check":                                     rowInvariant,
 	"broker_revocations.broker_revocations_email_check":                               canonicalText,
@@ -237,6 +250,9 @@ var checkKinds = map[string]checkClass{
 	"comments.comments_one_owner":                                                     rowInvariant,
 	"comments.comments_turn_requires_ask":                                             rowInvariant,
 	"comments.comments_turn_value":                                                    onlySQL("writers choose the turn literal from the author; no Go set for the persisted turn"),
+	"core_outage_effects.core_outage_effects_effect_check":                            onlySQL("api.postLegionOutage refuses a nonpositive effect inline before it writes; no standalone Go predicate checks the stored value"),
+	"core_outage_effects.core_outage_effects_operation_check":                         onlySQL("api.postLegionOutage's switch accepts only the actions join and end and writes the action as the operation; no Go set names the two"),
+	"core_outage_items.core_outage_items_item_check":                                  onlySQL("api.postLegionOutage refuses a nonpositive item inline before it writes; no standalone Go predicate checks the stored value"),
 	"definitions.definitions_one_subject":                                             rowInvariant,
 	"delivery_pull_requests.delivery_pull_requests_attribution_inputs":                onlySQL("all four attribution inputs are present together or all absent; ANY counts null columns, not enum values"),
 	"delivery_session_groups.delivery_session_groups_name_check":                      canonicalText,
@@ -376,6 +392,7 @@ var checkKinds = map[string]checkClass{
 	"spec_check_run_reads.spec_check_run_reads_results_check":                         numericInvariant,
 	"spec_check_run_reads.spec_check_run_reads_run_id_check":                          numericInvariant,
 	"suggestion_outcome_cursor.suggestion_outcome_cursor_singleton_check":             singleton,
+	"text_trees_legacy.text_trees_legacy_versions":                                    onlySQL("migration 20261221081300 bounds the legacy partition's versions so its attach for those versions reads no row; Go stores every tree through the partitioned parent, whose partitions route each version"),
 	"user_threads.user_threads_kind_check":                                            onlySQL("user_threads_record and the triggers that call it choose the stored kind"),
 	"word_questions.word_questions_event":                                             rowInvariant,
 	"word_questions.word_questions_verdict":                                           rowInvariant,
@@ -431,6 +448,10 @@ func visibilityWords() []string {
 
 func mergeBotOutcomeKinds() []string {
 	return []string{mergebot.OutcomeLanded, mergebot.OutcomeLeftOwnFailure, mergebot.OutcomeLeftOther}
+}
+
+func mergeBotRefusalKinds() []string {
+	return append([]string{""}, mergebot.RefusalKinds...)
 }
 
 func mergeBotRunCauseVerdicts() []string {
@@ -522,6 +543,42 @@ func commandOutcomeRows() []storetest.CheckRow {
 	return rows
 }
 
+func versionFormShapeRows() []storetest.CheckRow {
+	goAccepts := func(schemaVersion int) bool { return versions.CheckSchemaVersion(schemaVersion) == nil }
+	whole := func(schemaVersion any) map[string]any {
+		return map[string]any{
+			"text_form": nil, "delta": nil, "delta_base": nil, "text_sha256": nil, "text_length": nil, "schema_version": schemaVersion,
+		}
+	}
+	sum := sha256.Sum256([]byte("hello\n"))
+	delta := func(textForm, textSHA256, textLength any) map[string]any {
+		return map[string]any{
+			"text_form": textForm, "delta": `["hello\n"]`, "delta_base": 2, "text_sha256": textSHA256, "text_length": textLength, "schema_version": 1,
+		}
+	}
+	rows := make([]storetest.CheckRow, 0, 10)
+	for _, schemaVersion := range []int{-1, 0, 1, 2} {
+		rows = append(rows, storetest.CheckRow{
+			Name: fmt.Sprintf("whole version, schema_version %d", schemaVersion), Values: whole(schemaVersion), Go: goAccepts(schemaVersion),
+		})
+	}
+	// No build writes a delta form row outside tests, nor a form row with a null schema_version, so
+	// each row the clause decides carries versions.CheckSchemaVersion's answer for schema_version 1,
+	// the value each of those rows holds where it holds one.
+	written := goAccepts(1)
+	clause := func(name string, values map[string]any, accepted bool) storetest.CheckRow {
+		return storetest.CheckRow{Name: name, Values: values, Go: written, Clause: &accepted}
+	}
+	return append(rows,
+		clause("whole version, schema_version null", whole(nil), true),
+		clause("valid delta form row", delta(int16(2), sum[:], 6), true),
+		clause("text_form 2 with no text_length", delta(int16(2), sum[:], nil), false),
+		clause("text_form 2 with a 9-byte text_sha256", delta(int16(2), []byte("too-short"), 6), false),
+		clause("text_form null with the delta fields set", delta(nil, sum[:], 6), false),
+		clause("text_form 1 with the delta fields set", delta(int16(1), sum[:], 6), false),
+	)
+}
+
 func groupNameRows() []storetest.CheckRow {
 	return storetest.StringCheckRows("name", access.ValidGroupName, "a", "0", "a.b_c-d9", strings.Repeat("a", 63), strings.Repeat("a", 64), ".a", "-a", "A", "a/b")
 }
@@ -529,6 +586,18 @@ func groupNameRows() []storetest.CheckRow {
 func projectKeyRows() []storetest.CheckRow {
 	return storetest.StringCheckRows("key", regexp.MustCompile(contracts.ProjectKeyPattern).MatchString,
 		"A", "A0", "AB", "A012345678", "A0123456789", "0A", "a0", "AA-", "A0\n")
+}
+
+// commitIDRows are values of column, a stored commit, for the checks commitid.Valid mirrors: both
+// lengths it takes and the lengths, cases and characters beside them it refuses.
+func commitIDRows(column string) func() []storetest.CheckRow {
+	return func() []storetest.CheckRow {
+		return storetest.StringCheckRows(column, commitid.Valid,
+			strings.Repeat("a", 39), strings.Repeat("a", 40), strings.Repeat("a", 41),
+			strings.Repeat("a", 63), strings.Repeat("a", 64), strings.Repeat("a", 65),
+			"0123456789abcdef0123456789abcdef01234567", strings.Repeat("A", 40), strings.Repeat("A", 64),
+			strings.Repeat("g", 40), strings.Repeat("0", 39)+"-", strings.Repeat("a", 40)+"\n", strings.Repeat("a", 64)+"\n")
+	}
 }
 
 func handoffPhaseRows() []storetest.CheckRow {

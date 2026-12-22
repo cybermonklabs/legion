@@ -648,7 +648,7 @@ func (e *Engine) tellInPlace(ctx context.Context, tx pgx.Tx, root record.Issue, 
 // and is never sent again by this release: a person who approves the reviewed version after this
 // raise has answered the changes request it names. It is rendered and written all the same for its
 // one reader, a rollback to the release before this change's entry, 20261125181104: the rollback
-// block in docs/kubernetes.md (contract entry 20261125181104) marks each entry that holds a wait,
+// block in docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md (contract entry 20261125181104) marks each entry that holds a wait,
 // and that release sends a marked entry's task as written (record.PhaseRow.EntryTask), so the
 // render goes only with that block. The root's own record cannot stand in for the kept wait,
 // since it holds the wait no longer once the root resumes (the promotion clears it, and
@@ -797,8 +797,7 @@ func designApprovedAt(gate *record.DesignGate) bool {
 // Every sentence about the gate names step's own document (record.DesignStep.Document), which is
 // the document gate holds and the one whose version it prints: under a deployment that gates the
 // criteria step first, the step in question is not the spec, and a task saying "your spec" would
-// send the architect to the wrong document. The READY refusal names a step's document the same
-// way (Engine.handoff). The sentence about the act that answered — a person's review, or a newer
+// send the architect to the wrong document. The sentence about the act that answered — a person's review, or a newer
 // version — names the document that act was of, which need not be step's (answeredStep below).
 // gates are the root's rows by step, and step the step in question (stepInQuestion).
 func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gates map[record.DesignStep]record.DesignGate,

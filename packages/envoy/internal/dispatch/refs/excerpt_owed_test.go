@@ -573,19 +573,21 @@ func TestMarkStaleExcerptsLeavesADocumentOwedWholeAsItIs(t *testing.T) {
 }
 
 // refsTriggers is every trigger on refs: refs_excerpts_owed_notify (migration 0153), which
-// announces each mention left owed, refs_forms_owed_delete (migration 20261117025906), which owes
-// the forms queue each source whose edges a delete removes, and the four issue_backlink_mark_refs_*
-// triggers. Those four are the backlink count's statement-level marks (migration 20261219120013),
-// which mark each write of refs for the count kept in the background.
+// announces each mention left owed; refs_forms_owed_delete (migration 20261117025906), which owes
+// the forms queue each source whose edges a delete removes; the kept ask count's four marking
+// triggers (migration 20261221015412_backlink_counts_refs_triggers), which mark each ask a mention
+// row names; and the four issue_backlink_mark_refs_* triggers, the backlink count's
+// statement-level marks (migration 20261221090013), which mark each write of refs for the issue's
+// count kept in the background.
 var refsTriggers = []string{
+	"backlink_mark_refs_delete", "backlink_mark_refs_insert", "backlink_mark_refs_truncate", "backlink_mark_refs_update",
 	"issue_backlink_mark_refs_delete", "issue_backlink_mark_refs_insert", "issue_backlink_mark_refs_truncate",
 	"issue_backlink_mark_refs_update", "refs_excerpts_owed_notify", "refs_forms_owed_delete",
 }
 
-// The owed row adds no trigger to refs: every trigger pg_trigger holds on refs, its internal ones
-// aside, is one of refsTriggers, the two that announce and owe mentions or the backlink count's
-// four marks, so the owed row adds nothing to what a write of a mention row costs and the owed
-// state is kept by the writers alone.
+// The owed row adds no trigger to refs (R2): every trigger pg_trigger holds on refs, its internal
+// ones aside, is one of refsTriggers, none of which keeps the owed state, so the writers alone
+// keep it.
 //
 // Negative control: a migration that creates a trigger on refs, such as one that keeps the owed
 // row in step with each null excerpt_version, adds its name here and fails.
@@ -602,7 +604,7 @@ func TestTheOwedRowAddsNoTriggerToRefs(t *testing.T) {
 		t.Fatalf("read the triggers on refs: %v", err)
 	}
 	if !slices.Equal(triggers, refsTriggers) {
-		t.Errorf("refs holds the triggers %v, want %v, the two that announce and owe mentions and the backlink count's four marks: a trigger on refs is a write cost of every mention row", triggers, refsTriggers)
+		t.Errorf("refs holds the triggers %v, want %v: a trigger on refs is a write cost of every mention row", triggers, refsTriggers)
 	}
 }
 

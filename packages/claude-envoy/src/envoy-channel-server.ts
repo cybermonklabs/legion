@@ -6,8 +6,10 @@ import { setImmediate as nextTurn } from "node:timers/promises"
 import {
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
+  LISTENER_CALL_TIMEOUT_MS,
   legacyAgentSubject,
   MOVED_ACCEPTED_SEND_REPLY,
+  normalizeSubscriptionTopic,
   ROLE_TOPIC_PREFIX,
   zodSchemaApi,
 } from "@legion/contracts"
@@ -66,9 +68,12 @@ import {
 } from "@legion/envoy-client/session-settings"
 import { postSlackReply } from "@legion/envoy-client/slack-post"
 import {
+  namedShortRegistryRemovals,
   registrationTopics,
+  registrySubscriptionTopics,
   rememberedTopics,
   replayFollowedSubjects,
+  shortKeysForRetry,
   warningsForNamedTopics,
 } from "@legion/envoy-client/stream-topics"
 import {
@@ -613,6 +618,11 @@ export interface ChannelSessionOptions {
    * runs the call without waiting it out.
    */
   readonly scheduleRetry?: (run: () => void, delayMs: number) => () => void
+  /**
+   * Writes this session's role record (`writeRoleRecord`): `writePersistedRole` unless a test
+   * passes its own, so a test can see when a record write starts and wait for it to land.
+   */
+  readonly writePersistedRole?: typeof writePersistedRole
   /**
    * `${CLAUDE_PLUGIN_DATA}`: role state per session id, the per-process handoff files, and the
    * delivery state per session id.
@@ -1652,12 +1662,19 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   /** Deregisters a session this server has stopped heartbeating: its own at shutdown, and the
    *  pre-`/clear` id a handoff leaves behind, once that session's registration has settled or
    *  `settleFor` has passed. The DELETE carries this process's client instance id, so the
-   *  listener removes only a record this instance's registration wrote. */
-  const deregister = async (sessionID: string, settleFor = settleMs): Promise<void> => {
+   *  listener removes only a record this instance's registration wrote. A `timeoutMs` makes it
+   *  one attempt, the call's last (`unregisterSession`), so a trade still unanswered at shutdown
+   *  does not hold it past the pane's kill grace. */
+  const deregister = async (
+    sessionID: string,
+    settleFor = settleMs,
+    timeoutMs?: number,
+  ): Promise<void> => {
     if (registrationInFlight !== undefined) await settledOrGivenUp(registrationInFlight, settleFor)
     await options.client.unregisterSession({
       sessionID,
       clientInstanceID: options.clientInstanceID,
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
     })
   }
 
@@ -2131,6 +2148,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   // Nothing is subscribed per topic: this holds the followed set a registration carries, and
   // the one NATS subscription this process makes is the relay's (`openRelay`).
   const followedTopics: ChannelTopics = createChannelTopics(() => connection)
+  let shortRegistryKeys: Map<string, string> | undefined
 
   function unfollowRemovedTopics(topics: readonly string[]): void {
     // Dispatch has already removed them from the entry, but a registration in
@@ -2165,11 +2183,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   function dropFromTopicsAndRegistry(
     topics: readonly string[],
     unregistered: readonly string[] = topics,
+    exactShortKeys: readonly string[] = [],
   ): Promise<void> {
-    followedTopics.unfollow(topics)
+    // An empty list clears all local follows, including the inbox.
+    if (topics.length > 0) followedTopics.unfollow(topics)
     // The relay takes the topics the session follows now, before a registration carries them:
     // the same set the registration will carry (`registrationTopics`).
-    if (relay?.sessionID === identity.id) {
+    if (topics.length > 0 && relay?.sessionID === identity.id) {
       relay.delivery.setFollowed(
         registrationTopics(
           directSubject,
@@ -2178,8 +2198,14 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         ),
       )
     }
-    if (unregistered.length === 0) return Promise.resolve()
-    return serialized(() => releaseAtListener(unregistered))
+    if (unregistered.length === 0 && exactShortKeys.length === 0) return Promise.resolve()
+    const sessionID = identity.id
+    return serialized(() => {
+      if (exactShortKeys.length > 0 && identity.id !== sessionID) {
+        throw new LoggableError("the session changed before unsubscribing")
+      }
+      return releaseAtListener(unregistered, exactShortKeys)
+    })
   }
 
   /**
@@ -2188,13 +2214,28 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * this process alone where one of these topics is a role's: a second process that resumed this
    * session id keeps the role it holds.
    */
-  async function releaseAtListener(topics: readonly string[]): Promise<void> {
+  async function releaseAtListener(
+    topics: readonly string[],
+    exactShortKeys: readonly string[] = [],
+    settledShortKeys = exactShortKeys,
+  ): Promise<void> {
+    if (topics.length === 0 && exactShortKeys.length === 0) {
+      if (settledShortKeys.length > 0) await ledger.released([], settledShortKeys)
+      return
+    }
+    const observed = shortRegistryKeys
     await options.client.unsubscribe({
       sessionID: identity.id,
       topics,
+      ...(observed === undefined ? {} : { shortRegistryKeys: observed }),
+      ...(exactShortKeys.length === 0 ? {} : { exactShortKeys }),
       clientInstanceID: options.clientInstanceID,
     })
-    await ledger.released(topics)
+    if (observed !== undefined) {
+      for (const topic of expandSubscriptionTopics(topics)) observed.delete(topic)
+      for (const key of exactShortKeys) observed.delete(normalizeSubscriptionTopic(key))
+    }
+    await ledger.released(topics, settledShortKeys)
   }
 
   /**
@@ -2393,7 +2434,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    */
   const writeRoleRecord = async (file: string, role: string): Promise<void> => {
     if (shuttingDown) return
-    await writePersistedRole(file, {
+    await (options.writePersistedRole ?? writePersistedRole)(file, {
       session_id: identity.id,
       role,
       client_instance_id: options.clientInstanceID,
@@ -2670,6 +2711,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       return
     }
     identity.set(next)
+    shortRegistryKeys = undefined
     options.adopted?.(previous, next)
     directSubject = nextSubject
     closeRelay()
@@ -2691,11 +2733,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
 
   /**
    * Brings the registry entry and the topic set this session registers into line
-   * with each other. The first successful read adopts every topic the entry lists
-   * but a person's unfollow whose release failed, which it releases instead
-   * (`releasedOnResume`, read against the ledger's state: the file's at start, with
-   * every unfollow of this process since). Every later read subtracts every topic
-   * the entry lists that `followedTopics.topics()` no longer names.
+   * with each other. The first successful read adopts registered topics, except where the ledger
+   * records a failed unfollow (`releasedOnResume`). Later reads subtract registered topics the
+   * session no longer follows. Raw short keys are kept only for removals: the listener cannot
+   * deliver them, and a successful registration prunes them.
    *
    * Subtracting is safe only while `followedTopics.topics()` is authoritative for
    * this session, so both windows where it is not are checked after the read,
@@ -2740,9 +2781,16 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     if (shuttingDown) return
     const registry = await options.client.getInterest(identity.id).catch(undefinedOnNotFound)
     if (shuttingDown) return
+    const { topics, shortKeys } = registrySubscriptionTopics(registry?.topics)
+    shortRegistryKeys = shortKeys
+    const state = ledger.state()
+    const pendingShortKeys = state.unreleasedShortKeys
+    const exactShortKeys = shortKeysForRetry(pendingShortKeys, shortKeys)
+    const shortReleases =
+      shortKeys === undefined ? [] : expandSubscriptionTopics([...shortKeys.keys()])
     if (!interestsRead) {
-      const entry = registry?.topics ?? []
-      const released = releasedOnResume(entry, ledger.state(), userTopics)
+      const entry = expandSubscriptionTopics(topics)
+      const released = releasedOnResume([...entry, ...shortReleases], state, userTopics)
       for (const topic of entry) {
         if (
           topic === directSubject ||
@@ -2755,11 +2803,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         followedTopics.follow(topic)
       }
       interestsRead = true
-      if (released.length === 0) return
       // Not followed here whether or not this release lands: a failed one leaves the record, and
       // the topic not followed, so the next heartbeat's subtraction below releases it.
       try {
-        await releaseAtListener(released)
+        await releaseAtListener(released, exactShortKeys, pendingShortKeys)
       } catch (error) {
         process.stderr.write(
           `envoy-channel: could not release the topics this session unfollowed (${messageFor(error)}); the next heartbeat releases them\n`,
@@ -2767,14 +2814,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       }
       return
     }
-    if (registry === undefined) return
     const followed = new Set(followedTopics.topics())
-    const drifted = registry.topics.filter(
+    const drifted = topics.filter(
       (topic) =>
         topic !== directSubject && !topic.startsWith(ROLE_TOPIC_PREFIX) && !followed.has(topic),
     )
-    if (drifted.length === 0) return
-    await releaseAtListener(drifted)
+    const released = releasedOnResume(shortReleases, state, userTopics)
+    await releaseAtListener([...drifted, ...released], exactShortKeys, pendingShortKeys)
   }
 
   // One tick at a time, and at most one pending behind it. `serialized` already
@@ -2904,7 +2950,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   // The NATS subscription precedes registration so the listener never routes
   // a direct delivery to an advertised but deaf channel process.
   followedTopics.follow(directSubject)
-  for (const topic of remembered) {
+  for (const topic of expandSubscriptionTopics(remembered)) {
     userTopics.add(topic)
     followedTopics.follow(topic)
   }
@@ -3188,23 +3234,32 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       if (shuttingDown) return { removed: [] }
       const requested = topics === undefined ? [...userTopics] : expandSubscriptionTopics(topics)
       const removed = requested.filter((topic) => userTopics.delete(topic))
-      if (removed.length === 0) return { removed }
+      const registryOnly = namedShortRegistryRemovals(
+        topics === undefined ? undefined : requested,
+        removed,
+        shortRegistryKeys,
+      )
+      if (removed.length === 0 && registryOnly === undefined) return { removed }
       // A role's topic leaves the followed set and the record but is never sent to the listener,
       // whose release of it frees this process's role claim: the role claim holds that topic, not
       // this follow, as pi-envoy's `envoy_unsubscribe` has it. A release that fails is answered
       // rather than thrown, as it is there: the topics stay unfollowed, and the heartbeat's
       // interest reconciliation takes them out of the entry.
       const unregistered = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX))
-      const unsubscribing = dropFromTopicsAndRegistry(removed, unregistered).then(
+      const exactShortKeys = registryOnly === undefined ? [] : [...registryOnly.values()]
+      const unsubscribing = dropFromTopicsAndRegistry(removed, unregistered, exactShortKeys).then(
         () => undefined,
         messageFor,
       )
       // Recorded at once, with the person's unfollow of each topic the listener is sent: neither a
       // restart nor the first read of the interests follows one again whose release failed
       // (`releasedOnResume` in `@legion/envoy-client/delivery-ledger`).
-      await ledger.followedChanged(unregistered)
+      await ledger.followedChanged(unregistered, exactShortKeys)
       const registrationError = await unsubscribing
-      return registrationError === undefined ? { removed } : { removed, registrationError }
+      if (registrationError !== undefined) return { removed, registrationError }
+      return {
+        removed: registryOnly === undefined ? removed : [...removed, ...registryOnly.keys()],
+      }
     },
     onRoleRegained(hook) {
       regained = hook
@@ -3269,7 +3324,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
             )
             return false
           })
-          if (!retain) await deregister(identity.id, Math.max(0, settleBy - Date.now()))
+          if (!retain) {
+            await deregister(
+              identity.id,
+              Math.max(0, settleBy - Date.now()),
+              LISTENER_CALL_TIMEOUT_MS,
+            )
+          }
         })
         .then(
           () => undefined,
@@ -3688,16 +3749,10 @@ export async function runEnvoyChannelServer(): Promise<void> {
       const legionRuntime: LegionToolRuntime = {
         daemon,
         claim: () => claim?.capability(),
-        // The pane's own environment and PATH's jj, and the Dispatch this session's envoy.json
-        // names, which the pane's `dispatch handoff-write` wrote the record to.
+        // The pane's own environment and PATH's jj: the report the call gives goes to the daemon,
+        // which writes the handoff record.
         env: process.env,
-        handoffReport: paneHandoffReport(
-          configFile,
-          process.env,
-          directory,
-          identity.id,
-          CLAUDE_ENVOY_USER_AGENT,
-        ),
+        handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
       }
       // The request's signal aborts on the client's notifications/cancelled, which ends a wait
@@ -3781,7 +3836,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     // The token keeper stops before the session drains its connection: a renewal it ran on a
     // draining connection would be refused and warned about as a failure, at an ordinary stop.
     stopNatsKeeper()
-    // A reminder waiting on a 15-minute WAITING wait holds no shutting-down server open.
+    // An armed reminder timer holds no shutting-down server open.
     phaseHook?.stop()
     void modLink?.close().catch(() => undefined)
     if (agentStream === undefined) paneCards?.move(undefined)

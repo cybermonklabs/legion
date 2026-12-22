@@ -526,12 +526,12 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	}
 
 	// The daemon of this release, running nothing but its entry sweep over that record.
-	engine := workflow.New(records, workflow.Config{Project: upgradeProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, log)
-	admission := admit.New(records, engine, len(shapes), upgradeProject, log)
-	w := &workflowRuntime{pool: pool, records: record.NewStore(), engine: engine, admission: admission,
-		handlers: []intake.Handler{engine, admission}, dispatchProject: upgradeProject, bootID: "test-boot",
+	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: upgradeProject, bootID: "test-boot",
 		log: log, entrySweep: 10 * time.Millisecond}
+	engine := workflow.New(records, workflow.Config{Project: upgradeProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, log, w.workflowCore)
+	admission := admit.New(records, engine, len(shapes), upgradeProject, log)
+	w.engine, w.admission, w.handlers = engine, admission, []intake.Handler{engine, admission}
 	if err := w.openUncountedRuns(ctx); err != nil {
 		t.Fatalf("open the uncounted runs of the upgraded record at boot: %v", err)
 	}
@@ -658,15 +658,14 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	upgradeRollForwardSweepsTheLostTask(t, st, w, root)
 }
 
-// claimsByToken is every claim the store holds, read with this release's own claim read
-// (store.Store.EveryClaimOfProject, claimSelect).
+// claimsByToken reads the test fixture's claim history and indexes it by token.
 func claimsByToken(t *testing.T, st *store.Store) map[claim.Token]supervise.Claim {
 	t.Helper()
 	project, err := claim.ProjectToken(upgradeProject)
 	if err != nil {
 		t.Fatal(err)
 	}
-	claims, err := st.EveryClaimOfProject(context.Background(), project)
+	claims, err := snapshotClaims(context.Background(), st, project)
 	if err != nil {
 		t.Fatalf("read the claims the upgrade left: %v", err)
 	}
@@ -742,13 +741,13 @@ func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.I
 		PluginContract: 24,
 	}
 	t.Cleanup(sup.stop)
-	machine, _, err := sup.Create(ctx, held, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, held, "")
 	if err != nil {
 		t.Fatalf("supervise the claim the upgrade left on %s: %v", issue.Key, err)
 	}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: upgradeProject, records: record.NewStore(),
 		supervisor: sup, trees: st, tokens: outboxTokens{}, project: project, stateDir: t.TempDir(),
-		now: time.Now}
+		now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("run the start row %d %s still owed its tester: %v", owed, issue.Key, err)
 	}
@@ -774,9 +773,9 @@ func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.I
 // minted token: its fence compared the token on the role's phases row with the one the claim
 // served, both were set, and they differed, because the task that minted the row's token never
 // reached the worker. The upgrade leaves no such pair. The claim serves entry 0 — the fill wrote
-// it no served entry, and nothing has delivered the work the sweep just sent — and the entry
-// fence compares only when both sides name one (intake.EntryFence, record.EntriesDiffer), so the
-// turn in flight completes instead of being refused for work the role was never given.
+// it no served entry, and nothing has delivered the work the sweep just sent — and rule 8 of the
+// workflow core's report compares entries only where both are above 0, so the turn in flight
+// completes instead of being refused for work the role was never given.
 //
 // The supervisor here is the outbox tests' own (newOutboxSupervisor): its store is a fake, so the
 // machine the route reads holds the claim the upgrade left and no write of this call goes back
@@ -793,7 +792,7 @@ func upgradeCompletionAccepted(t *testing.T, st *store.Store, engine *workflow.E
 		t.Fatal(err)
 	}
 	sup, _ := newOutboxSupervisor(t, project, t.TempDir())
-	if _, _, err := sup.Create(ctx, c, ""); err != nil {
+	if _, _, err := createPinnedForTest(t, sup, ctx, c, ""); err != nil {
 		t.Fatalf("supervise the claim the upgrade left on %s: %v", issue.Key, err)
 	}
 	grants := credential.New(nil)
@@ -804,11 +803,11 @@ func upgradeCompletionAccepted(t *testing.T, st *store.Store, engine *workflow.E
 	handoffs := &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Steps: config.DesignGateRootIssues.Steps(), Supervisor: sup, Project: project, DispatchProject: upgradeProject,
-		Pool: st.Pool(), Handlers: []intake.Handler{engine}, Record: record.NewStore(), Grants: grants,
-		Dispatch: handoffs, Log: quietLogger(),
+		Pool: st.Pool(), Handlers: []intake.Handler{engine}, Completions: completionRunner(st.Pool(), engine),
+		Record: record.NewStore(), Grants: grants, Dispatch: handoffs, Log: quietLogger(),
 	}).Handler
 	body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: "the tests pass", Verdict: "pass",
-		HandoffID: handoffs.write(issue.Key, "test", c.Session), HandoffVersion: 1})
+		Report: handoffs.report("test", c.Session)})
 	if err != nil {
 		t.Fatal(err)
 	}

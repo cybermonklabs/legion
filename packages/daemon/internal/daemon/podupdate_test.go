@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -223,14 +224,6 @@ func newPodUpdateRig(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 // false while the project runs. It is set before the boot restores the first machine, as the
 // pacing is. nil is a project that is never paused.
 //
-// pod is what the issue's live pod was built without, as the runtime the sweep reads answers it
-// (runtime.IssuePodRoles, runtime.IssuePodTaskBranches, runtime.IssuePodMergedHeads and
-// runtime.PlanSlotsDrift, podRolesRuntime): each role or slot the pod lacks, with that pod's uid,
-// the uid of a pod that lacks task-branch adoption, the contract the pod records its maker at, and
-// the pod's drift from the slots the issue's plan names. It is set before the supervision is
-// built, so no launch the boot restores reads another runtime. The zero value is a pod built with
-// every role and with task-branch adoption by this daemon, with no plan-slot drift.
-//
 // pauseStopped is the stop transaction a project pause's suspension ends in
 // (supervise.Deps.PauseStopped), as openSupervision hands the daemon's projectPause.stopped to its
 // machines. It is set before the boot restores the first machine, as paused is. nil writes a
@@ -332,8 +325,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		applySweepFacts: w.applySweepFacts,
 		refreshGate:     supervise.NewRefreshGate(0),
 		// The daemon's one reader of a role of a plan, over the rig's store, as openSupervision
-		// wires it (daemon_supervision.go's supervisionOf.planRole): the walk judges each wait by
-		// it.
+		// wires it (daemon.go's supervisionOf.planRole): the walk judges each wait by it.
 		planRole: planRoleOf(st),
 	}
 	// The runtime's launches read the update round over a pod they would keep through the
@@ -395,7 +387,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		workers: map[claim.Role]*fake.Conn{}, tokens: tokens, st: st, logs: logs, log: log, engine: w.engine,
 		listener: &holderPublisher{}, asked: map[int64]askedRow{},
 		second: map[string]bool{}, wakePace: opts.wakePace, pod: opts.pod}
-	rig.lane = &outbox{pool: pool, records: records, project: podUpdateProject, notices: rig.listener, supervisor: sup, log: log}
+	rig.lane = &outbox{pool: pool, records: records, project: podUpdateProject, notices: rig.listener, supervisor: sup, log: log, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	for _, role := range roles {
 		if !role.session {
 			continue
@@ -449,7 +441,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 // the buffer the test reads.
 func podUpdateWorkflow(pool *store.Pool, records record.Store, clock *heldClock, log *slog.Logger) *workflowRuntime {
 	engine := workflow.New(records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Clock: clock.Now}, log)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: clock.Now}, log, workflowtest.Core)
 	return &workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", log: log, engine: engine, handlers: []intake.Handler{engine}}
 }
 
@@ -518,7 +510,7 @@ func (r *podUpdateRig) worker() context.Context {
 // sees the sweep's path and not the list it is handed.
 func (r *podUpdateRig) tick() {
 	r.t.Helper()
-	claims, err := r.st.EveryClaimOfProject(r.ctx, r.sup.project)
+	claims, err := snapshotClaims(r.ctx, r.st, r.sup.project)
 	if err != nil {
 		r.t.Fatalf("read the claims for the sweep: %v", err)
 	}
@@ -1231,8 +1223,9 @@ func TestPodUpdateNamesTheControllersHoldsInTheNotice(t *testing.T) {
 		t.Fatalf("the sweep wrote %d architect notices, want none: the controller alone is told of a held round", len(rows))
 	}
 	reason := notices[0].Reason
+	implementer, reviewer := holdName(t, claim.RoleImplementer), holdName(t, claim.RoleReviewer)
 	for _, want := range []string{
-		"The controller suspended implementer (suspended), reviewer (suspended). The controller can resume them.",
+		"The controller suspended " + implementer + " (suspended), " + reviewer + " (suspended). The controller can resume them.",
 		"The daemon does not replace the pod until a resume lifts each of these suspensions.",
 	} {
 		if !strings.Contains(reason, want) {
@@ -1250,7 +1243,7 @@ func TestPodUpdateNamesTheControllersHoldsInTheNotice(t *testing.T) {
 		t.Fatalf("the walk logged no line of the hold, want one naming each hold")
 	}
 	held, _ := lines[0]["held"].([]any)
-	if want := []any{"the controller's suspension holds implementer", "the controller's suspension holds reviewer"}; !slices.Equal(held, want) {
+	if want := []any{"the controller's suspension holds " + implementer, "the controller's suspension holds " + reviewer}; !slices.Equal(held, want) {
 		t.Errorf("the walk's line names the holds %v, want %v", held, want)
 	}
 }
@@ -1574,7 +1567,7 @@ func implementerLostWith(reasons, disk, pushed string) string {
 		"The reasons were: " + reasons + ". " +
 		"The pod went before the round was over.\n\n" +
 		"These roles did not answer the update round before the pod went: " +
-		"implementer (ready). " + disk +
+		"implementer legion-legion-legion-484-implementer (ready). " + disk +
 		"\n\nThe daemon starts each role again, in the same session, on a new pod. " + pushed
 }
 
@@ -2123,7 +2116,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	next := &podUpdateRig{t: r.t, ctx: r.ctx, sup: sup, rt: rt, pool: r.pool, records: r.records, clock: r.clock,
 		conns: conns, workers: workers, tokens: r.tokens, st: st, logs: r.logs, log: r.log,
 		listener: r.listener, asked: r.asked, second: r.second, keptSince: r.keptSince, wakePace: r.wakePace, pod: r.pod}
-	next.lane = &outbox{pool: r.pool, records: r.records, project: podUpdateProject, notices: next.listener, supervisor: sup, log: r.log}
+	next.lane = &outbox{pool: r.pool, records: r.records, project: podUpdateProject, notices: next.listener, supervisor: sup, log: r.log, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	next.s = s
 	return next
 }
@@ -2425,10 +2418,16 @@ func TestPodUpdateTellsTheControllerWhenTheReplacementKeepsFailing(t *testing.T)
 // their own.
 func TestPodUpdateNoticeKeepsTheReasonsWhole(t *testing.T) {
 	t.Parallel()
+	// The round records its reasons as this daemon writes them, with the marker of a drift that
+	// breaks (recordedReasons). Text with no marker is a round an older daemon opened, which the
+	// tick would first write again by a post to the implementer's machine (restateRoundReasons).
+	// The replacement's last word in that same tick takes that machine only when it is not
+	// deciding (supervise's HoldForPodReplacement), so whether the round is told at this tick
+	// would turn on whether the machine had taken the post yet.
 	rig := newPodUpdateRig(t, podUpdateRole{
 		role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true,
 		contract: api.DaemonAPIVersion(), round: podUpdateRound,
-		reasons: podUpdateTwoReasons,
+		reasons: recordedReasons(podUpdateTwoReasons),
 	})
 	// A round held past its bound is what the notice is for: the runtime refuses its replacement.
 	rig.rt.FailReplacePod(errors.New("the api server refused the suspension"))
@@ -3005,8 +3004,7 @@ func TestPodUpdateReadsAClaimMidRelaunchWithoutWaitingAndCountsItUnanswered(t *t
 	}()
 
 	// The read is the answer of a call the test started: a read that waited on the decision would
-	// give none, and the wait gives up by name at the test binary's deadline (testwait.Receive),
-	// letting the held Resume go first.
+	// give none, and testwait.Receive gives up by name, letting the held Resume go first.
 	release := sync.OnceFunc(func() { close(released) })
 	defer release()
 	live := testwait.Receive(t, "the live read while a claim's machine is inside a Resume; a read that waits on the decision gives none", read)

@@ -119,8 +119,7 @@ func newBaseAnswersWorld(t *testing.T, binary string, stored bool) *baseAnswersW
 }
 
 // cloneDatabase is a copy of database on the test server, dropped after t ends: pg_dump of it
-// while its server serves, restored with pg_restore into a database that held nothing, as
-// packages/envoy/scripts/restore-dispatch-dump.sh restores one.
+// while its server serves, restored with pg_restore into a database that held nothing.
 func cloneDatabase(t *testing.T, database *store.Store) *store.Store {
 	t.Helper()
 	for _, tool := range []string{"pg_dump", "pg_restore"} {

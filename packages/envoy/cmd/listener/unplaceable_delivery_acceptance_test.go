@@ -345,13 +345,15 @@ func startDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler
 // run reaches the probe, so a run that reads none there reads the listener's silence.
 func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler natsgo.MsgHandler, target string, item contracts.Envelope) unplaceableDeliveryRun {
 	t.Helper()
-	return startStoredDeliveryThrough(t, harness, handler, target, item.Topic, item)
+	return startStoredDeliveryThrough(t, harness, handler, target, item.Topic, item, nil)
 }
 
 // startStoredDeliveryThrough is startEnvelopeDeliveryThrough with item stored on subject, which
-// need not be its topic: a role forward's copy keeps the role's topic on its holder's agent
-// subject (consumer_hold_test.go). The exception probe and the run's durable are on subject.
-func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler natsgo.MsgHandler, target, subject string, item contracts.Envelope) unplaceableDeliveryRun {
+// may differ from item's topic, as a role forward's copy is stored on its holder's agent subject
+// (consumer_hold_test.go), and with header on the stored message where header is not nil, as a
+// forward's keep and owed receipt are (consumer_hold_receipt_test.go). The exception probe and the
+// run's durable are on subject.
+func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler natsgo.MsgHandler, target, subject string, item contracts.Envelope, header natsgo.Header) unplaceableDeliveryRun {
 	t.Helper()
 	exceptions, err := harness.client.Conn.SubscribeSync(bus.ExceptionTopicPrefix + subject)
 	if err != nil {
@@ -371,13 +373,20 @@ func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, h
 		t.Fatalf("control: the exception probe for %s did not read the exception published on its lane: %v", subject, err)
 	}
 	var seq uint64
-	if subject == item.Topic {
+	switch {
+	case header != nil:
+		ack, err := harness.client.JS().PublishMsg(&natsgo.Msg{Subject: subject, Data: marshalListenerEnvelope(t, item), Header: header})
+		if err != nil {
+			t.Fatalf("store %s on %s with its headers: %v", item.EventID, subject, err)
+		}
+		seq = ack.Sequence
+	case subject == item.Topic:
 		ack, err := harness.client.PublishAckWithin(testwait.Context(t), item)
 		if err != nil {
 			t.Fatalf("publish %s to %s: %v", item.EventID, subject, err)
 		}
 		seq = ack.Sequence
-	} else {
+	default:
 		ack, err := harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item))
 		if err != nil {
 			t.Fatalf("store %s on %s: %v", item.EventID, subject, err)
@@ -401,8 +410,8 @@ func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, h
 	// how long a delivery's work takes: every redelivery a row reads is one its handler asks for by
 	// NAK, or one the row asks for itself (ackWatch.redeliverNow). An hour is past every guard that
 	// runs these rows, today the 1800 s deadline of the race targets that run the package's untagged
-	// tests, //packages/envoy/cmd/listener:listener_test and its part listener_group1_test
-	// (BUILD.bazel); a guard raised to reach the value moves the value.
+	// tests, //packages/envoy/cmd/listener:listener_test and its parts listener_group1_test to
+	// listener_group4_test (BUILD.bazel); a guard raised to reach the value moves the value.
 	config := natsgo.ConsumerConfig{Durable: consumer, DeliverSubject: inbox}
 	applyListenerConsumerPolicy(&config, []string{subject})
 	config.AckWait = time.Hour
@@ -639,6 +648,10 @@ func TestUnplaceableDeferralsStopAtTheirCap(t *testing.T) {
 		if len(reports) != 1 || reports[0].Level != "INFO" || reports[0].SessionID != target || reports[0].EventID != run.item.EventID || reports[0].Topic != run.item.Topic {
 			t.Fatalf("want one INFO wake line naming %s, event %s and topic %s, got %+v:\n%s", target, run.item.EventID, run.item.Topic, reports, logs)
 		}
+		refused := linesIn(logs, agentWaitUnheldLine, map[string]any{"session_id": target, "event_id": run.item.EventID, "reason": "deferral_cap", "level": "WARN"})
+		if len(refused) != 1 {
+			t.Fatalf("want one WARN %q naming %s, event %s and the cap, got %v:\n%s", agentWaitUnheldLine, target, run.item.EventID, refused, logs)
+		}
 		if got := held.size(); got != unplaceableDeferralCap {
 			t.Fatalf("the set holds %d slots after the report, want the %d it started with - a message that did not wait takes no slot", got, unplaceableDeferralCap)
 		}
@@ -672,6 +685,9 @@ func TestUnplaceableDeferralsStopAtTheirCap(t *testing.T) {
 		logs := harness.logs.String()
 		if got := len(deliveryRecords(t, logs, "listener agent wake reported")); got != 0 {
 			t.Fatalf("%d wake lines one slot under the cap, want none - the message waits:\n%s", got, logs)
+		}
+		if refused := linesIn(logs, agentWaitUnheldLine, nil); len(refused) != 0 {
+			t.Fatalf("one slot under the cap the listener wrote %v, want no cap refusal - the message waits:\n%s", refused, logs)
 		}
 		if got := counterValue(t, metricsBody(t, harness), deliveredSeries("wake_reported")); got != -1 {
 			t.Fatalf("%s = %d while the message waits, want no series at all", deliveredSeries("wake_reported"), got)

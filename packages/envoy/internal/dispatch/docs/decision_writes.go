@@ -493,25 +493,30 @@ func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBl
 	if restore.work.Shape == graphcensus.RestoreMoves || source == nil {
 		source = restore.moved
 	}
+	typ, err := restoredBlockType(restore.row.ID, source, restore.indexed)
+	if err != nil {
+		return nil, err
+	}
 	if source != nil {
 		content, _ := pmdoc.TypedContent(source)
 		// A block whose bytes the parse refuses, or that asks other words than the row's, is
 		// built from the row below instead.
-		if block, asks, err := askBlockFrom(attrs, content, readings, decided); err == nil && asks {
+		if block, asks, err := askBlockFrom(typ, attrs, content, readings, decided); err == nil && asks {
 			return kept(block), nil
 		}
 	}
+	// The row is the block's plain reading, so its backticks are text (lineWriter).
 	budget := pmdoc.NewWriteBudget()
-	content, err := questionBlocks(normalizeAskQuestion(decided.Question), budget)
+	content, err := questionBlocks(normalizeAskQuestion(decided.Question), budget, inlineWithHardBreaks)
 	if err != nil {
 		return nil, fmt.Errorf("write the question of ask %s: %w", restore.row.ID, err)
 	}
-	if list, err := editedOptionList(nil, normalizeAskOptions(decided.Options), budget); err != nil {
+	if list, err := editedOptionList(nil, normalizeAskOptions(decided.Options), budget, inlineWithHardBreaks); err != nil {
 		return nil, fmt.Errorf("write the options of ask %s: %w", restore.row.ID, err)
 	} else if list != nil {
 		content = append(content, list)
 	}
-	block, asks, err := askBlockFrom(attrs, content, readings, decided)
+	block, asks, err := askBlockFrom(typ, attrs, content, readings, decided)
 	if err != nil {
 		return nil, fmt.Errorf("write the block of ask %s: %w", restore.row.ID, err)
 	}
@@ -521,15 +526,39 @@ func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBl
 	return kept(block), nil
 }
 
-// askBlockFrom is the ask block of attrs holding content and then readings, as the document's own
+// restoredBlockType is the type the restore writes the block of ask with: the type of source, the
+// block the restore moves or the spec last held, else indexed, the type the block index holds for
+// the block it moves from (an agent's drop of the block from the decisions document's room, which
+// no settlement has versioned, leaves the index holding it and the room's tree not), so that a type
+// the installed manifest makes wait other than ask stays a working question through the spec's
+// later settlements, which collect only the blocks of a waiting type. A block the restore builds
+// from its row alone with neither has no type of its own, and the manifest names no canonical
+// waiting type, so it is an ask block while ask waits; otherwise its type is unresolved, and the
+// error leaves the issue's restore unapplied.
+//
+// kept for one release: decisions-step
+func restoredBlockType(ask string, source *pmdoc.Node, indexed string) (string, error) {
+	if source != nil {
+		return source.Type, nil
+	}
+	if indexed != "" {
+		return indexed, nil
+	}
+	if !pmdoc.TypeWaitsOnPerson("ask") {
+		return "", fmt.Errorf("the restore of ask %s holds no block of it to take its type from, and ask, the type a block built from its row alone takes, does not wait on a person under the installed manifest: the type of its block is unresolved", ask)
+	}
+	return "ask", nil
+}
+
+// askBlockFrom is the block of typ, attrs holding content and then readings, as the document's own
 // markdown pipeline makes it (parsedTypedBlock), and whether it asks what decided does
 // (askBlock.asks).
 //
 // kept for one release: decisions-step
-func askBlockFrom(attrs pmdoc.Attrs, content, readings []*pmdoc.Node, decided model.AskEditPrevious) (*pmdoc.Node, bool, error) {
+func askBlockFrom(typ string, attrs pmdoc.Attrs, content, readings []*pmdoc.Node, decided model.AskEditPrevious) (*pmdoc.Node, bool, error) {
 	children := append(slices.Clone(content), readings...)
 	attrs.Block = maps.Clone(attrs.Block)
-	block, err := parsedTypedBlock(&pmdoc.Node{Type: "ask", Attrs: attrs, Children: children}, "ask")
+	block, err := parsedTypedBlock(&pmdoc.Node{Type: typ, Attrs: attrs, Children: children})
 	if err != nil {
 		return nil, false, err
 	}
@@ -698,13 +727,15 @@ func (r *issueRestore) blockPointer(address string) (string, bool) {
 // (withoutStoredAskAttributes, R10): no ask's state stands behind them, and the settlement after
 // the write opens its ask and writes that state. No row holds its question to build it from, and
 // none names it to rebind.
+// It keeps the type of the block it moves, so that a waiting type other than ask stays a working
+// question (restoredBlockType).
 //
 // kept for one release: decisions-step
 func (r *issueRestore) movedBlockOf(ctx context.Context, restore *restoredBlock) (*pmdoc.Node, error) {
 	attrs := restore.moved.Attrs
 	attrs.Block = maps.Clone(attrs.Block)
 	attrs.BlockID = pmdoc.Some(restore.id)
-	node := &pmdoc.Node{Type: "ask", Attrs: attrs, Children: restore.moved.Children}
+	node := &pmdoc.Node{Type: restore.moved.Type, Attrs: attrs, Children: restore.moved.Children}
 	if held := shapedPointersOf(restore.moved); len(held) > 0 {
 		pointers, err := r.movedPointers(ctx, held)
 		if err != nil {
@@ -750,7 +781,7 @@ func (r *issueRestore) movedBlockOf(ctx context.Context, restore *restoredBlock)
 //
 // kept for one release: decisions-step
 func movedAskBlock(node *pmdoc.Node, restore *restoredBlock) (*pmdoc.Node, error) {
-	block, err := parsedTypedBlock(node, "ask")
+	block, err := parsedTypedBlock(node)
 	if err != nil {
 		return nil, fmt.Errorf("write the ask block %s of the decisions document, which no row names, into the spec: %w", restore.work.BlockID, err)
 	}

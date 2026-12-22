@@ -13,10 +13,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // seedActor is who the seed writes every row as, and shapeActor its JSON.
@@ -32,8 +34,9 @@ const shapeActor = `{"kind":"user","id":"shape-seed"}`
 // shaped records which issue keys have their own shape, unlike bare artifact owners;
 // placeholders the last number of each kind of placeholder the facts take (placeholder);
 // architectures each project's architecture source and snapshot (architecture); cites what each
-// item that cites a shape's issue holds (citingItems); and bare, the control of the copy of R7,
-// writes the filler's links as bare refs rows (writeBareFiller).
+// item that cites a shape's issue holds (citingItems); bare, the control of the copy of R7,
+// writes the filler's links as bare refs rows (writeBareFiller); and form is the database's
+// version form (versions.ReadForm), through which the block index reads a document's versions.
 type seeder struct {
 	database      *store.Store
 	fileStore     files.Store
@@ -47,6 +50,7 @@ type seeder struct {
 	architectures map[string][2]int64
 	cites         citing
 	bare          bool
+	form          versions.Form
 }
 
 // written is what the seed wrote, which the report counts. Primaries counts the primary documents
@@ -107,6 +111,11 @@ type seedClaim struct {
 // own, its other issues numbered after every issue the file names in their project, and last the
 // filler of the copy of R7, whose sources share hosts (writeFiller).
 func (s *seeder) seed(ctx context.Context, shapes []Shape) error {
+	form, err := versions.ReadForm(ctx, s.database.Pool)
+	if err != nil {
+		return err
+	}
+	s.form = form
 	if err := s.writeNamed(ctx, shapes); err != nil {
 		return err
 	}
@@ -421,6 +430,22 @@ func (s *seeder) writeIssues(ctx context.Context, tx pgx.Tx, issues []seedIssue)
 		keys, projects, numbers, titles, parents, statuses, priorities, repos, assignees, closed, labels, createdBy, created,
 		claims, claimed, routes, done, total, versions); err != nil {
 		return fmt.Errorf("create %d issues: %w", len(keys), err)
+	}
+	// A build that stamps task counts recounts at its boot every count without its stamp
+	// (docs.TaskProgressDrift), from the seeded primary document, which holds none of the task items
+	// production's holds; so each seeded count is stamped as production's own is, where the
+	// database has the stamps.
+	var stamps bool
+	if err := tx.QueryRow(ctx, `select pg_catalog.to_regclass('public.issue_task_progress_rules') is not null`).Scan(&stamps); err != nil {
+		return fmt.Errorf("find the task count stamps: %w", err)
+	}
+	if stamps {
+		if _, err := tx.Exec(ctx, `
+			insert into issue_task_progress_rules (issue_key, counted_version, rule)
+			select k, tv, $3 from unnest($1::text[], $2::int[]) as i(k, tv) where tv is not null`,
+			keys, versions, docs.TaskProgressRule); err != nil {
+			return fmt.Errorf("stamp the task counts of %d issues: %w", len(keys), err)
+		}
 	}
 	notify := s.broker.Notify(model.Event{Type: "issue.created", Actor: seedActor})
 	if _, err := tx.Exec(ctx, `

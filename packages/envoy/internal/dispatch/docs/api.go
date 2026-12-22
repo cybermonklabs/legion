@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // API is the live document operation surface used by Dispatch's HTTP handlers.
@@ -28,7 +29,9 @@ type API interface {
 	SeedStoredVersionForTest(ctx context.Context, artifactID, markdown string, tree []byte, progress SeedTaskProgress) (model.Version, error)
 	Text(ctx context.Context, artifactID string) (string, error)
 	TextWithToken(ctx context.Context, artifactID string) (string, string, error)
+	TextWithSchemaVersion(ctx context.Context, artifactID string) (versions.Stored, error)
 	Blocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error)
+	BlocksOfEach(ctx context.Context, artifactIDs []string) ([][]model.ArtifactBlock, error)
 	TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error)
 	TextWithTokenAndBlocks(ctx context.Context, artifactID string) (string, string, []model.ArtifactBlock, error)
 	BlockPath(ctx context.Context, artifactID, blockID string) (model.BlockPath, error)
@@ -55,7 +58,7 @@ type API interface {
 	KeptText(ctx context.Context, artifactID string, withBlocks bool) (AskedText, error)
 	// kept for one release: stored-ask-state
 	KeptTexts(ctx context.Context, artifactIDs []string, withBlocks bool) ([]AskedText, error)
-	VersionAskedText(ctx context.Context, artifactID, markdown string, withBlocks, kept bool) (AskedText, error)
+	VersionAskedText(ctx context.Context, artifactID string, stored versions.Stored, withBlocks, kept bool) (AskedText, error)
 	ScheduleSettlement(artifactID string)
 	SettleCopiesOf(ctx context.Context, ask model.Ask) error
 	MarkQuote(ctx context.Context, artifactID string, mark MarkSpec, quote string, occurrence *int) (Anchored, error)

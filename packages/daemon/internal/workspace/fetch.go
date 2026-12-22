@@ -32,22 +32,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
-// isolatedGitConfig is the configuration Fetch's git reads besides its own and its command line's
-// (isolatedGit): none. Not the system's, not the image user's; and git's `-c`,
-// GIT_CONFIG_PARAMETERS, no process provisioning starts inherits (config.go).
+// Fetch does not use user or system Git configuration for network transfers.
 var isolatedGitConfig = []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
 
-// isolatedGit is the reusable git command prefix that adds packWindowConfig as `-c` pairs. Cache
-// fetches, issue-clone fills, and the helpers that read or tend either repository use it. That git
-// reads no system file (isolatedGitConfig), so the worker image's /etc/gitconfig does not reach it,
-// its runner removes the role environment's pairs (execRunner.Run), and the repository cache's own
-// configuration may hold none of the four (cacheConfigKeys). The runner's own pins
-// (pinnedGitConfig) reach it too, but they reach every command any NewRunner starts, the daemon's
-// host runners among them, so the four go on this command line instead. git exports the pairs to
-// every git it starts in turn, the index-pack of a clone or a fetch among them. They come before
-// everything a caller adds, and git takes the last value of a key, so a caller's own `-c` of one of
-// them wins: the repository cache's repack keeps repackMemory's. Its capacity is its length, so an
-// append to it copies rather than writing past the shared prefix.
+// These pack limits must reach the Git subprocesses of a transfer even when the worker image's
+// system configuration is disabled. A caller's later -c flags can override them.
 var isolatedGit = func() []string {
 	argv := []string{"git"}
 	for _, pair := range packWindowConfig {
@@ -616,20 +605,28 @@ var cacheClient = &http.Client{Transport: &http.Transport{Proxy: nil, ForceAttem
 // CachePoll is how long Fetch waits between two asks of a repository cache that is not ready.
 const CachePoll = 10 * time.Second
 
+// CacheStartTimeout is the share of CacheWaitTimeout a repository cache's pod has to be scheduled
+// and its volume bound before its first fill begins.
+const CacheStartTimeout = 10 * time.Minute
+
 // CacheWaitTimeout bounds Fetch's wait on a repository cache that is not ready: the cache's own
-// first fill, which may take up to CacheFetchTimeout, and 10 minutes for its pod to be scheduled
-// and its volume bound. A pod launched while a large repository's first fill runs waits it out
-// rather than failing its fetch, which the daemon would count as one of its claim's launch
+// first fill, which may take up to CacheFetchTimeout, and CacheStartTimeout for its pod to be
+// scheduled and its volume bound. A pod launched while a large repository's first fill runs waits
+// it out rather than failing its fetch, which the daemon would count as one of its claim's launch
 // failures (launch_failure_limit, 3 by default), so a first fill that finishes within
 // CacheFetchTimeout never ends a claim failed. The cost is that a waiting pod holds its node
 // reservation, and its launch the issue's lifecycle lane, for up to the whole wait. That happens
-// while a first fill runs, and also whenever the cache never becomes ready: a cache in a crash
-// loop (a refused token, GitHub down), one whose pod cannot be scheduled or whose volume does not
-// bind, or a first fill that runs past CacheFetchTimeout and starts again from nothing. Nothing
-// cuts the wait short then (the daemon describes the cache only once the fetch has failed), so
-// each launch spends 130 minutes rather than 40 before its fetch fails, and a claim takes about
-// three times as long to reach its launch_failure_limit.
-const CacheWaitTimeout = CacheFetchTimeout + 10*time.Minute
+// while a first fill runs, and also whenever the cache never becomes ready. The daemon's wait for
+// the pod's launcher (sandbox's awaitRoleLauncher) ends sooner where the pod's disk is new, so its
+// fill can only come from the cache, and the cache has not been ready at any moment of the fill's
+// attempt: once it sees the cache's container failing (a crash loop, on a repository whose object
+// format the cache cannot fetch, say) or its pod failed, or the cache still starting past
+// CacheStartTimeout (its pod not scheduled, or its volume not bound), it gives the pod no more time
+// and gives up at worker_boot_timeout_seconds. Nothing cuts the wait short for a first fill that
+// runs past CacheFetchTimeout and starts again from nothing, so each such launch spends 130 minutes
+// rather than 40 before its fetch fails, and a claim takes about three times as long to reach its
+// launch_failure_limit.
+const CacheWaitTimeout = CacheFetchTimeout + CacheStartTimeout
 
 // FetchBudget is the issue-pod fill's clocked budget: CacheWaitTimeout for a narrowed cache to
 // become ready, then BucketFetchTimeout for the attempt on the cache's bucket (its /packs, its
@@ -803,7 +800,7 @@ func unpackCacheInto(ctx context.Context, run Runner, request CacheStream, gitDi
 // not hash the objects again; the cache pod's volume; and whoever answers at the cache's address,
 // since the bearer token proves the pod to the cache and nothing proves the cache to the pod. The
 // daemon checks the cache's Service is the cache's own before it tells a pod the address, once
-// (docs/kubernetes.md "The repository cache"). A pack and an index from the bucket are the cache's
+// (docs/kubernetes/the-repository-cache.md "The repository cache"). A pack and an index from the bucket are the cache's
 // files too, each held to the SHA-256 the cache sent over that same channel before it reaches here
 // (downloadObject), so the bucket adds no writer to that list. Rehashing in every pod caught a fault
 // in any of those; it costs minutes of CPU per gigabyte in every pod instead — on one deployment's

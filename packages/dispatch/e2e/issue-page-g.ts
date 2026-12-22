@@ -13,6 +13,7 @@ import {
   GLYPH_TOKENS,
   NODE_TYPE_NAMES,
   type NodeType,
+  type Preset,
 } from "../web/src/features/issue-page/page-words";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "../web/src/features/issue-page/tree-focus";
 import { buildDispatchReference } from "../web/src/features/refs/routes";
@@ -32,7 +33,9 @@ import {
   recordCheckResult,
   userHeaders,
 } from "./api";
+import { printFocusLog } from "./focus-log";
 import { withIssuePage } from "./issue-page-option";
+import { threadsView } from "./issue-page-threads";
 import type { Box } from "./layout";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { asUser } from "./users";
@@ -129,6 +132,26 @@ export async function openIssue(page: Page, key: string): Promise<void> {
 export async function expectIssuePageDrawn(page: Page): Promise<void> {
   await expect(issuePage(page), "the page draws no [data-issue-page] root").toHaveCount(1);
   await expect(tree(page), 'the page draws no role="tree" named "Issue tree"').toHaveCount(1);
+}
+
+/** Fails unless `preset`'s view has drawn its own content, which a load's absence check reads
+ *  after: a view's part can load and read after the page's own column, so a check made on the
+ *  column alone can read the page before the view has read or drawn anything. Conversation's is
+ *  its tree; Dashboard's is the count of what waits, which it draws only once the reads its items
+ *  come from have answered; Threads' is its region (`threadsView`); each filter view's is its body
+ *  (`[data-<view>-body]`), which its part draws as it fills its slot. */
+export async function expectViewDrawn(page: Page, preset: Preset): Promise<void> {
+  if (preset === "conversation") {
+    await expectIssuePageDrawn(page);
+    return;
+  }
+  const own =
+    preset === "dashboard"
+      ? issuePage(page).locator("[data-dashboard]").getByTestId("dashboard-waiting-count")
+      : preset === "threads"
+        ? threadsView(page)
+        : issuePage(page).locator(`[data-${preset}-body]`);
+  await expect(own, `the ${preset} view drew nothing of its own`).toBeVisible();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -251,6 +274,7 @@ export async function expectViewTookFocus(page: Page): Promise<void> {
  * or a press that opens a view, for the view's take (`expectViewTookFocus`).
  */
 export async function focusThePage(page: Page): Promise<void> {
+  // The page places a focus it has decided on within two frames, so this one read is settled.
   const holder = await page.evaluate(async () => {
     const twoFrames = () => {
       const frames = Promise.withResolvers<void>();
@@ -270,6 +294,7 @@ export async function focusThePage(page: Page): Promise<void> {
       .slice(0, 60);
     return `${active.tagName.toLowerCase()}${role === null ? "" : ` role="${role}"`} "${words}"`;
   });
+  if (holder !== null) await printFocusLog(page, holder);
   expect(holder, `the focus left for the page itself, and ${holder} took it back`).toBeNull();
 }
 

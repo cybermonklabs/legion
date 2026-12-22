@@ -33,9 +33,10 @@ import (
 // include=referenced_by_count, which takes no form. The checks here read each form beside a read
 // on the same state that answers the rest of the issue alike, through a pool that records every
 // statement each request sends (issueReadTracer), and hold both what the answer carries and what
-// the read sent: the stored read in batch 1 in the live statement's place, and the issue's own live
-// count statement only where a read that answers the live count on a miss finds no stored count,
-// in batch 2, which the open asks' own count statement beside it is told from by its text.
+// the read sent: the stored read in batch 1 in the live statement's place, as a column of a
+// statement the read sends anyway, and the issue's own live count statement only where a read that
+// answers the live count on a miss finds no stored count, in batch 2, which the open asks' own
+// count statement beside it is told from by its text.
 
 // issueReadStatementsKey is the context key of the statements one traced request sent.
 type issueReadStatementsKey struct{}
@@ -159,8 +160,7 @@ func TestTheIssueReadTraceEndsABatchBeforeAStandaloneQuery(t *testing.T) {
 }
 
 // backlinkCountText is the text of the live statement of a node kind's backlink count of one id,
-// as a read queues it (refs.QueueBacklinkCounts): the issue's own, with no exclusion, and an open
-// ask's, with refs.AskBacklinkExclusions, which the issue read's second batch sends beside it.
+// as a read queues it (refs.QueueBacklinkCounts).
 func backlinkCountText(t *testing.T, toKind string, excluded []string) string {
 	t.Helper()
 	batch := &pgx.Batch{}
@@ -173,10 +173,19 @@ func backlinkCountText(t *testing.T, toKind string, excluded []string) string {
 	return batch.QueuedQueries[0].SQL
 }
 
-// storedReadText is the text of the stored read of an issue's count (refs, backlink_store.go).
-func storedReadText() string {
-	statement, _ := refs.StoredBacklinkCountStatement("ACME-1", "definition", model.Actor{})
-	return statement
+// askCountText is the text of the one read of an open ask's count, its kept count or its live one
+// (refs.QueueAskBacklinkCounts), for one ask, which the issue read's second batch sends beside the
+// issue's own count.
+func askCountText(t *testing.T) string {
+	t.Helper()
+	batch := &pgx.Batch{}
+	if err := refs.QueueAskBacklinkCounts(context.Background(), batch, model.Actor{}, []string{"00000000-0000-0000-0000-000000000001"}, map[string]int{}); err != nil {
+		t.Fatalf("queue the ask's count: %v", err)
+	}
+	if len(batch.QueuedQueries) != 1 {
+		t.Fatalf("the ask's count queued %d statements, want one", len(batch.QueuedQueries))
+	}
+	return batch.QueuedQueries[0].SQL
 }
 
 // countTrace is what one read must have sent of the issue's backlink count: the stored read, in
@@ -189,52 +198,57 @@ type countTrace struct {
 }
 
 // requireCountTrace holds what a read sent (sent) to want: each statement in the batch want names
-// and in no other, and none of them anywhere else.
+// and in no other, and none of them anywhere else. The stored read is the statement that reads the
+// stored counts (storedReadStatement), whatever else that statement reads.
 func requireCountTrace(t *testing.T, what string, sent *issueReadStatements, want countTrace) {
 	t.Helper()
-	issue, ask, stored := backlinkCountText(t, "issue", nil), backlinkCountText(t, "ask", refs.AskBacklinkExclusions), storedReadText()
+	issue, ask := backlinkCountText(t, "issue", nil), askCountText(t)
 	if issue == ask {
 		t.Fatalf("the issue's count and an ask's are one text, so a trace cannot tell them apart:\n%s", issue)
 	}
 	batches := sent.batches()
-	in := func(statement string) []int {
+	in := func(sends func(string) bool) []int {
 		var found []int
 		for index, batch := range batches {
-			for _, sent := range batch {
-				if sent == statement {
+			for _, statement := range batch {
+				if sends(statement) {
 					found = append(found, index+1)
 				}
 			}
 		}
 		return found
 	}
-	outside := func(statement string) int {
+	outside := func(sends func(string) bool) int {
 		count := 0
-		for _, sent := range sent.all() {
-			if sent == statement {
+		for _, statement := range sent.all() {
+			if sends(statement) {
 				count++
 			}
 		}
 		for _, batch := range batches {
-			for _, sent := range batch {
-				if sent == statement {
+			for _, statement := range batch {
+				if sends(statement) {
 					count--
 				}
 			}
 		}
 		return count
 	}
+	is := func(text string) func(string) bool {
+		return func(statement string) bool { return statement == text }
+	}
 	for _, check := range []struct {
-		name, statement string
-		want            []int
+		name  string
+		sends func(string) bool
+		want  []int
 	}{
-		{"the stored read", stored, map[bool][]int{true: {1}}[want.stored]},
-		{"the issue's own live count statement", issue, map[int][]int{1: {1}, 2: {2}}[want.live]},
-		{"the open asks' count statement", ask, map[bool][]int{true: {2}}[want.asks]},
+		{"the stored read", storedReadStatement.MatchString, map[bool][]int{true: {1}}[want.stored]},
+		{"the issue's own live count statement", is(issue), map[int][]int{1: {1}, 2: {2}}[want.live]},
+		{"the open asks' count statement", is(ask), map[bool][]int{true: {2}}[want.asks]},
 	} {
-		if got := in(check.statement); !slices.Equal(got, check.want) || outside(check.statement) != 0 {
+		if got := in(check.sends); !slices.Equal(got, check.want) || outside(check.sends) != 0 {
 			t.Errorf("%s sent %s in batches %v and %d times on its own, want it in batches %v alone; it sent %d batches:\n%s",
-				what, check.name, got, outside(check.statement), check.want, len(batches), statementLines(sent))
+				what, check.name, got, outside(check.sends), check.want, len(batches), statementLines(sent))
 		}
 	}
 }
@@ -536,14 +550,14 @@ func (r *backlinkFormRig) changedBlockRefListed(t *testing.T, marker string) str
 // (changedBlockRefListed) and one that changes the type of a column the count reads, both of
 // which the definition's fingerprint reads, and two that change nothing the count reads.
 const (
-	// countedColumnTypeMigration retypes graph_nodes.attributes to a domain over jsonb, so every
+	// countedColumnTypeMigration retypes block_refs.artifact_id to a domain over uuid, so every
 	// read and write of it works as before. Postgres refuses to change the type of a column that a
 	// trigger's WHEN clause or column list or a view names (SQLSTATE 0A000); of the columns the
-	// count reads, attributes is the one none names that no foreign key ties to another column's
-	// type.
+	// count reads, artifact_id is one none names, since the marking triggers of the ask's kept
+	// count name graph_nodes' columns in their WHEN clauses.
 	countedColumnTypeMigration = `
-		create domain public.graph_node_attributes as jsonb;
-		alter table public.graph_nodes alter column attributes type public.graph_node_attributes`
+		create domain public.block_ref_artifact as uuid;
+		alter table public.block_refs alter column artifact_id type public.block_ref_artifact`
 	unrelatedTableMigration = `create table public.backlink_unrelated (id int primary key)`
 	unreadColumnMigration   = `alter table public.issues add column backlink_unread text`
 )
@@ -811,6 +825,67 @@ func TestTheNewFormMissSendsNoIssueCountStatement(t *testing.T) {
 		rig := newBacklinkFormRig(t, false)
 		rig.requireForm(t, rig.cited, "stored", "alice", nil, countTrace{asks: true})
 	})
+}
+
+// A read that answers the stored count sends no statement of its own for it. In each form that
+// reads the stored count, with no form, today's page's, the new page's and /api/v2's
+// include=referenced_by_count, a read of an issue whose count is stored sends as many statements,
+// in as many batches, as the same read with no count: the form none, or /api/v2 without the
+// member. It holds an issue whose read takes a second batch (cited) and one whose read takes none
+// (bare), and the new page's form over an issue with no stored count (late), which sends no live
+// statement either. Each target is read once before the reads compared, so a statement a
+// connection sends only the first time it meets a type counts in neither.
+func TestAReadOfAStoredCountSendsNoStatementForIt(t *testing.T) {
+	t.Parallel()
+	rig := newBacklinkFormRig(t, true)
+	rig.settle(t)
+	late := rig.issue(t, map[string]any{"title": "Made after the worker settled"})
+	stored := map[string]*int{}
+	for _, issue := range []string{rig.cited, rig.bare} {
+		read := rig.stored(t, issue)
+		if q := rig.q(t, issue); !read.Stored || read.Count != q {
+			t.Fatalf("%s's stored read answers %+v and its Q(NULL) is %d, want that count stored", issue, read, q)
+		}
+		stored[issue] = &read.Count
+	}
+	if read := rig.stored(t, late); read.Stored {
+		t.Fatalf("%s has the stored count %d, want none", late, read.Count)
+	}
+	type comparison struct {
+		name, target, without string
+		want                  *int
+	}
+	var rows []comparison
+	for _, issue := range []string{rig.cited, rig.bare} {
+		v1, v2 := "/api/v1/issues/"+issue, "/api/v2/issues/"+issue
+		rows = append(rows,
+			comparison{"no-form-" + issue, v1, withCountForm(v1, "none"), stored[issue]},
+			comparison{"stored-or-live-" + issue, withCountForm(v1, "stored_or_live"), withCountForm(v1, "none"), stored[issue]},
+			comparison{"stored-" + issue, withCountForm(v1, "stored"), withCountForm(v1, "none"), stored[issue]},
+			comparison{"v2-count-" + issue, v2 + "?include=referenced_by_count", v2, stored[issue]},
+		)
+	}
+	lateV1 := "/api/v1/issues/" + late
+	rows = append(rows, comparison{"stored-miss-" + late, withCountForm(lateV1, "stored"), withCountForm(lateV1, "none"), nil})
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			read := func(target string) (*httptest.ResponseRecorder, *issueReadStatements) {
+				t.Helper()
+				rig.read(t, target, "alice")
+				return rig.read(t, target, "alice")
+			}
+			answered, sent := read(row.target)
+			other, otherSent := read(row.without)
+			requireAnswerButCount(t, "GET "+row.target, answered, other, "GET "+row.without, row.want)
+			if got, want := len(sent.all()), len(otherSent.all()); got != want {
+				t.Errorf("GET %s sent %d statements and GET %s, which reads no count, %d: want as many\n%s\nwhere the read with no count sent\n%s",
+					row.target, got, row.without, want, statementLines(sent), statementLines(otherSent))
+			}
+			if got, want := len(sent.batches()), len(otherSent.batches()); got != want {
+				t.Errorf("GET %s sent %d batches and GET %s, which reads no count, %d: want as many", row.target, got, row.without, want)
+			}
+		})
+	}
 }
 
 // Without a stored count, today's page's form answers the read with no form byte for byte,

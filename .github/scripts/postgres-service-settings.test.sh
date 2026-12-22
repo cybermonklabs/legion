@@ -88,7 +88,7 @@ case $1 in
       setting=${2#show }
       case $setting in
         fsync | full_page_writes | synchronous_commit) value=off ;;
-        max_connections) value=1071 ;;
+        max_connections) value=1255 ;;
         max_prepared_transactions) value=10 ;;
         pg_textsearch.compress_segments) value=off ;;
         shared_memory_size) value=171MB ;;
@@ -149,13 +149,13 @@ run_script() {
 # run [VAR=value ...] -- <arguments>: run_script with the script beside this file.
 run() { run_script "$script" "$@"; }
 
-all="fsync=off full_page_writes=off synchronous_commit=off max_connections=1071 max_prepared_transactions=10 pg_textsearch.compress_segments=off shm_size=1073741824"
+all="fsync=off full_page_writes=off synchronous_commit=off max_connections=1255 max_prepared_transactions=10 pg_textsearch.compress_segments=off shm_size=1073741824"
 
 echo "case: --command prints the server's command line"
 run -- --command
 check "exits 0" "$(is "$status" 0)"
 check "prints postgres and one -c per setting, in the read-back's order" \
-  "$(is "$out" "postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1071 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off")"
+  "$(is "$out" "postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1255 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off")"
 check "asks docker nothing" "$(is "$calls" "")"
 
 echo "case: a server on every setting, with a 1 GiB /dev/shm"
@@ -203,7 +203,7 @@ check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
 echo "case: a server off two settings, as a service with no command: line runs"
 run FAKE_PG_VALUES="max_connections=100 max_prepared_transactions=0" -- c0ffee db
 check "exits 1" "$(is "$status" 1)"
-check "names the first" "$(contains "$out" '^::error::the Postgres service db reports max_connections=100, not 1071$')"
+check "names the first" "$(contains "$out" '^::error::the Postgres service db reports max_connections=100, not 1255$')"
 check "names the second" "$(contains "$out" '^::error::the Postgres service db reports max_prepared_transactions=0, not 10$')"
 check "and no value that is as asked" "$(is "$(grep -c '::error::' <<<"$out")" 2)"
 
@@ -310,7 +310,7 @@ source_repo=$work/source
 copy_in_source=$source_repo/.github/scripts/postgres-service-settings.sh
 mkdir -p "$source_repo/.github/scripts"
 fixture_git init -q "$source_repo"
-cp "$script" "$copy_in_source"
+cp "$script" "$copy_in_source" && chmod u+w "$copy_in_source" || exit 1
 fixture_git -C "$source_repo" add .github/scripts/postgres-service-settings.sh
 fixture_git -C "$source_repo" commit -q -m A
 rev_a=$(fixture_git -C "$source_repo" rev-parse HEAD)
@@ -415,7 +415,12 @@ listed="postgres: the settings list of cybermonklabs/legion"
 defined="the workflow revision that defined the service"
 
 echo "case: a server started on main's list (A), beside a checkout of a branch (B) whose list adds a setting, with A named"
-at checkout "TMPDIR=$scratch_home" WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_a" -- c0ffee postgres
+# The trace checks below read each record by the time and source line it starts with, which a
+# GIT_TRACE_BARE in the harness's environment would drop.
+unset GIT_TRACE_BARE
+: > "$work/git-trace"
+at checkout "TMPDIR=$scratch_home" "GIT_TRACE=$work/git-trace" WORKFLOW_REPOSITORY=cybermonklabs/legion \
+  WORKFLOW_SHA="$rev_a" -- c0ffee postgres
 check "exits 0" "$(is "$status" 0)"
 check "names A's list, beside B, and reads A's five settings back" \
   "$(is "$out" "$listed@$rev_a, $defined, beside the checked-out commit $rev_b"$'\n'"$read_back_a")"
@@ -424,6 +429,22 @@ check "asks the server nothing of log_error_verbosity" \
 check "it reads A through a scratch repository of its own: the checkout still lacks A" \
   "$(is "$(holds checkout "$rev_a")" false)"
 check "and deletes that repository: its TMPDIR is empty" "$(is "$(ls -A "$scratch_home")" "")"
+# A fetch can start git's automatic maintenance in the background. If it creates an entry after
+# the EXIT trap's rm lists its parent, rm can fail and replace the run's exit code under errexit.
+# GIT_TRACE writes each command git starts to the file, each record starting a line with its time
+# and source line. A path argument holding a newline and then a whole launch record would read as
+# a launch and fail this check; it cannot hide a real one.
+trace=$(cat "$work/git-trace")
+trace_record='^[^[:space:]]\{1,\}[[:space:]][^[:space:]]\{1,\}[[:space:]]*trace: '
+check "the trace holds the scratch repository's fetch of A, so it saw the run's git" \
+  "$(contains "$trace" "${trace_record}built-in: git fetch --quiet --depth=1 --no-tags --filter=blob:none origin $rev_a\$")"
+maintenance_launch="${trace_record}run_command: git maintenance run --auto\([[:space:]]\|\$\)"
+check "a fetch path containing git maintenance is not a maintenance launch" \
+  "$(is "$(contains '0 run-command.c:1 trace: run_command: git fetch /tmp/git maintenance/repo' "$maintenance_launch")" false)"
+check "a maintenance launch is recognized" \
+  "$(contains '0 run-command.c:1 trace: run_command: git maintenance run --auto --quiet --detach' "$maintenance_launch")"
+check "and neither it nor git show's fetch of the file starts git maintenance, which would outlive the run" \
+  "$(is "$(contains "$trace" "$maintenance_launch")" false)"
 check "leaves the checkout at B" "$(is "$(fixture_git -C "$work/checkout" rev-parse HEAD)" "$rev_b")"
 check "and shallow, one commit deep" \
   "$(is "$(fixture_git -C "$work/checkout" rev-parse --is-shallow-repository):$(fixture_git -C "$work/checkout" rev-list --count HEAD)" true:1)"
@@ -448,7 +469,7 @@ at checkout FAKE_PG_VALUES=max_connections=100 WORKFLOW_REPOSITORY=cybermonklabs
   c0ffee postgres
 check "exits 1" "$(is "$status" 1)"
 check "names the setting, what it read and what A's list wants" \
-  "$(contains "$out" '^::error::the Postgres service postgres reports max_connections=100, not 1071$')"
+  "$(contains "$out" '^::error::the Postgres service postgres reports max_connections=100, not 1255$')"
 check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
 
 echo "case: a revision that is the checkout's own commit (B), with no server to fetch from"

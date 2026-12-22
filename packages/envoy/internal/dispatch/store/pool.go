@@ -76,6 +76,12 @@ type Pool struct {
 	compaction   *pgxpool.Pool
 	textTrees    *pgxpool.Pool
 	horizon      *pgxpool.Pool
+	// ensuredTextTreeVersions is the display-tree versions this database is known to have a
+	// partition of text_trees for (InsertTextTrees), made on first use and guarded by mu
+	// (textTreeVersions), so every way of building a Pool - Open, NewPool, a literal - has one. The
+	// pool TextTrees wraps shares it, so it is one set per database a process opens, not one per
+	// wrapper.
+	ensuredTextTreeVersions *ensuredVersions
 	// sizes is what Sizes answers.
 	sizes PoolSizes
 	// closed refuses every separate pool but the health probe's from the moment Close begins
@@ -88,6 +94,16 @@ type Pool struct {
 // NewPool wraps an open pgx pool, whose separate pools open at production's sizes.
 func NewPool(pool *pgxpool.Pool) *Pool {
 	return &Pool{pool: pool, sizes: productionPoolSizes}
+}
+
+// textTreeVersions is p's set of ensured display-tree versions, which it makes on first use.
+func (p *Pool) textTreeVersions() *ensuredVersions {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ensuredTextTreeVersions == nil {
+		p.ensuredTextTreeVersions = &ensuredVersions{versions: map[int]struct{}{}}
+	}
+	return p.ensuredTextTreeVersions
 }
 
 // Sizes is how many connections each pool PoolSizes names may hold: production's, unless a test
@@ -365,7 +381,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Twenty-eight names are leased. The fifteen timer loops also record each pass in duty_passes
+// Twenty-seven names are leased. The fifteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -407,8 +423,6 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     (api.RunEmbeddingProjectKeyFill).
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
 //   - search-items-fill: the search items fill (api.RunSearchItemsFill).
-//   - parent-status-fix: the boot's one-time fix of parents' statuses
-//     (api.RunParentStatusFixAtBoot).
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window: the merge window's evaluator (mergewindow.Run).
 //
@@ -456,17 +470,16 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // The Legion state intake (legion.Intake) is three of those callers - its durable's consumer
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
-// hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
-// one more, the per-issue Legion facts one more, the merge window reconcile one more, the merge
-// window's evaluator one more, the search items fill one more, the meaning vector fill one more,
-// the check states settler one more, the HNSW freeze one more and the backlink count's sweep one
-// more. The HNSW freeze also opens one direct work connection (HNSWFreezeConnections), so a
-// serving process opens at most 130 connections (ConnectionsPerProcess). Three such processes
-// need 390 connections against the Dispatch deployment's configured 800. A tier with
-// max_connections=500 and three reserved slots admits three processes at that ceiling, not four:
-// 4*130=520 exceeds 497. A tier with 800 admits six (780 of 797), not seven. Count serving, surge
-// and terminating pods and other clients together, and read SHOW max_connections before changing
-// a deployment's replica or roll limits.
+// hold two more, the CI verify loop one more, the reference forms drain one more, the per-issue
+// Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
+// more, the search items fill one more, the meaning vector fill one more, the check states settler
+// one more, the HNSW freeze one more and the backlink count's sweep one more. The startup parent
+// status repair uses issue owner locks instead of a lease. HNSW freeze also opens one direct work
+// connection (HNSWFreezeConnections), so a serving process opens at most 129 connections
+// (ConnectionsPerProcess). With three reserved slots, a tier with max_connections=500 admits three
+// processes, not four (516 of 497); a tier with 800 admits six (774 of 797), not seven. Count
+// serving, surge and terminating pods and other clients together, and read SHOW max_connections
+// before changing replica or roll limits.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -480,7 +493,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 37
+const LeasePoolSize = 36
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
@@ -862,14 +875,16 @@ const textTreePoolSize = 2
 
 // TextTreeStatementTimeout is the statement_timeout of every connection of the display tree
 // fill's pool (Pool.TextTrees), which Postgres holds each of the fill's statements to and ends
-// with 57014 past it. The reads that take a batch's rows and texts by key, the inserts of the
-// trees and the retention's deletes are each sized to take seconds (texttreefill's fillBatch,
-// fillChunk and retainBatch), so one still running after a minute is one the database is too
-// loaded to answer, and the pass that sent it is better ended - its next tick starts again at its
-// cursor - than left holding a backend for as long as the load lasts. The count of the rows left
-// that a pass makes as it begins grows with the tables instead (texttreefill's rowsLeft): one
-// past the minute is logged as a warning and the pass goes on without it. The requests' reads and
-// stores of trees run on the shared pool, which this does not bound.
+// with 57014 past it. The reads that take a batch's rows and texts by key and the inserts of the
+// trees are each sized to take seconds (texttreefill's fillBatch and fillChunk), so one still
+// running after a minute is one the database is too loaded to answer, and the pass that sent it is
+// better ended - its next tick starts again at its cursor - than left holding a backend for as long
+// as the load lasts. The count of the rows left that a pass makes as it begins grows with the tables
+// instead (texttreefill's rowsLeft): one past the minute is logged as a warning and the pass goes on
+// without it. The retention sets its own bounds: on a detach, 14 s on each lock wait and 55 s on
+// the statement, set on its connection and reset to this one after it (withDetachTimeouts), and
+// 10 min on a DROP, local to its transaction (DropTextTreePartitionsBelow).
+// The requests' reads and stores of trees run on the shared pool, which this does not bound.
 const TextTreeStatementTimeout = time.Minute
 
 // textTreeSessionSettings are the settings each connection of the display tree fill's pool sends
@@ -881,7 +896,7 @@ var textTreeSessionSettings = map[string]string{
 
 // TextTrees is where the background display tree fill takes its connections: the reads that take
 // a batch's rows and texts by key, the count of the rows left that a pass makes as it begins, the
-// inserts of the trees and the retention's deletes, each bounded at TextTreeStatementTimeout. The
+// inserts of the trees and the retention's detaches and drops of partitions. The
 // fill is housekeeping that runs for hours - its first pass of a version ends only once every
 // stored text has a tree - so on the shared pool it would hold a connection every request reads
 // through for that whole time, and on the compaction pool it would queue a document's fold behind
@@ -895,7 +910,11 @@ func (p *Pool) TextTrees() (*Pool, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewPool(opened), nil
+	// The pool this wraps is the same database's, so it shares the set of versions known to have
+	// a partition of text_trees.
+	wrapped := NewPool(opened)
+	wrapped.ensuredTextTreeVersions = p.textTreeVersions()
+	return wrapped, nil
 }
 
 // horizonPoolSize bounds the pool the event log's safe horizon (events.Horizon) works through. The

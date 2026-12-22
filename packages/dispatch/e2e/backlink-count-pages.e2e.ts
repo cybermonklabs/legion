@@ -45,7 +45,7 @@ import { openIssueDetails } from "./issue-details";
 import { openDetails } from "./issue-page";
 import { SELECTORS as NODE_SELECTORS } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectNothingLater, watchApiRequests, watchLoad } from "./traffic";
 
 // ---------------------------------------------------------------------------
 // 1. Timing case (holds the head's issue read; records main's beside it)
@@ -159,9 +159,8 @@ test("each page's read carries its own form @corpus @phone", async ({
       if (pageKind === "new") await withIssuePage(ctx, "alice");
       const tab = await ctx.newPage();
       await assertProjectViewport(tab, testInfo);
-      const reads = watchApiRequests(tab);
-      await openIssueOnPage(tab, PRIMARY_ISSUE, pageKind);
-      await expectLoadSettled(reads);
+      const reads = await watchLoad(tab);
+      await expectNothingLater(tab, reads, () => openIssueOnPage(tab, PRIMARY_ISSUE, pageKind));
 
       const issueReads = reads.requests
         .filter((r) => r.method === "GET")
@@ -210,9 +209,10 @@ test("with a cold cache, no read of the page's issue leaves either page without 
       if (scenario.pageKind === "new") await withIssuePage(ctx, "alice");
       const tab = await ctx.newPage();
       await assertProjectViewport(tab, testInfo);
-      const reads = watchApiRequests(tab);
-      await openIssueOnPage(tab, PRIMARY_ISSUE, scenario.pageKind, scenario.subpath);
-      await expectLoadSettled(reads);
+      const reads = await watchLoad(tab);
+      await expectNothingLater(tab, reads, () =>
+        openIssueOnPage(tab, PRIMARY_ISSUE, scenario.pageKind, scenario.subpath)
+      );
 
       const issueReads = reads.requests
         .filter((r) => r.method === "GET")
@@ -279,7 +279,7 @@ test("the new margin shows the issue's count at the first drawing with no list r
 }, testInfo) => {
   await assertProjectViewport(page, testInfo);
   const expectedCount = await corpus.queryQNull(PRIMARY_ISSUE);
-  const reads = watchApiRequests(page);
+  const reads = await watchLoad(page);
   const margin = '[data-referenced-by-control="margin"]';
   // The margin row's name in the first frame that shows it, recorded from the page's load on,
   // before Details opens it.
@@ -297,7 +297,7 @@ test("the new margin shows the issue's count at the first drawing with no list r
   await expect(control.locator("[data-referenced-by-count-box]")).toContainText(
     String(expectedCount)
   );
-  await expectLoadSettled(reads);
+  await expectNothingLater(page, reads, () => expect(control).toBeVisible());
 
   expect(
     issueListReads(reads.requests, PRIMARY_ISSUE),
@@ -475,11 +475,10 @@ test("ThreeFormsOneSession @corpus @phone", async ({ corpus, page }, testInfo) =
     })
     .toBe(expectedCount);
 
-  const reads = watchApiRequests(page);
+  const reads = await watchLoad(page);
 
   // 1. Today's issue page sends stored_or_live.
-  await openIssueOnPage(page, PRIMARY_ISSUE, "today");
-  await expectLoadSettled(reads);
+  await expectNothingLater(page, reads, () => openIssueOnPage(page, PRIMARY_ISSUE, "today"));
   const todayIssueReads = reads.requests
     .filter((r) => r.method === "GET")
     .map((r) => new URL(r.path, "http://dispatch"))
@@ -497,9 +496,10 @@ test("ThreeFormsOneSession @corpus @phone", async ({ corpus, page }, testInfo) =
   await page.evaluate(() => {
     window.localStorage.setItem("dispatch.issue.page:alice", "outline");
   });
-  await page.goto(`/issues/${PRIMARY_ISSUE}`);
-  await expect(page.locator(NODE_SELECTORS.issuePage)).toBeVisible();
-  await expectLoadSettled(reads);
+  await expectNothingLater(page, reads, async () => {
+    await page.goto(`/issues/${PRIMARY_ISSUE}`);
+    await expect(page.locator(NODE_SELECTORS.issuePage)).toBeVisible();
+  });
   const newIssueReads = reads.requests
     .filter((r) => r.method === "GET")
     .map((r) => new URL(r.path, "http://dispatch"))
@@ -512,12 +512,13 @@ test("ThreeFormsOneSession @corpus @phone", async ({ corpus, page }, testInfo) =
   //    (`?item=`, as `inbox-quoted-range.e2e.ts` opens one) -> sends no option and draws no
   //    ReferencedByCountControl.
   reads.reset();
-  await page.goto(`/?item=${encodeURIComponent(replyRowId(thread.id))}`);
-  // The pane draws the thread's first words twice at 390 px: in its heading and in the comment.
-  await expect(
-    inboxPane(page).getByText("Inbox thread check of the three forms.").first()
-  ).toBeVisible();
-  await expectLoadSettled(reads);
+  await expectNothingLater(page, reads, async () => {
+    await page.goto(`/?item=${encodeURIComponent(replyRowId(thread.id))}`);
+    // The pane draws the thread's first words twice at 390 px: in its heading and in the comment.
+    await expect(
+      inboxPane(page).getByText("Inbox thread check of the three forms.").first()
+    ).toBeVisible();
+  });
 
   const inboxIssueReads = reads.requests
     .filter((r) => r.method === "GET")
@@ -628,9 +629,8 @@ test("the load's layout shift is at most 0.1 @corpus @phone", async ({
       });
       const tab = await ctx.newPage();
       await assertProjectViewport(tab, testInfo);
-      const reads = watchApiRequests(tab);
-      await openIssueOnPage(tab, PRIMARY_ISSUE, pageKind);
-      await expectLoadSettled(reads);
+      const reads = await watchLoad(tab);
+      await expectNothingLater(tab, reads, () => openIssueOnPage(tab, PRIMARY_ISSUE, pageKind));
       const cls = await tab.evaluate(() => (window as LayoutShiftWindow).__dispatchCls ?? 0);
       console.log(
         JSON.stringify({ check: "c-page:cls", cls, issue: PRIMARY_ISSUE, page: pageKind, width })
@@ -714,9 +714,8 @@ test.describe("against a server of the base", () => {
             })
           );
         });
-        const reads = watchApiRequests(tab);
-        await openIssueOnPage(tab, PRIMARY_ISSUE, pageKind);
-        await expectLoadSettled(reads);
+        const reads = await watchLoad(tab);
+        await expectNothingLater(tab, reads, () => openIssueOnPage(tab, PRIMARY_ISSUE, pageKind));
         const answered = await Promise.all(sent);
         expect(
           answered.map((read) => ({

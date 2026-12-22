@@ -1,6 +1,7 @@
 package record
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -19,13 +20,14 @@ type Notice struct {
 	Kind NoticeKind `json:"kind"`
 	Role claim.Role `json:"role,omitempty"`
 	// Claim identifies the worker's stored run where it uses a claim other than the role's own.
-	Claim   claim.Token `json:"claim,omitempty"`
-	Phase   phase.Phase `json:"phase,omitempty"`
-	Summary string      `json:"summary,omitempty"`
-	Verdict string      `json:"verdict,omitempty"`
-	Version int         `json:"version,omitempty"`
-	Reason  string      `json:"reason,omitempty"`
-	Topic   string      `json:"topic,omitempty"`
+	Claim      claim.Token    `json:"claim,omitempty"`
+	Phase      phase.Phase    `json:"phase,omitempty"`
+	Summary    string         `json:"summary,omitempty"`
+	Verdict    string         `json:"verdict,omitempty"`
+	Version    int            `json:"version,omitempty"`
+	Reason     string         `json:"reason,omitempty"`
+	Topic      string         `json:"topic,omitempty"`
+	Obligation *ObligationRef `json:"obligation,omitempty"`
 	// Failure is why the claim failed, carried by the notices of a claim's failure and by no
 	// other kind (validateOutboxPayload): the hold a phase worker's failed claim puts its issue
 	// in and the worker-died that names the death (workflow's claimFailed). It is absent where
@@ -111,9 +113,10 @@ type Notice struct {
 	PacedLeftAhead int           `json:"paced_left_ahead,omitempty"`
 	PacedLate      time.Duration `json:"paced_late,omitempty"`
 	// ResendOf is the outbox row a re-held copy copies. The copy is published under that row's
-	// dedupe key (OutboxKey), so the listener's report of a failed forward names the original row,
-	// whichever copy failed (exceptionNotice), and the listener's role lane drops a copy that
-	// reaches the holder the original reached within its delivery caches
+	// dedupe key (Notice.PublishKey: that row's id, and its created_at, which the copy's row takes
+	// as its own), so the listener's report of a failed forward names the original row, whichever
+	// copy failed (exceptionNotice), and the listener's role lane drops a copy that reaches the
+	// holder the original reached within its delivery caches
 	// (packages/envoy/cmd/listener/delivery.go). The stream and the hosts treat the key as no dedupe
 	// key (dedupeKeyNamesItsEvent, packages/contracts/src/envelope.ts). The row is the daemon's own
 	// bookkeeping: the executor publishes the notice without it.
@@ -149,8 +152,8 @@ type Notice struct {
 	// carries none.
 	Held []HeldIssue `json:"held,omitempty"`
 	// Silent is every issue of the project whose phase worker is one nothing will prompt
-	// (workflow.SilentPhaseWorker), and every one whose worker's own
-	// report of background work has stood past its bound, which the daemon never prompts
+	// (workflow.SilentPhaseWorker), and every one whose worker's own session has reported
+	// background work running for longer than its bound, which the daemon never prompts
 	// (workflow.BackgroundStalledWorker, SilentIssue.BackgroundSince), as admission derives the
 	// list (admit.Admission.silentWorkers). Only a tick controller notice carries it, as Blocked
 	// does: the tick is the turn that posts the day's report, and a tick with nothing silent
@@ -221,6 +224,27 @@ type Notice struct {
 	// (validateOutboxPayload). The notice is delivered only while that run is open: a notice of a
 	// run that ended is stale, and the daemon's executor finishes it undelivered.
 	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
+}
+
+// validateObligation refuses a notice of issue whose obligation is incomplete, a core obligation
+// owner notice without its obligation or without a recipient claim of issue's project, and a claim
+// on any other kind.
+func (n Notice) validateObligation(issue string) error {
+	if err := n.Obligation.validate(); err != nil {
+		return err
+	}
+	if n.Kind != CoreObligationOwnerNotice {
+		if n.Claim != "" {
+			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does", n.Kind)
+		}
+		return nil
+	}
+	project, ok := n.Claim.Project()
+	_, _, valid := n.Claim.Cut()
+	if !ok || !valid || !claim.KeyOfProject(project, issue) || n.Obligation == nil {
+		return fmt.Errorf("a core obligation owner notice requires its obligation and a recipient claim of the same project")
+	}
+	return nil
 }
 
 // NoticeStep is one run of a step of an issue as an owner-step notice names it: the place of the
@@ -585,9 +609,22 @@ func (u UpdateStalled) MarshalJSON() ([]byte, error) {
 // for the wait. It lives here, below both readers, so the tick notice
 // above and the state's `blocked` (api.BlockedIssue, an alias of this type) carry one shape
 // rather than two that could drift.
+//
+// Cycle names the issue above this one on its own Dispatch parent chain that one of its own
+// blocked_by links names while that issue waits for it, a parent's children-first wait or a
+// started parent's wait on its open children (OpenChild.Cycle, ChildWaitRows): a cycle, which
+// no wait of the two ends by itself. A person's act ends it: the link's removal, the child's close,
+// icebox or move to another parent, or the done of the issue above (cycleAncestor). BlockedBy names
+// that issue too, so a reader that knows no cycle still reads the wait. It is empty, and absent
+// from the wire, on every row whose wait is no such cycle, and on every held child of a wave
+// release (api.HeldChild, an alias of this type), which release_children judges from its
+// children's blocked_by links alone (api's releaseOutcome). A release before this field refuses a
+// tick notice row that carries it (DecodeOutboxPayload, DisallowUnknownFields), so a rollback past
+// it first takes the key off each blocked row of every queued controller notice.
 type BlockedIssue struct {
 	Issue     string   `json:"issue"`
 	BlockedBy []string `json:"blockedBy"`
+	Cycle     string   `json:"cycle,omitempty"`
 }
 
 // MarshalJSON keeps `blockedBy` an array on the wire, empty rather than `null`: the plugin's
@@ -608,10 +645,13 @@ func (b BlockedIssue) MarshalJSON() ([]byte, error) {
 // It lives here beside BlockedIssue, below its reader, for the same reason that one does: one
 // shape of the fact, named where every reader of the notice can see it.
 //
-// BackgroundSince is set on an entry of the other kind alone: a worker whose own session's
-// report of background work has stood past `worker_background_hours`
-// (workflow.BackgroundStalledWorker), which the daemon tells of and never prompts. It is the
-// moment of that report (RoleClaim.ActivityAt), and absent from a plain silence's entry.
+// BackgroundSince is set on an entry of the other kind alone: a worker whose own session has
+// reported background work running for longer than `worker_background_hours`
+// (workflow.BackgroundStalledWorker), which the daemon tells of and never prompts. It is when the
+// session first reported that work running, in the stretch of reports that have each said it runs
+// since (RoleClaim.ActivityBackgroundSince): the newest report is no measure, since a session
+// reports at every turn's end and on each change of what it reads. It is absent from a plain
+// silence's entry.
 //
 // Silent is text rather than a number of seconds or a time.Duration, and it is
 // time.Duration.String's own text rounded to the minute ("2h30m0s"): the controller reads this
@@ -754,9 +794,10 @@ type CatchUpIssue struct {
 
 func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 
-// Published is the notice the runner publishes for outbox row id, and the dedupe key it goes under:
-// a re-held copy goes under the key of the row it copies, and without ResendOf. The account of
-// the wake pacing goes out with neither (WithPacingOf): it is the daemon's own bookkeeping of the
+// Published is the notice the runner publishes for outbox row id, and the key the daemon keeps its
+// marks of that publish under (OutboxKey): a re-held copy goes out without ResendOf, and its marks
+// are those of the row it copies. The account of the wake pacing goes out with neither
+// (WithPacingOf): it is the daemon's own bookkeeping of the
 // row, and what the pacing did says nothing to the architect that reads the notice (the daemon's
 // wakeRan writes it to the log instead). A re-held copy carries only what the publish carried:
 // the daemon's exceptionNotice decodes the listener's report into a notice and puts nothing back,
@@ -773,6 +814,14 @@ func (n Notice) Published(id int64) (Notice, string) {
 	copied := n.ResendOf
 	n.ResendOf = 0
 	return n, OutboxKey(copied)
+}
+
+// PublishKey is the dedupe key the runner publishes the notice of row under (OutboxPublishKey): a
+// re-held copy goes out under the key of the row it copies, so a session that did get the first
+// forward recognises the copy. The copy's row keeps the created_at of the row it copies (the
+// daemon's reholdNotice), since that row is gone by the time its copy runs.
+func (n Notice) PublishKey(row OutboxRow) string {
+	return OutboxPublishKey(cmp.Or(n.ResendOf, row.ID), row.CreatedAt)
 }
 
 // WithPacingOf is n carrying from's account of the wake pacing: the moment the pacing let the

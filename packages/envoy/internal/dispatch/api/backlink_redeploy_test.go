@@ -33,7 +33,8 @@ const baseServerAgentToken = "base-server-agent"
 
 // baseServer is a Dispatch server of the base, its own process, over a database of the check, on a
 // loopback port the check held for it, and the client the check sends to it with: a transport of
-// its own, so no test server's Close drops its connections (docs/testing.md).
+// its own, so no test server's Close drops its connections
+// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
 type baseServer struct {
 	process *cmdtest.Process
 	port    int

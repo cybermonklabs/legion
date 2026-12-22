@@ -7,7 +7,7 @@ package workflow
 // mergeForwardWorker, record.MergeForwardReaches); the landing of the merge tells that role it
 // landed. Its completion at the head the merge replaced is then refused
 // HANDOFF_HEAD_MERGED_FORWARD, naming the head the merge left, as a tester's is
-// (mergedForwardRefusal), so no step passes on code the issue no longer stands on. The control is
+// (the workflow core's mergedForwardRefusal), so no step passes on code the issue no longer stands on. The control is
 // the same task's tester step, whose tester, under an ask an earlier release made in testing (a
 // conflict no longer interrupts a tester's round), is told and refused the same way.
 //
@@ -36,20 +36,21 @@ import (
 
 // An ask of the agent of a task's implementation step belongs to that agent while the plan in force
 // gives its role a step of the type implementation. Version 1 of the owner's plan is
-// `coder prober implementer`, coder of the type implementation, and a confirmed conflict at the
-// prober's step asks the coder, the agent of the implementation step before it. The owner stops
-// the task and gives version 2, `builder coder implementer`, which gives the coder the type testing
-// and builder the type implementation; the version restarts the stopped task at the builder's
-// step (startAtFirstStep), whose entry withdraws the coder's ask (withdrawStaleAsk) and then drops
-// the record's ask, since at the builder's own step the merge is the builder's work. The coder is
-// told that the merge is no longer its work, and the withdrawal is delivered (MergeForwardAt
-// gives no reason to end it) though the record holds no ask by then: the coder, which is not the
-// agent of the step the issue stands at, stops merging in the workspace the builder works. It is
-// delivered still once the task moves on to the coder's own step, of the type testing, which is no
-// implementation step (withdrawalLeft); a withdrawal to the builder at its own step ends, since the
-// merge is its own work there. Without the withdrawal the coder is told nothing; with it, but
-// delivered only while the record holds an ask, the row ends undelivered, and so it does at the
-// coder's step under a rule that ends a withdrawal to the role of the step the issue stands at.
+// `coder prober implementer tester`, coder of the type implementation, and a confirmed conflict at
+// the prober's step asks the coder, the agent of the implementation step before it. The owner stops
+// the task and gives version 2, `builder coder implementer tester`, which gives the coder the type
+// testing and builder the type implementation; the version restarts the stopped task at the
+// builder's step (startAtFirstStep), whose entry withdraws the coder's ask (withdrawStaleAsk) and
+// then drops the record's ask, since at the builder's own step the merge is the builder's work. The
+// coder is told that the merge is no longer its work, and the withdrawal is delivered
+// (MergeForwardAt gives no reason to end it) though the record holds no ask by then: the coder,
+// which is not the agent of the step the issue stands at, stops merging in the workspace the
+// builder works. It is delivered still once the task moves on to the coder's own step, of the type
+// testing, which is no implementation step (withdrawalLeft); a withdrawal to the builder at its own
+// step ends, since the merge is its own work there. Without the withdrawal the coder is told
+// nothing; with it, but delivered only while the record holds an ask, the row ends undelivered, and
+// so it does at the coder's step under a rule that ends a withdrawal to the role of the step the
+// issue stands at.
 func TestARestartOnAVersionThatTakesTheImplementationFromTheRoleAskedWithdrawsItsAsk(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -62,7 +63,7 @@ func TestARestartOnAVersionThatTakesTheImplementationFromTheRoleAskedWithdrawsIt
 		given.Plan.Roles = roles
 		mustTake(t, fmt.Sprintf("version %d of the plan", version), apply(planID(key, generation, version), given))
 	}
-	give(1, []string{"coder", "prober", "implementer"},
+	give(1, []string{"coder", "prober", "implementer", "tester"},
 		plan.PlanRole{Name: "coder", Type: plan.TypeImplementation, Prompt: "Write the change."},
 		plan.PlanRole{Name: "prober", Type: plan.TypeTesting, Prompt: "Probe the change."})
 	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
@@ -82,7 +83,7 @@ func TestARestartOnAVersionThatTakesTheImplementationFromTheRoleAskedWithdrawsIt
 	before := len(mergeForwardMessages(t, pool))
 
 	mustTake(t, "the owner's stop of task a", apply("stop", ownersStop(t, root, "a")))
-	give(2, []string{"builder", "coder", "implementer"},
+	give(2, []string{"builder", "coder", "implementer", "tester"},
 		plan.PlanRole{Name: "builder", Type: plan.TypeImplementation, Prompt: "Write the change."},
 		plan.PlanRole{Name: "coder", Type: plan.TypeTesting, Prompt: "Check the change."})
 
@@ -158,12 +159,12 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 				t.Fatalf("after the merge landed the issue is in %s, want it still in %s", got, tc.at)
 			}
 
-			complete := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: tc.worker, Claim: claim.Token(string(tc.worker) + "-claim"),
+			done := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: tc.worker, Claim: wakeTokenOf(t, "LEGION-208", tc.worker),
 				Summary: "checked", Verdict: "pass", Commit: conflictHead}
 			if tc.at == phase.Testing {
-				complete.HandoffRecord, complete.HandoffVersion = "handoff-1", 1
+				done.HandoffRecord, done.HandoffVersion = "handoff-1", 1
 			}
-			result := applyFacts(t, pool, readsAfter(4*time.Minute))("at the replaced head", complete)
+			result := complete(t, pool, readsAfter(4*time.Minute), "at the replaced head", done)
 			if code := refusalCode(result); code != "HANDOFF_HEAD_MERGED_FORWARD" {
 				t.Fatalf("the %s's completion at %s, the head the merge replaced, was answered %q (%+v), want HANDOFF_HEAD_MERGED_FORWARD",
 					tc.worker, conflictHead, code, result.Refusal)
@@ -288,7 +289,7 @@ func TestAMergeForwardTellsNoRoleTheDeploymentLost(t *testing.T) {
 					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
 				})
 			})
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: "checker", Claim: claim.Token("checker-claim")})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: "checker", Claim: wakeTokenOf(t, "LEGION-208", "checker")})
 			seedStandingEntry(t, pool, "LEGION-208", "checker", record.RunEntry{Entry: 1}, firstConflictRead.Add(-time.Hour))
 
 			applyRefusingNothing(t, pool, engine(0), conflictingRead(requiresCI))
@@ -352,7 +353,7 @@ func TestAMergeForwardAtTheImplementationStepAsksItsAgentAlone(t *testing.T) {
 			if want := []record.MergeForwardMessage{withChecks(toldOf(tc.asked, record.MergeForwardAsk, tc.at, record.ConflictCheckNotGreen), "ci")}; !reflect.DeepEqual(asked, want) {
 				t.Fatalf("merge-forward messages %+v, want %+v: the ask alone", asked, want)
 			}
-			if told := capNotices(t, pool, "checks-red"); told != 0 {
+			if told := noticeCount(t, pool, "checks-red"); told != 0 {
 				t.Errorf("%d checks-red notices, want none: the work the conflict needs is already where the task stands", told)
 			}
 			own := fmt.Sprintf("Your own assignment in %s stands, and so does its completion.", tc.at)
@@ -423,7 +424,7 @@ func TestAnAskAtTheImplementationStepIsAskedAgainOnceTheTaskMovesOn(t *testing.T
 			if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked == nil || asked.Own || asked.Phase != phase.Step || asked.Why != record.ConflictRulesUnread {
 				t.Errorf("the record's merge forward = %+v, want the one asked at the checker's step", asked)
 			}
-			if told := capNotices(t, pool, "checks-red"); told != 1 {
+			if told := noticeCount(t, pool, "checks-red"); told != 1 {
 				t.Fatalf("%d checks-red notices, want one", told)
 			}
 			if _, stays := checksRedNotice(t, pool); stays != phase.Step {

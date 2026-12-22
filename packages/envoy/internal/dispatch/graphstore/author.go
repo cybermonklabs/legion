@@ -69,7 +69,7 @@ const (
 	authorService = "service"
 )
 
-// provedAuthor is the author a credential proved, in the order AuthorSQL reads a stored one: the
+// provedAuthor is the author a credential proved, in the order authorSQL reads a stored one: the
 // owner a session or a personal token carries, then a person at a browser, then the credential's
 // own id, which a session proves only where the broker proved it (author), then a workload, which
 // a credential with no id it proves is authored by. proved is false for a credential that names
@@ -154,30 +154,45 @@ func ActingCredential(actor model.Actor) any {
 	return encoded
 }
 
+// AuthorKeySQL is the stored side of AuthorIsSQL alone: the author a node's `made_by` column
+// records, as the rule compares it, and null for one that names nobody. BoundAuthorKeySQL is the
+// bound side, so AuthorIsSQL is true exactly where the two are equal. A count kept for every
+// reader stores what a node reserved for its author adds under this key (refs' kept counts).
+func AuthorKeySQL(column string) string { return authorSQL(column) }
+
+// BoundAuthorKeySQL is the author the credential bound at param proved, as AuthorIsSQL compares
+// it. It is an object of two nulls, never null, for a credential that proves none, which equals
+// no stored author.
+func BoundAuthorKeySQL(param string) string {
+	bound := `(` + param + `::jsonb -> 'author')`
+	return authorKeySQL(bound+`->>'kind'`, bound+`->>'id'`)
+}
+
+// CredentialKeySQL is the stored side of AuthorCredentialIsSQL alone: the credential a node's
+// `made_by` column records, and null where it names none. BoundCredentialKeySQL is the bound
+// side, so AuthorCredentialIsSQL is true exactly where the two are equal.
+func CredentialKeySQL(column string) string {
+	return `case when (` + namesCredentialSQL(column) + `) then ` + authorNameSQL(column) + ` end`
+}
+
+// BoundCredentialKeySQL is the credential bound at param as AuthorCredentialIsSQL compares it.
+func BoundCredentialKeySQL(param string) string { return actingCredentialSQL(param) }
+
 // AuthorIsSQL is the SQL half of the one rule: true when the author a node's `made_by` column
 // records proved somebody, and that somebody is the author bound at param (ActingCredential). It
 // states in SQL exactly what provedAuthor states of a credential, so a read and a route cannot
 // answer differently. A login is compared in the form user_threads_login gives it on both sides,
 // the stored one and the bound one, so the two are canonical by one function. It is the
-// comparison of every kind refs' registry holds but an interaction, a lens, a finding of one, a
-// risk and a constraint among them, so a person's cookie, her personal token and a session the
+// comparison of every kind refs' registry holds but an interaction: every kind
+// cybermonklabs/legion#3178 registers, and a lens, a finding of one, a risk and a constraint
+// (the spec's R19), so a person's cookie, her personal token and a session the
 // broker verified as hers read what any of them wrote.
 //
 // The whole test is wrapped in coalesce so it is false rather than unknown for an acting
 // credential that binds null, and for a stored author that names nobody: a reader that proves no
 // author reads no author-private node, and a node no author wrote is nobody's.
 func AuthorIsSQL(column, param string) string {
-	return `coalesce(` + AuthorSQL(column) + ` = ` + BoundAuthorSQL(param) + `, false)`
-}
-
-// BoundAuthorSQL is the bound side of that comparison: the author bound at param
-// (ActingCredential) as the same jsonb key, so two credentials of one author name one key, and a
-// credential that binds null names a key no stored author has. A read finds the value kept for
-// its reader by it, never by AuthorSQL over the bound value: that value carries no proof of a
-// session the broker proved, so AuthorSQL would answer no key for one owned by nobody.
-func BoundAuthorSQL(param string) string {
-	bound := `(` + param + `::jsonb -> 'author')`
-	return authorKeySQL(bound+`->>'kind'`, bound+`->>'id'`)
+	return `coalesce(` + AuthorKeySQL(column) + ` = ` + BoundAuthorKeySQL(param) + `, false)`
 }
 
 // AuthorCredentialIsSQL is the comparison of a kind whose predicate compares the whole acting
@@ -201,26 +216,6 @@ func BoundAuthorSQL(param string) string {
 // It is wrapped in coalesce as AuthorIsSQL is, and for the same reason.
 func AuthorCredentialIsSQL(column, param string) string {
 	return `coalesce((` + namesCredentialSQL(column) + `) and ` + authorNameSQL(column) + ` = ` + actingCredentialSQL(param) + `, false)`
-}
-
-// CredentialSQL is the stored side of that comparison as a value: the credential a node's
-// `made_by` column records, as the jsonb AuthorCredentialIsSQL compares the bound one with
-// (authorNameSQL), and null for a stored author that names no credential (namesCredentialSQL),
-// which that comparison reads by no credential. A value kept apart for each credential is keyed by
-// it, as one kept for each author is keyed by AuthorSQL: the backlink count's worker stores each
-// credential's part of an issue's count under it (refs, backlink_worker.go). Bound as the acting
-// credential, the value is read by AuthorCredentialIsSQL as that credential and by AuthorIsSQL as
-// no author, since it carries no author beside the four fields.
-func CredentialSQL(column string) string {
-	return `case when ` + namesCredentialSQL(column) + ` then ` + authorNameSQL(column) + ` end`
-}
-
-// BoundCredentialSQL is the bound side of that comparison: the credential bound at param
-// (ActingCredential) as AuthorCredentialIsSQL compares it, its four fields with the author taken
-// off, so a read finds the value kept for its reader's credential by it, and a credential that
-// binds null names none.
-func BoundCredentialSQL(param string) string {
-	return actingCredentialSQL(param)
 }
 
 // NamesCredential reports whether a recorded actor names a credential at all: an id, an owner or
@@ -256,13 +251,10 @@ func authorNameSQL(column string) string {
 		`'service', ` + column + `->'service')`
 }
 
-// AuthorSQL is provedAuthor over a stored author, case for case and in the same order: the author
-// a node's `made_by` column records, as the jsonb key AuthorIsSQL compares, and null for a stored
-// author that names none. An actor with no owner, no workload or no proven mark leaves the key out
-// (model.Actor's omitempty), which reads as null here as an empty name does. A value kept apart
-// for each author is keyed by it: the backlink count's worker stores each author's part of an
-// issue's count under it (refs, backlink_worker.go).
-func AuthorSQL(column string) string {
+// authorSQL is provedAuthor over a stored author, case for case and in the same order, and null
+// for a stored author that names none. An actor with no owner, no workload or no proven mark
+// leaves the key out (model.Actor's omitempty), which reads as null here as an empty name does.
+func authorSQL(column string) string {
 	return `case
 		when coalesce(` + column + `->>'owner', '') <> ''
 			then ` + authorKeySQL(`'`+authorPerson+`'`, column+`->>'owner'`) + `

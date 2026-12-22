@@ -34,6 +34,7 @@ import {
   getIssueEvents,
 } from "./api";
 import type { IssuePageKind } from "./awaited-saves";
+import { findDrawingRead, logField, type PageIssueRead } from "./backlink-count-read-time";
 import {
   type BrowserContext,
   CORPUS_ISSUES,
@@ -53,7 +54,7 @@ import { withIssuePage } from "./issue-page-option";
 import { isLiveSocket } from "./live-socket-watch";
 import { resetSession, sql } from "./psql";
 import type { ProxiedSocket } from "./round-robin-proxy";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectNothingLater, watchLoad } from "./traffic";
 
 const execFileAsync = promisify(execFile);
 
@@ -68,9 +69,6 @@ const FIRST_FRAME_DRAW_LIMIT_MS = 1_000;
 // attempt the servers' block index reconciliation indexed first times nothing
 // (`writeEventlessCitation`).
 const EVENTLESS_ATTEMPTS = 3;
-// How long the page must have had no `/api/` request in flight before its first load is counted
-// finished.
-const FIRST_LOAD_QUIET_MS = 500;
 
 interface SentinelWindow extends Window {
   __dispatchNoReloadToken?: string;
@@ -221,11 +219,6 @@ function logReader(path: string, offset: number): () => string {
   };
 }
 
-function logField(line: string, name: string): string {
-  const m = new RegExp(`\\b${name}=(?:"([^"]+)"|([^\\s]+))`).exec(line);
-  return m?.[1] ?? m?.[2] ?? "";
-}
-
 function parseStoredLine(logSlice: string, issue: string): StoredLine | undefined {
   const lines = logSlice
     .split("\n")
@@ -260,48 +253,6 @@ function parseNoticeLine(logSlice: string, issue: string): NoticeLine | undefine
     process: logField(line, "process"),
     sockets: Number.parseInt(logField(line, "sockets"), 10),
   };
-}
-
-/** The elapsed_ms of the page's read of `issue` that drew the new count: of the access-log lines
- *  of a GET of the issue itself whose read started at or after the count's commit on A
- *  (`committedAtMs`) and ended by the moment the page showed the count (`drawnAtMs`), the one
- *  that ended last. A read's start is its line's time less its elapsed_ms. The access log writes
- *  the path without its query, so the read is told from the issue's other routes by its exact
- *  path; and it writes the line when the read ends, while B writes its notice line, and takes the
- *  notice's `at`, after it sent the frames, so a fast read can end before the notice line and even
- *  start before its `at`: the read is found by its times, not by the notice. A takes the commit's
- *  time after the commit returns, so a read may start up to 50 ms before it; 1 ms of slack covers
- *  the end's rounding. */
-function parseReadElapsedMs(
-  logSlice: string,
-  issue: string,
-  committedAtMs: number,
-  drawnAtMs: number
-): number | undefined {
-  const path = new RegExp(`\\bpath=/api/v1/issues/${issue}(?:\\s|$)`);
-  let latestEndMs = Number.NEGATIVE_INFINITY;
-  let latestElapsedMs: number | undefined;
-  let start = 0;
-  while (start < logSlice.length) {
-    const newline = logSlice.indexOf("\n", start);
-    const end = newline === -1 ? logSlice.length : newline;
-    const line = logSlice.slice(start, end);
-    start = end + 1;
-    if (!line.includes("method=GET") || !path.test(line)) continue;
-
-    const elapsedMs = Number.parseInt(logField(line, "elapsed_ms"), 10);
-    const endedAtMs = Date.parse(logField(line, "time"));
-    if (
-      Number.isFinite(elapsedMs) &&
-      endedAtMs - elapsedMs >= committedAtMs - 50 &&
-      endedAtMs <= drawnAtMs + 1 &&
-      endedAtMs > latestEndMs
-    ) {
-      latestEndMs = endedAtMs;
-      latestElapsedMs = elapsedMs;
-    }
-  }
-  return latestElapsedMs;
 }
 
 /** Sends an HTTP request directly to process A or B (bypassing the round-robin proxy's `/_test/`
@@ -540,6 +491,38 @@ function referencedByCount(body: unknown): number | null {
     throw new Error(`the issue read answered referenced_by_count ${JSON.stringify(count)}`);
   }
   return count;
+}
+
+/** Records, from here on, each answer of the page's GET of `issue` itself, in any count form: when
+ *  the request started and its answer ended on the browser's clock, the clock `watchCountDrawn`
+ *  stamps the drawing on, and the referenced_by_count it answered. A run's record takes its read
+ *  time from B's access line of the read whose answer drew the count (`findDrawingRead`), which
+ *  only these records tell. */
+function watchIssueReads(page: Page, issue: string): PageIssueRead[] {
+  const reads: PageIssueRead[] = [];
+  page.on("response", (res) => {
+    const request = res.request();
+    if (
+      !res.ok() ||
+      request.method() !== "GET" ||
+      new URL(res.url()).pathname !== `/api/v1/issues/${issue}`
+    ) {
+      return;
+    }
+    void res.json().then(
+      (body: unknown) => {
+        const timing = request.timing();
+        if (timing.responseEnd < 0) return;
+        reads.push({
+          count: referencedByCount(body),
+          endedAtMs: timing.startTime + timing.responseEnd,
+          startedAtMs: timing.startTime,
+        });
+      },
+      () => undefined
+    );
+  });
+  return reads;
 }
 
 /** The live sockets (`/ws/live`) the round-robin proxy has relayed to process B, open or closed,
@@ -834,6 +817,8 @@ async function matchAndRecordSample(params: {
   readonly issue: string;
   readonly logs: ProcessLogs;
   readonly pageKind: IssuePageKind | "both";
+  /** Each answer of the page's reads of the issue so far (`watchIssueReads`), every page's. */
+  readonly pageReads: () => readonly PageIssueRead[];
   readonly run: number;
   readonly writeAnswerAtEpochMs: number;
 }): Promise<void> {
@@ -864,13 +849,27 @@ async function matchAndRecordSample(params: {
   expect(stored?.process, "stored line must name process A").toBe(params.logs.processA);
   expect(notice?.process, "notice line must name process B").toBe(params.logs.processB);
 
-  const readElapsedMs =
-    parseReadElapsedMs(
+  // The page records a read once it has read the answer's body, which may come after the drawing
+  // and after the lines above, so the read is looked for again every 100 ms for up to 5 s.
+  const committedAtMs = (stored as StoredLine).committedAtMs;
+  const lookForDrawingRead = () =>
+    findDrawingRead(
       readProcessBLog(),
       params.issue,
-      (stored as StoredLine).committedAtMs,
-      params.drawnAtEpochMs
-    ) ?? null;
+      committedAtMs,
+      params.drawnAtEpochMs,
+      params.expectedQNull,
+      params.pageReads()
+    );
+  let drawing = lookForDrawingRead();
+  for (
+    const lookedUntil = Date.now() + 5_000;
+    drawing === undefined && Date.now() < lookedUntil;
+  ) {
+    // The page's record of the drawing read is still on its way from the browser to this process.
+    await sleep(100);
+    drawing = lookForDrawingRead();
+  }
 
   const s = stored as StoredLine;
   const n = notice as NoticeLine;
@@ -888,7 +887,8 @@ async function matchAndRecordSample(params: {
       page: params.pageKind,
       process_a: s.process,
       process_b: n.process,
-      read_elapsed_ms: readElapsedMs,
+      read_elapsed_ms: drawing?.elapsedMs ?? null,
+      read_start_after_commit_ms: drawing?.startAfterCommitMs ?? null,
       run: params.run,
       wait_for_worker_ms: Math.max(0, s.claimedAtMs - params.writeAnswerAtEpochMs),
       worker_start_ms: Math.max(0, s.claimedAtMs - s.oldestMarkAtMs),
@@ -896,11 +896,11 @@ async function matchAndRecordSample(params: {
   );
   // The record splits each run's time into the wait for the worker, the worker's start, the
   // count, the notice, the read and the drawing (Verification c-lag): a run for which process B
-  // logged no read of the issue by the page measured no read.
+  // logged no read of the issue that answered the drawn count measured no read.
   expect(
-    readElapsedMs,
-    `run ${params.run} of ${params.issue} (${params.pageKind}): process B's log holds no access-log line of a GET of the issue that started at or after the count's commit on A and ended by the time the page drew the count, so the record has no read time`
-  ).not.toBeNull();
+    drawing,
+    `run ${params.run} of ${params.issue} (${params.pageKind}): process B's log holds no access-log line of a GET of the issue that ended at or after the count's commit on A and by the time the page drew the count and whose answer the page recorded as ${params.expectedQNull}, so the record has no read time`
+  ).toBeDefined();
 }
 
 // ---------------------------------------------------------------------------
@@ -916,6 +916,7 @@ for (const issue of LAG_ISSUES) {
       const logs = readAndAssertProcessLogs();
       const host = corpusHostOf(issue);
       const { control, sentinel } = await openIssuePinnedToB(page, issue, pageKind);
+      const issueReads = watchIssueReads(page, issue);
       await waitForProcessBRelayListening(logs.processB);
 
       const initialQ = await corpus.queryQNull(issue);
@@ -964,6 +965,7 @@ for (const issue of LAG_ISSUES) {
           issue,
           logs,
           pageKind,
+          pageReads: () => issueReads,
           run,
           writeAnswerAtEpochMs: writeAnswerAt,
         });
@@ -1014,6 +1016,7 @@ for (const issue of LAG_ISSUES) {
         "DISPATCH_E2E_COLD_SCRIPT names no script that restarts Postgres and drops the issue's pages, so no run is cold"
       ).toBeTruthy();
       const { control } = await openIssuePinnedToB(page, issue, pageKind);
+      const issueReads = watchIssueReads(page, issue);
       await waitForProcessBRelayListening(logs.processB);
 
       // The count the page shows before each run, which the run's citation moves by one, and the
@@ -1083,6 +1086,7 @@ for (const issue of LAG_ISSUES) {
           issue,
           logs,
           pageKind,
+          pageReads: () => issueReads,
           run,
           writeAnswerAtEpochMs: writeAnswerAt,
         });
@@ -1109,6 +1113,7 @@ for (const issue of LAG_ISSUES) {
       const logs = readAndAssertProcessLogs();
       const host = corpusHostOf(issue);
       const { control, sentinel } = await openIssuePinnedToB(page, issue, pageKind);
+      const issueReads = watchIssueReads(page, issue);
       await waitForProcessBRelayListening(logs.processB);
 
       let beforeQ = await corpus.queryQNull(issue);
@@ -1170,6 +1175,7 @@ for (const issue of LAG_ISSUES) {
         issue,
         logs,
         pageKind,
+        pageReads: () => issueReads,
         run: 1,
         writeAnswerAtEpochMs: writeAnswerAt,
       });
@@ -1208,11 +1214,13 @@ test("recovery after B's listener breaks draws within 1 s of B listening again, 
   const host = corpusHostOf(issue);
 
   const today = await openIssuePinnedToB(page, issue, "today");
+  const todayReads = watchIssueReads(page, issue);
   const newCtx = await browser.newContext();
   let passed = false;
   try {
     const newPage = await newCtx.newPage();
     const newer = await openIssuePinnedToB(newPage, issue, "new");
+    const newerReads = watchIssueReads(newPage, issue);
     await waitForProcessBRelayListening(logs.processB);
 
     const beforeQ = await corpus.queryQNull(issue);
@@ -1327,6 +1335,7 @@ test("recovery after B's listener breaks draws within 1 s of B listening again, 
       issue,
       logs,
       pageKind: "both",
+      pageReads: () => [...todayReads, ...newerReads],
       run: 1,
       writeAnswerAtEpochMs: writeAnswerAt,
     });
@@ -1380,6 +1389,7 @@ test("a count at the LISTEN and scan boundary is drawn @corpus", async ({ corpus
   const issue = LAG_ISSUES[0] ?? "SHAPEA-1";
   const host = corpusHostOf(issue);
   const { control, sentinel } = await openIssuePinnedToB(page, issue, "new");
+  const issueReads = watchIssueReads(page, issue);
   await waitForProcessBRelayListening(logs.processB);
 
   const beforeQ = await corpus.queryQNull(issue);
@@ -1452,6 +1462,7 @@ test("a count at the LISTEN and scan boundary is drawn @corpus", async ({ corpus
       issue,
       logs,
       pageKind: "new",
+      pageReads: () => issueReads,
       run: 1,
       writeAnswerAtEpochMs: releaseEpoch,
     });
@@ -1762,18 +1773,15 @@ for (const issue of LAG_ISSUES) {
       // Both watches start before the page opens, so the load's first read and its socket's first
       // frame are in them. No write is made.
       const firstFrame = await watchFirstCountFrame(page, issue);
-      const requests = watchApiRequests(page);
+      const requests = await watchLoad(page);
       const { control, sentinel } = await openIssuePinnedToB(page, issue, pageKind);
-      await expect
-        .poll(async () => (await firstFrame()) !== undefined, {
-          message: `the page's live socket received no first backlink_count frame of ${issue}`,
-          timeout: 15_000,
-        })
-        .toBe(true);
-      await expectLoadSettled(
-        requests,
-        FIRST_LOAD_QUIET_MS,
-        `the page never went quiet after the first frame of ${issue}`
+      await expectNothingLater(page, requests, () =>
+        expect
+          .poll(async () => (await firstFrame()) !== undefined, {
+            message: `the page's live socket received no first backlink_count frame of ${issue}`,
+            timeout: 15_000,
+          })
+          .toBe(true)
       );
 
       const frame = (await firstFrame()) as FirstCountFrame;

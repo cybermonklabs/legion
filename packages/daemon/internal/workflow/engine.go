@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
@@ -60,9 +59,8 @@ type Config struct {
 	// Steps are the design-gate steps the deployment gates (config.Gates.Steps), in the order a
 	// root's architect takes them. Every hold the gate puts on a tree's work reads the whole list
 	// (classify.DesignGatesOpen), and the empty list gates no step, which is `gates.design: off`.
-	Steps          []record.DesignStep
-	ReviewRoundCap int
-	Linger         time.Duration
+	Steps  []record.DesignStep
+	Linger time.Duration
 	// WorkerSilence is the deployment's `worker_silence_minutes` (config.Config.WorkerSilence):
 	// the bound the fire of an owner's backstop judges the owner silent against, as the periodic
 	// pass judges it with the bound its fact carries (ownerBackstopFired, ownerSilent). Zero, as
@@ -93,14 +91,19 @@ type Config struct {
 	Deployment plan.Deployment
 	Clock      func() time.Time
 	// ReviewAppLogin is the review App's bot login (<slug>[bot]) from its boot token lease. A review
-	// it submits is the reviewer's own only when its Legion footer also names the session the
-	// reviewer's claim records (byReviewer), and only then does it decide a round whatever GitHub
-	// gives its bot account (DecidesRound) or answer a round the reviewer left undecided
-	// (reviewersAnswer); while that claim records no session, it waits (RefusedWhileNoSession). A
-	// push by it is recorded as the review App's (record.ClassifiedPush.ByReviewApp). Empty matches
+	// it submits is the reviewer's own only when the daemon's record of submitting it names the
+	// reviewer's claim (byReviewer, record.SubmittedReview), and only then does it decide a round
+	// whatever GitHub gives its bot account (DecidesRound) or answer a round the reviewer left
+	// undecided (reviewersAnswer). A push by it is recorded as the review App's
+	// (record.ClassifiedPush.ByReviewApp). Empty matches
 	// no one. A workflow boot never leaves it empty: it refuses a review App that names no login
 	// (daemon.appLoginsAtBoot).
 	ReviewAppLogin string
+	// CommentReviews is the project's `review_on_github: comment` (config.Project.CommentReviews):
+	// its reviewer submits a COMMENT on GitHub and sends its verdict at its completion, so no
+	// review of the review App decides a round or answers one (DecidesRound, reviewersAnswer), the
+	// reviewer's own included. False lets the reviewer's own review decide its round.
+	CommentReviews bool
 	// Repositories is the daemon's in-memory view of the project's repositories, which the workflow
 	// records an issue's repository and default branch from when it first records the issue.
 	Repositories Repositories
@@ -275,18 +278,19 @@ type Engine struct {
 	// mark because the backfill could not prove their sign-off (logUnprovedStart), each counted
 	// once its move has committed. The daemon builds one engine at each boot.
 	unprovedStarts atomic.Int64
+	// coreEvents is the door to the workflow core the engine's handlers and its settle of each fact
+	// raise the core's events through, which New builds (CoreDoor).
+	coreEvents CoreEvents
 }
 
 var _ intake.Handler = (*Engine)(nil)
 
-// New constructs a workflow engine, taking the shipped review round cap, production check bound,
-// default steps, deployment and clock for every one of them a caller omits, and the daemon's own
-// slot rule (record.MainRule) where it names none. A deployment it takes is a fresh map of
-// Legion's own roles for each engine, so a role one engine adds reaches no other.
-func New(store record.Store, cfg Config, log *slog.Logger) *Engine {
-	if cfg.ReviewRoundCap <= 0 {
-		cfg.ReviewRoundCap = 3
-	}
+// New constructs a workflow engine, taking the shipped production check bound, default steps,
+// deployment and clock for every one of them a caller omits, and the daemon's own slot rule
+// (record.MainRule) where it names none. A deployment it takes is a fresh map of Legion's own roles
+// for each engine, so a role one engine adds reaches no other. The engine settles its issues
+// through the workflow core core builds over it (CoreDoor).
+func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engine {
 	if cfg.ProductionCheckBound <= 0 {
 		cfg.ProductionCheckBound = 336 * time.Hour
 	}
@@ -306,11 +310,17 @@ func New(store record.Store, cfg Config, log *slog.Logger) *Engine {
 		log = slog.Default()
 	}
 	cfg.SlotRule = cfg.SlotRule.OrMain()
-	return &Engine{store: store, cfg: cfg, log: log, claimRoles: pods.ClaimRolesOf(cfg.Deployment),
+	e := &Engine{store: store, cfg: cfg, log: log, claimRoles: pods.ClaimRolesOf(cfg.Deployment),
 		droppedSettlements: intake.NewRecentKeys[intake.SettlementIdentity](intake.DroppedSettlementsKept)}
+	e.coreEvents = core(store, e)
+	return e
 }
 
 func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }
+
+// Now is the engine's clock, which a runner built over the engine reads (corerun.Clock), so the
+// times the workflow core writes are the engine's.
+func (e *Engine) Now() time.Time { return e.now() }
 
 // SlotRule is the slot rule this engine runs (Config.SlotRule, the daemon's own where its caller
 // named none): the rule the admission pass that shares the engine judges by too, so the slot mark
@@ -349,9 +359,17 @@ func (e *Engine) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 }
 
 func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	// An architect's request is judged again on the record as the fact reads it before its
-	// handler runs (requestRefusal); its refusal writes nothing and is left unspent.
+	// An architect's request is judged again on the record as the fact reads it before anything
+	// else (requestRefusal); its refusal writes nothing and is left unspent. It comes first so that
+	// a request whose architect no longer owns the issue, or whose generation the issue has left, is
+	// answered that, and is never answered the hold below, whose words name the plan's tasks.
 	if refusal, err := e.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
+		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
+	}
+	// An agent's call on an issue held for its plan's unrecorded needs is refused before
+	// any handler writes (sinksHeldCall), unspent, so the same call is judged again once the version
+	// that ends the hold is registered.
+	if refusal, err := e.sinksHeldCall(ctx, tx, fact); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
 	switch fact := fact.(type) {
@@ -383,8 +401,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.dispatchApprovalMoved(ctx, tx, fact)
 	case intake.DispatchAskRestored:
 		return e.dispatchAskRestored(ctx, tx, fact)
-	case intake.HandoffComplete:
-		return e.handoff(ctx, tx, fact)
 	case intake.DispatchCheckState:
 		return e.checkState(ctx, tx, fact)
 	case intake.DefectReport:

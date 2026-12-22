@@ -397,7 +397,7 @@ func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pin
 	), ` + reads.walk + terms + `
 	select ` + columns + `
 	from ` + from + `
-	` + issueSummaryJoins(readAdvances, values, issueMovedJoin) + `
+	` + issueSummaryJoins(readAdvances, values, listingProgressJoin(source, paged), issueMovedJoin) + `
 	order by ` + order + `
 `
 }
@@ -414,6 +414,23 @@ type listingReads struct {
 	filterTerms, advancesTerms, walk, valueTerms string
 	values                                       listingValues
 	filtered                                     func(filters, columns, pinnedJoin string) string
+}
+
+// listingProgressJoin is the join that counts each listing row's direct children
+// (issueSummaryJoins), for a text of source, paged or not. Every text but a page at a cut counts
+// them in one grouped read over issues (issueProgressGroupedJoin). A page at a cut counts each
+// page row's children from their candidates (issueProgressLateralAtCut): at a cut issues is the
+// shadow, which cannot take the grouped read's parent_key filter to an index, so that read builds
+// the state of every issue in the database to test its parent against the page, while the
+// lateral's reads grow with the page, whose rows are at most its limit. An unpaged text at a cut
+// keeps the grouped read: its rows are every issue its filters match, up to every issue in the
+// database, and a probe of events_issue_parent and a build of each candidate's state for each of
+// them read more than the one grouped pass (TestNoListingTextAtACutReadsMoreThanMains).
+func listingProgressJoin(source issueListingSource, paged bool) string {
+	if source == listingAtCut && paged {
+		return issueProgressLateralAtCut
+	}
+	return issueProgressGroupedJoin
 }
 
 // listingReadsOf are source's reads, whose walk up the rows' chains starts from seed. The walk is
@@ -592,20 +609,21 @@ const issueProgressColumns = `i.tasks_done, i.tasks_total, coalesce(progress.chi
 const issueProgressColumnsUnread = `null::integer, null::integer, 0::bigint, 0::bigint`
 
 // issueProgressLateral counts one issue's direct children in one pass over the partial
-// issues_parent_key index, for the single-issue read that answers its progress; a listing counts
-// the children of its whole page in one grouped read instead (issueSummaryJoins).
+// issues_parent_key index, for the single-issue read that answers its progress; every listing text
+// but a page at a cut counts the children of all its rows in one grouped read instead
+// (listingProgressJoin).
 const issueProgressLateral = `
 	left join lateral (
 		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
 		from issues c where c.parent_key = i.key
 	) progress on true`
 
-// issueProgressLateralAtCut is issueProgressLateral for the single-issue read at a cut
-// (issueRowStatementAtCut). At a cut parent_key is a value the issues shadow takes from a
-// payload, and the shadow cannot take a filter on it to an index, so counted as
-// issueProgressLateral counts them the read builds the state of every issue in the database. So
-// it counts this issue's children from their candidates (issueCandidateChildren), and builds the
-// state of those issues alone.
+// issueProgressLateralAtCut is issueProgressLateral for a read at a cut: the single-issue read
+// (issueRowWithProgressStatementAtCut), and each row of a listing's page (listingProgressJoin).
+// At a cut parent_key is a value the issues shadow takes from a payload, and the shadow cannot
+// take a filter on it to an index, so counted as issueProgressLateral counts them the read builds
+// the state of every issue in the database. So it counts the issue's children from their
+// candidates (issueCandidateChildren), and builds the state of those issues alone.
 var issueProgressLateralAtCut = `
 	left join lateral (
 		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
@@ -1002,22 +1020,37 @@ const issueSummaryPrimaryArtifactJoin = `left join (
 		where a.is_primary
 	) spec on spec.issue_key = i.key`
 
+// issueProgressGroupedJoin counts the children of every listing row in one grouped read over
+// issues, keyed by each row's parent: the join of every listing text but a page at a cut
+// (listingProgressJoin), which counts each page row's children from their candidates instead
+// (issueProgressLateralAtCut).
+const issueProgressGroupedJoin = `left join (
+		select c.parent_key, count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
+		from issues c
+		where c.parent_key in (select key from subjects)
+		group by c.parent_key
+	) progress on progress.parent_key = i.key`
+
 // issueSummaryJoins resolve the eight values a listing row carries beside the issue's own
-// columns, each for every issue of `subjects` at once rather than for one row at a time, and the
-// move a request asked for (moved: issueMovedJoin for a listing text), one issue at a time. The
-// open-ask read keeps the state filter in its own where clause, so it matches the partial
-// asks_open(issue_key) where state = 'open' index instead of scanning asks, and the closed-issue
-// rule stays in the select list: a closed issue reports 0 open asks however many it has. The
-// `advances` join is the one a text may leave out (issueSummaryQuery's readAdvances), since
-// nothing else reads its terms. values names the joins of the components, repository and
-// priority (listingValues).
+// columns, each for every issue of `subjects` at once rather than for one row at a time, but for
+// the children count of a page at a cut, which progress counts one page row at a time
+// (listingProgressJoin); and the move a request asked for (moved: issueMovedJoin for a listing
+// text), one issue at a time. The open-ask read keeps the state filter in its own where clause,
+// so it matches the partial asks_open(issue_key) where state = 'open' index instead of scanning
+// asks, and the closed-issue rule stays in the select list: a closed issue reports 0 open asks
+// however many it has. The `advances` join is the one a text may leave out (issueSummaryQuery's
+// readAdvances), since nothing else reads its terms. values names the joins of the components,
+// repository and priority (listingValues).
+// progress is the join that counts each row's children (listingProgressJoin), passed in because
+// a page at a cut counts them from each page row's candidates and every other text in one
+// grouped read.
 //
 // The open-ask count reads the ask's row's state, not its node's: the one writer of an answer
 // state writes the two in one transaction (asks.Settle), so they differ only inside a roll's
 // window, between a process of the release before writing an answer state to the row alone and
 // the decisions step's catch-up tick that states it on the node; R3 holds the reads that show an
 // answer to the node, and a count shows none.
-func issueSummaryJoins(readAdvances bool, values listingValues, moved string) string {
+func issueSummaryJoins(readAdvances bool, values listingValues, progress, moved string) string {
 	joins := `left join (
 		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys
 		from issue_links l
@@ -1031,12 +1064,7 @@ func issueSummaryJoins(readAdvances bool, values listingValues, moved string) st
 		where a.state = 'open' and a.issue_key in (select key from subjects)
 		group by a.issue_key
 	) open_asks on open_asks.issue_key = i.key
-	left join (
-		select c.parent_key, count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
-		from issues c
-		where c.parent_key in (select key from subjects)
-		group by c.parent_key
-	) progress on progress.parent_key = i.key
+	` + progress + `
 	`
 	if readAdvances {
 		joins += issueListAdvancesJoin + `
@@ -1426,7 +1454,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	// issues alone: the owner audit is every open issue whose route reaches nobody.
 	open := query.Get("open") == "true" || routeStatus != ""
 	// The move into `backlog` or `icebox` is read only when the request asks for it, and a row
-	// carries its two cells only then (model.IssueSummary's MovedAt and MovedBy).
+	// carries its two cells only then (displaymodel.IssueSummary's MovedAt and MovedBy).
 	moved := query.Get("moved") == "true"
 	// `own` narrows the `advances` filter to the issues that originate a matched priority
 	// (advancesOriginTerms); without an `advances` value it filters nothing.
@@ -1502,15 +1530,19 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if inSQL {
+		s.shapeComponentsReasons(r, issues)
 		WriteJSON(w, http.StatusOK, page.holding(issues, total))
 		return
 	}
 	// A route_status page is cut from the listing every filter has narrowed, that one included,
 	// so total counts what the caller's filters match.
 	if page != nil {
-		WriteJSON(w, http.StatusOK, page.of(issues))
+		answer := page.of(issues)
+		s.shapeComponentsReasons(r, answer.Issues)
+		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
+	s.shapeComponentsReasons(r, issues)
 	WriteJSON(w, http.StatusOK, issues)
 }
 
@@ -1518,11 +1550,12 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 // query into a statement and its arguments: the rows listQuery answers - one page and the count
 // of every row the filters match where inSQL, the statement cutting the page, and every matching
 // row otherwise - finished as finishIssueListing finishes them. It writes a refusal itself and
-// answers false.
+// answers false. The reason an attachment of mode `none` gives is read by the caller, over the
+// rows it answers (shapeComponentsReasons).
 func (s *server) readIssueListing(
 	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus string, listed *routeRoster,
-) ([]model.IssueSummary, int, bool) {
-	var issues []model.IssueSummary
+) ([]displaymodel.IssueSummary, int, bool) {
+	var issues []displaymodel.IssueSummary
 	total := 0
 	var err error
 	if inSQL {
@@ -1544,8 +1577,8 @@ func (s *server) readIssueListing(
 // stood then. A route_status read cuts its page itself from what is left, since that filter runs
 // here, after the read. It writes a refusal itself and answers false.
 func (s *server) finishIssueListing(
-	w http.ResponseWriter, r *http.Request, issues []model.IssueSummary, inSQL bool, routeStatus string, listed *routeRoster,
-) ([]model.IssueSummary, bool) {
+	w http.ResponseWriter, r *http.Request, issues []displaymodel.IssueSummary, inSQL bool, routeStatus string, listed *routeRoster,
+) ([]displaymodel.IssueSummary, bool) {
 	var err error
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
 		// At a cut the listing reads no route roster, and the request carries no route_status
@@ -1590,11 +1623,29 @@ func (s *server) finishIssueListing(
 		}
 	}
 	if routeStatus != "" {
-		issues = slices.DeleteFunc(issues, func(issue model.IssueSummary) bool {
+		issues = slices.DeleteFunc(issues, func(issue displaymodel.IssueSummary) bool {
 			return issue.RouteStatus == nil || *issue.RouteStatus != routeStatus
 		})
 	}
 	return issues, true
+}
+
+// shapeComponentsReasons reads the tree of the reason each row whose components attachment
+// touches none gives, for a caller that asked for the trees. The reason is a stored text, read
+// as the issue's own read reads it (issueDetail.ComponentsReasonTree): every row's reason is one
+// query of the stored trees, and what it did not hold is stored beside the rest of the request.
+//
+// Each listing calls it on the rows its answer carries, after every filter and the page have cut
+// them (listIssues, listPriorityPage, listIssuesV2), so a row no reader is answered carries no
+// tree and costs no reading.
+func (s *server) shapeComponentsReasons(r *http.Request, rows []displaymodel.IssueSummary) {
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	for index := range rows {
+		if rows[index].Components.Mode == "none" {
+			reader.textOf(&rows[index].ComponentsReasonTree, rows[index].Components.Reason)
+		}
+	}
+	reader.resolve()
 }
 
 // actorDecodeCache decodes each distinct raw JSONB actor payload once per listing response and
@@ -1673,7 +1724,7 @@ func cloneActor(src *model.Actor) *model.Actor {
 	return &buf.actor
 }
 
-func issueSummariesRouted(issues []model.IssueSummary) bool {
+func issueSummariesRouted(issues []displaymodel.IssueSummary) bool {
 	for index := range issues {
 		if issues[index].Route != nil {
 			return true
@@ -1686,7 +1737,7 @@ func issueSummariesRouted(issues []model.IssueSummary) bool {
 // reflect-based struct marshaling on each row, reusing entryJSON and appendJSONString from
 // legion_board_json.go so every string, timestamp, field order and omitempty matches
 // encoding/json byte-for-byte.
-func writeIssueSummariesJSON(w http.ResponseWriter, status int, issues []model.IssueSummary) {
+func writeIssueSummariesJSON(w http.ResponseWriter, status int, issues []displaymodel.IssueSummary) {
 	if issues == nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
@@ -1839,7 +1890,7 @@ func appendProgressCountJSON(out []byte, p *model.ProgressCount) []byte {
 	return append(out, '}')
 }
 
-func writeIssueSummaryJSON(w *entryJSON, issue *model.IssueSummary) {
+func writeIssueSummaryJSON(w *entryJSON, issue *displaymodel.IssueSummary) {
 	w.out = append(w.out, `{"key":`...)
 	w.out = appendJSONString(w.out, issue.Key)
 	w.out = append(w.out, `,"title":`...)
@@ -1949,14 +2000,27 @@ func writeIssueSummaryJSON(w *entryJSON, issue *model.IssueSummary) {
 	w.out = appendProgressCountJSON(w.out, issue.Progress.Tasks)
 	w.out = append(w.out, `,"children":`...)
 	w.out = appendProgressCountJSON(w.out, issue.Progress.Children)
-	w.out = append(w.out, "}}"...)
+	w.out = append(w.out, '}')
+	// The tree of the components reason stands last and is left out when empty, as its
+	// omitempty tag has encoding/json leave it out. A tree is a stored JSON text, so it is
+	// written as encoding/json writes the value: compacted, with its HTML characters escaped.
+	if len(issue.ComponentsReasonTree) > 0 {
+		tree, err := json.Marshal(issue.ComponentsReasonTree)
+		if err != nil {
+			w.err = err
+			return
+		}
+		w.out = append(w.out, `,"components_reason_tree":`...)
+		w.out = append(w.out, tree...)
+	}
+	w.out = append(w.out, '}')
 }
 
 // issueSummaryRow holds one listing row as the statement answers it. Scanning and resolving are
 // two steps because a paged read answers one row that is no part of its page (issueSummaryQuery
 // says why), and resolving that row would refuse a page over a parent chain of its own.
 type issueSummaryRow struct {
-	issue      model.IssueSummary
+	issue      displaymodel.IssueSummary
 	createdBy  []byte
 	movedBy    []byte
 	advances   advancesScan
@@ -1983,22 +2047,22 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 
 // resolveWith turns the scanned row into the summary the response carries, refusing an issue whose
 // parent chain the repository walk could not finish (repoScan.resolve).
-func (r *issueSummaryRow) resolveWith(actors actorDecodeCache) (model.IssueSummary, error) {
+func (r *issueSummaryRow) resolveWith(actors actorDecodeCache) (displaymodel.IssueSummary, error) {
 	issue := r.issue
 	model.NormalizeIssueDependencies(&issue.BlockedBy, &issue.Needs)
 	var err error
 	if issue.CreatedBy, err = actors.decode(r.createdBy); err != nil {
-		return model.IssueSummary{}, fmt.Errorf("decode issue %s created_by actor: %w", issue.Key, err)
+		return displaymodel.IssueSummary{}, fmt.Errorf("decode issue %s created_by actor: %w", issue.Key, err)
 	}
 	if issue.MovedBy, err = actors.decode(r.movedBy); err != nil {
-		return model.IssueSummary{}, fmt.Errorf("decode issue %s moved_by actor: %w", issue.Key, err)
+		return displaymodel.IssueSummary{}, fmt.Errorf("decode issue %s moved_by actor: %w", issue.Key, err)
 	}
 	if issue.Repo, issue.ResolvedRepo, err = r.repo.resolve(issue.Key); err != nil {
-		return model.IssueSummary{}, err
+		return displaymodel.IssueSummary{}, err
 	}
 	claim, err := r.claim.resolveWith(issue.Key, actors)
 	if err != nil {
-		return model.IssueSummary{}, err
+		return displaymodel.IssueSummary{}, err
 	}
 	issue.Claim = claim
 	issue.Advances = r.advances.resolve()
@@ -2008,30 +2072,62 @@ func (r *issueSummaryRow) resolveWith(actors actorDecodeCache) (model.IssueSumma
 	return issue, nil
 }
 
+// queryListing runs a listing statement and hands its rows to scan, which reads them all; the
+// rows close, and the pooled connection goes back, before it returns. A listing of the present
+// is one statement on its own. A listing at a cut runs in a batch after
+// plan_cache_mode = force_custom_plan (queueLocalSetting), which holds for the batch's read-only
+// transaction alone (store's cutBatchResults): the statement is planned for its own values, so
+// the project the request names and the page's limit reach the plan, as they do in the readings
+// that bound it (TestTheListingAtACutReadsBlocksInProportionToItsPage). A generic plan, which a
+// role's or a session's default could otherwise choose for it, sees neither, so it reads the whole
+// issues table once in the filtered term and once in each of one or two of the page's joins, most
+// often a sequential scan of the heap, and each read grows with the database
+// (TestTheListingAtACutKeepsItsGenericPlanToScansOfTheIssuesTable). The setting costs the read one
+// round trip, one statement more in its batch.
+func (s *server) queryListing(ctx context.Context, listQuery string, arguments []any, scan func(pgx.Rows) error) error {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		batch := &pgx.Batch{}
+		queueLocalSetting(batch, "plan_cache_mode", "force_custom_plan")
+		batch.Queue(listQuery, arguments...).Query(scan)
+		return s.deps.Store.Pool.SendBatch(ctx, batch).Close()
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, listQuery, arguments...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if err := scan(rows); err != nil {
+		return err
+	}
+	rows.Close()
+	return rows.Err()
+}
+
 // scanIssueSummaries runs an unpaged list query and returns its rows with the pooled connection
 // already released, so the listener read that follows holds nothing.
-func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, arguments []any) ([]model.IssueSummary, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, listQuery, arguments...)
+func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, arguments []any) ([]displaymodel.IssueSummary, error) {
+	issues := []displaymodel.IssueSummary{}
+	err := s.queryListing(ctx, listQuery, arguments, func(rows pgx.Rows) error {
+		actors := make(actorDecodeCache)
+		var row issueSummaryRow
+		targets := row.targets()
+		for rows.Next() {
+			row = issueSummaryRow{}
+			if err := rows.Scan(targets...); err != nil {
+				return err
+			}
+			issue, err := row.resolveWith(actors)
+			if err != nil {
+				return err
+			}
+			issues = append(issues, issue)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	issues := []model.IssueSummary{}
-	actors := make(actorDecodeCache)
-	var row issueSummaryRow
-	targets := row.targets()
-	for rows.Next() {
-		row = issueSummaryRow{}
-		if err := rows.Scan(targets...); err != nil {
-			return nil, err
-		}
-		issue, err := row.resolveWith(actors)
-		if err != nil {
-			return nil, err
-		}
-		issues = append(issues, issue)
-	}
-	return issues, rows.Err()
+	return issues, nil
 }
 
 // scanIssuePage runs a paged list query and returns the page's rows and the count of every issue
@@ -2039,33 +2135,34 @@ func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, argum
 // answers for an empty page carries that count alone: it is dropped before it is resolved, so a
 // parent chain of an issue off the page refuses nothing. No row at all is an empty filtered set,
 // whose count is 0.
-func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments []any) ([]model.IssueSummary, int, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, listQuery, arguments...)
+func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments []any) ([]displaymodel.IssueSummary, int, error) {
+	issues := []displaymodel.IssueSummary{}
+	total := 0
+	err := s.queryListing(ctx, listQuery, arguments, func(rows pgx.Rows) error {
+		actors := make(actorDecodeCache)
+		var row issueSummaryRow
+		var inPage bool
+		targets := row.targets(&total, &inPage)
+		for rows.Next() {
+			row = issueSummaryRow{}
+			if err := rows.Scan(targets...); err != nil {
+				return err
+			}
+			if !inPage {
+				continue
+			}
+			issue, err := row.resolveWith(actors)
+			if err != nil {
+				return err
+			}
+			issues = append(issues, issue)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
-	issues := []model.IssueSummary{}
-	actors := make(actorDecodeCache)
-	total := 0
-	var row issueSummaryRow
-	var inPage bool
-	targets := row.targets(&total, &inPage)
-	for rows.Next() {
-		row = issueSummaryRow{}
-		if err := rows.Scan(targets...); err != nil {
-			return nil, 0, err
-		}
-		if !inPage {
-			continue
-		}
-		issue, err := row.resolveWith(actors)
-		if err != nil {
-			return nil, 0, err
-		}
-		issues = append(issues, issue)
-	}
-	return issues, total, rows.Err()
+	return issues, total, nil
 }
 
 // getIssue answers the issue page's read. Its database work is two batches, each one round trip
@@ -2078,14 +2175,15 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 //
 // Batch 1 is everything keyed on the issue key alone: the issue row, its external links, the
 // issues it blocks, its artifacts, its open asks, its children, its comment count and its backlink
-// count, the stored read of that count where the process holds a definition (backlinkCountForm),
-// and the live statement where it holds none. A key no issue carries is what the
-// issue row's callback records, answered as that row's pgx.ErrNoRows - 404 NOT_FOUND - once the
-// batch has closed: a callback that returned the error would close the batch on it, and pgx
-// invalidates every statement of a batch whose Close answers an error in the connection's
-// statement and description caches (invalidateCachesOnBatchResultsError), so one 404 would cost
-// that connection the whole read's prepared statements. The other callbacks run against an issue
-// with no row, answer empty lists, and readIssue drops them with the rest of the read.
+// count, the stored read of that count, a column of the issue row, where the process holds a
+// definition (backlinkCountForm). Without a definition it reads the live count unless the form is
+// stored or none. A key no issue carries is what the issue row's callback records, answered as
+// that row's pgx.ErrNoRows - 404 NOT_FOUND - once the batch has closed: a callback that returned
+// the error would close the batch on it, and pgx invalidates every statement of a batch whose
+// Close answers an error in the connection's statement and description caches
+// (invalidateCachesOnBatchResultsError), so one 404 would cost that connection the whole read's
+// prepared statements. The other callbacks run against an issue with no row, answer empty lists,
+// and readIssue drops them with the rest of the read.
 // Outside a cut, batch 1 also reads the issue's pull request (issuePullRequestStatement).
 // An issue with none answers no row, and its callback takes that row's pgx.ErrNoRows as no
 // pull request rather than returning it, for the reason above.
@@ -2157,7 +2255,7 @@ type issueDetail struct {
 	// issue_links rows blocked_by reads, read by their target (issueBlocksStatement, or
 	// issueBlocksStatementAtCut at a cut). It is this read's alone. model.Issue is also an issue
 	// event's payload and a write's answer, which a write of another issue never updates, and a
-	// listing row (model.IssueSummary) carries none.
+	// listing row (displaymodel.IssueSummary) carries none.
 	// It comes before the lists below, so a reader that keeps only the start of a long read - an
 	// agent whose context cuts the rest, say - still has it. readIssue always sets it, so the read
 	// always writes it; omitzero leaves out only a nil list, and makes the field optional in the
@@ -2173,10 +2271,11 @@ type issueDetail struct {
 	// (issuePullRequestStatement). omitzero leaves a nil pointer out. The OpenAPI emitter marks
 	// the field optional, so a value typed before the field still type-checks.
 	// It comes before the lists below, so a reader that keeps only the start of a long read still
-	// has it.
+	// has it: merge-bot-check's verdict-time stops reading at artifacts
+	// (TestIssueDetailWritesThePullRequestBeforeTheArtifacts).
 	PullRequest *issuePullRequest `json:"pull_request,omitzero"`
 	// ApprovalGate lists this issue's document approvals in the order its project gates them.
-	ApprovalGate []model.ApprovalGateLine `json:"approval_gate,omitempty"`
+	ApprovalGate []displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
 	// CommentCount is how many comments the issue holds, each one its comment list (GET
 	// /api/v1/issues/{key}/comments) answers, so a reader of the issue alone knows it has comments
 	// to read. An issue with none leaves it out. It comes before the lists below, so a reader that
@@ -2196,8 +2295,8 @@ type issueDetail struct {
 	// pays for it here, with the detail it already reads, instead of a graph request of
 	// its own; the edges themselves are read only when the reader opens the panel. It is the count
 	// kept in the background, or the live count where none is stored (backlinkCountForm). It is
-	// null for a read that asks for no count (?referenced_by_count=none), or for the new page's
-	// stored form where none is stored.
+	// null for a read that asks for no count (?referenced_by_count=none), or for the stored form
+	// where none is stored.
 	ReferencedByCount *int `json:"referenced_by_count"`
 	// ComponentsReasonTree is the tree of the reason the issue's attachment gives for touching no
 	// component (Components.Reason, of mode `none`), which its writer typed in a box that carries
@@ -2265,8 +2364,9 @@ var everyIssueReadPart = issueReadParts{
 // backlinkCountForm is the form of its own backlink count an issue read asks for, GET
 // /api/v1/issues/{key}'s referenced_by_count (issueReadQuery). Every form that reads a count
 // reads the count kept in the background (refs, backlink_store.go) of the definition the process
-// holds (Deps.BacklinkCounts) in batch 1, in the live statement's place, and the forms differ
-// only in what they answer where none of that definition is stored for the issue.
+// holds (Deps.BacklinkCounts) in batch 1, as a column of the issue's row in the live statement's
+// place, and the forms differ only in what they answer where none of that definition is stored
+// for the issue.
 type backlinkCountForm int
 
 const (
@@ -2276,8 +2376,7 @@ const (
 	// backlinkCountStored is the stored count, or null, and no count statement sent, where none
 	// is stored.
 	backlinkCountStored
-	// backlinkCountStoredOrLive answers what backlinkCountDefault answers, as today's page's
-	// form.
+	// backlinkCountStoredOrLive is the explicit form of backlinkCountDefault.
 	backlinkCountStoredOrLive
 	// backlinkCountNone reads no count and answers null.
 	backlinkCountNone
@@ -2349,12 +2448,11 @@ type issueRead struct {
 	pullRequest       *issuePullRequest
 }
 
-// readIssue runs getIssue's two batches, whose statements and scans are the ones the sequential
-// loaders run - loadIssueWithProgress, issueBlocksStatement, loadArtifacts, queryOwnerAsks with
-// issueOpenAsksOf, issueChildrenStatementAt with scanIssueChildren, issueCommentCountStatement and
-// refs.BacklinkCounts - so the two paths answer the same bytes. trees is what the request asked
-// for (wantsDisplayTrees): the display trees of the documents' approval reasons, the open asks'
-// texts and the attachment's reason for touching no component, which only the dashboard reads.
+// readIssue runs getIssue's two batches. The sequential loaders share its statements and scans
+// for the issue, artifacts, asks, children and comment count. The backlink count instead follows
+// form, using the process's definition where available (backlinkCountForm). trees is what the
+// request asked for (wantsDisplayTrees): the display trees of the documents' approval reasons,
+// the open asks' texts and the attachment's reason for touching no component.
 // At a cut it reads the blocks and the children by their forms at the cut, as the row
 // (issueBlocksStatementAt, issueChildrenStatementAt, issueRowStatementAt), and it does not read
 // the design gates or the issue's backlink count, in any form, which keep no history and which
@@ -2363,8 +2461,6 @@ type issueRead struct {
 // state of each pull request. form is the backlink count's (backlinkCountForm).
 //
 // The first batch also reads the project's gated steps and the issue's attributed pull request.
-// One statement of the first batch has no sequential loader beside it: the issue's pull request
-// (issuePullRequestStatement), which this read alone answers.
 func (s *server) readIssue(ctx context.Context, who model.Actor, key string, trees bool, form backlinkCountForm) (issueDetail, error) {
 	everyPart := everyIssueReadPart
 	everyPart.countForm = form
@@ -2384,6 +2480,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	// texts and the attachment's reason are one query of the stored trees, and what it did not
 	// hold is stored on a goroutine of its own, beside the rest of the request.
 	reader := s.readDisplayTrees(ctx, trees)
+	registerApprovalGateTrees(reader, read.ApprovalGate)
 	read.Artifacts = artifactReads(parts.artifacts, reader)
 	read.OpenAsks = issueOpenAsksOf(parts.asks, parts.replies, reader)
 	if read.Issue.Components.Mode == "none" {
@@ -2400,23 +2497,49 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 // artifacts nor the open asks names nothing for the second batch and sends none. A key no issue
 // carries answers pgx.ErrNoRows.
 // A read that answers the issue names on its request's line where its backlink count came from
-// (accesslog.NoteCountSource): stored, live, or none for a read that sent neither statement.
+// (accesslog.NoteCountSource): stored, live, or none for a read that read neither.
 func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string, parts issueReadParts) (issueRead, error) {
 	var read issueRead
 	var links []model.ExternalLink
 	issueCounts := map[string]int{}
 	missing := false
+	// At a cut the read reads neither the design gates nor the issue's backlink count, which keep
+	// no history and which the answer leaves out (issueAtTheCut).
+	_, atCut := asof.CutFrom(ctx)
+	// The issue's own backlink count, in the form the read asks for (backlinkCountForm), is the
+	// stored read of the process's definition, a column of the row's statement. A process that
+	// holds no definition has no stored count to read, so it sends the live statement in this batch
+	// in every requested count form but stored.
+	var definition refs.BacklinkDefinition
+	storedRead := false
+	if parts.referencedByCount && !atCut {
+		definition, storedRead = s.backlinkDefinition()
+	}
 
 	first := &pgx.Batch{}
-	first.Queue(issueRowStatementAt(ctx, parts.progress), key).QueryRow(func(row pgx.Row) error {
-		issue, progress, err := scanIssueRow(row)
+	scanRow := func(row pgx.Row, extra ...any) error {
+		issue, progress, err := scanIssueRow(row, extra...)
 		if errors.Is(err, pgx.ErrNoRows) {
 			missing = true
 			return nil
 		}
 		read.issue, read.progress = issue, progress
 		return err
-	})
+	}
+	var stored refs.StoredBacklinkCount
+	if storedRead {
+		statement := issueRowStoredCountStatement
+		if parts.progress {
+			statement = issueRowWithProgressStoredCountStatement
+		}
+		refs.QueueStoredBacklinkCountRow(first, statement, key, definition.ID, who, &stored, func(row pgx.Row, count **int) error {
+			return scanRow(row, count)
+		})
+	} else {
+		first.Queue(issueRowStatementAt(ctx, parts.progress), key).QueryRow(func(row pgx.Row) error {
+			return scanRow(row)
+		})
+	}
 	first.Queue(issueExternalLinksStatement, key).Query(func(rows pgx.Rows) error {
 		scanned, err := scanExternalLinks(rows)
 		links = scanned
@@ -2448,9 +2571,6 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return err
 		})
 	}
-	// At a cut the read reads neither the design gates nor the issue's backlink count, which keep
-	// no history and which the answer leaves out (issueAtTheCut).
-	_, atCut := asof.CutFrom(ctx)
 	if parts.pullRequest && !atCut {
 		// pull_request_heads keeps only each pull request's present state, so a read at a cut does
 		// not read it. An issue no pull request is attributed to answers no row, which the read
@@ -2483,29 +2603,16 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return row.Scan(&read.commentCount)
 		})
 	}
-	// The issue's own backlink count, in the form the read asks for (backlinkCountForm): the stored
-	// read of the process's definition. A process that holds no definition has no stored count to
-	// read, so it sends the live statement here in every form but the new page's, which sends
-	// neither.
-	var stored refs.StoredBacklinkCount
-	liveFirst, storedRead := false, false
-	if parts.referencedByCount && !atCut {
-		definition, held := s.backlinkDefinition()
-		switch {
-		case held:
-			refs.QueueStoredBacklinkCount(first, key, definition.ID, who, &stored)
-			storedRead = true
-		case parts.countForm != backlinkCountStored:
-			// The count's selectivity varies greatly by issue. Its custom plan sees the
-			// actual key, and extra sort memory avoids spilling large tuple histories. Both
-			// settings are local to this batch's implicit transaction (queueLocalSetting); work_mem
-			// is per sort or hash operation, not a bound on the whole read.
-			queueLocalSetting(first, "plan_cache_mode", "force_custom_plan")
-			queueLocalSetting(first, "work_mem", "8MB")
-			if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, nil, issueCounts); err != nil {
-				return issueRead{}, err
-			}
-			liveFirst = true
+	liveFirst := parts.referencedByCount && !atCut && !storedRead && parts.countForm != backlinkCountStored
+	if liveFirst {
+		// The count's selectivity varies greatly by issue. Its custom plan sees the actual key,
+		// and extra sort memory avoids spilling large tuple histories. Both settings are local to
+		// this batch's implicit transaction (queueLocalSetting); work_mem is per sort or hash
+		// operation, not a bound on the whole read.
+		queueLocalSetting(first, "plan_cache_mode", "force_custom_plan")
+		queueLocalSetting(first, "work_mem", "8MB")
+		if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, nil, issueCounts); err != nil {
+			return issueRead{}, err
 		}
 	}
 	if err := s.deps.Store.Pool.SendBatch(ctx, first).Close(); err != nil {
@@ -2516,8 +2623,8 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	}
 	read.issue.ExternalLinks = links
 
-	// A read that found no stored count reads the live statement in the second batch, which it
-	// then sends even for an issue with no artifact and no open ask, but in the new page's form.
+	// A stored-count miss needs the live fallback even when no artifacts or asks need batch 2.
+	// The stored form must not run that fallback.
 	var queueLive func(*pgx.Batch) error
 	if storedRead && !stored.Stored && parts.countForm != backlinkCountStored {
 		queueLive = func(batch *pgx.Batch) error {
@@ -2665,18 +2772,33 @@ func readIssueRows(ctx context.Context, q queryer, statement string, keys []stri
 // scanIssueRow decodes, the progress columns as the constants of no progress
 // (issueProgressColumnsUnread), so the read counts no child. It is the row of GET
 // /api/v2/issues/{key} without include=progress, the Legion daemon's boot read
-// (?exclude=artifacts) among them, which answers every other field of the row, and that read's
-// first queued statement (readIssueParts), whose callback records a missing issue for the read to
-// answer as this row's pgx.ErrNoRows whatever the rest of the batch found. The text is built once,
-// at start, rather than on every read: its component, repository and priority terms are
-// package-level values of their own, so the concatenation is work a request would repeat for a
-// statement that never differs, and pgx caches a prepared plan per statement text.
+// (?exclude=artifacts) among them, which answers every other field of the row, and the first
+// queued statement of a read that reads no stored count (readIssueParts), whose callback records a
+// missing issue for the read to answer as this row's pgx.ErrNoRows whatever the rest of the batch
+// found. The text is built once, at start, rather than on every read: its component, repository
+// and priority terms are package-level values of their own, so the concatenation is work a request
+// would repeat for a statement that never differs, and pgx caches a prepared plan per statement
+// text.
 var issueRowStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, ``, false)
 
 // issueRowWithProgressStatement is issueRowStatement with the issue's progress, its direct
 // children counted (issueProgressLateral): the row of GET /api/v1/issues/{key} (getIssue), of GET
 // /api/v2/issues/{key} with include=progress, and of PATCH's answer (loadIssueWithProgress).
 var issueRowWithProgressStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
+
+// issueRowStoredCountStatement and issueRowWithProgressStoredCountStatement are issueRowStatement
+// and issueRowWithProgressStatement with the stored read of the issue's backlink count as their
+// last column (refs.WithStoredBacklinkCount): the row of a read that reads the stored count
+// (readIssueParts), which so sends no statement of its own for it. A read at a cut reads no count,
+// so they have no form at a cut.
+var (
+	issueRowStoredCountStatement = refs.WithStoredBacklinkCount(func(column string) string {
+		return issueRowSelect(`select $1::text as key`, column, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, ``, false)
+	})
+	issueRowWithProgressStoredCountStatement = refs.WithStoredBacklinkCount(func(column string) string {
+		return issueRowSelect(`select $1::text as key`, column, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
+	})
+)
 
 // issueRowAdvancesTermsAtCut are the `advances` terms of the issue row at a cut (asof): which
 // priorities were live at the cut (prioritiesLiveAtCutTerm) in place of priority_nodes, which
@@ -2736,14 +2858,15 @@ const issueRowLinksColumn = `coalesce((select json_agg(json_build_object('url', 
 		                 from issue_external_links l where l.issue_key = i.key), '[]')`
 
 // issueRowSelect is the text of every issue row statement - issueRowStatement and
-// issueRowWithProgressStatement, their forms at a cut, and the key-array form issueRowsStatement -
-// so all of them read every column alike: subjects is the term of the keys whose chains the terms
-// climb, links the columns after every one scanIssueRow scans ("" for none), where the issues the
-// statement answers, advances the terms that answer `advances`, components the terms that answer
-// `comp`, progress the lateral that counts the issue's direct children for its progress
-// (issueProgressLateral, or issueProgressLateralAtCut at a cut), or "" for a row that answers the
-// progress columns as the constants of no progress (issueProgressColumnsUnread), which scan the
-// same and count nothing, and atCut selects the historical decisions document predicate.
+// issueRowWithProgressStatement, their forms at a cut and with the stored count, and the key-array
+// form issueRowsStatement - so all of them read every column alike: subjects is the term of the
+// keys whose chains the terms climb, links the columns after every one scanIssueRow scans ("" for
+// none), where the issues the statement answers, advances the terms that answer `advances`,
+// components the terms that answer `comp`, progress the lateral that counts the issue's direct
+// children for its progress (issueProgressLateral, or issueProgressLateralAtCut at a cut), or ""
+// for a row that answers the progress columns as the constants of no progress
+// (issueProgressColumnsUnread), which scan the same and count nothing, and atCut selects the
+// historical decisions document predicate.
 func issueRowSelect(subjects, links, where, advances, components, progress string, atCut bool) string {
 	progressColumns := issueProgressColumnsUnread
 	if progress != "" {
@@ -2860,7 +2983,8 @@ func scanIssuePullRequest(row pgx.Row) (*issuePullRequest, error) {
 // progress the read carries beside it, which is none for a row read without its progress
 // (issueRowStatement). ExternalLinks is left nil: issueExternalLinksStatement carries them, run
 // after this row or queued beside it. extra receives the columns a row carries after those, which
-// issueRowsStatement's rows do (issueRowLinksColumn).
+// issueRowsStatement's rows do (issueRowLinksColumn), and the rows that carry the stored count
+// (issueRowStoredCountStatement).
 func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, error) {
 	var issue model.Issue
 	var createdBy []byte
@@ -2970,7 +3094,7 @@ func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key strin
 // by the child's own key, which the table's primary key (issue_key, kind, target_key) leads
 // with, so the statement makes one keyed read per child and no read of the table by anything
 // else: this is the single-issue read, where issueProgressLateral counts one issue's children
-// the same way and the listing counts its whole page's in one grouped read instead
+// the same way and a listing of the present counts its whole page's in one grouped read instead
 // (issueSummaryJoins). Written as that grouped read, over the direct children the rollup
 // already names, the planner dropped the child keys from the condition and read issue_links by
 // kind alone. The claim is two columns of the child's own row, which this statement already
@@ -3026,8 +3150,9 @@ func issueChildrenStatementAt(ctx context.Context) string {
 // the filter of the walk's first issues, $1's direct children, whose key, status and updated_at it
 // reads unqualified; step is the from list of the walk's recursive term, which joins each walked
 // issue, aliased s, to its own children, aliased i; answers is the from list of the direct
-// children the statement answers, aliased i, each joined to its rollup, aliased r; and answered is
-// the statement's where clause with a space after it ("" for none).
+// children the statement answers, aliased i, each joined to its rollup, aliased r; answered is
+// the statement's where clause with a space after it ("" for none). The blocker lookup reads
+// issues, which is shadowed at a cut. The lateral fences each lookup.
 func issueChildrenSelect(children, step, answers, answered string) string {
 	return `
 		with recursive subtree as (
@@ -3046,12 +3171,19 @@ func issueChildrenSelect(children, step, answers, answered string) string {
 		)
 		select i.key, i.title, i.status, r.done, r.total, r.active_at,
 		       ` + issueRowLinksColumn + `,
-		       blockers.keys,
+		       blockers.keys, blockers.details,
 		       ` + issueClaimColumns + `
 		from ` + answers + `
 		left join lateral (
-			select array_agg(l.target_key order by l.target_key) as keys
-			from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'
+			select array_agg(l.target_key order by l.target_key) as keys,
+			       coalesce(json_agg(json_build_object('key', b.key, 'title', b.title, 'status', b.status)
+			                         order by b.key) filter (where b.key is not null), '[]') as details
+			from issue_links l
+			left join lateral (
+				select b.key, b.title, b.status from issues b
+				where b.key = l.target_key offset 0
+			) b on true
+			where l.issue_key = i.key and l.kind = 'blocked_by'
 		) blockers on true
 		` + answered + `order by i.key
 	`
@@ -3059,21 +3191,24 @@ func issueChildrenSelect(children, step, answers, answered string) string {
 
 // scanIssueChildren reads the rows issueChildrenStatement and issueChildrenStatementAtCut return.
 // An issue with no child keeps a non-nil empty list, which the response carries as []. A child
-// waiting on nothing scans a null array, so its Needs stays nil and the answer leaves it out, as
-// it does a claim nobody holds.
+// waiting on nothing scans a null array for Needs and [] for Blockers. The answer leaves Needs
+// out, as it does a claim nobody holds.
 func scanIssueChildren(rows pgx.Rows) ([]model.IssueChild, error) {
 	children := []model.IssueChild{}
 	for rows.Next() {
 		var child model.IssueChild
-		var links []byte
+		var links, blockers []byte
 		var claim claimScan
 		targets := []any{&child.Key, &child.Title, &child.Status,
-			&child.SubtreeDone, &child.SubtreeTotal, &child.ActiveAt, &links, &child.Needs}
+			&child.SubtreeDone, &child.SubtreeTotal, &child.ActiveAt, &links, &child.Needs, &blockers}
 		if err := rows.Scan(append(targets, claim.targets()...)...); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(links, &child.ExternalLinks); err != nil {
 			return nil, err
+		}
+		if err := json.Unmarshal(blockers, &child.Blockers); err != nil {
+			return nil, fmt.Errorf("decode issue %s blockers: %w", child.Key, err)
 		}
 		claimed, err := claim.resolve(child.Key)
 		if err != nil {

@@ -55,11 +55,14 @@ var sharedFiles = []string{
 	"internal/cistore/verify_held.go",
 	"internal/cistore/verify.go", "internal/cistore/write.go",
 	"internal/cistore/burst_test.go", "internal/cistore/callers_loss_recovery_test.go",
+	"internal/cistore/ci_ok_end_test.go",
 	"internal/cistore/cistore_test.go", "internal/cistore/claim_takeover_test.go",
 	"internal/cistore/e2e_test.go",
 	"internal/cistore/empty_suite_test.go", "internal/cistore/expiry_test.go",
 	"internal/cistore/failed_checks_running_test.go", "internal/cistore/grant_test.go",
 	"internal/cistore/heap_bound_test.go", "internal/cistore/held_head_test.go",
+	"internal/cistore/held_record_test.go", "internal/cistore/held_refusals_test.go",
+	"internal/cistore/held_route_test.go",
 	"internal/cistore/jetstream_twins_test.go", "internal/cistore/legacy_test.go",
 	"internal/cistore/loop_test.go", "internal/cistore/merge_window_test.go",
 	"internal/cistore/read_requests_test.go",
@@ -76,76 +79,81 @@ var sharedFiles = []string{
 	"internal/cistore/verify_suite_test.go", "internal/cistore/verify_test.go",
 	"internal/cistore/whole_reads_test.go", "internal/cistore/write_close_test.go",
 	"internal/cistore/write_loss_recovery_test.go", "internal/cistore/writer_test.go",
-	"internal/contracts/ci_lane.go", "internal/contracts/dedupe.go", "internal/contracts/dispatch_frame.go",
+	"internal/contracts/ci_lane.go", "internal/contracts/ci_ok.go", "internal/contracts/dedupe.go", "internal/contracts/dispatch_frame.go",
 	"internal/contracts/dispatch_frame_generated.go", "internal/contracts/generated.go",
+	"internal/contracts/github_ci.go",
 	"internal/contracts/listenerwire.go", "internal/contracts/message_envelope.go",
 	"internal/contracts/normalize.go", "internal/contracts/plan_rating.go", "internal/contracts/step_answers.go",
 	"internal/contracts/step_place.go", "internal/contracts/subject_project.go",
 	"internal/contracts/approval_frame_test.go",
-	"internal/contracts/ci_lane_test.go", "internal/contracts/ci_observations_test.go", "internal/contracts/dedupe_test.go",
+	"internal/contracts/ci_lane_test.go", "internal/contracts/ci_observations_test.go",
+	"internal/contracts/ci_unattributed_test.go", "internal/contracts/dedupe_test.go",
 	"internal/contracts/dispatch_frame_test.go", "internal/contracts/envelope_size_test.go",
 	"internal/contracts/export_test.go", "internal/contracts/generated_test.go",
+	"internal/contracts/github_ci_test.go",
 	"internal/contracts/golden_test.go", "internal/contracts/message_envelope_test.go",
 	"internal/contracts/normalize_pushed_at_test.go",
-	"internal/contracts/normalize_test.go", "internal/contracts/parallel_rule_test.go",
+	"internal/contracts/normalize_test.go",
 	"internal/contracts/plan_rating_test.go", "internal/contracts/push_subject_test.go",
 	"internal/contracts/step_answers_test.go", "internal/contracts/subject_project_test.go",
 	"internal/contracts/verdict_app_test.go",
 }
 
+// TestTheLintCoversEveryDispatchPackageOfTheRepository reads the checkout's module
+// (repositoryRoot), so tables_repository_test runs it, the one target that holds the module's
+// files; TestTheLintCoversEveryDispatchPackage holds the same rules over fixture trees.
+func TestTheLintCoversEveryDispatchPackageOfTheRepository(t *testing.T) {
+	root := repositoryRoot(t)
+	committed, err := ReadLintPackages(os.DirFS(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	generated, err := LintPackages(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// go list takes most of this test's time, so it runs beside the reads below, which change
+	// nothing in the checkout; its assertions wait for the test's end.
+	eachPatternLoads := startEachPatternLoads(t, filepath.Join(root, EnvoyTree), generated)
+	lint := readLintLists(t, root)
+	for _, list := range []struct {
+		name     string
+		patterns []string
+	}{{LintPackagesDir, committed}, {"LintPackages", generated}} {
+		if problems := lint.problems(list.patterns); len(problems) > 0 {
+			t.Errorf("%s; from packages/envoy run go run ./cmd/dispatch-modules write:\n%s", list.name, strings.Join(problems, "\n"))
+		}
+	}
+	for _, pattern := range lintRoots {
+		if !slices.Contains(generated, pattern) {
+			t.Errorf("LintPackages() = %v, want %s among them", generated, pattern)
+		}
+	}
+
+	for _, dropped := range []struct{ pattern, dir string }{
+		{"./internal/cistore/...", EnvoyTree + "/internal/cistore"},
+		{"./internal/contracts/...", EnvoyTree + "/internal/contracts"},
+	} {
+		if problems := lint.problems(without(committed, dropped.pattern)); !slices.ContainsFunc(problems, startsWith(dropped.dir+":")) {
+			t.Errorf("%s without %s gives %v, want %s named", LintPackagesDir, dropped.pattern, problems, dropped.dir)
+		}
+	}
+	differences, err := SameCoverage(root, without(committed, "./going/..."), generated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(differences, startsWith(EnvoyTree+"/going:")) {
+		t.Errorf("SameCoverage(%s without ./going/..., LintPackages()) = %v, want %s/going named", LintPackagesDir, differences, EnvoyTree)
+	}
+	swapped := slices.Clone(committed)
+	swapped[0], swapped[1] = swapped[1], swapped[0]
+	if differences, err := SameCoverage(root, committed, swapped); err != nil || len(differences) > 0 {
+		t.Errorf("SameCoverage(%s, the same with two patterns swapped) = %v, %v, want none", LintPackagesDir, differences, err)
+	}
+	eachPatternLoads()
+}
+
 func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
-	t.Run("repository", func(t *testing.T) {
-		root := repositoryRoot(t)
-		data, err := os.ReadFile(filepath.Join(root, PackageDir, LintPackagesFile))
-		if err != nil {
-			t.Fatal(err)
-		}
-		committed := strings.Fields(string(data))
-		generated, err := LintPackages(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// go list takes most of this subtest's time, so it runs beside the reads below, which
-		// change nothing in the checkout; its assertions wait for the subtest's end.
-		eachPatternLoads := startEachPatternLoads(t, filepath.Join(root, EnvoyTree), generated)
-		lint := readLintLists(t, root)
-		for _, list := range []struct {
-			name     string
-			patterns []string
-		}{{"lint-packages.txt", committed}, {"LintPackages", generated}} {
-			if problems := lint.problems(list.patterns); len(problems) > 0 {
-				t.Errorf("%s; from packages/envoy run go run ./cmd/dispatch-modules write:\n%s", list.name, strings.Join(problems, "\n"))
-			}
-		}
-		for _, pattern := range lintRoots {
-			if !slices.Contains(generated, pattern) {
-				t.Errorf("LintPackages() = %v, want %s among them", generated, pattern)
-			}
-		}
-
-		for _, dropped := range []struct{ pattern, dir string }{
-			{"./internal/cistore/...", EnvoyTree + "/internal/cistore"},
-			{"./internal/contracts/...", EnvoyTree + "/internal/contracts"},
-		} {
-			if problems := lint.problems(without(committed, dropped.pattern)); !slices.ContainsFunc(problems, startsWith(dropped.dir+":")) {
-				t.Errorf("lint-packages.txt without %s gives %v, want %s named", dropped.pattern, problems, dropped.dir)
-			}
-		}
-		differences, err := SameCoverage(root, without(committed, "./going/..."), generated)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.ContainsFunc(differences, startsWith(EnvoyTree+"/going:")) {
-			t.Errorf("SameCoverage(lint-packages.txt without ./going/..., LintPackages()) = %v, want %s/going named", differences, EnvoyTree)
-		}
-		swapped := slices.Clone(committed)
-		swapped[0], swapped[1] = swapped[1], swapped[0]
-		if differences, err := SameCoverage(root, committed, swapped); err != nil || len(differences) > 0 {
-			t.Errorf("SameCoverage(lint-packages.txt, the same with two lines swapped) = %v, %v, want none", differences, err)
-		}
-		eachPatternLoads()
-	})
-
 	t.Run("mixed note", func(t *testing.T) {
 		root := t.TempDir()
 		if err := os.CopyFS(root, os.DirFS(testcheckout.In(t, "testdata/lint-packages"))); err != nil {
@@ -596,19 +604,22 @@ func goOutput(ctx context.Context, dir, name string, args ...string) ([]byte, er
 	return out, nil
 }
 
-func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
-	t.Run("repository", func(t *testing.T) {
-		set, problems := inventoryProblems(t, os.DirFS(repositoryRoot(t)), inventoryLists{outside: outsidePaths, shared: sharedFiles})
-		problems = append(problems, set.OrderProblems()...)
-		if len(problems) > 0 {
-			var lines []string
-			for _, p := range problems {
-				lines = append(lines, p.Message)
-			}
-			t.Errorf("%d problems:\n%s", len(problems), strings.Join(lines, "\n"))
+// TestEveryDispatchPackageOfTheRepositoryBelongsToOneModule reads the checkout's module
+// (repositoryRoot), so tables_repository_test runs it, the one target that holds the module's
+// files; TestEveryDispatchPackageBelongsToOneModule holds the same rules over fixture trees.
+func TestEveryDispatchPackageOfTheRepositoryBelongsToOneModule(t *testing.T) {
+	set, problems := inventoryProblems(t, os.DirFS(repositoryRoot(t)), inventoryLists{outside: outsidePaths, shared: sharedFiles})
+	problems = append(problems, set.OrderProblems()...)
+	if len(problems) > 0 {
+		var lines []string
+		for _, p := range problems {
+			lines = append(lines, p.Message)
 		}
-	})
+		t.Errorf("%d problems:\n%s", len(problems), strings.Join(lines, "\n"))
+	}
+}
 
+func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
 	t.Run("the GOOS/GOARCH pairs are go tool dist list's", func(t *testing.T) {
 		out, err := exec.CommandContext(t.Context(), "go", "tool", "dist", "list").Output()
 		if err != nil {

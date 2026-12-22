@@ -64,8 +64,9 @@ import (
 // statesCasesEnv names the cases a run makes; empty, it makes every one.
 const statesCasesEnv = "CHECK_STATES_E2E_CASES"
 
-// statesDispatchBinEnv names a prebuilt envoy-dispatch of this checkout for the run to start; unset,
-// the driver builds ./cmd/dispatch itself (testbuild.EnvoyBinary).
+// statesDispatchBinEnv names a prebuilt envoy-dispatch of this checkout for the run to start, the
+// test server (`go build -tags testhooks ./cmd/dispatch`); unset, the driver builds it itself
+// (testbuild.EnvoyBinary).
 const statesDispatchBinEnv = "CHECK_STATES_DISPATCH_BIN"
 
 // statesRecordLifetime is the age limit of the run's CI record bucket (makeCIBucket): a record
@@ -88,6 +89,7 @@ type statesCase struct {
 // statesCaseOrder is every case, in the order a run makes them.
 var statesCaseOrder = []statesCase{
 	{name: statesCIResultsGroup, issues: statesCIResultsIssues, run: (*statesProof).ciResultsFromRecord},
+	{name: statesMergedHeadGroup, run: (*statesProof).mergedHeadCI},
 }
 
 // statesIssueSpec is one issue a case files: the row of the case it is driven by, and its title.
@@ -140,8 +142,9 @@ type statesProof struct {
 // TestCheckStatesLive makes each chosen case, in statesCaseOrder. Its name is short on purpose: the
 // daemon's worker socket is made under the test's own temporary directory, which carries the name,
 // and a unix socket's path holds 107 bytes.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live), and makes the CI record's bucket envoy_ci_state on the one NATS server LEGION_E2E_NATS_URL names, which a proof beside it would share.
 func TestCheckStatesLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live), and makes the CI record's bucket envoy_ci_state on the one NATS server LEGION_E2E_NATS_URL names, which a proof beside it would share.
 	fixtureenv.Live(t)
 	cases := statesSelected(t)
 	r := newStatesProof(t, cases)
@@ -187,7 +190,6 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	// daemon's project is its Dispatch project, so the run's project is a short one of its own.
 	proof.cfg.Project = "CS" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
-	proof.cfg.ReviewRoundCap = 3
 	proof.cfg.AdmissionCap = 16
 	var err error
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {

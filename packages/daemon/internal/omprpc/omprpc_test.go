@@ -26,6 +26,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // peerVariable makes the test binary a stand-in RPC peer (TestMain) whose behaviour the variable's
@@ -44,7 +45,7 @@ func TestMain(m *testing.M) {
 		peer(mode)
 		return
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // startShortOfDescriptors lowers the process's descriptor limit so that one pipe can be made and

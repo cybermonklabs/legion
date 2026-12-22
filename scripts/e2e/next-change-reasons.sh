@@ -11,6 +11,8 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 # shellcheck source-path=SCRIPTDIR source=../../packages/envoy/scripts/lib/exec-env.sh
 . "$root/packages/envoy/scripts/lib/exec-env.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
+. "$root/scripts/e2e/lib/host-tools.sh"
 
 usage() {
   echo 'Usage: next-change-reasons.sh (--daemon-bin ABSOLUTE_FILE | --external-daemon-dir ABSOLUTE_DIR) --expect joined|missed --cases all|CASE[,CASE...] --evidence ABSOLUTE_DIR'
@@ -125,6 +127,12 @@ psql "$pg_dsn" -X -A -t -v ON_ERROR_STOP=1 -c "select version(); select name,def
 [ "$(psql "$pg_dsn" -X -A -t -v ON_ERROR_STOP=1 -c 'show server_version_num')" -lt 190000 ] || refuse 'PostgreSQL 18 is required'
 [ "$(psql "$pg_dsn" -X -A -t -v ON_ERROR_STOP=1 -c "select count(*) from pg_available_extensions where name='vector'")" -eq 1 ] || refuse 'pgvector is unavailable'
 { go version; bun --version; git --version; jj --version; tmux -V; python3 --version; } >"$evidence/tools.txt"
+# The driver runs under the run's own HOME and starts bun (the dispatch CLI) and python3 (its port
+# keeper and local wrapper) by name, and that wrapper and the daemon it starts run tmux by name; so
+# those go first on the driver's PATH, each by its own path, read here while HOME is still the
+# caller's (lib/host-tools.sh).
+host_bin=$(host_tools "$work/host-bin" bun python3 tmux) ||
+  fail "bun, python3 or tmux has no path of its own; host_tool said why above"
 pass
 begin driver
 driver=$work/next-change-reasons.test
@@ -140,7 +148,7 @@ gopath=${GOPATH:-$work/go}
 # arguments, so the database DSN is in no process's argument vector (docs/lib/source-scan.md,
 # "The start scan"); it takes every export off first, readonly ones included.
 (
-  exec_with_env PATH="$PATH" HOME="$work/home" TMPDIR="$work" \
+  exec_with_env PATH="$host_bin:$PATH" HOME="$work/home" TMPDIR="$work" \
     XDG_CONFIG_HOME="$work/home/config" XDG_STATE_HOME="$work/home/state" XDG_CACHE_HOME="$work/home/cache" \
     GOPATH="$gopath" GOCACHE="${GOCACHE:-$work/go-build}" GOMODCACHE="${GOMODCACHE:-$gopath/pkg/mod}" \
     GOPROXY='https://proxy.golang.org|direct' \

@@ -22,6 +22,7 @@ import {
 import { type IssuePageCountForm, issuePageQueryKey } from "./issue-cache";
 import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
+import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import type {
   DeliveryLiveView,
   DeliveryMeasuresResponse,
@@ -88,8 +89,8 @@ function olderIssue(next: unknown, cached: unknown): boolean {
 }
 
 /**
- * One issue with its details (`GET /api/v1/issues/{key}`), the query every view of an issue
- * reads outside the two issue pages, which read `issuePageQuery`. Dispatch answers a read with
+ * One issue with its details (`GET /api/v1/issues/{key}`), shared by readers that do not use an
+ * issue page's form-bearing cache entry (`issuePageQuery`). Dispatch answers a read with
  * the issue as it was when the read reached it, so a read already out when a write changed the
  * issue - a slow GET started before a PATCH - can be answered after the write's own answer was
  * put in its place (`mergeIssue`). Such an answer is older than the cached issue, and is dropped:
@@ -112,8 +113,7 @@ export const issueQuery = (key: string | undefined) =>
 /**
  * One issue read for an issue page (`GET /api/v1/issues/{key}?referenced_by_count=<form>`).
  * Kept under `["issue", key, "page", form]` so it never shares cache space with `issueQuery(key)`
- * (which the Inbox and every surface outside the two pages read with no count form: the stored
- * count, or the live one where none is stored).
+ * (which reads with no count form: the stored count, or the live one where none is stored).
  *
  * Recounting backlinks does not move `issues.updated_at`, so two reads can answer different counts
  * at an equal `updated_at`. TanStack Query runs one fetch of a query at a time and drops the answer
@@ -134,9 +134,8 @@ export const issuePageQuery = (key: string | undefined, form: IssuePageCountForm
 
 /** What each requirement of the issue's spec lacks (`GET /api/v1/issues/{key}/coverage`), which
  *  the Spec tab draws on each requirement's own block of the live spec
- *  (`features/doc/requirement-marks.tsx`). It hangs under the issue's own key for the reader's
- *  sake, not for its invalidation: every issue target in `event-refresh` is `exact`, so the
- *  events that move it — a document version, a recorded result — name this key themselves. */
+ *  (`features/doc/requirement-marks.tsx`). Issue-detail refreshes do not reach this sub-resource,
+ *  so the events that move it — a document version, a recorded result — name this key themselves. */
 export const issueCoverageQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "coverage"],
@@ -501,7 +500,7 @@ export const projectIssuesQuery = (project: string, labels: readonly string[], o
 function boardMovesSettled(context: QueryFunctionContext, project: string): Promise<void> {
   const { client } = context;
   const filters = { mutationKey: boardMoveMutationKey(project) };
-  if (client.isMutating(filters) === 0) {
+  if (!anyPendingMutation(client, filters)) {
     return Promise.resolve();
   }
   // Read only here: once a fetch reads its signal, query-core cancels it when the last observer
@@ -516,8 +515,10 @@ function boardMovesSettled(context: QueryFunctionContext, project: string): Prom
     stop();
     settled.reject(signal.reason);
   };
-  const unsubscribe = client.getMutationCache().subscribe(() => {
-    if (client.isMutating(filters) === 0) {
+  // Told of each change of a board move on the project alone, which is every change that can
+  // leave none of them pending.
+  const unsubscribe = subscribeToPendingMutations(client, filters, () => {
+    if (!anyPendingMutation(client, filters)) {
       stop();
       settled.resolve();
     }

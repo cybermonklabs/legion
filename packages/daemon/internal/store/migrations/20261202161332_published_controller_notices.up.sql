@@ -29,7 +29,7 @@
 -- The way back below is one transaction, and each of its statements runs again with no error.
 -- Run it with every daemon of the database stopped, in a rollback to a release that does not hold
 -- this migration, in its place among the ways back of the rollback ("The ways back a rollback
--- runs" in docs/kubernetes.md).
+-- runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md).
 --
 -- begin;
 -- drop table if exists published_controller_notices;

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -119,12 +121,21 @@ const ciRunCompleted = "completed"
 // that already has a narrower kind, such as the merge bot, keeps that kind.
 const resultsCaller = "results"
 
-// ciRun is one GitHub check run, with the fields a derived result is made of.
+// ciOKEvidenceEndText is contracts.CIOKEvidenceEnd, from which a ci-ok run proves no check, as the
+// route descriptions write it: 2026-12-19T02:00:00Z.
+var ciOKEvidenceEndText = contracts.CIOKEvidenceEnd.Format(time.RFC3339)
+
+// ciRun is one GitHub check run, with the fields a derived result is made of. startedAt is when
+// the run started, GitHub's started_at (a check run carries no created_at), zero where the read
+// holds none; the check states settler takes it from the listener's record (cistore's
+// Check.StartedAt), and where a record holds none, the time of the run's last observation
+// (recordedStart).
 type ciRun struct {
 	id          int64
 	name        string
 	status      string
 	conclusion  string
+	startedAt   time.Time
 	completedAt time.Time
 	htmlURL     string
 	title       string
@@ -420,7 +431,7 @@ func (s *server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 		if !ordered {
 			return nil, false, nil
 		}
-		if scope != "" {
+		if scope != "" || reader.gateHeads != nil {
 			if newest := newestMergedHead(attributed); newest >= 0 {
 				head := attributed[newest]
 				heads = append(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
@@ -625,9 +636,11 @@ func ciRepoScopeOf(repo string) string {
 }
 
 // readCIRuns reads every page of the check runs of head's commit, in head's own repository,
-// under one ciReadDeadline, and answers the run of the highest id of each name in names: GitHub
-// keeps every attempt of a run, and the newest decides (classify.mergeAttemptSets in the daemon
-// keeps one name's run the same way). A row whose repository is no name GitHub allows
+// under one ciReadDeadline, and answers one run of each name in names (ciRunReplaces): the run of
+// the highest id, since GitHub keeps every attempt of a run and the newest decides
+// (classify.mergeAttemptSets in the daemon keeps one name's run the same way), except that a run
+// of ci-ok's from contracts.CIOKEvidenceEnd on never takes the place of one from before it. A row
+// whose repository is no name GitHub allows
 // (refs.SplitGitHubRepo) is the error before any GitHub call: an earlier release could key a row
 // by `acme/..`, the name a repository rename stored before the routes held names to that rule
 // gave it, and its halves would go into the paths as they are. A deployment holding no App key, a
@@ -661,7 +674,7 @@ func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string, na
 			if _, wanted := names[name]; !wanted {
 				continue
 			}
-			if held := newest[name]; held == nil || run.GetID() > held.id {
+			if ciRunReplaces(name, run.GetID(), run.GetStartedAt().Time, newest[name]) {
 				newest[name] = ciRunOf(run)
 			}
 		}
@@ -675,6 +688,25 @@ func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string, na
 	return newest, nil
 }
 
+// ciRunReplaces reports whether the run of id named name that started at started takes the place of
+// held, nil for none, the run of that name kept at one head so far, as the run that decides a
+// check: the one of the higher id, since GitHub keeps every attempt of a run and the newest
+// decides; but a run of ci-ok's that proves nothing (ciOKRunProvesNothing) never takes the place of
+// one that can, and one that can always takes the place of one that cannot. So the newest run of
+// ci-ok's that started before contracts.CIOKEvidenceEnd decides, whatever later run of the name the
+// head holds, such as the plain ci-ok a pull request's run posts at a head it tested before; with
+// none, a later run decides and derives no result. The check states settler keeps the same run
+// from the listener's record (checkStatesCIAt).
+func ciRunReplaces(name string, id int64, started time.Time, held *ciRun) bool {
+	if held == nil {
+		return true
+	}
+	if proves, heldProves := !ciOKRunProvesNothing(name, started), !ciOKProvesNothing(held); proves != heldProves {
+		return proves
+	}
+	return id > held.id
+}
+
 // ciUnreadDetail is the detail of a check whose runs at head GitHub could not be read for, err
 // the read's error, worded by gitHubErrorText: where GitHub refused or rate-limited the read, the
 // error's text ends with GitHub's body as githubapp.ShownBody shows it, its first 512 characters
@@ -682,18 +714,19 @@ func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string, na
 // from the whole body, so the status stays. The sentence is then cut to ciUnreadDetailRunes.
 func ciUnreadDetail(head delivery.NewestHead, err error) string {
 	return text.HeadRunes(fmt.Sprintf("GitHub could not be read for the check runs of %s at %s: %s.",
-		head.Repo, head.HeadSHA, gitHubErrorText(err)), ciUnreadDetailRunes)
+		head.Repo, head.HeadSHA, gitHubErrorText(err, false)), ciUnreadDetailRunes)
 }
 
-// gitHubErrorText is the text of err, a GitHub read's error. Where GitHub refused the read
-// (githubapp.StatusError) or rate-limited it (githubapp.RateLimitError), the body the error's
-// text ends with, as githubapp.ShownBody shows it, is replaced by the `message` GitHub writes in
-// the JSON it refuses a request with, read from the whole body, and left out where the body holds
-// none (withGitHubMessage). Any other error keeps its text.
-func gitHubErrorText(err error) string {
+// gitHubErrorText uses GitHub's message from a structured refusal rather than showing its JSON.
+// Request refusals can show a bounded gateway page and its size. Check results omit the page.
+func gitHubErrorText(err error, keepPage bool) string {
 	var refused *githubapp.StatusError
 	if errors.As(err, &refused) {
-		return withGitHubMessage(err.Error(), githubapp.ShownBody(refused.Body), refused.Message())
+		message := refused.Message()
+		if keepPage && message == "" && !json.Valid([]byte(refused.Body)) {
+			return err.Error()
+		}
+		return withGitHubMessage(err.Error(), githubapp.ShownBody(refused.Body), message)
 	}
 	if limited, ok := githubapp.AsRateLimit(err); ok {
 		return withGitHubMessage(err.Error(), githubapp.ShownBody(limited.Body), limited.Message())
@@ -709,7 +742,7 @@ func gitHubErrorText(err error) string {
 // 2,048 bytes, and its size, after the request's own text, and an error of any other package
 // carries whatever text it holds.
 func gitHubReason(err error) string {
-	reason := gitHubErrorText(err)
+	reason := gitHubErrorText(err, true)
 	head, cut := text.HeadBytes(reason, gitHubReasonBytes)
 	if !cut {
 		return reason
@@ -744,6 +777,7 @@ func ciRunOf(object *github.CheckRun) *ciRun {
 	return &ciRun{
 		id: object.GetID(), name: object.GetName(), status: object.GetStatus(),
 		conclusion: object.GetConclusion(), htmlURL: object.GetHTMLURL(),
+		startedAt:   object.GetStartedAt().Time,
 		completedAt: object.GetCompletedAt().Time,
 		title:       object.Output.GetTitle(), summary: object.Output.GetSummary(),
 		appSlug: object.App.GetSlug(),
@@ -752,7 +786,9 @@ func ciRunOf(object *github.CheckRun) *ciRun {
 
 // ciAnswerOf decides one check CI proves from run, the run named name at head, nil where head
 // carries none: the `ci` member, which names head and, for a pass or a fail, the id of the result
-// derived from run, and that derived result, nil for every other case. recorded says that the
+// derived from run, and that derived result, nil for every other case. A run of ci-ok's that
+// proves nothing (ciOKProvesNothing) is the case absent, as no run is, whatever its status and
+// conclusion. recorded says that the
 // check's CI job recorded a result of its own for the check at head: a run that passed or failed
 // there is then the case job_recorded and derives nothing, since its conclusion is the whole
 // job's. words controls how the pull-request body line displays the run's name and the check's
@@ -763,6 +799,8 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 	case run == nil:
 		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseAbsent,
 			fmt.Sprintf("No CI run named %s is on %s.", name, at), words), nil
+	case ciOKProvesNothing(run):
+		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseAbsent, ciOKProvesNothingDetail(run, at), words), nil
 	case run.status != ciRunCompleted:
 		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseNotCompleted,
 			fmt.Sprintf("CI run %s is %s at %s, and has not concluded.", run.name, run.status, at), words), nil
@@ -802,6 +840,31 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 	// whose comparison has no head subjects. Reuse the CI answer's retained name.
 	result.CommitRepo = &answer.Repo
 	return answer, &result
+}
+
+// ciOKProvesNothing reports whether run is a run of ci-ok's that proves no check
+// (ciOKRunProvesNothing).
+func ciOKProvesNothing(run *ciRun) bool {
+	return ciOKRunProvesNothing(run.name, run.startedAt)
+}
+
+// ciOKRunProvesNothing reports whether a run named name that started at started (zero where the
+// read holds no start) is a run of ci-ok's (contracts.NamesCIOK) that proves no check: one that
+// started at or after contracts.CIOKEvidenceEnd, and one with no start, which nothing shows started
+// before it (contracts.CIOKRunProves).
+func ciOKRunProvesNothing(name string, started time.Time) bool {
+	return contracts.NamesCIOK(name) && !contracts.CIOKRunProves(started)
+}
+
+// ciOKProvesNothingDetail is the detail of a run of ci-ok's at at that proves nothing
+// (ciOKProvesNothing).
+func ciOKProvesNothingDetail(run *ciRun, at string) string {
+	if run.startedAt.IsZero() {
+		return fmt.Sprintf("CI run %s at %s holds no start, so nothing shows it started before %s, from when ci-ok proves no check: a check names the job or the test target that proves it, and ci-ok, which judges every job of its run, names neither.",
+			run.name, at, ciOKEvidenceEndText)
+	}
+	return fmt.Sprintf("CI run %s at %s started at %s, at or after %s, from when ci-ok proves no check: a check names the job or the test target that proves it, and ci-ok, which judges every job of its run, names neither.",
+		run.name, at, run.startedAt.UTC().Format(time.RFC3339), ciOKEvidenceEndText)
 }
 
 // ciUnconcluded is the `ci` member of a check its run, the one named name, did not decide, for

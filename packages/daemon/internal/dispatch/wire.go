@@ -304,24 +304,41 @@ type askReadResponse struct {
 	} `json:"ask"`
 }
 
-// handoffResponse is a handoff record as Dispatch answers it, its body left undecoded: Handoff's
-// callers hold a completion to who wrote which record, never to what it says.
+// handoffResponse is a handoff record as Dispatch answers its write or a read of it. Body is the
+// record's text, which a read of one record answers (the latest and the by-id routes) and a write's
+// answer leaves empty: what it says is the next role's to read, and the daemon reads it for one
+// thing only, to tell its own record from another of the same phase and session
+// (HTTPClient.WriteHandoff's recovery of a lost answer).
 type handoffResponse struct {
 	ID       string `json:"id"`
 	IssueKey string `json:"issue_key"`
 	Phase    string `json:"phase"`
 	Version  int    `json:"version"`
 	Author   actor  `json:"author"`
+	Body     string `json:"body"`
+	// StepSession is the session of the step the record reports, which Dispatch answers on a record
+	// the issue's own Legion daemon wrote and leaves out of one a session wrote of its own step.
+	StepSession string `json:"step_session"`
 }
 
 func (r handoffResponse) handoff() Handoff {
 	return Handoff{
-		ID:       r.ID,
-		IssueKey: r.IssueKey,
-		Phase:    r.Phase,
-		Version:  r.Version,
-		Author:   HandoffAuthor{Kind: r.Author.Kind, ID: r.Author.ID},
+		ID:          r.ID,
+		IssueKey:    r.IssueKey,
+		Phase:       r.Phase,
+		Version:     r.Version,
+		Author:      HandoffAuthor{Kind: r.Author.Kind, ID: r.Author.ID},
+		StepSession: r.StepSession,
 	}
+}
+
+// handoffWriteBody is the body of a handoff write (HTTPClient.WriteHandoff): the session of the
+// step the record reports, which the daemon names because its own token cannot prove that session,
+// and the record's body, one JSON object as text. The record's author is the session the daemon's
+// own broker token proves, so the body names no actor.
+type handoffWriteBody struct {
+	StepSession string `json:"step_session"`
+	Body        string `json:"body"`
 }
 
 type actor struct {
@@ -410,5 +427,10 @@ type stepCommitsWrite struct {
 
 type planWrite struct {
 	PlanWrite
+	Actor actor `json:"actor"`
+}
+
+type attestationWrite struct {
+	AttestationWrite
 	Actor actor `json:"actor"`
 }

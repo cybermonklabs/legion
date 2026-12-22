@@ -522,18 +522,19 @@ func TestTriggerInventoryFromIssueStatement(t *testing.T) {
 		}
 		// A write into a leaf marks through the leaf's own triggers, and one through the parent
 		// through the parent's alone, Postgres firing a statement trigger only on the table the
-		// statement names, so neither is marked twice and neither goes unmarked.
+		// statement names, so neither is marked twice and neither goes unmarked. Every table of the
+		// copy runs refs' function, whose marks name refs.
 		t.Run("into-a-leaf", func(t *testing.T) {
 			requireMarks(t, marksOfOneWrite(t, database, func(tx pgx.Tx) {
 				execFixture(t, tx, "cite ACME-1 in the leaf", `insert into public.refs_partitioned_issues (from_kind, from_id, to_kind, to_id, kind)
 					values ('comment', 'leaf', 'issue', 'ACME-1', 'mentions')`)
-			}), []backlinkMark{newBacklinkMark("refs_partitioned_issues", "insert", []string{"ACME-1"})})
+			}), []backlinkMark{newBacklinkMark("refs", "insert", []string{"ACME-1"})})
 		})
 		t.Run("through-the-parent", func(t *testing.T) {
 			requireMarks(t, marksOfOneWrite(t, database, func(tx pgx.Tx) {
 				execFixture(t, tx, "cite into both leaves through the parent", `insert into public.refs_partitioned (from_kind, from_id, to_kind, to_id, kind)
 					values ('comment', 'parent', 'artifact', 'ACME/notes', 'mentions'), ('comment', 'parent', 'issue', 'ACME-2', 'mentions')`)
-			}), []backlinkMark{newBacklinkMark("refs_partitioned", "insert", []string{"ACME-2"}, [2]string{"comment", "parent"})})
+			}), []backlinkMark{newBacklinkMark("refs", "insert", []string{"ACME-2"}, [2]string{"comment", "parent"})})
 		})
 		// An update through the parent that moves a row from one leaf to the other, which
 		// Postgres runs as a delete from the one and an insert into the other, hands the
@@ -544,8 +545,8 @@ func TestTriggerInventoryFromIssueStatement(t *testing.T) {
 					values ('comment', 'moved', 'issue', 'ACME-3', 'mentions')`)
 				execFixture(t, tx, "move the row to the other leaf", `update public.refs_partitioned set to_kind = 'artifact' where from_id = 'moved'`)
 			}), []backlinkMark{
-				newBacklinkMark("refs_partitioned_issues", "insert", []string{"ACME-3"}),
-				newBacklinkMark("refs_partitioned", "update", []string{"ACME-3"}, [2]string{"comment", "moved"}),
+				newBacklinkMark("refs", "insert", []string{"ACME-3"}),
+				newBacklinkMark("refs", "update", []string{"ACME-3"}, [2]string{"comment", "moved"}),
 			})
 		})
 	})
@@ -882,7 +883,9 @@ func quoted(value string) string {
 
 // markCases are the writes of each marked relation over seed: an insert, an update of each column
 // the count reads (named "update <column>"), an update of a column it does not read, which leaves
-// no mark, and a delete. Each relation's truncate is TestEveryCountedWriteLeavesItsMark's own.
+// no mark, and a delete; for issues also an update of last_seq alone, which the event broker makes
+// at each event of the issue and which leaves no mark. Each relation's truncate is
+// TestEveryCountedWriteLeavesItsMark's own.
 func markCases(seed markSeed) map[string][]markCase {
 	issue := func(op string, relation string, issues []string, nodes ...[2]string) backlinkMark {
 		return newBacklinkMark(relation, op, issues, nodes...)
@@ -1014,6 +1017,7 @@ func markCases(seed markSeed) map[string][]markCase {
 			statementCase("update parent_key", `update issues set parent_key = 'ACME-4' where key = 'ACME-2'`,
 				issue("update", "issues", []string{"ACME-1", "ACME-2", "ACME-4"}, [2]string{"issue", "ACME-2"})),
 			statementCase("update of an uncounted column", `update issues set title = 'Retitled', updated_at = now()`),
+			statementCase("update of last_seq alone", `update issues set last_seq = last_seq + 1 where key = 'ACME-1'`),
 			statementCase("delete", `delete from issues where key = 'ACME-5'`,
 				issue("delete", "issues", []string{"ACME-5"}, [2]string{"issue", "ACME-5"})),
 		},
@@ -1040,6 +1044,19 @@ func markCases(seed markSeed) map[string][]markCase {
 		item, second := seed.items[kind][0], seed.items[kind][1]
 		node := itemBlockNodeID(kind, item, "b1")
 		block, key := kind.BlockKind(), kind.BlockKind()+"_key"
+		// A block moved from one key to another: the mark names both keys, so the references at
+		// each are counted again. A comment's or a message's block keeps its node; the guard of the
+		// ask's kept count (backlink_mark_ask_blocks) refuses an ask_blocks row whose node_id is not
+		// ask/<ask_id>#<block_id>, so an ask's block moves with its node, and the mark names both.
+		moveBlock, moveItem := ``, ``
+		movedBlock := [][2]string{{block, node}, {key, item + "/b1"}, {key, item + "/b9"}}
+		movedItem := [][2]string{{block, node}, {key, item + "/b1"}, {key, second + "/b1"}}
+		if kind == ItemAsk {
+			moveBlock = `, node_id = 'ask/' || ask_id || '#b9'`
+			moveItem = `, node_id = 'ask/' || ` + quoted(second) + ` || '#' || block_id`
+			movedBlock = append(movedBlock, [2]string{block, itemBlockNodeID(kind, item, "b9")})
+			movedItem = append(movedItem, [2]string{block, itemBlockNodeID(kind, second, "b1")})
+		}
 		cases[tables.blocks] = []markCase{
 			{name: "insert", write: func(t *testing.T, tx pgx.Tx) []backlinkMark {
 				insertItemBlock(t, tx, kind, item, "b2", 1)
@@ -1047,12 +1064,10 @@ func markCases(seed markSeed) map[string][]markCase {
 			}},
 			statementCase("update position", `update `+tables.blocks+` set position = 1`,
 				issue("update", tables.blocks, nil, [2]string{block, node}, [2]string{key, item + "/b1"})),
-			// A block moved from one key to another, its node kept: the mark names both keys, so
-			// the references at each are counted again.
-			statementCase("update block_id", `update `+tables.blocks+` set block_id = 'b9'`,
-				issue("update", tables.blocks, nil, [2]string{block, node}, [2]string{key, item + "/b1"}, [2]string{key, item + "/b9"})),
-			statementCase("update "+tables.item, `update `+tables.blocks+` set `+tables.item+` = `+quoted(second)+`::uuid`,
-				issue("update", tables.blocks, nil, [2]string{block, node}, [2]string{key, item + "/b1"}, [2]string{key, second + "/b1"})),
+			statementCase("update block_id", `update `+tables.blocks+` set block_id = 'b9'`+moveBlock,
+				issue("update", tables.blocks, nil, movedBlock...)),
+			statementCase("update "+tables.item, `update `+tables.blocks+` set `+tables.item+` = `+quoted(second)+`::uuid`+moveItem,
+				issue("update", tables.blocks, nil, movedItem...)),
 			statementCase("update of an uncounted column", `update `+tables.blocks+` set excerpt = 'edited'`),
 			statementCase("delete", `delete from `+tables.blocks,
 				issue("delete", tables.blocks, nil, [2]string{block, node}, [2]string{key, item + "/b1"})),
@@ -1081,6 +1096,36 @@ func markCases(seed markSeed) map[string][]markCase {
 	return cases
 }
 
+// unchangedCases are the writes of relation that change nothing the count reads, whatever rows it
+// holds: an insert, an update and a delete of no row, and an update of each other column its names
+// read (named) alone. Each leaves no mark.
+func unchangedCases(relation backlinkMarkedRelation) []markCase {
+	table, column := "public."+relation.name, relation.counted[0]
+	cases := []markCase{
+		statementCase("insert of no row", "insert into "+table+" ("+column+") select "+column+" from "+table+" where false"),
+		statementCase("update of no row", "update "+table+" set "+column+" = "+column+" where false"),
+		statementCase("delete of no row", "delete from "+table+" where false"),
+	}
+	for _, other := range relation.named {
+		statement := "update " + table + " set " + other + " = " + other + " || '-moved'"
+		// The guard of the ask's kept count refuses an ask_blocks row whose node_id is not
+		// ask/<ask_id>#<block_id>, so no write moves an ask block's node alone. The case turns that
+		// guard off in its own transaction, which the check rolls back, to show the count's
+		// triggers leave no mark of a node_id moved alone all the same.
+		if relation.name == "ask_blocks" && other == "node_id" {
+			statement = "alter table public.ask_blocks disable trigger backlink_mark_ask_blocks_update; " + statement
+		}
+		cases = append(cases, statementCase("update "+other+" alone", statement))
+	}
+	return cases
+}
+
+// TestEveryCountedWriteLeavesItsMark holds each relation's writes (markCases and unchangedCases)
+// to the marks they leave, and each write that leaves no mark to running no insert into
+// issue_backlink_marks: its mark function returns before the insert. Those writes run on a
+// connection of their own on which auto_explain sends, as a notice, the text of each statement the
+// connection runs, those a trigger function runs included, and a write that leaves a mark must be
+// seen to run an insert, so the connection's silence about the others says something.
 func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1088,6 +1133,45 @@ func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 	seed := newMarkSeed(t, database)
 	cases := markCases(seed)
 	every := []string{"ACME-1", "ACME-2", "ACME-3", "ACME-4", "ACME-5"}
+	config := database.Pool.Config().ConnConfig.Copy()
+	var ran []string
+	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) { ran = append(ran, notice.Message) }
+	writes, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open the writes' connection: %v", err)
+	}
+	defer func() { _ = writes.Close(ctx) }()
+	for _, setting := range []string{
+		`load 'auto_explain'`,
+		`set auto_explain.log_min_duration = 0`,
+		`set auto_explain.log_nested_statements = on`,
+		`set auto_explain.log_level = notice`,
+		`set client_min_messages = notice`,
+	} {
+		if _, err := writes.Exec(ctx, setting); err != nil {
+			t.Fatalf("%s: %v", setting, err)
+		}
+	}
+	// marksAndInserts runs write alone in a transaction of writes, which it then rolls back, and
+	// answers the marks the write left and the inserts into issue_backlink_marks it ran.
+	marksAndInserts := func(t *testing.T, write func(tx pgx.Tx)) ([]backlinkMark, []string) {
+		t.Helper()
+		tx, err := writes.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the write: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		after := lastMark(t, tx)
+		ran = nil
+		write(tx)
+		var inserts []string
+		for _, statement := range ran {
+			if strings.Contains(statement, "insert into public.issue_backlink_marks ") {
+				inserts = append(inserts, statement)
+			}
+		}
+		return readMarks(t, tx, after), inserts
+	}
 	for _, relation := range backlinkMarkedRelations {
 		t.Run(relation.name, func(t *testing.T) {
 			named := map[string]bool{}
@@ -1099,11 +1183,17 @@ func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 					t.Errorf("no case writes %s of %s", want, relation.name)
 				}
 			}
-			for _, c := range cases[relation.name] {
+			for _, c := range append(slices.Clone(cases[relation.name]), unchangedCases(relation)...) {
 				t.Run(c.name, func(t *testing.T) {
 					var want []backlinkMark
-					got := marksOfOneWrite(t, database, func(tx pgx.Tx) { want = c.write(t, tx) })
+					got, inserts := marksAndInserts(t, func(tx pgx.Tx) { want = c.write(t, tx) })
 					requireMarks(t, got, want)
+					if len(want) == 0 && len(inserts) > 0 {
+						t.Errorf("the write leaves no mark and ran %d inserts into issue_backlink_marks, want none:\n%s", len(inserts), strings.Join(inserts, "\n"))
+					}
+					if len(got) > 0 && len(inserts) == 0 {
+						t.Error("the write left a mark and the connection was sent no insert into issue_backlink_marks, so its silence about a write that leaves none says nothing")
+					}
 				})
 			}
 			// A truncate empties the relation and, with cascade, every table whose foreign keys
@@ -1246,14 +1336,16 @@ func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 	})
 }
 
-// TestEachMarkStatementIsPlannedOnceOnAConnection checks that each mark function reuses the
-// generic plan for its parameterized insert. With the session's plan_cache_mode set to auto,
-// it tests the function's own force_generic_plan setting. On one connection with
-// log_planner_stats on, Postgres sends a PLANNER STATISTICS notice for each plan, including
-// statements inside trigger functions. For each relation and write, run a zero-row write
-// four times over the simple protocol. The write fires its statement trigger with empty
-// transition tables. The first execution warms the branch's plan; each later one must plan
-// once, the write alone.
+// TestEachMarkStatementIsPlannedOnceOnAConnection checks that each statement of a mark function,
+// the test before its insert and the insert, is planned once on a connection: none takes a
+// parameter, so Postgres plans each as a generic plan on its first execution and reuses that plan,
+// under the session's plan_cache_mode of auto. On one connection with log_planner_stats on,
+// Postgres sends a PLANNER STATISTICS notice for each plan, including statements inside trigger
+// functions. For each relation, each write runs four times over the simple protocol: a write of
+// no row of the relation, whose trigger returns before its insert, and an insert, an update of a
+// counted column and a delete of one row of a copy of the relation that carries its four
+// triggers, whose trigger runs the insert. The first execution plans the branch's statements;
+// each later one must plan once, the write alone.
 func TestEachMarkStatementIsPlannedOnceOnAConnection(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1265,10 +1357,25 @@ func TestEachMarkStatementIsPlannedOnceOnAConnection(t *testing.T) {
 	if !allowed {
 		t.Fatal("the test database's login must be allowed to set log_planner_stats, as a superuser is, for the test to read each planning")
 	}
+	// A copy takes the relation's columns with none of its constraints, defaults or other
+	// triggers, so a row of nulls is written whatever the relation requires, and the write plans
+	// nothing but itself and its mark function's statements.
+	var copies strings.Builder
+	for _, relation := range backlinkMarkedRelations {
+		copies.WriteString("create table public." + relation.name + "_planned as select * from public." + relation.name + " with no data;\n")
+		copies.WriteString(backlinkMarkTriggers(relation, relation.name+"_planned"))
+	}
+	if _, err := database.Pool.Exec(ctx, copies.String()); err != nil {
+		t.Fatalf("make a copy of each marked relation: %v", err)
+	}
 	config := database.Pool.Config().ConnConfig.Copy()
 	plannings := 0
+	// The relations carry the triggers of the ask's kept count too (backlink_mark_*), whose
+	// functions plan statements of their own on a write of no row; a planning whose context names
+	// one of them is that count's, not this one's.
+	keptCount := regexp.MustCompile(`function "?(public\.)?backlink_`)
 	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
-		if notice.Message == "PLANNER STATISTICS" {
+		if notice.Message == "PLANNER STATISTICS" && !keptCount.MatchString(notice.Where) {
 			plannings++
 		}
 	}
@@ -1284,20 +1391,33 @@ func TestEachMarkStatementIsPlannedOnceOnAConnection(t *testing.T) {
 	}
 	for _, relation := range backlinkMarkedRelations {
 		t.Run(relation.name, func(t *testing.T) {
-			table, column := "public."+relation.name, relation.counted[0]
-			for _, write := range []struct{ op, statement string }{
-				{"insert", "insert into " + table + " (" + column + ") select " + column + " from " + table + " where false"},
-				{"update", "update " + table + " set " + column + " = " + column + " where false"},
-				{"delete", "delete from " + table + " where false"},
+			table, column, copied := "public."+relation.name, relation.counted[0], "public."+relation.name+"_planned"
+			var text string
+			if err := database.Pool.QueryRow(ctx, `
+				select a.attname::text from pg_catalog.pg_attribute a
+				where a.attrelid = pg_catalog.to_regclass($1) and a.attname = any($2::text[])
+					and a.atttypid = 'pg_catalog.text'::pg_catalog.regtype
+				order by a.attname limit 1`, table, relation.counted).Scan(&text); err != nil {
+				t.Fatalf("find a counted column of type text of %s: %v", relation.name, err)
+			}
+			// The copy's four rows, inserted first, are nulls; each update moves the counted column
+			// text of all of them between null and 'planned', and each delete removes one of them.
+			for _, write := range []struct{ name, statement string }{
+				{"insert of no row", "insert into " + table + " (" + column + ") select " + column + " from " + table + " where false"},
+				{"update of no row", "update " + table + " set " + column + " = " + column + " where false"},
+				{"delete of no row", "delete from " + table + " where false"},
+				{"insert", "insert into " + copied + " default values"},
+				{"update", "update " + copied + " set " + text + " = case when " + text + " is null then 'planned' end"},
+				{"delete", "delete from " + copied + " where ctid = (select ctid from " + copied + " limit 1)"},
 			} {
-				t.Run(write.op, func(t *testing.T) {
+				t.Run(write.name, func(t *testing.T) {
 					for execution := 1; execution <= 4; execution++ {
 						plannings = 0
 						if _, err := connection.Exec(ctx, write.statement, pgx.QueryExecModeSimpleProtocol); err != nil {
-							t.Fatalf("execution %d of the %s of %s: %v", execution, write.op, relation.name, err)
+							t.Fatalf("execution %d of the %s of %s: %v", execution, write.name, relation.name, err)
 						}
 						if execution > 1 && plannings != 1 {
-							t.Errorf("execution %d of the %s of %s planned %d statements, want 1, the write's own", execution, write.op, relation.name, plannings)
+							t.Errorf("execution %d of the %s of %s planned %d statements, want 1, the write's own", execution, write.name, relation.name, plannings)
 						}
 					}
 				})

@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -15,8 +14,13 @@ import (
 )
 
 // wakeOutbox is the records' wake (projectRecords.wake): it reaches the outbox attach stored, and
-// nothing before attach.
+// nothing before attach, but for a row of the gateway-class lane, which reaches the boot's own
+// runner of that lane where the boot started one (startGatewayClassLane), from its start on.
 func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
+	if r := w.gatewayClassLane.Load(); r != nil && record.LaneOf(kind) == record.LaneGatewayClass {
+		r.wake(issue, kind)
+		return
+	}
 	if r := w.outboxWake.Load(); r != nil {
 		r.wake(issue, kind)
 	}
@@ -37,16 +41,6 @@ func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
 // nothing and answers false, and each caller says what it did instead; the store's refusal of
 // such a key (projectRecords.ownsKey) is never reached from here.
 func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
-	return w.enqueueOutboxRows(ctx, issue, "", payloads)
-}
-
-// enqueueOutboxOnce records the event and queues the notice in the same transaction.
-// Another daemon using the same event ID cannot queue a second notice.
-func (w *workflowRuntime) enqueueOutboxOnce(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error) {
-	return w.enqueueOutboxRows(ctx, issue, eventID, []record.OutboxPayload{notice})
-}
-
-func (w *workflowRuntime) enqueueOutboxRows(ctx context.Context, issue, eventID string, payloads []record.OutboxPayload) (bool, error) {
 	if !claim.KeyOfProject(w.dispatchProject, issue) {
 		return false, nil
 	}
@@ -58,29 +52,28 @@ func (w *workflowRuntime) enqueueOutboxRows(ctx context.Context, issue, eventID 
 		}
 		rows = append(rows, row)
 	}
-	written := false
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if eventID != "" {
-			fresh, err := w.records.MarkProcessed(ctx, tx, terminalSource, eventID)
-			if err != nil || !fresh {
-				return err
-			}
-		}
 		for _, row := range rows {
 			if err := w.records.Enqueue(ctx, tx, row); err != nil {
 				return fmt.Errorf("enqueue a %s row of %s: %w", row.Kind, issue, err)
 			}
 		}
-		written = true
 		return nil
 	}); err != nil {
 		return false, err
 	}
-	return written, nil
+	return true, nil
 }
 
+// newOutbox is the daemon's outbox over this runtime: its stores and Dispatch, and the workflow
+// core's doors (owedTaskDelivered, deliverCorePoint) on the daemon's one clock (clockNow), which the
+// engine and the core's runner read: a point's row is due at the point's runner time, so the
+// core-point lane that lists and claims it reads the same clock, a test's moved clock included
+// (outbox.coreNow). Every other lane reads the wall clock, as the store writes those rows due at
+// the database's now(), and so do its timers (outbox.timers), since a test's clock fires none of
+// its own.
 func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
-	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers,
+	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers, w.owedTaskDelivered, w.deliverCorePoint, w.clockNow,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
 	return runner
@@ -106,7 +99,10 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 // which also drops that repository (podEndsOn). The outbox judges each queued merge-forward
 // message by the deployment this runtime's running engine holds (workflow.Engine.Deployment),
 // whichever daemon wrote the row; a runtime a test builds with no engine leaves the outbox the
-// zero deployment.
+// zero deployment. Where the boot started its own runner of the gateway-class lane
+// (startGatewayClassLane), the outbox leaves that lane to it, so the lane keeps one runner; under
+// a runtime that writes no mark the outbox runs the lane, and each of its rows finishes with no
+// act (outbox.gatewayClass).
 func (w *workflowRuntime) attach(supervision *supervision) {
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
 	w.outbox = w.newOutbox(supervision.plan.listener.publisher(supervision.cfg.EnvoyURL),
@@ -135,6 +131,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		supervision.finalKept = w.engine.CountLateFinal
 	}
 	w.outbox.catchUps = w.catchUps
+	if w.gatewayClassLane.Load() != nil {
+		w.outbox.runs = func(lane record.OutboxLane) bool { return lane != record.LaneGatewayClass }
+	}
 	w.outboxWake.Store(w.outbox)
 	w.limits = supervision.supervisor.deps.Limits
 	supervision.supervisor.OnDurableState(w.claimDurableState)

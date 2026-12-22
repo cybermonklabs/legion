@@ -126,8 +126,9 @@ func (r *routingStreams) reads() []streamInfoRead {
 // before it thaws the routes and releases the hold, and requires the put still to be sent again,
 // stored and read back, which the meta leader's STREAM.NAMES listing of the recreated stream
 // allows.
+//
+//nolint:paralleltest // armPreferredMemberHold can arm a process-wide preferred-member hold gate.
 func TestAPutNoStreamTookOnAThreeMemberClusterIsSentAgainOnceItsStreamIsRecreated(t *testing.T) {
-	// Not parallel: armPreferredMemberHold can arm a process-wide preferred-member hold gate.
 	c := testnats.StartCluster(t, 3)
 
 	const bucket = "envoy_lagging_member_test"
@@ -200,7 +201,12 @@ func TestAPutNoStreamTookOnAThreeMemberClusterIsSentAgainOnceItsStreamIsRecreate
 		if without != len(c.Servers) {
 			return fmt.Sprintf("%d of %d members had dropped interest", without, len(c.Servers)), false
 		}
-		_, err := adminJS.StreamInfo(stream)
+		// Only the meta leader answers STREAM.INFO for a stream no member holds, and a member that does
+		// not yet see the meta group leaderless answers nothing (nats-server v2.15.1
+		// jetstream_api.go:2074-2093), so a read made while that leadership moves draws no answer.
+		// adminJS waits as long as the test has left, so such a read would hold this wait until the
+		// binary's deadline; bounded, it is asked again.
+		_, err := adminJS.StreamInfo(stream, nats.MaxWait(RequestTimeout))
 		if !errors.Is(err, nats.ErrStreamNotFound) {
 			return fmt.Sprintf("every member had dropped interest, and the stream read answered %v", err), false
 		}

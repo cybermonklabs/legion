@@ -277,7 +277,7 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
       "true"
     );
     // The shared label parameter remains readable by the Board strip. The chip is read in the
-    // Board's bar: its Filters panel, open by itself while a narrowing is on, lists it again (R8).
+    // Board's bar: its Filter panel, open by itself while a narrowing is on, lists it again (R8).
     await page.getByRole("button", { name: "Board", exact: true }).click();
     await expect(
       controlRow(page).getByRole("button", { name: "Remove Label: frontend filter" })
@@ -404,10 +404,10 @@ test("selection actions move, remove and create an epic, whose name can then cha
   }
 });
 
-// R24 (INFRA-4731, D12): New epic over an issue in work asks, before it makes the epic, to move
-// the new epic into work too, since an epic stays in work while an issue under it is. The yes
-// makes the epic, moves it into work, and then moves the issue under it.
-test("New epic over an issue in progress, confirmed, leaves the epic in progress with the issue under it", async ({
+// R24, as the parent-status rule now reads it: an open epic takes an open issue at any status, so
+// New epic over an issue in progress asks nothing: it makes the epic, in Triage, and moves the
+// issue under it.
+test("New epic over an issue in progress asks nothing, and leaves the new epic in Triage with the issue under it", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -425,21 +425,15 @@ test("New epic over an issue in progress, confirmed, leaves the epic in progress
       .getByRole("textbox", { name: "Name" })
       .fill("Parser rollout");
     await page.getByRole("button", { name: "Create epic", exact: true }).click();
-    const question = page.getByRole("dialog", { name: "Move “Parser rollout” into work too?" });
-    await expect(question.getByRole("list", { name: "Changes" })).toHaveText(
-      "“Parser rollout” moves to In progress"
-    );
-    // The question comes before the create: the project holds no epic yet.
-    expect((await listIssues("CORE")).map((issue) => issue.key)).toEqual([working.key]);
-    await question.getByRole("button", { name: "Move into work too" }).click();
     await expect.poll(() => getIssue(working.key).then((issue) => issue.parent)).not.toBeNull();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
     const after = await getIssue(working.key);
     if (!after.parent) throw new Error("The new epic did not take the issue");
     expect(after.status).toBe("in_progress");
     expect(await getIssue(after.parent)).toMatchObject({
       labels: ["epic"],
       parent: null,
-      status: "in_progress",
+      status: "triage",
       title: "Parser rollout",
     });
   } finally {
@@ -1141,13 +1135,13 @@ test("with the bar, the banner and Pending changes shown, the table's last row s
   }
 });
 
-// End room that moves nothing a float lies over (`web/src/hooks/useFootInset.ts`). From the xl
-// width up, Pending changes sits at the window's lower right, over the issue page's Review margin,
-// a box of the screen's height whose content does not overflow it. End room in the document's
-// own scroller lets none of that content scroll clear, and only lengthens the page past the
-// shell: at the end of its scroll, the shell's Navigation, sticky at the top, slides up off the
-// screen and leaves an empty band at the foot. So with a refused change pending, an issue page
-// scrolled to its end must keep the Navigation's top on the screen.
+// End room that moves nothing a float lies over (`web/src/hooks/useFootInset.ts`). End room in
+// `body` lies below the shell and only lengthens the page past it: at the end of its scroll, the
+// shell's Navigation, sticky at the top, slides up off the screen and leaves an empty band at the
+// foot. From the xl width up Pending changes stands at the right edge of the page's column
+// (`hooks/useColumnEdges.ts`), whose room is `main`'s own padding, inside the shell. So with a
+// refused change pending, an issue page scrolled to its end must keep the Navigation's top on the
+// screen.
 test("with a refused change pending, an issue page scrolled to its end keeps the shell's Navigation on the screen @foot", async ({
   browser,
 }) => {
@@ -1389,7 +1383,7 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
     // The row holds the search box waited for above, so it is drawn and has a box too.
     const row = await controlRow(page).boundingBox();
     // `ControlRow` draws the trigger in the one commit that draws the search box waited for.
-    const trigger = await page.getByRole("button", { name: /^Filters/ }).boundingBox();
+    const trigger = await page.getByRole("button", { name: /^Filter( · \d+)?$/ }).boundingBox();
     if (!search || !row || !trigger) throw new Error("The control row could not be measured");
     expect(search.x).toBeCloseTo(row.x, 0);
     expect(trigger.x).toBeGreaterThanOrEqual(search.x + search.width);

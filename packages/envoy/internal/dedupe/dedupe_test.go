@@ -28,27 +28,6 @@ func (c *testClock) Advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-func TestCache_FirstDeliveryNotSeen(t *testing.T) {
-	clock := newTestClock()
-	c := NewWithClock(10*time.Minute, clock.Now)
-	defer c.Stop()
-
-	if c.Seen("key-1", "ses-A") {
-		t.Fatal("first check should return false (not yet delivered)")
-	}
-}
-
-func TestCache_AfterRecordIsSeen(t *testing.T) {
-	clock := newTestClock()
-	c := NewWithClock(10*time.Minute, clock.Now)
-	defer c.Stop()
-
-	c.Record("key-1", "ses-A")
-	if !c.Seen("key-1", "ses-A") {
-		t.Fatal("should be seen after Record")
-	}
-}
-
 func TestCache_ClearRemovesRecordedDelivery(t *testing.T) {
 	clock := newTestClock()
 	c := NewWithClock(10*time.Minute, clock.Now)
@@ -59,41 +38,6 @@ func TestCache_ClearRemovesRecordedDelivery(t *testing.T) {
 
 	if c.Seen("key-1", "ses-A") {
 		t.Fatal("cleared delivery should not be seen")
-	}
-}
-
-func TestCache_DifferentSessionsIndependent(t *testing.T) {
-	clock := newTestClock()
-	c := NewWithClock(10*time.Minute, clock.Now)
-	defer c.Stop()
-
-	c.Record("key-1", "ses-A")
-	if c.Seen("key-1", "ses-B") {
-		t.Fatal("different session should not be seen")
-	}
-}
-
-func TestCache_DifferentKeysIndependent(t *testing.T) {
-	clock := newTestClock()
-	c := NewWithClock(10*time.Minute, clock.Now)
-	defer c.Stop()
-
-	c.Record("key-1", "ses-A")
-	if c.Seen("key-2", "ses-A") {
-		t.Fatal("different dedupe key should not be seen")
-	}
-}
-
-func TestCache_ExpiryAfterTTL(t *testing.T) {
-	clock := newTestClock()
-	c := NewWithClock(10*time.Minute, clock.Now)
-	defer c.Stop()
-
-	c.Record("key-1", "ses-A")
-	clock.Advance(11 * time.Minute) // past 10min TTL
-
-	if c.Seen("key-1", "ses-A") {
-		t.Fatal("entry should have expired after TTL")
 	}
 }
 

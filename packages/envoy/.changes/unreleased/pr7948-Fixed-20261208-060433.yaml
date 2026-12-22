@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A listener no longer drops a live session from `GET /v1/sessions` or from the
+  `envoy_active_sessions` gauge while its session copy does not follow the bucket: a re-read under
+  way, or a disconnect before one, inside the stale bound. The copy cannot see the heartbeats that
+  renew a session then, so that listing and the gauge measure each row's age at the moment the copy
+  stopped following. Once a read completes, they measure each age at the current time again. Every
+  other read of a session measures its age at the current time throughout.
+time: 2026-12-08T06:04:33Z
+custom:
+  Issue: pr7948

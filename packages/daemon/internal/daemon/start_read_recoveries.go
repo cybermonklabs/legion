@@ -18,15 +18,14 @@ import (
 // pullRequestRead is what one read of an open pull request the record holds found
 // (readRecordedPullRequest): held, the record the read started from, the zero record where it read
 // nothing; updatedAt, GitHub's updated_at in its answer; recovered, each fact GitHub answered that
-// held did not hold; reviewsUnread, whether it could not read the pull request's reviews
-// (readReviews), so a review it would have recovered may have gone unseen; and computing, whether
-// GitHub is still computing the merge of the head.
+// held did not hold; and computing, whether GitHub is still computing the merge of the head. The
+// daemon reads no reviews: a review reaches it as the review App's submission it records, or its
+// webhook.
 type pullRequestRead struct {
-	held          record.PullRequest
-	updatedAt     time.Time
-	recovered     []recoveredFact
-	reviewsUnread bool
-	computing     bool
+	held      record.PullRequest
+	updatedAt time.Time
+	recovered []recoveredFact
+	computing bool
 }
 
 // recoveredFact is one fact of a pull request that GitHub answered and its record did not hold:
@@ -48,7 +47,7 @@ type recoveredFact struct {
 // once a client asks, so the start's read is often the first request after such a push, and is
 // answered null
 // (https://docs.github.com/en/rest/guides/using-the-rest-api-to-interact-with-your-git-database#checking-mergeability-of-pull-requests).
-// A review comes from readReviews. GitHub's merge state is not among them: GitHub recomputes it as
+// GitHub's merge state is not among them: GitHub recomputes it as
 // checks conclude and reviews are asked for, which owe a read only in an open review round
 // (workflow's mergeStateOwed), so it differs at a start with no delivery lost.
 func recoveredFacts(pr record.PullRequest, pull githubPullRequest) []recoveredFact {
@@ -125,40 +124,39 @@ func (w *workflowRuntime) startReadOwed(ctx context.Context, tx pgx.Tx, pr recor
 
 // startReads is what the start read's boot_read_summary line counts of its reads of the open pull
 // requests the record holds (readIssuesAtStart): listed, those the listing named; read, those
-// GitHub answered; failed, those whose read failed or that a rate limit left unread, and those of
-// read whose reviews it could not read (pullRequestRead.reviewsUnread); owed, those of read whose
+// GitHub answered; failed, those whose read failed or that a rate limit left unread; owed, those
+// of read whose
 // record owed the start a read when it was listed, or owed one when it was read and lacked no
 // other fact (startReadOwed, countStartRead); and recovered, those of read that lacked a fact
 // GitHub answered and no debt explains. A read the daemon's stop cut short counts in none but
 // listed. A reader sums recovered over the starts of a stretch of days, and read and failed against
-// listed say how much of the record those starts read.
+// listed say how much of the record those starts read. caughtUp is whether the start read after the
+// GitHub consumer applied what the stream held at the start (awaitGitHubBacklog), which each of its
+// lines carries as backlog_caught_up.
 type startReads struct {
 	listed, read, failed, owed, recovered int
+	caughtUp                              bool
 }
 
-// countStartRead counts answer, the start's read of one open pull request, in counted, owed saying
-// whether its record owed the start a read as the listing read it, and logs its
+// countStartRead counts answer, the start's read of one open pull request, in counted, read.owed
+// saying whether its record owed the start a read as the listing read it, and logs its
 // recovered_by_boot_read line where it lacked a fact GitHub answered and no debt explains. A record
 // that comes to hold no merge answer the readers stop at only by the time it is read
 // (mergeAnswerOwed of answer.held) - a push onto its base or a head move the stream's replay,
 // running beside the start read, applied after the listing - has its mergeable left out, which
-// that event owes a read of, and its other facts compared: no such event brings a review, and
-// the cut decides at the listing. It counts as owed where no other fact differs. A read whose
-// reviews it could not read counts as failed too, whatever else it counts as: a deciding review it
-// would have recovered may have gone unseen. A read of a task's pull request, which looks the pull
-// request up by its branch, is no read of a record (answer.held is the zero record), and counts
-// nothing.
-func (w *workflowRuntime) countStartRead(counted *startReads, owed bool, answer pullRequestRead) {
+// that event owes a read of, and its other facts compared, and the cut decides at the listing. It
+// counts as owed where no other fact differs. A read of a pull request its issue left on another
+// repository (read.left) owes nothing: no merge answer is read of it again, so none is owed. A read
+// of a task's pull request, which looks the pull request up by its branch, is no read of a record
+// (answer.held is the zero record), and counts nothing.
+func (w *workflowRuntime) countStartRead(counted *startReads, read startRead, answer pullRequestRead) {
 	held := answer.held
 	if held.Number == 0 {
 		return
 	}
 	counted.read++
-	if answer.reviewsUnread {
-		counted.failed++
-	}
-	recovered := answer.recovered
-	lateDebt := !owed && mergeAnswerOwed(held)
+	recovered, owed := answer.recovered, read.owed
+	lateDebt := !owed && !read.left && mergeAnswerOwed(held)
 	if lateDebt {
 		recovered = slices.DeleteFunc(recovered, func(fact recoveredFact) bool { return fact.field == "mergeable" })
 	}
@@ -177,5 +175,6 @@ func (w *workflowRuntime) countStartRead(counted *startReads, owed bool, answer 
 		facts = append(facts, slog.Group(fact.field, "recorded", fact.recorded, "read", fact.read))
 	}
 	w.log.Warn("recovered_by_boot_read", append([]any{"repo", held.Repo, "pullRequest", held.Number, "issue", held.Issue, "fields", fields,
-		"head_updated_at", held.HeadUpdatedAt.UTC(), "state_read_at", held.StateReadAt.UTC(), "updated_at", answer.updatedAt.UTC()}, facts...)...)
+		"head_updated_at", held.HeadUpdatedAt.UTC(), "state_read_at", held.StateReadAt.UTC(), "updated_at", answer.updatedAt.UTC(),
+		"backlog_caught_up", counted.caughtUp}, facts...)...)
 }

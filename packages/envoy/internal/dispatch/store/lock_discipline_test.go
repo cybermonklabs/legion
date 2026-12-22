@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -154,21 +153,6 @@ func waitedSince(t *testing.T, store *Store, since time.Time) time.Duration {
 	return waited
 }
 
-// lockTimeoutPastTheGiveUp is a Timeout under which no lock wait ends before every shared wait of t
-// gives up (testwait.GiveUpAt): the span from now to that moment, in the whole milliseconds a
-// pgmigrate.Locking takes, and the largest lock_timeout Postgres takes, 2147483647 ms, under
-// -timeout 0, where no wait gives up. A wait the test holds open under it can end only where the
-// test ends it, or after the test has failed by name.
-func lockTimeoutPastTheGiveUp(t *testing.T) time.Duration {
-	t.Helper()
-	const largest = math.MaxInt32 * time.Millisecond
-	giveUp, bounded := testwait.GiveUpAt(t)
-	if !bounded {
-		return largest
-	}
-	return min(max(time.Until(giveUp).Truncate(time.Millisecond)+time.Millisecond, time.Millisecond), largest)
-}
-
 // migrationKeyHeld reports whether a session of store's database holds migrationLockKey: one
 // reading of pg_locks, the granted rows of migrationKeyRows.
 func migrationKeyHeld(t *testing.T, store *Store) bool {
@@ -185,7 +169,7 @@ func migrationKeyHeld(t *testing.T, store *Store) bool {
 // make a try for the key that a session the runner closed may still hold: before it moves the
 // clock past the pause after an attempt at a concurrent build, whose connection the runner closes.
 //
-// The runner frees the key before each step returns, with pg_advisory_unlock (unlockMigrations,
+// The runner frees the key before each step returns, with pg_advisory_unlock (unlockSessionKey,
 // freeKeyThenClose). Where it cannot - an unlock that fails or answers false, a lock that failed
 // after it may have been granted, a connection pgx closed when a context ended inside a statement -
 // it closes the connection instead, and the key goes only once Postgres has ended that backend:

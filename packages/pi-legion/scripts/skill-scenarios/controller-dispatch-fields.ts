@@ -118,6 +118,30 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["PUT", "/api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
+      ["PUT", "/api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
+    ]),
+    fields: exclusions(
+      [
+        "step report",
+        "the attesting run's step record id and its handoff id, references to other records",
+      ],
+      ["source_head read_head", "commit ids, references to code"],
+      ["verdict", "pass, fail or read, a state tag the daemon writes, not person-written prose"]
+    ),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/issues/{key}/plans/{id}"],
+      ["PUT", "/api/v2/issues/{key}/plans/{id}"],
+    ]),
+    fields: exclusions([
+      "tasks.[].attesters.[].task",
+      "the id of a plan task that attests another, a task identifier",
+    ]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/issues/{key}/status-writes"],
       ["POST", "/api/v2/issues/{key}/status-writes"],
     ]),
@@ -323,6 +347,15 @@ const SCOPED_BODY = [
         "words.[]",
         "the person's selection of words already in that ask or document, addressing the passage to define",
       ]
+    ),
+  },
+  {
+    // The project daemon's outage write: its `last_error` is the start error the outage issue's
+    // comment quotes, a text field of the route (dispatch-routes.ts).
+    match: routes([["POST", "/api/v2/projects/{key}/legion-outages"]]),
+    fields: exclusions(
+      ["action", "state or routing tags (join or end)"],
+      ["subject", "references to other records (the obligation's subject)"]
     ),
   },
 ];

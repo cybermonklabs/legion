@@ -12,9 +12,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -52,6 +54,7 @@ func (state *startupState) prepareServer() {
 	}
 	announcer := startup.New(startup.Deps{
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
+		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
 		Agreed: api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit),
 	})
 
@@ -169,8 +172,7 @@ func (state *startupState) prepareServer() {
 	// Per-process worker. The report runs whether or not the worker does, since a definition whose
 	// process is alive must not be retired. The queue-age alert reads its line through a
 	// log-based metric, word for word, so its logger is the server's text handler on stderr,
-	// whatever the default logger is;
-	// its gauge is on /metrics (met).
+	// whatever the default logger is.
 	backlinkReporter := refs.NewBacklinkReporter(backlinks, met, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	backlinkLoops.Go(func() {
 		ticker := time.NewTicker(refs.BacklinkReportTick)
@@ -245,7 +247,12 @@ func (state *startupState) serve() {
 		// kept for one release: decisions-step
 		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
-	server := newHTTPServer(handler, time.Now)
+	// Every route's request is timed into the request series as its line is written; the probes
+	// and /metrics write no line, so neither they nor a scrape are timed.
+	server := newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
+	if boot.TestHooksEnabled {
+		server.Handler = accesslog.RecordRequestStart(server.Handler)
+	}
 	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
 	// does either before serving, so a socket it cannot serve on or an address it cannot take ends
 	// the process with 1: a supervisor must not read a port clash as a clean stop.

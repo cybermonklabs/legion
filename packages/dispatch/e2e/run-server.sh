@@ -143,7 +143,7 @@ if [ -n "$own_port" ]; then
   port_env=(DISPATCH_PORT="$own_port" DISPATCH_SERVER_URL="${dashboard_origin:-http://127.0.0.1:$own_port}"
     DISPATCH_GITHUB_LINK_CALLBACK_URL="${dashboard_origin:-http://127.0.0.1:$own_port}/auth/github/callback")
 else
-  listen=(python3 "$held_port" exec)
+  listen=(python3 -S "$held_port" exec)
   if [ -n "${DISPATCH_E2E_LISTEN_FROM:-}" ]; then
     listen+=(--from "$DISPATCH_E2E_LISTEN_FROM")
   fi
@@ -186,7 +186,7 @@ case "$identity" in
       echo "run-server.sh: DISPATCH_E2E_IDENTITY=iap is a pair behind its IAP fixture proxy: it needs DISPATCH_E2E_PROCESSES=2 and no DISPATCH_E2E_SIGNIN" >&2
       exit 2
     fi
-    : "${DISPATCH_E2E_IAP_SERVER_BIN:?DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry (the cmd/dispatch test binary: the Bazel-built dispatch-iap-e2e, or go test -c ./cmd/dispatch)}"
+    : "${DISPATCH_E2E_IAP_SERVER_BIN:?DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry (the cmd/dispatch test binary: the Bazel-built dispatch-iap-e2e, or go test -c -tags testhooks ./cmd/dispatch)}"
     : "${DISPATCH_E2E_IAP_AUDIENCE:?DISPATCH_E2E_IAP_AUDIENCE must name the audience the IAP fixture proxy signs for}"
     : "${DISPATCH_E2E_SIGNING_KEY:?DISPATCH_E2E_SIGNING_KEY must give both processes of the IAP pair one signing key}"
     # GO_TEST_WRAP=0: a test binary rules_go built (the Bazel-built dispatch-iap-e2e) that finds
@@ -467,6 +467,20 @@ listener_takeover_window="${DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW:-500ms}"
 # pgxpool's 30m and 1m.
 pool_idle="${DISPATCH_TEST_POOL_IDLE-15s}"
 
+# How many Postgres connections the server's pools open in all, read before the sweep below and
+# passed under the same DISPATCH_TEST_HOOKS=1: each pool is scaled down toward, never below, the
+# smallest size that still serves its callers (store.ScaledPoolSizes), so at 30 the shared pool
+# holds 7 connections in place of production's 64 and the lease pool 7 in place of 36. Postgres
+# plans a statement once for each connection it runs on, and a prepared statement again on each
+# of its first five runs there, so a server that spreads a shard's statements over more
+# connections plans them more often. Medians of five runs of shard 20 (INFRA-8839): in
+# ask-body-today at production's sizes a stack kept about 19 request connections, and its server
+# planned 44k of its 150k statements in 14.6 s; at 30 it planned 36k in 12.9 s. The shard's rows
+# took 714.5 s in place of 725.5 s, and no spec of it took more than 0.3 s longer. No colon, as
+# for DISPATCH_TEST_POOL_IDLE above: a caller that set the variable
+# keeps its value, and an empty value keeps production's pool sizes.
+pool_budget="${DISPATCH_TEST_POOL_BUDGET-30}"
+
 # How often the delivery reconcile pass runs, read before the sweep below and passed under the
 # same DISPATCH_TEST_HOOKS=1. Unset is the server's own five minutes
 # (delivery.ReconcileInterval), which is longer than any row's window, so nothing changes for a
@@ -488,14 +502,23 @@ if [ -n "${DISPATCH_TEST_BACKLINK_HOLD_ISSUES:-}" ]; then
   backlink_hold_env=(DISPATCH_TEST_BACKLINK_HOLD_ISSUES="$DISPATCH_TEST_BACKLINK_HOLD_ISSUES")
 fi
 
-# Whether the server keeps a parent's status in line with its children's
-# (DISPATCH_PARENT_STATUS_RULE), read before the sweep below. Unset is the server's own off, which
-# every e2e run keeps, since none sets it. A caller that sets it
-# (`DISPATCH_PARENT_STATUS_RULE=on bun run dispatch:local`) gets that value passed on as it set it,
-# and the server refuses a value other than on or off.
+# How often the server stamps its row in the registry of live processes, read before the sweep
+# below and passed under the same DISPATCH_TEST_HOOKS=1. Unset is the server's own five seconds
+# (processes.HeartbeatInterval), and the live window, which paces the schema-admission re-check
+# (docs.Service.RunSchemaAdmission), stays three beats of it (cmd/dispatch/startup_preflight.go).
+# The concurrent-edit witness's targets set it (packages/dispatch/BUILD.bazel), since each of their
+# rows waits for one re-check to run (e2e/witness/recheck.ts).
+process_heartbeat_env=()
+if [ -n "${DISPATCH_TEST_PROCESS_HEARTBEAT:-}" ]; then
+  process_heartbeat_env=(DISPATCH_TEST_PROCESS_HEARTBEAT="$DISPATCH_TEST_PROCESS_HEARTBEAT")
+fi
+
+# Read the project list before the environment sweep so the close-rule stack can pass the
+# project it created on its first boot (e2e/acceptance/writer-refusals.sh). The ordinary stack
+# passes no project because its fixtures create projects only after boot.
 parent_status_rule_env=()
-if [ -n "${DISPATCH_PARENT_STATUS_RULE+set}" ]; then
-  parent_status_rule_env=(DISPATCH_PARENT_STATUS_RULE="$DISPATCH_PARENT_STATUS_RULE")
+if [ -n "${DISPATCH_PARENT_STATUS_RULE_PROJECTS+set}" ]; then
+  parent_status_rule_env=(DISPATCH_PARENT_STATUS_RULE_PROJECTS="$DISPATCH_PARENT_STATUS_RULE_PROJECTS")
 fi
 
 # The addresses the server answers at beside its dashboard origin (DISPATCH_SERVED_ORIGINS) and the
@@ -667,7 +690,7 @@ cd "$(dirname "$0")/../../envoy"
 # inode it started from. The port is chosen only after the build, and held-port.py execs `env`,
 # which execs the server, so the pid a caller started is still the server's.
 if [ -z "$server_bin" ]; then
-  flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e ./cmd/dispatch
+  flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch
   server_bin=./dispatch-e2e
 fi
 # The server inherits the database URL, App key and sign-in keys through its
@@ -707,6 +730,7 @@ exec "${listen[@]}" env \
   "${port_env[@]}" \
   "${delivery_reconcile_env[@]}" \
   "${backlink_hold_env[@]}" \
+  "${process_heartbeat_env[@]}" \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
@@ -715,6 +739,7 @@ exec "${listen[@]}" env \
   DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW="$listener_takeover_window" \
   DISPATCH_TEST_MARK_WAIT="$mark_wait" \
   DISPATCH_TEST_POOL_IDLE="$pool_idle" \
+  DISPATCH_TEST_POOL_BUDGET="$pool_budget" \
   DISPATCH_TEST_ROSTER_UNCACHED=1 \
   DISPATCH_TEST_SETTLE_DELAY="$settle_delay" \
   DISPATCH_TEST_UNRECORDED_MARK_TTL="$unrecorded_mark_ttl" \

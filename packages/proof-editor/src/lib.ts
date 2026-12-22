@@ -157,6 +157,7 @@ import {
   resolvePendingPicture,
   setEditorInsertHost,
 } from "./file-insertion";
+import { firstTextTimingPlugin } from "./first-text-timing";
 import { foldAnchor } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
@@ -184,7 +185,6 @@ import {
   removeRecordMark,
   retypeMark as retypeRecordMark,
 } from "./record-mark-retype";
-import type { EditorReferences } from "./reference-decorations";
 import {
   setReferences as applyReferences,
   referenceDecorationsPlugin,
@@ -195,6 +195,7 @@ import {
   setReferencePicker as applyReferencePicker,
   referencePickerPlugin,
 } from "./reference-picker";
+import type { EditorReferences } from "./reference-titles";
 import { applyParseRemarkPlugins, milkdownRemarkPlugins } from "./remark-plugins";
 import { type ScrollerLabels, scrollerNamesPlugin } from "./scroller-names";
 import {
@@ -275,16 +276,16 @@ export type {
   RetypeRefusal,
 } from "./record-mark-retype";
 export type {
-  EditorReferences,
-  OfferedReference,
-  ReferenceCandidate,
-  ReferenceTarget,
-} from "./reference-decorations";
-export type {
   EditorReferencePicker,
   ReferenceInsertion,
   ReferencePickerCaret,
 } from "./reference-picker";
+export type {
+  EditorReferences,
+  OfferedReference,
+  ReferenceCandidate,
+  ReferenceTarget,
+} from "./reference-titles";
 export type { ScrollerLabels } from "./scroller-names";
 export type {
   TypedBlockAttributes,
@@ -424,6 +425,13 @@ export interface CreateProofEditorOptions {
   /** Accessible names the host gives overflowing scroll boxes the editor draws (a wide table, a
    *  wide Mermaid preview, or a wide code block). Without one, the editor leaves them unnamed. */
   scrollerLabels?: ScrollerLabels;
+  /** The Element Timing identifier the document's first text block that holds words carries, for
+   *  a host that times the first paint of the document's words. Without one, no block carries
+   *  one. */
+  firstTextTiming?: string;
+  /** Told, with `firstTextTiming`, whether the document holds a text block with words: once as
+   *  the editor is built and again each time that changes. */
+  onFirstText?: (hasWords: boolean) => void;
 }
 
 /**
@@ -932,6 +940,7 @@ async function theConstruction(
     .use(codeHighlightingPlugin(opts.highlightCode))
     .use(copySelectionPlugin)
     .use(scrollerNamesPlugin(opts.scrollerLabels))
+    .use(firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText))
     .use(linkPreviewsPlugin(opts.drawLinkPreview))
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin

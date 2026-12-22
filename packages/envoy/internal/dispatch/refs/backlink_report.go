@@ -74,7 +74,7 @@ var backlinkQueueAgeSQL string
 // shared inbox that no distribution has moved yet and those pending in its own queue, and of its
 // issue marks, null where there is none, each with how many there are. Neither reads another
 // definition's rows: each reads the definition's own through a function of migration
-// 20261219120000 that sets enable_seqscan = off for its call alone (issue_backlink_queue_oldest,
+// 20261221090000 that sets enable_seqscan = off for its call alone (issue_backlink_queue_oldest,
 // issue_backlink_issue_marks_oldest), which the fixed query does not call.
 const (
 	backlinkOldestUntakenSQL = `

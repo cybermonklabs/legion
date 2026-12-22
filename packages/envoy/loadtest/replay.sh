@@ -383,6 +383,11 @@ restore_replay_seed() {
     die "pg_restore of the replay seed failed; see $log"
   }
   rm -f -- "$dump"
+  # pg_restore loads every table's rows before it makes the triggers, so no row it loads marks the
+  # issue backlink count: every issue is marked for counting again. A seed from before the count's
+  # migrations holds no such function, and Dispatch fills its counts once it migrates it.
+  sql "$REPLAY_SEED_DB" "do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end \$\$" >/dev/null ||
+    die "marking every issue's backlink count in the restored replay seed failed"
   local seconds=$((SECONDS - started)) migration
   migration=$(sql "$REPLAY_SEED_DB" 'select max(version) from public.schema_migrations')
   [ "$migration" = "$(jq -r .seed.migration "$manifest")" ] ||

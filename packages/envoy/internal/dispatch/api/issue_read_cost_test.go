@@ -294,7 +294,7 @@ func containsArtifactVersionsStatement(stmts []storetest.SentStatement) bool {
 // It holds each in both states of the count kept in the background, for a process that holds its
 // definition: counted, every seeded issue with its stored count, and uncounted, none, whose
 // issue reads send the live count statement in their second batch; each state's control subtest
-// holds the v1 read to the count statements of its state.
+// holds the v1 read to the count statements of its state, beside the v1 read in the form none.
 func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	t.Parallel()
 
@@ -367,10 +367,22 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		if err := refs.MarkEveryIssue(ctx, database.Pool, "issue read cost"); err != nil {
 			t.Fatal(err)
 		}
-		refstest.SettleBacklinks(t, database.Pool, func(ctx context.Context) error {
-			_, err := worker.Pass(ctx)
-			return err
-		}, definition.ID)
+		// The test's worker is the only one that counts, so a pass that leaves a debt has taken or
+		// counted something. The loop ends on that progress and has no clock: the package's parallel
+		// tests can slow the count of more than a thousand seeded issues past any wait.
+		for {
+			pass, err := worker.Pass(ctx)
+			if err != nil {
+				t.Fatalf("a backlink pass failed: %v", err)
+			}
+			untaken, issueMarks := refstest.BacklinkOwed(t, database.Pool, definition.ID)
+			if untaken+issueMarks == 0 {
+				break
+			}
+			if pass.Taken == 0 && pass.Counted == 0 {
+				t.Fatalf("a backlink pass took and counted nothing (%+v) while definition %s owes %d raw marks and %d issue marks", pass, definition.ID, untaken, issueMarks)
+			}
+		}
 		requireCounted(true)
 	}
 	uncountEveryIssue := func() {
@@ -803,7 +815,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		documentClock:  clocktest.Held(),
 		backlinkCounts: identity,
 	})
-	storedRead, liveCount := strings.TrimSpace(storedReadText()), strings.TrimSpace(backlinkCountText(t, "issue", nil))
+	liveCount := strings.TrimSpace(backlinkCountText(t, "issue", nil))
 	for _, state := range []*costState{counted, uncounted} {
 		if state == uncounted {
 			uncountEveryIssue()
@@ -884,25 +896,38 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 			}
 
 			// The state is the one it names: every size's v1 read sends the stored read, and the
-			// issue's own live count statement only where no count is stored.
+			// issue's own live count statement only where no count is stored. The stored read is a
+			// column of a statement the read sends anyway, so the v1 read sends as many statements as
+			// its read in the form none, and, uncounted, three more: the live count and its two plan
+			// settings (queueLocalSetting).
 			t.Run("control the v1 read's count statements", func(t *testing.T) {
-				for _, issue := range seeded {
+				sentBy := func(path string) []storetest.SentStatement {
+					t.Helper()
 					mark := len(sent.Statements())
-					if resp := dispatchRequest(t, sentHandler, http.MethodGet, "/api/v1/issues/"+issue.key, nil, "alice"); resp.Code != http.StatusOK {
-						t.Fatalf("v1 issue read on %s: status=%d body=%s", issue.shape.name, resp.Code, resp.Body.String())
+					if resp := dispatchRequest(t, sentHandler, http.MethodGet, path, nil, "alice"); resp.Code != http.StatusOK {
+						t.Fatalf("GET %s: status=%d body=%s", path, resp.Code, resp.Body.String())
 					}
+					return sentStatementsSince(t, sent, mark)
+				}
+				for _, issue := range seeded {
+					none := sentBy("/api/v1/issues/" + issue.key + "?referenced_by_count=none")
+					read := sentBy("/api/v1/issues/" + issue.key)
 					var stored, live int
-					for _, stmt := range sentStatementsSince(t, sent, mark) {
-						switch strings.TrimSpace(stmt.SQL) {
-						case storedRead:
+					for _, stmt := range read {
+						switch {
+						case storedReadStatement.MatchString(stmt.SQL):
 							stored++
-						case liveCount:
+						case strings.TrimSpace(stmt.SQL) == liveCount:
 							live++
 						}
 					}
 					if wantLive := map[bool]int{true: 1}[state == uncounted]; stored != 1 || live != wantLive {
 						t.Errorf("the v1 read of %s (%s) sent the stored read %d times and the issue's live count %d times, want once and %d times",
 							issue.key, issue.shape.name, stored, live, wantLive)
+					}
+					if more := map[bool]int{true: 3}[state == uncounted]; len(read) != len(none)+more {
+						t.Errorf("the v1 read of %s (%s) sent %d statements and its read in the form none %d, want %d more",
+							issue.key, issue.shape.name, len(read), len(none), more)
 					}
 				}
 			})

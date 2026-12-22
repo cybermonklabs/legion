@@ -1,24 +1,14 @@
 package refs
 
-//ci:reads packages/envoy/scripts/restore-dispatch-dump.sh TestTheRestoreScriptEndsByMarkingEveryIssue runs it with bash, the path built under ../../../scripts, and a copy of it with its mark of every issue taken out
-//ci:reads packages/envoy/scripts/lib/pg-url.sh TestTheRestoreScriptEndsByMarkingEveryIssue's runs of the restore script and of its copy source it
+//ci:reads packages/envoy/scripts/corpus-copy.sh TestTheCorpusCopyEndsByMarkingEveryIssue runs the statement of its stage mark_every_issue, the path built under ../../../scripts
 
 import (
-	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
-	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
-	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -28,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testexec"
 )
 
 // Each repair check writes what the count reads with no trigger firing, shows the write left no
@@ -38,7 +27,7 @@ import (
 
 // backlinkBaseNewestMigration is the newest migration of the base the count kept in the
 // background stands on (63ade0de of cybermonklabs/legion): the schema of a dump made before the
-// count's own migrations, 20261219120000_issue_backlink_counts and the fourteen after it.
+// count's own migrations, 20261221090000_issue_backlink_counts and the fourteen after it.
 const backlinkBaseNewestMigration = 20261129030553
 
 // commitWithTriggersOff commits write in one transaction whose session_replication_role is
@@ -395,124 +384,103 @@ func TestAReplacedRelationMarksOldAndNewTargets(t *testing.T) {
 	})
 }
 
-// requireRestoreTools skips t unless pg_dump, pg_restore and psql are on PATH, pg_dump of the test
-// server's PostgreSQL major or newer, which is the only pg_dump that dumps it. It reads the server's
-// version over a connection of its own to the server's postgres database, so a test that skips here
-// has seeded nothing.
-func requireRestoreTools(t *testing.T) {
+// corpusCopyPath is the copy run's restore script in packages/envoy/scripts, from this package's
+// directory.
+var corpusCopyPath = filepath.Join("..", "..", "..", "scripts", "corpus-copy.sh")
+
+// corpusCopyMark is the statement corpus-copy.sh's stage mark_every_issue runs on the database it
+// restored: the text of the function's one heredoc. corpus-copy.test.sh holds the script to run
+// that stage after the load and the prune of the rows and before the restart.
+func corpusCopyMark(t *testing.T) string {
 	t.Helper()
-	for _, tool := range []string{"pg_dump", "pg_restore", "psql"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s is not on PATH: the check runs the restore script, which needs pg_restore and psql, over a dump pg_dump makes", tool)
-		}
-	}
-	version, err := exec.Command("pg_dump", "--version").Output()
+	text, err := os.ReadFile(corpusCopyPath)
 	if err != nil {
-		t.Fatalf("read pg_dump's version: %v", err)
+		t.Fatalf("read the copy run's restore script: %v", err)
 	}
-	match := regexp.MustCompile(`\(PostgreSQL\) (\d+)`).FindSubmatch(version)
-	if match == nil {
-		t.Fatalf("read pg_dump's version from %q", version)
+	_, stage, found := strings.Cut(string(text), "\nmark_every_issue() {\n  psql_copy >/dev/null <<'SQL'\n")
+	if !found {
+		t.Fatalf("%s holds no stage mark_every_issue whose psql_copy reads a heredoc", corpusCopyPath)
 	}
-	client, _ := strconv.Atoi(string(match[1]))
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
+	statement, _, found := strings.Cut(stage, "\nSQL\n}\n")
+	if !found {
+		t.Fatalf("%s's stage mark_every_issue ends its heredoc nowhere", corpusCopyPath)
 	}
+	return statement
+}
+
+// TestTheCorpusCopyEndsByMarkingEveryIssue holds the restore's repair through the statement the
+// copy run's restore runs, packages/envoy/scripts/corpus-copy.sh, never calling MarkEveryIssue
+// itself. The script loads and prunes each table's rows under session_replication_role = replica,
+// so no trigger of the count fires for them, and then runs its stage mark_every_issue:
+//
+//   - marks-every-issue: the correctness seed with every count stored, and ACME-4's first part
+//     planted one off Q (a stored count no mark names, as rows loaded with the triggers off leave
+//     one). After the stage's statement the database holds one restore mark, which names every
+//     issue and every key with a stored part; once the worker settles, every stored count is Q(a),
+//     ACME-4's too.
+//   - export-before-the-migration: a database migrated only to the base's newest migration, which
+//     holds no issue_backlink_mark_every_issue; the statement succeeds and leaves no table of the
+//     count.
+//   - control-without-the-stage: the same seed and plant with no statement run: no restore mark,
+//     and ACME-4's planted count stays off Q once the worker settles, so a script without the stage
+//     fails marks-every-issue.
+func TestTheCorpusCopyEndsByMarkingEveryIssue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, backlinkServerURL(t, "postgres").String())
-	if err != nil {
-		t.Fatalf("connect to read the server's version: %v", err)
-	}
-	defer func() { _ = conn.Close(ctx) }()
-	var server int
-	if err := conn.QueryRow(ctx, `select current_setting('server_version_num')::int / 10000`).Scan(&server); err != nil {
-		t.Fatalf("read the server's version: %v", err)
-	}
-	if client < server {
-		t.Skipf("pg_dump on PATH is PostgreSQL %d's, which refuses to dump the PostgreSQL %d server the check runs on", client, server)
-	}
-}
-
-// backlinkServerURL is the URL of database on the server DISPATCH_TEST_DATABASE_URL names.
-func backlinkServerURL(t *testing.T, database string) *url.URL {
-	t.Helper()
-	server, err := url.Parse(os.Getenv(storetest.DatabaseURLEnv))
-	if err != nil || server.Scheme == "" {
-		t.Fatalf("read %s as a URL: it does not parse or names no scheme", storetest.DatabaseURLEnv)
-	}
-	server.Path = "/" + database
-	return server
-}
-
-// dumpBacklinkDatabase dumps the database at with pg_dump -Fc into a file of t's own, and answers
-// its path.
-func dumpBacklinkDatabase(t *testing.T, at *url.URL) string {
-	t.Helper()
-	dump := filepath.Join(t.TempDir(), "dispatch.dump")
-	if out, err := storetest.PostgresCommand(t, at.String(), "pg_dump", "--format=custom", "--file="+dump).CombinedOutput(); err != nil {
-		t.Fatalf("pg_dump: %v\n%s", err, out)
-	}
-	return dump
-}
-
-// restoreScriptPath is the restore script in packages/envoy/scripts, from this package's directory.
-var restoreScriptPath = filepath.Join("..", "..", "..", "scripts", "restore-dispatch-dump.sh")
-
-// restoredCopy is what one run of a restore script did: the database it restored into, its URL,
-// with the password the server's carries, and what the script printed.
-type restoredCopy struct {
-	name   string
-	at     *url.URL
-	stdout string
-}
-
-// restoreBacklinkDump runs script with bash on dump into a database of its own on the test server,
-// with DISPATCH_ADMIN_URL naming the server's postgres database, which it drops after t ends,
-// failing t where the script fails.
-func restoreBacklinkDump(t *testing.T, script, dump string) restoredCopy {
-	t.Helper()
-	suffix := make([]byte, 6)
-	if _, err := rand.Read(suffix); err != nil {
-		t.Fatalf("name the copy: %v", err)
-	}
-	restored := restoredCopy{name: "dispatch_restore_" + hex.EncodeToString(suffix)}
-	restored.at = backlinkServerURL(t, restored.name)
-	admin := backlinkServerURL(t, "postgres")
-	t.Cleanup(func() {
-		ctx := context.Background()
-		conn, err := pgx.Connect(ctx, admin.String())
-		if err != nil {
-			t.Errorf("connect to drop %s: %v", restored.name, err)
-			return
+	mark := corpusCopyMark(t)
+	plantedSeed := func(t *testing.T) (*store.Store, *BacklinkWorker) {
+		t.Helper()
+		database, _, worker := backlinkSettledSeed(t, "definition")
+		if _, err := database.Pool.Exec(ctx, `
+			update issue_backlink_counts set count = count + 1 where issue_key = 'ACME-4' and definition_id = $1 and part = ''
+		`, worker.Definition); err != nil {
+			t.Fatalf("plant a stored count of ACME-4 off Q: %v", err)
 		}
-		defer func() { _ = conn.Close(ctx) }()
-		if _, err := conn.Exec(ctx, `drop database if exists `+pgx.Identifier{restored.name}.Sanitize()+` with (force)`); err != nil {
-			t.Errorf("drop %s: %v", restored.name, err)
+		requireStoredOffQ(t, database.Pool, "ACME-4", worker.Definition, "with the planted count,")
+		return database, worker
+	}
+
+	t.Run("marks-every-issue", func(t *testing.T) {
+		t.Parallel()
+		database, worker := plantedSeed(t)
+		if _, err := database.Pool.Exec(ctx, mark); err != nil {
+			t.Fatalf("run the copy's mark of every issue: %v", err)
+		}
+		requireMarks(t, restoreMarks(t, database.Pool), []backlinkMark{newBacklinkMark("", "restore", everyIssueAndStoredKey(t, database.Pool))})
+		requireStoredOffQ(t, database.Pool, "ACME-4", worker.Definition, "after the copy's mark, before its worker settles,")
+		settleBacklinks(t, database, worker)
+		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+	})
+	t.Run("export-before-the-migration", func(t *testing.T) {
+		t.Parallel()
+		migrated, err := store.Open(ctx, storetest.Empty(t))
+		if err != nil {
+			t.Fatalf("open the empty database: %v", err)
+		}
+		defer migrated.Pool.Close()
+		if err := migrated.MigrateThrough(ctx, backlinkBaseNewestMigration); err != nil {
+			t.Fatalf("migrate a database through the base's newest migration, %d: %v", backlinkBaseNewestMigration, err)
+		}
+		if _, err := migrated.Pool.Exec(ctx, mark); err != nil {
+			t.Fatalf("the copy's mark of every issue over a schema before the count: %v", err)
+		}
+		var marks *string
+		if err := migrated.Pool.QueryRow(ctx, `select pg_catalog.to_regclass('public.issue_backlink_marks')::text`).Scan(&marks); err != nil {
+			t.Fatalf("read the database: %v", err)
+		}
+		if marks != nil {
+			t.Errorf("the database migrated through %d holds the table %s, want no issue_backlink_marks", backlinkBaseNewestMigration, *marks)
 		}
 	})
-	var stdout, stderr bytes.Buffer
-	command := exec.Command("bash", script, dump, restored.name)
-	command.Env = append(os.Environ(), "DISPATCH_ADMIN_URL="+admin.String())
-	command.Stdout, command.Stderr = &stdout, &stderr
-	if err := command.Run(); err != nil {
-		t.Fatalf("bash %s: %v\nstdout:\n%s\nstderr:\n%s", script, err, stdout.String(), stderr.String())
-	}
-	restored.stdout = stdout.String()
-	if !strings.HasPrefix(restored.stdout, "DATABASE_URL=") || !strings.Contains(restored.stdout, "/"+restored.name) {
-		t.Fatalf("the restore printed %q, want the DATABASE_URL of %s", restored.stdout, restored.name)
-	}
-	return restored
-}
-
-// openRestoredCopy opens a store on restored, closed after t ends, before the copy's drop.
-func openRestoredCopy(t *testing.T, restored restoredCopy) *store.Store {
-	t.Helper()
-	copied, err := store.Open(context.Background(), restored.at.String())
-	if err != nil {
-		t.Fatalf("open the restored copy %s: %v", restored.name, err)
-	}
-	t.Cleanup(copied.Pool.Close)
-	return copied
+	t.Run("control-without-the-stage", func(t *testing.T) {
+		t.Parallel()
+		database, worker := plantedSeed(t)
+		if marks := restoreMarks(t, database.Pool); len(marks) != 0 {
+			t.Errorf("the control's database holds\n%s\nwant no restore mark, since nothing marked it", marksText(marks))
+		}
+		settleBacklinks(t, database, worker)
+		requireStoredOffQ(t, database.Pool, "ACME-4", worker.Definition, "in the control's database, once its worker settled,")
+	})
 }
 
 // restoreMarks is every raw mark q holds whose op is restore.
@@ -525,126 +493,4 @@ func restoreMarks(t *testing.T, q store.Queryer) []backlinkMark {
 		}
 	}
 	return marks
-}
-
-// TestTheRestoreScriptEndsByMarkingEveryIssue holds the restore's repair through the script an
-// operator runs, packages/envoy/scripts/restore-dispatch-dump.sh, never calling MarkEveryIssue
-// itself. Each case runs the script with bash, DISPATCH_ADMIN_URL naming the test server's postgres
-// database, into a copy of its own:
-//
-//   - marks-every-issue: the correctness seed with every count stored, and ACME-4's first part
-//     planted one off Q (a stored count no mark names), dumped with pg_dump -Fc. The copy holds
-//     one restore mark, which names every issue and every key with a stored part; once a worker
-//     of the seed's definition settles over the copy, every stored count is Q(a), ACME-4's too.
-//   - dump-before-the-migration: a database migrated only to the base's newest migration, which
-//     holds no issue_backlink_mark_every_issue; the script exits 0, prints the copy's URL, and the
-//     copy holds no table of the count.
-//   - control-without-the-call: a copy of the script, made here, with its mark of every issue
-//     taken out, over the same dump: the copy holds no restore mark, and ACME-4's planted count
-//     stays off Q once the worker settles, so a script without the call fails marks-every-issue.
-//
-// It needs pg_dump, pg_restore and psql on PATH, pg_dump of the server's PostgreSQL major or
-// newer, and skips without them before it seeds anything (database-skips.sh's EXPECTED_SKIPS says
-// where).
-func TestTheRestoreScriptEndsByMarkingEveryIssue(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	requireRestoreTools(t)
-	database, _, worker := backlinkSettledSeed(t, "definition")
-	if _, err := database.Pool.Exec(ctx, `
-		update issue_backlink_counts set count = count + 1 where issue_key = 'ACME-4' and definition_id = $1 and part = ''
-	`, worker.Definition); err != nil {
-		t.Fatalf("plant a stored count of ACME-4 off Q: %v", err)
-	}
-	requireStoredOffQ(t, database.Pool, "ACME-4", worker.Definition, "with the planted count,")
-	seeded := dumpBacklinkDatabase(t, backlinkServerURL(t, database.Pool.Config().ConnConfig.Database))
-	// restoredWorker is a worker of the seed's definition over copied, which the restore carried.
-	restoredWorker := func(copied *store.Store) *BacklinkWorker {
-		return &BacklinkWorker{Pool: copied.Pool, Definition: worker.Definition, Process: "backlink-restored",
-			Logger: slog.New(slog.DiscardHandler), build: worker.build}
-	}
-
-	t.Run("marks-every-issue", func(t *testing.T) {
-		t.Parallel()
-		copied := openRestoredCopy(t, restoreBacklinkDump(t, restoreScriptPath, seeded))
-		requireMarks(t, restoreMarks(t, copied.Pool), []backlinkMark{newBacklinkMark("", "restore", everyIssueAndStoredKey(t, copied.Pool))})
-		requireStoredOffQ(t, copied.Pool, "ACME-4", worker.Definition, "in the restored copy, before its worker settles,")
-		settleBacklinks(t, copied, restoredWorker(copied))
-		requireBacklinkCountsAreQ(t, copied, worker.Definition, backlinkReaders)
-	})
-	t.Run("dump-before-the-migration", func(t *testing.T) {
-		t.Parallel()
-		base, err := url.Parse(storetest.Empty(t))
-		if err != nil {
-			t.Fatalf("read the empty database's URL: %v", err)
-		}
-		migrated, err := store.Open(ctx, base.String())
-		if err != nil {
-			t.Fatalf("open the empty database: %v", err)
-		}
-		err = migrated.MigrateThrough(ctx, backlinkBaseNewestMigration)
-		var function *string
-		if err == nil {
-			err = migrated.Pool.QueryRow(ctx, `select pg_catalog.to_regprocedure('public.issue_backlink_mark_every_issue(text)')::text`).Scan(&function)
-		}
-		migrated.Pool.Close()
-		if err != nil {
-			t.Fatalf("migrate a database through the base's newest migration, %d: %v", backlinkBaseNewestMigration, err)
-		}
-		if function != nil {
-			t.Fatalf("a database migrated through %d holds %s: it is no dump of before the count's migration", backlinkBaseNewestMigration, *function)
-		}
-		restored := restoreBacklinkDump(t, restoreScriptPath, dumpBacklinkDatabase(t, base))
-		copied := openRestoredCopy(t, restored)
-		var marks *string
-		var newest int64
-		if err := copied.Pool.QueryRow(ctx, `
-			select pg_catalog.to_regclass('public.issue_backlink_marks')::text, (select max(version) from schema_migrations)
-		`).Scan(&marks, &newest); err != nil {
-			t.Fatalf("read the restored copy: %v", err)
-		}
-		if marks != nil || newest != backlinkBaseNewestMigration {
-			t.Errorf("the copy of the base's dump holds the table %v and the newest migration %d, want no issue_backlink_marks and %d", marks, newest, backlinkBaseNewestMigration)
-		}
-	})
-	t.Run("control-without-the-call", func(t *testing.T) {
-		t.Parallel()
-		text, err := os.ReadFile(restoreScriptPath)
-		if err != nil {
-			t.Fatalf("read the restore script: %v", err)
-		}
-		helper, err := os.ReadFile(filepath.Join(filepath.Dir(restoreScriptPath), "lib", "pg-url.sh"))
-		if err != nil {
-			t.Fatalf("read the restore script's URL helper: %v", err)
-		}
-		var kept []string
-		dropped := 0
-		for line := range strings.Lines(string(text)) {
-			if strings.HasPrefix(line, "pg_url_run ") && strings.Contains(line, "issue_backlink_mark_every_issue") {
-				dropped++
-				continue
-			}
-			kept = append(kept, line)
-		}
-		if dropped != 1 {
-			t.Fatalf("the restore script holds %d calls of issue_backlink_mark_every_issue, want the one its control takes out", dropped)
-		}
-		directory := t.TempDir()
-		script := filepath.Join(directory, "restore-dispatch-dump.sh")
-		if err := os.MkdirAll(filepath.Join(directory, "lib"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		// The control's script is a file this test then runs, so it is written under the fork
-		// lock (docs/testing.md, "A file a test runs"); the URL helper it sources runs nowhere.
-		if err := errors.Join(testexec.WriteFile(script, []byte(strings.Join(kept, "")), 0o755),
-			os.WriteFile(filepath.Join(directory, "lib", "pg-url.sh"), helper, 0o644)); err != nil {
-			t.Fatalf("write the control's script: %v", err)
-		}
-		copied := openRestoredCopy(t, restoreBacklinkDump(t, script, seeded))
-		if marks := restoreMarks(t, copied.Pool); len(marks) != 0 {
-			t.Errorf("the control's copy holds\n%s\nwant no restore mark, since its script makes none", marksText(marks))
-		}
-		settleBacklinks(t, copied, restoredWorker(copied))
-		requireStoredOffQ(t, copied.Pool, "ACME-4", worker.Definition, "in the control's copy, once its worker settled,")
-	})
 }

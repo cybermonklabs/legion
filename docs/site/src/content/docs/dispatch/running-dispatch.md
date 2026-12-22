@@ -202,7 +202,8 @@ At a former address, at any port:
 
 - `/auth/start` and `/auth/callback` answer `404`.
 
-- Every write that carries a session cookie or an Identity-Aware Proxy assertion, and no `Authorization` header, answers `403` "invalid request origin", whatever its `Origin`.
+- Every write that carries a session cookie or an Identity-Aware Proxy assertion, and no `Authorization` header, other than a browser's CSP report (`POST /api/csp-reports`), answers `403` "invalid request origin", whatever its `Origin`.
+  So does such a `POST` to `/api/v2/rum/forward`, `/auth/github/start` or `/auth/github/complete` that carries an `Authorization` header, since those routes read only a person's identity.
 
 - A document socket (`GET /ws/doc/<id>`) opened with a session cookie or an Identity-Aware Proxy assertion answers the same `403`, because it carries edits as the person.
 
@@ -363,8 +364,9 @@ with Docker, Bun, and Go installed:
    A migration creates each of the three extensions.
    A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
    On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
+   The server also starts with `-c max_prepared_transactions=10`, since Dispatch's event horizon tests prepare transactions.
    A `dispatch-pg` made from another image or PostgreSQL major is refused, with the commands that dump its databases, restore them into a new container on the right one, and mark every issue's backlink count in each restored database for counting again ([The backlink count](#the-backlink-count)).
-   So is one whose server does not preload both `pg_stat_statements` and `pg_textsearch`, a stopped one created without `-c pg_textsearch.compress_segments=off`, which the script does not start, and a running one whose server reports `pg_textsearch.compress_segments` as anything but `off`: pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end.
+   So is one whose server does not preload both `pg_stat_statements` and `pg_textsearch` or reports `max_prepared_transactions` below 10, a stopped one created without `-c pg_textsearch.compress_segments=off`, which the script does not start, and a running one whose server reports `pg_textsearch.compress_segments` as anything but `off`: pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end.
 
 2. Build the web app:
 
@@ -454,9 +456,18 @@ An `anthropic` group's `_ENDPOINT` is https, or http to a host inside the cluste
 The group is unset by default.
 A group set in part, a setting its kind does not read, and an http endpoint outside the cluster stop Dispatch from starting, naming the setting.
 
-The [shared pacer](/legion/dispatch/server/rewrite-and-define/#one-pacer-per-deployment) owns the quota, per-call charge and boot-refusal rules for Rewrite, Define and the answerer.
+The [shared pacer](/legion/dispatch/server/rewrite-and-define/#one-pacer-per-deployment) owns the quota, per-call charge and boot-refusal rules for Rewrite, Define and the command bar's card.
 
 The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and [Rewrite and Define](/legion/dispatch/server/rewrite-and-define/) says what each part does.
+
+## The command bar's card
+
+The command bar's card answers a question from what Dispatch holds ([Answering a question](/legion/dispatch/server/answering-a-question/)).
+It is off until you set its model group, `DISPATCH_COMMAND_BAR_MODEL_*`, and on whenever it is set.
+Its `_KIND` is `anthropic` alone, and it takes `_ENDPOINT`, `_DEPLOYMENT`, `_KEY_FILE` and `_TOKENS_PER_MINUTE`.
+Its `_ENDPOINT` is https, or http to a host inside the cluster (localhost, a loopback address, or a Service name ending `.svc` or `.cluster.local`), since each call carries the group's key.
+The group is unset by default.
+A group set in part, a kind other than `anthropic`, an http endpoint outside the cluster, and a `_TOKENS_PER_MINUTE` at or below the least charge of one call stop Dispatch from starting, naming the setting.
 
 ## Health check
 
@@ -629,19 +640,24 @@ counts.
 It serves counters and gauges in the Prometheus text format.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
-grant, `refused` one NATS refuses however often it is retried, `unanswered` a forward NATS took
-whose stored copy the stream did not acknowledge - which is the whole of a forward's answer, for
-every holder alike - and `failed` any other failure. A denied publish
-also logs `dispatch outbox: publish event` at ERROR, naming the subject.
+grant, `refused` one NATS refuses however often it is retried, `holder` a copy the outbox holds
+for a mention whose send did not settle, unsent because of the state of its role's holder,
+`unanswered` a forward NATS took whose stored copy the stream did not acknowledge - which is the
+whole of a forward's answer, for every holder alike - and `failed` any other failure. A denied
+publish also logs at ERROR, naming the subject: `dispatch outbox: publish event` for an event,
+`dispatch outbox: publish fallback copy` for a mention's fallback copy, and
+`dispatch outbox: publish expired copy` for an expired copy.
 
 `envoy_dispatch_outbox_role_forwards_held_total` counts a role-routed event the outbox held
 rather than sent, labelled `holder_state` with the state its holder was in: `unresponsive` for a
 holder that stopped answering, `undated` for one nothing dates, `unresolved` for a claim or
-session read that did not answer. A hold is a wait and not a failure - nothing was sent, the
-holder keeps its claim, and the event is retried until the session answers - so it is counted
+session read that did not answer. An event's hold is a wait and not a failure - nothing was sent,
+the holder keeps its claim, and the event is retried until the session answers - so it is counted
 here rather than with the failures above, and its event's back-off is logged at INFO
-(`dispatch outbox: event waits for its role's holder`). An event that reaches the dead-letter
-threshold logs at ERROR however it was held.
+(`dispatch outbox: event waits for its role's holder`). An expired copy held in these states is
+counted here too, and logged at INFO (`dispatch outbox: an expired copy waits for its role's
+holder`); a mention's fallback copy held in them counts with the failures above, as `holder`. An
+event that reaches the dead-letter threshold logs at ERROR however it was held.
 
 A copy of a comment's mention waits until every earlier event of its issue that its recipient may
 take first has been published, so the recipient takes them in order. The recipient is the
@@ -690,6 +706,20 @@ No label holds a repository, a path or a token.
 
 `envoy_dispatch_backlink_mark_oldest_seconds`, with no label, is how long the oldest mark of the server's backlink count definition had waited for its count at the server's last report, in whole seconds, 0 when none waited; the report runs once a minute (The backlink count, below).
 A server reports only its own definition, so during a roll two servers can read two definitions.
+
+`envoy_dispatch_http_request_duration_seconds` is a histogram of the server's time for each
+request it writes a request line for, labelled `method`, `route` and `code`: from the route taking
+the request to the end of its answer's last write, or, for an answer that streams (a websocket's
+upgrade, an event stream, a file download), to its first byte. `method` is a method a route is
+mounted under, with `HEAD` beside `GET`, or `other` for any other method. `route` is the route
+pattern the request line names, or `unmatched` or `refused`. `code` is the status class, `1xx` to
+`5xx` (a status of 600 or more counts as `5xx`), where a request its client closed counts as `4xx`
+and one whose handler panicked as `5xx`. Those two read the request as its handler left it, so
+they reach a reply; an answer that streams keeps the class it was counted under at its first byte.
+Its 26 buckets run from 5 milliseconds to 60 seconds and hold each response-time limit Dispatch is
+judged by (0.3, 0.5, 1, 2 and 2.5 seconds), so the count of requests at or under a limit is exact.
+A series appears at the first request it counts. `/healthz`, `/livez`, `/metrics` and the web
+app's pages and files write no request line, so they are not timed.
 
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
@@ -763,8 +793,9 @@ the counter in a refusal too: about 6 + 2N core calls an hour of each such insta
 server, N being the App's installations. A secondary limit is different: GitHub asks a client to
 send nothing while one holds, and may ban an integration that goes on. So once GitHub answers one
 of this server's calls with an installation's token with a secondary limit, the server sends that
-installation's reading nothing until the end GitHub asked for (its `Retry-After`, else a minute,
-at most an hour), and the line carries the hold as its `error`. A reading that fails carries
+installation's reading nothing for the full wait GitHub names: `Retry-After`, else until
+`x-ratelimit-reset` when the answer has no requests remaining, else one minute. The line carries
+the hold as its `error`. A reading that fails carries
 `error` in place of the counters: when GitHub refuses the installation's token mint (a limit that
 refusal names is still recorded in `github_rate_limits`, under the App's scope), the core read
 gets no answer or an answer without the counter, `GET /rate_limit` is refused, or a counter resets
@@ -908,7 +939,7 @@ two servers never count one issue at once, since each count takes that issue's o
   If only G2 moves, the timer refreshes the stamp without refilling, waking a worker, or changing stored parts or generations; an unchanged stamp writes nothing.
   The refresh before serving also repairs a stale persisted stamp after a restore without recounting.
   A stored read first checks G2 and checks the full fingerprint only when G2 differs, without writing or reading worker state.
-  A change to both makes stored reads miss immediately, before the next tick: today's page reads the live count, and the new page answers null.
+  A change to both makes stored reads miss immediately, before the next tick: the `stored_or_live` form, which the issue page (`IssuePage`) sends, answers the live count, and the `stored` form, which the outline page (`IssueOutlinePage`) sends, answers null.
   Recreating a counted function with the same text moves only G2, so the fingerprint still admits its stored counts until the timer refreshes the stamp.
   An unrelated table or unread column changes neither value and leaves counts available.
   A name outside the stamped rows is checked by the full fingerprint on the next tick, not by G2 before it.
@@ -918,6 +949,7 @@ two servers never count one issue at once, since each count takes that issue's o
   Marks notify `dispatch_issue_backlink_marks` at commit.
   Registration of a definition the process did not hold wakes the mark loop and fill immediately.
   After a pass skips an issue whose claim another worker holds, it also wakes at the next count notice on `dispatch_issue_backlink_counts` or the end of a round of its own fill that counted an issue; if still claimed, it waits for another such commit or the fallback tick.
+  It counts an issue only once the oldest mark it owes the issue is 250 ms old, so the writer's page reads the issue again before the count runs and a burst of writes to one issue is counted once; after a pass leaves such issues, it wakes when the first of them reaches that age, so each is counted at its own 250 ms.
   The count takes the issue's `issue_backlink_count_claims` row with `for update skip locked`, checks the full fingerprint in its own transaction, and acknowledges the marks it read at the count's commit.
   Changed parts, including a first stored count, take the next generation, notify `dispatch_issue_backlink_counts`, and log `dispatch: backlink count stored` with `process`, `definition`, `issue`, `generation`, `oldest_mark_at`, `claimed_at`, and `committed_at`.
   Unchanged parts keep their generation and `counted_at`, send no notice, and log `dispatch: backlink count unchanged` with the same fields.
@@ -927,6 +959,8 @@ two servers never count one issue at once, since each count takes that issue's o
   read. `issue_backlink_count_definitions` records when the fill started and ended.
   The first round records `fill_started_at`; a round whose REPEATABLE READ snapshot finds no missing count records `fill_ended_at`.
   A new issue made during the fill is counted by a later round or the mark loop before the fill ends, and an issue whose claim is held is left for a later round.
+  Each count of the fill runs with `max_parallel_workers_per_gather = 0`, so the fill takes no parallel worker, and less CPU, from the reads it runs beside.
+  The fill counts up to N issues at once across every server of a definition, each count holding one of the definition's N slots (transaction advisory locks), except at the start of its order: the issues of at least 20,000 links, up to the last that keeps the running sum of links within 228,000, are counted one at a time, so no other count of the fill runs on any server beside one of them. Such a count first reserves the fill, one reservation at a time; while it waits no new count takes a slot, so it starts as soon as the counts running when it reserved have ended, and it then holds all N slots. That stretch is computed over every issue, stored or not, so a server that starts mid-fill finds the same one. The mark loop and the sweep take no slot.
   After the fill ends, the process checks every five seconds whether it holds a definition that still needs filling, and at once when registration wakes it.
 - **The report.** Once a minute each server reports how long the oldest mark of its definition
   has waited for its count, whether or not a mark waits: as the gauge
@@ -964,6 +998,7 @@ two servers never count one issue at once, since each count takes that issue's o
   read its record, the server retries after one minute and doubles the wait up to one hour,
   capped at the UTC day's end.
   After an attempt finds the day served, its next attempt is scheduled 24 hours after that attempt began.
+  The sweep starts only once its definition's fill has ended: an attempt before that records no start, ranks nothing, leaves the day unserved and logs `dispatch: backlink count sweep held: the fill has not ended`, and the fill's end starts the day's sweep at once, without waiting for the retry.
   The sweep finds a mark that was lost after its write committed.
   It compares every stored count of every issue,
   the issues with the most links first, with the count made now under that issue's claim, each
@@ -971,12 +1006,13 @@ two servers never count one issue at once, since each count takes that issue's o
   again; it stores nothing itself. Each part that differs is
   logged, at WARN, as
   `msg="dispatch: backlink count differs" definition=<id> issue=<key> part=<part> stored=<n> counted=<n>`,
-  `none` for a part that is not there. It leaves an issue the server already owes a count, and,
-  while the fill runs, an issue the fill has not reached. `issue_backlink_count_definitions` records when
+  `none` for a part that is not there. It leaves an issue the server already owes a count.
+  `issue_backlink_count_definitions` records when
   the last sweep started and ended, and when the first one that ended started and ended; each
   sweep logs `dispatch: backlink count sweep started` and `dispatch: backlink count sweep ended`,
   the second with its `length`.
   The sweep holds a lease-pool connection named `backlink-count-sweep` for its whole pass and records served periods in `duty_passes`.
+  Its ranking of the issues and each comparison run with `max_parallel_workers_per_gather = 0`, as the fill's counts do, so the sweep takes no parallel worker, and less CPU, from the reads it runs beside.
   After the issues, it compares keys with stored parts that no longer name an issue; it also leaves any issue whose claim another worker holds.
   Its record fields are `last_sweep_started_at` and `last_sweep_ended_at`, and `first_sweep_started_at` and `first_sweep_ended_at` for the first completed sweep.
 
@@ -987,14 +1023,20 @@ count leaves the marks in place; the next version with it counts them.
 A write that fires no trigger leaves no mark, so the counts it changed are not counted again:
 
 - **A restore.** `pg_restore` and a plain dump's SQL load every table's rows before they make its
-  triggers. `packages/envoy/scripts/restore-dispatch-dump.sh` ends by marking every issue, after its
-  restore and before it prints the new database's `DATABASE_URL`, and fails, printing none, when
-  that mark fails; a dump made before the backlink count existed holds no stored count, and is
-  restored as before, its counts filled once a server migrates it. After a restore of your own, run
+  triggers. The restores this repository runs end by marking every issue, and fail when that mark
+  fails: the operator-run restore task of `envoy-infra:aws:Dispatch`, the move of
+  `packages/envoy/scripts/dev-postgres.sh` to a new container (the commands it prints mark each
+  restored database), and the load test's restores of its seed (`stack.sh replay-get` and
+  `cluster.sh replay-prepare` under `packages/envoy/loadtest`). A dump made before the backlink
+  count existed holds no stored count and no such function, and is restored as before, its counts
+  filled once a server migrates it. After any other restore, Cloud SQL's restore of a backup and
+  its point-in-time recovery among them, run
   `psql "$DATABASE_URL" -c "select issue_backlink_mark_every_issue('restore')"` on the restored database.
 - **A bulk load with the triggers off**, under `session_replication_role = replica` or with
   `alter table … disable trigger`: end it by running
   `DATABASE_URL='<your database URL>' envoy-dispatch mark-backlink-counts`.
+  `packages/envoy/scripts/corpus-copy.sh`, the copy run's restore of the evaluation export, loads
+  its rows so, and ends its load with the same mark.
 - **A migration that replaces or rewrites a table the count reads**, rather than writing its rows:
   such a migration marks every issue twice in its own transaction, before its first change and as
   its last statement, and a test of the build fails on one that does not.
@@ -1188,9 +1230,10 @@ it for each project that has none, and makes it the column's default, which the 
 project created after it takes, whichever release creates the project. It appends one
 `project.updated` to every project, with the project row as every `project.updated` carries it,
 whether or not the project has a Legion setting (`legion_settings`), as Dispatch's system actor
-`delivery-rank-cutover`, and the outbox publishes each under the summary `delivery rank: one board
-order across projects`. It reads the projects under the table lock its default takes, which waits
-for every project create in flight and holds the next one back until the cutover commits, so it
+`delivery-rank-cutover`, and the outbox publishes each under the summary `project updated:
+delivery rank: one board order across projects`. It reads the projects under the table lock its
+default takes, which waits for every project create in flight and holds the next one back until
+the cutover commits, so it
 sees every project created before the cutover, and it takes their owner locks then, before its
 first append. Those events move every project's `last_seq`, the cutover's one write of `projects`,
 so a Legion daemon that read a decision before the cutover discards it once it hears its project's
@@ -1341,8 +1384,11 @@ moment may land twice. Rolling back to a build whose keyed layer passes a caller
 resolve on to the handler, rather than answering that caller itself, brings the double write back
 too, for as long as that build serves: a `dispatch` command that sends a failed write again
 without reading `/healthz` can have that build run it once with no key and again under its key.
-Once your sessions run such a command, do not roll Dispatch back past `b1c42d1d7d` (the first
-build whose keyed layer answers that caller itself, cybermonklabs/legion#4350); fix forward instead.
+Do not roll Dispatch back past `91be99d7ce57`, the rollback floor and the first build with
+`/api/v2`; it carries `b1c42d1d7d`, the first build whose keyed layer answers that caller itself
+(cybermonklabs/legion#4350). The database refuses the dashboard publish and the registration of a
+build before `dca0357eb`, which has no owner lock protocol. A build from `dca0357eb` up to the floor
+is admitted, and only the floor keeps it out; fix forward instead.
 Once a later release has dropped the broadcast send's old key table (migration `0141`),
 rolling back past this version also stops broadcasts: the earlier version's broadcast send reads and
 writes that table, so every broadcast send fails while the rest of that version keeps working. A tab opened

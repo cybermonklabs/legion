@@ -6,7 +6,7 @@ import { expect, type Page } from "./corpus-test";
 
 /** The three limits of 200 ms each that hold an act whose result needs reads the page does not
  *  hold, by their key in `PageClockTimes.limits`, each with what it spans. */
-export const READ_LIMITS = {
+const READ_LIMITS = {
   drawn_after_read_ms: "from the last re-read's answer to the drawn result",
   read_sent_ms: "from the save's answer to the first re-read the page sends",
   sign_ms: "from the click to the page showing it took the act",
@@ -14,7 +14,7 @@ export const READ_LIMITS = {
 
 /** What an act's page clock reads: its three limits (`READ_LIMITS`). The act's own time is the
  *  drawn watch's, as every act's is (`PreparedAct.drawnWhen`). */
-export type PageClockKey = keyof typeof READ_LIMITS;
+type PageClockKey = keyof typeof READ_LIMITS;
 
 /** What an act's page clock read, in ms of the page's `performance.now()`. */
 export interface PageClockTimes {

@@ -39,7 +39,7 @@ import (
 //     and one that stops after it leaves each debt as an issue mark. It reads no other
 //     definition's rows, whatever statistics ANALYZE last took and whichever plan a statement
 //     runs under: each read of the definition's own rows of the queue and of its issue marks, in
-//     this file, the report and the sweep, is a function of migration 20261219120000 that sets
+//     this file, the report and the sweep, is a function of migration 20261221090000 that sets
 //     enable_seqscan = off for its call alone, so it reads them through an index whose first
 //     column is definition_id.
 //     So a definition retained with no worker (backlinkRetireAfter) costs a live definition's
@@ -83,6 +83,14 @@ const (
 	backlinkTakeBatch  = 500
 	backlinkCountBatch = 500
 )
+
+// backlinkMarkDelay is how long the mark loop leaves an issue after its oldest pending mark before
+// it counts it (RunBacklinkMarks). A writer's page reads the issue again as soon as its write
+// answers, and a count of the issue beside those reads is one more run of the count statement they
+// run: a page's reads after a comment end within about 140 ms of it, so the loop counts after them,
+// with margin, and a burst of writes to one issue inside the delay is counted once. The delay is a
+// quarter of the second a stored count may trail a write by.
+const backlinkMarkDelay = 250 * time.Millisecond
 
 // backlinkDefinitionsLock is the transaction advisory lock registration and distribution share,
 // each as its transaction's first statement: a definition registered after a distribution needs
@@ -136,6 +144,11 @@ type BacklinkWorker struct {
 	// identity made, is no wake, and such a pass waits out its back-off.
 	fillWake *backlinkBroadcast
 
+	// markDelay is how long Pass leaves an issue after its oldest pending issue mark before it
+	// counts it: backlinkMarkDelay in the mark loop's own worker (RunBacklinkMarks), and none in a
+	// worker a caller makes, whose Pass counts every issue it lists.
+	markDelay time.Duration
+
 	// at, set only by a test, is told of each point a pass reaches, with the pass's transaction
 	// where one is open there and the issue of a count; an error it answers stops the pass there as
 	// a crash would, its transaction rolled back.
@@ -173,8 +186,14 @@ const (
 	// backlinkFillRanked is the fill's, once it has read the issues it counts, in their order.
 	backlinkFillRanked backlinkPoint = "fill-ranked"
 	// backlinkFillAfterSlot is a fill pass's, after the slot statement, the first of its count
-	// transaction, and before its claim of the issue it took.
+	// transaction, or for an issue it counts alone once it holds every slot, and before its claim of
+	// the issue it took.
 	backlinkFillAfterSlot backlinkPoint = "fill-after-slot"
+	// backlinkSweepRanked is the sweep's, once it has read the issues it compares, in their order.
+	backlinkSweepRanked backlinkPoint = "sweep-ranked"
+	// backlinkSweepAfterClaim is a sweep's comparison of an issue, once its claim of the issue holds
+	// and before it reads what the definition owes the issue.
+	backlinkSweepAfterClaim backlinkPoint = "sweep-after-claim"
 )
 
 // reach tells the test's hook, if one is set, that the pass stands at point.
@@ -200,6 +219,11 @@ type BacklinkPass struct {
 	// More says the pass listed a whole batch of owed issues and counted some, so more may be
 	// owed than it listed.
 	More bool
+	// Young is how many of the issues it listed it left because their oldest pending mark was
+	// younger than the worker's mark delay, and Ripe how long until the first of those issues may
+	// be counted: until the oldest of their marks is that old.
+	Young int
+	Ripe  time.Duration
 }
 
 // RunBacklinkMarks runs the mark loop of identity's definition until ctx ends: under the
@@ -215,7 +239,14 @@ type BacklinkPass struct {
 //     (BacklinkIdentity.CountCommitted) or the end of a round of this process's fill that counted
 //     an issue (RunBacklinkFill). A pass that finds the issue still claimed waits for the next such
 //     commit, so the loop passes once for each and never spins;
+//   - after a pass that left an issue whose oldest pending mark was younger than
+//     backlinkMarkDelay, and only then, the moment the first such issue may be counted, so each
+//     issue it left is counted as its own mark reaches backlinkMarkDelay, not when a younger
+//     issue's does;
 //   - every BacklinkFallbackTick.
+//
+// Its passes leave each issue whose oldest pending mark is younger than backlinkMarkDelay, so an
+// issue is counted once its first mark has waited that long, with every write to it since.
 //
 // While the process holds no definition (BacklinkIdentity.Current) it moves, takes and counts
 // nothing. A failed pass is logged and tried again at the next wake, registration or tick.
@@ -229,9 +260,12 @@ func RunBacklinkMarks(ctx context.Context, identity *BacklinkIdentity, wake <-ch
 		identity.released.clear()
 		// The commits the loop waits for: none, unless its pass skipped a claimed issue.
 		var released <-chan struct{}
+		// The moment the youngest mark its pass left is old enough: none, unless it left one.
+		var ripe <-chan time.Time
 		if definition, ok := identity.Current(); ok {
 			if worker == nil || worker.Definition != definition.ID {
 				worker = identity.worker(definition)
+				worker.markDelay = backlinkMarkDelay
 			}
 			pass, err := worker.Pass(ctx)
 			if ctx.Err() != nil {
@@ -242,8 +276,13 @@ func RunBacklinkMarks(ctx context.Context, identity *BacklinkIdentity, wake <-ch
 				worker.logger().Error("dispatch: backlink count pass", "definition", worker.Definition, "error", err)
 			case pass.More:
 				continue
-			case pass.Skipped > 0:
-				released = identity.released
+			default:
+				if pass.Skipped > 0 {
+					released = identity.released
+				}
+				if pass.Young > 0 {
+					ripe = time.After(pass.Ripe)
+				}
 			}
 		}
 		select {
@@ -252,6 +291,7 @@ func RunBacklinkMarks(ctx context.Context, identity *BacklinkIdentity, wake <-ch
 		case <-wake:
 		case <-identity.marksRegistered:
 		case <-released:
+		case <-ripe:
 		case <-ticker.C:
 		}
 	}
@@ -260,7 +300,8 @@ func RunBacklinkMarks(ctx context.Context, identity *BacklinkIdentity, wake <-ch
 // Pass moves every committed raw mark out of the inbox into the queue of every registered
 // definition, a batch per distribution, then takes every pending raw mark of the worker's own
 // definition, a batch per take pass, and then counts each issue the definition owes a count, the
-// oldest debt first, up to a batch of them, one count pass each.
+// oldest debt first, up to a batch of them, one count pass each, leaving each whose oldest pending
+// issue mark is younger than the worker's mark delay (markDelay).
 func (w *BacklinkWorker) Pass(ctx context.Context) (BacklinkPass, error) {
 	var pass BacklinkPass
 	for {
@@ -282,19 +323,40 @@ func (w *BacklinkWorker) Pass(ctx context.Context) (BacklinkPass, error) {
 			break
 		}
 	}
-	// The function answers the issues in their order, which with ordinality keeps.
+	// The function answers the issues in their order, which with ordinality keeps. The oldest mark
+	// of each, and the moment it is compared with, are read on one clock, the database's, which
+	// stamped the marks; that moment is read after the statement's snapshot, so no mark the
+	// statement sees is younger than it.
 	rows, err := w.Pool.Query(ctx, `
-		select o.issue_key from public.issue_backlink_issues_owed($1, $2) with ordinality o (issue_key, place) order by o.place
+		select o.issue_key,
+			(select pg_catalog.min(m.marked_at) from public.issue_backlink_issue_marks_of($1, o.issue_key) m),
+			pg_catalog.clock_timestamp()
+		from public.issue_backlink_issues_owed($1, $2) with ordinality o (issue_key, place) order by o.place
 	`, w.Definition, backlinkCountBatch)
 	if err != nil {
 		return pass, fmt.Errorf("list the issues backlink count definition %s owes a count: %w", w.Definition, err)
 	}
-	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type owedIssue struct {
+		key         string
+		oldest, now time.Time
+	}
+	issues, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (owedIssue, error) {
+		var issue owedIssue
+		err := row.Scan(&issue.key, &issue.oldest, &issue.now)
+		return issue, err
+	})
 	if err != nil {
 		return pass, fmt.Errorf("list the issues backlink count definition %s owes a count: %w", w.Definition, err)
 	}
 	for _, issue := range issues {
-		counted, err := w.count(ctx, issue)
+		if ripe := issue.oldest.Add(w.markDelay).Sub(issue.now); ripe > 0 {
+			if pass.Young == 0 || ripe < pass.Ripe {
+				pass.Ripe = ripe
+			}
+			pass.Young++
+			continue
+		}
+		counted, err := w.count(ctx, issue.key)
 		if err != nil {
 			return pass, err
 		}
@@ -312,7 +374,7 @@ func (w *BacklinkWorker) Pass(ctx context.Context) (BacklinkPass, error) {
 // the lowest ids first, each row locked so no other worker of the definition takes it in the same
 // moment, turned into the definition's issue marks in the same snapshot, and deleted from the
 // definition's queue, at one commit. It reads no other definition's rows: issue_backlink_queue_take
-// (migration 20261219120000) reads and locks the rows, the limit and the lock inside its call. A
+// (migration 20261221090000) reads and locks the rows, the limit and the lock inside its call. A
 // row a distribution committed is in the take's snapshot only after that distribution read the
 // mark, so the mark's write is in the snapshot the expansion reads. It answers the ids it took,
 // none when another worker's commit refused it (the rows are that worker's, or taken again by a
@@ -570,9 +632,8 @@ type backlinkCounted struct {
 // its position after a LISTEN: a pass that moved the generation and sent no notice would have
 // the recovery send a notice of a count that did not move. counted_at stays because nothing reads
 // it: the sweep reads part and count (backlink_sweep.go), the fill only whether the first part
-// exists (backlink_fill.go), and the issue read the count (backlink_store.go). So `dispatch:
-// backlink count stored`, the line the c-lag and c-production checks time, stays the line of a
-// count that changed.
+// exists (backlink_fill.go), and the issue read the count (backlink_store.go). The stored-count
+// log line must identify only a count that changed, so latency readers do not time a no-op.
 func (w *BacklinkWorker) countIn(ctx context.Context, tx pgx.Tx, issue string) (backlinkCounted, error) {
 	var counted backlinkCounted
 	// (a) The claim.
@@ -589,7 +650,7 @@ func (w *BacklinkWorker) countIn(ctx context.Context, tx pgx.Tx, issue string) (
 		return counted, err
 	}
 	// (c) The definition's issue marks of the issue, which the commit acknowledges
-	// (issue_backlink_issue_marks_of, migration 20261219120000).
+	// (issue_backlink_issue_marks_of, migration 20261221090000).
 	rows, err := tx.Query(ctx, `
 		select m.mark, m.marked_at from public.issue_backlink_issue_marks_of($1, $2) m
 	`, w.Definition, issue)
@@ -865,7 +926,7 @@ var backlinkExpansionSQL = func() string {
 }()
 
 // The kinds of a stored part's key beside the first part's empty one, which migration
-// 20261219120000's check on issue_backlink_counts.part holds every key to: an author's part is
+// 20261221090000's check on issue_backlink_counts.part holds every key to: an author's part is
 // keyed by backlinkAuthorPart and the author's key, a credential's by backlinkCredentialPart and
 // the credential, so no author's key and no credential name one part.
 const (
@@ -878,9 +939,9 @@ const (
 // source node reserved for its author that a link row into the issue names, the reader the
 // predicate of the node's kind compares the node's author with (nodeVisibility.compares). A node of
 // a kind that compares the author names its author's part, backlinkAuthorPart and the author's key
-// (graphstore.AuthorSQL, the stored side of the rule), counted bound as that author alone. A node
+// (graphstore.AuthorKeySQL, the stored side of the rule), counted bound as that author alone. A node
 // of a kind that compares the whole credential, an interaction, names its credential's part,
-// backlinkCredentialPart and the credential (graphstore.CredentialSQL), counted bound as that
+// backlinkCredentialPart and the credential (graphstore.CredentialKeySQL), counted bound as that
 // credential with no author, whether or not its author has a part. The stored read finds the same
 // keys by the bound sides of the two comparisons (backlinkStoredSQL).
 //
@@ -910,7 +971,7 @@ var backlinkReadersSQL = sync.OnceValue(func() string {
 	if len(credentialComparedKinds) > 0 {
 		comparesCredential = graphstore.AddressKindSQL("n.kind", "n.id") + ` in (` + registrySQL.credentialCompared + `)`
 	}
-	author, credential := graphstore.AuthorSQL("n.made_by"), graphstore.CredentialSQL("n.made_by")
+	author, credential := graphstore.AuthorKeySQL("n.made_by"), graphstore.CredentialKeySQL("n.made_by")
 	return `
 		select distinct r.part, r.credential
 		from (` + strings.Join(sources, "\n\t\tunion ") + `) s (kind, id)
@@ -926,10 +987,10 @@ var backlinkReadersSQL = sync.OnceValue(func() string {
 		order by 1`
 })
 
-// The claim hold is the worker's one test hook a process serves (POST and DELETE
-// /api/v1/_test/backlink-claim-hold): it holds the process's next count of one issue before its
-// commit, holding the issue's claim row and its part rows, so a test can show what waits on the
-// count's rows and what does not. A process with no hold armed reads one atomic pointer per count.
+// The claim hold is a test hook of the worker (POST and DELETE /api/v1/_test/backlink-claim-hold):
+// it holds the process's next count of one issue before its commit, holding the issue's claim row
+// and its part rows, so a test can show what waits on the count's rows and what does not. A
+// process with no hold armed reads one atomic pointer per count.
 var backlinkCountHold atomic.Pointer[BacklinkCountHold]
 
 // ErrBacklinkCountHeld is a hold refused because one is armed already.

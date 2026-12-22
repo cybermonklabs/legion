@@ -4,7 +4,7 @@
  * A row which drives no browser does not belong in this suite: it takes no page fixture, it runs
  * in one project because every other would repeat it, and it makes the browser run wait for work
  * no browser does. Its home is the layer that owns the claim, `e2e/__tests__/` or a Go test
- * (`docs/testing.md`, "A Dispatch browser row"). This module is that rule's machine check,
+ * (`docs/testing/a-dispatch-browser-row.md`, "A Dispatch browser row"). This module is that rule's machine check,
  * and `e2e/__tests__/no-browser-rows.test.ts` is what runs it over the real suite.
  *
  * A row is read from its source rather than from `playwright test --list` because the listing
@@ -491,7 +491,7 @@ export function rowsOfFiles(directory: string, files: readonly string[]): SuiteR
 }
 
 /** Every `*.e2e.ts` file under `directory`, relative to it and sorted. The walk is recursive
- *  because Playwright's is: `testDir: "."` with `testMatch: /.*\.e2e\.ts/`
+ *  because Playwright's is: `testDir: "."` with `testMatch: /\.e2e\.ts$/`
  *  (`e2e/playwright.config.ts`) takes every matching file below the `e2e` directory, so a spec in
  *  a subdirectory is in the suite as surely as one beside the config. None is today.
  *  `node_modules` is skipped, as Playwright's own default ignores it, and `test-results` with it:
