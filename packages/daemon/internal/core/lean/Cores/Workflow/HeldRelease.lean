@@ -94,9 +94,10 @@ def HeldStartsOwned (s : State) : Prop := ∀ w ∈ s.agentWaiters, w.episode �
 
 instance (s : State) : Decidable (HeldStartsOwned s) := by unfold HeldStartsOwned; infer_instance
 
-/-- No running agent is of a task whose step waits for its agent. -/
+/-- `pods.RunningColumn` excludes the waiting primary but still reads any active repair, including at the same place. -/
 def WaitersRunNothing (s : State) : Prop :=
-  ∀ o ∈ s.runningAgents, (taskWithId s o.task).all (fun t => t.wait != WaitAgent) = true
+  ∀ o ∈ s.runningAgents, (taskWithId s o.task).all
+    (fun t => t.wait != WaitAgent || o.place != t.«at» || CIFix.runsAt t.ciFix o.place 0) = true
 
 instance (s : State) : Decidable (WaitersRunNothing s) := by unfold WaitersRunNothing; infer_instance
 
@@ -202,11 +203,12 @@ theorem waitAgentOf_congr {s s' : State} {x : String} {w : AgentWaiter}
       simp [hy, hid, Ne.symm hne])]
 
 /-- A start adds a running step and frees none: every task another task runs under before it still runs under it. -/
-theorem runsUnder_mono {s s' : State} {x except : String} {a : AgentIdentity} {ti : Nat} {X : Task}
+theorem runsUnder_mono {s s' : State} {except : String} {place : Int64} {a : AgentIdentity} {ti : Nat} {X : Task}
     (hk : s'.runningAgentsKnown = s.runningAgentsKnown) (ha : s'.ownArchitect = s.ownArchitect)
-    (ht : s'.tasks = s.tasks.set ti X) (hT : (s.tasks.getD ti default).wait = WaitAgent)
-    (hR : PutAgents s.runningAgents s'.runningAgents x) (hfree : ∀ o ∈ s.runningAgents, o.task ≠ x)
-    (h : RunsUnder s except a) : RunsUnder s' except a := by
+    (ht : s'.tasks = s.tasks.set ti X) (hi : ti < s.tasks.length) (hT : (s.tasks.getD ti default).wait = WaitAgent)
+    (hR : ∀ o ∈ s.runningAgents, o ∈ s'.runningAgents)
+    (hfix : RepairRunsUnder (s.tasks.getD ti default) a → RepairRunsUnder X a)
+    (h : RunsUnder s except place a) : RunsUnder s' except place a := by
   have hc : ∀ (u : Task) (p : Int64), claimOf s' u p = claimOf s u p := by
     intro u p
     unfold claimOf
@@ -216,14 +218,19 @@ theorem runsUnder_mono {s s' : State} {x except : String} {a : AgentIdentity} {t
   by_cases hkn : s.runningAgentsKnown = true
   · rw [ite_eq_left hkn] at h ⊢
     obtain ⟨o, ho, h1, h2, h3⟩ := h
-    exact ⟨o, hR.keep ho (hfree o ho), h1, h2, h3⟩
+    exact ⟨o, hR o ho, h1, h2, h3⟩
   · rw [ite_eq_right hkn] at h ⊢
-    obtain ⟨u, hu, h1, h2, h3, h4, h5, h6, h7, h8⟩ := h
-    refine ⟨u, ?_, h1, h2, h3, h4, h5, h6, h7, by rw [hc]; exact h8⟩
-    rw [ht]
-    refine mem_set_of_ne hu fun he => ?_
-    rw [← he, h4] at hT
-    exact absurd hT (by decide)
+    obtain ⟨u, hu, hrepair | ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩⟩ := h
+    · by_cases he : u = s.tasks.getD ti default
+      · refine ⟨X, ?_, Or.inl (hfix (he ▸ hrepair))⟩
+        rw [ht]
+        exact List.mem_iff_getElem.mpr ⟨ti, by simpa using hi, List.getElem_set_self _ _ _⟩
+      · exact ⟨u, by rw [ht]; exact mem_set_of_ne hu he, Or.inl hrepair⟩
+    · refine ⟨u, ?_, Or.inr ⟨h1, h2, h3, h4, h5, h6, h7, by rw [hc]; exact h8⟩⟩
+      rw [ht]
+      refine mem_set_of_ne hu fun he => ?_
+      rw [← he, h4] at hT
+      exact absurd hT (by decide)
 
 /-! ## A start keeps every held start before it from starting -/
 
@@ -239,7 +246,16 @@ structure StartFrame (s s' : State) (i : Nat) (x : String) (X : Task) : Prop whe
   tasks : s'.tasks = s.tasks.set (taskIndex s.tasks x).1 X
   id : X.id = x
   wait : X.wait = ""
-  agents : PutAgents s.runningAgents s'.runningAgents x
+  agentsAt : s'.runningAgents = s.runningAgents ∨
+    ∃ v : AgentOccupant, v.task = x ∧ v.place = (s.agentWaiters.getD i default).place ∧
+      s'.runningAgents = put s.runningAgents v byTask
+  repairs : ∀ a, RepairRunsUnder (s.tasks.getD (taskIndex s.tasks x).1 default) a → RepairRunsUnder X a
+
+theorem StartFrame.agents {s s' : State} {i : Nat} {x : String} {X : Task} (F : StartFrame s s' i x X) :
+    PutAgents s.runningAgents s'.runningAgents x := by
+  rcases F.agentsAt with h | ⟨v, hi, _, h⟩
+  · exact Or.inl h
+  · exact Or.inr ⟨v, hi, h⟩
 
 theorem ready_lt {s : State} {i : Nat} (h : StartReady s i) : i < s.agentWaiters.length := by
   refine Nat.lt_of_not_le fun hge => h.1 ?_
@@ -261,6 +277,10 @@ theorem StartFrom.startFrame {B : Stepping} {i : Nat} {s' : State} {effs : List 
   obtain ⟨h1, h2, h3, h4⟩ := h
   generalize hT : B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD i default).task).1 default = T
     at h1 h2 h3 h4 hid
+  have hplace : T.«at» = (B.s.agentWaiters.getD i default).place := by
+    have ht : taskWithId B.s (B.s.agentWaiters.getD i default).task = some T := by
+      rw [taskWithId_eq, ite_eq_left hf, hT]
+    exact (keepsWait_of_fresh hi.2.2.1 ht).2.1
   rcases hr : (retroHoldOf B.s { T with wait := "" }).2 with _ | _
   · rcases ht : ((stepAt T T.«at»).1.phase == Merging && takesMergeAtMove B.s
         (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
@@ -272,35 +292,46 @@ theorem StartFrom.startFrame {B : Stepping} {i : Nat} {s' : State} {effs : List 
             else { T with wait := "" }).pullMergedIntoIssueBase) with _ | _
       · obtain ⟨hs, -⟩ := h4 hr ht hm
         subst hs
-        refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, ?_⟩
+        refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, ?_, ?_⟩
         · show (if _ then _ else _ : Task).id = _
           split <;> exact hid
         · show (if _ then _ else _ : Task).wait = _
           split <;> rfl
-        · rcases startedAgents_cases B.s T (stepAt T T.«at»).1 (B.s.agentWaiters.getD i default).claim with
-            he | ⟨v, hv, he⟩
+        · rcases startedAgents_at_cases B.s T (stepAt T T.«at»).1 (B.s.agentWaiters.getD i default).claim with
+            he | ⟨v, hv, hp, he⟩
           · exact Or.inl he
-          · exact Or.inr ⟨v, hv.trans hid, he⟩
+          · exact Or.inr ⟨v, hv.trans hid, hp.trans hplace, he⟩
+        · rw [hT]
+          intro a h
+          split <;> exact h
       · obtain ⟨hs, -⟩ := h3 hr ht hm
         subst hs
-        refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, Or.inl rfl⟩
+        refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, Or.inl rfl, ?_⟩
         · show (if _ then _ else _ : Task).id = _
           split <;> exact hid
         · show (if _ then _ else _ : Task).wait = _
           split <;> rfl
+        · rw [hT]
+          intro a h
+          split <;> exact h
     · obtain ⟨hs, -⟩ := h2 hr ht
       subst hs
-      refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, Or.inl rfl⟩
+      refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, Or.inl rfl, ?_⟩
       · show (if _ then _ else _ : Task).id = _
         split <;> exact hid
       · show (if _ then _ else _ : Task).wait = _
         split <;> rfl
+      · rw [hT]
+        intro a h
+        split <;> exact h
   · obtain ⟨hs, -⟩ := h1 hr
     subst hs
-    refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, ?_⟩
-    rcases heldRetroAgents_cases B.s T with he | ⟨v, hv, he⟩
-    · exact Or.inl he
-    · exact Or.inr ⟨v, hv.trans hid, he⟩
+    refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, ?_, ?_⟩
+    · rcases heldRetroAgents_at_cases B.s T with he | ⟨v, hv, hp, he⟩
+      · exact Or.inl he
+      · exact Or.inr ⟨v, hv.trans hid, hp.trans hplace, he⟩
+    · rw [hT]
+      exact fun _ h => h
 
 theorem getD_erase_lt {l : List AgentWaiter} {i k : Nat} (hk : k < i) (hi : i < l.length) :
     (l.take i ++ l.drop (i + 1)).getD k default = l.getD k default := by
@@ -322,16 +353,24 @@ theorem ready_waits {s : State} {i : Nat} {x : String} (hi : StartReady s i)
     rw [taskWithId_eq, ite_eq_left hf]
   exact ⟨hT, (keepsWait_of_fresh hi.2.2.1 (by rw [hx]; exact hT)).1⟩
 
-/-- No running agent is of the task a ready held start waits for. -/
+/-- A ready start's primary place has no occupant: neither a provisional primary nor a repair that would block it. -/
 theorem free_of_ready {s : State} {i : Nat} {x : String} (hi : StartReady s i)
-    (hx : (s.agentWaiters.getD i default).task = x) (hW : WaitersRunNothing s) : ∀ o ∈ s.runningAgents, o.task ≠ x := by
-  intro o ho he
-  obtain ⟨hT, hw⟩ := ready_waits hi hx
-  have := hW o ho
-  rw [he, hT] at this
-  simp only [Option.all_some] at this
-  rw [hw] at this
-  exact absurd this (by decide)
+    (hx : (s.agentWaiters.getD i default).task = x) (hW : WaitersRunNothing s) :
+    ∀ o ∈ s.runningAgents, o.task ≠ x ∨ o.place ≠ (s.agentWaiters.getD i default).place := by
+  intro o ho
+  by_cases he : o.task = x
+  · right
+    intro hp
+    obtain ⟨hT, hw⟩ := ready_waits hi hx
+    have hg := keepsWait_of_fresh hi.2.2.1 (by rw [hx]; exact hT)
+    have h := hW o ho
+    rw [he, hT] at h
+    have hf : (taskWithId s (s.agentWaiters.getD i default).task).any
+        (fun t => CIFix.runsAt t.ciFix (s.agentWaiters.getD i default).place 0) = true := by
+      rw [hx, hT]
+      simpa only [Option.any_some, Option.all_some, hw, hp, hg.2.1, bne_self_eq_false, Bool.false_or] using h
+    exact hi.2.2.2.2.2.1 (Or.inl hf)
+  · exact Or.inl he
 
 /-- A held start of the started task is stale after the start: its task waits for nothing. -/
 theorem stale_of_started {s s' : State} {i : Nat} {x : String} {X : Task} (F : StartFrame s s' i x X)
@@ -361,10 +400,10 @@ theorem wantsWait_of_fresh {s : State} {w : AgentWaiter} {t : Task} (h : staleWa
 
 /-- **Two held starts of one task, neither stale, record one agent**: the core's own start of a task records the agents
 its step gives (`WantsWait` at `episode ≠ 0`), and both stand at the task's place (`KeepsWaitAt`), so the agent the
-later waits for is the one the earlier recorded. Where no running agent is of that task, the agent a held start waits
-for is its step's (`startIdentity_none`). -/
+later waits for is the one the earlier recorded. With no occupant at the primary place its agent is read from the plan. -/
 theorem waitAgentOf_twin {s : State} {w u : AgentWaiter} (hv : staleWait s w = "") (hu : staleWait s u = "")
-    (hep : u.episode ≠ 0) (hsame : u.task = w.task) (hn : ∀ o ∈ s.runningAgents, o.task ≠ w.task) :
+    (hep : u.episode ≠ 0) (hsame : u.task = w.task)
+    (hn : ∀ o ∈ s.runningAgents, o.task ≠ w.task ∨ o.place ≠ w.place) :
     WaitAgentOf s w = ⟨u.agent, u.claimAgent⟩ := by
   cases ht : taskWithId s w.task with
   | none =>
@@ -388,7 +427,13 @@ theorem waitAgentOf_twin {s : State} {w u : AgentWaiter} (hv : staleWait s w = "
     obtain ⟨h1, h2, -⟩ := hagu hep
     unfold WaitAgentOf
     rw [ht]
-    simp only [hstw, ↓reduceIte, startIdentity_none (by rw [hid]; exact hn)]
+    have hnone : s.runningAgents.find? (fun o => o.task == t.id && o.place == t.«at» && o.claimAgent != "") = none := by
+      refine List.find?_eq_none.mpr ?_
+      intro o ho
+      rcases hn o ho with h | h
+      · simp [hid, h]
+      · simp [hatw, h]
+    simp only [hstw, ↓reduceIte, startIdentity, hnone, ite_self]
     rw [h1, h2, hp, hc]
 
 /-- One identity that is some identity's agent is its own agent. -/
@@ -406,8 +451,7 @@ theorem not_ready_of_twin {s : State} {i : Nat} {x : String} (hi : StartReady s 
     (hrun : (taskWithId s e.task).any (fun u => u.state == TaskRunning && !u.agentHeldByChildren) = true)
     (hep : e.episode ≠ 0) (hname : SameAgent ⟨e.agent, e.claimAgent⟩ ⟨e.agent, e.claimAgent⟩) : e.task ≠ x := by
   intro hex
-  have hfree : ∀ o ∈ s.runningAgents, o.task ≠ (s.agentWaiters.getD i default).task := by
-    rw [hx]; exact free_of_ready hi hx hW
+  have hfree := free_of_ready hi hx hW
   have hw := waitAgentOf_twin hi.2.2.1 hfresh hep (hex.trans hx.symm) hfree
   have hne := hi.2.2.2.2.2.2 e he hgen hch hfresh hrun
   rw [hw] at hne
@@ -434,8 +478,21 @@ theorem notReady_before {s s' : State} {i k : Nat} {x : String} {X : Task}
   have hag := waitAgentOf_congr (htask _ hwx) F.known F.agents hwx
   refine ⟨h1, h2.trans F.gen, hst.symm.trans h3, ?_, h5, fun hrun => h6 ?_, ?_⟩
   · rw [htask _ hwx] at h4; exact h4
-  · rw [hag]
-    exact runsUnder_mono F.known F.arch F.tasks hT F.agents hfree hrun
+  · rcases hrun with hfix | hrun
+    · exact Or.inl (by rwa [htask _ hwx])
+    · refine Or.inr ?_
+      rw [hag]
+      have hti := (taskIndex_found_proof F.found).1
+      refine runsUnder_mono F.known F.arch F.tasks hti hT ?_ (F.repairs _) hrun
+      intro o ho
+      rcases F.agentsAt with h | ⟨v, hv, hp, h⟩
+      · rwa [h]
+      · rw [h]
+        refine mem_put_of_key_ne ho ?_
+        intro he
+        have htask' := (congrArg Prod.fst he).trans hv
+        have hplace' := (congrArg Prod.snd he).trans hp
+        exact (hfree o ho).elim (fun hne => hne htask') (fun hne => hne hplace')
   · intro e he hgen hch hfresh hrun hsame
     have hmem : e ∈ s.agentWaiters := List.mem_of_mem_take he
     have hiTake : e ∈ s.agentWaiters.take i :=

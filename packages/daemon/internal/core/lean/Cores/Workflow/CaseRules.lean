@@ -813,9 +813,13 @@ theorem current_rule (s : State) (t : Task) (r : Report) :
 
 /-! ## The place a report is of (doc.go rule 9a) -/
 
-/-- doc.go rule 9a: the place `p` of task `task`'s line is an active place of T: today T's own place on T's own line,
-never a place off its line (0). -/
-def ActivePlace (t : Task) (task : String) (p : Int64) : Prop := task = t.id ∧ 1 ≤ p ∧ p = t.«at»
+/-- `step.go`'s `ActivePlace`: a positive place of this task is its cursor or an active CI repair's place. -/
+def ActivePlace (t : Task) (task : String) (p : Int64) : Prop :=
+  task = t.id ∧ 1 ≤ p ∧ (p = t.«at» ∨ CIFix.runsAt t.ciFix p 0 = true)
+
+instance (t : Task) (task : String) (p : Int64) : Decidable (ActivePlace t task p) := by
+  unfold ActivePlace
+  infer_instance
 
 /-- doc.go rule 9a: r is of an active place of T and of T's own current run there: rolePlace(T, r.Role) is one, T
 runs its step there (a task that waits for its agent has no current run, whatever another task runs), and r's run,
@@ -829,19 +833,19 @@ def Placed (s : State) (t : Task) (r : Report) : Prop :=
       ∀ run, ownRun s r = some run → run.role = r.role → ActivePlace t run.task run.place)
 
 instance (s : State) (t : Task) (r : Report) : Decidable (Placed s t r) := by
-  unfold Placed ActivePlace
+  unfold Placed
   cases ownRun s r with
   | none =>
-    exact decidable_of_iff (¬ (t.id = t.id ∧ 1 ≤ t.«at» ∧ t.«at» = t.«at») ∨
-      ((t.id = t.id ∧ 1 ≤ rolePlaceOf t r.role ∧ rolePlaceOf t r.role = t.«at») ∧
+    exact decidable_of_iff (¬ ActivePlace t t.id t.«at» ∨
+      (ActivePlace t t.id (rolePlaceOf t r.role) ∧
         ((stepOf t (rolePlaceOf t r.role)).isSome = true →
           RunsItsStep s t (rolePlaceOf t r.role) ((stepOf t (rolePlaceOf t r.role)).getD default).role))) (by simp)
   | some run =>
-    exact decidable_of_iff (¬ (t.id = t.id ∧ 1 ≤ t.«at» ∧ t.«at» = t.«at») ∨
-      ((t.id = t.id ∧ 1 ≤ rolePlaceOf t r.role ∧ rolePlaceOf t r.role = t.«at») ∧
+    exact decidable_of_iff (¬ ActivePlace t t.id t.«at» ∨
+      (ActivePlace t t.id (rolePlaceOf t r.role) ∧
         ((stepOf t (rolePlaceOf t r.role)).isSome = true →
           RunsItsStep s t (rolePlaceOf t r.role) ((stepOf t (rolePlaceOf t r.role)).getD default).role) ∧
-        (run.role = r.role → run.task = t.id ∧ 1 ≤ run.place ∧ run.place = t.«at»))) (by simp)
+        (run.role = r.role → ActivePlace t run.task run.place))) (by simp)
 
 /-- `report`'s `reportPlaced` (Step.lean) is doc.go's rule 9a. -/
 theorem reportPlaced_rule (s : State) (t : Task) (r : Report) :
@@ -859,21 +863,19 @@ theorem reportPlaced_rule (s : State) (t : Task) (r : Report) :
       Option.isSome_some, Bool.not_true, Bool.false_or, bne_iff_ne, ne_eq, Option.some.injEq, forall_eq']
     by_cases hr : run.role = r.role <;> simp [hr, and_assoc]
 
-/-- A report rule 9a places, at a step place of its task that stands at a place of its line, is of the task's own place,
-where the task itself runs its step (`RunsItsStep`, and the run of rule 9a): no other task, and no task whose owed start
+/-- A report placed by rule 9a is of an active place of its task, primary or repair, where that task itself runs
+its step (`RunsItsStep`, and the run of rule 9a): no other task, and no task whose owed start
 has no run, refused or held for its agent, places a report. -/
 theorem placed_runs_its_step (s : State) (t : Task) (r : Report)
     (hp : reportPlaced s t (rolePlace t r.role) r = true) (hs : (stepAt t (rolePlace t r.role)).2 = true)
     (hat : 1 ≤ t.«at») :
-    rolePlace t r.role = t.«at» ∧ RunsItsStep s t t.«at» (stepAt t (rolePlace t r.role)).1.role := by
+    ActivePlace t t.id (rolePlace t r.role) ∧
+      RunsItsStep s t (rolePlace t r.role) (stepAt t (rolePlace t r.role)).1.role := by
   rw [reportPlaced_rule, decide_eq_true_iff] at hp
   rw [stepAt_rule, rolePlace_rule] at hs ⊢
-  rcases hp with hn | ⟨⟨-, -, hpl⟩, hrun, -⟩
-  · exact absurd ⟨rfl, hat, rfl⟩ hn
-  · have hr := hrun hs
-    refine ⟨hpl, ?_⟩
-    rw [hpl] at hr ⊢
-    exact hr
+  rcases hp with hn | ⟨hpl, hrun, -⟩
+  · exact absurd ⟨rfl, hat, Or.inl rfl⟩ hn
+  · exact ⟨hpl, hrun hs⟩
 
 /-! ## The scope of a report (doc.go:402-407) -/
 

@@ -247,12 +247,7 @@ theorem tellEnded_tasks (st : Stepping) (n : Notice) : (tellEnded st n).s.tasks 
   split <;> rfl
 
 theorem forgetRunningAgent_tasks (st : Stepping) (task : String) :
-    (forgetRunningAgent st task).s.tasks = st.s.tasks := by
-  unfold forgetRunningAgent
-  split
-  · rfl
-  · dsimp only
-    split <;> rfl
+    (forgetRunningAgent st task).s.tasks = st.s.tasks := rfl
 
 theorem rememberRunningAgent_tasks (st : Stepping) (t : Task) (step : LineStep) (claim : String) :
     (rememberRunningAgent st t step claim).s.tasks = st.s.tasks := by

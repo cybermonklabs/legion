@@ -243,12 +243,8 @@ theorem mootAgentTask_runs (st : Stepping) (task : String) (by_ : Core.Withdrawa
     · exact hq
 
 theorem forget_runs (st : Stepping) (task : String) :
-    (forgetRunningAgent st task).s.runs = st.s.runs ∧ (forgetRunningAgent st task).s.entries = st.s.entries := by
-  unfold forgetRunningAgent
-  split
-  · exact ⟨rfl, rfl⟩
-  · dsimp only
-    split <;> exact ⟨rfl, rfl⟩
+    (forgetRunningAgent st task).s.runs = st.s.runs ∧ (forgetRunningAgent st task).s.entries = st.s.entries :=
+  ⟨rfl, rfl⟩
 
 theorem holdsStart_runs (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
     (h : (holdsStart st t mb c ended).1 = false) :
@@ -562,12 +558,7 @@ theorem opensAfter_waitAgent (st : Stepping) (t : Task) (step : LineStep) (start
   exact opensAfter_append_open _ _ _ h1 rfl rfl
 
 theorem opensAfter_forget (st : Stepping) (task : String) (h : OpensAfter st.effects) :
-    OpensAfter (forgetRunningAgent st task).effects := by
-  unfold forgetRunningAgent
-  split
-  · exact h
-  · dsimp only
-    split <;> exact h
+    OpensAfter (forgetRunningAgent st task).effects := h
 
 theorem opensAfter_remember (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (h : OpensAfter st.effects) : OpensAfter (rememberRunningAgent st t step claim).effects := by

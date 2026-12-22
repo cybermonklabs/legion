@@ -12,7 +12,6 @@ namespace Workflow
 
 /-! ## The words of `testing.go` and `words_testing.go` -/
 
-def stateYes : String := "yes"
 def reasonNoResult : String := "no_result"
 def reasonReadFailed : String := "read_failed"
 
@@ -125,18 +124,6 @@ def testerRecord (t : Task) (r : Report) (reported : Phase) (row : Row) (kept : 
     ({ row with verdict := "", serial := r.serial, serialKnown := true, returnTo := r.returnTo,
                 testedHead := testedHeadOf t r }, kept.map fun a => { a with verdict := "" })
   else (row, kept)
-
-def checkStateOf (states : List CheckState) (check : String) : CheckState × Bool := Id.run do
-  for s in states do
-    if s.check == check then
-      return (s, true)
-  return (default, false)
-
-def testedStatesOf (tested : List TestedStates) (task head : String) : TestedStates × Bool := Id.run do
-  for ts in tested do
-    if ts.task == task && ts.head == head then
-      return (ts, true)
-  return (default, false)
 
 /-- Go's `judgeStates`: the checks it waits for and the checks that fail, each in the set's order. -/
 def judgeStates (ts : TestedStates) (leavesCI : Bool) (movedTo : String) : List String × List FailingCheck := Id.run do

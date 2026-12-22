@@ -843,14 +843,13 @@ theorem core_running {P : List (String × Int64)} {a b : State} (h : Core P a)
 
 theorem forgetRunningAgent_sub (q : Stepping) (task : String) :
     (forgetRunningAgent q task).s.runningAgents.Sublist q.s.runningAgents := by
-  unfold forgetRunningAgent
+  unfold forgetRunningAgent leftAgents
   split
-  · exact List.Sublist.refl _
-  · dsimp only
+  · unfold forgotten
     split
-    · rw [← List.eraseIdx_eq_take_drop_succ]
-      exact List.eraseIdx_sublist _ _
+    · exact List.eraseIdx_sublist _ _
     · exact List.Sublist.refl _
+  · exact List.Sublist.refl _
 
 /-- Where the running steps are in task order, `forgetRunningAgent` leaves no occupant of the task. -/
 theorem forgetRunningAgent_gone (q : Stepping) (task : String) (hk : q.s.runningAgentsKnown = true)
@@ -904,24 +903,16 @@ theorem forgetRunningAgent_s (st : Stepping) (task : String) :
 
 theorem string_lt_trans {a b c : String} (h1 : a < b) (h2 : b < c) : a < c := String.lt_trans h1 h2
 
-/-- `rememberRunningAgent`'s insert keeps the running steps in task order. -/
-theorem put_occupants_sorted {l : List AgentOccupant} (hl : l.Pairwise (fun a b => a.task < b.task))
-    (v : AgentOccupant) : (put l v fun a b => compare a.task b.task).Pairwise (fun a b => a.task < b.task) := by
-  refine put_pairwise (R := fun a b : AgentOccupant => a.task < b.task) (fun a b => string_compare_lt _ _)
-    (fun a b c => string_lt_trans) ?_ ?_ hl v
-  · intro a b hlt hne
-    have hgt : compare a.task b.task = .gt := by
-      revert hlt hne; cases compare a.task b.task <;> simp
-    exact (string_compare_gt _ _).mp hgt
-  · intro a b he c
-    have : a.task = b.task := Std.LawfulEqOrd.eq_of_compare he
-    exact ⟨fun h => this ▸ h, fun h => this ▸ h⟩
+/-- The running snapshot stays ordered by task and place when an occupant is inserted. -/
+theorem put_occupants_sorted {l : List AgentOccupant} (hl : l.Pairwise OccupantBefore)
+    (v : AgentOccupant) : (put l v compareOccupants).Pairwise OccupantBefore :=
+  put_occupants_pairwise hl v
 
 /-- `rememberRunningAgent` records nothing, or puts an occupant of the task's id, not held by children. -/
 theorem rememberRunningAgent_cases (st : Stepping) (t : Task) (step : LineStep) (claim : String) :
     rememberRunningAgent st t step claim = st ∨
       ∃ v : AgentOccupant, v.task = t.id ∧ v.childrenHeld = false ∧ rememberRunningAgent st t step claim =
-        { st with s.runningAgents := put st.s.runningAgents v fun a b => compare a.task b.task } := by
+        { st with s.runningAgents := put st.s.runningAgents v compareOccupants } := by
   unfold rememberRunningAgent
   split
   · exact Or.inl rfl
@@ -940,11 +931,13 @@ theorem rememberRunningAgent_keeps {P : List (String × Int64)} {st : Stepping} 
     refine h.step (grows_of_eq rfl rfl) fun hi => Or.inr ?_
     have hc := (invAt_iff.mp hi).1
     refine core_running hc (by same_rfl) ⟨put_occupants_sorted hc.occupants.1 _, fun o ho => ?_⟩
-    have ho' : o ∈ put st.s.runningAgents v (fun a b => compare a.task b.task) := by dsimp only at ho; exact ho
+    have ho' : o ∈ put st.s.runningAgents v compareOccupants := by dsimp only at ho; exact ho
     rcases mem_put_cases ho' with ho | ho
     · exact hc.occupants.2 o ho
     · rw [ho, hvt]
-      exact ht
+      obtain ⟨u, hu, hi, hp | hp⟩ := ht
+      · exact ⟨u, hu, hi, Or.inl hp⟩
+      · exact ⟨u, hu, hi, Or.inr (Or.inl hp)⟩
 
 theorem grows_rememberRunningAgent (st : Stepping) (t : Task) (step : LineStep) (claim : String) :
     Grows st (rememberRunningAgent st t step claim) := by

@@ -55,26 +55,34 @@ instance (a b : AgentIdentity) : Decidable (SameAgent a b) := by unfold SameAgen
 
 /-- The place whose step `u` runs: its own, or, for a task held for its children at the merge outside its owner's
 retro, its last implementing place. -/
-def runPlace (u : Task) : Int64 :=
-  if (stepAt u u.«at»).2 = true ∧ u.state = TaskHeldForChildren ∧ (stepAt u u.«at»).1.phase = Merging ∧
-      u.ownersRetro = false then lastImplementation u
-  else u.«at»
+abbrev runPlace := runningPrimaryPlace
 
-/-- A task other than `except` runs a step under the agent `a`: one of the running agents, where `s` knows them, not
-held by children; else a task running, held or held for its children, waiting for nothing and not held by its
-children, at a step that is neither the owner's nor the merge. -/
-def RunsUnder (s : State) (except : String) (a : AgentIdentity) : Prop :=
+/-- The repair's implementation place occupies this agent while that repair runs. -/
+def RepairRunsUnder (u : Task) (a : AgentIdentity) : Prop :=
+  match u.ciFix with
+  | none => False
+  | some f => CIFix.runsAt u.ciFix f.place 0 = true ∧ (stepAt u f.place).2 = true ∧
+      SameAgent a (agentOfStep (stepAt u f.place).1 f.claim)
+
+instance (u : Task) (a : AgentIdentity) : Decidable (RepairRunsUnder u a) := by
+  unfold RepairRunsUnder
+  split <;> infer_instance
+
+/-- `agent_wait.go:47-76`: another task/place holds the agent, from the snapshot or the task's runs. -/
+def RunsUnder (s : State) (except : String) (place : Int64) (a : AgentIdentity) : Prop :=
   if s.runningAgentsKnown = true then
-    ∃ o ∈ s.runningAgents, o.task ≠ except ∧ o.childrenHeld = false ∧ SameAgent a ⟨o.agent, o.claimAgent⟩
+    ∃ o ∈ s.runningAgents, (o.task ≠ except ∨ o.place ≠ place) ∧
+      o.childrenHeld = false ∧ SameAgent a ⟨o.agent, o.claimAgent⟩
   else
-    ∃ u ∈ s.tasks, (stepAt u (runPlace u)).2 = true ∧ u.id ≠ except ∧
-      (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
-      u.agentHeldByChildren = false ∧ (stepAt u (runPlace u)).1.owner = false ∧
-      (stepAt u (runPlace u)).1.phase ≠ Merging ∧
-      SameAgent a (agentOfStep (stepAt u (runPlace u)).1 (claimOf s u (runPlace u)))
+    ∃ u ∈ s.tasks, RepairRunsUnder u a ∨
+      ((stepAt u (runPlace u)).2 = true ∧ (u.id ≠ except ∨ u.«at» ≠ place) ∧
+        (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
+        u.agentHeldByChildren = false ∧ (stepAt u (runPlace u)).1.owner = false ∧
+        (stepAt u (runPlace u)).1.phase ≠ Merging ∧
+        SameAgent a (agentOfStep (stepAt u (runPlace u)).1 (claimOf s u (runPlace u))))
 
-instance (s : State) (except : String) (a : AgentIdentity) : Decidable (RunsUnder s except a) := by
-  unfold RunsUnder; infer_instance
+instance (s : State) (except : String) (place : Int64) (a : AgentIdentity) :
+    Decidable (RunsUnder s except place a) := by unfold RunsUnder; infer_instance
 
 /-- A task other than `except` already waits for the agent `a`: where `s` knows its running agents, a held start of
 the current generation, not held by children and not stale; else a running task waiting for its agent, not held by
@@ -97,7 +105,7 @@ the implementer (R13), who does one step at a time, so a retro waits like a step
 (`retro_place_waits_for_its_own_busy_agent`). -/
 def AgentBusyUnder (s : State) (t : Task) (step : LineStep) (claim : String) (a : AgentIdentity) : Prop :=
   t.id ≠ "" ∧ claim ≠ "" ∧ step.phase ≠ Merging ∧ step.owner = false ∧
-    (RunsUnder s t.id a ∨ WaitsFor s t.id a)
+    ((CIFix.runsAt t.ciFix t.«at» 0 = true ∨ RunsUnder s t.id t.«at» a) ∨ WaitsFor s t.id a)
 
 instance (s : State) (t : Task) (step : LineStep) (claim : String) (a : AgentIdentity) :
     Decidable (AgentBusyUnder s t step claim a) := by unfold AgentBusyUnder; infer_instance
@@ -136,7 +144,10 @@ def WaitReady (s : State) (j : Nat) : Prop :=
   (taskWithId s (s.agentWaiters.getD j default).task).any
       (fun t => t.state == TaskRunning && !t.agentHeldByChildren) = true ∧
     (s.agentWaiters.getD j default).childrenHeld = false ∧
-    ¬ RunsUnder s (s.agentWaiters.getD j default).task (WaitAgentOf s (s.agentWaiters.getD j default)) ∧
+    ¬ ((taskWithId s (s.agentWaiters.getD j default).task).any
+      (fun t => CIFix.runsAt t.ciFix (s.agentWaiters.getD j default).place 0) = true ∨
+      RunsUnder s (s.agentWaiters.getD j default).task (s.agentWaiters.getD j default).place
+        (WaitAgentOf s (s.agentWaiters.getD j default))) ∧
     ∀ e ∈ s.agentWaiters.take j, e.generation = s.generation → e.childrenHeld = false → staleWait s e = "" →
       (taskWithId s e.task).any (fun u => u.state == TaskRunning && !u.agentHeldByChildren) = true →
         ¬ SameAgent (WaitAgentOf s (s.agentWaiters.getD j default)) ⟨e.agent, e.claimAgent⟩
@@ -286,58 +297,17 @@ theorem skip_or_done {β : Type} (k m : Bool) (y d : β) :
       if (!k && m) = true then pure (ForInStep.done d) else pure (ForInStep.yield y) := by
   cases k <;> cases m <;> rfl
 
+theorem repairRunsUnder_iff (t : Task) (a : AgentIdentity) :
+    RepairRunsUnder t a ↔ repairRunningAs t a = true := by
+  cases h : t.ciFix <;> simp [RepairRunsUnder, repairRunningAs, h, ← sameAgent_iff, and_assoc]
+
 /-- The running rule is the copy's `agentRunning`. -/
-theorem runsUnder_iff (s : State) (except : String) (a : AgentIdentity) :
-    RunsUnder s except a ↔ agentRunning s except a = true := by
-  unfold RunsUnder agentRunning
-  by_cases hk : s.runningAgentsKnown = true
-  · simp only [hk, ↓reduceIte, Id.run_bind]
-    rw [forIn_any]
-    by_cases hany : (s.runningAgents.any fun o =>
-        o.task != except && !o.childrenHeld && agentsMatch a { planned := o.agent, claim := o.claimAgent }) = true
-    · simp only [hany, ↓reduceIte]
-      simp only [List.any_eq_true, Bool.and_eq_true, bne_iff_ne, Bool.not_eq_true'] at hany
-      obtain ⟨o, ho, ⟨h1, h2⟩, h3⟩ := hany
-      exact iff_of_true ⟨o, ho, h1, h2, (sameAgent_iff _ _).2 h3⟩ rfl
-    · simp only [hany, Bool.false_eq_true, ↓reduceIte]
-      refine iff_of_false ?_ (by intro h; cases h)
-      rintro ⟨o, ho, h1, h2, h3⟩
-      exact hany (List.any_eq_true.2 ⟨o, ho, by simp [h1, h2, (sameAgent_iff _ _).1 h3]⟩)
-  · have hk' : s.runningAgentsKnown = false := by simpa using hk
-    simp only [hk', Bool.false_eq_true, ↓reduceIte, Id.run_bind]
-    let P := fun u : Task => (stepAt u (runPlace u)).2 = true ∧ u.id ≠ except ∧
-      (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
-      u.agentHeldByChildren = false ∧ (stepAt u (runPlace u)).1.owner = false ∧
-      (stepAt u (runPlace u)).1.phase ≠ Merging ∧
-      SameAgent a (agentOfStep (stepAt u (runPlace u)).1 (claimOf s u (runPlace u)))
-    rw [forIn_congr _ _ (g := fun u _ => if decide (P u) = true then pure (ForInStep.done (some true, ()))
-      else pure (ForInStep.yield (none, ()))) ?_, forIn_any]
-    · by_cases hany : (s.tasks.any fun u => decide (P u)) = true
-      · simp only [hany, ↓reduceIte]
-        obtain ⟨u, hu, hp⟩ := List.any_eq_true.1 hany
-        exact iff_of_true ⟨u, hu, of_decide_eq_true hp⟩ rfl
-      · simp only [hany, Bool.false_eq_true, ↓reduceIte]
-        refine iff_of_false ?_ (by intro h; cases h)
-        rintro ⟨u, hu, hp⟩
-        exact hany (List.any_eq_true.2 ⟨u, hu, decide_eq_true hp⟩)
-    · intro u b
-      by_cases hm : ((stepAt u u.«at»).snd && u.state == TaskHeldForChildren &&
-          (stepAt u u.«at»).fst.phase == Merging && !u.ownersRetro) = true
-      · have hr : runPlace u = lastImplementation u := by
-          unfold runPlace
-          simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hm
-          simp [hm]
-        simp only [hm, ↓reduceIte, P, hr]
-        rw [skip_or_done]
-        split <;> split <;> first | rfl | (exfalso; simp_all [sameAgent_iff, bne_iff_ne]; done)
-      · have hr : runPlace u = u.«at» := by
-          unfold runPlace
-          rw [ite_eq_right]
-          rintro ⟨h1, h2, h3, h4⟩
-          exact hm (by simp [h1, h2, h3, h4])
-        simp only [hm, Bool.false_eq_true, ↓reduceIte, P, hr]
-        rw [skip_or_done]
-        split <;> split <;> first | rfl | (exfalso; simp_all [sameAgent_iff, bne_iff_ne]; done)
+theorem runsUnder_iff (s : State) (except : String) (place : Int64) (a : AgentIdentity) :
+    RunsUnder s except place a ↔ agentRunning s except place a = true := by
+  cases hk : s.runningAgentsKnown <;>
+    simp only [RunsUnder, agentRunning, hk, ↓reduceIte, Bool.false_eq_true, List.any_eq_true,
+      Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq, bne_iff_ne, ← sameAgent_iff,
+      ← repairRunsUnder_iff, or_assoc, and_assoc]
 
 /-- The busy rule under one agent is the copy's `agentBusyUnder`. -/
 theorem agentBusyUnder_iff (s : State) (t : Task) (step : LineStep) (claim : String) (a : AgentIdentity) :
@@ -352,10 +322,13 @@ theorem agentBusyUnder_iff (s : State) (t : Task) (step : LineStep) (claim : Str
     simp only [Bool.or_eq_true, beq_iff_eq, not_or, Bool.not_eq_true] at hg'
     obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := hg'
     simp only [hg, Bool.false_eq_true, ↓reduceIte]
-    by_cases hr : agentRunning s t.id a = true
+    by_cases hr : (CIFix.runsAt t.ciFix t.«at» 0 || agentRunning s t.id t.«at» a) = true
     · simp only [hr, ↓reduceIte]
-      exact iff_of_true ⟨h1, h2, h3, h4, Or.inl ((runsUnder_iff _ _ _).2 hr)⟩ rfl
-    · have hnr : ¬ RunsUnder s t.id a := fun h => hr ((runsUnder_iff _ _ _).1 h)
+      have hm : CIFix.runsAt t.ciFix t.«at» 0 = true ∨ RunsUnder s t.id t.«at» a := by
+        simpa only [Bool.or_eq_true, ← runsUnder_iff] using hr
+      exact iff_of_true ⟨h1, h2, h3, h4, Or.inl hm⟩ rfl
+    · have hnr : ¬ (CIFix.runsAt t.ciFix t.«at» 0 = true ∨ RunsUnder s t.id t.«at» a) := by
+        simpa only [Bool.or_eq_true, ← runsUnder_iff] using hr
       simp only [hr, Bool.false_eq_true, ↓reduceIte, h1, h2, h3, h4, hnr, false_or, true_and, ne_eq,
         not_false_eq_true]
       unfold WaitsFor
@@ -430,11 +403,11 @@ theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s
     generalize hid : (if (stepAt (s.tasks.getD ti default) w.place).2 = true then
       startIdentity s (s.tasks.getD ti default) (stepAt (s.tasks.getD ti default) w.place).1 w.claim
       else ({ planned := w.agent, claim := w.claimAgent } : AgentIdentity)) = I
-    by_cases hr : agentRunning s w.task I = true
+    by_cases hr : (CIFix.runsAt (s.tasks.getD ti default).ciFix w.place 0 || agentRunning s w.task w.place I) = true
     · simp only [hr, ↓reduceIte]
       refine iff_of_false ?_ (by intro h; cases h)
       rintro ⟨-, -, h3, -⟩
-      exact h3 ((runsUnder_iff _ _ _).2 hr)
+      exact h3 (by simpa only [Bool.true_and, Bool.or_eq_true, ← runsUnder_iff] using hr)
     · simp only [hr, Bool.false_eq_true, ↓reduceIte, Id.run_bind]
       let E := fun e : AgentWaiter => e.generation = s.generation ∧ e.childrenHeld = false ∧ staleWait s e = "" ∧
         ((taskIndex s.tasks e.task).2 && ((s.tasks.getD (taskIndex s.tasks e.task).1 default).state == TaskRunning &&
@@ -446,8 +419,8 @@ theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s
             !(s.tasks.getD ti default).agentHeldByChildren)) = true := by
           rw [hst, hah]
           decide
-        have hnr : ¬ RunsUnder s w.task I :=
-          fun h => hr ((runsUnder_iff _ _ _).1 h)
+        have hnr : ¬ (CIFix.runsAt (s.tasks.getD ti default).ciFix w.place 0 = true ∨ RunsUnder s w.task w.place I) := by
+          simpa only [Bool.or_eq_true, ← runsUnder_iff] using hr
         by_cases hany : ((s.agentWaiters.take j).any fun e => decide (E e)) = true
         · simp only [hany, ↓reduceIte]
           refine iff_of_false ?_ (by intro h; cases h)
@@ -517,7 +490,7 @@ theorem retro_place_waits_for_its_own_busy_agent :
       ¬ AgentBusy RetroWait.other RetroWait.a RetroWait.retro "LEG-7/implementer" := by
   decide +kernel
 
-/-- info: 'Workflow.retro_place_waits_for_its_own_busy_agent' depends on axioms: [propext] -/
+/-- info: 'Workflow.retro_place_waits_for_its_own_busy_agent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms retro_place_waits_for_its_own_busy_agent
 
 end Workflow

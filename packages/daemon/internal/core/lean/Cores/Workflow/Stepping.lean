@@ -274,7 +274,7 @@ stand: today `t`'s own place on `t`'s own line, the one place a task stands at, 
 is rule 9a's one reading of where `t` stands (`reportPlaced` reads every place through it, and `runsStep` the place it
 admitted), so a task that stands at several places at once widens this definition alone. -/
 def activePlace (t : Task) (task : String) (place : Int64) : Bool :=
-  task == t.id && decide (1 ≤ place) && place == t.«at»
+  task == t.id && decide (1 ≤ place) && (place == t.«at» || CIFix.runsAt t.ciFix place 0)
 
 def reportedPhase (s : State) (r : Report) (stands : Phase) : Phase := Id.run do
   let (found, ok) := reportedRun s r
@@ -333,12 +333,35 @@ def emit (st : Stepping) (e : Effect) : Core.EffectID × Stepping :=
   let e := { e with id := st.s.lastEffect }
   (e.id, { st with effects := st.effects ++ [e] })
 
+/-- `agent_wait.go:98-101`: cache one occupant per task and place. -/
+def compareOccupants (a b : AgentOccupant) : Ordering :=
+  (compare a.task b.task).then (compare a.place b.place)
+
+def OccupantBefore (a b : AgentOccupant) : Prop :=
+  compareOccupants a b = .lt
+
+instance (a b : AgentOccupant) : Decidable (OccupantBefore a b) := by
+  unfold OccupantBefore
+  infer_instance
+
+/-- `agent_wait.go:76-91`: forget the first primary occupant, not an active repair's occupant. -/
+def forgettableOccupant (fix : Option CIFix) (task : String) (a : AgentOccupant) : Bool :=
+  a.task == task && !CIFix.runsAt fix a.place 0
+
+def taskFix (s : State) (task : String) : Option CIFix :=
+  let (j, found) := taskIndex s.tasks task
+  if found then (s.tasks.getD j default).ciFix else none
+
+def forgotten (agents : List AgentOccupant) (task : String) (fix : Option CIFix) : List AgentOccupant :=
+  match agents.findIdx? (forgettableOccupant fix task) with
+  | some i => agents.eraseIdx i
+  | none => agents
+
+def leftAgents (s : State) (task : String) : List AgentOccupant :=
+  if s.runningAgentsKnown then forgotten s.runningAgents task (taskFix s task) else s.runningAgents
+
 def forgetRunningAgent (st : Stepping) (task : String) : Stepping :=
-  if !st.s.runningAgentsKnown then st
-  else
-    let (i, found) := taskIndex (st.s.runningAgents.map fun a => { (default : Task) with id := a.task }) task
-    if found then { st with s.runningAgents := st.s.runningAgents.take i ++ st.s.runningAgents.drop (i + 1) }
-    else st
+  { st with s.runningAgents := leftAgents st.s task }
 
 def refuse (st : Stepping) (status : Int64) (code words : String) : State × List Effect :=
   let (_, st) := emit st { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words } }
