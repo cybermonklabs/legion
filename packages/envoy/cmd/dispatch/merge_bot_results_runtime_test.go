@@ -118,6 +118,10 @@ const (
 // span about as many seconds; the wall-clock minute they replace held about 60 such steps.
 const runtimeResultsSteps = 10
 
+// runtimeQuietCounts is how many times, at most, the test counts the bucket's consumers for a count
+// that no gate read was in flight across (record-watches-on-nats).
+const runtimeQuietCounts = 100
+
 // runtimeResultsStepsAfterFirstGroup counts the lines output holds of the bot's steps that read the
 // issues' results (runtimeResultsLine) after its first group's record line, none where it holds no
 // group's.
@@ -234,17 +238,58 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	issueHeads := []string{head(gateCIApp), head(gateGap), head(gateOverflow), head(gateLaterAttempt)}
 	branchHeads := []string{head(gateOtherApp), head(gateBranchGap), head(gateBranchOverflow), head(gateOldName)}
 	listed, branchListed := h.listingsAt(issueHeads), h.listingsAt(branchHeads)
-	// A gate read creates its consumer before it writes its line, so the consumers counted between
-	// two reads of the log are at least those of the lines of the first and at most those of the
-	// lines of the second, which comes after a step of the bot that ended after the count has ended
-	// every read it made.
-	before := h.process.Output.String()
-	created := creates.read(t)
-	stepsBefore := len(groupCancelLines(h.process.Output.String(), runtimeResultsLine))
-	testwait.Until(t, "a step of the bot after the count of the bucket's consumers", func() (withOutput[int], bool) {
-		steps := len(groupCancelLines(h.process.Output.String(), runtimeResultsLine))
-		return readWith(steps, h.process.Output), steps > stepsBefore
-	})
+	// gateLines is ACME-1's gate count lines of log, each with the watches it names.
+	gateLines := func(log string) []map[string]string {
+		var lines []map[string]string
+		for _, line := range groupCancelLines(log, runtimeGateCountLine) {
+			if line["issue"] == fmt.Sprintf("ACME-%d", gateIssue) {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+	// headWatches is what the log says of one of ACME-1's heads, the gate reads at it and the
+	// watches their lines name, beside the consumers of its keys the bucket was asked to create.
+	type headWatches struct{ Consumers, Reads, Watches int }
+	watchesOf := func(log string) map[string]headWatches {
+		at := map[string]headWatches{}
+		for _, line := range gateLines(log) {
+			named, _ := strconv.Atoi(line["watches"])
+			w := at[line["head"]]
+			w.Reads, w.Watches = w.Reads+1, w.Watches+named
+			at[line["head"]] = w
+		}
+		return at
+	}
+	// A gate read creates its consumer before it writes its line, so a count of a head's consumers
+	// taken between two reads of the log that name the same watches at that head is at least those
+	// watches, and exceeds them only while a read of the head is in flight across the count, or where
+	// a consumer was made that no line names. The test counts until each of ACME-1's heads has such a
+	// count that equals its watches, runtimeQuietCounts times at most; a count below them is a watch
+	// no consumer was made for, and ends the counting.
+	watches := map[string]headWatches{}
+	var crossed, short []string
+	for count := 1; len(watches) < len(issueHeads) && len(short) == 0 && count <= runtimeQuietCounts; count++ {
+		before := watchesOf(h.process.Output.String())
+		created := creates.read(t)
+		after := watchesOf(h.process.Output.String())
+		for _, issueHead := range issueHeads {
+			if _, counted := watches[issueHead]; counted || before[issueHead] != after[issueHead] {
+				continue
+			}
+			number := slices.IndexFunc(h.pulls, func(p runtimePull) bool { return p.Head == issueHead }) + 1
+			at := before[issueHead]
+			at.Consumers = created[fmt.Sprintf("$KV.%s.*.*.pr%d.%s", bus.CIStateBucket, number, issueHead)]
+			switch {
+			case at.Consumers == at.Watches:
+				watches[issueHead] = at
+			case at.Consumers < at.Watches:
+				short = append(short, fmt.Sprintf("count %d at %s: %+v", count, issueHead, at))
+			default:
+				crossed = append(crossed, fmt.Sprintf("count %d at %s: %+v", count, issueHead, at))
+			}
+		}
+	}
 	output := h.process.Output.String()
 	last, found, err := records.LastGroup(t.Context(), runtimeRepo)
 	if err != nil || !found {
@@ -310,16 +355,6 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		return line["head"] == head(gateLaterAttempt) && line["check_run"] == "go-checks" && line["fact"] == "earlier attempts not recorded"
 	})
 
-	// gateLines is ACME-1's gate count lines of log, each with the watches it names.
-	gateLines := func(log string) []map[string]string {
-		var lines []map[string]string
-		for _, line := range groupCancelLines(log, runtimeGateCountLine) {
-			if line["issue"] == fmt.Sprintf("ACME-%d", gateIssue) {
-				lines = append(lines, line)
-			}
-		}
-		return lines
-	}
 	counts := gateLines(output)
 	var miscounted []map[string]string
 	for _, line := range counts {
@@ -337,31 +372,14 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 			uncounted = append(uncounted, issueHead)
 		}
 	}
-	// The consumers of each of ACME-1's heads on the bucket, against the reads at it and the watches
-	// those reads' lines name, in the log before the count and in the log after.
-	type headWatches struct{ Consumers, ReadsBefore, ReadsAfter, WatchesBefore, WatchesAfter int }
-	watches := map[string]headWatches{}
-	for _, issueHead := range issueHeads {
-		number := slices.IndexFunc(h.pulls, func(p runtimePull) bool { return p.Head == issueHead }) + 1
-		at := headWatches{Consumers: created[fmt.Sprintf("$KV.%s.*.*.pr%d.%s", bus.CIStateBucket, number, issueHead)]}
-		for _, line := range gateLines(before) {
-			if line["head"] == issueHead {
-				named, _ := strconv.Atoi(line["watches"])
-				at.ReadsBefore, at.WatchesBefore = at.ReadsBefore+1, at.WatchesBefore+named
-			}
-		}
-		for _, line := range counts {
-			if line["head"] == issueHead {
-				named, _ := strconv.Atoi(line["watches"])
-				at.ReadsAfter, at.WatchesAfter = at.ReadsAfter+1, at.WatchesAfter+named
-			}
-		}
-		watches[issueHead] = at
-	}
-	watchesHeld := len(watches) == len(issueHeads)
+	watchesHeld := len(watches) == len(issueHeads) && len(short) == 0
 	for _, at := range watches {
-		watchesHeld = watchesHeld && at.Consumers > 0 && at.WatchesBefore <= at.Consumers && at.Consumers <= at.WatchesAfter &&
-			at.ReadsBefore <= at.Consumers && at.Consumers <= at.ReadsAfter
+		watchesHeld = watchesHeld && at.Consumers > 0 && at.Consumers == at.Watches && at.Consumers == at.Reads
+	}
+	watchesSeen := any(watches)
+	if len(watches) < len(issueHeads) || len(short) > 0 {
+		watchesSeen = fmt.Sprintf("in %d counts, one equal to the watches came at %d of ACME-1's %d heads (%+v); counts below the watches %q; the last counts above them %q",
+			runtimeQuietCounts, len(watches), len(issueHeads), watches, short, crossed[max(len(crossed)-8, 0):])
 	}
 
 	most, steps := 0, groupCancelLines(output, runtimeResultsLine)
@@ -373,10 +391,11 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 
 	t.Logf("%d steps after the first group, the last group %+v", runtimeResultsSteps, judgedOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
 	t.Logf("#%d's window checks %+v (%v); undecided lines %d, unlogged %v, #%d's earlier attempts not recorded logged %t; "+
-		"ACME-1's gate count lines %d, miscounted %v, heads with none %v; consumers of ACME-1's heads on the bucket against their reads and watches %+v; "+
+		"ACME-1's gate count lines %d, miscounted %v, heads with none %v; consumers of ACME-1's heads on the bucket against their reads and watches %+v, "+
+		"counts above the watches before one equalled them %d; "+
 		"listings of ACME-1's heads %d, of the heads of the issues whose checks name branches %d; %d lines of the bot's reads, the most heads one step's reads selected %d",
 		gateOtherApp, window.CheckRuns, windowErr, len(undecided), unlogged, gateLaterAttempt, attemptsLogged,
-		len(counts), miscounted, uncounted, watches, listed, branchListed, len(steps), most)
+		len(counts), miscounted, uncounted, watchesSeen, len(crossed), listed, branchListed, len(steps), most)
 
 	const check = "c-gate-surface"
 	h.assert("window-lists-other-app-pass", check, nil, windowPassed, fmt.Sprintf("%+v (%v)", window, windowErr))
@@ -399,7 +418,7 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		fmt.Sprintf("no line at %s with fact %q", head(gateLaterAttempt), "earlier attempts not recorded"))
 	h.assert("record-reads-counted", check, []string{"results-record-twice"}, len(counts) > 0 && len(miscounted) == 0 && len(uncounted) == 0,
 		fmt.Sprintf("miscounted %v; heads with no line %v", miscounted, uncounted))
-	h.assert("record-watches-on-nats", check, []string{"results-record-twice", "results-watch-uncounted"}, watchesHeld, watches)
+	h.assert("record-watches-on-nats", check, []string{"results-record-twice", "results-watch-uncounted"}, watchesHeld, watchesSeen)
 	h.assert("heads-not-listed-logged", check, nil, most >= len(issueHeads), fmt.Sprintf("the most heads one step's reads selected: %d", most))
 }
 
