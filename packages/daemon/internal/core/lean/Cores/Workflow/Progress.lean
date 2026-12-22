@@ -106,7 +106,7 @@ theorem RepairCanMoveAt.running {s : State} {t : Task} {place : Int64} (h : Repa
   | some f =>
     have hrun : CIFix.runsAt t.ciFix place f.entry = true := by
       exact (show _ ∧ _ from by simpa only [RepairCanMoveAt, hf] using h).1
-    simp only [hf, CIFix.runsAt, Option.any_some, beq_self_eq_true, Bool.or_true, Bool.and_true] at hrun ⊢
+    simp only [hf, CIFix.runsAt, Option.any_some, beq_self_eq_true, Bool.or_true, Bool.true_or, Bool.and_true] at hrun ⊢
     exact hrun
 
 /-- The task has no matching repair delivery or report; the only possible repair place is the recorded one. -/
