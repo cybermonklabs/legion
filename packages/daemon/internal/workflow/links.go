@@ -450,7 +450,11 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 			_, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its linked %s, held refused as %s, is read %s", name, link.Refused, recorded.State))
 			return intake.Result{}, err
 		}
-		return e.linkReadOf(ctx, tx, fact, *recorded)
+		result, err := e.linkReadOf(ctx, tx, fact, *recorded)
+		if err == nil && link.Refused.HoldsClose() && !recorded.Named && fact.State == record.PullRequestOpen {
+			_, err = e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its linked %s is read open", name))
+		}
+		return result, err
 	}
 	// The row keeps GitHub's own spelling of the repository where the read showed it (the head's, in
 	// the repository itself), not the lowercased one Dispatch's link carries: GitHub intake hears a
@@ -594,24 +598,24 @@ func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 }
 
 // mergedNotOwn is the merge of pr, a pull request that is not the issue's own (merged): another
-// pull request on the task's branch, or a pull request the issue links that is not the task's own,
-// in any repository (dispatch://INFRA-5910 decisions 5 and 9). Its issue is the issue column of its
-// row (record.PullRequest.Issue), never a plan task's, and the merge moves no phase of its own. The
-// architect is told (`pr-merged`), then the core reads the merge. The links that hold the issue's
-// merge lose one where pr is linked (setHolds), so the wait of that merge is
-// judged again (judgeMergeWait), at pr's merge. It opens no production check while the issue is in
-// the workflow (dispatch://INFRA-5910 D6): the move into verifying that the judge makes writes the
-// merge of the set GitHub made last as the issue's merge snapshot (keepMergeOfRun,
-// newestMergeOfRun), pr's or another's, whatever order the daemon heard them in, and the read in
-// verifying opens the check of each merge of the run, pr's among them (openCheckAtRead,
-// openChecksInVerifying). Where the issue waits in verifying already, the judge writes pr's merge
-// as the snapshot where GitHub made it after the snapshot's, and the issue enters verifying again
-// at it (judgeVerifyingSet); either way pr's check opens at a later read in verifying or at the
-// leave, beside the checks that stand. A pull request that is neither linked nor on a branch held
-// by the issue is none of its set, and its merge tells nobody.
+// pull request on the task's branch, or a pull request the issue links that a run of its plan
+// names, in any repository. Its issue is the issue column of its row (record.PullRequest.Issue),
+// never a plan task's, and the merge moves no phase of its own. The architect is told
+// (`pr-merged`), then the core reads the merge. The links that hold the issue's merge lose one
+// where pr is linked (setHolds), so the wait of that merge is judged again (judgeMergeWait), at pr's
+// merge. It opens no production check while the issue is in the workflow (dispatch://INFRA-5910
+// D6): the move into verifying that the judge makes writes the merge of the set GitHub made last
+// as the issue's merge snapshot (keepMergeOfRun, newestMergeOfRun), pr's or another's, whatever
+// order the daemon heard them in, and the read in verifying opens the check of each merge of the
+// run, pr's among them (openCheckAtRead, openChecksInVerifying). Where the issue waits in
+// verifying already, the judge writes pr's merge as the snapshot where GitHub made it after the
+// snapshot's, and the issue enters verifying again at it (judgeVerifyingSet); either way pr's
+// check opens at a later read in verifying or at the leave, beside the checks that stand.
+// A pull request that is neither a named link nor on a branch held by the issue is none of its
+// set, and its merge tells nobody.
 func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move headMove) error {
 	issue := s.issue
-	if !pr.Linked && !s.plan.HoldsBranch(issue, pr.Repo, pr.Branch) {
+	if !(pr.Linked && pr.Named) && !s.plan.HoldsBranch(issue, pr.Repo, pr.Branch) {
 		return e.raiseMergedPullRequest(ctx, tx, s, *pr, move)
 	}
 	name := prName(pr.Repo, pr.Number)
@@ -692,8 +696,8 @@ func (h heldLink) named() string {
 }
 
 // setHolds is each link of issue that holds its close (dispatch://INFRA-5910 decision 9), in the
-// order of their repositories, compared without case, and numbers: each pull request the issue
-// links that is open, whether or not a task holds its branch; each link whose read is still owed,
+// order of their repositories, compared without case, and numbers: each open pull request the
+// issue links that a run of its plan names; each link whose read is still owed,
 // whose pull request the record holds no row of yet, which counts as open so that no close happens
 // between a link and its read (decision 4); and each link held refused as unserved or unreadable,
 // whose pull request Legion cannot read or see merge (decision 8). A pull request of a task that
@@ -727,7 +731,7 @@ func setHolds(ctx context.Context, store record.Store, renames ghrepo.Renames, t
 		}
 		switch {
 		case row == nil && link.ClearedRead:
-		case row == nil || row.Issue == issue && row.State == record.PullRequestOpen:
+		case row == nil || row.Issue == issue && row.State == record.PullRequestOpen && row.Named:
 			holds = append(holds, heldLink{link: link, row: row})
 		}
 	}
@@ -735,7 +739,7 @@ func setHolds(ctx context.Context, store record.Store, renames ghrepo.Renames, t
 }
 
 // scopedPulls is the linked pull requests of an issue beside its own pull request (issuePullRequests):
-// scoped are the open linked pull requests worked by the issue's roles, and holding are the links
+// scoped are the open linked pull requests a run of its plan names, and holding are the links
 // that hold the issue's close with no open row (unread, unserved or unreadable).
 type scopedPulls struct {
 	scoped  []record.PullRequest

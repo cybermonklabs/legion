@@ -40,7 +40,7 @@ func TestTheCheckAtALeaveWithNoMergeAppliedIsOfTheMergeThatLandedLast(t *testing
 	apply := applyFacts(t, pool, engine)
 
 	mustSpend(t, "the link of "+linkedPR, apply("linked-6990", linkEvent(t, pool, root.Key, "", 2, deployLink)))
-	read := linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestMerged, "fix/deploy")
+	read := linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestMerged, "legion/"+root.Key)
 	read.UpdatedAt = nine
 	mustSpend(t, "the first read of "+linkedPR+", merged at 09:00", apply("read-6990", read))
 	if pr := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); pr == nil || pr.State != record.PullRequestMerged || !pr.Linked {

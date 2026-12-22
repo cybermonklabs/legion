@@ -125,20 +125,37 @@ func TestADraftOnlySynchronizeReachesTheCoreAsARoundObservation(t *testing.T) {
 	}{
 		{name: "draft at the recorded head", head: reviewLinkedHead, cause: coreworkflow.CauseDraft},
 		{name: "draft and head move together", head: reviewLinkedHeadNext, cause: byPush},
+		{name: "a person's draft at the recorded head", head: reviewLinkedHead},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool, engine, apply, root := reviewingWithLink(t)
+			link, branch := deployLink, claim.IssueBranch(root.Key)
+			if tc.cause == "" {
+				link = intake.PullRequestLink{Repo: deployLink.Repo, Number: 7001}
+				branch = "fix/person"
+				mustSpend(t, "the person's link", apply("person-link", linkEvent(t, pool, root.Key, "", 3, deployLink, link)))
+				read := linkRead(root.Key, link.Repo, link.Number, record.PullRequestOpen, branch)
+				read.HeadSHA = tc.head
+				mustSpend(t, "read the person's pull request", apply("person-read", read))
+			}
 			door := &reviewingMergeDoor{CoreEvents: engine.coreEvents, store: engine.store}
 			engine.coreEvents = door
-			mustSpend(t, "synchronize with draft flag", apply("synchronize-draft", intake.PullRequestSynchronized{
-				Repo: deployLink.Repo, Number: deployLink.Number, Branch: "fix/deploy", HeadSHA: tc.head, Draft: new(true),
-				UpdatedAt: linkedAt.Add(time.Minute),
-			}))
-			if len(door.observations) != 1 || door.observations[0].issue != root.Key || door.observations[0].cause != tc.cause {
+			var fact intake.Fact = intake.PullRequestSynchronized{Repo: link.Repo, Number: link.Number, Branch: branch,
+				HeadSHA: tc.head, Draft: new(true), UpdatedAt: linkedAt.Add(time.Minute)}
+			if tc.cause == "" {
+				fact = intake.PullRequestDraft{Repo: link.Repo, Number: link.Number,
+					HeadSHA: tc.head, Draft: true, UpdatedAt: linkedAt.Add(time.Minute)}
+			}
+			mustSpend(t, "record the draft flag", apply("draft", fact))
+			if tc.cause == "" {
+				if len(door.observations) != 0 {
+					t.Fatalf("the person's draft reached the round: %+v", door.observations)
+				}
+			} else if len(door.observations) != 1 || door.observations[0].issue != root.Key || door.observations[0].cause != tc.cause {
 				t.Fatalf("core observations = %+v, want one for %s with cause %q", door.observations, root.Key, tc.cause)
 			}
-			if pr := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); pr == nil || !pr.Draft || pr.HeadSHA != tc.head {
+			if pr := storedPullRequest(t, pool, link.Repo, link.Number); pr == nil || !pr.Draft || pr.HeadSHA != tc.head {
 				t.Fatalf("recorded pull request = %+v, want draft at %s", pr, tc.head)
 			}
 		})

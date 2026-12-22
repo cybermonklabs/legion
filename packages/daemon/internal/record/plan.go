@@ -743,6 +743,15 @@ func (p *StoredPlan) HoldsBranch(issue Issue, repo, branch string) bool {
 	return ok
 }
 
+// NamesBranch ignores the pull request's repository so that a run can use its task's branch there.
+func (p *StoredPlan) NamesBranch(issue Issue, branch string) bool {
+	repo := issue.GitHubRepo
+	if repo == "" {
+		repo = issue.Repo
+	}
+	return p.HoldsBranch(issue, repo, branch)
+}
+
 // inIssueRepository says whether a pull request of repo is in the repository of issue, whose
 // branches its tasks hold: GitHub's spelling of it (Issue.GitHubRepo), and the record's own
 // (Issue.Repo) for a record written before it carried GitHub's spelling, which names the same

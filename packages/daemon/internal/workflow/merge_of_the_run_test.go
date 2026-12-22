@@ -25,7 +25,7 @@ func mergedDeployRead(key string, mergedAt, updatedAt time.Time) intake.PullRequ
 	var pull githubrest.PullRequest
 	pull.Number, pull.State, pull.HTMLURL = deployLink.Number, "closed", "https://github.com/acme/deploy/pull/6990"
 	pull.Base.Ref, pull.Base.Repo = "main", &githubrest.Repo{FullName: deployLink.Repo}
-	pull.Head.Ref, pull.Head.SHA, pull.Head.Repo = "fix/deploy", "head-6990", &githubrest.Repo{FullName: deployLink.Repo}
+	pull.Head.Ref, pull.Head.SHA, pull.Head.Repo = claim.IssueBranch(key), "head-6990", &githubrest.Repo{FullName: deployLink.Repo}
 	pull.UpdatedAt, pull.Merged, pull.MergedAt, pull.MergeCommitSHA = updatedAt, true, &mergedAt, "merge-6990"
 	read, _ := intake.LinkRead("LEGION", key, deployLink.Repo, pull)
 	return read
@@ -58,7 +58,7 @@ func TestTheCheckIsOfTheMergeGitHubMadeLastWhateverOrderItsEventsArrive(t *testi
 		{
 			name: "two merge events",
 			link: func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key string) {
-				linkDeploy(t, pool, apply, key, "", 2, "fix/deploy")
+				linkDeploy(t, pool, apply, key, "", 2, claim.IssueBranch(key))
 			},
 			merged: func(string) intake.Fact {
 				merged := deployMerged
@@ -304,16 +304,16 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 			drive: func(t *testing.T, r rig) {
 				root := stepRoot(t, r.pool, phase.Merging)
 				seedAt(t, r.pool, root, phase.Merging)
-				other := intake.PullRequestLink{Repo: deployLink.Repo, Number: 7000}
+				other := intake.PullRequestLink{Repo: "acme/infra", Number: 7000}
 				mustSpend(t, "the links", r.apply("linked", linkEvent(t, r.pool, root.Key, "", 2, deployLink, other)))
-				mustSpend(t, "the read of acme/deploy#7000", r.apply("read-7000", linkRead(root.Key, other.Repo, other.Number, record.PullRequestOpen, "fix/other")))
+				mustSpend(t, "the read of acme/infra#7000", r.apply("read-7000", linkRead(root.Key, other.Repo, other.Number, record.PullRequestOpen, claim.IssueBranch(root.Key))))
 				mustSpend(t, "the read of "+linkedPR+", merged at 09:00", r.apply("read-6990", mergedDeployRead(root.Key, nine, tenThirty)))
 				mustSpend(t, "the merge of #42 at 10:00", r.apply("merged-42", own(42, ten)))
-				stillOpen(t, r.pool, root.Key, phase.Merging, "the merge of #42 while acme/deploy#7000 holds the close")
-				mustSpend(t, "the close of acme/deploy#7000", r.apply("closed-7000", intake.PullRequestClosed{Repo: other.Repo, Number: other.Number,
+				stillOpen(t, r.pool, root.Key, phase.Merging, "the merge of #42 while acme/infra#7000 holds the close")
+				mustSpend(t, "the close of acme/infra#7000", r.apply("closed-7000", intake.PullRequestClosed{Repo: other.Repo, Number: other.Number,
 					HeadSHA: "head-7000", UpdatedAt: linkedAt.Add(time.Minute)}))
 				readBranches(t, r.pool, r.apply, root.Key)
-				closedDone(t, r.pool, root.Key, "the read of the branch after the close of acme/deploy#7000")
+				closedDone(t, r.pool, root.Key, "the read of the branch after the close of acme/infra#7000")
 				readTheChecks(t, r.pool, r.apply, root.Key)
 			},
 		},
@@ -339,7 +339,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 			drive: func(t *testing.T, r rig) {
 				root := stepRoot(t, r.pool, phase.Merging)
 				seedAt(t, r.pool, root, phase.Merging)
-				linkDeploy(t, r.pool, r.apply, root.Key, "", 2, "fix/deploy")
+				linkDeploy(t, r.pool, r.apply, root.Key, "", 2, claim.IssueBranch(root.Key))
 				mustSpend(t, "the merge of #42 at 09:00", r.apply("merged-42", own(42, nine)))
 				stillOpen(t, r.pool, root.Key, phase.Merging, "the merge of #42 while "+linkedPR+" holds the close")
 				if _, err := r.pool.Exec(t.Context(), "update pull_requests set state = 'merged', merge_sha = 'merge-6990', merged_at = $3 where repo = $1 and number = $2",
@@ -361,7 +361,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 				seedPR(t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-300", Repo: "acme/deploy", Number: 300,
 					Branch: "legion/LEGION-300", Base: "main", HeadSHA: "head-300", Failing: []string{}})
 				mustSpend(t, "the link of "+linkedPR, r.apply("linked", linkEvent(t, r.pool, root.Key, "", 2, deployLink)))
-				read := linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy")
+				read := linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestOpen, claim.IssueBranch(root.Key))
 				read.Base = "legion/LEGION-300"
 				mustSpend(t, "the read of "+linkedPR, r.apply("read-6990", read))
 				mustSpend(t, "the merge of #42 at 09:00", r.apply("merged-42", own(42, nine)))
@@ -490,7 +490,7 @@ func TestADirectMergeWhileReviewingAppliesOnceAfterItsWrites(t *testing.T) {
 
 			merge := ownMergedFact()
 			if tc.linked {
-				linkDeploy(t, pool, applyFacts(t, pool, engine), root.Key, "", 2, "fix/deploy")
+				linkDeploy(t, pool, applyFacts(t, pool, engine), root.Key, "", 2, claim.IssueBranch(root.Key))
 				merge = deployMerged
 			}
 			merge.Base, merge.MergedAt = "main", stepClock.Add(-time.Minute)

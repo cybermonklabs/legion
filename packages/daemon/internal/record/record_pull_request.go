@@ -27,6 +27,8 @@ type PullRequest struct {
 	// (pull_request_links, PullRequestLink.Refused empty). It is read at each read, as Task is, and
 	// stored on no pull_requests row, so a link removed is no longer read as one.
 	Linked bool
+	// Named is derived from the issue's current plan (StoredPlan.NamesBranch), never stored.
+	Named  bool
 	Repo   string
 	Number int
 	Branch string

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -22,20 +23,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A round waits only on the pull requests that merge in it, while an open draft still holds the
-// close. The cases catch judging drafts in the round, dropping their close hold, dropping ready
-// links without an approval, losing draft in a link read, and ignoring GitHub's draft events.
 func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 	t.Parallel()
-	const secondHead = "7001700170017001700170017001700170017001"
-	second := intake.PullRequestLink{Repo: deployLink.Repo, Number: 7001}
+	const secondHead = reviewLinkedHead
+	second := intake.PullRequestLink{Repo: "acme/infra", Number: deployLink.Number}
+	secondPR := prName(second.Repo, second.Number)
 	setup := func(t *testing.T, draftRead bool) (*pgxpool.Pool, *Engine, func(string, intake.Fact) intake.Result, record.Issue) {
 		t.Helper()
 		pool, engine, apply, root := reviewingWithLink(t)
 		recordReviewLaunch(t, pool, root.Key, reviewLinkRead(reviewLinkedHead))
 		mustSpend(t, "both links", apply("both-links", linkEvent(t, pool, root.Key, "", 3, deployLink, second)))
 		pull := githubrest.PullRequest{Number: second.Number, State: "open", Draft: draftRead, UpdatedAt: linkedAt}
-		pull.Head.Ref, pull.Head.SHA, pull.Head.Repo = "fix/later", secondHead, &githubrest.Repo{FullName: second.Repo}
+		pull.Head.Ref, pull.Head.SHA, pull.Head.Repo = claim.IssueBranch(root.Key), secondHead, &githubrest.Repo{FullName: second.Repo}
 		pull.Base.Ref, pull.Base.Repo = "main", &githubrest.Repo{FullName: second.Repo}
 		read, id := intake.LinkRead("LEGION", root.Key, second.Repo, pull)
 		mustSpend(t, "the read of the second link", apply(id, read))
@@ -62,11 +61,11 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 			t.Fatalf("after %s P's decision is %+v, want approved at %s", after, decision, headOne)
 		}
 	}
-	draftOf := func(t *testing.T, pool *pgxpool.Pool, number int, want bool) {
+	draftOf := func(t *testing.T, pool *pgxpool.Pool, link intake.PullRequestLink, want bool) {
 		t.Helper()
-		pr := storedPullRequest(t, pool, deployLink.Repo, number)
+		pr := storedPullRequest(t, pool, link.Repo, link.Number)
 		if pr == nil || pr.Draft != want {
-			t.Fatalf("stored %s#%d = %+v, want draft %t", deployLink.Repo, number, pr, want)
+			t.Fatalf("stored %s#%d = %+v, want draft %t", link.Repo, link.Number, pr, want)
 		}
 	}
 	finish := func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, root record.Issue) {
@@ -75,7 +74,7 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		if len(finished) == 0 {
 			t.Fatal("the approved round sent no acceptance notice")
 		}
-		for _, name := range []string{linkedPR, "acme/deploy#7001"} {
+		for _, name := range []string{linkedPR, secondPR} {
 			if clause := clauseAfter(finished[len(finished)-1].Reason, name); !strings.Contains(clause, "draft") {
 				t.Fatalf("the acceptance notice classes %s as %q, want a draft: %q", name, clause, finished[len(finished)-1].Reason)
 			}
@@ -88,7 +87,7 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		if !strings.Contains(merger, "Pull request: "+ownPR) {
 			t.Fatalf("the merger's task = %q, want P as its own pull request", merger)
 		}
-		for _, name := range []string{linkedPR, "acme/deploy#7001"} {
+		for _, name := range []string{linkedPR, secondPR} {
 			if clause := clauseAfter(merger, name); !strings.Contains(clause, "draft") || !strings.Contains(clause, "not merge") {
 				t.Fatalf("the merger's task classes %s as %q, want a draft it does not merge: %q", name, clause, merger)
 			}
@@ -96,7 +95,7 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		mustSpend(t, "P merges", apply("merged-own", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, MergeSHA: "merge-42"}))
 		stillOpen(t, pool, root.Key, phase.Merging, "P merged while L1 and L2 are open drafts")
 		holds := noticesOf(t, pool, root.Key, "pr-holds-close")
-		if len(holds) == 0 || !strings.Contains(holds[len(holds)-1].Reason, linkedPR) || !strings.Contains(holds[len(holds)-1].Reason, "acme/deploy#7001") {
+		if len(holds) == 0 || !strings.Contains(holds[len(holds)-1].Reason, linkedPR) || !strings.Contains(holds[len(holds)-1].Reason, secondPR) {
 			t.Fatalf("pr-holds-close = %+v, want both open drafts named", holds)
 		}
 		mustSpend(t, "L1 closes", apply("closed-linked", intake.PullRequestClosed{Repo: deployLink.Repo, Number: deployLink.Number,
@@ -111,30 +110,33 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 	t.Run("case 1: draft events approve the waiting round but keep the close held", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, apply, root := setup(t, false)
-		draftOf(t, pool, deployLink.Number, false)
-		draftOf(t, pool, second.Number, false)
+		draftOf(t, pool, deployLink, false)
+		draftOf(t, pool, second, false)
 		complete(t, pool, apply, root.Key)
 		stillOpen(t, pool, root.Key, phase.Reviewing, "both linked pull requests are ready")
-		publish := roundScopePublisher(t, pool, engine, root.Key)
-		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
-		publish(second.Number, secondHead, "fix/later", "converted_to_draft", true)
+		publish := roundScopePublisher(t, pool, engine, root.Key, second)
+		publish(deployLink, reviewLinkedHead, "converted_to_draft", true)
+		publish(second, secondHead, "converted_to_draft", true)
 		accepted(t, pool, "both converted_to_draft events")
-		draftOf(t, pool, deployLink.Number, true)
-		draftOf(t, pool, second.Number, true)
+		draftOf(t, pool, deployLink, true)
+		draftOf(t, pool, second, true)
 		decisionOf(t, pool, deployLink.Repo, deployLink.Number, "approved", reviewLinkedHead, "both draft events")
 		finish(t, pool, apply, root)
 	})
 
-	t.Run("case 2: a ready link without approval still holds the round", func(t *testing.T) {
+	t.Run("case 2: a verdict for a draft does not decide a ready link at the same head", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, apply, root := setup(t, false)
-		publish := roundScopePublisher(t, pool, engine, root.Key)
-		publish(second.Number, secondHead, "fix/later", "converted_to_draft", true)
-		draftOf(t, pool, deployLink.Number, false)
-		draftOf(t, pool, second.Number, true)
-		recordReviewLaunch(t, pool, root.Key)
+		publish := roundScopePublisher(t, pool, engine, root.Key, second)
+		publish(second, secondHead, "converted_to_draft", true)
+		draftOf(t, pool, deployLink, false)
+		draftOf(t, pool, second, true)
+		cleanMergeState(t, pool, deployLink.Repo, deployLink.Number)
+		recordReviewLaunch(t, pool, root.Key, record.AttestationPull{Repo: second.Repo, Number: second.Number, Head: secondHead})
 		complete(t, pool, apply, root.Key)
 		stillOpen(t, pool, root.Key, phase.Reviewing, "P approved but ready L1 has no approval while L2 is a draft")
+		decisionOf(t, pool, second.Repo, second.Number, "approved", secondHead, "the completion for draft L2")
+		decisionOf(t, pool, deployLink.Repo, deployLink.Number, "", "", "the completion for draft L2")
 	})
 
 	t.Run("case 3: ready_for_review brings L1 back into the round", func(t *testing.T) {
@@ -143,19 +145,19 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		complete(t, pool, apply, root.Key)
 		reads := make(chan PullRequestKey, 8)
 		engine.cfg.ReadMergeState = func(read PullRequestKey) { reads <- read }
-		publish := roundScopePublisher(t, pool, engine, root.Key)
-		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
-		draftOf(t, pool, deployLink.Number, true)
+		publish := roundScopePublisher(t, pool, engine, root.Key, second)
+		publish(deployLink, reviewLinkedHead, "converted_to_draft", true)
+		draftOf(t, pool, deployLink, true)
 		if len(reads) != 0 {
 			t.Fatalf("the draft events queued %d merge-state reads, want none", len(reads))
 		}
-		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "ready_for_review", false)
-		draftOf(t, pool, deployLink.Number, false)
+		publish(deployLink, reviewLinkedHead, "ready_for_review", false)
+		draftOf(t, pool, deployLink, false)
 		if read := testwait.Receive(t, "ready L1 to request its merge state", reads); read.Repo != deployLink.Repo || read.Number != deployLink.Number {
 			t.Fatalf("ready_for_review asked for %+v, want L1's merge state", read)
 		}
-		publish(second.Number, secondHead, "fix/later", "converted_to_draft", true)
-		draftOf(t, pool, second.Number, true)
+		publish(second, secondHead, "converted_to_draft", true)
+		draftOf(t, pool, second, true)
 		stillOpen(t, pool, root.Key, phase.Reviewing, "L1 is ready again with its required review request open")
 		linked := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
 		draft := storedPullRequest(t, pool, second.Repo, second.Number)
@@ -181,12 +183,31 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		accepted(t, pool, "only L1's required review request is cleared")
 	})
 
-	t.Run("case 4: an old rejection of a draft stays stored without rejecting the round", func(t *testing.T) {
+	t.Run("case 4: a linked draft does not reject the round or replace the task's own linked draft", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, apply, root := setup(t, false)
-		publish := roundScopePublisher(t, pool, engine, root.Key)
-		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
-		publish(second.Number, secondHead, "fix/later", "converted_to_draft", true)
+		publish := roundScopePublisher(t, pool, engine, root.Key, second)
+		publish(deployLink, reviewLinkedHead, "converted_to_draft", true)
+		publish(second, secondHead, "converted_to_draft", true)
+		own := intake.PullRequestLink{Repo: root.Repo, Number: 42}
+		mustSpend(t, "the link of the task's own pull request", apply("own-link", linkEvent(t, pool, root.Key, "", 4, deployLink, second, own)))
+		mustSpend(t, "the task's own pull request becomes a draft", apply("draft-own", intake.PullRequestDraft{
+			Repo: own.Repo, Number: own.Number, HeadSHA: headOne, Draft: true, UpdatedAt: linkedAt.Add(4 * time.Minute)}))
+		draftOf(t, pool, own, true)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			pr, err := engine.store.MergePullRequestRow(t.Context(), tx, root.Key)
+			if err != nil {
+				return err
+			}
+			if pr == nil || pr.Repo != own.Repo || pr.Number != own.Number || !pr.Linked {
+				t.Fatalf("the task's own pull request = %+v, want the linked draft %s", pr, ownPR)
+			}
+			links, err := engine.LinkedPullRequests(t.Context(), tx, root, pr)
+			if err == nil && (len(links) != 2 || links[0].Repo != deployLink.Repo || links[1].Repo != second.Repo) {
+				t.Fatalf("the links beside the own pull request = %+v, want %s and %s only", links, linkedPR, secondPR)
+			}
+			return err
+		})
 		draft := storedPullRequest(t, pool, second.Repo, second.Number)
 		if draft == nil {
 			t.Fatal("L2 is missing after it became a draft")
@@ -199,15 +220,34 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		decisionOf(t, pool, second.Repo, second.Number, "changes_requested", secondHead, "the round ends")
 	})
 
-	t.Run("case 5: the link read alone records an existing draft", func(t *testing.T) {
+	t.Run("case 5: a draft read holds the close, but a person's open link does not", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, apply, root := setup(t, true)
+		person := intake.PullRequestLink{Repo: root.Repo, Number: 7042}
+		name := prName(person.Repo, person.Number)
+		mustSpend(t, "the person's link", apply("person-link", linkEvent(t, pool, root.Key, "", 4, deployLink, second, person)))
+		mustSpend(t, "the person's open pull request", apply("person-read",
+			linkRead(root.Key, person.Repo, person.Number, record.PullRequestOpen, "fix/person")))
 		complete(t, pool, apply, root.Key)
-		publish := roundScopePublisher(t, pool, engine, root.Key)
-		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
+		publish := roundScopePublisher(t, pool, engine, root.Key, second)
+		publish(deployLink, reviewLinkedHead, "converted_to_draft", true)
 		accepted(t, pool, "L1's event and L2's draft link read with no L2 event")
-		draftOf(t, pool, second.Number, true)
+		draftOf(t, pool, second, true)
 		finish(t, pool, apply, root)
+		decisionOf(t, pool, person.Repo, person.Number, "", "", "the completed round")
+		if pr := storedPullRequest(t, pool, person.Repo, person.Number); pr == nil || pr.State != record.PullRequestOpen || !pr.Linked {
+			t.Fatalf("the person's %s = %+v, want it to remain open and linked", name, pr)
+		}
+		for _, kind := range []record.NoticeKind{"phase-finished", "pr-holds-close"} {
+			for _, n := range noticesOf(t, pool, root.Key, kind) {
+				if strings.Contains(n.Reason, name) {
+					t.Fatalf("%s names the person's %s: %q", kind, name, n.Reason)
+				}
+			}
+		}
+		if task := lastStart(t, pool, root.Key, claim.RoleMerger); strings.Contains(task, name) {
+			t.Fatalf("the merger's task names the person's %s: %q", name, task)
+		}
 	})
 
 	t.Run("case 6: the boot settles one complete linked snapshot and a later ready_for_review leaves the approved round closed", func(t *testing.T) {
@@ -216,16 +256,16 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 			t.Run(first+" first", func(t *testing.T) {
 				t.Parallel()
 				pool, engine, apply, root := setup(t, false)
-				publish := roundScopePublisher(t, pool, engine, root.Key)
-				publish(second.Number, secondHead, "fix/later", "converted_to_draft", true)
+				publish := roundScopePublisher(t, pool, engine, root.Key, second)
+				publish(second, secondHead, "converted_to_draft", true)
 				complete(t, pool, apply, root.Key)
-				draftOf(t, pool, deployLink.Number, false)
-				draftOf(t, pool, second.Number, true)
+				draftOf(t, pool, deployLink, false)
+				draftOf(t, pool, second, true)
 				stillOpen(t, pool, root.Key, phase.Reviewing, "ready L1 has one required review request open")
 
-				a := linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy")
+				a := linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestOpen, claim.IssueBranch(root.Key))
 				a.HeadSHA, a.Draft, a.UpdatedAt = reviewLinkedHead, true, linkedAt.Add(2*time.Minute)
-				b := linkRead(root.Key, second.Repo, second.Number, record.PullRequestOpen, "fix/later")
+				b := linkRead(root.Key, second.Repo, second.Number, record.PullRequestOpen, claim.IssueBranch(root.Key))
 				b.HeadSHA, b.UpdatedAt = secondHead, a.UpdatedAt
 				reads := []intake.PullRequestLinkReadDone{a, b}
 				if first == "L2" {
@@ -238,8 +278,8 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 				engine.AwaitBoot("api", "boot-swapped-drafts")
 				rebooted(t, pool)
 				mustSpend(t, "the boot's swapped draft flags", apply("boot-swapped-drafts", boot))
-				draftOf(t, pool, deployLink.Number, true)
-				draftOf(t, pool, second.Number, false)
+				draftOf(t, pool, deployLink, true)
+				draftOf(t, pool, second, false)
 				decisionOf(t, pool, second.Repo, second.Number, "", "", "the complete boot snapshot")
 				stillOpen(t, pool, root.Key, phase.Reviewing, "the complete boot snapshot has ready L2 without approval")
 
@@ -250,14 +290,23 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 				boot.Boot++
 				rebooted(t, pool)
 				mustSpend(t, "a later complete all-draft snapshot", apply("boot-all-drafts", boot))
-				draftOf(t, pool, deployLink.Number, true)
-				draftOf(t, pool, second.Number, true)
+				draftOf(t, pool, deployLink, true)
+				draftOf(t, pool, second, true)
 				accepted(t, pool, "the complete all-draft boot snapshot")
+				const freshHead = reviewLinkedHeadNext
+				mustSpend(t, "L2 gets a new head while still a draft", apply("move-after-approval", intake.PullRequestSynchronized{
+					Repo: second.Repo, Number: second.Number, Branch: claim.IssueBranch(root.Key), Before: secondHead,
+					HeadSHA: freshHead, Draft: new(true), UpdatedAt: linkedAt.Add(4 * time.Minute)}))
+				draftOf(t, pool, second, true)
+				stuck := len(noticesOf(t, pool, root.Key, "review-stuck"))
 
 				mustSpend(t, "a genuinely later ready_for_review", apply("ready-after-boot", intake.PullRequestDraft{
-					Repo: second.Repo, Number: second.Number, HeadSHA: secondHead, Draft: false, UpdatedAt: linkedAt.Add(4 * time.Minute)}))
-				draftOf(t, pool, second.Number, false)
+					Repo: second.Repo, Number: second.Number, HeadSHA: freshHead, Draft: false, UpdatedAt: linkedAt.Add(5 * time.Minute)}))
+				draftOf(t, pool, second, false)
 				accepted(t, pool, "ready_for_review after the round was approved")
+				if got := len(noticesOf(t, pool, root.Key, "review-stuck")); got != stuck {
+					t.Fatalf("ready_for_review after approval sent %d review-stuck notices, want none", got-stuck)
+				}
 			})
 		}
 	})
@@ -265,14 +314,14 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 	t.Run("case 7: a synchronize that moves a draft's head and marks it ready tells the changed round once", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, apply, root := setup(t, false)
-		publish := roundScopePublisher(t, pool, engine, root.Key)
-		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
+		publish := roundScopePublisher(t, pool, engine, root.Key, second)
+		publish(deployLink, reviewLinkedHead, "converted_to_draft", true)
 		complete(t, pool, apply, root.Key)
 		stillOpen(t, pool, root.Key, phase.Reviewing, "ready L2 was not in the launch snapshot")
 		told := len(noticesOf(t, pool, root.Key, "review-stuck"))
 		const movedHead = "6991699169916991699169916991699169916991"
-		publish(deployLink.Number, movedHead, "fix/deploy", "synchronize", false)
-		draftOf(t, pool, deployLink.Number, false)
+		publish(deployLink, movedHead, "synchronize", false)
+		draftOf(t, pool, deployLink, false)
 		if got := len(noticesOf(t, pool, root.Key, "review-stuck")) - told; got != 1 {
 			t.Fatalf("the synchronize that moved L1's head and marked it ready sent %d review-stuck notices, want one", got)
 		}
@@ -281,15 +330,15 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 	t.Run("case 8: a merge state GitHub reported while L1 was a draft tells nothing once L1 is ready", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, apply, root := setup(t, false)
-		publish := roundScopePublisher(t, pool, engine, root.Key)
-		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
+		publish := roundScopePublisher(t, pool, engine, root.Key, second)
+		publish(deployLink, reviewLinkedHead, "converted_to_draft", true)
 		mustSpend(t, "L1's merge state read while it is a draft", apply("draft-state-linked", intake.PullRequestMergeability{Repo: deployLink.Repo,
 			Number: deployLink.Number, HeadSHA: reviewLinkedHead, Base: "main", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft,
 			ReviewsRequested: new(0), HeadChecks: record.HeadChecksConcluded, ReadAt: linkedAt.Add(3 * time.Minute)}))
 		complete(t, pool, apply, root.Key)
 		stillOpen(t, pool, root.Key, phase.Reviewing, "ready L2 was not in the launch snapshot")
 		told := len(noticesOf(t, pool, root.Key, "review-stuck"))
-		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "ready_for_review", false)
+		publish(deployLink, reviewLinkedHead, "ready_for_review", false)
 		if linked := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); linked == nil || linked.Draft || linked.MergeState != record.MergeStateUnread {
 			t.Fatalf("after ready_for_review L1 = %+v, want it ready with the merge state read while it was a draft unread", linked)
 		}
@@ -305,11 +354,11 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		// The daemon's clock times its reads and the flag's recorded change alike, so it stands after
 		// the reads the setup recorded. It is set before the consumer's goroutine starts.
 		engine.cfg.Clock = func() time.Time { return linkedAt.Add(time.Hour) }
-		publish := roundScopePublisher(t, pool, engine, root.Key)
-		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
+		publish := roundScopePublisher(t, pool, engine, root.Key, second)
+		publish(deployLink, reviewLinkedHead, "converted_to_draft", true)
 		complete(t, pool, apply, root.Key)
 		stillOpen(t, pool, root.Key, phase.Reviewing, "ready L2 was not in the launch snapshot")
-		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "ready_for_review", false)
+		publish(deployLink, reviewLinkedHead, "ready_for_review", false)
 		ready := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
 		if ready == nil || ready.Draft || ready.DraftChangedAt.IsZero() {
 			t.Fatalf("after ready_for_review L1 = %+v, want it ready with the daemon's clock of that change", ready)
@@ -344,9 +393,9 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 	t.Run("case 10: a merge state read before an event that leaves the draft flag as it is keeps the read", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, apply, root := setup(t, false)
-		publish := roundScopePublisher(t, pool, engine, root.Key)
-		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
-		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "ready_for_review", false)
+		publish := roundScopePublisher(t, pool, engine, root.Key, second)
+		publish(deployLink, reviewLinkedHead, "converted_to_draft", true)
+		publish(deployLink, reviewLinkedHead, "ready_for_review", false)
 		ready := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
 		if ready == nil || ready.Draft || ready.DraftAt.IsZero() {
 			t.Fatalf("after ready_for_review L1 = %+v, want it ready with the clock of that observation", ready)
@@ -354,7 +403,7 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		readAt := ready.DraftAt.Add(30 * time.Second)
 		// GitHub's activity on L1 after the read, at the same head and still ready: its updated_at
 		// moves past the read, and the draft flag does not change.
-		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "synchronize", false)
+		publish(deployLink, reviewLinkedHead, "synchronize", false)
 		if moved := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); moved == nil || moved.Draft ||
 			!moved.DraftAt.After(readAt) || moved.HeadSHA != reviewLinkedHead {
 			t.Fatalf("after the activity L1 = %+v, want it ready at %s with its draft observation after the read at %s", moved, reviewLinkedHead, readAt)
@@ -372,9 +421,9 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		t.Parallel()
 		pool, engine, apply, root := setup(t, false)
 		engine.cfg.Clock = func() time.Time { return linkedAt.Add(time.Hour) }
-		publish := roundScopePublisher(t, pool, engine, root.Key)
-		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
-		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "ready_for_review", false)
+		publish := roundScopePublisher(t, pool, engine, root.Key, second)
+		publish(deployLink, reviewLinkedHead, "converted_to_draft", true)
+		publish(deployLink, reviewLinkedHead, "ready_for_review", false)
 		ready := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
 		if ready == nil || ready.Draft || ready.DraftChangedAt.IsZero() {
 			t.Fatalf("after ready_for_review L1 = %+v, want it ready with the daemon's clock of that change", ready)
@@ -398,8 +447,8 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		t.Parallel()
 		pool, engine, apply, root := setup(t, false)
 		engine.cfg.Clock = func() time.Time { return linkedAt.Add(time.Hour) }
-		publish := roundScopePublisher(t, pool, engine, root.Key)
-		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
+		publish := roundScopePublisher(t, pool, engine, root.Key, second)
+		publish(deployLink, reviewLinkedHead, "converted_to_draft", true)
 		draft := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
 		if draft == nil || !draft.Draft || draft.DraftChangedAt.IsZero() {
 			t.Fatalf("after converted_to_draft L1 = %+v, want it a draft with the daemon's clock of that change", draft)
@@ -422,9 +471,9 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		t.Parallel()
 		pool, engine, apply, root := setup(t, false)
 		engine.cfg.Clock = func() time.Time { return linkedAt.Add(time.Hour) }
-		publish := roundScopePublisher(t, pool, engine, root.Key)
-		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
-		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "ready_for_review", false)
+		publish := roundScopePublisher(t, pool, engine, root.Key, second)
+		publish(deployLink, reviewLinkedHead, "converted_to_draft", true)
+		publish(deployLink, reviewLinkedHead, "ready_for_review", false)
 		ready := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
 		if ready == nil || ready.Draft || ready.DraftChangedAt.IsZero() {
 			t.Fatalf("after ready_for_review L1 = %+v, want it ready with the daemon's clock of that change", ready)
@@ -453,20 +502,21 @@ func clauseAfter(text, name string) string {
 	return clause
 }
 
-func roundScopePublisher(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue string) func(int, string, string, string, bool) {
+func roundScopePublisher(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue string, second intake.PullRequestLink) func(intake.PullRequestLink, string, string, bool) {
 	t.Helper()
 	js := testJetStream(t)
 	consumers, err := intake.OpenConsumers(t.Context(), js, countedFixturePool(pool), intake.ConsumerSpec{Project: "LEGION",
-		Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse(deployLink.Repo)},
+		Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse(deployLink.Repo), ghrepo.MustParse(second.Repo)},
 		AckWait:      testwait.Remaining(t), Logger: slog.Default(),
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "roundScopePublisher"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "roundScopePublisher")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	consumers.ReplaceLinks(issue, []intake.PullRequestLink{deployLink, {Repo: deployLink.Repo, Number: 7001}})
-	consumers.SetLinkHead(deployLink.Repo, deployLink.Number, "fix/deploy")
-	consumers.SetLinkHead(deployLink.Repo, 7001, "fix/later")
+	branch := claim.IssueBranch(issue)
+	consumers.ReplaceLinks(issue, []intake.PullRequestLink{deployLink, second})
+	consumers.SetLinkHead(deployLink.Repo, deployLink.Number, branch)
+	consumers.SetLinkHead(second.Repo, second.Number, branch)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- consumers.Run(ctx, engine, admissionStub{}) }()
@@ -481,17 +531,17 @@ func roundScopePublisher(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue
 		t.Fatal(err)
 	}
 	sequence := 0
-	return func(number int, head, branch, action string, draft bool) {
+	return func(link intake.PullRequestLink, head, action string, draft bool) {
 		t.Helper()
 		sequence++
-		payload, err := json.Marshal(map[string]string{"kind": "pr", "action": action, "repo": deployLink.Repo,
-			"number": strconv.Itoa(number), "head_sha": head, "head_ref": branch, "head_repo": deployLink.Repo,
+		payload, err := json.Marshal(map[string]string{"kind": "pr", "action": action, "repo": link.Repo,
+			"number": strconv.Itoa(link.Number), "head_sha": head, "head_ref": branch, "head_repo": link.Repo,
 			"base_ref": "main", "draft": strconv.FormatBool(draft), "updated_at": linkedAt.Add(time.Duration(sequence) * time.Minute).Format(time.RFC3339)})
 		if err != nil {
 			t.Fatal(err)
 		}
-		id := fmt.Sprintf("round-scope-%d-%s-%d", number, action, sequence)
-		subject := "notifications.github.acme.deploy.pr." + strconv.Itoa(number)
+		id := fmt.Sprintf("round-scope-%s-%s-%d", prName(link.Repo, link.Number), action, sequence)
+		subject := "notifications.github." + strings.ReplaceAll(link.Repo, "/", ".") + ".pr." + strconv.Itoa(link.Number)
 		envelope, err := json.Marshal(map[string]any{"event_id": id, "source": "github", "source_event_id": id,
 			"topic": subject, "dedupe_key": id, "issued_at": 1, "payload_summary": action, "payload": string(payload), "trace_id": id})
 		if err != nil {

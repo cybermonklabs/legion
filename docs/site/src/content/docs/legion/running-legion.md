@@ -250,7 +250,8 @@ webhook or a separate read:
 - **The links of each running issue.** As the workflow runtime starts, the daemon also reads from
   Dispatch the links of each issue in the workflow, and reads each linked pull request from GitHub
   in its own repository: a link that went while the daemon was down is removed, a link that came
-  is recorded, and a linked pull request that merged meanwhile is applied as its merge.
+  is recorded, and a linked pull request that merged meanwhile counts as a merge of the run only
+  if its branch belongs to the plan.
   A failed webhook App lookup is an incomplete linked-pull-request read, not an unserved refusal.
   The boot queues that read in the durable outbox, including for a link saved as unserved or unreadable, and the outbox retries failures on its existing backoff.
   Once the lookup answers that the App is installed, the next retry records eligible pull requests and clears their saved refusals without link edits or another restart.
@@ -279,10 +280,10 @@ webhook or a separate read:
   any other branch moves an issue waiting on it in `merging` to `verifying` once no other pull
   request of the issue holds its close, where its close waits for its checks and for the issues
   beneath it ([the close](/legion/legion/concepts/#the-close)), and tells the architect
-  `pr-merged` if the issue is not yet waiting on the merge, or `pr-holds-close` for each pull
-  request the issue links that is still open. A close without merging tells the architect
-  `pr-closed-others-open` while another pull request of the issue that holds the close is open:
-  one the issue links, or the task's own. Another open pull request on the task's branch that the
+  `pr-merged` if the issue is not yet waiting on the merge, or `pr-holds-close` for each link that
+  still holds the close. A close without merging tells the architect `pr-closed-others-open` while
+  another pull request holds the close: a linked pull request on a branch the plan uses, or the
+  task's own. Another open pull request on the task's branch that the
   issue does not link holds nothing. The close of the last one that holds the close first reads
   the task's branch on GitHub again, judges the wait of the merge again, and tells
   `pr-closed-unmerged` only where that read finds none open that holds the close and no merge

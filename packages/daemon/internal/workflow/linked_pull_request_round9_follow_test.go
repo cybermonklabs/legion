@@ -17,7 +17,7 @@ func TestANextChangeFollowsTheSnapshotItsClearKeepsAtEqualMergeTimes(t *testing.
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Merging, "retro")
 	rig.fact(linksOf(waitRoot, 2, "retro", deployLink))
-	rig.fact(linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy"))
+	rig.fact(linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "legion/"+waitRoot))
 	rig.mergeRoot()
 	linked := deployMerged
 	linked.MergedAt = waitMergedAt
@@ -28,7 +28,7 @@ func TestANextChangeFollowsTheSnapshotItsClearKeepsAtEqualMergeTimes(t *testing.
 
 	rig.read(waitRoot, answerOf(waitRoot, nil, inRepository(failing("c-after", linked.MergeSHA), linked.Repo)))
 	rig.started(waitRoot, changeGeneration, 1)
-	read := linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestMerged, "fix/deploy")
+	read := linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestMerged, "legion/"+waitRoot)
 	read.MergedAt, read.Cleared = waitMergedAt, true
 	rig.fact(read)
 	retained := rig.issue(waitRoot)

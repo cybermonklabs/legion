@@ -177,7 +177,7 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		root := stepRoot(t, pool, phase.Merging)
 		seedAt(t, pool, root, phase.Merging)
 		apply := applyFacts(t, pool, engine)
-		linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+		linkDeploy(t, pool, apply, root.Key, "", 2, claim.IssueBranch(root.Key))
 		return pool, engine, apply, root
 	}
 
@@ -224,7 +224,7 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		root := stepRoot(t, pool, phase.Reviewing)
 		seedAt(t, pool, root, phase.Reviewing)
 		apply := applyFacts(t, pool, engine)
-		linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+		linkDeploy(t, pool, apply, root.Key, "", 2, claim.IssueBranch(root.Key))
 		mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
 		stillOpen(t, pool, root.Key, phase.Reviewing, "the merge of "+linkedPR)
 		if pr := storedPullRequest(t, pool, "sjawhar/legion", 42); pr == nil || pr.State != record.PullRequestOpen {
@@ -244,7 +244,7 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 			Branch: claim.IssueBranch(root.Key), HeadSHA: "head", MergeSHA: "merge-42", Failing: []string{}})
 		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, root.Key, claim.RoleImplementer)})
 		apply := applyFacts(t, pool, engine)
-		linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+		linkDeploy(t, pool, apply, root.Key, "", 2, claim.IssueBranch(root.Key))
 		mustSpend(t, "retro completes", complete(t, pool, engine, "retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
 			Role: claim.RoleImplementer, Claim: wakeTokenOf(t, root.Key, claim.RoleImplementer), Summary: "retro done", Commit: "head"}))
 		stillOpen(t, pool, root.Key, phase.Merging, "retro completion")
@@ -297,7 +297,7 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		child := stepChild(t, pool, "LEGION-209", phase.Merging, nil)
 		seedChildPR(t, pool, record.PullRequestOpen)
 		apply := applyFacts(t, pool, engine)
-		linkDeploy(t, pool, apply, child.Key, root.Key, 2, "fix/deploy")
+		linkDeploy(t, pool, apply, child.Key, root.Key, 2, claim.IssueBranch(child.Key))
 		mustSpend(t, "the park of the root", apply("root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2,
 			Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}))
 		mustSpend(t, "the merge of #43", apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43", HeadSHA: "head-43"}))
@@ -321,7 +321,7 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		child := stepChild(t, pool, "LEGION-209", phase.Merging, nil)
 		seedChildPR(t, pool, record.PullRequestOpen)
 		apply := applyFacts(t, pool, engine)
-		linkDeploy(t, pool, apply, child.Key, root.Key, 2, "fix/deploy")
+		linkDeploy(t, pool, apply, child.Key, root.Key, 2, claim.IssueBranch(child.Key))
 		mustSpend(t, "the park of the root", apply("root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2,
 			Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}))
 		mustSpend(t, "the merge of #43", apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43", HeadSHA: "head-43"}))
@@ -359,7 +359,7 @@ func TestAnOpenLinkedPullRequestThatHoldsTheCloseIsToldOnce(t *testing.T) {
 	root := stepRoot(t, pool, phase.Merging)
 	seedAt(t, pool, root, phase.Merging)
 	apply := applyFacts(t, pool, engine)
-	linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+	linkDeploy(t, pool, apply, root.Key, "", 2, claim.IssueBranch(root.Key))
 	mustSpend(t, "the merge of #42", apply("merged-42", ownMergedFact()))
 	stillOpen(t, pool, root.Key, phase.Merging, "the merge of #42")
 	holdToldOnce(t, pool, root.Key, linkedPR, "the merge of #42")
@@ -411,7 +411,7 @@ func TestAnOpenLinkedPullRequestThatHoldsTheCloseIsToldOnce(t *testing.T) {
 		root := stepRoot(t, pool, phase.Merging)
 		seedAt(t, pool, root, phase.Merging)
 		apply := applyFacts(t, pool, noCheckEngine())
-		merged := linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestMerged, "fix/deploy")
+		merged := linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestMerged, claim.IssueBranch(root.Key))
 		mustSpend(t, "the link of "+linkedPR, apply("linked", linkEvent(t, pool, root.Key, "", 2, deployLink)))
 		mustSpend(t, "the read of "+linkedPR+", merged", apply("read-merged", merged))
 		mustSpend(t, "the read GitHub answers 404", apply("read-404",
@@ -421,6 +421,26 @@ func TestAnOpenLinkedPullRequestThatHoldsTheCloseIsToldOnce(t *testing.T) {
 		holdToldOnce(t, pool, root.Key, linkedPR, "the merge of #42")
 		mustSpend(t, "the read again, merged", apply("read-merged-again", merged))
 		closedDone(t, pool, root.Key, "the read that takes the refusal back")
+	})
+
+	t.Run("the first read of a person's merged link releases its unknown hold without taking its merge", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		root := stepRoot(t, pool, phase.Merging)
+		seedAt(t, pool, root, phase.Merging)
+		apply := applyFacts(t, pool, noCheckEngine())
+		mustSpend(t, "the person's unread link", apply("linked", linkEvent(t, pool, root.Key, "", 2, deployLink)))
+		mustSpend(t, "the task's own pull request merges", apply("merged-42", ownMergedFact()))
+		stillOpen(t, pool, root.Key, phase.Merging, "the person's link has an unknown branch")
+		read := linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestMerged, "fix/person")
+		mustSpend(t, "the read finds the person's merged pull request", apply("read", read))
+		closedDone(t, pool, root.Key, "the read showed the link is not a task's work")
+		if got := storedIssue(t, pool, root.Key).Merge; got.Number != 42 || got.Repo != root.Repo {
+			t.Fatalf("merge snapshot = %+v, want the task's own %s#42, not the person's %s", got, root.Repo, linkedPR)
+		}
+		if got := noticesOf(t, pool, root.Key, "pr-merged"); len(got) != 0 {
+			t.Fatalf("the person's merge sent a pr-merged notice: %+v", got)
+		}
 	})
 }
 

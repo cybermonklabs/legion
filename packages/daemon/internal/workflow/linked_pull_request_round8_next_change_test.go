@@ -30,7 +30,7 @@ func TestANextChangeReadsEachLinkItsClearDeletedTheRowOf(t *testing.T) {
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Merging, "retro")
 	rig.fact(linksOf(waitRoot, 2, "retro", deployLink))
-	rig.fact(linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy"))
+	rig.fact(linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "legion/"+waitRoot))
 	linked := deployMerged
 	linked.MergedAt = waitMergedAt.Add(-30 * time.Minute)
 	rig.fact(linked)
@@ -57,7 +57,7 @@ func TestANextChangeReadsEachLinkItsClearDeletedTheRowOf(t *testing.T) {
 	if cleared == nil {
 		t.Fatalf("after the next change of %s deleted the merged row of %s no read of its link is queued as a clear's read, want one (rereadLinks): with neither a row nor a read, the link holds the change's close and nothing reads it", waitRoot, linkedPR)
 	}
-	read := linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestMerged, "fix/deploy")
+	read := linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestMerged, "legion/"+waitRoot)
 	read.MergedAt, read.Cleared = linked.MergedAt, true
 	rig.fact(read)
 	if pr := storedPullRequest(t, rig.pool, deployLink.Repo, deployLink.Number); pr != nil {
@@ -87,7 +87,7 @@ func TestAChangeEndsWithNoCheckWhileALinkedPullRequestHoldsTheClose(t *testing.T
 	mergedRoot(t, rig)
 	rig.stands(waitRoot, phase.Verifying, "testing")
 	rig.fact(linksOf(waitRoot, 2, "testing", deployLink))
-	rig.fact(linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy"))
+	rig.fact(linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "legion/"+waitRoot))
 	if pr := storedPullRequest(t, rig.pool, deployLink.Repo, deployLink.Number); pr == nil || pr.State != record.PullRequestOpen || !pr.Linked {
 		t.Fatalf("premise: %s is %+v, want it open and linked by %s", linkedPR, pr, waitRoot)
 	}

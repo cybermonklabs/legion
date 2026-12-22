@@ -55,7 +55,7 @@ func TestAHandedOverChildsHeldCheckStartsItsFirstLookAtItsClose(t *testing.T) {
 				Title: child, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "B", LastDispatchSeq: 1}),
 			records.PutPullRequest(ctx, tx, record.PullRequest{Issue: child, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209", Base: "main",
 				HeadSHA: "head-42", MergeSHA: "merge-42", Generation: 1, State: record.PullRequestMerged}),
-			records.PutPullRequest(ctx, tx, record.PullRequest{Issue: child, Repo: "acme/deploy", Number: 6990, Branch: "fix/deploy", Base: "main",
+			records.PutPullRequest(ctx, tx, record.PullRequest{Issue: child, Repo: "acme/deploy", Number: 6990, Branch: claim.IssueBranch(child), Base: "main",
 				HeadSHA: "head-6990", Generation: 1, State: record.PullRequestOpen}),
 			records.ReplacePullRequestLinks(ctx, tx, child, []record.PullRequestLink{{Issue: child, Repo: "acme/deploy", Number: 6990}}),
 			records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 1}),

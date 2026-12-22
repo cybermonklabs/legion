@@ -50,7 +50,7 @@ func TestAHoldThatEndsInVerifyingReadsTheChecksAtOnce(t *testing.T) {
 			mergedRoot(t, rig)
 			rig.stands(waitRoot, phase.Verifying, "testing")
 			rig.fact(linksOf(waitRoot, 2, "testing", deployLink))
-			rig.fact(linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy"))
+			rig.fact(linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "legion/"+waitRoot))
 			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 			if held := rig.stored(waitRoot).PullRequests; len(held) != 1 || held[0].Repo != deployLink.Repo || held[0].Number != deployLink.Number {
 				t.Fatalf("premise: after a passing read the stored wait of %s holds the pull requests %+v, want %s alone", waitRoot, held, linkedPR)
@@ -118,7 +118,7 @@ func TestAFinalLinkedCloseWaitsForBootWithoutPublishingAnEmptyWait(t *testing.T)
 			rig.mergeRoot()
 			rig.stands(waitRoot, phase.Verifying, "testing")
 			rig.fact(linksOf(waitRoot, 2, "testing", deployLink))
-			rig.fact(linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy"))
+			rig.fact(linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "legion/"+waitRoot))
 			var defect int64
 			if tc.withdraw {
 				defect = rig.seedDefect(waitRoot, "The page is blank after a save.")

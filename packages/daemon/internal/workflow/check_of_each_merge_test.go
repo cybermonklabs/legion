@@ -722,7 +722,7 @@ func TestALinkedMergeOfASecondRepositoryOpensItsCheckBesideTheOwnMergesCheck(t *
 	}
 
 	clock.now = clock.now.Add(time.Minute)
-	linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+	linkDeploy(t, pool, apply, root.Key, "", 2, "legion/"+root.Key)
 	clock.now = clock.now.Add(time.Minute)
 	mustSpend(t, "the read of "+linkedPR+", merged at 10:00", apply("read-6990-merged", mergedDeployRead(root.Key, ten, ten.Add(30*time.Minute))))
 	closedDone(t, pool, root.Key, "the merge of "+linkedPR)

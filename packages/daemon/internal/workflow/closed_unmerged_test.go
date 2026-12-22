@@ -129,7 +129,7 @@ func TestTheLastOpenPullRequestClosedUnmergedAfterAnotherMergedJudgesTheCloseAga
 		root := stepRoot(t, pool, phase.Merging)
 		seedAt(t, pool, root, phase.Merging)
 		apply := applyFacts(t, pool, noCheckEngine())
-		linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+		linkDeploy(t, pool, apply, root.Key, "", 2, "legion/"+root.Key)
 		return pool, apply, root
 	}
 	lastClosed := func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, root record.Issue, what string, closed intake.PullRequestClosed) {
@@ -214,7 +214,7 @@ func TestTheLastOpenPullRequestClosedUnmergedWithNoneMergedTellsTheArchitectAsTo
 			seedAt(t, pool, root, phase.Reviewing)
 			apply := applyFacts(t, pool, noCheckEngine())
 			if row.linked {
-				linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+				linkDeploy(t, pool, apply, root.Key, "", 2, "legion/"+root.Key)
 				mustSpend(t, "the close of "+linkedPR, apply("closed-6990", deployClosed))
 				if told := noticesOf(t, pool, root.Key, "pr-closed-others-open"); len(told) != 1 || !strings.Contains(told[0].Reason, "sjawhar/legion#42") {
 					t.Fatalf("the close of %s sent pr-closed-others-open %+v, want one that names sjawhar/legion#42", linkedPR, told)

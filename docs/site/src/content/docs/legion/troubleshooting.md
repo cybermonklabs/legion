@@ -2373,6 +2373,10 @@ These arrive as messages on the Dispatch issue:
   completion and reviewed commit of the task's review step. An `approve` verdict can still wait
   while GitHub checks the head's mergeability. If GitHub requires a separate approval at merge,
   honor the repository rule without starting another Legion review round.
+- **A linked pull request is missing from the review.** Check its head branch against the branches
+  the issue's plan uses. A pull request on a task's branch can take part even in another
+  repository. A person's pull request on another branch is not part of Legion's work and does not
+  hold the issue open.
 - **The pull request or its head moved.** `submit_review` and `handoff_complete` can refuse a moved
   head with `REVIEW_HEAD_MOVED`. Read the new recorded head before submitting findings or completing
   an open round. If `handoff_complete` returns `REVIEW_PULL_REQUEST_MOVED`, the review run got a

@@ -32,7 +32,7 @@ func TestTheFirstLookOfACheckOpenedWhileALinkHoldsTheCloseRunsOnceTheIssueCloses
 	root := stepRoot(t, pool, phase.Merging)
 	seedAt(t, pool, root, phase.Merging)
 	apply := applyFacts(t, pool, engine)
-	linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+	linkDeploy(t, pool, apply, root.Key, "", 2, "legion/"+root.Key)
 	mustSpend(t, "the merge of #42", apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-a", HeadSHA: "head"}))
 	stillOpen(t, pool, root.Key, phase.Merging, "the merge of #42 with "+linkedPR+" open")
 
@@ -85,7 +85,7 @@ func TestALinkedMergeOntoAnotherIssuesBranchJudgesTheClose(t *testing.T) {
 		Branch: "legion/LEGION-300", Base: "main", HeadSHA: "head-300", Failing: []string{}})
 	apply := applyFacts(t, pool, engine)
 	mustSpend(t, "the link of "+linkedPR, apply("linked-6990", linkEvent(t, pool, root.Key, "", 2, deployLink)))
-	read := linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy")
+	read := linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "legion/"+root.Key)
 	read.Base = "legion/LEGION-300"
 	mustSpend(t, "the read of "+linkedPR, apply("read-6990", read))
 	if pr := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); pr == nil || !pr.Linked || pr.State != record.PullRequestOpen || pr.Issue != root.Key {

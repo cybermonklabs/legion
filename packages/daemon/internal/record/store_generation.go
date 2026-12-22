@@ -551,16 +551,22 @@ func (row clearedRow) merge() Merge {
 }
 
 // clearedMerge is the row whose merge a clear saves of rows, the merged rows of one issue it
-// deletes, by the rule clearPullRequests states, whatever their order, and true; false where the
-// generation the clear leaves has plan rows and none of rows is a merge of the issue's set, which
-// saves no snapshot.
+// deletes, by the rule clearPullRequests states, whatever their order, and true; false where none
+// of rows is a merge of the issue's set, which saves no snapshot: where the generation the clear
+// leaves has plan rows, and, with or without them, where every row is a link no run of that
+// generation's plan names.
 func (s *Postgres) clearedMerge(ctx context.Context, tx pgx.Tx, rows []clearedRow) (clearedRow, bool, error) {
 	issue := Issue{Key: rows[0].pr.Issue, Repo: rows[0].issueRepo, GitHubRepo: rows[0].issueGitHubRepo, DefaultBranch: rows[0].issueDefaultBranch}
 	plan, err := s.Plan(ctx, tx, issue.Key, rows[0].generation)
 	if err != nil {
 		return clearedRow{}, false, err
 	}
-	if plan == nil && len(rows) == 1 {
+	for i := range rows {
+		if rows[i].pr.Linked {
+			rows[i].pr.Named = plan.NamesBranch(issue, rows[i].pr.Branch)
+		}
+	}
+	if plan == nil && len(rows) == 1 && (!rows[0].pr.Linked || rows[0].pr.Named) {
 		return rows[0], true, nil
 	}
 	var merging string
@@ -613,16 +619,16 @@ func (s *Postgres) clearedMerge(ctx context.Context, tx pgx.Tx, rows []clearedRo
 	}
 	ofSet := func(row clearedRow) bool {
 		_, held := taskOf(row)
-		return onMergingBranch(row) || own(row) || !held && row.pr.Linked
+		return onMergingBranch(row) || own(row) || !held && row.pr.Linked && row.pr.Named
 	}
 	// Of a generation with plan rows, only a merge of the set is the issue's: a sibling task's
-	// merged pull request is none, and saves nothing even where the clear deletes no other.
-	candidates := rows
-	if plan != nil {
-		candidates = slices.DeleteFunc(slices.Clone(rows), func(row clearedRow) bool { return !ofSet(row) })
-		if len(candidates) == 0 {
-			return clearedRow{}, false, nil
-		}
+	// merged pull request is none, and saves nothing even where the clear deletes no other. A person's
+	// link saves nothing either, also of a generation with no plan rows.
+	candidates := slices.DeleteFunc(slices.Clone(rows), func(row clearedRow) bool {
+		return row.pr.Linked && !row.pr.Named || plan != nil && !ofSet(row)
+	})
+	if len(candidates) == 0 {
+		return clearedRow{}, false, nil
 	}
 	return slices.MaxFunc(candidates, func(a, b clearedRow) int {
 		return cmp.Or(compareTrue(ofSet(a), ofSet(b)), CompareMergeTimes(&a.pr, &b.pr), compareTrue(own(a), own(b)),

@@ -109,6 +109,7 @@ func TestALegacyMergeCarriesOnlyAnApprovalOfThePreMoveHead(t *testing.T) {
 func TestARetryNamesTheStuckPullRequestWithoutTakingALegacyVote(t *testing.T) {
 	t.Parallel()
 	const repo, key = "sjawhar/legion", "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:pass"
+	const linkedRepo = "acme/docs"
 	const linkRejection = "fix only the linked pull request"
 	for _, tc := range []struct {
 		name string
@@ -124,10 +125,10 @@ func TestARetryNamesTheStuckPullRequestWithoutTakingALegacyVote(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r, completion := reviewingRig(t, tc.own)
-			r.seedPullRequest(record.PullRequest{Number: 43, Branch: "docs-fix", State: record.PullRequestOpen, HeadSHA: "linked-head",
+			r.seedPullRequest(record.PullRequest{Repo: linkedRepo, Number: 43, Branch: claim.IssueBranch(issueKey), State: record.PullRequestOpen, HeadSHA: "linked-head",
 				ReviewDecision: &record.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "linked-head", Body: linkRejection, Review: 11}})
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
-				return record.NewStore().ReplacePullRequestLinks(ctx, tx, issueKey, []record.PullRequestLink{{Repo: repo, Number: 43}})
+				return record.NewStore().ReplacePullRequestLinks(ctx, tx, issueKey, []record.PullRequestLink{{Repo: linkedRepo, Number: 43}})
 			})
 			fact := completion(key)
 			before := r.load(workflow.NewReport(0, workflowcore.ReportOf(key, fact)))
@@ -155,12 +156,12 @@ func TestARetryNamesTheStuckPullRequestWithoutTakingALegacyVote(t *testing.T) {
 			}
 			if tc.own == nil {
 				roundEntry(t, r)
-				if !strings.Contains(reason, repo+"#43") || !strings.Contains(reason, "start a new review run") {
+				if !strings.Contains(reason, linkedRepo+"#43") || !strings.Contains(reason, "start a new review run") {
 					t.Fatalf("the linked-only round told the owner %q, want the unread linked pull request #43", reason)
 				}
 			} else {
 				// The round names the own pull request when both it and a link are stuck.
-				if !strings.Contains(reason, repo+"#42") || strings.Contains(reason, repo+"#43") {
+				if !strings.Contains(reason, repo+"#42") || strings.Contains(reason, linkedRepo+"#43") {
 					t.Fatalf("the completed round's stuck notice = %q, want it to name only its own pull request #42", reason)
 				}
 			}

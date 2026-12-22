@@ -65,11 +65,12 @@ type pullRequestRow struct {
 
 // classify sets what row's reads choose by from issue and plan, its issue's plan at a generation
 // (nil for a generation with no plan rows): its task (PullRequest.Task, StoredPlan.TaskOfBranch),
-// held, ownRepo, noPlan, taskBase, the merging task, and boundMerge: row is held and its task stands
-// at its merge bound to it (PlanTask.MergeBound, MergePull). scanPullRequest classifies each row by
-// its issue's plan at the issue's generation; a clear classifies them again by the plan of the
-// generation it leaves (clearedMerge). A generation with no plan rows gives every row the task ""
-// and the rule of the issue's own branch (StoredPlan.HoldsBranch of a nil plan), and has a merge.
+// Named (StoredPlan.NamesBranch), held, ownRepo, noPlan, taskBase, the merging task, and boundMerge:
+// row is held and its task stands at its merge bound to it (PlanTask.MergeBound, MergePull).
+// scanPullRequest classifies each row by its issue's plan at the issue's generation; a clear
+// classifies them again by the plan of the generation it leaves (clearedMerge). A generation with
+// no plan rows gives every row the task "" and the rule of the issue's own branch
+// (StoredPlan.HoldsBranch of a nil plan), and has a merge.
 func (row *pullRequestRow) classify(issue Issue, plan *StoredPlan) {
 	row.Task, row.mergeTask, row.hasMerge = "", "", true
 	if plan != nil {
@@ -77,6 +78,7 @@ func (row *pullRequestRow) classify(issue Issue, plan *StoredPlan) {
 		row.mergeTask, row.hasMerge = plan.MergingTask()
 	}
 	row.held = plan.HoldsBranch(issue, row.Repo, row.Branch)
+	row.Named = plan.NamesBranch(issue, row.Branch)
 	row.ownRepo = inIssueRepository(issue, row.Repo)
 	row.noPlan = plan == nil
 	row.taskBase = issue.DefaultBranch
@@ -89,16 +91,15 @@ func (row *pullRequestRow) classify(issue Issue, plan *StoredPlan) {
 // ofTask says whether the reads of an issue's task pull requests answer row (TaskPullRequests): a
 // task's pull request, its own or another of it, and a pull request of the issue's repository that
 // no task holds and the issue does not link, such as one of an earlier run. A pull request of
-// another repository is no task's, and neither is a linked pull request that no task holds, which
-// is worked as the issue's link.
+// another repository is no task's, and neither is a linked pull request that no task holds.
 func (row pullRequestRow) ofTask() bool {
 	return row.held || row.ownRepo && !row.Linked
 }
 
 // ofSet says whether row is in its issue's set of pull requests (PullRequestSetsOf): a task's pull
-// request, its own or another of it, or one the issue links (dispatch://INFRA-5910 D2).
+// request, its own or another of it, or one the issue links that a run of its plan names.
 func (row pullRequestRow) ofSet() bool {
-	return row.held || row.Linked
+	return row.held || row.Linked && row.Named
 }
 
 // ownPullRequest is the place among rows of task's own pull request, -1 for none: of the rows on
@@ -518,9 +519,10 @@ func (s *Postgres) TaskPullRequestRowsOf(ctx context.Context, tx pgx.Tx, issues 
 	return of, nil
 }
 
-// LeftPullRequests keeps, of issue's rows (issueRows), each open one that is neither a task's
-// (ofTask) nor in the issue's set (ofSet): a row of another repository than the issue's own that
-// the issue does not link, as a correction of the issue's repository leaves one.
+// LeftPullRequests keeps, of issue's rows (issueRows), each open one of another repository than
+// the issue's own that the issue does not link, as a correction of the issue's repository leaves
+// one. A linked row that no run of the plan names is out of the set (ofSet) but is no row left
+// behind.
 func (s *Postgres) LeftPullRequests(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error) {
 	byIssue, err := issueRows(ctx, tx, []string{issue}, fmt.Sprintf("read the pull requests %s left on another repository", issue), "LeftPullRequests")
 	if err != nil {
@@ -528,7 +530,7 @@ func (s *Postgres) LeftPullRequests(ctx context.Context, tx pgx.Tx, issue string
 	}
 	var left []PullRequest
 	for _, row := range byIssue[issue] {
-		if row.State == PullRequestOpen && !row.ofTask() && !row.ofSet() {
+		if row.State == PullRequestOpen && !row.ownRepo && !row.Linked {
 			left = append(left, row.PullRequest)
 		}
 	}

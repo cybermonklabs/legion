@@ -87,12 +87,10 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	}
 }
 
-// linkInDispatch has a person link the walk's issue to pull request number of acme/deploy, which
-// GitHub holds open on linkedBranch, writing more besides when more names fields; it answers the
-// issue as Dispatch answered the write.
+// linkInDispatch has a person link the walk's issue to a pull request on the run's branch.
 func (r *stepRecordsRig) linkInDispatch(number int, more map[string]any) createdIssue {
 	r.t.Helper()
-	r.github.openIn(linkedDeploy, linkedBranch, number)
+	r.github.openIn(linkedDeploy, claim.IssueBranch(r.key), number)
 	body := map[string]any{"external_links": []map[string]string{{"url": fmt.Sprintf("https://github.com/%s/pull/%d", linkedDeploy, number)}}}
 	for name, value := range more {
 		body[name] = value
@@ -322,7 +320,7 @@ func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
 	for _, pull := range []struct {
 		repo, branch string
 		number       int
-	}{{liveRepo, claim.IssueBranch(r.key), own}, {linkedDeploy, linkedBranch, linked}} {
+	}{{liveRepo, claim.IssueBranch(r.key), own}, {linkedDeploy, claim.IssueBranch(r.key), linked}} {
 		if got := linkedRow(t, r.st.Pool(), pull.repo, pull.number); got == nil || got.Issue != r.key || got.Branch != pull.branch || got.HeadSHA != stepRecordsHead {
 			t.Errorf("after the restart the record holds %s#%d as %+v, want it %s's on %s at %s, the head GitHub shows", pull.repo, pull.number, got, r.key, pull.branch, stepRecordsHead)
 		}

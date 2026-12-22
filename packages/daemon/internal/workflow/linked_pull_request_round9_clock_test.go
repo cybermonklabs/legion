@@ -20,7 +20,7 @@ func TestALinkedMergeWithNoMergeTimeOpensItsCheckAtADone(t *testing.T) {
 	r.runTo(t, child, phase.Merging)
 	r.seq++
 	mustSpend(t, "the link of "+linkedPR, r.apply("link-6990", linkEvent(t, r.pool, child, "LEGION-208", r.seq, deployLink)))
-	mustSpend(t, "the read of "+linkedPR+" open at an older head", r.apply("read-6990", linkRead(child, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy")))
+	mustSpend(t, "the read of "+linkedPR+" open at an older head", r.apply("read-6990", linkRead(child, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "legion/"+child)))
 
 	r.at(time.Hour)
 	mustSpend(t, "the merge event without merged_at", r.apply("merge-6990-no-time", deployMerged))

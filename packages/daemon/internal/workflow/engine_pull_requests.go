@@ -156,7 +156,8 @@ func (e *Engine) pullRequestRowsOnBranchInEveryState(ctx context.Context, tx pgx
 
 // pullRequestSet is the set of issue's pull requests, as rows alone in the set's order
 // (record.Store.PullRequestSetsOf, read for issue alone): each pull request of its tasks and each
-// it links, in any repository. Every reader of one issue's set reads it here.
+// it links that a run of its plan names, in any repository. Every reader of one issue's set reads
+// it here.
 func (e *Engine) pullRequestSet(ctx context.Context, tx pgx.Tx, issue string) ([]record.PullRequest, error) {
 	sets, err := e.store.PullRequestSetsOf(ctx, tx, []string{issue})
 	if err != nil {

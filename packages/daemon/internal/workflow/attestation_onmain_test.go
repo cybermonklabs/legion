@@ -85,7 +85,7 @@ func TestALateLinkedGitHubRejectionDoesNotReturnAnImplementingTask(t *testing.T)
 				planTask{id: "c", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-c", "rev-c"}, state: record.TaskRunning, place: stepPlace(2)})
 			key := f.issue.Key
 			apply := applyFactsRaw(t, f.pool, f.engine)
-			linkDeploy(t, f.pool, apply, key, "", 2, "fix/deploy")
+			linkDeploy(t, f.pool, apply, key, "", 2, f.pulls["c"].Branch)
 			if merged {
 				pr := f.pulls["c"]
 				pr.State = record.PullRequestMerged

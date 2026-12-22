@@ -54,13 +54,13 @@ func checkAttestationLaunchHeads(t *testing.T, split bool) {
 
 	linked := intake.PullRequestLink{Repo: "acme/widgets", Number: own.Number}
 	apply := applyFactsRaw(t, f.pool, f.engine)
-	draft := intake.PullRequestLink{Repo: linked.Repo, Number: linked.Number + 1}
+	draft := intake.PullRequestLink{Repo: "acme/infra", Number: linked.Number + 1}
 	unread := intake.PullRequestLink{Repo: linked.Repo, Number: linked.Number + 2}
-	mustTake(t, "link the second repository's pull requests", apply("link", linkEvent(t, f.pool, key, "", 2, linked, draft, unread)))
-	read := linkRead(key, linked.Repo, linked.Number, record.PullRequestOpen, "fix/widgets")
+	mustTake(t, "link the ready, draft and unread pull requests", apply("link", linkEvent(t, f.pool, key, "", 2, linked, draft, unread)))
+	read := linkRead(key, linked.Repo, linked.Number, record.PullRequestOpen, own.Branch)
 	read.HeadSHA, read.HeadRepo, read.UpdatedAt = linkedHead, "Acme/Widgets", stepClock.Add(-time.Second)
 	mustTake(t, "read the linked pull request", apply("link-read", read))
-	draftRead := linkRead(key, draft.Repo, draft.Number, record.PullRequestOpen, "fix/draft")
+	draftRead := linkRead(key, draft.Repo, draft.Number, record.PullRequestOpen, own.Branch)
 	draftRead.HeadSHA, draftRead.Draft, draftRead.UpdatedAt = "4444444444444444444444444444444444444444", true, read.UpdatedAt
 	mustTake(t, "read the draft for information only", apply("draft-read", draftRead))
 
@@ -146,7 +146,7 @@ func TestAnAttestationPublishesTheRunTheCoreAdjudicated(t *testing.T) {
 	linked := intake.PullRequestLink{Repo: "acme/widgets", Number: 44}
 	apply := applyFactsRaw(t, f.pool, f.engine)
 	mustTake(t, "link the pull request", apply("link", linkEvent(t, f.pool, key, "", 2, linked)))
-	read := linkRead(key, linked.Repo, linked.Number, record.PullRequestOpen, "fix/widgets")
+	read := linkRead(key, linked.Repo, linked.Number, record.PullRequestOpen, f.pulls[task].Branch)
 	read.HeadSHA, read.UpdatedAt = firstHead, stepClock.Add(-time.Second)
 	mustTake(t, "read the linked pull request", apply("link-read", read))
 	deliverStart(t, f.pool, key, task, claim.RoleImplementer)
@@ -276,7 +276,7 @@ func TestABootRestoredAttesterCannotCreditAnUnrecordedLinkedHead(t *testing.T) {
 	linked := intake.PullRequestLink{Repo: "acme/widgets", Number: 42}
 	apply := applyFactsRaw(t, f.pool, f.engine)
 	mustTake(t, "link the pull request", apply("link", linkEvent(t, f.pool, key, "", 2, linked)))
-	read := linkRead(key, linked.Repo, linked.Number, record.PullRequestOpen, "fix/widgets")
+	read := linkRead(key, linked.Repo, linked.Number, record.PullRequestOpen, own.Branch)
 	read.HeadSHA, read.UpdatedAt = before, stepClock.Add(-time.Second)
 	mustTake(t, "record the linked head", apply("link-read", read))
 	mustTake(t, "record the later linked head before reconstructing the tester's run", apply("linked-sync", intake.PullRequestSynchronized{
@@ -364,7 +364,7 @@ func TestAFailedAttestationRevokesThePassForALinkedPullRequestLeftOutAsDraft(t *
 	linked := intake.PullRequestLink{Repo: "acme/widgets", Number: 42}
 	apply := applyFactsRaw(t, f.pool, f.engine)
 	mustTake(t, "link the pull request", apply("link", linkEvent(t, f.pool, key, "", 2, linked)))
-	read := linkRead(key, linked.Repo, linked.Number, record.PullRequestOpen, "fix/widgets")
+	read := linkRead(key, linked.Repo, linked.Number, record.PullRequestOpen, own.Branch)
 	read.HeadSHA, read.UpdatedAt = firstHead, stepClock.Add(-time.Second)
 	mustTake(t, "read the linked pull request", apply("link-read", read))
 	deliverStart(t, f.pool, key, task, claim.RoleImplementer)
@@ -462,11 +462,11 @@ func TestReviewerChangesRevokesBothLinkedPassesEvenWhenOneLinkWasNotReadAgain(t 
 		agents: []claim.Agent{"impl-c", "rev-c", "test-c"}, state: record.TaskRunning, place: stepPlace(1)})
 	key, own := f.issue.Key, f.pulls[task]
 	first := intake.PullRequestLink{Repo: "acme/widgets", Number: 51}
-	second := intake.PullRequestLink{Repo: "acme/widgets", Number: 52}
+	second := intake.PullRequestLink{Repo: "acme/worker", Number: 52}
 	apply := applyFactsRaw(t, f.pool, f.engine)
 	mustTake(t, "link both pull requests", apply("link", linkEvent(t, f.pool, key, "", 2, first, second)))
 	for i, link := range []intake.PullRequestLink{first, second} {
-		read := linkRead(key, link.Repo, link.Number, record.PullRequestOpen, fmt.Sprintf("fix/widgets-%d", link.Number))
+		read := linkRead(key, link.Repo, link.Number, record.PullRequestOpen, own.Branch)
 		read.HeadSHA, read.UpdatedAt = []string{headOne, headTwo}[i], stepClock.Add(-time.Second)
 		mustTake(t, "read the linked pull request", apply(fmt.Sprintf("read-%d", link.Number), read))
 		cleanMergeState(t, f.pool, link.Repo, link.Number)

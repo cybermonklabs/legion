@@ -131,7 +131,7 @@ template, and the later phases fill in their own lines:
   deploy carries the change. Its line reads `not yet run` until then. On the production check's
   last look, a requirement still unobserved is `pending`, which closes the production check as not
   run, and one observed as not met is a `fail`.
-  Legion keeps a separate production check for each eligible merge of the issue, including a linked pull request's merge.
+  Legion keeps a separate production check for each eligible merge, including a linked pull request on a branch the plan uses.
 - Any line your repository's own instructions derive from the paths the change touches, such as a
   checklist named for each kind of path: after the task's last step, the retro recomputes it for
   the whole change, the way those instructions say.
@@ -147,8 +147,10 @@ the change, and the merge brings no handoff onto the default branch.
 
 ## Merge
 
-When the task's steps have passed, the merger merges its own pull request and any ready linked
-pull requests under their repositories' rules. The implementer's retro runs beside it: the pass
+When the task's steps have passed, the merger merges its own pull request and each ready linked pull request the round approved under their repositories' rules.
+A link takes part only if its pull request is on a branch the issue's plan uses, in any repository.
+A person's link to a pull request on another branch does not ask Legion to review it, merge it or keep the issue open.
+The implementer's retro runs beside the merge: the pass
 of the last step starts the two together, and the retro
 moves no work back and holds neither the merge nor the close; on a task with no acceptance step it
 reports a requirement it finds unmet as a defect. An issue whose run started before the retro moved

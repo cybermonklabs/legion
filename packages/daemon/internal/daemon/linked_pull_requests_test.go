@@ -427,12 +427,12 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		seedCapture(t, pool, phase.Merging, "needs_review")
 		seedLinks(t, pool, "CAPTURE-1", []record.PullRequestLink{{Issue: "CAPTURE-1", Repo: linkedDeploy, Number: 86}},
-			linkedPullRow("CAPTURE-1", linkedDeploy, 86, "fix/deploy", "linked-head"))
+			linkedPullRow("CAPTURE-1", linkedDeploy, 86, claim.IssueBranch("CAPTURE-1"), "linked-head"))
 		return newLinkedRig(t, pool, github)
 	}
 	pulls := func() []linkedPull {
 		return []linkedPull{{repo: "acme/widgets", number: 86, branch: "legion/CAPTURE-1", base: "main", head: "own-head", state: "open"},
-			{repo: linkedDeploy, number: 86, branch: "fix/deploy", base: "main", head: "linked-head", state: "open"}}
+			{repo: linkedDeploy, number: 86, branch: claim.IssueBranch("CAPTURE-1"), base: "main", head: "linked-head", state: "open"}}
 	}
 	notInWidgets := func(t *testing.T, github *linkedGitHub, what string) {
 		t.Helper()
@@ -513,7 +513,7 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 		github := newLinkedGitHub(t, conflicting...)
 		rig := seed(t, github)
 		first := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)
-		linked := linkedPullRow("CAPTURE-1", linkedDeploy, 86, "fix/deploy", "linked-head")
+		linked := linkedPullRow("CAPTURE-1", linkedDeploy, 86, claim.IssueBranch("CAPTURE-1"), "linked-head")
 		linked.ConflictRead = &record.ConflictRead{Head: "linked-head", Base: "main", At: first}
 		if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error { return record.NewStore().PutPullRequest(ctx, tx, linked) }); err != nil {
 			t.Fatalf("record the first read: %v", err)
@@ -1021,10 +1021,10 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 			}
 			if tc.linked {
 				seedLinks(t, pool, "CAPTURE-2", []record.PullRequestLink{{Issue: "CAPTURE-2", Repo: linkedDeploy, Number: 86}},
-					linkedPullRow("CAPTURE-2", linkedDeploy, 86, "fix/deploy", "linked-head"))
+					linkedPullRow("CAPTURE-2", linkedDeploy, 86, claim.IssueBranch("CAPTURE-2"), "linked-head"))
 			}
 			github := newLinkedGitHub(t, linkedPull{repo: "acme/widgets", number: 87, branch: "legion/CAPTURE-2", base: "main", head: "own-head", state: "open"},
-				linkedPull{repo: linkedDeploy, number: 86, branch: "fix/deploy", base: "main", head: "linked-head", state: "open"})
+				linkedPull{repo: linkedDeploy, number: 86, branch: claim.IssueBranch("CAPTURE-2"), base: "main", head: "linked-head", state: "open"})
 			rig := newLinkedRig(t, pool, github)
 			rig.dispatch.mu.Lock()
 			rig.dispatch.links["CAPTURE-2"] = tc.links
@@ -1138,7 +1138,7 @@ func TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead(t *te
 			t.Cleanup(st.Close)
 			seedCapture(t, pool, phase.Merging, "needs_review")
 			github := newLinkedGitHub(t, linkedPull{repo: "acme/widgets", number: 86, branch: "legion/CAPTURE-1", base: "main", head: "code", state: "closed", merged: true},
-				linkedPull{repo: linkedDeploy, number: 86, branch: "fix/deploy", base: "main", head: "linked-head", state: "open"})
+				linkedPull{repo: linkedDeploy, number: 86, branch: claim.IssueBranch("CAPTURE-1"), base: "main", head: "linked-head", state: "open"})
 			rig := newLinkedRig(t, pool, github, func(cfg *workflow.Config) {
 				cfg.ProductionCheckRole, cfg.ProductionCheckBound = tc.check, time.Hour
 			})

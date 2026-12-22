@@ -143,13 +143,14 @@
 //     Tasks. Each move updates this derived snapshot inside the step; the runner reloads it.
 //   - LastEffect.
 //   - PlanRoles: the roles the plan in force defines (record.StoredPlan.Roles), sorted.
-//   - Linked: each pull request the issue links, its link not refused, whose row is the issue's,
-//     other than the own pull request of the task the event names, in the order of the links
-//     (record.Store.PullRequestLinksOf: repositories compared without case, then numbers), each
-//     read as PullRequest is.
+//   - Linked: each open pull request the issue links, its link not refused, whose row is the issue's
+//     and whose branch a run of the plan names, other than the own pull request of the task the
+//     event names, in the order of the links (record.Store.PullRequestLinksOf: repositories compared
+//     without case, then numbers), each read as PullRequest is.
 //   - CloseHeld: a link of the issue's set holds its close (workflow's setHolds: an open linked pull
-//     request, a link whose read is owed, or one refused as unserved or unreadable), or this
-//     process's boot has not yet taken the links of the running issues (the engine's awaitsBoot).
+//     request a run of the plan names, a link whose read is owed, or one refused as unserved or
+//     unreadable), or this process's boot has not yet taken the links of the running issues
+//     (the engine's awaitsBoot).
 //   - Entries, by Role: the highest entry the record holds for each role, over its runs of every
 //     generation and step and its phases rows (record.RoleEntryRun and record.PhaseRowsEntry, as the
 //     engine's enter reads them), which a generation's clear does not lower.

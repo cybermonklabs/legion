@@ -47,7 +47,7 @@ func TestALinkWhosePullRequestMergedInAnEarlierRunHoldsNoCloseOfTheNext(t *testi
 	root := stepRoot(t, pool, phase.Merging)
 	seedAt(t, pool, root, phase.Merging)
 	apply := applyFacts(t, pool, engine)
-	linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+	linkDeploy(t, pool, apply, root.Key, "", 2, "legion/"+root.Key)
 	mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
 	stillOpen(t, pool, root.Key, phase.Merging, "the merge of "+linkedPR+" with #42 open")
 
@@ -61,7 +61,7 @@ func TestALinkWhosePullRequestMergedInAnEarlierRunHoldsNoCloseOfTheNext(t *testi
 	seedAt(t, pool, next, phase.Merging)
 	if linkReadsQueuedSince(t, pool, root.Key, deployLink.Repo, deployLink.Number, before) > 0 {
 		mustSpend(t, "the new run's read of "+linkedPR, apply("reread-6990", linkRead(root.Key, deployLink.Repo, deployLink.Number,
-			record.PullRequestMerged, "fix/deploy")))
+			record.PullRequestMerged, "legion/"+root.Key)))
 	}
 
 	mustSpend(t, "the new run's merge of #42", apply("merged-42", ownMergedFact()))
@@ -100,10 +100,10 @@ func TestAMergeOfALinkedPullRequestBeforeItsFirstReadLandsIsNotLost(t *testing.T
 	before := newestOutboxID(t, pool)
 	apply("merged-6990", deployMerged)
 	mustSpend(t, "the read's answer, asked before the merge", apply("read-open", linkRead(root.Key, deployLink.Repo, deployLink.Number,
-		record.PullRequestOpen, "fix/deploy")))
+		record.PullRequestOpen, "legion/"+root.Key)))
 	if linkReadsQueuedSince(t, pool, root.Key, deployLink.Repo, deployLink.Number, before) > 0 {
 		mustSpend(t, "the read the merge asked for", apply("reread-6990", linkRead(root.Key, deployLink.Repo, deployLink.Number,
-			record.PullRequestMerged, "fix/deploy")))
+			record.PullRequestMerged, "legion/"+root.Key)))
 	}
 
 	mustSpend(t, "the merge of #42", apply("merged-42", ownMergedFact()))

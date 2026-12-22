@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -47,10 +46,10 @@ func clearsRead(t *testing.T, pool *pgxpool.Pool, read intake.PullRequestLinkRea
 // of those reads finds its pull request as GitHub shows it now, merged or closed. Two rows:
 //
 //   - a person's done on the member, whose own #43 (linked) and acme/deploy#6990 merged after its
-//     run began while acme/deploy#7000, still open, held its close: the reads record neither merge
+//     run began while acme/infra#7000, still open, held its close: the reads record neither merge
 //     again, and the done opens no check;
 //   - the member's own #43 merging after the re-admission, where acme/deploy#6990 merged and
-//     acme/deploy#7001 closed unmerged before it: the reads record neither again, and neither link,
+//     acme/infra#7001 closed unmerged before it: the reads record neither again, and neither link,
 //     read with nothing recorded, holds the close, so the member closes at #43's merge, whose check
 //     opens.
 //
@@ -65,16 +64,15 @@ func TestATreesReadmissionInItsLingerBringsBackNoClearedMerge(t *testing.T) {
 		root  = "LEGION-208"
 	)
 	own := intake.PullRequestLink{Repo: "sjawhar/legion", Number: 43}
-	holder := intake.PullRequestLink{Repo: deployLink.Repo, Number: 7000}
-	closed := intake.PullRequestLink{Repo: deployLink.Repo, Number: 7001}
+	holder := intake.PullRequestLink{Repo: "acme/infra", Number: 7000}
+	closed := intake.PullRequestLink{Repo: "acme/infra", Number: 7001}
 	// ownMerged is GitHub's merge of #43 at the head the record holds, the head its review approved:
 	// a merge at a head nobody reviewed waits at the merge for the review to pass again
 	// (TestAMergeThatFirstShowsNewWorkWaitsAtItsSavedRerun), which is no part of this test.
 	ownMerged := func(at time.Time) intake.PullRequestMerged {
 		return intake.PullRequestMerged{Repo: own.Repo, Number: own.Number, MergeSHA: "merge-43", HeadSHA: retroHead(own.Number), MergedAt: at}
 	}
-	// running is the rig with the member in merging, at 10 minutes, and its links, each read open
-	// on a branch of its own but the member's own #43, which the record holds already.
+	// Read the links on the run's branch except its own #43, which the record holds already.
 	running := func(t *testing.T, links ...intake.PullRequestLink) *retroRig {
 		t.Helper()
 		r := newRetroRig(t)
@@ -89,7 +87,7 @@ func TestATreesReadmissionInItsLingerBringsBackNoClearedMerge(t *testing.T) {
 				continue
 			}
 			mustSpend(t, "the read of "+prName(link.Repo, link.Number), r.apply(prName(link.Repo, link.Number), linkRead(child, link.Repo, link.Number,
-				record.PullRequestOpen, fmt.Sprintf("fix/%d", link.Number))))
+				record.PullRequestOpen, "legion/"+child)))
 		}
 		return r
 	}
@@ -137,7 +135,7 @@ func TestATreesReadmissionInItsLingerBringsBackNoClearedMerge(t *testing.T) {
 		merge := deployMerged
 		merge.MergedAt = mergedDeploy
 		mustSpend(t, "the merge of "+linkedPR, r.apply("merged-6990", merge))
-		stillOpen(t, r.pool, child, phase.Merging, "the merges of #43 and "+linkedPR+" while acme/deploy#7000 holds the close")
+		stillOpen(t, r.pool, child, phase.Merging, "the merges of #43 and "+linkedPR+" while acme/infra#7000 holds the close")
 
 		readmitted(t, r)
 		ownRead := linkRead(child, own.Repo, own.Number, record.PullRequestMerged, "legion/"+child)
@@ -161,19 +159,19 @@ func TestATreesReadmissionInItsLingerBringsBackNoClearedMerge(t *testing.T) {
 		merge.MergedAt = mergedDeploy
 		mustSpend(t, "the merge of "+linkedPR, r.apply("merged-6990", merge))
 		r.at(30 * time.Minute)
-		mustSpend(t, "the close of acme/deploy#7001", r.apply("closed-7001", intake.PullRequestClosed{Repo: closed.Repo, Number: closed.Number,
+		mustSpend(t, "the close of acme/infra#7001", r.apply("closed-7001", intake.PullRequestClosed{Repo: closed.Repo, Number: closed.Number,
 			HeadSHA: "head-7001", UpdatedAt: retroOpened.Add(30 * time.Minute)}))
-		stillOpen(t, r.pool, child, phase.Merging, "the merge of "+linkedPR+" and the close of acme/deploy#7001 with #43 open")
+		stillOpen(t, r.pool, child, phase.Merging, "the merge of "+linkedPR+" and the close of acme/infra#7001 with #43 open")
 
 		readmitted(t, r)
-		closedRead := linkRead(child, closed.Repo, closed.Number, record.PullRequestClosed, "fix/7001")
+		closedRead := linkRead(child, closed.Repo, closed.Number, record.PullRequestClosed, "legion/"+child)
 		closedRead.UpdatedAt = retroOpened.Add(30 * time.Minute)
 		cleared(t, r, mergedDeployRead(child, mergedDeploy, mergedDeploy.Add(time.Minute)), closedRead)
 
 		r.at(time.Hour)
 		mustSpend(t, "the merge of #43 after the re-admission", r.apply("merged-43", ownMerged(retroOpened.Add(time.Hour))))
 		if got := issueAt(t, r.pool, child); got != phase.Verifying {
-			t.Fatalf("after the merge of #43 in the run the re-admission left %s in, it stands in %s, want verifying: %s merged and acme/deploy#7001 closed before the re-admission, and their links, read with nothing recorded, hold nothing",
+			t.Fatalf("after the merge of #43 in the run the re-admission left %s in, it stands in %s, want verifying: %s merged and acme/infra#7001 closed before the re-admission, and their links, read with nothing recorded, hold nothing",
 				child, got, linkedPR)
 		}
 		readTheChecks(t, r.pool, r.apply, child)

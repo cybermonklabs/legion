@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    Legion reviews and merges a linked pull request only when it is on a branch a task of the issue's plan uses, even in another repository. A person's pull request on another branch does not hold the issue open. A link that Legion has not been able to read still holds the close until it can identify the branch.
+time: 2026-12-22T08:36:25Z
+custom:
+    Issue: INFRA-3570

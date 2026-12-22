@@ -95,7 +95,7 @@ func TestTheCheckOfALinkedMergeStartsItsFirstLookWhenTheIssueEndsWithoutItsOwnMe
 	child := stepChild(t, pool, "LEGION-209", phase.Reviewing, nil)
 	seedChildPR(t, pool, record.PullRequestOpen)
 	apply := applyFacts(t, pool, engine)
-	linkDeploy(t, pool, apply, child.Key, root.Key, 2, "fix/deploy")
+	linkDeploy(t, pool, apply, child.Key, root.Key, 2, "legion/"+child.Key)
 
 	mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
 	stillOpen(t, pool, child.Key, phase.Reviewing, "the merge of "+linkedPR)

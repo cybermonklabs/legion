@@ -223,10 +223,10 @@ func TestALinkedPullRequestsDecisionIsReadAndWritten(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing, nil)
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h4"})
-	r.seedPullRequest(record.PullRequest{Number: 43, Branch: "legion/LEGION-208-docs", State: record.PullRequestOpen, HeadSHA: "d1",
+	r.seedPullRequest(record.PullRequest{Repo: "acme/docs", Number: 43, Branch: claim.IssueBranch(issueKey), State: record.PullRequestOpen, HeadSHA: "d1",
 		ReviewDecision: &record.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "d1", Body: "fix the docs"}})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().ReplacePullRequestLinks(ctx, tx, issueKey, []record.PullRequestLink{{Repo: "sjawhar/legion", Number: 43}})
+		return record.NewStore().ReplacePullRequestLinks(ctx, tx, issueKey, []record.PullRequestLink{{Repo: "acme/docs", Number: 43}})
 	})
 	report := workflow.Event{Kind: workflow.EventReport, Report: workflow.Report{Key: "read", Role: "reviewer", Task: "default"}}
 	linked := r.load(report).Linked

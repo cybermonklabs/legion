@@ -43,7 +43,7 @@ func TestALinkThatHoldsTheCloseStartsTheMergerWhenTheLastStepPassesAfterTheOwnMe
 			}
 			if tc.linked {
 				r.seq++
-				linkDeploy(t, r.pool, r.apply, key, "", r.seq, "fix/deploy")
+				linkDeploy(t, r.pool, r.apply, key, "", r.seq, "legion/"+key)
 			}
 			mustSpend(t, "the merge of #42", r.apply("merged-42", ownMergedFact()))
 			issueStandsIn(t, r.pool, key, phase.Testing)

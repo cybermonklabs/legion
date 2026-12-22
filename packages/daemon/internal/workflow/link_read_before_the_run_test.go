@@ -165,7 +165,7 @@ func TestALinkReadOfAMergeMadeBeforeTheRunRecordsNothing(t *testing.T) {
 		}},
 		{name: "a kept open row", drive: func(t *testing.T, r *retroRig) {
 			link(t, r, deployLink)
-			mustSpend(t, "the read of "+linkedPR, r.apply("read-6990", linkRead(child, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy")))
+			mustSpend(t, "the read of "+linkedPR, r.apply("read-6990", linkRead(child, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "legion/"+child)))
 			r.at(time.Hour)
 			r.person(t, child, "done")
 			r.at(3 * time.Hour)
@@ -189,7 +189,7 @@ func TestALinkReadOfAMergeMadeBeforeTheRunRecordsNothing(t *testing.T) {
 		}},
 		{name: "a late close event of a kept open row", drive: func(t *testing.T, r *retroRig) {
 			link(t, r, deployLink)
-			mustSpend(t, "the read of "+linkedPR, r.apply("read-6990", linkRead(child, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy")))
+			mustSpend(t, "the read of "+linkedPR, r.apply("read-6990", linkRead(child, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "legion/"+child)))
 			r.at(time.Hour)
 			r.person(t, child, "done")
 			r.at(3 * time.Hour)

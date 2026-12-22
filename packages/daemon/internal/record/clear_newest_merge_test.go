@@ -39,9 +39,11 @@ func TestAClearKeepsTheNewestMergeOfTheSetAsTheSnapshot(t *testing.T) {
 	own := PullRequest{Issue: key, Repo: "Acme/Widgets", Number: 42, Branch: "legion/" + key, Base: "main", HeadSHA: "head-own",
 		MergeSHA: "merge-own", Failing: []string{}, State: PullRequestMerged, MergedAt: nine, HeadUpdatedAt: nine}
 	deploy := func(at time.Time) PullRequest {
-		return PullRequest{Issue: key, Repo: "acme/deploy", Number: 42, Branch: "fix/deploy", Base: "main", HeadSHA: "head-deploy",
+		return PullRequest{Issue: key, Repo: "acme/deploy", Number: 42, Branch: "legion/" + key, Base: "main", HeadSHA: "head-deploy",
 			MergeSHA: "merge-deploy", Failing: []string{}, State: PullRequestMerged, MergedAt: at, HeadUpdatedAt: at}
 	}
+	person := deploy(ten)
+	person.Branch = "fix/person"
 	mergeOf := func(pr PullRequest) Merge {
 		return Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: pr.MergeSHA, Base: pr.Base, Repo: pr.Repo, MergedAt: pr.MergedAt}
 	}
@@ -53,11 +55,14 @@ func TestAClearKeepsTheNewestMergeOfTheSetAsTheSnapshot(t *testing.T) {
 		snapshot *Merge
 		other    *PullRequest
 		linked   bool
+		noOwn    bool
 		want     Merge
 	}{
 		{name: "a linked merge made later than the task's own", other: new(deploy(ten)), linked: true, want: mergeOf(deploy(ten))},
 		{name: "a linked merge made at the moment of the task's own", other: new(deploy(nine)), linked: true, want: mergeOf(own)},
 		{name: "a later merge of a pull request the issue no longer links", other: new(deploy(ten)), want: mergeOf(own)},
+		{name: "a person's linked pull request merged later", other: &person, linked: true, want: mergeOf(own)},
+		{name: "the only merged row is a person's linked pull request", other: &person, linked: true, noOwn: true},
 		{name: "a snapshot of a later merge whose row is gone", snapshot: new(earlier(ten)), want: earlier(ten)},
 		{name: "control: a snapshot of an earlier merge whose row is gone", snapshot: new(earlier(eight)), want: mergeOf(own)},
 	} {
@@ -83,7 +88,9 @@ func TestAClearKeepsTheNewestMergeOfTheSetAsTheSnapshot(t *testing.T) {
 							t.Fatalf("seed the snapshot %+v = %t, %v; want it written", *tc.snapshot, written, err)
 						}
 					}
-					must(t, records.PutPullRequest(ctx, tx, own))
+					if !tc.noOwn {
+						must(t, records.PutPullRequest(ctx, tx, own))
+					}
 					if tc.other != nil {
 						must(t, records.PutPullRequest(ctx, tx, *tc.other))
 					}

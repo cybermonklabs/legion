@@ -30,6 +30,38 @@ func repoNumbers(prs []PullRequest) []string {
 	return named
 }
 
+func TestNamesBranch(t *testing.T) {
+	t.Parallel()
+	const key, taskBranch = "LEGION-208", "legion/LEGION-208.worker"
+	issue := Issue{Key: key, Repo: "acme/old-widgets", GitHubRepo: "acme/widgets"}
+	plan := &StoredPlan{Tasks: []PlanTask{{Task: "worker", Branch: taskBranch}}}
+	for _, tc := range []struct {
+		name, repo string
+		plan       *StoredPlan
+		branch     string
+		want       bool
+	}{
+		{name: "task branch in issue repository", repo: issue.GitHubRepo, plan: plan, branch: taskBranch, want: true},
+		{name: "task branch in second repository", repo: "acme/deploy", plan: plan, branch: taskBranch, want: true},
+		{name: "a person's branch", repo: "acme/deploy", plan: plan, branch: "fix/person"},
+		{name: "plan does not hold issue branch", repo: "acme/deploy", plan: plan, branch: claim.IssueBranch(key)},
+		{name: "no plan, issue branch", repo: "acme/deploy", branch: claim.IssueBranch(key), want: true},
+		{name: "no plan, task branch", repo: "acme/deploy", branch: taskBranch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := pullRequestRow{PullRequest: PullRequest{Repo: tc.repo, Branch: tc.branch}}
+			row.classify(issue, tc.plan)
+			if got := tc.plan.NamesBranch(issue, tc.branch); got != tc.want || row.Named != tc.want {
+				t.Fatalf("NamesBranch(%s) = %t, classified %s:%s as %t; want both %t", tc.branch, got, tc.repo, tc.branch, row.Named, tc.want)
+			}
+		})
+	}
+	issue.GitHubRepo = ""
+	if !plan.NamesBranch(issue, taskBranch) {
+		t.Fatal("the plan no longer names the task branch when the record has only its original repository name")
+	}
+}
+
 // The record keeps one row for each pull request of an issue, keyed by its repository and its
 // number (dispatch://INFRA-5910 D1), and the issue is a column of the row. LEGION-208's plan has
 // one task, a, which holds the issue's own branch, legion/LEGION-208, in the issue's repository,
@@ -155,7 +187,10 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 	// A link of acme/gadgets#41: the task reads leave it out, the issue's set holds it, and
 	// LeftPullRequests answers the unlinked acme/gadgets#46 alone.
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.ReplacePullRequestLinks(ctx, tx, planIssue, []PullRequestLink{{Repo: "Acme/Gadgets", Number: 41}}))
+		person := keyedPullRequest("acme/gadgets", 47, "main")
+		person.Branch = "fix/person"
+		must(t, records.PutPullRequest(ctx, tx, person))
+		must(t, records.ReplacePullRequestLinks(ctx, tx, planIssue, []PullRequestLink{{Repo: "Acme/Gadgets", Number: 41}, {Repo: person.Repo, Number: person.Number}}))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		linked, err := records.PullRequestByNumber(ctx, tx, gadgets.Repo, gadgets.Number)
@@ -163,7 +198,7 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 		unlinked, err := records.PullRequestByNumber(ctx, tx, gadgetsSecond.Repo, gadgetsSecond.Number)
 		must(t, err)
 		if !linked.Linked || unlinked.Linked {
-			t.Fatalf("acme/gadgets#41 linked = %t and #46 linked = %t, want the link read for #41 alone", linked.Linked, unlinked.Linked)
+			t.Fatalf("acme/gadgets#41 linked = %t and #46 linked = %t, want the link read for #41 but not #46", linked.Linked, unlinked.Linked)
 		}
 		tasks, err := records.TaskPullRequests(ctx, tx, planIssue)
 		must(t, err)

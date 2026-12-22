@@ -275,10 +275,11 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	}
 	// The set of pull requests, the merge and each task's own pull request of every shown issue, by
 	// issue key, from one read of their rows (record.Store.ProjectionPullRequests). The set is each
-	// pull request on the branch of its plan's task and each pull request it links, in any repository,
-	// which the issue serves under `pullRequests`. The merge is the own pull request of the task that
-	// merges, or of the issue where it has no plan rows: what the issue serves as its own pull
-	// request, open or merged, and the one pull request of the set whose decision is the reviewer's
+	// pull request on the branch of its plan's task and each pull request it links that a run of its
+	// plan names, in any repository, which the issue serves under `pullRequests`. The merge is the
+	// own pull request of the task that merges, or of the issue where it has no plan rows: what the
+	// issue serves as its own pull request, open or merged, and the one pull request of the set
+	// whose decision is the reviewer's
 	// row's (reviewerOn). Each task's own pull request is what that task's view serves (taskView): the
 	// one the latest run of the task's place names, an ended run's too, and, before the place has a
 	// run, the one the record ranks for the task.

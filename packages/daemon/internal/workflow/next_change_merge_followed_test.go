@@ -55,7 +55,7 @@ func TestANextChangeKeepsTheNewestMergeOfTheSetAsItsSnapshot(t *testing.T) {
 			rig := newWaitRig(t, "")
 			rig.seedRoot(phase.Merging, "retro")
 			rig.fact(linksOf(waitRoot, 2, "retro", deployLink))
-			rig.fact(linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy"))
+			rig.fact(linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "legion/"+waitRoot))
 			linked := deployMerged
 			linked.MergedAt = tc.linkedAt
 			rig.fact(linked)
@@ -111,7 +111,7 @@ func TestANextChangeFollowsTheMergeByRepositoryAndNumber(t *testing.T) {
 	link := func(rig *waitRig) {
 		rig.t.Helper()
 		rig.fact(linksOf(waitRoot, 2, "retro", deploy))
-		rig.fact(linkRead(waitRoot, deploy.Repo, deploy.Number, record.PullRequestOpen, "fix/deploy"))
+		rig.fact(linkRead(waitRoot, deploy.Repo, deploy.Number, record.PullRequestOpen, "legion/"+waitRoot))
 	}
 	// deployMerges is GitHub's merge of acme/deploy#42 at at.
 	deployMerges := func(rig *waitRig, at time.Time) {
@@ -122,7 +122,7 @@ func TestANextChangeFollowsTheMergeByRepositoryAndNumber(t *testing.T) {
 	// merged: it records nothing, and the link holds nothing of the change's close.
 	clearedRead := func(rig *waitRig, at time.Time) {
 		rig.t.Helper()
-		read := linkRead(waitRoot, deploy.Repo, deploy.Number, record.PullRequestMerged, "fix/deploy")
+		read := linkRead(waitRoot, deploy.Repo, deploy.Number, record.PullRequestMerged, "legion/"+waitRoot)
 		read.MergeSHA, read.MergedAt, read.Cleared = deployMerge, at, true
 		rig.fact(read)
 		if pr := storedPullRequest(rig.t, rig.pool, deploy.Repo, deploy.Number); pr != nil {

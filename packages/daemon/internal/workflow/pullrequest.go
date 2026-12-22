@@ -675,7 +675,7 @@ func (e *Engine) recordDraft(ctx context.Context, tx pgx.Tx, repo string, number
 
 // writeDraft writes GitHub's draft flag of the pull request number of repo, observed at at, and
 // says whether the change can move the review round of the pull request's task, s: the flag changed
-// on a linked pull request that is not the task's own, which the round holds draft or not. A merge
+// on a linked pull request a run of the plan names that is not the task's own. A merge
 // state GitHub reported while the pull request was a draft says only that it was one, so a pull
 // request marked ready keeps it as unread rather than letting a stuck round be told on an answer
 // GitHub no longer gives. The round then waits for a read of that pull request. A ready_for_review
@@ -710,7 +710,7 @@ func (e *Engine) writeDraft(ctx context.Context, tx pgx.Tx, repo string, number 
 		}
 		pr.MergeState = record.MergeStateUnread
 	}
-	if !pr.Linked {
+	if !pr.Linked || !pr.Named {
 		return pr, TaskScope{}, false, nil
 	}
 	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
@@ -961,6 +961,13 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	}
 	if err := e.tellBaseMerged(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
+	}
+	if pr.Linked && !pr.Named {
+		// The first read can resolve an unread link without adding a merge of the run.
+		if _, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, "its linked pull request is not on a branch the plan names"); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 	}
 	s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)
 	if err != nil {
@@ -1480,7 +1487,7 @@ func (e *Engine) tellBaseMerged(ctx context.Context, tx pgx.Tx, merged record.Pu
 // of the base's merge.
 func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stackedCheckPath, checksProduction bool) string {
 	join := claim.JoinedBranch(pr.Base) != pr.Base
-	if pr.Linked && issue.Phase != phase.Done {
+	if pr.Linked && pr.Named && issue.Phase != phase.Done {
 		reason := fmt.Sprintf("Pull request %s, which %s links, merged into `%s`. The merge of a linked pull request holds the issue's close no longer, so the close of %s is judged again.",
 			prName(pr.Repo, pr.Number), issue.Key, pr.Base, issue.Key)
 		if join {
@@ -1872,6 +1879,10 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	}
 	if repeated {
 		return intake.Result{}, nil
+	}
+	if pr.Linked && !pr.Named {
+		_, err := e.judgeMergeWait(ctx, tx, s.issue.Key, nil, "its linked pull request is not on a branch the plan names")
+		return intake.Result{}, err
 	}
 	issue := s.issue
 	others, held, err := e.openOthers(ctx, tx, issue, *pr)
@@ -2387,7 +2398,7 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 		if err != nil {
 			return nil, nil, "", err
 		}
-		if linked != nil && linked.Issue == key && linked.Linked {
+		if linked != nil && linked.Issue == key && linked.Linked && linked.Named {
 			pr = linked
 		}
 	}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -27,8 +28,6 @@ import (
 type linkedWalk struct {
 	*stepRecordsRig
 }
-
-const linkedBranch = "fix/deploy"
 
 // linkedNumber is the number of the pull request of the second repository, linkedDeploy, that the
 // walks of the rig link: a number no pull request of the issue's own repository holds.
@@ -44,7 +43,7 @@ func newLinkedWalk(t *testing.T) *linkedWalk {
 	natsURL := testnats.URL(t)
 	through := behindTheWebhookCheck(t, startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}))
 	walk := &linkedWalk{stepRecordsRig: newStepRecordsRigWith(t, newLiveProofWith(t, natsURL, false, true), through, 1)}
-	walk.github.openIn(linkedDeploy, linkedBranch, walk.linkedNumber())
+	walk.github.openIn(linkedDeploy, claim.IssueBranch(walk.key), walk.linkedNumber())
 	return walk
 }
 
@@ -130,7 +129,7 @@ func (w *linkedWalk) mergeOwn() {
 func (w *linkedWalk) mergeLinked() {
 	w.t.Helper()
 	w.github.merged(w.linkedNumber())
-	w.linkedMerged(w.linkedNumber(), linkedBranch, stepRecordsHead)
+	w.linkedMerged(w.linkedNumber(), claim.IssueBranch(w.key), stepRecordsHead)
 }
 
 // linkedMerged is Envoy relaying GitHub's merge of pull request number of the second repository,

@@ -50,7 +50,7 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 	t.Parallel()
 	nine := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
 	own42 := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: "head", MergedAt: nine}
-	own43 := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43", HeadSHA: "head-43", MergedAt: nine.Add(time.Hour)}
+	own43 := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, Base: "release", MergeSHA: "merge-43", HeadSHA: "head-43", MergedAt: nine.Add(time.Hour)}
 	linked := deployMerged
 	linked.MergedAt = nine.Add(2 * time.Hour)
 	for _, tc := range []struct {
@@ -75,9 +75,11 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 				links = append(links, intake.PullRequestLink{Repo: "sjawhar/legion", Number: 43})
 			}
 			mustSpend(t, "the links", apply("linked", linkEvent(t, pool, root.Key, "", 2, links...)))
-			mustSpend(t, "the read of "+linkedPR, apply("read-6990", linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy")))
+			mustSpend(t, "the read of "+linkedPR, apply("read-6990", linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "legion/"+root.Key)))
 			if len(tc.merges) > 1 {
-				mustSpend(t, "the read of sjawhar/legion#43", apply("read-43", linkRead(root.Key, "sjawhar/legion", 43, record.PullRequestOpen, "fix/other")))
+				read := linkRead(root.Key, own43.Repo, own43.Number, record.PullRequestOpen, "legion/"+root.Key)
+				read.Base = own43.Base
+				mustSpend(t, "the read of sjawhar/legion#43", apply("read-43", read))
 			}
 			for _, merged := range tc.merges {
 				mustSpend(t, prName(merged.Repo, merged.Number)+"'s merge", apply("merged-"+prName(merged.Repo, merged.Number), merged))
@@ -123,7 +125,7 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 		seedAt(t, pool, root, phase.Merging)
 		apply := applyFacts(t, pool, engine)
 		mustSpend(t, "the link of "+linkedPR, apply("linked", linkEvent(t, pool, root.Key, "", 2, deployLink)))
-		mustSpend(t, "the read of "+linkedPR, apply("read-6990", linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy")))
+		mustSpend(t, "the read of "+linkedPR, apply("read-6990", linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "legion/"+root.Key)))
 		mustSpend(t, "#42's merge", apply("merged-42", own42))
 		mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", linked))
 		closedDone(t, pool, root.Key, "the merge of "+linkedPR)
@@ -147,7 +149,7 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 		first.Phase, first.Status = phase.Merging, "in_progress"
 		seedAt(t, pool, first, phase.Merging)
 		mustSpend(t, "the link of acme/deploy#7001", apply("linked-7001", linkEvent(t, pool, root.Key, "", 3, deployLink, late)))
-		mustSpend(t, "the read of acme/deploy#7001", apply("read-7001", linkRead(root.Key, late.Repo, late.Number, record.PullRequestOpen, "fix/late")))
+		mustSpend(t, "the read of acme/deploy#7001", apply("read-7001", linkRead(root.Key, late.Repo, late.Number, record.PullRequestOpen, "legion/"+root.Key)))
 		mustSpend(t, "the merge of acme/deploy#7001", apply("merged-7001", lateMerged))
 		if pr := storedPullRequest(t, pool, late.Repo, late.Number); pr == nil || pr.State != record.PullRequestMerged || !pr.Linked {
 			t.Fatalf("premise: after its merge acme/deploy#7001 is %+v, want it merged and linked by %s", pr, root.Key)

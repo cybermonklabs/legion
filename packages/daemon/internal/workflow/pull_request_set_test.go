@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -55,8 +56,6 @@ func planRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	return seedTestingRoot(t, pool)
 }
 
-// The set of an issue's pull requests is the pull request of each of its tasks and each pull
-// request it links in Dispatch, in any repository, and no other (dispatch://INFRA-5910 D2, D3).
 func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 	t.Parallel()
 	const status = "in_progress"
@@ -89,23 +88,26 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 			apply := applyFacts(t, pool, stepEngine(nil))
 			if linked {
 				mustSpend(t, "the link of #45", apply("linked-45", linksOf(root.Key, 2, status, intake.PullRequestLink{Repo: "sjawhar/legion", Number: 45})))
-				assertSet(t, pool, root.Key, "linking #45", "sjawhar/legion#44", "sjawhar/legion#45")
+				assertSet(t, pool, root.Key, "linking a pull request on a branch no task holds", "sjawhar/legion#44")
 				return
 			}
 			assertSet(t, pool, root.Key, "unlinked PR on removed branch", "sjawhar/legion#44")
 		})
 	}
 
-	t.Run("a pull request of another repository the issue links is in the set whatever its branch", func(t *testing.T) {
+	t.Run("only the link on a task's branch is in the set", func(t *testing.T) {
 		pool := migratedPool(t)
 		root := planRoot(t, pool)
 		apply := applyFacts(t, pool, stepEngine(nil))
 		mustSpend(t, "the links", apply("linked", linksOf(root.Key, 2, status, deploy(6990), deploy(6991))))
 		mustSpend(t, "the read of #6990", apply("read-6990", linkRead(root.Key, "acme/deploy", 6990, record.PullRequestOpen, "fix/kept")))
 		mustSpend(t, "the read of #6991", apply("read-6991", linkRead(root.Key, "acme/deploy", 6991, record.PullRequestOpen, "legion/LEGION-208.a")))
-		assertSet(t, pool, root.Key, "the reads of the linked pull requests", "acme/deploy#6990", "acme/deploy#6991")
-		if pr := storedPullRequest(t, pool, "acme/deploy", 6991); pr == nil || !pr.Linked || pr.Task != "" {
-			t.Errorf("#6991 of acme/deploy is %+v, want it linked and no task's: a task's branch is of the issue's own repository", pr)
+		assertSet(t, pool, root.Key, "the reads of the linked pull requests", "acme/deploy#6991")
+		if pr := storedPullRequest(t, pool, "acme/deploy", 6990); pr == nil || !pr.Linked || pr.Named {
+			t.Errorf("#6990 of acme/deploy is %+v, want it linked but not named by the plan", pr)
+		}
+		if pr := storedPullRequest(t, pool, "acme/deploy", 6991); pr == nil || !pr.Linked || !pr.Named || pr.Task != "" {
+			t.Errorf("#6991 of acme/deploy is %+v, want it linked and named by the plan, but no task's own pull request", pr)
 		}
 	})
 
@@ -148,7 +150,7 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 		apply := applyFacts(t, pool, stepEngine(nil))
 		legacy := intake.PullRequestLink{Repo: "acme/deploy-legacy", Number: 7001}
 		mustSpend(t, "the link of acme/deploy-legacy#7001", apply("linked-7001", linksOf(root.Key, 2, status, legacy)))
-		read := linkRead(root.Key, legacy.Repo, legacy.Number, record.PullRequestOpen, "fix/renamed")
+		read := linkRead(root.Key, legacy.Repo, legacy.Number, record.PullRequestOpen, claim.IssueBranch(root.Key))
 		read.HeadRepo, read.BaseRepo = "acme/deploy", "acme/deploy"
 		mustSpend(t, "the read of #7001", apply("read-7001", read))
 		if links := storedLinks(t, pool, root.Key); len(links) != 1 || links[0].Refused != "" {
@@ -167,7 +169,7 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 		legacy := intake.PullRequestLink{Repo: "acme/deploy-legacy", Number: 7001}
 		mustSpend(t, "the link of acme/deploy-legacy#7001", apply("linked-7001", linksOf(root.Key, 2, status, legacy)))
 		read := func(state record.PullRequestState, minutes int) intake.PullRequestLinkReadDone {
-			read := linkRead(root.Key, legacy.Repo, legacy.Number, state, "fix/renamed")
+			read := linkRead(root.Key, legacy.Repo, legacy.Number, state, claim.IssueBranch(root.Key))
 			read.HeadRepo, read.BaseRepo, read.UpdatedAt = "acme/deploy", "acme/deploy", linkedAt.Add(time.Duration(minutes)*time.Minute)
 			return read
 		}
@@ -190,7 +192,7 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 		apply := applyFacts(t, pool, engine)
 		own := intake.PullRequestLink{Repo: "cybermonklabs/legion", Number: 61}
 		mustSpend(t, "the link of cybermonklabs/legion#61", apply("linked-61", linksOf(root.Key, 2, status, own)))
-		mustSpend(t, "the read of #61", apply("read-61", linkRead(root.Key, own.Repo, own.Number, record.PullRequestOpen, "fix/own-link")))
+		mustSpend(t, "the read of #61", apply("read-61", linkRead(root.Key, own.Repo, own.Number, record.PullRequestOpen, claim.IssueBranch(root.Key))))
 		assertSet(t, pool, root.Key, "the read of a link of the issue's own repository under the pair's other name", "sjawhar/legion#61")
 		var holds []heldLink
 		seedRecord(t, pool, func(tx pgx.Tx) (err error) {
@@ -234,7 +236,7 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 		seedTreeLifecycle(t, pool, "LEGION-208")
 		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 		mustSpend(t, "the link of #6990", apply("linked-6990", linksOf("LEGION-208", 2, PhaseStatus(phase.Retro), deploy(6990))))
-		mustSpend(t, "the read of #6990", apply("read-6990", linkRead("LEGION-208", "acme/deploy", 6990, record.PullRequestOpen, "fix/kept")))
+		mustSpend(t, "the read of #6990", apply("read-6990", linkRead("LEGION-208", "acme/deploy", 6990, record.PullRequestOpen, claim.IssueBranch("LEGION-208"))))
 		assertSet(t, pool, "LEGION-208", "a link in the retro", "acme/deploy#6990")
 		if got := storedIssue(t, pool, "LEGION-208"); got.Phase != phase.Retro {
 			t.Errorf("after the link %s stands in %s, want retro: a link moves no phase", got.Key, got.Phase)
@@ -247,7 +249,7 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 			root := seedTestingRoot(t, pool)
 			apply := applyFacts(t, pool, stepEngine(nil))
 			mustSpend(t, "the link of #6990", apply("linked-6990", linksOf(root.Key, 2, status, deploy(6990))))
-			mustSpend(t, "the read of #6990", apply("read-6990", linkRead(root.Key, "acme/deploy", 6990, state, "fix/kept")))
+			mustSpend(t, "the read of #6990", apply("read-6990", linkRead(root.Key, "acme/deploy", 6990, state, claim.IssueBranch(root.Key))))
 			assertSet(t, pool, root.Key, "the read of #6990", "acme/deploy#6990")
 			mustSpend(t, "the removal of the link", apply("unlinked", linksOf(root.Key, 3, status)))
 			assertSet(t, pool, root.Key, "the removal of its link")
@@ -280,7 +282,7 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 		holder := stepRoot(t, pool, phase.Merging)
 		seedAt(t, pool, holder, phase.Merging)
 		apply := applyFacts(t, pool, noCheckEngine())
-		linkDeploy(t, pool, apply, holder.Key, "", 2, "fix/deploy")
+		linkDeploy(t, pool, apply, holder.Key, "", 2, claim.IssueBranch(holder.Key))
 		mustSpend(t, "the merge of #42", apply("merged-42", ownMergedFact()))
 		stillOpen(t, pool, holder.Key, phase.Merging, "the merge of #42")
 		taker := record.Issue{Key: "LEGION-207", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-207",
@@ -312,7 +314,7 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 		}
 	}
 	takerRead := func(taker record.Issue) intake.PullRequestLinkReadDone {
-		return linkRead(taker.Key, "acme/deploy", 6990, record.PullRequestOpen, "fix/deploy")
+		return linkRead(taker.Key, "acme/deploy", 6990, record.PullRequestOpen, claim.IssueBranch(taker.Key))
 	}
 
 	for _, takerFirst := range []bool{false, true} {
@@ -354,7 +356,7 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 		root := seedTestingRoot(t, pool)
 		apply := applyFacts(t, pool, stepEngine(nil))
 		mustSpend(t, "the link of #6990", apply("linked-6990", linksOf(root.Key, 2, status, deploy(6990))))
-		mustSpend(t, "the read of #6990", apply("read-6990", linkRead(root.Key, "acme/deploy", 6990, record.PullRequestOpen, "fix/kept")))
+		mustSpend(t, "the read of #6990", apply("read-6990", linkRead(root.Key, "acme/deploy", 6990, record.PullRequestOpen, claim.IssueBranch(root.Key))))
 		unknown := linksOf(root.Key, 3, status)
 		unknown.Links, unknown.LinksKnown = nil, false
 		mustSpend(t, "an event that names no links", apply("links-unknown", unknown))
