@@ -129,6 +129,7 @@ and no read of `head-t`. -/
 def tTask : Task :=
   { (default : Task) with
     id := "t", line := [testStep], «at» := 1, state := TaskPassed, needs := ["a"], passedHead := "head-t",
+    attestationTargets := some ["a"],
     joinedHead := "head-t", joinedInputs := [{ key := "a", head := "head-a" }] }
 
 /-- `t`'s tester's run at place 1, the run its read names. -/

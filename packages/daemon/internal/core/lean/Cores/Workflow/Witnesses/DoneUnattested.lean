@@ -53,7 +53,8 @@ def tTask : Task :=
 /-- `q` needs `t` and waits for its attestation at its one step. -/
 def qTask (line : List LineStep) : Task :=
   { (default : Task) with
-    id := "q", line, «at» := 1, state := TaskRunning, needs := ["t"], wait := WaitAttestation }
+    id := "q", line, «at» := 1, state := TaskRunning, needs := ["t"], attestationTargets := some ["t"],
+    wait := WaitAttestation }
 
 def issueWith (tasks : List Task) : State :=
   { (default : State) with
