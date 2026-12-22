@@ -42,20 +42,42 @@ func GithubCICopySubject(owner, repo, event, token string) string {
 	return GithubSubject(owner, repo, GithubCIKind+"."+SanitizeSubjectSegment(event)+"."+SanitizeSubjectSegment(token))
 }
 
-// IsGithubCIKindSubject reports whether subject is under the CI kind on GitHub's lane,
-// notifications.github.<owner>.<repo>.ci.>, a copy or any other CI subject. The subject index asks
-// it of every subject it matches, so it allocates nothing.
+// githubKindsNamedOnly are the kinds of GitHub's lane a subscriber gets only by naming them: the CI
+// kind (GithubCIKind), whose copies carry each CI delivery's body whole, the busiest subjects of the
+// lane, and the Event Streams events (GithubEventStreamsKind), which a reader that does not decode them
+// would take and give up. A topic or filter of the lane takes their subjects only by naming the kind
+// in the kind's place: one with a `*` there or a `>` at or before it takes none of them
+// (GithubSessionTopics, GithubFiltersWithoutNamedOnly, IsGithubNamedOnlySubject).
+var githubKindsNamedOnly = []string{GithubCIKind, GithubEventStreamsKind}
+
+// GithubKindNamedOnly reports whether kind, a kind token of GitHub's lane, is one a subscriber gets
+// only by naming it (githubKindsNamedOnly).
+func GithubKindNamedOnly(kind string) bool {
+	return slices.Contains(githubKindsNamedOnly, kind)
+}
+
+// IsGithubCIKindSubject identifies bodies that use the raw CI representation at the edge.
 func IsGithubCIKindSubject(subject string) bool {
 	kind, more, ok := githubKindToken(subject)
 	return ok && more && kind == GithubCIKind
 }
 
-// NamesGithubCI reports whether topic, a session's topic, names the CI kind literally:
-// notifications.github.<owner>.<repo>.ci, with any tokens after it. A topic that reaches the
-// kind only through a wildcard at or before the kind token does not (GithubTopicWithoutCI).
-func NamesGithubCI(topic string) bool {
+// IsGithubNamedOnlySubject reports whether subject is under a kind of GitHub's lane a subscriber
+// gets only by naming it, notifications.github.<owner>.<repo>.ci.> or …stream.>: any subject under
+// the kind, a CI delivery's copy or another. The subject index asks it of every subject it matches,
+// so it allocates nothing.
+func IsGithubNamedOnlySubject(subject string) bool {
+	kind, more, ok := githubKindToken(subject)
+	return ok && more && GithubKindNamedOnly(kind)
+}
+
+// NamesGithubNamedOnlyKind reports whether topic, a session's topic, names a kind a subscriber
+// gets only by naming it, literally: notifications.github.<owner>.<repo>.ci or …stream, with any
+// tokens after it. A topic that reaches such a subject only through a wildcard at or before the
+// kind token does not (GithubSessionTopics).
+func NamesGithubNamedOnlyKind(topic string) bool {
 	kind, _, ok := githubKindToken(topic)
-	return ok && kind == GithubCIKind
+	return ok && GithubKindNamedOnly(kind)
 }
 
 // githubKindToken is the kind token, the fifth, of subject on GitHub's lane, whether a token
@@ -75,15 +97,9 @@ func githubKindToken(subject string) (kind string, more, ok bool) {
 	return kind, more, true
 }
 
-// GithubTopicWithoutCI is topic, a session's topic, as the filters that follow it but the CI kind
-// (GithubCIKind): a topic of GitHub's lane whose kind token, the fifth, is `*` becomes one topic
-// for each kind of GithubTopicKinds but GithubCIKind, the kind in that token's place, and one whose
-// kind token is covered by a `>` at or before it becomes, for each such kind, the kind and the kind
-// followed by `.>` (GithubFiltersWithoutCI), so every token after the kind is followed. A `>`
-// before the kind leaves `*` for each token up to it, since every GitHub subject names an owner and
-// a repository. Every other topic, one that names a kind, ci among them, and one outside GitHub's
-// lane, is itself. A session follows the CI kind, its copies among it, only by naming the kind.
-func GithubTopicWithoutCI(topic string) []string {
+// GithubSessionTopics expands repository and kind wildcards without including kinds that
+// sessions must name explicitly. A topic that names a kind keeps its spelling.
+func GithubSessionTopics(topic string) []string {
 	filters := githubWildcardFilters(topic, false)
 	if len(filters) == 0 {
 		return []string{topic}
@@ -91,13 +107,13 @@ func GithubTopicWithoutCI(topic string) []string {
 	return filters
 }
 
-// GithubCIOnlyFromWildcard is the CI part removed when a GitHub wildcard becomes per-kind
-// filters. Explicit follows have no such part.
-func GithubCIOnlyFromWildcard(topic string) []string {
+// GithubNamedOnlyFromWildcard returns the named-only parts removed from a wildcard.
+// The session consumer uses them to count messages it passes over when narrowing.
+func GithubNamedOnlyFromWildcard(topic string) []string {
 	return githubWildcardFilters(topic, true)
 }
 
-func githubWildcardFilters(topic string, ciOnly bool) []string {
+func githubWildcardFilters(topic string, namedOnly bool) []string {
 	if !strings.HasPrefix(topic, GithubTopicPrefix) {
 		return nil
 	}
@@ -109,22 +125,30 @@ func githubWildcardFilters(topic string, ciOnly bool) []string {
 			prefix = append(prefix, "*")
 		}
 		base := strings.Join(prefix, ".")
-		if ciOnly {
-			ci := base + "." + GithubCIKind
-			return []string{ci, ci + ".>"}
+		if namedOnly {
+			filters := make([]string, 0, 2*len(githubKindsNamedOnly))
+			for _, kind := range githubKindsNamedOnly {
+				filter := base + "." + kind
+				filters = append(filters, filter, filter+".>")
+			}
+			return filters
 		}
-		return GithubFiltersWithoutCI(base)
+		return GithubFiltersWithoutNamedOnly(base)
 	}
 	if len(tokens) < 5 || tokens[4] != "*" {
 		return nil
 	}
-	if ciOnly {
-		tokens[4] = GithubCIKind
-		return []string{strings.Join(tokens, ".")}
+	if namedOnly {
+		filters := make([]string, 0, len(githubKindsNamedOnly))
+		for _, kind := range githubKindsNamedOnly {
+			tokens[4] = kind
+			filters = append(filters, strings.Join(tokens, "."))
+		}
+		return filters
 	}
 	expanded := make([]string, 0, len(GithubTopicKinds))
 	for _, kind := range GithubTopicKinds {
-		if kind != GithubCIKind {
+		if !GithubKindNamedOnly(kind) {
 			tokens[4] = kind
 			expanded = append(expanded, strings.Join(tokens, "."))
 		}
