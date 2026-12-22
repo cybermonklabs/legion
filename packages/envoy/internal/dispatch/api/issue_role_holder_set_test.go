@@ -38,7 +38,7 @@ func readRoleHolderSessionSet(t *testing.T, handler http.Handler, issueKey strin
 // The set answers both, ordered by role then session. The /api/v1
 // set answers the fold, one session per role — the holder whose claim works the step — with no
 // claim, as the release before answered it, and a session that holds a role by either claim reads
-// its role (heldRole, the P0 check's read).
+// its role (readIssueActorRole).
 func TestV2RoleHolderSessionSetCarriesClaimAndWorksStep(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
