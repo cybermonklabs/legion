@@ -41,70 +41,85 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 	out := goingplan.Undo{Run: id, Lines: []goingplan.UndoLine{}}
 	pool := s.deps.Store.Pool
 	login := model.CanonicalLogin(person.ID)
-	if _, err := goingrun.Read(ctx, pool, id, login); err != nil {
-		return out, err
-	}
-	guard, err := s.serializeGoingWrites(ctx, id)
-	if err != nil {
-		return out, err
-	}
-	defer guard.Rollback(ctx)
-	run, err := goingrun.Read(ctx, guard, id, login)
+	run, err := goingrun.Read(ctx, pool, id, login)
 	if err != nil {
 		return out, err
 	}
 	if !goingrun.Ended(run.State) {
 		return out, errorf(apicode.GoingRunNotEnded, "finish or stop the run before reversing it")
 	}
-	landings, err := goingplan.Landings(ctx, guard, id)
+	landings, err := goingplan.Landings(ctx, pool, id)
 	if err != nil {
 		return out, err
 	}
+	var items []string
 	for i := len(landings) - 1; i >= 0; i-- {
 		l := landings[i]
 		if l.Effect == nil {
 			continue
 		}
-		line, visible, err := s.undoGoingEffect(ctx, guard, id, person, signIn, l)
+		line, visible, err := s.undoGoingEffect(ctx, id, person, signIn, l)
 		if err != nil {
 			return out, err
 		}
 		if visible {
 			out.Lines = append(out.Lines, line)
+			items = append(items, l.Effect.Item)
 		}
 	}
 	if err := s.confirmGoingSignIn(ctx, signIn); err != nil {
 		return out, err
 	}
+	if len(items) != 0 {
+		// A later row may have blocked while access to an earlier row changed.
+		reader, err := s.goingPlanReader(ctx, pool, person)
+		if err != nil {
+			return out, err
+		}
+		visible, err := reader.visibleIssues(ctx, items)
+		if err != nil {
+			return out, err
+		}
+		lines := out.Lines[:0]
+		for i, line := range out.Lines {
+			if visible[items[i]] {
+				lines = append(lines, line)
+			}
+		}
+		out.Lines = lines
+	}
 	return out, nil
 }
 
-func (s *server) undoGoingEffect(ctx context.Context, q queryer, id string, person model.Actor, signIn goingGrant, l goingplan.Landing) (goingplan.UndoLine, bool, error) {
+func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Actor, signIn goingGrant, l goingplan.Landing) (goingplan.UndoLine, bool, error) {
 	line := goingplan.UndoLine{Plan: l.Plan, Row: l.Row, Fields: []goingplan.UndoField{}}
-	login := model.CanonicalLogin(person.ID)
-	keep := func(ctx context.Context, tx pgx.Tx, _ *goingplan.Effect, _ int) error {
-		state, _, err := goingrun.LockOwned(ctx, tx, id, login)
-		if err != nil {
-			return err
-		}
-		if !goingrun.Ended(state) {
-			return errorf(apicode.GoingRunNotEnded, "the run has not ended")
-		}
-		if err := s.confirmGoingSignIn(ctx, signIn); err != nil {
-			return err
-		}
-		current, err := s.goingPlanReader(ctx, tx, person)
-		if err != nil {
-			return err
-		}
-		if err := goingEffectVisible(ctx, current, l.Effect); err != nil {
-			return err
-		}
-		return goingplan.KeepReversal(ctx, tx, id, l, line)
+	pool := s.deps.Store.Pool
+	receipt := func(ctx context.Context, q queryer) (*goingplan.UndoLine, error) {
+		var saved *goingplan.UndoLine
+		err := q.QueryRow(ctx, `select reversal from going_plan_landings where run_id = $1::uuid and plan = $2 and row = $3`,
+			id, l.Plan, l.Row).Scan(&saved)
+		return saved, err
 	}
+	// Each caller walks the same newest-first order, and cannot pass a row
+	// until its receipt commits or the row is hidden. Take the run's existing
+	// write lock on the canonical transaction, not on a second connection.
+	prepare := func(ctx context.Context, tx pgx.Tx) error {
+		if err := lockGoingWrites(ctx, tx, id); err != nil {
+			return err
+		}
+		saved, err := receipt(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if saved != nil {
+			return errIssueChanged()
+		}
+		return nil
+	}
+	login := model.CanonicalLogin(person.ID)
 	for range 2 {
 		line.Fields = line.Fields[:0]
-		reader, err := s.goingPlanReader(ctx, q, person)
+		reader, err := s.goingPlanReader(ctx, pool, person)
 		if err != nil {
 			return line, false, err
 		}
@@ -118,36 +133,111 @@ func (s *server) undoGoingEffect(ctx context.Context, q queryer, id string, pers
 		if l.Reversal != nil {
 			return *l.Reversal, true, nil
 		}
-		call, mutation, err := s.prepareGoingUndo(ctx, reader, id, l.Effect, &line)
+		var targets []string
+		call, mutation, err := s.prepareGoingUndo(ctx, reader, id, l.Effect, &line, &targets)
 		if err != nil {
 			return line, false, err
 		}
+		mutation.beforeIssue = prepare
+		mutation.keep = func(ctx context.Context, tx pgx.Tx, _ *goingplan.Effect, _ int) error {
+			state, _, err := goingrun.LockOwned(ctx, tx, id, login)
+			if err != nil {
+				return err
+			}
+			if !goingrun.Ended(state) {
+				return errorf(apicode.GoingRunNotEnded, "the run has not ended")
+			}
+			if err := goingplan.KeepReversal(ctx, tx, id, l, line); err != nil {
+				return err
+			}
+			// The owner lock, the canonical write and the receipt write can
+			// wait. Recheck authority before committing any of them.
+			if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
+				return err
+			}
+			current, err := s.goingPlanReader(ctx, tx, person)
+			if err != nil {
+				return err
+			}
+			if err := goingEffectVisible(ctx, current, l.Effect); err != nil {
+				return errorf(apicode.GoingPlanChanged, "the reversal target is no longer available")
+			}
+			if len(targets) != 0 {
+				visible, err := current.visibleIssues(ctx, targets)
+				if err != nil {
+					return err
+				}
+				for _, target := range targets {
+					if !visible[target] {
+						return errorf(apicode.GoingPlanChanged, "a reversal link is no longer available")
+					}
+				}
+			}
+			return nil
+		}
+		var refused error
 		if call.Method == "" {
-			tx, err := s.begin(ctx)
+			err := s.keepUnchangedGoingUndo(ctx, mutation)
+			if err == nil {
+				return line, true, nil
+			}
+			var apiRefusal *apiError
+			if !errors.As(err, &apiRefusal) || apiRefusal.code != apicode.IssueChanged {
+				refused = err
+			}
+		} else {
+			answer := s.serveGoingWrite(ctx, goingBarCaller(person, true, id), call, mutation)
+			if goingAnswerCode(answer) != apicode.IssueChanged.Name() {
+				refused = errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
+			}
+		}
+		l.Reversal, err = receipt(ctx, pool)
+		if err != nil {
+			return line, false, err
+		}
+		if l.Reversal != nil {
+			return *l.Reversal, true, nil
+		}
+		if refused != nil {
+			current, err := s.goingPlanReader(ctx, pool, person)
 			if err != nil {
 				return line, false, err
 			}
-			defer tx.Rollback(ctx)
-			if err := keep(ctx, tx, nil, 0); err != nil {
+			if err := goingEffectVisible(ctx, current, l.Effect); err != nil {
+				if errors.As(err, &hidden) {
+					return line, false, nil
+				}
 				return line, false, err
 			}
-			return line, true, tx.Commit(ctx)
-		}
-		mutation.keep = keep
-		answer := s.serveGoingWrite(ctx, goingBarCaller(person, true, id), call, mutation)
-		var reversal *goingplan.UndoLine
-		err = q.QueryRow(ctx, `select reversal from going_plan_landings where run_id = $1::uuid and plan = $2 and row = $3`, id, l.Plan, l.Row).Scan(&reversal)
-		if err != nil {
-			return line, false, err
-		}
-		if reversal != nil {
-			return *reversal, true, nil
-		}
-		if goingAnswerCode(answer) != apicode.IssueChanged.Name() {
-			return line, false, errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
+			return line, false, refused
 		}
 	}
 	return line, false, errorf(apicode.GoingPlanChanged, "the item changed during reversal; try again")
+}
+
+func (s *server) keepUnchangedGoingUndo(ctx context.Context, mutation *goingRouteMutation) error {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
+		return err
+	}
+	if err := lockPatchOwners(ctx, tx, mutation.item); err != nil {
+		return err
+	}
+	issue, err := s.loadIssue(ctx, tx, mutation.item)
+	if err != nil {
+		return err
+	}
+	if err := mutation.checkIssue(issue); err != nil {
+		return err
+	}
+	if err := mutation.keep(ctx, tx, nil, 0); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func goingEffectVisible(ctx context.Context, reader *planBackend, effect *goingplan.Effect) error {
@@ -155,7 +245,7 @@ func goingEffectVisible(ctx context.Context, reader *planBackend, effect *goingp
 	return err
 }
 
-func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run string, effect *goingplan.Effect, line *goingplan.UndoLine) (goingplan.Call, *goingRouteMutation, error) {
+func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run string, effect *goingplan.Effect, line *goingplan.UndoLine, targets *[]string) (goingplan.Call, *goingRouteMutation, error) {
 	m := &goingRouteMutation{item: effect.Item, fields: effect.Fields}
 	issue, err := reader.issue(ctx, effect.Item)
 	if err != nil {
@@ -205,7 +295,8 @@ func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run 
 				return goingplan.Call{}, nil, err
 			}
 			add, remove := goingSetDifference(before, after), goingSetDifference(after, before)
-			allowed, err := reader.visibleIssues(ctx, append(slices.Clone(add), remove...))
+			links := append(slices.Clone(add), remove...)
+			allowed, err := reader.visibleIssues(ctx, links)
 			if err != nil {
 				return goingplan.Call{}, nil, err
 			}
@@ -213,6 +304,7 @@ func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run 
 				line.Fields = append(line.Fields, keptGoingField(field, nil))
 				continue
 			}
+			*targets = append(*targets, links...)
 			body["needs_add"], body["needs_remove"] = goingValue(add), goingValue(remove)
 		case field == "parent" && string(value) != "null":
 			var parent string
@@ -227,6 +319,7 @@ func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run 
 				line.Fields = append(line.Fields, keptGoingField(field, nil))
 				continue
 			}
+			*targets = append(*targets, parent)
 			body[field] = value
 		case field == "rank":
 			var rank string
@@ -243,7 +336,7 @@ func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run 
 		line.Fields = append(line.Fields, undoneGoingField(field))
 	}
 	if len(body) == 0 && m.rank == nil {
-		return goingplan.Call{}, nil, nil
+		return goingplan.Call{}, m, nil
 	}
 	return goingplan.Call{Method: http.MethodPatch, Path: path, Body: goingValue(body)}, m, nil
 }

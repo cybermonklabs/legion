@@ -464,6 +464,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
+		return issueWriteResult{}, err
+	}
 	if call.outageEnd != nil {
 		replayed, err := call.outageEnd.prepare(ctx, tx, key)
 		if err != nil {

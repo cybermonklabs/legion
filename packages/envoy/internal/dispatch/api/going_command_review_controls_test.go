@@ -456,3 +456,52 @@ func TestConcurrentSignedCookieCommandUndoRecordsOneEffect(t *testing.T) {
 		t.Fatalf("want one original edit and one reversal, got %d command edits (%v)", edits, err)
 	}
 }
+
+func TestSignedCookieCommandUndoRechecksAfterTheIssueLock(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
+	path, client := w.propose(t, "Publish the chart title", e4Rename(t, issue, "Published chart"))
+	plan := w.readPlan(t, path)
+	requireCommandStatus(t, "approve the setup row", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	applyCommandRows(t, client, plan.Run, []int{0})
+	e4IssueTitle(t, w.alice, issue, "", "Published chart")
+	before := w.issues(t)
+
+	ctx := t.Context()
+	holder, err := w.db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue)); err != nil {
+		t.Fatal(err)
+	}
+	responses := make(chan *httptest.ResponseRecorder, 1)
+	go func() { responses <- reverseCommand(w.alice, path) }()
+	testwait.Until(t, "reversal to queue behind the issue lock", func() (int, bool) {
+		select {
+		case early := <-responses:
+			t.Fatalf("reversal answered before reaching its lock: HTTP %d %s", early.Code, early.Body)
+		default:
+		}
+		waiting, err := storetest.LockWaiters(ctx, holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting == 1
+	})
+	if tag, err := holder.Exec(ctx, `update user_sessions set generation = generation + 1 where login = $1`, commandWitnessAlice); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("revoke the caller's signed session: %s (%v)", tag, err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireCommandStatus(t, "Undo after its sign-in ended", awaitResponse(t, responses), http.StatusConflict)
+	w.unchanged(t, before)
+	var saved bool
+	if err := w.db.Pool.QueryRow(ctx, `select reversal is not null from going_plan_landings
+		where run_id = $1::uuid and plan = $2 and row = 0`, plan.Run, plan.Number).Scan(&saved); err != nil || saved {
+		t.Fatalf("refused reversal left a receipt: saved=%t (%v)", saved, err)
+	}
+}

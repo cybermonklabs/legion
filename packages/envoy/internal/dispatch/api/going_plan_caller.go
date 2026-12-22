@@ -25,11 +25,16 @@ func (s *server) serializeGoingWrites(ctx context.Context, id string) (pgx.Tx, e
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`, id); err != nil {
+	if err := lockGoingWrites(ctx, tx, id); err != nil {
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}
 	return tx, nil
+}
+
+func lockGoingWrites(ctx context.Context, tx pgx.Tx, id string) error {
+	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`, id)
+	return err
 }
 
 var goingWriteTools, goingWriteRoutes = func() (map[string]bool, map[[2]string]bool) {

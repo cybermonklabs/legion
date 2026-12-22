@@ -16,18 +16,27 @@ type goingMutationKey struct{}
 // Only serveGoingWrite sets this context. The ordinary route still authenticates
 // the caller, takes its usual target locks and runs all its permission checks.
 type goingRouteMutation struct {
-	item      string
-	fields    []string
-	sequence  *int
-	session   string
-	following *bool
-	rank      *string
-	keep      func(context.Context, pgx.Tx, *goingplan.Effect, int) error
+	item        string
+	fields      []string
+	sequence    *int
+	session     string
+	following   *bool
+	rank        *string
+	beforeIssue func(context.Context, pgx.Tx) error
+	keep        func(context.Context, pgx.Tx, *goingplan.Effect, int) error
 }
 
 func goingMutation(ctx context.Context) *goingRouteMutation {
 	m, _ := ctx.Value(goingMutationKey{}).(*goingRouteMutation)
 	return m
+}
+
+// Take any command lock before the ordinary issue write takes its owner locks.
+func (m *goingRouteMutation) prepareIssueWrite(ctx context.Context, tx pgx.Tx) error {
+	if m == nil || m.beforeIssue == nil {
+		return nil
+	}
+	return m.beforeIssue(ctx, tx)
 }
 
 func (m *goingRouteMutation) checkIssue(issue model.Issue) error {
