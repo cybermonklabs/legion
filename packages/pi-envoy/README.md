@@ -396,18 +396,20 @@ streams, moves to that place once the journal holds it.
 ## A `task` subagent
 
 A `task` subagent runs its own instance of this extension inside its parent's process.
-It can use `envoy_subscribe`, `envoy_unsubscribe` and `envoy_list` for its own topic subscriptions.
+When it runs on the main thread, it can use `envoy_subscribe`, `envoy_unsubscribe` and `envoy_list` for its own topic subscriptions.
 The parent's listener registration carries those topics, but a matching event reaches the
 subagent's conversation, not the parent's unless the parent also follows it.
 The subagent's subscriptions end when its session shuts down.
 
 On a listener with direct subagent support, `envoy_whoami` and `envoy_send` register the subagent's private address on the parent's relay.
+The host roster or transcript ancestry identifies the parent, including after it switches sessions.
+Worker threads ask the main thread to register the address and pass replies to them.
 The reply hint names the subagent, and direct replies do not appear in the parent's `envoy_inbox`.
 The parent can revive a parked subagent to deliver a reply.
 When the listener confirms it does not support direct subagent addresses, the tools continue to use the parent's address.
 If a listener supports direct addresses but cannot register the child, the tools return an error instead of using the parent's address.
 
-`envoy_publish` still uses the parent's session as the source when it can find the parent.
+`envoy_publish` uses the parent's session as the source when it can find the parent.
 The listener forwards a role message to no holder that is the message's own source, so a
 subagent's `envoy_publish` to a role its parent holds reaches no session.
 The subagent reaches its parent with a `write` to the parent's `agent://` address.

@@ -12,7 +12,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { stubDeviceLoginBroker, writeDeviceLoginFile } from "../../test/device-logins";
 import { DeviceLoginIdentity, leastAccessLifeMs } from "../device-login";
-import { DEFAULT_RENEW_BEFORE_MS, EXPIRES_IN_STEP_MS, TRADE_ATTEMPT_MS } from "../token-client";
+import { EXPIRES_IN_STEP_MS, READ_LEAST_LIFE_MS, TRADE_ATTEMPT_MS } from "../token-client";
 
 const makeDirectory = temporaryDirectories("device-login-least-life");
 
@@ -34,8 +34,8 @@ function loginPath(): string {
   return join(makeDirectory(), "legion", "device-login.json");
 }
 
-/** What a read trade asks a device login for: its client's window and a second (`#trade`). */
-const READ_ASK_MS = DEFAULT_RENEW_BEFORE_MS + EXPIRES_IN_STEP_MS;
+/** What a read trade asks a device login for: its least life and a second (`#trade`). */
+const READ_ASK_MS = READ_LEAST_LIFE_MS + EXPIRES_IN_STEP_MS;
 
 // The least life a kept access token must have left for a read trade to spend it without a
 // refresh: the ask, capped at half the life S the last refresh gave, never under the minute every
