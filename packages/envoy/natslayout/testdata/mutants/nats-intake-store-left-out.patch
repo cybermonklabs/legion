@@ -4,10 +4,10 @@
 # must fail: TestTheIntakeReceiverCrossesExactlyItsCalls
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -89,7 +89,8 @@
+@@ -95,7 +95,8 @@
+ 	bucket(topology.FanoutLivenessBucket, StoreAccount, false)
  	bucket(native.PositionsBucket, StoreAccount, false)
  	bucket(native.ContextRecordsBucket, StoreAccount, false)
- 	deliveries, bodies, _ := intakeStores()
 -	rows = append(rows, store{deliveries, StoreAccount, false}, store{bodies, StoreAccount, false})
 +	rows = append(rows, store{bodies, StoreAccount, false})
 +	_ = deliveries

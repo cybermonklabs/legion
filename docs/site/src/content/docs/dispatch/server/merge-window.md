@@ -314,7 +314,7 @@ Outside a confirmed queue place, readiness in review mode needs a standing appro
 The window counts an approval as GitHub counts it under rules that neither dismiss an approval on a push nor require an approval of the last push: an approving review GitHub has not dismissed counts at every later head, after an ordinary commit, a merge of the base or of another branch, a merge of three or more parents, and a rebase or force push alike.
 A review GitHub dismissed counts for nothing, and a writer's request for changes stands at every head until that writer approves or GitHub dismisses it.
 A code owner's approval counts for that owner's paths, those of the files the current head changes, so a path of another owner that a later commit adds needs that owner's approval.
-The window reads no identity, linked GitHub account, resolution or conflict-worker answer for an approval.
+The pull request's own standing review does not depend on the conflict worker.
 
 With such an approval, the pull request is ready only once every check the repository requires has passed at its current head: a check run concluded `success`, `neutral` or `skipped`, or a commit status in state `success`.
 Each required check's own result counts, not the end of all the head's checks, so a check the repository does not require holds nothing back, also while it runs.
@@ -329,7 +329,8 @@ A run still in progress, one that concluded otherwise, or none at the head leave
 Its checks then count as in review mode, but for the approval check itself, which the window reads by its App rather than from the CI record, which keys runs by name alone.
 A pull request in the merge queue stays ready by its place there in both modes.
 
-The conflict worker returns both `forward_merge_only` and `base_merges_only` for each pair it is asked about; the window asks it about no approval, and the merge bot reads the answers for an owner's acceptance and for a person's order.
+The conflict worker returns both `forward_merge_only` and `base_merges_only`.
+The merge window reads this answer for delivery priority, and the merge bot reads it for an owner's acceptance and for a person's order.
 The former accepts only clean base merges with their clean trees; the latter accepts every two-parent base merge whatever tree it records: a clean merge, a conflict resolution, or a merge that adds another edit.
 A two-parent commit beside a base commit the branch already holds brings nothing in, and both fields accept it only where it records the branch's own tree, so it hides no edit.
 
@@ -343,6 +344,13 @@ While replicas of two releases share the lease, a pass of one release after a pa
 A conflict answer of another method than this build's (`conflicts.MethodVersion`) is no answer, and before a repository's first complete read, which gives the base, the worker is asked nothing.
 
 A pull request waits while its merge would add a conflict to a ready pull request of higher delivery rank: its issue's effective rank in Dispatch's one board-rank order across projects, in which an issue's priority orders nothing (`compareEffective`); two different issues that share an effective rank hold neither the other, and a pull request with no issue ranks lowest.
+To get that priority outside the queue, the pull request must not belong to a Dispatch issue in Backlog.
+In review mode, it must have a standing approval at its head, or at an earlier commit from which the worker verifies that only merges of the default branch lead to the head.
+An ordinary commit after the approval breaks the carry, even if the branch also merges the default branch.
+If the carry cannot be read, a conflicting lower-ranked pull request gets no new success on that missing fact, and the next pass retries the read.
+In check mode, the trusted approval check must pass at the current head.
+The requirement applies to holds by rank, stored stack lending and priority for limited queue places.
+It does not change which standing reviews count for the pull request's own check, including a check shared by several pull requests or read for a stack.
 Outside the merge queue, a pull request with `CONFLICTING` at its current head and base is not ready.
 Its approvals do not make it a holder.
 A pull request whose read queue place matches its head stays ready and retains its hold.
@@ -365,7 +373,8 @@ If a queue read fails, Dispatch keeps the published check for a last-confirmed q
 Dispatch can update that check's summary, but cannot create a new success or treat the unread queue place as readiness.
 The one other keep, under a queue cap, holds on other conditions: a run is published at the head, the queue record and GitHub's facts are read, and the head's own verdict is one the cap alone decides, so it never covers a hold or an unread fact (below).
 For a stack, the window judges every change the request would land, using the effective ranks of its ready layers.
-A ready upper layer lends its rank to each open lower layer it still needs, even if the lower layer was requested alone.
+A ready upper layer gives each lower layer it still needs its rank for judging that lower layer's check, even when the lower layer was requested alone.
+The upper layer must meet the priority rule before its rank can make the lower layer hold other work.
 The window recomputes this on each pass.
 A stale, unread, or broken stack does not lend rank.
 A failed stack read does not establish a trunk for a pull request based on another branch.
@@ -380,8 +389,12 @@ A pull request the recorded queue names whose move waits for a read, a dequeue o
 While it keeps the run, the window posts nothing there, not even its summary, the cap neither frees it nor makes it wait, its entry counts against the cap as the record says, and a layer above it in its stack takes it as queued.
 Otherwise its head gets the window's own verdict: a conflict holds it, a head pushed since with no run gets its verdict at once, and with the queue record or GitHub not read it is Not judged, as every pull request is then, until the window gives way (below).
 With a place for each other pull request, each is freed and no rank is compared.
-With fewer, the ready pull requests take places first, the highest effective delivery rank first; at equal rank, the one whose standing approval that makes it ready was given first, then the lower number, and a pull request whose approval time no record holds after one whose time is held.
-A pull request that is not ready takes a place only after every ready one has one, by rank, then number, so it holds no success that would let it in the moment it turns ready while a ready one waits.
+With fewer places, the pull requests ready for priority take them first: highest effective delivery rank, then highest own issue rank.
+At equal rank, the earlier recorded readiness time goes first.
+In review mode this is when the required reviews stood, and in check mode it is when the trusted approval check completed.
+Pull requests with no recorded time follow those with a time.
+The lower pull request number breaks a tie.
+A pull request without priority takes a place only after every pull request with priority has one, by rank, then number.
 Places go in that order until one does not fit: it waits, and so does every pull request after it.
 A head that needs more places than the cap takes them when it is first in that order and the queue is empty.
 A head the window judges for several pull requests takes a place for each, since its one check frees them all.

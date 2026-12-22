@@ -57,7 +57,7 @@ type store struct {
 // them; nor are catch-up's three, which only CATCHUP_STORE's reach; nor is the control store, which
 // today's clients do not reach and from which CLIENTS takes Dispatch's two reads alone. The control
 // store's row comes before topology's table, so that a table row of the same stream adds no row
-// that today's clients reach.
+// that today's clients reach; the table's intake rows are left to the intake stores' own rows.
 func stores() []store {
 	rows := []store{
 		{bus.Stream, JetStreamAccount, true},
@@ -84,16 +84,17 @@ func stores() []store {
 	bucket(consumernames.SessionBucket, StoreAccount, true)
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, true)
 	rows = append(rows, store{topology.ControlStream, StoreAccount, false})
+	deliveries, bodies, _ := intakeStores()
 	for _, declared := range topology.Declared() {
-		if !slices.ContainsFunc(rows, func(st store) bool { return st.stream == declared.Name() }) {
-			rows = append(rows, store{declared.Name(), StoreAccount, true})
+		name := declared.Name()
+		if name != deliveries && name != bodies && !slices.ContainsFunc(rows, func(st store) bool { return st.stream == name }) {
+			rows = append(rows, store{name, StoreAccount, true})
 		}
 	}
 	bucket(topology.FanoutStateBucket, StoreAccount, false)
 	bucket(topology.FanoutLivenessBucket, StoreAccount, false)
 	bucket(native.PositionsBucket, StoreAccount, false)
 	bucket(native.ContextRecordsBucket, StoreAccount, false)
-	deliveries, bodies, _ := intakeStores()
 	rows = append(rows, store{deliveries, StoreAccount, false}, store{bodies, StoreAccount, false})
 	for _, stream := range catchupStores() {
 		rows = append(rows, store{stream, StoreAccount, false})

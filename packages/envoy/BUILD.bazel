@@ -675,6 +675,25 @@ step_test(
     ],
 )
 
+# keep
+harness_test(
+    name = "github_verdict_probe_test",
+    timeout = "moderate",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/testdata/merge-verdict",
+        "github-probe_test",
+    ],
+    data = [
+        "testdata/merge-verdict/github-probe.py",
+        "testdata/merge-verdict/github-probe.sh",
+        "testdata/merge-verdict/github-probe_test.py",
+        "testdata/merge-verdict/github_probe_fixture.py",
+        "testdata/merge-verdict/github_probe_http_fixture.py",
+        "testdata/merge-verdict/github_probe_live.py",
+    ],
+)
+
 # Job test-x86_64: the check that envoy-dispatch links every package that declares an operating
 # limit, run from the root: .github/scripts/check-operating-limits-linked.sh, which lists
 # the tracked operating_limits.go files with git and the packages ./cmd/dispatch links with the host

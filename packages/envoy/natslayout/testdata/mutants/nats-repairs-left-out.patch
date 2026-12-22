@@ -10,5 +10,5 @@
  	bucket(consumernames.SessionBucket, StoreAccount, true)
 -	bucket(bus.ConsumerRepairsBucket, StoreAccount, true)
  	rows = append(rows, store{topology.ControlStream, StoreAccount, false})
+ 	deliveries, bodies, _ := intakeStores()
  	for _, declared := range topology.Declared() {
- 		if !slices.ContainsFunc(rows, func(st store) bool { return st.stream == declared.Name() }) {

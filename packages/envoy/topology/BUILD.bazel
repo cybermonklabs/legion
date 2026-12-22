@@ -7,6 +7,7 @@ go_library(
         "context_source.go",
         "control_names.go",
         "fanout_names.go",
+        "intake.go",
         "topology.go",
     ],
     importpath = "github.com/sjawhar/envoy/topology",
