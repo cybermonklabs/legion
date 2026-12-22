@@ -2,12 +2,62 @@ package telemetrytest
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
+
+// A case and a directory of symlinks to its files, as a Bazel test's runfiles hold it, are one
+// case; a copy of its files elsewhere, a case missing one of its files, and an empty or missing
+// directory are not.
+func TestSameCaseFollowsRunfilesSymlinksAndNoCopy(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	dir := func(name string) string {
+		path := filepath.Join(root, name)
+		if err := os.Mkdir(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	source, runfiles, copied, partial, empty := dir("source"), dir("runfiles"), dir("copied"), dir("partial"), dir("empty")
+	for _, name := range []string{"01-publish.json", "rows.sql", "rows.want"} {
+		if err := os.WriteFile(filepath.Join(source, name), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(source, name), filepath.Join(runfiles, name)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(copied, name), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if name != "rows.want" {
+			if err := os.Symlink(filepath.Join(source, name), filepath.Join(partial, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, row := range []struct {
+		a, b string
+		want bool
+	}{
+		{source, source, true},
+		{source, runfiles, true},
+		{runfiles, source, true},
+		{source, copied, false},
+		{source, partial, false},
+		{empty, empty, false},
+		{source, filepath.Join(root, "missing"), false},
+	} {
+		if got := SameCase(row.a, row.b); got != row.want {
+			t.Errorf("SameCase(%s, %s) = %t, want %t", filepath.Base(row.a), filepath.Base(row.b), got, row.want)
+		}
+	}
+}
 
 // topLevelSelect finds the query's own SELECT, past a WITH clause, and not one in a subquery, a
 // string, a quoted name or a comment.

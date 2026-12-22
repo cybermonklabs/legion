@@ -55,7 +55,11 @@ const eventStoreQuietAfter = 10 * time.Second
 //     outbox as the route (dispatchSender): each write's event is held so the stream delivers it
 //     again, and its stored copy published again under its own Nats-Msg-Id is a duplicate. The
 //     two in_progress events are two rows under two event ids, and a copy of the table with no key,
-//     keyed on their content (type, issue and status), counts them once.
+//     keyed on their content (type, issue and status), counts them once. The project's Legion
+//     daemon then records a run of the issue through the API, its plan and its step's start and
+//     end: each is a row of Dispatch's event log that no issue owns, which the outbox publishes on
+//     the record family alone, and one row of events.dispatch_records under its event id, with the
+//     issue and the project its envelope carries and the record's id, role, step and generation.
 //  3. A CI publish before the CI stream exists is refused; once the stream and its durable appear,
 //     the reader reads the CI case's messages with no restart of ClickHouse or Dispatch.
 //  4. A second boot on the same store applies nothing and changes no version row, and writes each
@@ -124,6 +128,10 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	content := storeCount(t, store, "SELECT uniqExact(type, issue_key, JSONExtractString(payload, 'status')) FROM ("+store.TypedView(t, "dispatch_events")+") WHERE "+inProgressEvents(project, issue))
 	step2 := sameContent{owners: owners, content: content}
 	t.Logf("step 2: %s's two moves to in_progress are %d rows FINAL under event ids %s; the copy of events.dispatch_events with no key, keyed on the content (type, issue_key, status), counts %d against %d owners", issue, owners, ids, content, owners)
+	recordRun(t, first, project, issue)
+	awaitEveryEventPublished(t, database)
+	store.Settle(t)
+	requireRecordRows(t, store, database, project, issue)
 
 	// Step 3.
 	jobs, err := telemetrytest.LoadCase(filepath.Join(eventStoreCases, "ci-job"))
@@ -383,6 +391,96 @@ func requireOneRowPerEvent(t *testing.T, store *telemetrytest.Store, database *p
 	}
 }
 
+// The ids recordRun writes under: the plan of the issue's first run and the run of its implementer
+// step, as the daemon derives a uuid for each. The test's database is its own, so no other record
+// holds either.
+const (
+	eventStorePlanID = "3b2a1c0d-4e5f-4a6b-8c7d-8e9f0a1b2c3d"
+	eventStoreRunID  = "7a1c0d2e-3b4f-4a5b-8c6d-7e8f9a0b1c2d"
+)
+
+// recordRun records a run of issue as the Legion daemon of project writes it, on the shared agent
+// token naming the daemon's session: the plan of the issue's first run, the default steps
+// (PUT /api/v1/issues/{key}/plans/{id}), then the start and the end of that run's implementer step
+// (PUT /api/v1/issues/{key}/steps/{id}), each answered 200.
+func recordRun(t *testing.T, process *dispatchProcess, project, issue string) {
+	t.Helper()
+	daemon := map[string]string{"kind": "session", "id": "legion-daemon:" + project}
+	identity := func(more map[string]any) map[string]any {
+		body := map[string]any{"actor": daemon, "task": "default", "step": 2, "kind": "step", "role": "implementer", "type": "implementation", "generation": 1}
+		maps.Copy(body, more)
+		return body
+	}
+	started := time.Now().UTC().Truncate(time.Second)
+	for _, write := range []struct {
+		what, path string
+		body       map[string]any
+	}{
+		{"the run's plan", "/plans/" + eventStorePlanID, map[string]any{
+			"actor": daemon, "generation": 1, "source": "default",
+			"tasks": []map[string]any{{"id": "default", "steps": []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}}},
+		}},
+		{"the step's start", "/steps/" + eventStoreRunID, identity(map[string]any{"agent": "legion-implementer", "started_at": started})},
+		{"the step's end", "/steps/" + eventStoreRunID, identity(map[string]any{"result": "passed", "ended_at": started.Add(time.Minute), "model": "anthropic/claude-opus-5"})},
+	} {
+		body, err := json.Marshal(write.body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer := process.send(t, http.MethodPut, "/api/v1/issues/"+issue+write.path, string(body), http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}})
+		if answer.status != http.StatusOK {
+			t.Fatalf("step 2: the daemon of %s writes %s of %s: %s, want 200", project, write.what, issue, answer)
+		}
+	}
+}
+
+// requireRecordRows requires the run recordRun wrote of issue to be three rows of Dispatch's event
+// log that no issue owns, the plan's plan.recorded and the step's two step.recorded, and each to
+// be one row of events.dispatch_records, read with FINAL, from a copy on its record subject alone,
+// notifications.dispatch.record.<PROJECT>.<KEY>.<type>: Dispatch's event id, the type, the project
+// and the issue the envelope carries, and the payload's record id, role, step and generation as
+// the writes sent them. The types and the subject are spelled as the wire carries them, not read
+// from the code under test, so a change of either fails here.
+func requireRecordRows(t *testing.T, store *telemetrytest.Store, database *pgx.Conn, project, issue string) {
+	t.Helper()
+	got := store.Query(t, telemetrytest.Admin, "SELECT event_id, type, project, issue_key, subject, JSONExtractString(payload, 'id'), JSONExtractString(payload, 'role'), JSONExtractRaw(payload, 'step'), JSONExtractRaw(payload, 'generation') FROM events.dispatch_records FINAL WHERE project = '"+project+"' ORDER BY event_id")
+	rows, err := database.Query(context.Background(), `
+		select id, type from events
+		where issue_key is null and type in ('plan.recorded', 'step.recorded') and payload ->> 'issue' = $1 order by id`, issue)
+	if err != nil {
+		t.Fatalf("step 2: read the record rows of %s: %v", issue, err)
+	}
+	var ids []int64
+	var kinds []string
+	for rows.Next() {
+		var id int64
+		var kind string
+		if err := rows.Scan(&id, &kind); err != nil {
+			t.Fatal(err)
+		}
+		ids, kinds = append(ids, id), append(kinds, kind)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"plan.recorded", "step.recorded", "step.recorded"}; !slices.Equal(kinds, want) {
+		t.Fatalf("step 2: Dispatch's event log holds the record rows %v of %s, types %v, want %v: the run's plan, and its step's start and end; events.dispatch_records holds of %s (event_id, type, project, issue_key, subject, id, role, step, generation):\n%s", ids, issue, kinds, want, project, got)
+	}
+	records := []struct{ id, role, step string }{{eventStorePlanID, "", ""}, {eventStoreRunID, "implementer", "2"}, {eventStoreRunID, "implementer", "2"}}
+	want := make([]string, len(ids))
+	for i, id := range ids {
+		subject := "notifications.dispatch.record." + project + "." + issue + "." + kinds[i]
+		want[i] = strings.Join([]string{strconv.FormatInt(id, 10), kinds[i], project, issue, subject, records[i].id, records[i].role, records[i].step, "1"}, "\t")
+		if subjects := store.Query(t, telemetrytest.Admin, "SELECT arrayStringConcat(arraySort(groupUniqArray(subject)), ' ') FROM events.bus WHERE stream = 'ENVOY_NOTIFICATIONS' AND JSONExtractString(body, 'source') = 'dispatch' AND JSONExtractString(body, 'source_event_id') = '"+strconv.FormatInt(id, 10)+"'"); subjects != subject {
+			t.Errorf("step 2: record event %d (%s) has copies in events.bus on %q, want one on %s alone", id, kinds[i], subjects, subject)
+		}
+	}
+	if got != strings.Join(want, "\n") {
+		t.Fatalf("step 2: events.dispatch_records holds of %s (event_id, type, project, issue_key, subject, id, role, step, generation):\n%s\nwant one row for each record row of Dispatch's event log:\n%s", project, got, strings.Join(want, "\n"))
+	}
+	t.Logf("step 2: the daemon's plan and step start and end of %s are Dispatch's events %v, each one row of events.dispatch_records FINAL from its copy on the record family alone:\n%s", issue, ids, got)
+}
+
 // dispatchSender is Dispatch's outbox as a telemetrytest.Sender (send): a publish of its case is
 // an issue status move written through Dispatch's API, which the real outbox publishes.
 type dispatchSender struct {
@@ -411,7 +509,7 @@ func (d *dispatchSender) statusCase(t *testing.T, project string, statuses ...st
 		if status == "in_progress" {
 			inProgress++
 		}
-		// The event the harness asks the route function (outbox.Envelope, outbox.OwnerSubjects)
+		// The event the harness asks the route function (outbox.Envelope)
 		// for its subjects: the issue's issue.updated. The outbox's own event, with its id, is the
 		// one send reads back from the stream.
 		event, err := json.Marshal(model.Event{IssueKey: &d.issue, Project: project, Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: dispatchTestLogin}, CreatedAt: time.Now().UTC(), Payload: json.RawMessage(`{"status":"` + status + `"}`)})

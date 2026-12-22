@@ -1170,7 +1170,7 @@ func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 	}
 	want := newWanted()
 	for _, read := range pending {
-		item, err := envelope(read.event, read.slug)
+		item, err := envelope(read.event, read.slug, read.record)
 		if err != nil {
 			t.Fatalf("build event %d's envelope: %v", read.event.ID, err)
 		}
