@@ -3655,7 +3655,9 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
   const typed = { a: "Typed on A offline.", b: "Typed on B offline." };
   const contexts: Record<"a" | "b", BrowserContext | undefined> = { a: undefined, b: undefined };
   try {
-    // B's tab, against B's server: it types and queues an edit while Dispatch cannot hear it.
+    // A seeded the document. Let B serve alone while its page types: a page that reads an
+    // older schema may be read-only while both builds are live.
+    await stopProcess("a");
     contexts.b = await splitContext(browser, "b", "b");
     const named = watchCapability(contexts.b);
     const older = await contexts.b.newPage();
@@ -3668,10 +3670,15 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     await expect(documentEditor(older)).toContainText(document.shows);
     await expectEarlierPage(older, named);
     await expect(connectedDot(older)).toHaveText("connected");
+    await expect(documentEditor(older)).toHaveAttribute("contenteditable", "true");
     const loadedAt = Date.now();
     olderTransport.hold();
     await olderTransport.sever();
     const olderRows = await typedRows(older, document.id, typed.b);
+    await contexts.b.setOffline(true);
+    expect(named, "what B's tab sent that named the capability").toEqual([]);
+    await stopProcess("b");
+    await startProcess("a");
 
     // A page of A, at count 0 too, the restore's other case: its queued edit names count 0.
     let newer: { page: Page; key: string; release: () => Promise<number> } | undefined;
@@ -3688,16 +3695,13 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
       await page.goto(document.path);
       await expect(documentEditor(page)).toContainText(document.shows);
       await expect(connectedDot(page)).toHaveText("connected");
+      await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
       transport.hold();
       await transport.sever();
       newerRows = await typedRows(page, document.id, typed.a);
+      await contexts.a.setOffline(true);
       newer = { key, page, release: transport.release };
     }
-    expect(named, "what B's tab sent that named the capability").toEqual([]);
-
-    await contexts.b.setOffline(true);
-    await contexts.a?.setOffline(true);
-    await stopProcess("b");
     await deleteDocument({ process: "a" }, document.id);
     if (restored) await restoreDocument({ process: "a" }, document.id);
     await setHandshake("passthrough");
