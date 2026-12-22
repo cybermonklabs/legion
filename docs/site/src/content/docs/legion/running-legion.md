@@ -2137,7 +2137,12 @@ Closing the terminal leaves the project without one, and the daemon logs
    <token>` starts it again, because the retry reaches a retired claim as well as a failed one:
    an architect is relaunched on its kept session, as above, and a phase worker whose
    issue stands in its phase has that phase started again (`--failed` passes over a retired
-   claim). Otherwise it comes back on a workflow start, for example a start of the phase it owns
+   claim).
+   A retry of a workflow claim uses the issue's current tree, not the tree of its previous launch.
+   A claim stays in its assigned tree if the operator still holds the lifetime it was assigned to.
+   If another role still runs in the previous Sandbox, Legion waits without spending a launch attempt.
+   It checks again at `probe_interval_seconds`, which defaults to 30 seconds.
+   A workflow start can also bring a claim back, for example a start of the phase it owns
    or, for an architect, a start of its issue's run (its tree's admission for a root's, its child's
    first phase start for a child's own), as that page's `needsWorkflowStart` shows. Never resume
    or retry by hand a claim of a lingering tree or of an issue parked out of the workflow:
