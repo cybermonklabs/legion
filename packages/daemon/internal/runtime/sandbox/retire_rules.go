@@ -6,9 +6,10 @@ import (
 	"slices"
 	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 const (
@@ -66,7 +67,7 @@ func (r *Runtime) retireProjectRules(ctx context.Context, seen *unstructured.Uns
 	defer unlock()
 
 	live, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
+	if err != nil && fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 		return nil
 	}
 	if err != nil {

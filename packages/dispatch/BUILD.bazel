@@ -1173,7 +1173,10 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
         data = [":e2e_%s_closure" % group["id"]] + (
             glob(
                 [
-                    "e2e/__recordings__/%s/%s/**" % (project, spec[4:-len(".stub.e2e.ts")])
+                    "e2e/__recordings__/%s/%s/**" % (
+                        project,
+                        spec[4:-len(".stub.e2e.ts")],
+                    )
                     for project in FULL_STUB_PROJECTS
                     for spec in group["specs"]
                 ],
@@ -1560,11 +1563,14 @@ _LAYOUT_PARTS = 2
         cacheable = True,
         data = _BUILT_DATA + [
             _RUN_IDENTITY_DATA,
-            ":e2e_harness_data",
             "e2e/layout-shard-run.sh",
+            ":e2e_harness_data",
             "//:bazel_pins",
         ] + E2E_LAYOUT_SPECS,
-        env_inherit = _CI_IDENTITY + ["LANG", "LC_ALL"],
+        env_inherit = _CI_IDENTITY + [
+            "LANG",
+            "LC_ALL",
+        ],
         tags = [
             "browser",
             "cpu:16",
@@ -1574,14 +1580,23 @@ _LAYOUT_PARTS = 2
             "no-sandbox",
         ],
         test = "//bazel/sh:checkout.sh",
-        tools = ["bun", "bun_checkout"] + _HOST_BROWSER_TOOLS,
+        tools = [
+            "bun",
+            "bun_checkout",
+        ] + _HOST_BROWSER_TOOLS,
     )
-    for part in range(1, _LAYOUT_PARTS + 1)
+    for part in range(
+        1,
+        _LAYOUT_PARTS + 1,
+    )
 ]
 
 test_suite(
     name = "e2e_layout",
-    tests = [":e2e_layout_shard_%d" % part for part in range(1, _LAYOUT_PARTS + 1)],
+    tests = [":e2e_layout_shard_%d" % part for part in range(
+        1,
+        _LAYOUT_PARTS + 1,
+    )],
 )
 
 # The e2e harness and the API modules it imports, which the typechecks of the docs site and of
