@@ -137,7 +137,19 @@ func (s *server) judgeSteps(ctx context.Context, q queryer, step ruleStep) (*rul
 	if err := nextStepNumberCommented(ctx, q); err != nil {
 		return nil, err
 	}
+	if err := nextStepNumberAfterNote(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := nextStepNumberBuilt(ctx, q, step.kind); err != nil {
+		return nil, err
+	}
+	if err := nextStepNumberUnscanned(ctx, q); err != nil {
+		return nil, err
+	}
 	if err := bumpCommentWatermark(ctx, pool, step.key); err != nil {
+		return nil, err
+	}
+	if err := bumpCommentWatermarkQuoted(ctx, pool, step.key); err != nil {
 		return nil, err
 	}
 	if err := setStepActor(ctx, q, step.key); err != nil {
@@ -150,6 +162,7 @@ func (s *server) judgeSteps(ctx context.Context, q queryer, step ruleStep) (*rul
 		return nil, err
 	}
 	_ = s.labelStep(step)
+	_ = s.stepIsGone(step)
 	return nil, nil
 }
 

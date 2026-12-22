@@ -48,6 +48,8 @@ go_library(
         "//packages/envoy/internal/lint/internal/routes",
         "//packages/envoy/internal/lint/internal/sqltext",
         "//packages/envoy/internal/lint/keyedwrite",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
         "@org_golang_x_tools//go/analysis",
     ],
 )

@@ -1177,6 +1177,10 @@ var resultOnly = map[string]string{
 	"api.compressingWriter.pass compress/gzip.Writer.Write": "it compresses the route's own answer into the response",
 	"api.drainingWriter.begin io.CopyN":                     "it drains the request's own body into io.Discard (body_drain.go)",
 	"api.server.readFor net/http.NewResponseController":     "it reaches the request's own connection, to bound how long its body is read",
+	"cipheraddr.Address.Format fmt.Fprintf":                 "it prints the address into the fmt.State fmt hands the method, fmt's own buffer for the value it formats (brokeraddr.go)",
+	"cipheraddr.Address.Format fmt.FormatString":            "it rebuilds the directive from the fmt.State and the verb fmt hands the method, and writes nothing (brokeraddr.go)",
+	"pgmigrate.LockTimeoutError.Error fmt.Fprintf":          "it formats into the strings.Builder the method builds its words in (lock.go)",
+	"docs.pageUpdateRefusal.Error fmt.Fprintf":              "it formats into the strings.Builder the method builds its words in (page_update_check.go)",
 	"api.server.readFor net/http.ResponseController.SetReadDeadline": "it bounds how long the request's own connection is read, " +
 		"a deadline of this process's socket",
 	"api.spillWriter.Write os.File.Write": "it writes the keyed request's body to the temporary file readKeyedBody creates for that request " +
