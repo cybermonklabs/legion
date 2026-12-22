@@ -2,8 +2,9 @@ kind: Changed
 body: |-
   The OpenAPI snapshots of both API versions (`schemas/dispatch-openapi/` and
   `schemas/dispatch-openapi-v2/`) declare the `Dispatch-Caller` response header on every response
-  (including `default`) of every operation, matching `GET /api/v2/me` as an RFC 9651 Dictionary
-  and absent where no credential resolved. The `/api/v2` snapshot also declares, on
+  (including `default`) of every operation, holding the identity and cut `GET /api/v2/me` answers,
+  every member but `member_kind`, as an RFC 9651 Dictionary, and absent where no credential
+  resolved. The `/api/v2` snapshot also declares, on
   `GET /api/v2/agents`, the position parameters `after` and `before` (`<last_seen>,<session_id>`),
   `offset`'s maximum 0 and `400 INVALID_OFFSET` for an `offset` above 0, `400 POSITION_INVALID` for
   a malformed position, and `503 DATABASE_UNAVAILABLE` for when the listener answered and Dispatch

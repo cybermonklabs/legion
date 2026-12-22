@@ -2,7 +2,7 @@ package main
 
 // lists_built_test.go holds c-identity of dispatch://INFRA-7293 (R2) on a built server: the
 // envoy-dispatch this tree builds, booted on a database of its own, names the caller of each
-// answer in the Dispatch-Caller header, in the members GET /api/v2/me answers the same
+// answer in the Dispatch-Caller header, in the identity and cut GET /api/v2/me answers the same
 // credential, on the read the command lines make first and on a comment list answered from what
 // the server kept. The header is read with callerheadertest's parser of RFC 9651's Dictionary,
 // the one the routes package's test reads it with, so the test holds the built server's header to
@@ -165,7 +165,7 @@ func requireCallersApart(t *testing.T, credentials ...builtCredential) {
 // server this tree builds. The read the command lines make first, GET /api/v1/issues/{key}, is
 // sent once with each of three credentials - a person's personal token, the deployment's shared
 // token and a broker token with a cut - and each answer's Dispatch-Caller, an RFC 9651
-// Dictionary, holds GET /api/v2/me's members for the same credential, member by member
+// Dictionary, holds GET /api/v2/me's identity and cut for the same credential, member by member
 // (callerheadertest.Difference): the caller's identity and, for the token with a cut, its effective
 // cut. The three name three different callers, so a header naming another's fails.
 //

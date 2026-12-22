@@ -38,7 +38,7 @@ import (
 )
 
 // caller_header_test.go holds the Dispatch-Caller header (dispatch://INFRA-7293, R2): every answer
-// to a request whose credential resolved names that request's caller, in the members GET
+// to a request whose credential resolved names that request's caller, in the identity and cut GET
 // /api/v2/me answers the same credential, and no answer to a request with no credential or a
 // refused one names anyone. The header is read with callerheadertest's parser of RFC 9651's
 // Dictionary, the one cmd/dispatch's built-server test reads it with, so the test holds the
@@ -622,8 +622,8 @@ func (walk *callerWalk) send(t *testing.T, row callerRow, probe callerProbe, cre
 //
 //   - an answer whose credential resolved, which its access-log line says by naming a caller, a
 //     refusal after the resolution and a socket's upgrade among them, carries one Dispatch-Caller,
-//     an RFC 9651 Dictionary whose members are GET /api/v2/me's for the same credential, member by
-//     member (callerheadertest.Difference);
+//     an RFC 9651 Dictionary whose members are GET /api/v2/me's identity and cut for the same
+//     credential, every member but member_kind, member by member (callerheadertest.Difference);
 //   - an answer whose line names no caller, and every answer to a refused credential or to none,
 //     carries no Dispatch-Caller;
 //   - each credential a row takes resolves on its probe, so no row passes by answering before its
