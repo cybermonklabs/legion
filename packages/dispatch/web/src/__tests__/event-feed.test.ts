@@ -406,6 +406,23 @@ function refreshedReads(event: DispatchEvent, page: Partial<PageOptions> = {}): 
   return names.filter((name) => queryClient.getQueryState(READS[name].key)?.isInvalidated);
 }
 
+test("only an ask reply that changes a listed question refreshes the full Inbox", () => {
+  const reply = event("comment.created", { anchor: null, ask_id: "ask-1", id: "comment-2" });
+  expect(refreshedReads(reply)).toContain("inbox");
+  const closedReply = refreshedReads(reply, { inboxHolds: false });
+  expect(closedReply).toContain("asks");
+  expect(closedReply).not.toContain("inbox");
+});
+
+test("a new question can enter the Inbox, but an edit to an unlisted question cannot", () => {
+  const payload = { anchor: null, id: "ask-1" };
+  const page = { inboxHolds: false };
+  expect(refreshedReads(event("ask.opened", payload), page)).toContain("inbox");
+  const edit = refreshedReads(event("ask.edited", payload), page);
+  expect(edit).toContain("ask");
+  expect(edit).not.toContain("inbox");
+});
+
 function event(
   type: DispatchEvent["type"],
   payload: Record<string, unknown> = {},

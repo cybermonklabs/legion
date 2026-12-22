@@ -62,6 +62,8 @@ export const inboxQuery = () =>
         finishInboxFetch(client, fetch, asks);
       }
     },
+    // Live events and replay gaps refresh a healthy Inbox; returning to the tab is not a change.
+    refetchOnWindowFocus: (query) => (query.state.status === "error" ? "always" : false),
   });
 
 /** The viewer's per-issue read/pin/dismiss state. */
