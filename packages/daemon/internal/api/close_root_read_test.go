@@ -115,8 +115,9 @@ func heldRootHarness(t *testing.T, github *heldRootGitHub, options ...func(*Opti
 // the branch's own ref decides: a branch GitHub does not hold holds no commit. The close of an
 // admitted root reads nothing and carries no read (TestAnArchitectClosesItsAdmittedRoot, whose
 // server holds no token source at all).
+//
+//nolint:paralleltest // Replaces the process's GitHub REST transport.
 func TestTheCloseOfAHeldRootCarriesWhatGitHubShowsOfItsBranches(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		serve func(g *heldRootGitHub)
