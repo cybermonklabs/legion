@@ -145,8 +145,15 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		runNoticeRuntime(t, runner)
 		drainAt(t, runner, 20*time.Minute, "a later pass after the take")
 		if attempts, after := publisher.snapshot(); attempts != tries || outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeForward) != 0 {
-			t.Fatalf("after the take there were %d publish attempts (%d before it; stored %+v, kept %+v) or the ask is still queued (%d rows: %q); want no further publish and no ask row",
-				attempts, tries, after, publisher.keptCopies(), outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeForward), standingRows(t, pool))
+			var readyMarks int
+			if err := pool.QueryRow(t.Context(), `select count(*) from processed_events where source = $1 and event_id = $2`,
+				terminalSource, terminalEventID(held, supervise.StateReady)).Scan(&readyMarks); err != nil {
+				t.Fatalf("read the launch's ready mark: %v", err)
+			}
+			t.Fatalf("after the take there were %d publish attempts (%d before it; stored %+v, kept %+v) or the ask is still queued (%d rows: %q); "+
+				"the outbox asked again %v; the store holds %d ready marks of launch %d; want no further publish and no ask row",
+				attempts, tries, after, publisher.keptCopies(), outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeForward), standingRows(t, pool),
+				loggedLines(t, logs.String(), "outbox merge-forward ask sent again, to a launch its row did not reach"), readyMarks, held.Generation)
 		}
 		if lines := loggedLines(t, logs.String(), mergeForwardDelivered); len(lines) != 1 || lines[0]["step"] != string(record.MergeForwardAsk) ||
 			lines[0]["role"] != string(claim.RoleImplementer) || lines[0]["head"] != "sha-1" {
