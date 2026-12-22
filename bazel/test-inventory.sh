@@ -241,7 +241,7 @@ tests = graph.tests()
 holders, held_labels = set(), {}
 for name in tests:
     kind = graph.rules[name].kind
-    for label in graph.values(name, "srcs") + (graph.values(name, "data") if kind == "sh_test" else ()):
+    for label in (graph.values(name, "data") if kind == "sh_test" else graph.values(name, "srcs")):
         path = path_of(label)
         if path is not None:
             holders.add((path, name))
