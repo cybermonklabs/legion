@@ -721,7 +721,7 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 // completion has not landed, and with the check an earlier run of the issue left open closed,
 // replaced by this merge (closeEarlierCheck). It records the verifying entry's own take
 // (KeepOwnMerge) and returns the end of a next change (changeMerged), or nil if none ends.
-// Both the table's entry (enterVerifying) and a lingering tree's take call it.
+// Both enterVerifying and the lingering-tree path in takeMerge use it.
 func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *record.PullRequest, now time.Time) (*record.WaitChangeEnd, error) {
 	issue := s.issue
 	if ownMergeTakes(issue, pr) {

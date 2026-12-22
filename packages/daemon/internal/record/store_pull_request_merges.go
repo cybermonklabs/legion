@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // PullRequestMerge is an observed GitHub merge, not a pull request of the current run.
@@ -19,10 +21,11 @@ type PullRequestMerge struct {
 	MergedIntoIssueBase bool
 }
 
-// PullRequest returns the merge fields in the form read by the existing stacked-merge path.
+// PullRequest returns the archived merge in the form the stacked-merge path reads.
 func (m PullRequestMerge) PullRequest() PullRequest {
-	return PullRequest{Issue: m.Issue, Repo: m.Repo, Number: m.Number, Branch: m.Branch, Base: m.Base,
-		HeadSHA: m.Head, MergeSHA: m.SHA, MergedAt: m.MergedAt, MergedIntoIssueBase: m.MergedIntoIssueBase, State: PullRequestMerged}
+	pr := WaitMerge(m.Merge).PullRequest()
+	pr.Issue, pr.Branch, pr.MergedIntoIssueBase = m.Issue, m.Branch, m.MergedIntoIssueBase
+	return pr
 }
 
 // keepPullRequestMerge reads the written row, so the archive uses its effective owner, not the
@@ -43,7 +46,7 @@ func keepPullRequestMerge(ctx context.Context, tx pgx.Tx, issue, repo string, nu
 
 // rekeyPullRequestMerges moves observations onto a repository's new name. The bulk rename names
 // an issue, and a move of one live pull request names a number regardless of who took the merge.
-// Move neither history nor a take to a different issue just because the repository changed names.
+// A take keeps its owner. An observation alone follows the live or destination owner.
 func rekeyPullRequestMerges(ctx context.Context, tx pgx.Tx, issue, from, to string, number int) (int, error) {
 	if strings.EqualFold(from, to) {
 		return 0, nil
@@ -65,6 +68,8 @@ func rekeyPullRequestMerges(ctx context.Context, tx pgx.Tx, issue, from, to stri
 // writePullRequestMerges is the common writer for observations, takes and repository rekeys.
 // The observed fields describe the GitHub merge. A take belongs to the issue that took it, so
 // another issue observing the same merge must not take or erase that generation.
+// The source SQL must define incoming with pullRequestMergeColumns and taken_in.
+// WHERE true separates SELECT's FROM clause from ON CONFLICT in PostgreSQL's parser.
 func writePullRequestMerges(ctx context.Context, tx pgx.Tx, source string, args ...any) (int, error) {
 	rows, err := tx.Query(ctx, source+`, written as (
 		insert into pull_request_merges as prior (`+pullRequestMergeColumns+`, taken_in)
@@ -100,8 +105,10 @@ func writePullRequestMerges(ctx context.Context, tx pgx.Tx, source string, args 
 			return 0, err
 		}
 		if other != nil {
-			slog.WarnContext(ctx, "record: two issues took the same pull request merge; the first recorded take stays",
-				"repo", repo, "number", number, "keptIssue", *other, "otherIssue", issue)
+			pg.OnCommit(ctx, func() {
+				slog.WarnContext(ctx, "record: two issues took the same pull request merge; the existing take stays",
+					"repo", repo, "number", number, "keptIssue", *other, "otherIssue", issue)
+			})
 		}
 		count++
 	}

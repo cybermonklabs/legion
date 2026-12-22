@@ -52,9 +52,9 @@ func TestEveryWriterOfTheCopyIsAReading(t *testing.T) {
 	}
 }
 
-// Every SQL write that can create a merge or change its identity must pass through
-// writePullRequestMerges. The live writes are listed too, so a new spelling change cannot
-// quietly move only the live row. The control plants both kinds of bypass.
+// The archive has one SQL upsert. The census also names the live-row insert, repository
+// moves and direct lifecycle updates. The reopen writers only clear the live result so
+// its end can replay. They do not erase the observed merge.
 func TestTheMergeArchiveHasOneWriter(t *testing.T) {
 	want := []copyWriter{
 		{file: "internal/record/rename.go", function: "RenameIssueRepository", method: "update pull_requests set repo"},
@@ -62,6 +62,8 @@ func TestTheMergeArchiveHasOneWriter(t *testing.T) {
 		{file: "internal/record/store_pull_request_merges.go", function: "writePullRequestMerges", method: "insert into pull_request_merges"},
 		{file: "internal/record/store_pull_request_writes.go", function: "(*Postgres).MovePullRequest", method: "update pull_requests set repo"},
 		{file: "internal/record/store_pull_request_writes.go", function: "(*Postgres).PutPullRequest", method: "insert into pull_requests"},
+		{file: "internal/record/store_pull_request_writes.go", function: "(*Postgres).ReopenPullRequestEndedWhileLeft", method: "update pull_requests set state"},
+		{file: "internal/record/store_pull_request_writes.go", function: "(*Postgres).ReopenPullRequestsEndedWhileLeft", method: "update pull_requests set state"},
 	}
 	if got := mergeWriteSites(t, filepath.Join("..", ".."), "cmd", "internal"); !slices.Equal(got, want) {
 		t.Errorf("merge writes = %+v, want exactly %+v", got, want)
@@ -69,7 +71,7 @@ func TestTheMergeArchiveHasOneWriter(t *testing.T) {
 
 	t.Run("planted writes outside the archive route", func(t *testing.T) {
 		// Source, not an executed SQL statement. Run the same parser and classifier on it.
-		source := "package fixture\nfunc planted() { query(`update pull_request_merges set taken_in = null`); query(`update pull_requests set repo = ''`) }"
+		source := "package fixture\nfunc planted() { query(`update pull_request_merges set taken_in = null`); query(`update pull_requests set repo = ''`); query(`update pull_requests set merged_at = now()`) }"
 		file, err := parser.ParseFile(token.NewFileSet(), "planted.go", source, parser.SkipObjectResolution)
 		if err != nil {
 			t.Fatal(err)
@@ -78,14 +80,15 @@ func TestTheMergeArchiveHasOneWriter(t *testing.T) {
 		want := []copyWriter{
 			{file: "planted.go", function: "planted", method: "update pull_request_merges"},
 			{file: "planted.go", function: "planted", method: "update pull_requests set repo"},
+			{file: "planted.go", function: "planted", method: "update pull_requests set merged_at"},
 		}
 		if !slices.Equal(got, want) {
-			t.Fatalf("the scan found %+v, want both planted bypasses %+v", got, want)
+			t.Fatalf("the scan found %+v, want the planted bypasses %+v", got, want)
 		}
 	})
 }
 
-var mergeWriteSQL = regexp.MustCompile(`\b(?:(?:insert into|delete from|update|merge into) pull_request_merges|insert into pull_requests|update pull_requests set repo)\b`)
+var mergeWriteSQL = regexp.MustCompile(`\b(?:(?:insert into|delete from|update|merge into) pull_request_merges|insert into pull_requests|update pull_requests set (?:repo|state|merge_sha|merged_at))\b`)
 
 func declarationMergeWrites(file, function string, decl ast.Decl) []copyWriter {
 	var sites []copyWriter

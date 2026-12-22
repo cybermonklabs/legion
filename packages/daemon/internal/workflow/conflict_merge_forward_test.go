@@ -1671,7 +1671,7 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtTheReplacedHead(t *testing.T)
 // A merge outside merging leaves the task working in its phase, and the record keeps the merge
 // forward that landed before it: a tester's completion at the head that merge forward replaced is
 // still refused HANDOFF_HEAD_MERGED_FORWARD once the pull request merged at the landed head. The
-// record of the merge (markMerged) keeps the merge forward for this fence.
+// record of the merge (observeMerge) keeps the merge forward for this fence.
 func TestAMergeOutsideMergingKeepsTheLandedMergeForwardFence(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))

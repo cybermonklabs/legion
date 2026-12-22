@@ -39,6 +39,7 @@ const (
 	pullRequestRekeyMigration      = 20261204192929
 	nextChangeFollowsRepoMigration = 20261206031656
 	dropOutboxKindsMigration       = 20261207062440
+	pullRequestMergesMigration     = 20261222141703
 )
 
 // migrateBeforePullRequestRekey migrates st as main's daemon left it: through every embedded
@@ -50,8 +51,8 @@ const (
 // them, the step-run fill reads pull_requests.merged_as_own, which the rekey adds, the generation
 // bounds check a column the step runs add, the sign-off moment is a column of a table they make,
 // main's writers still name the round counts, and the owner-plan selections read the runs'
-// generation and plan version, which the step runs add. The daemon's boot applies all nine in
-// version order, whose versions schema_version does not record.
+// generation and plan version. It also skips the merge archive: its backfill needs the rekey's
+// merged_as_own column. The daemon's boot applies the skipped migrations in version order.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
 // store of main's records and this release's writers need (20261205154717's claims.starting_since,
@@ -68,7 +69,7 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
 			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
-			ownerPlanSelectionMigration:
+			ownerPlanSelectionMigration, pullRequestMergesMigration:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

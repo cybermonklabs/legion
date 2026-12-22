@@ -218,10 +218,6 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if held.code != "" {
 		return e.holdBeforeRetro(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, held, ended)
 	}
-	// A taken merge enters verifying without starting another role.
-	if row.To == phase.Verifying {
-		return e.enterVerifying(ctx, tx, s, trigger, row.ToPlace, handoff, pr)
-	}
 	from, written, err := e.arrive(ctx, tx, &s, trigger, row.To, row.ToPlace, nil, handoff, pr, reason)
 	if err != nil {
 		return err
