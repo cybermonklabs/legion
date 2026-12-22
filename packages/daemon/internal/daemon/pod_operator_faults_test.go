@@ -487,23 +487,25 @@ func TestAnUpdateRoundRecordsNewOperatorActionsWithoutRepeatingTheLegacyNotice(t
 func TestAResuspendedClaimRecordsAnotherFaultInTheSameOpenRound(t *testing.T) {
 	for _, podless := range []bool{false, true} {
 		t.Run(fmt.Sprintf("podless=%t", podless), func(t *testing.T) {
-			roles := []podUpdateRole{readyWorker(claim.RoleTester)}
-			if !podless {
-				roles = append(roles, readyWorker(claim.RoleImplementer))
-			}
-			rig := faultRound(t, true, roles...)
+			rig := faultRound(t, true, readyWorker(claim.RoleTester), readyWorker(claim.RoleImplementer))
 			rig.clockAt(podUpdateBound)
 			rig.rt.FailPodDrift(errors.New("the runtime cannot read the pod"))
 			kind := "update-suspended"
 			if podless {
 				kind = "update-podless-suspended"
+				// Without another hold an authorized launch replaces the round's pod.
+				// This hold keeps the pod when the tester resumes.
+				rig.suspendByOperator(claim.RoleImplementer)
 			}
 			rig.suspendByOperator(claim.RoleTester)
-			c := rig.claimOf(claim.RoleTester)
+			key := string(rig.tokens[claim.RoleTester]) + ":operator"
+			if podless {
+				key = string(rig.tokens[claim.RoleImplementer]) + ":operator," + key
+			}
 			seedLegacyPodFault(rig, record.OperatorFault{
 				Kind: kind, Issue: podUpdateIssue, OpenedAt: rig.clock.Now(),
 				Dedupe: "update-stalled/" + podUpdateIssue + "/" + podUpdateRound + "/" + podUpdateStart.UTC().Format(time.RFC3339Nano) +
-					"/" + kind + "/" + string(c.Token) + ":operator",
+					"/" + kind + "/" + key,
 				Evidence: record.ControllerNotice{Kind: record.UpdateStalledNotice, Reason: "An operator suspended the tester.",
 					Update: &record.UpdateStalled{Round: podUpdateRound}},
 			})

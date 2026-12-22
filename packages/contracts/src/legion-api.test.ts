@@ -3208,6 +3208,8 @@ test("state preserves a quiet pod update wait", () => {
   };
   const current = LegionStateResponse.parse({ ...older, podUpdateWaits: [wait] });
   expect(current.podUpdateWaits).toEqual([wait]);
+  const withoutDetails = LegionStateResponse.parse({ ...older, podUpdateWaits: [{ pod: "pod-a" }] });
+  expect(withoutDetails.podUpdateWaits).toEqual([{ pod: "pod-a" }]);
 });
 
 /** An issue's `closeWait` with every member the daemon serves (the verifying entry). */

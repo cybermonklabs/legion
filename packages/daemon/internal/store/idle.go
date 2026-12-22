@@ -1030,7 +1030,10 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 				declined_at = case when $11 and idle_release_declines.role = $12 then idle_release_declines.declined_at else excluded.declined_at end,
 				checked_at = `+latestDeclineCheck+`, reason = excluded.reason, `+receipt+`,
 				role = case when $11 then idle_release_declines.role else excluded.role end,
-				claim = case when $11 then idle_release_declines.claim else excluded.claim end,
+				claim = case when $11 and idle_release_declines.head is not distinct from excluded.head
+					and idle_release_declines.commits is not distinct from excluded.commits
+					and idle_release_declines.changed is not distinct from excluded.changed
+					then idle_release_declines.claim else excluded.claim end,
 				head = excluded.head, commits = excluded.commits, changed = excluded.changed,
 				started_row = excluded.started_row, pod_uid = excluded.pod_uid`,
 			project, issue, decline.At, string(decline.Role), decline.Reason, decline.Head, decline.Commits, decline.Changed, decline.PodUID, string(named),

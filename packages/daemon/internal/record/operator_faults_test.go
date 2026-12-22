@@ -169,6 +169,40 @@ func TestGiveUpsOfOneMinuteJoinOneFault(t *testing.T) {
 	})
 }
 
+func TestALegacyIntakeBatchNeedsEvidenceForEveryFailure(t *testing.T) {
+	st, records := migratedStore(t), NewStore()
+	at := time.Unix(600, 0).UTC()
+	ctx := t.Context()
+	inTx(t, st, func(tx pgx.Tx) {
+		const batch, total = 71, 101
+		for id := 1; id <= total; id++ {
+			_, err := tx.Exec(ctx, `insert into intake_failures
+				(id, project, consumer, subject, stream_seq, stored_at, payload, first_failed_at, updated_at,
+				 deliveries, given_up_at, give_up_reason, notice_id)
+				values ($1, 'LEGION', 'dispatch', 'issue.LEGION-1'::bytea, $1, $2, ''::bytea,
+					$2, $2, 1, $2, 'undecodable', $3)`, id, at, batch)
+			must(t, err)
+			must(t, records.CountIntakeGiveUpFault(ctx, tx, "LEGION", NoticeGiveUp{
+				ID: int64(id), Consumer: "dispatch", Subject: "issue.LEGION-1",
+			}, at))
+		}
+		// A count does not identify the members past the cap. A reopened give-up
+		// may have moved to another minute since the old controller batch counted it.
+		covered, err := IntakeGiveUpNoticeAlreadyCounted(ctx, tx, "LEGION", batch, total)
+		must(t, err)
+		if covered {
+			t.Fatal("the minute fault does not identify the 101st give-up of the legacy batch")
+		}
+		_, err = tx.Exec(ctx, `update intake_failures set notice_id = null where id = $1`, total)
+		must(t, err)
+		covered, err = IntakeGiveUpNoticeAlreadyCounted(ctx, tx, "LEGION", batch, total-1)
+		must(t, err)
+		if !covered {
+			t.Fatal("the minute fault identifies all 100 give-ups of the legacy batch")
+		}
+	})
+}
+
 func TestAGiveUpWithNoControllerIsAFault(t *testing.T) {
 	testGiveUpOperatorFault(t, false)
 }

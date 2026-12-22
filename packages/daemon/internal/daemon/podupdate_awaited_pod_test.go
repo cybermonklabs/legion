@@ -501,6 +501,46 @@ func TestAPauseHeldDiskRecordsNewEvidenceWithoutRepeatingItsArchitectNotice(t *t
 	}
 }
 
+func TestASilentKeptReadDoesNotTellAWorkerAboutNewWork(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	at := rig.clock.Now()
+	token := rig.tokens[claim.RoleImplementer]
+	tellWorker := func(at time.Time, head string) {
+		t.Helper()
+		found := roundUnpushed
+		found.Head, found.Commits = head, []string{head}
+		decline := silentKeptDecline(podUpdatePod, at, found, nil)
+		decline.Kept, decline.Role, decline.Claim = false, claim.RoleImplementer, token
+		row, err := record.NewOutboxRow(podUpdateIssue, record.RoleMessage{
+			Role: string(token), Body: "Push work at " + head,
+		}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decline.Message = &store.IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload}
+		rig.declines(decline)
+	}
+	keepSilently := func(at time.Time, head string) {
+		t.Helper()
+		found := roundUnpushed
+		found.Head, found.Commits = head, []string{head}
+		rig.declines(silentKeptDecline(podUpdatePod, at, found, nil))
+	}
+	tellWorker(at, "first-work")
+	keepSilently(at.Add(time.Minute), "first-work")
+	tellWorker(at.Add(2*time.Minute), "first-work")
+	if got := len(rig.rows(record.OutboxKindRoleMessage)); got != 1 {
+		t.Fatalf("an unchanged kept disk queued %d worker messages, want one", got)
+	}
+	keepSilently(at.Add(3*time.Minute), "second-work")
+	tellWorker(at.Add(4*time.Minute), "second-work")
+	rows := rig.rows(record.OutboxKindRoleMessage)
+	if len(rows) != 2 || !strings.Contains(string(rows[1].Payload), "Push work at second-work") {
+		t.Fatalf("a silent read of new work left %+v, want a worker message for each head", rows)
+	}
+}
+
 // declines records decline of the rig's issue as the update round's keep records it
 // (store.Store.DeclinePodReplacement).
 func (r *podUpdateRig) declines(decline store.IdleReleaseDecline) {

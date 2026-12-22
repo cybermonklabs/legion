@@ -77,27 +77,24 @@ func (s *Postgres) CountIntakeGiveUpFault(ctx context.Context, tx pgx.Tx, projec
 }
 
 // Intake give-ups wrote minute faults and a separate, delayed controller batch.
-// A batch may span minutes, and its payload caps the IDs it can name. Use the
-// original intake rows to prove each whole minute was counted before skipping it.
+// Neither the first writer's time nor a capped fault's count identifies
+// the failures it covered. Keep the legacy evidence unless every ID matches.
 func IntakeGiveUpNoticeAlreadyCounted(ctx context.Context, tx pgx.Tx, project string, row int64, count int) (bool, error) {
 	if count <= 0 {
 		return false, nil
 	}
 	var covered bool
 	err := tx.QueryRow(ctx, `with linked as materialized (
-		select given_up_at from intake_failures where project = $1 and notice_id = $2 and given_up_at is not null
+		select id, date_trunc('minute', given_up_at, 'UTC') as start_at
+		from intake_failures where project = $1 and notice_id = $2 and given_up_at is not null
 	), minutes as (
-		select date_trunc('minute', given_up_at, 'UTC') as start_at, min(given_up_at) as first_linked_at
-		from linked group by 1
+		select start_at, jsonb_agg(jsonb_build_object('id', id)) as members from linked group by start_at
 	)
 	select (select count(*) from linked) = $3 and not exists (
 		select 1 from minutes m
 		left join operator_faults f on f.project = $1
 			and f.dedupe = 'intake-gave-up:' || $1 || ':' || extract(epoch from m.start_at)::bigint
-		where f.opened_at is null or m.first_linked_at < f.opened_at or coalesce((f.evidence->>'count')::bigint, 0) < (
-			select count(*) from intake_failures i where i.project = $1
-				and i.given_up_at >= m.start_at and i.given_up_at < m.start_at + interval '1 minute'
-		)
+		where not coalesce((f.evidence->'giveUps') @> m.members, false)
 	)`, project, row, count).Scan(&covered)
 	if err != nil {
 		return false, fmt.Errorf("check the intake give-ups of notice %d: %w", row, err)

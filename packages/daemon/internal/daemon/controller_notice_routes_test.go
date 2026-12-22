@@ -201,7 +201,7 @@ func TestAPendingFaultNoticeFromAnOlderBuildBecomesOneFault(t *testing.T) {
 	}
 }
 
-func TestLegacyProviderErrorsRemainAnArchitectMatterExceptAtTheRoot(t *testing.T) {
+func TestALegacyProviderErrorsKeepTheirEvidence(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
@@ -218,8 +218,8 @@ func TestLegacyProviderErrorsRemainAnArchitectMatterExceptAtTheRoot(t *testing.T
 		role  claim.Role
 		want  string
 	}{
-		{root.Key, claim.RoleImplementer, ""},
-		{child.Key, claim.RoleArchitect, ""},
+		{root.Key, claim.RoleImplementer, "provider-errors"},
+		{child.Key, claim.RoleArchitect, "provider-errors"},
 		{root.Key, claim.RoleArchitect, "provider-errors"},
 	} {
 		notice := record.ControllerNotice{Kind: record.ProviderErrorsNotice, Role: tc.role, Reason: "6 turns ended in the same provider error"}
@@ -233,17 +233,16 @@ func TestLegacyProviderErrorsRemainAnArchitectMatterExceptAtTheRoot(t *testing.T
 
 func TestAPendingIntakeNoticeBesideItsMinuteFaultsAddsNone(t *testing.T) {
 	t.Parallel()
-	checkLegacyIntakeNotice(t, 2, false)
+	checkLegacyIntakeNotice(t, 2)
 }
 
 func TestALegacyIntakeNoticeWithUncountedFailuresKeepsItsFault(t *testing.T) {
 	t.Parallel()
-	t.Run("no minute faults", func(t *testing.T) { checkLegacyIntakeNotice(t, 0, false) })
-	t.Run("one minute fault", func(t *testing.T) { checkLegacyIntakeNotice(t, 1, false) })
-	t.Run("a minute fault opened after its linked failure", func(t *testing.T) { checkLegacyIntakeNotice(t, 2, true) })
+	t.Run("no minute faults", func(t *testing.T) { checkLegacyIntakeNotice(t, 0) })
+	t.Run("one minute fault", func(t *testing.T) { checkLegacyIntakeNotice(t, 1) })
 }
 
-func checkLegacyIntakeNotice(t *testing.T, minuteFaults int, afterEarlierGiveUp bool) {
+func checkLegacyIntakeNotice(t *testing.T, minuteFaults int) {
 	t.Helper()
 	now := time.Now().UTC().Truncate(time.Minute)
 	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
@@ -258,15 +257,28 @@ func checkLegacyIntakeNotice(t *testing.T, minuteFaults int, afterEarlierGiveUp 
 		for i, giveUp := range notice.GiveUps {
 			at := now.Add(-time.Duration(2-i) * time.Minute).Add(-time.Second)
 			if _, err := tx.Exec(ctx, `insert into intake_failures
-				(project, consumer, subject, stream_seq, stored_at, payload, first_failed_at, updated_at,
+				(id, project, consumer, subject, stream_seq, stored_at, payload, first_failed_at, updated_at,
 				 deliveries, given_up_at, give_up_reason, notice_id)
-				values ($1, $2, $3, $4, $5, ''::bytea, $5, $5, 1, $5, 'undecodable', $6)`,
+				values ($4, $1, $2, $3, $4, $5, ''::bytea, $5, $5, 1, $5, 'undecodable', $6)`,
 				issue, giveUp.Consumer, []byte(giveUp.Subject), giveUp.ID, at, row.ID); err != nil {
 				return err
 			}
 			if i < minuteFaults {
-				if i == 0 && afterEarlierGiveUp {
-					at = at.Add(time.Millisecond)
+				// A consumer with a later timestamp can insert the minute fault first.
+				if i == 0 {
+					later := at.Add(time.Millisecond)
+					const otherID = 3
+					if _, err := tx.Exec(ctx, `insert into intake_failures
+						(id, project, consumer, subject, stream_seq, stored_at, payload, first_failed_at, updated_at,
+						 deliveries, given_up_at, give_up_reason)
+						values ($2, $1, 'dispatch', 'issue.LEGION-3'::bytea, $2, $3, ''::bytea, $3, $3, 1, $3, 'undecodable')`,
+						issue, otherID, later); err != nil {
+						return err
+					}
+					other := record.NoticeGiveUp{ID: otherID, Consumer: "dispatch", Subject: "issue.LEGION-3"}
+					if err := record.NewStore().CountIntakeGiveUpFault(ctx, tx, issue, other, later); err != nil {
+						return err
+					}
 				}
 				if err := record.NewStore().CountIntakeGiveUpFault(ctx, tx, issue, giveUp, at); err != nil {
 					return err
@@ -282,7 +294,10 @@ func checkLegacyIntakeNotice(t *testing.T, minuteFaults int, afterEarlierGiveUp 
 		t.Fatal(err)
 	}
 	wantKind, wantFaults, wantTotal := "", minuteFaults, minuteFaults
-	if minuteFaults != 2 || afterEarlierGiveUp {
+	if minuteFaults > 0 {
+		wantTotal++ // the independently counted give-up from the first minute
+	}
+	if minuteFaults != 2 {
 		wantKind = "intake-gave-up"
 		wantFaults++
 		wantTotal += notice.Count

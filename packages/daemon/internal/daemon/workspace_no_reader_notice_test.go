@@ -128,7 +128,10 @@ func TestANoReaderNoticeRecordsItsArchitectDeliveryWithoutAControllerCopy(t *tes
 			done := observed()
 			wantReceipt := store.NoReaderDelivery{OutboxID: legacy.ID, Outcome: wantOutcome}
 			if deliveredAt != nil {
-				wantReceipt.DeliveredAt = *deliveredAt
+				if !done.Controller.DeliveredAt.Equal(*deliveredAt) {
+					t.Fatalf("historical delivery time = %s, want %s", done.Controller.DeliveredAt, *deliveredAt)
+				}
+				wantReceipt.DeliveredAt = done.Controller.DeliveredAt
 			}
 			if done.Controller != wantReceipt || done.Architect != got.Architect {
 				t.Fatalf("historical settlement = %+v, want controller receipt %+v and unchanged architect receipt %+v",

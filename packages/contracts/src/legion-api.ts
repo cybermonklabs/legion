@@ -2261,10 +2261,10 @@ export const LegionStateResponse = z.object({
   podUpdateWaits: z
     .array(
       z.object({
-        issue: nonEmptyString,
+        issue: nonEmptyString.optional(),
         pod: nonEmptyString.optional(),
         round: nonEmptyString.optional(),
-        reason: nonEmptyString,
+        reason: nonEmptyString.optional(),
       })
     )
     .optional(),

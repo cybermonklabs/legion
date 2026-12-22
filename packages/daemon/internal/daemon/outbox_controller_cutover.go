@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -26,13 +25,8 @@ func retiredControllerFault(notice record.ControllerNotice) (kind string, retire
 	case record.TickNotice, record.TriageNotice, record.TodoNotice, record.SlotFreeNotice,
 		record.ProjectPausedNotice, record.ProjectResumedNotice, "worker-died":
 		return "", true
-	case record.IntakeGaveUpNotice, record.MemoryGuardKillNotice,
+	case record.IntakeGaveUpNotice, record.MemoryGuardKillNotice, record.ProviderErrorsNotice,
 		record.WorkspaceNoReaderNotice, record.WorkspaceKeptNotice, record.WorkspaceTakenNotice:
-		return string(notice.Kind), true
-	case record.ProviderErrorsNotice:
-		if notice.Role != "" && notice.Role != claim.RoleArchitect {
-			return "", true
-		}
 		return string(notice.Kind), true
 	case record.CoreObligationControllerNotice:
 		return "core-obligation-config", true
@@ -94,15 +88,6 @@ func convertRetiredNotice(ctx context.Context, tx pgx.Tx, issue string, notice r
 		counted, err := record.IntakeGiveUpNoticeAlreadyCounted(ctx, tx, issue, id, notice.Count)
 		if err != nil || counted {
 			return err
-		}
-	}
-	if notice.Kind == record.ProviderErrorsNotice && notice.Role == claim.RoleArchitect {
-		owned, err := record.NewStore().Issue(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		if owned != nil && owned.Tree != "" && !claim.IsTreeArchitect(notice.Role, issue, owned.Tree) {
-			return nil
 		}
 	}
 	if notice.Kind == record.WorkspaceNoReaderNotice {
