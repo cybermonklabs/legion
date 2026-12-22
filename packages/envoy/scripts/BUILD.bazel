@@ -659,6 +659,7 @@ harness_test(
     args = [
         "-C",
         "packages/envoy",
+        "-split-bus",
         "./internal/testnats/hooktest/",
         "./internal/bus/",
         "./consumernames/",

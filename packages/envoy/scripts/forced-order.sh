@@ -63,13 +63,14 @@ die() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-split-bus] <package>..." >&2
   exit 2
 }
 
 module="$envoy"
 server=""
 drops=()
+split_bus=false
 while [ $# -gt 0 ]; do
   case "$1" in
     -C)
@@ -94,6 +95,10 @@ while [ $# -gt 0 ]; do
       [ -n "$2" ] || die "-timeout '' names no duration: give one in go's syntax, such as 25m, or leave -timeout out for go test's 10 minutes"
       GO_TEST_TIMEOUT="$2"
       shift 2
+      ;;
+    -split-bus)
+      split_bus=true
+      shift
       ;;
     -h | --help) usage ;;
     -*)
@@ -258,7 +263,65 @@ if [ -n "${RUNNER_TEMP:-}" ]; then
 fi
 events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
 run_forced_order_tests() {
-  "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
+  if ! $split_bus; then
+    "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
+    return
+  fi
+
+  local bus=./internal/bus/ bus_pkg=github.com/sjawhar/envoy/internal/bus
+  local -a other=() tests=() patterns=("" "" "") pids=() logs=()
+  local pkg name slot=0 found=false failed=0 log pid
+  for pkg in "$@"; do
+    if [[ $pkg == "$bus" ]]; then
+      if $found; then die "-split-bus: $bus was named twice"; fi
+      found=true
+    else
+      other+=("$pkg")
+    fi
+  done
+  $found || die "-split-bus requires $bus in the package list"
+  "${go_cmd[@]}" test -c "${flags[@]}" -o "$work/bus.test" "$bus" || return
+  (cd "$module/internal/bus" && "$work/bus.test" -test.list '^TestForcedOrder') >"$work/bus-list" || return
+  mapfile -t tests <"$work/bus-list"
+  if (( ${#tests[@]} < ${#patterns[@]} )); then
+    die "-split-bus: expected at least ${#patterns[@]} bus tests, found ${#tests[@]}"
+  fi
+  for name in "${tests[@]}"; do
+    [[ $name =~ ^TestForcedOrder[[:alnum:]_]+$ ]] || die "-split-bus: invalid test name $name"
+    patterns[slot]+="${patterns[slot]:+|}$name"
+    slot=$(((slot+1)%${#patterns[@]}))
+  done
+
+  # The server hook is process-wide. Run separate copies of one race-instrumented binary,
+  # rather than parallel tests in one process; each process still has one hook at a time.
+  for slot in "${!patterns[@]}"; do
+    log="$work/bus-$slot.jsonl"
+    logs+=("$log")
+    (cd "$module/internal/bus" && go tool test2json -t -p "$bus_pkg" "$work/bus.test" \
+      -test.v=test2json -test.count=1 -test.timeout="${GO_TEST_TIMEOUT:-10m}" \
+      "-test.run=^(${patterns[slot]})$") >"$log" &
+    pids+=("$!")
+  done
+  if (( ${#other[@]} )); then
+    log="$work/other.jsonl"
+    "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" \
+      -run '^TestForcedOrder' "${other[@]}" >"$log" &
+    pids+=("$!")
+  fi
+  for pid in "${pids[@]}"; do
+    if ! wait "$pid"; then failed=1; fi
+  done
+  cat "${logs[@]}" || return
+  if (( ${#other[@]} )); then cat "$work/other.jsonl" || return; fi
+  (( failed == 0 )) || return 1
+  # Compare terminal events (including intentional skips) with what the same binary listed.
+  # Duplicate, missing, or entirely skipped test execution must not read as a pass.
+  jq -es --arg pkg "$bus_pkg" --rawfile names "$work/bus-list" '
+    [ .[] | select(.Package == $pkg and (.Test // "" | test("^TestForcedOrder[^/]*$"))
+      and (.Action == "pass" or .Action == "skip")) ] as $rows
+    | ($rows | map(.Test) | sort) == ($names | split("\n")[:-1] | sort)
+      and any($rows[]; .Action == "pass")
+  ' "${logs[@]}" > /dev/null || die "-split-bus: terminal results do not match the listed bus tests"
 }
 
 # Follow each package's events independently: another package's output may interrupt a line.
