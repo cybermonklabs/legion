@@ -160,6 +160,18 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := ReadLineFactsUnder(ctx, tx, records, "TEST", nil, nil, SlotRule{}, ghrepo.Renames{})
 			return err
 		},
+		"record Postgres.CurrentTaskPullRequestRows": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.CurrentTaskPullRequestRows(ctx, tx, map[string]string{"A-1": "default"}, ghrepo.Renames{})
+			return err
+		},
+		"record Postgres.PlansInForceOf": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.PlansInForceOf(ctx, tx, []string{"A-1"})
+			return err
+		},
+		"record Postgres.TreeIssuesOf": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.TreeIssuesOf(ctx, tx, []string{"A"})
+			return err
+		},
 		"record Postgres.OpenPullRequestsOnBase": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.OpenPullRequestsOnBase(ctx, tx, "acme/widgets", "main")
 			return err
