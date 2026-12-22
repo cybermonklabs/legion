@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -980,7 +981,7 @@ func TestTheOperatorsRetryOfAControllerFailedForCyberPolicyIsRefused(t *testing.
 			} else if recorder.Code != http.StatusConflict {
 				t.Fatalf("the operator's retry of the failed controller = %d %s, want 409: its keeper retries it", recorder.Code, recorder.Body)
 			}
-			m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 			if c := m.Claim(); c.State != supervise.StateFailed || c.Session != "ses_controller" {
 				t.Fatalf("the controller is %s recording session %q, want it failed with ses_controller as before", c.State, c.Session)
 			}

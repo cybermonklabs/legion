@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -112,7 +113,7 @@ func (r *todoMoveRig) failedWithinTheHour(issue string, role claim.Role) (claim.
 	refused := errors.New("the cluster refused the Sandbox")
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
 	_ = machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token})
-	machine.Wait()
+	testwait.Returns(r.t, "the decisions in flight of "+string(token)+"'s machine to end", machine.Wait)
 	if c := machine.Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 {
 		r.t.Fatalf("%s is %s counting the failed launches %v, want failed with its hour full", token, c.State, c.LaunchFailureTimes)
 	}
@@ -292,7 +293,7 @@ func (r *todoMoveRig) run(row record.OutboxRow, attempt int, machine *supervise.
 	r.t.Helper()
 	row.Attempts = attempt
 	err := r.runner.execute(r.ctx, row)
-	machine.Wait()
+	testwait.Returns(r.t, "the machine's decisions in flight to end", machine.Wait)
 	r.t.Logf("attempt %d of row %d: spawns=%d state=%s failures=%d err=%v", attempt, row.ID, len(r.rt.CallsOf("Spawn")),
 		machine.Claim().State, len(machine.Claim().LaunchFailureTimes), err)
 }
@@ -366,7 +367,7 @@ func TestAReadmissionReleasesALaunchAlreadyHeldForItsFailedLaunches(t *testing.T
 	if err := machine.Handle(r.ctx, supervise.RequestRetry{Claim: token}); err != nil {
 		t.Fatalf("the workflow's retry of the failed architect: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the architect's machine's decisions in flight to end", machine.Wait)
 	wantHeld(t, machine)
 
 	r.readmitRoot()
@@ -658,7 +659,7 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 
 	rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")})
 	_ = architect.Handle(rig.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *running.Locator, Kind: runtime.Gone, At: time.Now()}})
-	architect.Wait()
+	testwait.Returns(t, "the child's architect's machine's decisions in flight to end", architect.Wait)
 	if c := architect.Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 {
 		t.Fatalf("the child's architect after its death and the refused relaunch is %s counting the failed launches %v, want failed with its hour full",
 			c.State, c.LaunchFailureTimes)

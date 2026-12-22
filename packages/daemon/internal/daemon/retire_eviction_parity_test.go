@@ -55,7 +55,7 @@ func requireRetiredMachines(t *testing.T, sup *supervisor, keep bool) {
 }
 
 // retiredLookOutcome runs a reported `retire_look` row of look 1 on a retired tester claim that
-// spent prompt budgets, kept in memory or evicted, and returns the claim the store holds after it.
+// still holds the look's task and has spent prompt budgets, kept in memory or evicted.
 func retiredLookOutcome(t *testing.T, keep bool) supervise.Claim {
 	t.Helper()
 	r := newLookRetirement(t)
@@ -70,8 +70,18 @@ func retiredLookOutcome(t *testing.T, keep bool) supervise.Claim {
 		SessionFile: "/sessions/tester.jsonl", Budgets: supervise.Budgets{PromptFailures: 2, PromptRetires: 1}}); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.PutDelivery(r.ctx, r.token, *r.lookTask()); err != nil {
+		t.Fatal(err)
+	}
 	loadRetiredMachine(t, r.sup, r.token)
 	requireRetiredMachines(t, r.sup, keep)
+	before, found, err := st.ReadClaim(r.ctx, r.token)
+	look := r.look()
+	if err != nil || !found || before.Pending == nil || before.Pending.CheckLook.Look != look.Look ||
+		!before.Pending.CheckLook.OpenedAt.Equal(look.OpenedAt) {
+		t.Fatalf("keep=%t: tester before retirement: found=%t, err=%v, pending=%+v; want look 1's task", keep, found, err, before.Pending)
+	}
+	r.putCheck(func(c *record.ProductionCheck) { c.LookOpen = false })
 	r.retire(true)
 	held, found, err := st.ReadClaim(r.ctx, r.token)
 	if err != nil || !found {
@@ -80,16 +90,15 @@ func retiredLookOutcome(t *testing.T, keep bool) supervise.Claim {
 	return held
 }
 
-// A reported `retire_look` row counts the look served by a retired claim the supervisor no longer
-// holds in memory, and starts its prompt budgets again, as it does for one it holds: the row
-// rebuilds the evicted machine (MachineOf) rather than finishing without acting.
+// A reported `retire_look` row removes the task, counts the look served, and resets prompt budgets
+// whether the retired claim's machine was still in memory or had to be rebuilt from its row.
 func TestARetireLookRowMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, keep := range []bool{true, false} {
 		held := retiredLookOutcome(t, keep)
-		if held.ServingCheckLook.Look != 1 || held.Budgets.PromptFailures != 0 || held.Budgets.PromptRetires != 0 {
-			t.Errorf("keep=%t: after the reported row the store holds serving look %+v and budgets %+v; want look 1 served and no prompt failures or retirements",
-				keep, held.ServingCheckLook, held.Budgets)
+		if held.Pending != nil || held.ServingCheckLook.Look != 1 || held.Budgets.PromptFailures != 0 || held.Budgets.PromptRetires != 0 {
+			t.Errorf("keep=%t: after retirement: pending %+v, serving look %+v, budgets %+v; want no task, look 1 served, and no prompt failures or retirements",
+				keep, held.Pending, held.ServingCheckLook, held.Budgets)
 		}
 	}
 }

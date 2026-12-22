@@ -478,11 +478,15 @@ type Report struct {
 	GitHubUnread bool
 	Rating       int64
 	Reason       string
-	MustRate     bool
 	// OwnClaim says Claim is the role's own claim of the issue (claim.NewToken), which the scope of a
 	// report that names no task reads.
 	OwnClaim bool
 	Read     AttestationRead
+	// Place is the step of Task whose run r reports, as the route resolved that run: the run whose
+	// start raised the entry r's claim serves (record.Store.RunOfEntry), else the claim's open or
+	// latest run; 0 where that run is no step's or the claim runs none. The attestation fence holds
+	// a read behind its step's run to that step (otherStepOfEntry).
+	Place int64
 }
 
 func NewReport(at core.Time, r Report) Event {

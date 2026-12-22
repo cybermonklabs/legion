@@ -460,7 +460,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		tokens := s.dispatchTokens()
 		credential := &api.DispatchCredentialView{
 			Session: s.dispatchSession, TransitionLaunches: tokens.TransitionLaunches,
-			LiveLaunchesWithDispatchToken: tokens.LiveLaunches,
+			LiveLaunchesWithDispatchToken: tokens.LiveLaunches, LiveLaunchesComplete: new(tokens.Complete),
 		}
 		if !tokens.LastTransitionLaunch.IsZero() {
 			at := tokens.LastTransitionLaunch.UTC()
@@ -486,6 +486,20 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 			return api.State{}, nil, err
 		}
 		state.Repositories = s.repositories.view(live, caches)
+	}
+	// The project's newest release, read in the same snapshot as every other durable fact here,
+	// so the body shows the release as its own GET answers it at that moment (a released daemon
+	// still serves its API, and the state shows the release and its result).
+	release, found, err := s.store.ReadProjectReleaseTx(ctx, tx, s.projectToken)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	if found {
+		view, err := api.ProjectReleaseResponseOf(release)
+		if err != nil {
+			return api.State{}, nil, err
+		}
+		state.ProjectRelease = &view
 	}
 	return state, claims, nil
 }

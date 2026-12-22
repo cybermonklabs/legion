@@ -14,8 +14,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -155,8 +157,7 @@ var readsWithoutAViewer = map[string]string{
 		"to decide which keep their changed version across another renderer version's spelling",
 	"BlockRefKinds": serverWork + " - a version write's block index reads the names of the block[] attributes the " +
 		"store's type nodes declare, which only a migration writes, to bind them as a parameter of its own read of the store's tuples",
-	"BlockTargets": serverWork + " - the write of a document checks the block pointers it holds against the blocks they name",
-	"BlockTextAt":  nodeDetail,
+	"BlockTextAt": nodeDetail,
 	"CommentsNamingNoNode": serverWork + " - the block-index tick's write of the comments the events after its cursor name " +
 		"reads, under those comments' owner locks, which of their rows name no node",
 	"CountedChanges":       serverWork + " - a write records what its own text cites, as the addresses that text already spells",
@@ -310,6 +311,10 @@ func checkGraphRead(t *testing.T, read graphRead, declared []string) {
 	t.Helper()
 	var marks, tests int
 	for index, statement := range read.statements {
+		// Resolving a credential reads projects.visibility, not graph node visibility.
+		if statement == access.VisibleProjectsSQL {
+			continue
+		}
 		statementMarks := strings.Count(statement, VisibilityMarker)
 		// The column every loader selects to answer a node's stored visibility, beside its
 		// stored state (StoredRowOf), reads `visibility` once and tests nothing, and the
@@ -548,6 +553,18 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			if err == nil && len(links) != 1 {
 				err = fmt.Errorf("the linked document lists %d block links, want its one: with no link to list the read never reaches the loader that binds its predicate", len(links))
 			}
+			return err
+		})
+	})
+	family("BlockTargets", func(recorder *recordingQueryer, record recordCall) {
+		record("BlockTargets", "BlockTargets of a task need in another issue", func() error {
+			writer := who
+			writer.Credential = &model.Credential{Scopes: model.Scopes}
+			task := &pmdoc.Node{Type: "plan_task", Attrs: pmdoc.Attrs{
+				Block: pmdoc.BlockValues{"needs": []string{"dispatch://CENSUS-2/artifact/plan-md#b-build"}},
+			}}
+			address := DocumentAddress{RefKey: "CENSUS-1/plan-md", IssueKey: "CENSUS-1"}
+			_, _, err := BlockTargets(ctx, recorder, "", address, nil, pmdoc.BlockPointers(task), writer)
 			return err
 		})
 	})

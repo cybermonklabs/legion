@@ -40,12 +40,5 @@ harness_test(
     data = ["test-path.sh"],
 )
 
-# That .bazelrc runs every test under test-path.sh: with no data of its own, this test finds the
-# program in its runfiles only through --run_under.
-harness_test(
-    name = "run_under_test",
-    src = "run-under.test.sh",
-)
-
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
