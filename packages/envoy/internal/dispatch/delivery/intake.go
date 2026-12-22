@@ -450,7 +450,6 @@ var (
 // its durable consumer must retry failures that prevented it from storing the timeline row.
 func timelineRetry(err error) error {
 	if err == nil || errors.Is(err, errWorkflowRunID) || errors.Is(err, githubapp.ErrNoInstallation) ||
-		errors.Is(err, githubapp.ErrRepositoryUnreadable) || errors.Is(err, ErrRunRefused) ||
 		errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, ErrRunNotFound) {
 		return err
 	}

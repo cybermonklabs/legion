@@ -42,7 +42,9 @@ func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, enve
 	case errors.Is(cause, ErrHeadNotStored):
 		handBack = "dispatch delivery: a pull request's head row was not stored; handing the envelope back"
 	}
-	if _, limited := githubapp.AsRateLimit(cause); !limited && in.notStoredHandBack(msg, cause,
+	_, limited := githubapp.AsRateLimit(cause)
+	refused := errors.Is(cause, githubapp.ErrRepositoryUnreadable) || errors.Is(cause, ErrRunRefused)
+	if !limited && !refused && in.notStoredHandBack(msg, cause,
 		"dispatch delivery: the timeline row could not be stored in the deliveries allowed; retaining the envelope for reconcile",
 		handBack) {
 		return true
@@ -50,13 +52,19 @@ func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, enve
 	// The handler may have run out of time. The write gets its own bound but still ends on stop.
 	writeCtx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
 	defer cancel()
-	if _, err := in.pool.Exec(writeCtx, `
+	shown := githubapp.ShownErr(cause)
+	tag, err := in.pool.Exec(writeCtx, `
 		insert into delivery_owed_envelopes (delivery_guid, subject, payload, last_error)
 		values ($1, $2, $3::jsonb, $4) on conflict (delivery_guid) do nothing`,
-		envelope.SourceEventID, msg.Subject, envelope.Payload, githubapp.ShownErr(cause).Error()); err != nil {
+		envelope.SourceEventID, msg.Subject, envelope.Payload, shown.Error())
+	if err != nil {
 		in.tuning.log.Error("dispatch delivery: could not retain the owed envelope; handing it back",
 			"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "error", err)
 		return true
+	}
+	if tag.RowsAffected() != 0 {
+		in.tuning.log.Info("dispatch delivery: saved an envelope for reconcile",
+			"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "error", shown)
 	}
 	return false
 }
@@ -102,14 +110,22 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings DeliveryS
 	if err != nil || len(owed) == 0 {
 		return err
 	}
-	readCtx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
-	defer cancel()
+	// Do not start another row after the batch budget, but give each row its full read deadline.
+	deadline := time.Now().Add(intakeMessageTimeout)
 	var firstError error
 	for _, delivery := range owed {
-		err := r.replayOwedDelivery(withDeliveryID(readCtx, delivery.GUID), settings, delivery.Payload)
+		if time.Now().After(deadline) {
+			break
+		}
+		readCtx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
+		wrote, err := r.replayOwedDelivery(withDeliveryID(readCtx, delivery.GUID), settings, delivery.Payload)
+		cancel()
 		if err == nil || errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, ErrRunNotFound) {
 			if _, err := r.pool.Exec(ctx, `delete from delivery_owed_envelopes where delivery_guid = $1`, delivery.GUID); err != nil {
 				return fmt.Errorf("clear owed delivery %s: %w", delivery.GUID, err)
+			}
+			if wrote && err == nil {
+				slog.Info("dispatch delivery: stored an owed envelope", "delivery_guid", delivery.GUID)
 			}
 			continue
 		}
@@ -122,34 +138,32 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings DeliveryS
 		if firstError == nil {
 			firstError = fmt.Errorf("replay delivery %s: %w", delivery.GUID, err)
 		}
-		if _, limited := githubapp.AsRateLimit(err); limited || readCtx.Err() != nil {
-			return errors.Join(firstError, err)
+		if _, limited := githubapp.AsRateLimit(err); limited {
+			return fmt.Errorf("replay delivery %s: %w", delivery.GUID, err)
 		}
 	}
 	return firstError
 }
 
-func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings DeliverySettings, raw []byte) error {
+func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings DeliverySettings, raw []byte) (bool, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
-		return err
+		return false, err
 	}
 	payload := flatPayload(fields)
 	switch payload["kind"] {
 	case "pr":
 		number, err := strconv.Atoi(payload["number"])
 		if err != nil {
-			return fmt.Errorf("read owed pull request number: %w", err)
+			return false, fmt.Errorf("read owed pull request number: %w", err)
 		}
-		_, err = r.attributor.storeMergedDelivery(ctx, r.clock, r.pool, r.github, settings, payload, number, nil)
-		return err
+		return r.attributor.storeMergedDelivery(ctx, r.clock, r.pool, r.github, settings, payload, number, nil)
 	case "workflow":
 		if payload["repo"] != settings.DeployRepo || payload["path"] != settings.DeployWorkflowPath {
-			return nil
+			return false, nil
 		}
-		_, err := storeWorkflowDelivery(ctx, r.clock, r.pool, r.github, settings, DeliveryRunKindDeploy, payload)
-		return err
+		return storeWorkflowDelivery(ctx, r.clock, r.pool, r.github, settings, DeliveryRunKindDeploy, payload)
 	default:
-		return fmt.Errorf("unexpected owed delivery kind %q", payload["kind"])
+		return false, fmt.Errorf("unexpected owed delivery kind %q", payload["kind"])
 	}
 }

@@ -43,13 +43,12 @@ the measures' new numbers. A preset window keeps its end at the present, so a pu
 leaves the page at the moment it ages out of the window. A deploy shows once its production job
 finishes, without waiting for the rest of its run.
 
-Dispatch records merges and deploy runs from GitHub webhook deliveries. The
-[redelivery sweep](/legion/dispatch/server/webhook-redelivery/) requests failed deliveries again
-while GitHub keeps them. If intake accepted a delivery but still cannot store its facts, it saves
-the envelope for the five-minute reconcile to retry by pull request or run ID. Dispatch logs an
-error and stops retrying saved deliveries after 28 days. The reconcile does not search for merges
-or list deploy runs. Dispatch does not count a merge delivery superseded by a reopen with a later GitHub
-`updated_at`, even if the reopen arrives first.
+Dispatch records merges and deploy runs from GitHub webhook deliveries.
+The [redelivery sweep](/legion/dispatch/server/webhook-redelivery/) requests failed deliveries again while GitHub keeps them.
+If intake accepted a delivery but cannot store its facts, it saves the envelope for the five-minute reconcile to retry by pull request or run ID.
+Dispatch logs an error and stops retrying saved deliveries after 28 days.
+The reconcile does not search for merges or list deploy runs.
+Dispatch does not count a merge delivery superseded by a reopen with a later GitHub `updated_at`, even if the reopen arrives first.
 
 Each page's freshness row says **Live** while the connection is open, with how long ago the last
 change arrived. A source Dispatch reports as stale, or a failed reconcile, still shows
@@ -290,7 +289,7 @@ last seven UTC days. Today is the last day, drawn faded because it is not over. 
 neither the Delivery page's window nor its filters. It updates itself live, as the Delivery page
 does, and a deploy card moves as soon as the deploy job it times finishes. A pull request's CI run
 reaches the **PR CI** card and its two tables only when the five-minute reconcile records it,
-since Envoy relays no event for a workflow run of a pull request.
+since Envoy uses check settlements instead of workflow notices for pull-request checks.
 
 ![The Pipeline page: six timing cards over the slowest-jobs and failing-jobs tables](/legion/media/dispatch/pipeline.png)
 

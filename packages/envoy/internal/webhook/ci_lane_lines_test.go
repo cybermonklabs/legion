@@ -181,11 +181,8 @@ func TestACompletedJobTheLaneStoredLogsItsOutcomeAsPublished(t *testing.T) {
 	t.Fatalf("logged no outcome line for %s:\n%s", delivery, logged.String())
 }
 
-// Each CI-lane delivery the lane stored, or found it already holds, names on its `github ci lane`
-// line the App whose webhook delivered it, as target_id, as a `github published` line does: the
-// GitHub lane publishes no workflow_job, and no workflow_run that names a pull request outside the
-// CI results workflows, so for those deliveries this line is the only publish line that can tell
-// two Apps' copies apart. A target that holds a quote is escaped, so it adds no field.
+// The CI lane logs which App delivered the event as target_id, even when that delivery has no
+// `github published` line. A quote in the target is escaped and adds no field.
 func TestACILaneLineNamesTheAppThatDeliveredIt(t *testing.T) {
 	for _, tc := range []struct {
 		event, result string

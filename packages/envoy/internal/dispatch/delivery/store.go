@@ -1,10 +1,6 @@
-// Package delivery is LEGION-567 slice 1: the delivery timeline's stored facts (population pull
-// requests, deploy-workflow and PR-checks workflow runs with their jobs, and the one
-// delivery_settings record), their intake from the GitHub events Envoy relays over NATS, and the
-// five-minute GitHub-App reconcile that backfills and catches a missed event. Population, the
-// production applies and failure-attribution are pure functions in population.go, containment.go
-// and failures.go, unit-tested without Postgres; the deploy that shipped a pull request is the
-// stored attribution of deploy_attribution.go.
+// Package delivery stores the facts shown on the Delivery and Pipeline pages. Intake applies
+// relayed GitHub events; reconcile refreshes stored facts, retries saved events by identity,
+// and lists the pull-request checks workflow.
 package delivery
 
 import (

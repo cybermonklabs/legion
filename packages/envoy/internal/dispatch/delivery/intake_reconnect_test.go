@@ -325,10 +325,8 @@ func writingGitHub(t *testing.T, hold bool) (fetches *atomic.Int64, release func
 // take-over recreates the durable at its ack floor (takeOverConfig), which hands that message to
 // the keeper. The keeper fetches the pull request again and writes it again.
 //
-// That redo is what the hold gives instead of an acknowledgement held for the link's return, and
-// it is sound because every write the handler makes is an upsert the five-minute reconcile makes
-// too (intake.go's package comment) and the one write a person reads is written at most once: the
-// issue.deployed event is guarded by `deployed_event_at is null` inside its own transaction
+// The keeper can redo an upsert without duplicating an issue.deployed event: its transaction
+// only writes one when deployed_event_at is null
 // (deployed.go's recordDeployedEvent), and this intake makes no GitHub write at all. So the row
 // measures both halves: the keeper redoes the work, and the pull request's row, its
 // issue.deployed event and the issue's events are each exactly one. A second event of any kind

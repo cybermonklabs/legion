@@ -193,10 +193,19 @@ func TestARefusedDeployRunDoesNotHoldTheIntakeSlot(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	var grantRestored atomic.Bool
 	var reads atomic.Int32
 	fake.handle("GET /repos/acme/widgets/actions/runs/900", func(w http.ResponseWriter, _ *http.Request) {
 		reads.Add(1)
+		if grantRestored.Load() {
+			mustEncode(t, w, shippedRun(900))
+			return
+		}
 		http.Error(w, "Resource not accessible by integration", http.StatusForbidden)
+	})
+	fake.handle("GET /repos/acme/widgets/actions/runs/900/jobs", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, shippedRunJobs())
 	})
 	natsClient := intakeTestClient(t)
 	tuning := tuningFor(t)
@@ -208,6 +217,15 @@ func TestARefusedDeployRunDoesNotHoldTheIntakeSlot(t *testing.T) {
 	awaitAcknowledged(t, natsClient)
 	if got := reads.Load(); got != 1 {
 		t.Errorf("GitHub refused the run read, so intake must acknowledge the first delivery; %d reads", got)
+	}
+	grantRestored.Store(true)
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
+	var stored bool
+	if err := pool.QueryRow(ctx, `select exists (select from delivery_runs where repo='acme/widgets' and run_id=900 and conclusion='success')`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if got := reads.Load(); !stored || got != 2 {
+		t.Errorf("after the grant returned: run stored = %t and %d reads, want true and 2", stored, got)
 	}
 }
 
@@ -314,12 +332,13 @@ func TestAMissedDeliveryIsStoredByTheRedeliverySweep(t *testing.T) {
 			t.Errorf("decode redelivered %s: %v", attempt.GUID, err)
 			return http.StatusBadRequest
 		}
-		envelope := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{
+		for _, envelope := range contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
 			Event: attempt.Event, Body: body, Delivery: attempt.GUID, EventID: attempt.GUID,
-		})
-		if _, err := natsClient.PublishAckWithin(ctx, envelope); err != nil {
-			t.Errorf("publish redelivered %s: %v", attempt.GUID, err)
-			return http.StatusServiceUnavailable
+		}, "@envoy") {
+			if _, err := natsClient.PublishAckWithin(ctx, envelope); err != nil {
+				t.Errorf("publish redelivered %s: %v", attempt.GUID, err)
+				return http.StatusServiceUnavailable
+			}
 		}
 		return http.StatusOK
 	})
@@ -343,7 +362,9 @@ func TestAMissedDeliveryIsStoredByTheRedeliverySweep(t *testing.T) {
 		"user":{"login":"octocat"},"head":{"sha":"cafef00d","repo":{"full_name":"acme/fork"}},"base":{"ref":"main"}}}`)},
 		"closed", 7, http.StatusServiceUnavailable, c.Now())
 	webhook.Record(githubtest.Attempt{GUID: "missed-run", Event: "workflow_run", Payload: []byte(`{
-		"action":"completed","repository":{"full_name":"acme/widgets"},"workflow_run":{"id":900,"run_attempt":1,"path":".github/workflows/deploy.yml"}}`)},
+		"action":"completed","repository":{"full_name":"acme/widgets","default_branch":"main"},
+		"workflow_run":{"id":900,"run_attempt":1,"path":".github/workflows/deploy.yml","head_branch":"main",
+		"head_repository":{"full_name":"acme/widgets"},"event":"push","pull_requests":[{"number":88}]}}`)},
 		"completed", 7, http.StatusServiceUnavailable, c.Now())
 	c.Advance(time.Minute)
 
