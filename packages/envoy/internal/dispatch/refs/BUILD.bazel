@@ -155,6 +155,7 @@ go_test(
         "refs_store_forms_owed_test.go",
         "refs_test.go",
         "refstest_copies_test.go",
+        "renderer_callers_crafted_test.go",
         "repos_test.go",
         "resolver_test.go",
         "restated_block_state_test.go",

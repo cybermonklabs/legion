@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "decisionread",
@@ -14,4 +14,11 @@ go_library(
         "//packages/envoy/internal/dispatch/store",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+go_test(
+    name = "decisionread_test",
+    srcs = ["renderer_callers_crafted_test.go"],
+    embed = [":decisionread"],
+    deps = ["//packages/envoy/internal/dispatch/pmdoc"],
 )
