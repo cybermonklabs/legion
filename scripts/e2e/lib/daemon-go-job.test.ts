@@ -5003,7 +5003,9 @@ test("a non-daemon step keeps the tested tree's process-capable Go helper", () =
     const builds = join(dir, "builds");
     mkdirSync(bin, { recursive: true });
     mkdirSync(remote);
-    mkdirSync(join(ref, "packages/envoy"), { recursive: true });
+    const checker = "packages/envoy/scripts/database-skips.sh";
+    mkdirSync(dirname(join(ref, checker)), { recursive: true });
+    copyFileSync(join(root, checker), join(ref, checker));
     if (name !== "without-helper") {
       const helper = join(ref, "packages/envoy/internal/testnats/cmd/natsimage");
       mkdirSync(helper, { recursive: true });
