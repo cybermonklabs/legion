@@ -25,7 +25,7 @@ lemmas, `ProgressRelease.lean`):
 - M2 `held`: the start is held because its agent does another step (R6; the held start row of R7): something holds the
   agent (`Blocked`: a running step, or an earlier held start), and each task that holds that agent can move itself. A
   held start whose agent is free is no move: where the tree does not linger, the close's last `AgentAvailable` starts
-  each eligible waiter (doc.go:405-409; `SettleFact`, `workflow/run_end.go`) and leaves none (`HeldBlocked`).
+  each eligible waiter (doc.go:412-416; `SettleFact`, `workflow/run_end.go`) and leaves none (`HeldBlocked`).
 - M3 `report`: the run of its step is open and its report is owed (R17, R34, R42's silence sweep).
 - M4 `read`: the read of its own head is due (R24).
 - M5 `join`: its join is asked (R8, R24).
@@ -35,7 +35,7 @@ lemmas, `ProgressRelease.lean`):
   them, which the notice core proves (t-notices).
 - M8 `mergeQueued`: its merge waits in GitHub's merge queue (R13: "It waits for what GitHub waits for"; R40 and R42 put
   a queue entry still for 180 minutes on the controller's list). A merging place takes only a merge already made
-  (doc.go:703-706).
+  (doc.go:715-720).
 - M6 `needsWait` and M9 `startReady` (R7): a task that has not started waits on a need that can move, or, every need
   done, the engine starts it (`startReady`, `workflow/tasks.go`).
 - `heldByVerifying`: it waits for the verifying that holds its rejoin or its return (`WaitVerifying`), and a task
@@ -196,7 +196,7 @@ inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePullRequestMissing, task := t.id, place := t.«at» }
   /-- R24: the task stands at its merge and its own pull request merged into another issue's branch, which is no merge
   of its work; the engine tells the architect (`workflow/pullrequest.go:1062-1064` at daemon-cutover 8ddf85a2). The
-  task's own pull request, as the move into a merge reads it (doc.go:713-717: `enterReady` reads `t.pullState` and
+  task's own pull request, as the move into a merge reads it (doc.go:725-729: `enterReady` reads `t.pullState` and
   `t.pullMergedIntoIssueBase`). -/
   | mergedIntoIssueBase : Idle t → phaseAt t = Merging → t.pullState = PullRequestMerged →
       t.pullMergedIntoIssueBase = true →
@@ -216,8 +216,8 @@ inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePullRequestClosed, task := t.id, place := t.«at» }
 
 /-- M8: the task stands at its merge and its own pull request is open, so its merge waits for GitHub's merge queue (R13;
-a merging place takes only a merge already made, doc.go:703-706); a queue entry still for 180 minutes is on the
-controller's list (R40, R42). The task's own pull request, as the move into a merge reads it (doc.go:703-704). -/
+a merging place takes only a merge already made, doc.go:715-720); a queue entry still for 180 minutes is on the
+controller's list (R40, R42). The task's own pull request, as the move into a merge reads it (doc.go:715-717). -/
 def MergeQueued (_s : State) (t : Task) : Prop :=
   Idle t ∧ phaseAt t = Merging ∧ t.pullState = PullRequestOpen
 
@@ -230,11 +230,11 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   /-- M1: its start is owed. This counts a refused start's wait (`RefusedStart`): a start the engine refused because the
   deployment no longer defines the step's role or model stays owed, the controller told once, and the step waits for
   the deployment or a plan version to define its role again (`refuseLostStart`, `workflow/core_doors.go`;
-  doc.go:444-446). -/
+  doc.go:451-453). -/
   | owed {t : Task} : Idle t → StartOwed s t → NextMove reaches s t
   /-- M2: the held start's agent is held (`Blocked`: an occupant of the running steps, or an earlier held start, holds
   it), and each task that holds it can move. A held start whose agent is free is no move a later fact must supply: where
-  the tree does not linger, the current close's `AgentAvailable` starts each eligible waiter (doc.go:405-409;
+  the tree does not linger, the current close's `AgentAvailable` starts each eligible waiter (doc.go:412-416;
   `SettleFact`, `workflow/run_end.go`). The blockers are well founded: an earlier held
   start that blocks `t` stands at a lower index (`EarlierHolds`: `j < i`), and its task's move is a smaller `NextMove`
   (the type is inductive), so every chain of held starts blocking each other is finite and ends in a held start a
@@ -272,7 +272,7 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   `record/project.go`; the same on main 6ad3bb3e, `engine_phase_start.go:425-427`, `project.go:2074, 2078`). -/
   | startReady {t : Task} : s.lingers = false → Unstarted t → (∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
       NextMove reaches s t
-  /-- The verifying holds it (doc.go:760-762): it passed, or runs and waited for its
+  /-- The verifying holds it (doc.go:772-775): it passed, or runs and waited for its
   attestation, and now waits for the verifying that holds its rejoin or its return (`WaitVerifying`, Go's
   `waitVerifying`), and a task verifies; the settle after that verifying ends gives it back its wait
   (`releaseVerifying`). Its move is the end of that verifying: the owner's decided wait 1, merged work with a check
@@ -425,7 +425,7 @@ owed start (M1), the open run of its step (M3, or the report taken that M7 and M
 another issue's branch (M7), its merge whose own pull request is open (M8: a new pull request of the task after a closed
 one, since PullState is the pull request of its own branch, doc.go:82), or that it has not started (place 0: M6's wait
 on its needs, or the engine's start of it, M9). The merge cases read the task's own pull request, as the move into a
-merge does (doc.go:703-704, 713). -/
+merge does (doc.go:715-717, 725-729). -/
 def IdleCarried (s : State) (t : Task) : Prop :=
   StartOwed s t ∨ OpenRunAt s t ∨ phaseAt t = Accepting ∨
     (phaseAt t = Merging ∧ t.pullState = PullRequestMerged ∧ t.pullMergedIntoIssueBase = true) ∨
@@ -608,8 +608,8 @@ owe (`EngineWrite.startRun`; `oweTask`, `corerun/workflowcore/carry.go`), before
 each task owed to it open, and a report of a role finds the run of each task owed to that role open, except a refused
 start's wait (`RefusedStart`): a report of the lost role from another task of the issue, or from an agent that outlived
 the deployment's change, reaches the core while that owe has no run (traced at 0d2156a2:
-`api/handoff_position.go:290-338` needs no open run). The completion route takes a tester's report, and a plan role's,
-only with the verdict pass or fail (`api/handoff.go:383-390`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). A
+`api/handoff_position.go:290-338` needs no open run). The completion route takes a tester's report, and a deployment
+role's, only with the verdict pass or fail (`api/handoff.go:384-391`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). A
 pull request event of the task's
 own pull request, as the core derives it (`State.ownsPullRequest`, `Held.lean`; Go's `State.OwnsPullRequest`,
 `core/workflow/held.go:129-131`, the gate `pullRequestEvent` reads, `:16`), carries the state and merge base the record
