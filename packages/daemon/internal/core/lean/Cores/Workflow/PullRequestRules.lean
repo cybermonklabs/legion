@@ -97,11 +97,11 @@ instance (pr : PullRequest) : Decidable (Applies pr) := by unfold Applies; infer
 /-- doc.go:789-790: "PullRequest becomes p's, the row the record holds after its handler's write". -/
 def recorded (s : State) (p : PullRequestEvent) : State := { s with pullRequest := p.pullRequest }
 
-/-- doc.go:803-804: "carrying row's report under the implement word"; a row's report is "that step's row's Version,
-Role, Session, Commit as Head, Verdict, Summary and Report as Body" (doc.go:832-833). -/
+/-- The pull request event carries row's report under the implement word (doc.go:806-807), including the row's
+Version, Role, Session, Commit as Head, Verdict, Summary, Report as Body and Record (doc.go:835-836). -/
 def carried (row : Row) : Handoff :=
   { word := "implement", version := row.version, role := row.role, session := row.session, head := row.commit,
-    verdict := row.verdict, summary := row.summary, body := row.report }
+    verdict := row.verdict, summary := row.summary, body := row.report, record := row.record }
 
 /-- doc.go:804, "telling Owner phase-finished": notice (phase-finished) tells Owner that T's step it left finished,
 "its role, the phase T stood in, and row's Summary and Verdict" (doc.go:624-625), at T's Task and Place (doc.go:297-298).
