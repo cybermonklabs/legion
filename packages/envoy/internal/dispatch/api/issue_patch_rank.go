@@ -18,9 +18,12 @@ import (
 // neighbour) before it answers 409 RANK_CONTENDED. A wait for a held rank key spends none of them.
 const rankMoveAttempts = 3
 
+// The first check read can learn a pull-request head itself and spend one attempt.
+const closeCheckAttempts = 3
+
 // writeIssue retries a close if its check inputs changed before it took the owner lock.
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
-	for range resolutionAttempts {
+	for range closeCheckAttempts {
 		written, err := s.writeIssueWithRank(ctx, call)
 		if !errors.Is(err, errStaleCloseChecks) {
 			return written, err

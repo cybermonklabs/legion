@@ -1067,11 +1067,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if err != nil {
 			return issueWriteResult{}, err
 		}
-		if after.basis.merged && !call.closeRead.inputs.basis.equal(after.basis) {
-			return issueWriteResult{}, errorf(apicode.IssueChanged,
+		if after.artifact != "" && !call.closeRead.inputs.basis.equal(after.basis) {
+			return issueWriteResult{}, errorf(apicode.IssueCloseBasisChanged,
 				"%s cannot be closed in the same write that changes the pull requests its checks are compared with; save the links, repository or parent first, then retry the close", key)
 		}
-		if after.basis.merged && !call.closeRead.inputs.equal(after) {
+		if after.artifact != "" && !call.closeRead.inputs.equal(after) {
 			return issueWriteResult{}, errStaleCloseChecks
 		}
 	}

@@ -24,8 +24,9 @@ const issueCloseChecksText = " A close of an issue with a merged pull request is
 	"longer apply from its Verification document. An issue with no merged pull request or no Verification document " +
 	"closes as before. A status change's dry run answers the same check refusal. A real status change checks all " +
 	"issues it would close before changing any status. Document versions settled before a recheck are saved even " +
-	"if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED if the stored inputs keep changing. If a close also " +
-	"changes the pull requests that decide its checks, save the links, repository, or parent first, then retry."
+	"if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED if the stored inputs keep changing. " +
+	"409 ISSUE_CLOSE_BASIS_CHANGED means the close also changes the pull requests that decide its checks; " +
+	"save the links, repository, or parent first, then retry."
 
 var errStaleCloseChecks = errors.New("close check inputs changed")
 
@@ -126,9 +127,11 @@ func (s *server) readCloseCheckInputs(ctx context.Context, q queryer, key string
 }
 
 type closeCheckRead struct {
-	inputs  closeCheckInputs
-	deploys map[string]currentDeploysAnswer
-	refusal error
+	inputs   closeCheckInputs
+	deploys  map[string]currentDeploysAnswer
+	commits  map[[3]string]comparedBranchCommit
+	defaults map[string]defaultBranchAnswer
+	refusal  error
 }
 
 func (s *server) readCloseChecks(ctx context.Context, key string) (*closeCheckRead, error) {
@@ -154,6 +157,10 @@ func (s *server) readCloseChecks(ctx context.Context, key string) (*closeCheckRe
 	}
 	if reader != nil {
 		read.deploys = reader.deploys
+		read.commits = reader.commits
+		if !reader.readOnly {
+			read.defaults = reader.defaults
+		}
 	}
 	read.refusal = closeChecksRefusal(key, results)
 	return read, nil
@@ -182,6 +189,24 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 			return errStaleCloseChecks
 		}
 	}
+	for repo, before := range read.defaults {
+		branch, access := s.branches.CachedDefaultBranch(repo)
+		if before.branch != branch || before.read != access {
+			return errStaleCloseChecks
+		}
+	}
+	if len(read.commits) != 0 {
+		now := s.resultsNow()
+		for key, before := range read.commits {
+			current, err := before.stored.StillCurrent(ctx, q, key[0], key[2], now)
+			if err != nil {
+				return err
+			}
+			if !current {
+				return errStaleCloseChecks
+			}
+		}
+	}
 	return read.refusal
 }
 
@@ -195,7 +220,7 @@ func closeChecksRefusal(key string, results issueCheckResults) error {
 		if stands.Answer == model.PassStandsYes {
 			continue
 		}
-		reason := closeCheckReason(stands)
+		reason := closeCheckReason(check)
 		if reason == model.PassStandsReasonReadFailed {
 			unread++
 		}
@@ -228,7 +253,17 @@ func closeChecksRefusal(key string, results issueCheckResults) error {
 
 // The results read can leave the reason on individual heads. A failed read of one head does not
 // make a failure on another head retryable.
-func closeCheckReason(stands displaymodel.CheckPassStands) string {
+func closeCheckReason(check displaymodel.CheckBlock) string {
+	stands := check.PassStands
+	// The results response keeps the aggregate not_placed and the deciding result's failed read.
+	// Only the latter tells a caller whether retrying this close may help.
+	if stands.Answer == model.PassStandsUnknown && stands.Reason == model.PassStandsReasonNotPlaced && len(stands.Results) == 1 {
+		for _, result := range check.Results {
+			if result.ID == stands.Results[0] && result.CommitStands.Reason == model.ReasonReadFailed {
+				return model.PassStandsReasonReadFailed
+			}
+		}
+	}
 	if stands.Reason != "" {
 		return stands.Reason
 	}
@@ -243,4 +278,60 @@ func closeCheckReason(stands displaymodel.CheckPassStands) string {
 		reason = subject.Reason
 	}
 	return reason
+}
+
+func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statusChangeStep) error {
+	for _, step := range steps {
+		if !step.changesStatus() || *step.statusAfter != "done" {
+			continue
+		}
+		read, err := run.server.readCloseChecks(ctx, step.key)
+		if err != nil {
+			return err
+		}
+		if read == nil {
+			continue
+		}
+		if read.refusal != nil {
+			return read.refusal
+		}
+		if run.closeReads == nil {
+			run.closeReads = make(map[string]*closeCheckRead)
+		}
+		run.closeReads[step.key] = read
+	}
+	return nil
+}
+
+// Settle every prospective close before the first step can commit. A later step whose settlement
+// changes its checks must not leave an earlier descendant closed.
+func (run *statusChangeRun) settleClosingChecks(ctx context.Context, steps []statusChangeStep) error {
+	s := run.server
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
+	}
+	for _, step := range steps {
+		if run.closeReads[step.key] != nil {
+			s.settleIssueBeforeClose(run.outliving, step.key)
+		}
+	}
+	for _, step := range steps {
+		read := run.closeReads[step.key]
+		if read == nil {
+			continue
+		}
+		err := s.confirmCloseCheckRead(ctx, pool, step.key, read)
+		if errors.Is(err, errStaleCloseChecks) {
+			read, err = s.readCloseChecks(ctx, step.key)
+			if err == nil && read != nil {
+				err = read.refusal
+			}
+			run.closeReads[step.key] = read
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

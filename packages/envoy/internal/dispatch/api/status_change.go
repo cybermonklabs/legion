@@ -596,62 +596,6 @@ type statusChangeRun struct {
 	closeReads  map[string]*closeCheckRead
 }
 
-func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statusChangeStep) error {
-	for _, step := range steps {
-		if !step.changesStatus() || *step.statusAfter != "done" {
-			continue
-		}
-		read, err := run.server.readCloseChecks(ctx, step.key)
-		if err != nil {
-			return err
-		}
-		if read == nil {
-			continue
-		}
-		if read.refusal != nil {
-			return read.refusal
-		}
-		if run.closeReads == nil {
-			run.closeReads = make(map[string]*closeCheckRead)
-		}
-		run.closeReads[step.key] = read
-	}
-	return nil
-}
-
-// Settle every prospective close before the first step can commit. A later step whose settlement
-// changes its checks must not leave an earlier descendant closed.
-func (run *statusChangeRun) settleClosingChecks(ctx context.Context, steps []statusChangeStep) error {
-	s := run.server
-	pool, err := s.readyPool()
-	if err != nil {
-		return err
-	}
-	for _, step := range steps {
-		if run.closeReads[step.key] != nil {
-			s.settleIssueBeforeClose(run.outliving, step.key)
-		}
-	}
-	for _, step := range steps {
-		read := run.closeReads[step.key]
-		if read == nil {
-			continue
-		}
-		err := s.confirmCloseCheckRead(ctx, pool, step.key, read)
-		if errors.Is(err, errStaleCloseChecks) {
-			read, err = s.readCloseChecks(ctx, step.key)
-			if err == nil && read != nil {
-				err = read.refusal
-			}
-			run.closeReads[step.key] = read
-		}
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // steps runs each step of the plan through the PATCH's write core, in a transaction of its own,
 // and answers the entry of each issue it changed. It keeps what each step of an option changed in
 // run.moved. A step refused stops the call: it answers that refusal, with the entries of the steps

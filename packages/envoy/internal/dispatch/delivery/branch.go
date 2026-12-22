@@ -387,13 +387,48 @@ func (c *Branches) ApplyCommitOnBranch(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
 	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
 ) BranchAnswer {
-	read := c.readCommitOnBranch(ctx, pool, client, answers, carry, repoFull, branch, sha, now, fetched)
+	answer, _ := c.ObserveCommitOnBranch(ctx, pool, client, answers, carry, repoFull, branch, sha, now, fetched)
+	return answer
+}
+
+// StoredBranchObservation is the effective stored answer that a comparison read or wrote.
+// An empty branch means that the comparison did not reach the stored lookup.
+type StoredBranchObservation struct {
+	branch string
+	answer BranchAnswer
+}
+
+// StillCurrent compares with stored membership only; it does not refresh the answer via GitHub.
+func (o StoredBranchObservation) StillCurrent(ctx context.Context, q store.Queryer, repo, sha string, now time.Time) (bool, error) {
+	if o.branch == "" {
+		return true, nil
+	}
+	row, found, err := readBranchCommit(ctx, q, repo, o.branch, sha)
+	return o.answer == effectiveStoredBranchAnswer(row, found, now), err
+}
+
+func effectiveStoredBranchAnswer(row BranchCommit, found bool, now time.Time) BranchAnswer {
+	if found && row.stands(now) {
+		return branchAnswerOf(row.OnBranch)
+	}
+	return BranchUnknown
+}
+
+// ObserveCommitOnBranch also returns what its caller can verify later without contacting GitHub.
+func (c *Branches) ObserveCommitOnBranch(
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
+	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
+) (BranchAnswer, StoredBranchObservation) {
+	var observation StoredBranchObservation
+	read := c.readCommitOnBranch(ctx, pool, client, answers, carry, repoFull, branch, sha, now, fetched, &observation)
 	if carry == nil && read.asked {
 		if err := writeBranchCommit(ctx, pool, repoFull, read.branch, sha, read.onBranch, now); err != nil {
 			slog.Warn("dispatch: record a commit's branch answer", "repo", repoFull, "branch", read.branch, "commit", sha, "error", err)
+		} else {
+			observation = StoredBranchObservation{branch: read.branch, answer: read.answer}
 		}
 	}
-	return read.answer
+	return read.answer, observation
 }
 
 // BranchComparison is an immutable GitHub comparison, not a branch answer or cached fact.
@@ -449,7 +484,7 @@ func (c *Branches) readCommitOnBranch(
 	answers HeadAnswers,
 	carry *BranchCarry,
 	repoFull, branch, sha string,
-	now time.Time, fetched *BranchComparison,
+	now time.Time, fetched *BranchComparison, observation *StoredBranchObservation,
 ) branchRead {
 	// read is what the newest read of the repository said, which the two callers of the
 	// repository's own default branch ask for: the one naming no branch, which branchOf names
@@ -471,6 +506,9 @@ func (c *Branches) readCommitOnBranch(
 		_, read = c.branchOf(ctx, client, carry, repoFull, now, false)
 	}
 	stored, found, err := readBranchCommit(ctx, pool, repoFull, branch, sha)
+	if err == nil {
+		*observation = StoredBranchObservation{branch: branch, answer: effectiveStoredBranchAnswer(stored, found, now)}
+	}
 	if err != nil {
 		slog.Warn("dispatch: read a commit's branch answer", "repo", repoFull, "branch", branch, "commit", sha, "error", err)
 	} else if mergeLearnedOnBranch(answers, repoFull, branch, sha) {
@@ -585,6 +623,14 @@ func (c *Branches) get(carry *BranchCarry, repo string, now time.Time) (cachedBr
 		return cachedBranch{}, false
 	}
 	return held, true
+}
+
+// CachedDefaultBranch reads the current process's last answer without refreshing it.
+func (c *Branches) CachedDefaultBranch(repo string) (string, RepositoryRead) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	held, _ := c.heldLocked(nil, repo)
+	return held.branch, held.read
 }
 
 // put records what GitHub said about repo at now, answer and read, and answers the name held
@@ -790,9 +836,9 @@ func cannotSeeRepository(err error) bool {
 //
 // The branch is not lowercased with it. Git's branch names are case-sensitive, so `Release`
 // and `release` are two branches and a compare read of one says nothing about the other.
-func readBranchCommit(ctx context.Context, pool *store.Pool, repoFull, branch, sha string) (BranchCommit, bool, error) {
+func readBranchCommit(ctx context.Context, q store.Queryer, repoFull, branch, sha string) (BranchCommit, bool, error) {
 	var answer BranchCommit
-	err := pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select on_branch, checked_at from branch_commits
 		where repo = lower($1) and branch = $2 and sha = $3
 	`, repoFull, branch, sha).Scan(&answer.OnBranch, &answer.CheckedAt)

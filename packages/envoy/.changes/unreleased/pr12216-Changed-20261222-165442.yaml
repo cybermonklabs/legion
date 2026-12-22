@@ -1,5 +1,10 @@
 kind: Changed
-body: Dispatch keeps issues with merged pull requests open until their Verification checks pass. If failed reads are the only reason it cannot close, Dispatch asks the caller to retry.
+body: >-
+    Dispatch keeps issues with merged pull requests open until their Verification checks pass.
+    Retry a close when the reads fail or Dispatch returns ISSUE_CHECKS_CHANGED.
+    When a simultaneous link, repository, or parent change would change the basis for the checks,
+    save it first, then close the issue. A failed GitHub comparison can make the close retryable
+    without changing the answer shown by results.
 time: 2026-12-22T16:54:42.274977875Z
 custom:
     Issue: pr12216

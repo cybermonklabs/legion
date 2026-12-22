@@ -397,11 +397,7 @@ func newestResultStands(check displaymodel.CheckBlock, compared comparison) disp
 	for _, result := range check.Results {
 		switch standingCommit(result) {
 		case model.CommitUnknown:
-			reason := model.PassStandsReasonNotPlaced
-			if result.CommitStands.Reason == model.ReasonReadFailed {
-				reason = model.PassStandsReasonReadFailed
-			}
-			return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: reason, Results: []string{result.ID}, Commit: result.CommitSHA}
+			return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: "not_placed", Results: []string{result.ID}, Commit: result.CommitSHA}
 		case model.CommitAtBasis:
 			var pass, fail string
 			var roles passRoles

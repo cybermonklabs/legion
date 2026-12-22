@@ -24,6 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
+			{Condition: apicode.IssueCloseBasisMoves, Code: apicode.IssueCloseBasisChanged},
 		},
 	}
 })

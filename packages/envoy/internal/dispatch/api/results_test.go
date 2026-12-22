@@ -2268,8 +2268,9 @@ func TestAfterMergeResultIsUnknownWhenTheBaseBranchReadFails(t *testing.T) {
 	if stands.Reason != model.ReasonReadFailed {
 		t.Fatalf("that result is unknown for %q, want %q", stands.Reason, model.ReasonReadFailed)
 	}
-	if stood := checkOf(t, read, "k2").PassStands; stood.Answer != model.PassStandsUnknown || stood.Reason != model.PassStandsReasonReadFailed {
-		t.Fatalf("the check answers pass_stands %+v, want unknown for read_failed", stood)
+	// A pass Dispatch cannot place leaves the gate's question unanswered, never answered no.
+	if stood := checkOf(t, read, "k2").PassStands; stood.Answer != model.PassStandsUnknown {
+		t.Fatalf("the check answers pass_stands %+v, want unknown", stood)
 	}
 	if spent := compares.Load() - before; spent != 2 {
 		t.Fatalf("the first read made %d compare calls, want one for the base branch and one for the trunk", spent)

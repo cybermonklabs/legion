@@ -221,7 +221,7 @@ func TestLinkingAMergedPullRequestAndClosingInOnePatchChangesNeitherField(t *tes
 	answer := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{
 		"status": "done", "external_links": []map[string]string{{"url": url}},
 	}, "alice")
-	closeCheckRefusal(t, answer, http.StatusConflict, "ISSUE_CHANGED")
+	closeCheckRefusal(t, answer, http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", "save the links")
 	closeCheckStatus(t, database, issue, "triage", false)
 	if got := countRows(t, database, `select count(*) from issue_external_links where issue_key = $1`, issue); got != 0 {
 		t.Fatalf("refused patch stored %d links on %s, want none", got, issue)
@@ -230,6 +230,21 @@ func TestLinkingAMergedPullRequestAndClosingInOnePatchChangesNeitherField(t *tes
 	linkPullRequests(t, handler, issue, url)
 	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "k1 (no, no_result)")
 	closeCheckStatus(t, database, issue, "triage", false)
+}
+
+func TestLinkingAMergedPullRequestWithoutVerificationCanCloseInOnePatch(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Link a merge without Verification").Key
+	writePullRequestHeads(t, database, pullRequestHead{repo: "acme/gadgets", number: 5, state: "merged", mergedAt: &mergedHeadsAt})
+	answer := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{
+		"status": "done", "external_links": []map[string]string{{"url": "https://github.com/acme/gadgets/pull/5"}},
+	}, "alice")
+	requireTaken(t, "close without Verification", answer, http.StatusOK)
+	closeCheckStatus(t, database, issue, "done", true)
+	if got := countRows(t, database, `select count(*) from issue_external_links where issue_key = $1`, issue); got != 1 {
+		t.Fatalf("successful patch stored %d links, want one", got)
+	}
 }
 
 func TestEveryCloseRouteMeetsTheChecks(t *testing.T) {
@@ -431,7 +446,6 @@ func TestACloseUsesTheCommonReasonOfACIChecksUnpassedHeads(t *testing.T) {
 				pullRequestHead{repo: closeCheckRepo, number: 14, state: "open", issue: issue},
 			)
 
-			// Results gives each compared head a reason but no aggregate reason.
 			stands := checkOf(t, readResults(t, handler, issue), "k1").PassStands
 			if stands.Answer != row.otherAnswer || stands.Reason != "" || len(stands.Subjects) != 2 {
 				t.Fatalf("k1 stands %+v, want %s with two subjects and no aggregate reason", stands, row.otherAnswer)
@@ -564,7 +578,91 @@ func TestAnUnreadableAfterMergeComparisonHoldsTheClose(t *testing.T) {
 	if commit.Answer != "unknown" || commit.Reason != "read_failed" {
 		t.Errorf("the descendant's stored pass stands %+v, want unknown for read_failed", commit)
 	}
-	wantStands(t, "pass whose ancestry read failed", check.PassStands, "unknown", "read_failed", []string{pass}, descendant)
+	wantStands(t, "pass whose ancestry read failed", check.PassStands, "unknown", "not_placed", []string{pass}, descendant)
+	closeCheckStatus(t, database, issue, "triage", false)
+}
+
+func TestACloseCanLearnBranchMembershipAndFinish(t *testing.T) {
+	t.Parallel()
+	const merge = "1111111111111111111111111111111111111111"
+	const descendant = "2222222222222222222222222222222222222222"
+	var branchReads atomic.Int32
+	handler, database, _ := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true}, nil, "main",
+		func(base, head string) (int, string) {
+			if base == "main" && head == descendant {
+				branchReads.Add(1)
+				return http.StatusOK, "behind"
+			}
+			if base == descendant && head == merge {
+				return http.StatusOK, "behind"
+			}
+			return http.StatusOK, "diverged"
+		}, nil)
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Close can learn that the branch carries a pass").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="after_merge"`))
+	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, merge, issue, "main", merge)
+	recordAfterMerge(t, handler, issue, "k9", "tester", "pass", descendant)
+	if _, err := database.Pool.Exec(context.Background(),
+		`delete from branch_commits where repo = $1 and branch = 'main' and sha = $2`, closeCheckRepo, descendant); err != nil {
+		t.Fatal(err)
+	}
+	before := branchReads.Load()
+	requireTaken(t, "close learns a new branch answer", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+	if got := branchReads.Load() - before; got != 1 {
+		t.Errorf("close read new branch membership %d times, want one", got)
+	}
+	if got := countRows(t, database, `select count(*) from branch_commits
+		where repo = $1 and branch = 'main' and sha = $2 and on_branch`, closeCheckRepo, descendant); got != 1 {
+		t.Errorf("close stored %d branch answers, want one positive answer", got)
+	}
+	closeCheckStatus(t, database, issue, "done", true)
+}
+
+func TestACloseRechecksAChangedStoredBranchAnswer(t *testing.T) {
+	t.Parallel()
+	const merge = "1111111111111111111111111111111111111111"
+	const descendant = "2222222222222222222222222222222222222222"
+	const later = "3333333333333333333333333333333333333333"
+	github := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
+		func(base, head string) (int, string) {
+			if ((base == descendant || base == later) && head == merge) ||
+				(base == "main" && (head == merge || head == descendant)) {
+				return http.StatusOK, "behind"
+			}
+			return http.StatusOK, "diverged"
+		}, nil)
+	settlement := &afterCloseSettlementDocs{}
+	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		shutDownAtEnd(t, documents)
+		settlement.API = documents
+		return settlement
+	}, func(input *DepsInput) {
+		input.App, input.GitHubAPIBase = github.app, github.githubAPIBase
+	})
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Close using stored branch membership").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="after_merge"`))
+	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, merge, issue, "main", merge)
+	recordAfterMerge(t, handler, issue, "k9", "tester", "pass", descendant)
+	recordAfterMerge(t, handler, issue, "k9", "tester", "fail", later)
+	if got := readAfterMerge(t, handler, issue)["k9"].PassStands.Answer; got != "yes" {
+		t.Fatalf("before changing branch membership the check stands %s, want yes", got)
+	}
+
+	settlement.after = func() {
+		// Main advances to include the newer result without changing a pull request or result.
+		tag, err := database.Pool.Exec(context.Background(), `
+			update branch_commits set on_branch = true, checked_at = now()
+			where repo = $1 and branch = 'main' and sha = $2 and not on_branch
+		`, closeCheckRepo, later)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("change branch membership: updated %d rows, error %v", tag.RowsAffected(), err)
+		}
+	}
+	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "k9")
+	if got := readAfterMerge(t, handler, issue)["k9"].PassStands.Answer; got != "no" {
+		t.Fatalf("after main advanced the check stands %s, want no", got)
+	}
 	closeCheckStatus(t, database, issue, "triage", false)
 }
 

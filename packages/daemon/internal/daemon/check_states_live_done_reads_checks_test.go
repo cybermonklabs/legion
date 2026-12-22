@@ -71,7 +71,6 @@ type statesDoneReply struct {
 // The CLI prints a refusal, not its HTTP envelope. Keep the real response status and body without
 // changing the answer. Translate only P's local transport credential to the scratch server's
 // trusted person header, as handoffDispatch.user does; the sessions present real personal tokens.
-// The front never adds an actor to the request body.
 type statesDoneFront struct {
 	url     string
 	mu      sync.Mutex
@@ -375,7 +374,7 @@ func (d *statesDoneRun) failingCheck() {
 	pull := statesDonePull(d.issue, 72, statesDoneMergedHead(), d.issue.branch)
 	d.deliver(d.issue, pull, "opened", "open")
 	pull.updatedAt, pull.state, pull.merged = time.Now(), "closed", true
-	pull.mergedAt, pull.mergeCommit = pull.updatedAt, pull.head // This merge lands the head itself.
+	pull.mergedAt, pull.mergeCommit = pull.updatedAt, pull.head
 	d.deliver(d.issue, pull, "closed", "merged")
 	d.merged = pull
 	d.failID = d.record(d.issue, "k2", "fail", pull.head)

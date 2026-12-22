@@ -1671,8 +1671,9 @@ export const dispatchToolSpecs = [
       "longer apply from its Verification document. An issue with no merged pull request or no Verification document " +
       "closes as before. A status change's dry run answers the same check refusal. A real status change checks all " +
       "issues it would close before changing any status. Document versions settled before a recheck are saved even " +
-      "if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED if the stored inputs keep changing. If a close also " +
-      "changes the pull requests that decide its checks, save the links, repository, or parent first, then retry. " +
+      "if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED if the stored inputs keep changing. " +
+      "409 ISSUE_CLOSE_BASIS_CHANGED means the close also changes the pull requests that decide its checks; " +
+      "save the links, repository, or parent first, then retry. " +
       "Dispatch puts the statuses in three groups: not started (triage, icebox, backlog), in work " +
       "(todo, in_progress, testing, needs_review, retro) and done. A closed issue has no open " +
       "issue below it. Where Dispatch keeps this rule for a project, it refuses with 409 " +
