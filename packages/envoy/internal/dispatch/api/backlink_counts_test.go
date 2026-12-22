@@ -242,7 +242,8 @@ func requireIssueBacklinkCount(t *testing.T, handler http.Handler, key string, w
 // A reader carrying a batched backlink count refreshes the rows of the nodes a write cited, so
 // the event has to name them. The write itself is the only place that knows: it plans the
 // reconciliation of the edges and resolves what moved (planFoundReferences) in the same
-// transaction that appends the event.
+// transaction that appends the event, a message's being the comment.created of the comment with
+// its id.
 func TestReferenceWritesNameChangedTargets(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -273,8 +274,8 @@ func TestReferenceWritesNameChangedTargets(t *testing.T) {
 	if citing.Code != http.StatusCreated {
 		t.Fatalf("create citing message: status=%d body=%s", citing.Code, citing.Body.String())
 	}
-	requireReferencesChanged(t, handler, source.Key, "message.created", decodeBody[writtenRecord](t, plain).ID, nil)
-	requireReferencesChanged(t, handler, source.Key, "message.created", decodeBody[writtenRecord](t, citing).ID, []model.ChangedReference{
+	requireReferencesChanged(t, handler, source.Key, "comment.created", decodeBody[writtenRecord](t, plain).ID, nil)
+	requireReferencesChanged(t, handler, source.Key, "comment.created", decodeBody[writtenRecord](t, citing).ID, []model.ChangedReference{
 		{Kind: "issue", ID: target.Key},
 		{Kind: "ask", ID: askID, IssueKey: &targetKey},
 	})
@@ -386,7 +387,7 @@ func TestMalformedReferencesNeverFailAWrite(t *testing.T) {
 	if message.Code != http.StatusCreated {
 		t.Fatalf("message citing malformed references: status=%d body=%s", message.Code, message.Body.String())
 	}
-	requireReferencesChanged(t, handler, issue.Key, "message.created", decodeBody[writtenRecord](t, message).ID, nil)
+	requireReferencesChanged(t, handler, issue.Key, "comment.created", decodeBody[writtenRecord](t, message).ID, nil)
 
 	comment := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "Also citing " + malformed + ".",
@@ -758,10 +759,11 @@ func TestIssueCreateNamesWhatItsSpecCited(t *testing.T) {
 }
 
 // A document's Referenced by panel lists what cites it, so every write that moves one of its
-// edges - a comment, a message, an ask, a document version - names the document, and so does an
-// edit that keeps the edge but moves the excerpt the panel shows. A project document and an
-// issue's documents (its spec among them) are each named by their uuid, the node id the panel's
-// own read reports, and by the reference the panel is opened on.
+// edges - a comment, a message (the comment with its id, whose comment.created names it), an ask,
+// a document version - names the document, and so does an edit that keeps the edge but moves the
+// excerpt the panel shows. A project document and an issue's documents (its spec among them) are
+// each named by their uuid, the node id the panel's own read reports, and by the reference the
+// panel is opened on.
 func TestReferenceWritesNameTheDocumentsTheyCite(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -814,7 +816,7 @@ func TestReferenceWritesNameTheDocumentsTheyCite(t *testing.T) {
 	if message.Code != http.StatusCreated {
 		t.Fatalf("create citing message: status=%d body=%s", message.Code, message.Body.String())
 	}
-	requireReferencesChanged(t, handler, source.Key, "message.created", decodeBody[writtenRecord](t, message).ID, []model.ChangedReference{runbookNamed})
+	requireReferencesChanged(t, handler, source.Key, "comment.created", decodeBody[writtenRecord](t, message).ID, []model.ChangedReference{runbookNamed})
 
 	ask := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+source.Key+"/asks", map[string]any{
 		"question": "Is " + notesRef + " current?",

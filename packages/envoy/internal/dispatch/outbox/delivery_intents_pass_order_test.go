@@ -54,7 +54,7 @@ func TestADirectMessageBehindABackedOffOneWaitsForItsRetry(t *testing.T) {
 	}
 	// The second message's event is published, so its intent is the intent pass's to relay
 	// (intentPassEligibleSQL) when the pass below reads.
-	second := eventOfPost(t, rig.database, "message.created", messages[1])
+	second := eventOfPost(t, rig.database, "comment.created", messages[1])
 	waitFor(t, fmt.Sprintf("the second message's event %d published", second), func() bool {
 		return publishedAt(t, rig.database, second) != nil
 	})

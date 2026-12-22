@@ -133,9 +133,15 @@ var RuntimeTableSites = []RuntimeTableSite{
 	// issue_resolved_fill, none of them projected, for the fills itemwriters.CursorFillTables
 	// declares alone, the list the code-rule analyzer itemwriters holds every CursorFill to.
 	{Function: Function{"internal/dispatch/store/cursor_fill.go", "store.*CursorFill.batch"}, Verb: "update", Table: "f.table"},
+	// The first sight of a repair queue's rows (observeRepairs): meaning_vectors_owner_repairs or
+	// moved_comment_vector_repairs, neither of them projected.
+	{Function: Function{"internal/dispatch/store/meaning_vectors_owner_repair.go", "store.observeRepairs"}, Verb: "update", Table: "queue.table"},
 	// The partition attach moves rows only into the newly created meaning-vector partition,
 	// which is not a node or tuple projection.
 	{Function: Function{"internal/dispatch/store/meaning_vectors_partitions.go", "store.attachMeaningVectorPartitionInTx"}, Verb: "insert into", Table: "child"},
+	// The partition attach of the moved posts' copies moves rows only into the newly created
+	// partition of moved_comment_vectors, which is not a node or tuple projection.
+	{Function: Function{"internal/dispatch/store/moved_comment_vectors.go", "store.attachMovedCommentVectorPartitionInTx"}, Verb: "insert into", Table: "child"},
 	// A migration runner's version table, which its caller names: schema_migrations for
 	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate
 	// records each migration it applies and fills the identity of a row an earlier runner wrote;

@@ -43,7 +43,8 @@ var messageReadingObjects = map[string]string{
 // names a message table or column: release 1 reads no message table, which the drop of release 2
 // needs. The seed and the audit run first, and the database's own counts are reset after them;
 // the stored functions and views a statement calls are listed (messageReadingObjects) and held
-// to still reading a message table.
+// to still reading a message table. A statement the rig sends in a base process's place while the
+// counts run, which holds baseWriteMarker, is none of release 1's and is left out.
 func TestReleaseOneSendsNoStatementThatNamesAMessageTable(t *testing.T) {
 	// Not parallel: it resets the statements pg_stat_statements counts for its database and reads
 	// them back, which a test beside it on the same database would add to.
@@ -84,6 +85,9 @@ func TestReleaseOneSendsNoStatementThatNamesAMessageTable(t *testing.T) {
 		t.Fatal("pg_stat_statements counted no statement of this database: nothing was read")
 	}
 	for _, statement := range statements {
+		if strings.Contains(statement, baseWriteMarker) {
+			continue
+		}
 		if named := messageTableNames.FindString(sqlComments.ReplaceAllString(statement, "")); named != "" {
 			t.Errorf("a statement names %s: %s", named, statement)
 		}

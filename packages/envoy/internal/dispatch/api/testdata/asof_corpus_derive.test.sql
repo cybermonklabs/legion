@@ -33,6 +33,11 @@ alter table public.events disable trigger user;
 alter table public.asks disable trigger user;
 alter table public.comments disable trigger user;
 alter table public.messages disable trigger user;
+-- Every corpus message stands for a post of the base, which release 1's migrations carry to the
+-- comment of its id: the mirror's trigger alone stays on, so each insert below is carried as a base
+-- write is (a moved comment), and the windows written after the derivation reach that comment's
+-- marked twins and their copies in moved_comment_vectors, the table the moved posts' search reads.
+alter table public.messages enable trigger messages_mirror;
 
 create index if not exists corpus_events_type on corpus.events (type, id);
 
@@ -467,6 +472,12 @@ update public.messages m
   from corpus_message_created c
  where c.id = m.id and pg_input_is_valid(c.payload->>'in_reply_to', 'uuid')
    and exists (select from public.messages p where p.id = (c.payload->>'in_reply_to')::uuid);
+
+-- The mirror writes a carried comment under the mirroring guard with comments' triggers off, so its
+-- search vector is written here as the corpus comments' is above.
+update public.comments c
+   set search = public.search_vector('', public.search_text(c.body))
+ where c.moved and c.search is null;
 
 alter table public.projects enable trigger user;
 alter table public.issues enable trigger user;

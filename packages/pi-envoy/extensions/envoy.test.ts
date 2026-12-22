@@ -17731,8 +17731,10 @@ describe("envoy OMP extension", () => {
 
     // Only Dispatch's 200 makes a turn: whatever it refuses, and whatever keeps it from answering,
     // keeps the card, and the session posts nothing and injects nothing. A failure that can clear
-    // (a 5xx, a transport failure) is asked again under the accept's one key, at 0, 1, 3 and 7 s,
-    // until the accept's 10 s bound cuts the next pause; a refusal is the answer at once.
+    // (a 5xx, a transport failure) is asked again under the accept's one key, at 0, 1, 3, 7 and
+    // 15 s: the write's whole schedule, which fits inside the take's bound
+    // (`USER_TURN_ACCEPT_TIMEOUT_MS`, wide enough for the no-route waits); a refusal is the answer
+    // at once.
     for (const [name, answer, attempts] of [
       ["another frame already took it", { code: "ACCEPT_ALREADY_ACCEPTED", status: 409 }, 1],
       ["a later attempt superseded it", { code: "ACCEPT_SUPERSEDED", status: 409 }, 1],
@@ -17742,8 +17744,8 @@ describe("envoy OMP extension", () => {
       ["its attempt is a BTW", { code: "ACCEPT_NOT_ASIDE_OR_STEER", status: 409 }, 1],
       ["Dispatch refuses the session's token", { code: "UNAUTHORIZED", status: 401 }, 1],
       ["Dispatch predates the accept route", { status: 404 }, 1],
-      ["Dispatch fails", { status: 500 }, 4],
-      ["the accept never reaches Dispatch", { reject: "fetch failed" }, 4],
+      ["Dispatch fails", { status: 500 }, 5],
+      ["the accept never reaches Dispatch", { reject: "fetch failed" }, 5],
       // A 200 that carries no stored body has nothing to inject.
       ["Dispatch accepts it without the stored body", { accepted: true, body: null }, 1],
     ] as const satisfies readonly (readonly [string, AcceptAnswer, number])[]) {
@@ -17913,12 +17915,12 @@ describe("envoy OMP extension", () => {
     });
 
     test("a person's retry of a Send that arrived as a card is a user turn", async () => {
-      // Dispatch stays unreachable through the first attempt's four tries, so that Send is a card.
+      // Dispatch stays unreachable through the first attempt's five tries, so that Send is a card.
       const { accepts, agent, delivered, fixture } = await bootDirectSession(
         "direct-carded-retry",
         {
           accept: (count) =>
-            count <= 4 ? { reject: "fetch failed" } : { accepted: true, delivery: "aside" },
+            count <= 5 ? { reject: "fetch failed" } : { accepted: true, delivery: "aside" },
         }
       );
 
@@ -17934,11 +17936,11 @@ describe("envoy OMP extension", () => {
       await delivered(2);
 
       expect(accepts.map((accept) => accept.path)).toEqual([
-        ...Array<string>(4).fill(`/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`),
+        ...Array<string>(5).fill(`/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`),
         `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/2/accept`,
       ]);
       // The person's retry is a write of its own, under a key of its own.
-      expect(accepts[4]?.key).not.toBe(accepts[0]?.key as string);
+      expect(accepts[5]?.key).not.toBe(accepts[0]?.key as string);
       expect(fixture.deliveries).toHaveLength(1);
       expect(fixture.userMessages).toEqual([
         { content: DIRECT_MESSAGE_BODY, options: { deliverAs: "aside" } },

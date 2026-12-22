@@ -78,7 +78,8 @@ func TestACommentEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 	}
 }
 
-// A message event carries its body the same way: the first part of a long one, all of a short.
+// A message carries its body the same way: a message route's post is the comment with the same
+// id, whose comment.created carries the first part of a long body.
 func TestAMessageEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -96,9 +97,9 @@ func TestAMessageEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 	}
 	requireStoredBodyTree(t, database, "the full message whose event carries only its beginning", long)
 
-	payloads := eventPayloads(t, handler, issue.Key, "message.created")
-	if len(payloads) != 1 {
-		t.Fatalf("the issue carries %d message.created events, want one", len(payloads))
+	payloads := eventPayloads(t, handler, issue.Key, "comment.created")
+	if len(payloads) != 1 || payloads[0]["id"] != message.ID {
+		t.Fatalf("the issue carries %d comment.created events, want the one of message %s", len(payloads), message.ID)
 	}
 	wantCut := paragraphBody(2, 15_000)
 	if payloads[0]["body"] != wantCut || payloads[0]["body_truncated"] != true {

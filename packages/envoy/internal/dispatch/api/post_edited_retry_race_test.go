@@ -15,10 +15,11 @@ import (
 // that lock too. This row holds the lock while the Retry waits on it, edits the post as the edit
 // route writes its row under the same lock, and lets the Retry through. The Retry must then send
 // the text the edit wrote, in the frame and in the body beside it alike: both are built from the
-// post as the claim reads it under the lock (mentionFrameEvent, recordPendingMessageDelivery). A
-// frame built from what was read before the lock - a message's row, or the comment.created event
-// a comment's frame replays - carries the text the edit replaced. holdWriterBehindOwnerLock is
-// the race of the route table, as in post_deleted_retry_race_test.go.
+// comment as the relay reads it under the attempt's claim (commentRelay.prepare,
+// mentionFrameEvent). A frame built from what was read before the lock - the comment.created
+// event a comment's frame replays - carries the text the edit replaced. A message is its comment,
+// so the message row's edit writes that comment as the mention row's does.
+// holdWriterBehindOwnerLock is the race of the route table, as in post_deleted_retry_race_test.go.
 func TestARetryQueuedBehindAnEditSendsTheEditedText(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -78,7 +79,8 @@ func readyRetryOfAnEditedMention(t *testing.T, base routeFixture) lockedItemWrit
 		})
 }
 
-// readyRetryOfAnEditedMessage is readyMessageRetry with the message edited while the Retry waits.
+// readyRetryOfAnEditedMessage is readyMessageRetry with the message's comment edited while the
+// Retry waits.
 func readyRetryOfAnEditedMessage(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	listener, frames := recordingSessionListener(t, "btw")
@@ -91,9 +93,9 @@ func readyRetryOfAnEditedMessage(t *testing.T, base routeFixture) lockedItemWrit
 		},
 		func(t *testing.T, holder pgx.Tx, _ itemRowFixture, messageID string) {
 			t.Helper()
-			if _, err := holder.Exec(t.Context(), `update messages set body = $2, edited_at = now() where id = $1`,
+			if _, err := holder.Exec(t.Context(), `update comments set body = $2, edited_at = now() where id = $1`,
 				messageID, editedText); err != nil {
-				t.Fatalf("edit the message while the Retry waits: %v", err)
+				t.Fatalf("edit the message's comment while the Retry waits: %v", err)
 			}
 		})
 }

@@ -660,8 +660,10 @@ func withoutAsOfCorpusPairsInsert(t *testing.T, statements string) string {
 }
 
 // mainsAsOfCorpusDerivation is the derivation as a build before 20261204124950 ran it on its own
-// schema, which holds no issue_sessions: the file without its insert into the table and without the
-// table in its analyze.
+// schema, which holds no issue_sessions and none of release 1's moved posts: the file without its
+// insert into the table, without the table in its analyze, and without its parts that carry the
+// corpus's messages to moved comments (asOfCorpusMovedParts), whose trigger and column that schema
+// does not hold.
 func mainsAsOfCorpusDerivation(t *testing.T) string {
 	t.Helper()
 	statements := withoutAsOfCorpusPairsInsert(t, asOfCorpusDerivation(t))
@@ -669,7 +671,22 @@ func mainsAsOfCorpusDerivation(t *testing.T) string {
 	if found := strings.Count(statements, analyzed); found != 1 {
 		t.Fatalf("the derivation names %q %d times beside the insert, want once, in its analyze", analyzed, found)
 	}
-	return strings.Replace(statements, analyzed, "", 1)
+	statements = strings.Replace(statements, analyzed, "", 1)
+	for _, part := range asOfCorpusMovedParts {
+		if found := len(part.FindAllStringIndex(statements, -1)); found != 1 {
+			t.Fatalf("the derivation holds %d of its parts that carry messages to moved comments (%s), want 1", found, part)
+		}
+		statements = part.ReplaceAllString(statements, "\n")
+	}
+	return statements
+}
+
+// asOfCorpusMovedParts is each part of the derivation that carries the corpus's messages as release
+// 1's migrations carry a base's: the messages' mirror turned back on, with its comment, and the
+// search vector of the comments it wrote, with its comment.
+var asOfCorpusMovedParts = []*regexp.Regexp{
+	regexp.MustCompile(`(?s)\n-- Every corpus message stands for a post of the base,.*?\nalter table public\.messages enable trigger messages_mirror;\n`),
+	regexp.MustCompile(`(?s)\n-- The mirror writes a carried comment .*?\n where c\.moved and c\.search is null;\n`),
 }
 
 // firstIssueSessionsMigration is the first migration of the issue_sessions table and its fill,

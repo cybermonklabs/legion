@@ -19,11 +19,11 @@ import (
 )
 
 // writeAnswersFixture is a server whose stand-in Envoy listener knows no holder of
-// role:reviewer. A comment that mentions the role, or an issue message sent to it, writes one
-// attempt that fails "no holder for role reviewer", as
-// TestMentionedCommentDoesNotReresolveMissingRoleHolder and
+// role:reviewer. A comment that mentions the role, or an issue message sent to it, which is the
+// comment with the same id whose one mention is the role, writes one attempt that fails "no holder
+// for role reviewer", as TestMentionedCommentDoesNotReresolveMissingRoleHolder and
 // TestTargetedMessageResolvesRolesAndEnforcesReplyBoundaries find, so every post below holds a
-// mention row and a delivery row, or a delivery row, with no live session to wait on.
+// mention row and a delivery row with no live session to wait on.
 type writeAnswersFixture struct {
 	handler  http.Handler
 	database *store.Store
@@ -210,10 +210,10 @@ func TestMessageCorrectionAnswersListTheDeliveriesAReadLists(t *testing.T) {
 // unreadableAttempt makes the post's one settled delivery attempt unreadable to Dispatch: it sets
 // the row's created_at to 'infinity', a timestamptz Postgres stores, compares and orders, which
 // pgx refuses to scan into the time.Time every read of an attempt decodes it into
-// (scanCommentDelivery, scanMessageDelivery: "cannot scan Infinity into *time.Time"). No write
-// below scans a settled attempt of its post but its answer's read - the delete settles the
-// pending ones alone, which it takes from that read (queueDeletedPostSettlement) - so that read is
-// the one it fails, wherever it runs: in the write's read phase, or on the pool after its commit.
+// (scanCommentDelivery: "cannot scan Infinity into *time.Time"). No write below scans a settled
+// attempt of its post but its answer's read - the delete settles the pending ones alone, which it
+// takes from that read (queueDeletedPostSettlement) - so that read is the one it fails, wherever
+// it runs: in the write's read phase, or on the pool after its commit.
 func (f writeAnswersFixture) unreadableAttempt(t *testing.T, attempts, owner, id string) {
 	t.Helper()
 	tag, err := f.database.Pool.Exec(context.Background(), `
@@ -255,14 +255,20 @@ func TestAWriteWhoseAnswerCannotBeReadDoesNotLand(t *testing.T) {
 		route, rows, attempts, owner string
 	}
 	comments := post{route: "/api/v1/comments/", rows: "comments", attempts: "comment_deliveries", owner: "comment_id"}
-	messages := post{route: "/api/v1/messages/", rows: "messages", attempts: "message_deliveries", owner: "message_id"}
+	// A message route's post is the comment with the same id, so its row and its attempt are
+	// the comment's.
+	messages := post{route: "/api/v1/messages/", rows: "comments", attempts: "comment_deliveries", owner: "comment_id"}
 	remark := func(t *testing.T) string {
 		return f.mentioningComment(t, issue.Key, map[string]any{"body": "Reviewers, read the spec."})
 	}
+	// message is alice's message to the role, once its attempt has settled, so no write below
+	// races the relay.
 	message := func(t *testing.T) string {
-		return createIssueMessage(t, f.handler, issue.Key, map[string]any{
+		id := createIssueMessage(t, f.handler, issue.Key, map[string]any{
 			"body": "Reviewers, read the spec.", "target": "role:reviewer", "delivery": "btw",
 		}, "alice").ID
+		settledCommentDeliveries(t, f.database, id)
+		return id
 	}
 	// resolvedRemark is a remark whose thread alice resolved while its attempt still read.
 	resolvedRemark := func(t *testing.T) string {

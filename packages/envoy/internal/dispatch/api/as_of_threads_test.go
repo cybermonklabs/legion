@@ -655,7 +655,8 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 // or message, the target and the attempt) and what an unsettled attempt holds (no error, no
 // duplicate) are given. An attempt its receipt dates is given whole. The comment is a reply in an
 // open ask's thread, so the ask's read, the issue's ask list with its threads and the inbox leave
-// out the same members of it.
+// out the same members of it. A message route's post is a comment, so the message's attempt is
+// stored as the comment's is.
 func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOS")
@@ -667,21 +668,17 @@ func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 	dated := world.message(t, map[string]any{
 		"body": "A message its receipt dates.", "target": "session:" + asOfListenerSession, "delivery": "btw",
 	}, "alice").ID
-	if _, err := database.Pool.Exec(context.Background(), `
-		with mention as (
-			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-			values ($1, 'session:' || $2, 'steer', $2)
-		)
-		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state)
-		values ($1, 'session:' || $2, 1, 'steer', $2, 'asof-legacy-envelope', 'sent')
-	`, comment, asOfListenerSession); err != nil {
-		t.Fatalf("store the mention's attempt with no event: %v", err)
-	}
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state)
-		values ($1, 1, 'steer', $2, 'asof-legacy-envelope', 'sent')
-	`, message, asOfListenerSession); err != nil {
-		t.Fatalf("store the message's attempt with no event: %v", err)
+	for _, post := range []string{comment, message} {
+		if _, err := database.Pool.Exec(context.Background(), `
+			with mention as (
+				insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+				values ($1, 'session:' || $2, 'steer', $2)
+			)
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state)
+			values ($1, 'session:' || $2, 1, 'steer', $2, 'asof-legacy-envelope', 'sent')
+		`, post, asOfListenerSession); err != nil {
+			t.Fatalf("store post %s's attempt with no event: %v", post, err)
+		}
 	}
 	cut := takeCut()
 
@@ -1378,16 +1375,15 @@ func turnsAre(turns map[string]string, want string) bool {
 
 // TestADirectThreadAtACutIsReadByTheSessionRuleThen: a direct (issue-less) conversation is read by
 // a credential without the person scope as a session that names itself in ?session=, and only
-// where that session is in it: the root targets it, or it wrote a reply (readableMessageThread).
-// At a cut the rule reads the conversation as it stood then. A session whose reply came after
-// the cut is refused 403 THREAD_FORBIDDEN at the cut and reads the thread now; a conversation
-// written after the cut is not found at the cut; the root's own session reads the thread then
-// and now; and a read that names no session is refused 400 SESSION_REQUIRED at the cut too. No
-// session ever leaves a conversation it is in: a root's target does not change, and no route
-// deletes a direct message, so nothing a session could read at the cut is refused it now. No
-// route of this build lets a session other than the root's target reply in a direct
-// conversation, so that reply is stored as the rule reads it, a message of that session in the
-// thread.
+// where that session is in it: it is the conversation's session, or it wrote a post of it
+// (admitsDirectPostRead). At a cut the rule reads the conversation as it stood then. A session
+// whose reply came after the cut is refused 403 THREAD_FORBIDDEN at the cut and reads the thread
+// now; a conversation written after the cut is not found at the cut; the root's own session reads
+// the thread then and now; and a read that names no session is refused 400 SESSION_REQUIRED at the
+// cut too. No session ever leaves a conversation it is in: a conversation's session does not
+// change, and no route deletes a direct post, so nothing a session could read at the cut is refused
+// it now. No route lets a session other than the conversation's reply in it, so that reply is
+// stored as the rule reads it, a post of that session in the conversation.
 func TestADirectThreadAtACutIsReadByTheSessionRuleThen(t *testing.T) {
 	t.Parallel()
 	handler, database, root, reply, _ := directConversationFrom(t, "alice")
@@ -1401,8 +1397,8 @@ func TestADirectThreadAtACutIsReadByTheSessionRuleThen(t *testing.T) {
 		t.Fatalf("a direct message after the cut: status=%d body=%s", later.Code, later.Body.String())
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into messages (author, body, in_reply_to, target)
-		values ('{"kind":"session","id":"s2"}', 'S2 joins after the cut.', $1, 'session:s1')
+		insert into comments (direct_session_id, reply_to, answers, author, body)
+		values ('s1', $1, $1, '{"kind":"session","id":"s2"}', 'S2 joins after the cut.')
 	`, root.ID); err != nil {
 		t.Fatalf("store s2's reply in the conversation: %v", err)
 	}

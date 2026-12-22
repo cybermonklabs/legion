@@ -1121,21 +1121,37 @@ func searchBM25CountSQL(projects searchProjectScope, kinds searchKinds, p search
 // While the count's GIN index is missing the page statement counts inside itself
 // (searchBM25Totals): countBM25 runs nothing and answers read as it came.
 func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read searchBM25Read) (searchBM25Read, error) {
+	return countBM25With(ctx, tx, parameters, read, nil)
+}
+
+// countBM25With is countBM25 with also's reads queued on the count's batch, after the count and
+// its work_mem's reset, so they cost no round trip of their own and the bound countBM25 sets after
+// the batch covers them too. Where the count's index is missing and the count runs nothing, also's
+// reads go in a batch of their own, and the bound is set after it as after the count.
+func countBM25With(ctx context.Context, tx pgx.Tx, parameters searchParameters, read searchBM25Read, also func(*pgx.Batch)) (searchBM25Read, error) {
 	statement := parameters.bm25Count()
-	if statement == "" {
+	if statement == "" && also == nil {
 		return read, nil
 	}
-	scan := parameters.countScan()
 	batch := &pgx.Batch{}
-	for _, setting := range scan {
-		store.QueueExec(batch, "set the capped count's settings", setting)
-	}
 	var matched int64
-	batch.Queue(statement, searchBM25CountArguments(parameters, read.engine)...).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&matched)
-	})
-	if len(scan) > 0 {
-		store.QueueExec(batch, "set the capped count's work_mem back", searchCountWorkMemReset)
+	if statement != "" {
+		scan := parameters.countScan()
+		for _, setting := range scan {
+			store.QueueExec(batch, "set the capped count's settings", setting)
+		}
+		batch.Queue(statement, searchBM25CountArguments(parameters, read.engine)...).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&matched)
+		})
+		if len(scan) > 0 {
+			store.QueueExec(batch, "set the capped count's work_mem back", searchCountWorkMemReset)
+		}
+	}
+	if also != nil {
+		also(batch)
+	}
+	if batch.Len() == 0 {
+		return read, nil
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return searchBM25Read{}, err
@@ -1143,7 +1159,9 @@ func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(read.deadline.Sub(parameters.boundClock().Now()))); err != nil {
 		return searchBM25Read{}, err
 	}
-	read.matched = &matched
+	if statement != "" {
+		read.matched = &matched
+	}
 	return read, nil
 }
 
@@ -1176,9 +1194,10 @@ const searchBM25LegsUnique = `legs_unique as (
 `
 
 // searchBM25MeaningPage is a meaning statement of the present after its meaning arms' CTEs:
-// keyword_top, kinds over the BM25 legs and the meaning arms, each kind's best $7 of each list
-// with the own-window rows of its keyword candidates of the kinds the present leaves out of its
-// meaning arms (searchOwnWindowLegs), fused by rank, one row a hit (legs_unique, the meaning
+// keyword_top, kinds over the BM25 legs, the meaning arms and the comment meaning arms comments
+// names, the comment kind's meaning list (searchCommentMeaningList), each kind's best $7 of each
+// list with the own-window rows of its keyword candidates of the kinds the present leaves out of
+// its meaning arms (searchOwnWindowLegs), fused by rank, one row a hit (legs_unique, the meaning
 // hit's window where one list found it at its window), the capped count and the page, with the
 // search indexes missing not built (searchBM25Totals).
 //
@@ -1187,7 +1206,7 @@ const searchBM25LegsUnique = `legs_unique as (
 // item's vector in search_items before the hit takes a place in its list, so a hit the conditions
 // leave out takes no place a hit that meets them would have had. The test reads one search_items
 // row by its key for each meaning candidate, and only for a query that writes an operator.
-func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds, meaningKinds searchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
+func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds, meaningKinds searchKinds, comments []string, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
 	var arms strings.Builder
 	arms.WriteString(searchBM25Legs(projects, window, kinds))
 	for index, kind := range searchIndexedKinds {
@@ -1197,15 +1216,25 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
 		}
 	}
 	must := searchParam(p.must)
-	return searchBM25Top(p) + searchKindsCTE(arms.String(), exclude, p.seen) + `ranked as (
+	return searchBM25Top(p) + searchMeaningListCTE(arms.String(), comments, exclude, p.seen) + `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
-    from kinds k
+    from listed k
    where k.list <> 'meaning' or ` + must + ` = ''
       or exists (select from search_items s
                   where s.kind = k.kind and s.id = k.id
                     and s.search @@ ` + must + `::tsquery)
 ),
 ` + searchOwnWindowLegs(kinds, p.seen) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
+}
+
+// searchBM25MovedParams is where a meaning statement of the present numbered by p binds the moved
+// posts' arm's two arguments: after the capped count's answer, or after the read's four arrays
+// where the count's index is missing and the statement binds no answer of it (searchBM25Totals).
+func searchBM25MovedParams(p searchBM25Params, missing store.SearchIndexSet) searchMovedParams {
+	if missing.Has(searchBM25CountIndex) {
+		return searchMovedParamsAfter(p.count - 1)
+	}
+	return searchMovedParamsAfter(p.count)
 }
 
 // searchWebsearchText is the query ($1) as search gives it to websearch_to_tsquery: each word

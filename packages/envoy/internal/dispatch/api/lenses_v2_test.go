@@ -23,17 +23,29 @@ import (
 
 // lensAdmissionRow is one node of a kind the Lens control stands on: its name, its address, the
 // issue whose lens route admits it - the issue it stands under, its canonical owning key - and an
-// issue whose route refuses it, because the node stands under another one.
+// issue whose route refuses it, because the node stands under another one. standsOn is the
+// address a lens on it answers it stands on where that is not on: a message's address names the
+// comment with its id.
 type lensAdmissionRow struct {
 	name, on, owner, refusedUnder string
 
-	result bool
+	result   bool
+	standsOn string
+}
+
+// stands is the address a lens on the row's node answers it stands on.
+func (row lensAdmissionRow) stands() string {
+	if row.standsOn != "" {
+		return row.standsOn
+	}
+	return row.on
 }
 
 // lensAdmissionRows writes one node of each kind a lens stands on on the rig's issue, a child of
 // it and another issue, and answers each as a row: a block of the issue's spec, an ask, a comment,
-// a message, a lens, a finding, a risk, a constraint, the child issue, a result of the rig's check
-// and a comment of the other issue, which a view of the rig's issue draws on its own issue's key.
+// a message, addressed as a message and standing as the comment it is, a lens, a finding, a risk,
+// a constraint, the child issue, a result of the rig's check and a comment of the other issue,
+// which a view of the rig's issue draws on its own issue's key.
 func lensAdmissionRows(t *testing.T, rig reasoningRig) []lensAdmissionRow {
 	t.Helper()
 	created := func(what string, code int, body string) {
@@ -71,17 +83,17 @@ func lensAdmissionRows(t *testing.T, rig reasoningRig) []lensAdmissionRow {
 	created("a result", recorded.Code, recorded.Body.String())
 	result := decodeBody[recordedResult](t, recorded).Result
 	return []lensAdmissionRow{
-		{"a block of the issue's documents", rig.paragraph, rig.issue, other.Key, false},
-		{"an ask", "dispatch://" + rig.issue + "/ask/" + ask.ID, rig.issue, other.Key, false},
-		{"a comment", "dispatch://" + rig.issue + "/comment/" + comment.ID, rig.issue, other.Key, false},
-		{"a message", "dispatch://" + rig.issue + "/message/" + message.ID, rig.issue, other.Key, false},
-		{"a lens", lens.Address, rig.issue, other.Key, false},
-		{"a finding", lens.Findings[0].Address, rig.issue, other.Key, false},
-		{"a risk", risk.Address, rig.issue, other.Key, false},
-		{"a constraint", constraint.Address, rig.issue, other.Key, false},
-		{"a child issue", "dispatch://" + child.Key, child.Key, rig.issue, false},
-		{"a result", refs.StoreRef(refs.ResultNodeKind, result.ID), result.CheckIssueKey, other.Key, true},
-		{"a node of another issue drawn here", "dispatch://" + other.Key + "/comment/" + otherComment.ID, other.Key, rig.issue, false},
+		{"a block of the issue's documents", rig.paragraph, rig.issue, other.Key, false, ""},
+		{"an ask", "dispatch://" + rig.issue + "/ask/" + ask.ID, rig.issue, other.Key, false, ""},
+		{"a comment", "dispatch://" + rig.issue + "/comment/" + comment.ID, rig.issue, other.Key, false, ""},
+		{"a message", "dispatch://" + rig.issue + "/message/" + message.ID, rig.issue, other.Key, false, "dispatch://" + rig.issue + "/comment/" + message.ID},
+		{"a lens", lens.Address, rig.issue, other.Key, false, ""},
+		{"a finding", lens.Findings[0].Address, rig.issue, other.Key, false, ""},
+		{"a risk", risk.Address, rig.issue, other.Key, false, ""},
+		{"a constraint", constraint.Address, rig.issue, other.Key, false, ""},
+		{"a child issue", "dispatch://" + child.Key, child.Key, rig.issue, false, ""},
+		{"a result", refs.StoreRef(refs.ResultNodeKind, result.ID), result.CheckIssueKey, other.Key, true, ""},
+		{"a node of another issue drawn here", "dispatch://" + other.Key + "/comment/" + otherComment.ID, other.Key, rig.issue, false, ""},
 	}
 }
 
@@ -126,16 +138,16 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 				t.Fatalf("invoke a lens on %s under %s: status=%d body=%s", row.on, row.owner, written.Code, written.Body.String())
 			}
 			lens := decodeBody[lensInvoked](t, written)
-			if lens.On != row.on {
-				t.Errorf("the lens on %s answers it stands on %s", row.on, lens.On)
+			if lens.On != row.stands() {
+				t.Errorf("the lens on %s answers it stands on %s, want %s", row.on, lens.On, row.stands())
 			}
 			if row.result {
 				result = row
 				resultLens = lens
 			}
 			read := lensNamed(t, rig.lenses(row.on, "alice").Lenses, lens.Address)
-			if read.On == nil || *read.On != row.on {
-				t.Errorf("the lens read of %s answers its lens standing on %v", row.on, read.On)
+			if read.On == nil || *read.On != row.stands() {
+				t.Errorf("the lens read of %s answers its lens standing on %v, want %s", row.on, read.On, row.stands())
 			}
 			kind, id, ok := decodeNodeAddress(row.on)
 			if !ok {

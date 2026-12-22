@@ -53,8 +53,8 @@ var auditedReads = []auditedRead{
 		query:      commentThreadPageQuery,
 		relation:   "comments",
 		index:      "comments_issue_created",
-		parameters: []string{"text", "text", "timestamptz", "uuid", "integer", "text", "text"},
-		literals:   []string{"'TEST-1'", "''", "null", "null", "20", "''", "'in'"},
+		parameters: []string{"text", "text", "timestamptz", "uuid", "integer", "text", "text", "text"},
+		literals:   []string{"'TEST-1'", "''", "null", "null", "20", "''", "'in'", "'legion-daemon:TEST'"},
 	},
 	{
 		name:       "an issue's message thread page",

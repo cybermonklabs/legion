@@ -65,13 +65,19 @@ export function relatedCheckFormOf(suggestions: Suggestions): RelatedCheckForm {
   };
 }
 
-/** How the check searched, as the forms word it after "searched" or "searched by"; undefined when
- *  the server named no mode, which is what a Dispatch predating the forms sends. */
+/** How the check searched, as the forms word it after "searched" or "searched by", with the
+ *  server's note after it where it sent one: why it searched by keywords alone, or what its
+ *  meaning half left out; undefined when the server named no mode, which is what a Dispatch
+ *  predating the forms sends. */
 export function relatedCheckModeWords(suggestions: Suggestions): string | undefined {
   const { search, search_note: note } = suggestions;
   if (search === undefined) return undefined;
-  if (search === "meaning_and_keywords") return "meaning and keywords";
-  const words = search === "keywords_only" ? "keywords only" : String(search);
+  const words =
+    search === "meaning_and_keywords"
+      ? "meaning and keywords"
+      : search === "keywords_only"
+        ? "keywords only"
+        : String(search);
   return note === undefined || note === "" ? words : `${words}: ${note}`;
 }
 

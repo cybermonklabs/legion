@@ -24,13 +24,13 @@ set local lock_timeout = '500ms';
 create function comments_moved_delete_key() returns trigger
 language plpgsql set plan_cache_mode = force_custom_plan as $$
 begin
-  if current_setting('dispatch.mirroring', true) is distinct from 'on' then
-    perform pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:message_block/message/' || old.id::text, 0));
+  if pg_catalog.current_setting('dispatch.mirroring', true) is distinct from 'on' then
+    perform pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended('meaning_vectors:message_block/message/' || old.id::text, 0));
   end if;
   if tg_op = 'DELETE' then
-    delete from moved_comment_vectors v
-    using embeddings e
-    where e.kind = 'comment_block' and split_part(e.id, '#', 1) = 'comment/' || old.id::text
+    delete from public.moved_comment_vectors v
+    using public.embeddings e
+    where e.kind = 'comment_block' and pg_catalog.split_part(e.id, '#', 1) = 'comment/' || old.id::text
       and v.project_key = e.project_key and v.id = e.id;
     return old;
   end if;

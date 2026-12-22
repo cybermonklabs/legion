@@ -32,14 +32,14 @@ declare
   v_parent uuid;
   v_depth integer := 0;
 begin
-  select reply_to into v_parent from comments where id = v_root;
+  select reply_to into v_parent from public.comments where id = v_root;
   while v_parent is not null and v_depth < 64 loop
     v_root := v_parent;
-    select reply_to into v_parent from comments where id = v_root;
+    select reply_to into v_parent from public.comments where id = v_root;
     v_depth := v_depth + 1;
   end loop;
-  perform 1 from comments where id = v_root for key share;
-  delete from user_agent_comment_thread_dismissed where comment_id = v_root;
+  perform 1 from public.comments where id = v_root for key share;
+  delete from public.user_agent_comment_thread_dismissed where comment_id = v_root;
   return null;
 end;
 $$;

@@ -318,11 +318,9 @@ func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, 
 // which are words of that post too. A delete event carries no text of another post
 // (dispatch://INFRA-1523, the architect's ruling of 2026-11-19): the reply's creation froze a
 // preview of its parent, which the event log keeps, and the delete is a new event written after
-// it, so it writes no new copy of that text. Both correction builders apply it on a delete
-// (commentCorrectionPayload, messageCorrectionEvent), and a message's delete leaves out
-// reply_body with it, the preview of the parent or of this block a message event carries beside
-// it. The block is copied, so the reply a route answers keeps the text its read serves. A reply
-// naming no block carries nil, which stays nil.
+// it, so it writes no new copy of that text. The correction builder applies it on a delete
+// (commentCorrectionPayload). The block is copied, so the reply a route answers keeps the text its
+// read serves. A reply naming no block carries nil, which stays nil.
 func deleteEventReplyBlock(block *model.ReplyBlock) *model.ReplyBlock {
 	if block == nil {
 		return nil

@@ -409,6 +409,9 @@ var CutReadTables = map[string]string{
 	"graph_nodes": "Only a node's visibility, through the predicate refs.VisibleKind and refs.VisibleEnd bind: " +
 		"which nodes the acting person may see is read as it stands now, so an answer at a cut gives no node " +
 		"that person may not see today. The node and tuple store keeps no history of a node's visibility.",
+	"moved_comment_vectors": "Only the copies of the windows of moved posts whose text did not change after the cut, " +
+		"embedded at or before the cut, as the embeddings entry: the copies of the marked comment_block windows that hold a vector and a project, " +
+		"read through each project's partition, each a relation pg_inherits names as one of the table's.",
 	"people":         "Only current membership status, for project authorization at the cut.",
 	"project_access": "Only current project grants, for project authorization at the cut.",
 	"post_body_history": "Only the body that the first comment.edited, comment.deleted, message.edited or message.deleted event " +

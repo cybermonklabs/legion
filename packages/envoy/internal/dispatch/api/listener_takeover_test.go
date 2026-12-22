@@ -171,15 +171,15 @@ func (l *takeOverListener) published() []resumeSend {
 	return slices.Clone(l.sends)
 }
 
-// deliveryReceiptsOf counts the delivery receipts the events hold for attempt 1 of a message or
-// comment: receiptType is message.delivery or comment.delivery, field the payload key naming it.
-func deliveryReceiptsOf(t *testing.T, database *store.Store, receiptType, field, id string) int {
+// deliveryReceiptsOf counts the comment.delivery receipts the events hold for attempt 1 of the
+// post id.
+func deliveryReceiptsOf(t *testing.T, database *store.Store, id string) int {
 	t.Helper()
 	var count int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) from events
-		where type = $1 and payload ->> $2 = $3 and (payload ->> 'attempt')::int = 1
-	`, receiptType, field, id).Scan(&count); err != nil {
+		where type = 'comment.delivery' and payload ->> 'comment_id' = $1 and (payload ->> 'attempt')::int = 1
+	`, id).Scan(&count); err != nil {
 		t.Fatalf("count the receipts of %s: %v", id, err)
 	}
 	return count
@@ -418,7 +418,7 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 			// to is read off the settled row (dispatch://INFRA-7343). The server runs on a fake
 			// clock, so the wait steps it through each window the relay's send waits out.
 			attempt := settledMessageDeliveryOn(t, database, message.ID, 1, clock, &listener.calls)
-			states := attemptStates(t, database, "message_deliveries", "message_id", message.ID)
+			states := attemptStates(t, database, message.ID)
 			if tc.failure != "" {
 				if attempt.State != "failed" || attempt.Error == nil || *attempt.Error != tc.failure {
 					t.Fatalf("attempt = %#v, want failed with %q", attempt, tc.failure)
@@ -437,13 +437,13 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 			if !slices.Equal(states, []string{"1:sent"}) {
 				t.Fatalf("attempts = %v, want attempt 1 alone, sent", states)
 			}
-			key := message.ID + ":steer"
+			key := model.CommentMentionIdempotencyKey(message.ID, "session:s1", "steer")
 			for _, send := range listener.published() {
 				if send != (resumeSend{key: key, target: "s1"}) {
 					t.Fatalf("published %#v, want every send to s1 under %q", listener.published(), key)
 				}
 			}
-			if receipts := deliveryReceiptsOf(t, database, "message.delivery", "message_id", message.ID); receipts != 1 {
+			if receipts := deliveryReceiptsOf(t, database, message.ID); receipts != 1 {
 				t.Fatalf("attempt 1 has %d receipts, want one", receipts)
 			}
 		})
@@ -504,25 +504,21 @@ func TestASendWithNoListenerConfiguredSettlesOnItsFirstTry(t *testing.T) {
 func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, table, column, receipt, path string
-		body                               map[string]any
-		key                                func(id string) string
+		name, path string
+		body       map[string]any
 		// Every write of this build answers its attempt pending: it commits the attempt's
 		// delivery intent and sends nothing itself, and the relay's tries come after the
 		// response (dispatch://INFRA-7343). The claims those tries renewed and the state they
 		// settled are read once the relay has finished.
 	}{
 		{
-			name: "a direct message", table: "message_deliveries", column: "message_id", receipt: "message.delivery",
-			path: "/api/v1/agents/s1/messages",
+			name: "a direct message", path: "/api/v1/agents/s1/messages",
 			body: map[string]any{"body": "Sent during a take-over", "delivery": "steer"},
-			key:  func(id string) string { return id + ":steer" },
 		},
 		{
 			// The comment route is the issue's, created below.
-			name: "a mention", table: "comment_deliveries", column: "comment_id", receipt: "comment.delivery",
+			name: "a mention",
 			body: map[string]any{"body": "Mentioned during a take-over", "mentions": []map[string]any{{"target": "session:s1"}}},
-			key:  func(id string) string { return id + ":session:s1:steer" },
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -543,7 +539,7 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 			listener.observe = func() {
 				var claimed *time.Time
 				err := database.Pool.QueryRow(context.Background(),
-					`select claimed_at from `+tc.table+` where state = 'pending' and attempt = 1`).Scan(&claimed)
+					`select claimed_at from comment_deliveries where state = 'pending' and attempt = 1`).Scan(&claimed)
 				if err == nil && claimed != nil {
 					claimsMu.Lock()
 					claims = append(claims, *claimed)
@@ -572,7 +568,7 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 			testwait.Until(t, "the attempt the sender's tries hold to be committed", func() (bool, bool) {
 				var committed bool
 				if err := database.Pool.QueryRow(context.Background(),
-					`select exists (select from `+tc.table+` where state = 'pending' and attempt = 1)`,
+					`select exists (select from comment_deliveries where state = 'pending' and attempt = 1)`,
 				).Scan(&committed); err != nil {
 					t.Fatalf("read the attempt the sender's tries hold: %v", err)
 				}
@@ -593,7 +589,7 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 			// The attempt is old enough for the delivery sweep, and only its live claim keeps it
 			// the waiting sender's.
 			if _, err := database.Pool.Exec(context.Background(),
-				`update `+tc.table+` set created_at = created_at - interval '5 minutes' where state = 'pending'`,
+				`update comment_deliveries set created_at = created_at - interval '5 minutes' where state = 'pending'`,
 			); err != nil {
 				t.Fatalf("age the attempt: %v", err)
 			}
@@ -602,10 +598,10 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 			}
 			var id string
 			if err := database.Pool.QueryRow(context.Background(),
-				`select `+tc.column+`::text from `+tc.table+` where state = 'pending'`).Scan(&id); err != nil {
+				`select comment_id::text from comment_deliveries where state = 'pending'`).Scan(&id); err != nil {
 				t.Fatalf("read the waiting attempt: %v", err)
 			}
-			if states := attemptStates(t, database, tc.table, tc.column, id); !slices.Equal(states, []string{"1:pending"}) {
+			if states := attemptStates(t, database, id); !slices.Equal(states, []string{"1:pending"}) {
 				t.Fatalf("attempts after a sweep pass during the wait = %v, want attempt 1 alone, still the waiting sender's", states)
 			}
 
@@ -618,7 +614,7 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 			// fake clock this wait moves (stepListenerWaits).
 			testwait.Until(t, "attempt 1 of "+tc.name+" to settle (the states read)", func() (string, bool) {
 				stepListenerWaits(clock, &listener.calls)
-				states := attemptStates(t, database, tc.table, tc.column, id)
+				states := attemptStates(t, database, id)
 				return strings.Join(states, ","), slices.Equal(states, []string{"1:sent"})
 			})
 			claimsMu.Lock()
@@ -632,13 +628,14 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 					t.Fatalf("claimed_at as each try found it = %v, want it later at every try: the claim is renewed before each", observed)
 				}
 			}
-			if states := attemptStates(t, database, tc.table, tc.column, id); !slices.Equal(states, []string{"1:sent"}) {
+			if states := attemptStates(t, database, id); !slices.Equal(states, []string{"1:sent"}) {
 				t.Fatalf("attempts = %v, want attempt 1 alone, sent on the claim renewed last", states)
 			}
-			if sends := listener.published(); len(sends) != 1 || sends[0] != (resumeSend{key: tc.key(id), target: "s1"}) {
-				t.Fatalf("published %#v, want one send to s1 under %q", sends, tc.key(id))
+			key := model.CommentMentionIdempotencyKey(id, "session:s1", "steer")
+			if sends := listener.published(); len(sends) != 1 || sends[0] != (resumeSend{key: key, target: "s1"}) {
+				t.Fatalf("published %#v, want one send to s1 under %q", sends, key)
 			}
-			if receipts := deliveryReceiptsOf(t, database, tc.receipt, tc.column, id); receipts != 1 {
+			if receipts := deliveryReceiptsOf(t, database, id); receipts != 1 {
 				t.Fatalf("attempt 1 has %d receipts, want one", receipts)
 			}
 			answeredState := `"state":"pending"`

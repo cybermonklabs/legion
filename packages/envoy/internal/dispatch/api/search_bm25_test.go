@@ -927,11 +927,19 @@ func presentKeywordArguments(t testing.TB, ctx context.Context, database *store.
 }
 
 // presentMeaningArguments is presentSearchArguments for a meaning statement of the present, the
-// query embedded to vector by the embedder identity names.
+// query embedded to vector by the embedder identity names, with the moved posts' arm's two after
+// them, reading no project's copies (withMovedArguments).
 func presentMeaningArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, vector []float32, identity string) []any {
 	t.Helper()
-	return presentSearchArguments(t, ctx, database, parameters,
-		searchMeaningQueryArguments(ctx, parameters, vector, identity))
+	return withMovedArguments(presentSearchArguments(t, ctx, database, parameters,
+		searchMeaningQueryArguments(ctx, parameters, vector, identity)))
+}
+
+// withMovedArguments is arguments, the whole list of a meaning statement of search but the moved
+// posts' arm's two, with those two after them, reading no project's copies: every meaning
+// statement of search and of the related-item check binds them last (movedCommentArguments).
+func withMovedArguments(arguments []any) []any {
+	return append(slices.Clone(arguments), movedCommentArguments(nil)...)
 }
 
 // mainAt4975Arguments is what main's statements at 497581c7 (search_oracle_test.go) bind for the

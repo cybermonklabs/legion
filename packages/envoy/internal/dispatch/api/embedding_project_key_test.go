@@ -18,9 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// embeddingProjectKinds is every kind of embeddings row this release writes: the four window
+// embeddingProjectKinds is every kind of embeddings row this release's database holds: the window
 // kinds the block-index tick's window arm writes (refs.WriteItemWindows,
-// refs.WriteDocumentWindows) and the whole-text row the issue arm reads, which 0140's two
+// refs.WriteDocumentWindows), the message_block windows a base build writes for its messages
+// while it serves beside this one, and the whole-text row the issue arm reads, which 0140's two
 // triggers write. Each is read by a meaning arm under `e.project_key = $2` when the search
 // names a project (searchQueryMeaningScoped), so a row of any of them left unlabelled is a row
 // no project-scoped meaning search can return.
@@ -43,7 +44,9 @@ func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, project, "A labelled issue", "Body text.")
 	createThreadComment(t, handler, issue.Key, map[string]any{"body": "A remark to window."}, "alice")
-	createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message to window."}, "alice")
+	// This build writes a message as a comment, so the message is the base's write
+	// (baseIssueMessage), whose message_block windows the base's indexer writes.
+	baseIssueMessage(t, database, issue.Key, "alice", "A message to window.")
 	createIssueAsk(t, handler, issue.Key, "A question to window?")
 	uploadSearchDocument(t, handler, issue.Key, "notes.md", "A document to window.\n")
 	// A project document and a comment on it: both stand on no issue, so their project is the

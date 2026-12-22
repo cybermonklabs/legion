@@ -4,6 +4,7 @@ import { apiCommand } from "./api";
 import { architectureSourceCommand } from "./architecture-source";
 import { askCommand, editAskCommand, openAsksCommand, resolveAskCommand } from "./asks";
 import { issueBlockerAddCommand, issueBlockerRemoveCommand } from "./blockers";
+import { commentCommand } from "./comment";
 import type {
   CommandContext,
   DispatchToolResult,
@@ -14,7 +15,6 @@ import type {
 } from "./context";
 import {
   acceptSuggestionCommand,
-  commentCommand,
   deleteCommentCommand,
   deleteMessageCommand,
   editCommentCommand,

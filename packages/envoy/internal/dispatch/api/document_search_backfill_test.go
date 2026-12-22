@@ -140,9 +140,10 @@ func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 			arguments := searchQueryArguments(ctx, subject)
 			// main's text takes the eight parameters it knew, the first eight of this build's.
 			want := readStatementAnswer(t, ctx, database, mainSearchQuery, arguments[:8], nil).rows
-			// This build's page carries total_capped last (searchPageAndTailReading), which main's
-			// text predates, so the rows are compared without it.
-			got := readStatementAnswer(t, ctx, database, weighted, arguments, nil).uncapped
+			// This build's page carries total_capped last and the covered-block pick's columns
+			// (searchPageAndTailReading), which main's text predates, so the rows are compared
+			// without them (pageRowsAsMain).
+			got := pageRowsAsMain(t, ctx, database, weighted, arguments, nil)
 			if !slices.Equal(got, want) {
 				t.Fatalf("search for %q over the filled table answered\n%v\nwant main's rows\n%v", word, got, want)
 			}

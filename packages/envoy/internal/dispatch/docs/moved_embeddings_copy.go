@@ -106,26 +106,37 @@ const fillParkTwins = `
 // It reads embeddings_copy.done first and answers done, sending no other statement, once it is
 // set. Otherwise it runs batches (CopyMovedEmbeddingsBatch), each in a transaction of its own that
 // it commits, so it holds at most one batch's keys and owner locks at a time, until a batch finds
-// no row left, a batch meets a post a writer holds, or movedEmbeddingsBudget has passed. At the
-// end it settles the copy (store.SettleMovedEmbeddingsCopy), which sets done, and answers what that
-// answers; otherwise it answers not done, and the next run, a tick later, goes on from the cursor.
+// no row left, a batch meets a post a writer holds, or movedEmbeddingsBudget has passed. Once a batch
+// finds no row left, it settles the copy (store.SettleMovedEmbeddingsCopy, over the search's bound of
+// an exact read, store.MovedCommentVectorExactWindows), which sets done once no project above that
+// bound is owed its index, and answers what that answers; otherwise it answers not done, and the next
+// run, a tick later, goes on from the cursor.
 func CopyMovedEmbeddings(ctx context.Context, pool *store.Pool) (done bool, err error) {
+	done, _, err = copyMovedEmbeddings(ctx, pool, store.MovedCommentVectorExactWindows)
+	return done, err
+}
+
+// copyMovedEmbeddings is CopyMovedEmbeddings settling over bound, also answering whether it left
+// rows to copy (left): a run that ended with no row left and a project still owed its index is not
+// done, yet leaves the block-index tick nothing to hurry, so the tick reads left, not done.
+func copyMovedEmbeddings(ctx context.Context, pool *store.Pool, bound int) (done, left bool, err error) {
 	if err := pool.QueryRow(ctx, `select done from embeddings_copy where singleton`).Scan(&done); err != nil {
-		return false, fmt.Errorf("read whether the copy of the moved posts' windows is done: %w", err)
+		return false, false, fmt.Errorf("read whether the copy of the moved posts' windows is done: %w", err)
 	}
 	if done {
-		return true, nil
+		return true, false, nil
 	}
 	deadline := time.Now().Add(movedEmbeddingsBudget)
 	for {
 		outcome, err := copyMovedEmbeddingsCommitted(ctx, pool)
 		switch {
 		case err != nil:
-			return false, err
+			return false, false, err
 		case outcome == movedBatchEnded:
-			return store.SettleMovedEmbeddingsCopy(ctx, pool)
+			done, err := store.SettleMovedEmbeddingsCopy(ctx, pool, bound)
+			return done, false, err
 		case outcome == movedBatchHeld, !time.Now().Before(deadline):
-			return false, nil
+			return false, true, nil
 		}
 	}
 }

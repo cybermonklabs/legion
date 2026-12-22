@@ -32,8 +32,8 @@ func createOutcomeIssue(t *testing.T, handler http.Handler, project, title strin
 	return decodeBody[testIssueWithSuggestions](t, response).Key
 }
 
-// postOutcomeMessage posts a message on issueKey as actor, which appends a message.created event
-// on that issue.
+// postOutcomeMessage posts a message on issueKey as actor. A message route's post is the comment
+// with the same id, so it appends a comment.created event on that issue.
 func postOutcomeMessage(t *testing.T, handler http.Handler, issueKey, actor, body string) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", map[string]any{
@@ -252,7 +252,7 @@ func TestWritesMomentsApartAreJudgedTogetherAsActedOn(t *testing.T) {
 	seedOutcomeSuggestion(t, sweep.database, sweep.source, sweep.target, model.Actor{Kind: "user", ID: "alice"})
 
 	postOutcomeMessage(t, sweep.handler, sweep.source, "alice", "Looking into this here first.")
-	comment := newestEventID(t, sweep.database, sweep.source, "message.created")
+	comment := newestEventID(t, sweep.database, sweep.source, "comment.created")
 	safeHorizon(t, sweep.server)
 	wait := sweep.runWokenPass(t, "the pass the source comment woke")
 	if through := sweep.counter.readThrough(); through < comment {

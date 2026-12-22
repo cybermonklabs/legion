@@ -402,7 +402,7 @@ func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 // batch, on one fake clock that the Latency times the answers reads on and the fill runs on
 // (textversions.Config.Clock), as a serving process runs both on the wall clock. The fill's first
 // batch is held at its first statement, after it asked its pause while no read had run
-// (keywordBatchGate). Meanwhile a transaction locks message_deliveries, which the answers read
+// (keywordBatchGate). Meanwhile a transaction locks comment_deliveries, which the answers read
 // reads, so an answers read through the handler waits, and the fake moves past 800 ms: the read in
 // flight is slow. The batch then goes on and writes, and the fill's next line is its pause, with
 // most of the backlog still to write. For the 20 asks of the pause the lock then holds, while
@@ -436,12 +436,12 @@ func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 
 	holder, _ := textversionstest.BeginTransaction(t, server.database)
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(t.Context(), `lock table message_deliveries in access exclusive mode`); err != nil {
-		t.Fatalf("lock message_deliveries: %v", err)
+	if _, err := holder.Exec(t.Context(), `lock table comment_deliveries in access exclusive mode`); err != nil {
+		t.Fatalf("lock comment_deliveries: %v", err)
 	}
 	held := make(chan *httptest.ResponseRecorder, 1)
 	go func() { held <- dispatchRequest(t, server.handler, http.MethodGet, answers, nil, "alice") }()
-	testwait.Until(t, "the answers read to wait on message_deliveries", func() (int, bool) {
+	testwait.Until(t, "the answers read to wait on comment_deliveries", func() (int, bool) {
 		queued, err := storetest.LockWaiters(t.Context(), holder)
 		if err != nil {
 			t.Fatal(err)
@@ -514,7 +514,7 @@ func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 		requirePaused(fmt.Sprintf("at its ask %d while the answers read was held by the lock", step))
 	}
 	if err := holder.Rollback(t.Context()); err != nil {
-		t.Fatalf("release message_deliveries: %v", err)
+		t.Fatalf("release comment_deliveries: %v", err)
 	}
 	if response := testwait.Receive(t, "the held answers read to answer once the lock is released", held); response.Code != http.StatusOK {
 		t.Fatalf("the held answers read answered %d: %s", response.Code, response.Body.String())
@@ -1166,10 +1166,10 @@ func keywordFirstDifference(a, b string) int {
 	return max(0, at-100)
 }
 
-// keywordWriteUnderLock writes a comment on issue through the API while message_deliveries is
-// locked, which a comment's write does not read, and fails when it does not answer 201. Its wait
-// is bounded by the test binary's deadline alone (testwait.Receive): a write that read
-// message_deliveries would wait for the lock the row holds until then.
+// keywordWriteUnderLock writes a comment on issue through the API while comment_deliveries is
+// locked, which a comment's write with no recipient does not read, and fails when it does not
+// answer 201. Its wait is bounded by the test binary's deadline alone (testwait.Receive): a write
+// that read comment_deliveries would wait for the lock the row holds until then.
 func keywordWriteUnderLock(t *testing.T, server keywordServer, issue string, n int) {
 	t.Helper()
 	answered := make(chan *httptest.ResponseRecorder, 1)
@@ -1177,7 +1177,7 @@ func keywordWriteUnderLock(t *testing.T, server keywordServer, issue string, n i
 		answered <- dispatchRequest(t, server.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 			map[string]any{"body": fmt.Sprintf("Note %d, written while the answers read waits.", n)}, "alice")
 	}()
-	if response := testwait.Receive(t, fmt.Sprintf("comment %d, written under the lock on message_deliveries, to answer", n), answered); response.Code != http.StatusCreated {
+	if response := testwait.Receive(t, fmt.Sprintf("comment %d, written under the lock on comment_deliveries, to answer", n), answered); response.Code != http.StatusCreated {
 		t.Fatalf("write comment %d under the lock: status=%d body=%s", n, response.Code, response.Body.String())
 	}
 }

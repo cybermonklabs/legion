@@ -156,6 +156,9 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		if present {
 			arguments = presentSearchArguments(t, t.Context(), f.database, parameters, arguments)
 		}
+		if meaning {
+			arguments = withMovedArguments(arguments)
+		}
 		return planCorpusStatement{name: name, sql: sql, arguments: arguments}
 	}
 	one := func(p *searchParameters) { p.project = "OPEN" }
@@ -205,7 +208,11 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 			arguments = append(arguments, []string{"OPEN-1"})
 		}
 		arguments = append(arguments, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
-		return planCorpusStatement{name: name, sql: sql, arguments: appendSearchOrigins(t.Context(), arguments, false)}
+		arguments = appendSearchOrigins(t.Context(), arguments, false)
+		if meaning {
+			arguments = withMovedArguments(arguments)
+		}
+		return planCorpusStatement{name: name, sql: sql, arguments: arguments}
 	}
 	cut := func(sql string) string {
 		bound, err := asof.Bind(sql, asof.CutAt(versions.Cut))

@@ -449,8 +449,9 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 		s.log().Error("dispatch: block index could not record the block texts of the moved posts", "error", err)
 	}
 	// A copy that fails is logged and leaves the tick as full as its other arms make it, so a
-	// failing copy is tried again at the tick's own pace rather than at once.
-	windowsCopied, err := CopyMovedEmbeddings(ctx, s.store.Pool)
+	// failing copy is tried again at the tick's own pace rather than at once. A copy that has no row
+	// left but waits for a project's index to settle done does not hurry the tick either.
+	_, copiesLeft, err := copyMovedEmbeddings(ctx, s.store.Pool, s.movedVectorBound)
 	switch {
 	case ctx.Err() != nil:
 		return tick, ctx.Err()
@@ -459,7 +460,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 	}
 	tick.Full = documentsFull || len(items) == blockIndexItemBatch ||
 		len(itemBlocks) == blockIndexItemBatch || len(texts) == blockIndexItemBatch ||
-		windowsFull || tick.Retired > 0 || eventsFull || textsLeft || (err == nil && !windowsCopied)
+		windowsFull || tick.Retired > 0 || eventsFull || textsLeft || copiesLeft
 
 	// What is owed after the tick, and how old the oldest document's debt is, in the one
 	// statement: a tick pays one round trip for the whole backlog. The owed documents come

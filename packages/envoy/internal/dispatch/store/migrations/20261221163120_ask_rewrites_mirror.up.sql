@@ -21,18 +21,18 @@ create function ask_rewrites_mirror() returns trigger language plpgsql as $$
 declare
   v_saved text;
 begin
-  if current_setting('dispatch.mirroring', true) = 'on' or tg_op = 'DELETE' then
+  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' or tg_op = 'DELETE' then
     return null;
   end if;
-  v_saved := mirror_enter();
+  v_saved := public.mirror_enter();
   if (tg_op = 'INSERT' and new.question_message is not null)
      or (tg_op = 'UPDATE' and old.question_message is distinct from new.question_message) then
-    perform mirror_ask_rewrite(new.ask_id, 'message');
+    perform public.mirror_ask_rewrite(new.ask_id, 'message');
   elsif (tg_op = 'INSERT' and new.question_comment is not null)
      or (tg_op = 'UPDATE' and old.question_comment is distinct from new.question_comment) then
-    perform mirror_ask_rewrite(new.ask_id, 'comment');
+    perform public.mirror_ask_rewrite(new.ask_id, 'comment');
   end if;
-  perform mirror_leave(v_saved);
+  perform public.mirror_leave(v_saved);
   return null;
 end;
 $$;

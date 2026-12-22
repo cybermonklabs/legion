@@ -31,10 +31,10 @@ const (
 )
 
 // Both database histories keep the question-map answers and their conditional reads. The head's
-// boot applies the pending text without changing a trigger on messages, or accepts the first
-// text's recorded identity without replacing its triggers or its search queue function body.
-// The manual rollback removes the revisions and restores that body's original bytes in either
-// history.
+// boot applies the pending text without changing a trigger on messages but the ones later
+// migrations add, or accepts the first text's recorded identity without replacing its triggers or
+// its search queue function body. The manual rollback removes the revisions and restores that
+// body's original bytes in either history.
 func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) {
 	t.Parallel()
 	for _, history := range []struct {
@@ -74,19 +74,22 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 			qmRequireMigrationIdentities(t, database, history.firstText)
 			qmRequireOtherRevisionTriggers(t, database)
 			triggersAfter, bodyAfter := qmMessagesSchema(t, database)
-			for name, event := range map[string]string{
-				"meaning_vectors_message_changed": "AFTER UPDATE OF issue_key, deleted_at ON public.messages",
-				"meaning_vectors_message_insert":  "AFTER INSERT ON public.messages",
-				"meaning_vectors_message_deleted": "AFTER DELETE ON public.messages",
+			// The triggers later migrations put on messages: the meaning vectors' queue and the mirror
+			// that carries each base write of a message to the comment with its id.
+			for name, want := range map[string]struct{ event, function string }{
+				"meaning_vectors_message_changed": {"AFTER UPDATE OF issue_key, deleted_at ON public.messages", "meaning_vectors_owner_changed()"},
+				"meaning_vectors_message_insert":  {"AFTER INSERT ON public.messages", "meaning_vectors_owner_changed()"},
+				"meaning_vectors_message_deleted": {"AFTER DELETE ON public.messages", "meaning_vectors_owner_changed()"},
+				"messages_mirror":                 {"AFTER INSERT OR DELETE OR UPDATE ON public.messages", "messages_mirror()"},
 			} {
 				definition, exists := triggersAfter[name]
-				if !exists || !strings.Contains(definition, event) ||
-					!strings.Contains(definition, "EXECUTE FUNCTION meaning_vectors_owner_changed()") ||
+				if !exists || !strings.Contains(definition, want.event) ||
+					!strings.Contains(definition, "EXECUTE FUNCTION "+want.function) ||
 					name == "meaning_vectors_message_changed" && !strings.Contains(definition, "WHEN (") {
-					t.Errorf("boot installed unexpected meaning-vector trigger %s: %q", name, definition)
+					t.Errorf("boot installed unexpected trigger %s: %q", name, definition)
 				}
 				if _, existed := triggersBefore[name]; !existed {
-					// These newer triggers are pending in the first-text history.
+					// These newer triggers are pending in a history that predates them.
 					triggersBefore[name] = definition
 				}
 			}

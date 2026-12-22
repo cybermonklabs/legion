@@ -114,8 +114,10 @@ func isSessionSwitchComment(comment model.Comment, delivery string) bool {
 // inspectAndClaim checks the mention's attempt row and re-takes the relay's claim in one short
 // transaction (Decision 1):
 //   - if the attempt is already settled, reports done with its state;
+//   - if another pending intent of the attempt was committed before this one, reports it
+//     (firstOfPair) and takes no claim: that intent publishes the attempt;
 //   - if the claim on it is another sender's and still live, reports heldByOther
-//     (intentClaimHeldHere);
+//     (intentClaimHeldHere, attemptTwinClaimSQL);
 //   - if the comment was deleted, the mention removed, the document gone, or a later attempt
 //     delivered the mention, re-takes the claim and reports refuseReason, in the order the
 //     delivery sweep settles those causes in (settleUndeliverableMention: the mention gone
@@ -159,6 +161,7 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 
 	var deliveredLater, laterStands, newerOtherMode, mentionGone, documentGone, commentDeleted bool
+	var firstOfPair *string
 	if err := tx.QueryRow(ctx, `
 		select `+model.MentionAttemptDeliveredLaterSQL("d")+`,
 		       not `+model.MentionAttemptStandsSQL("d")+`,
@@ -170,14 +173,21 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		       `+commentAttemptMentionGone+`,
 		       `+commentAttemptDocumentGone+`,
 		       coalesce((select c.deleted_at is not null from comments c where c.id = d.comment_id), true),
-		       d.queues_unknown_session
+		       d.queues_unknown_session,
+		       (select earliest.id::text from delivery_intents earliest
+		        where `+attemptTwinOf("earliest")+`
+		          and (earliest.created_at, earliest.id) < (select mine.created_at, mine.id from delivery_intents mine where mine.id = $4)
+		        order by earliest.created_at, earliest.id limit 1)
 		from comment_deliveries d
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
-	`, intent.PostID, intent.Target, intent.Attempt).Scan(
+	`, intent.PostID, intent.Target, intent.Attempt, intent.ID).Scan(
 		&deliveredLater, &laterStands, &newerOtherMode, &mentionGone, &documentGone, &commentDeleted,
-		&c.queuesUnknownSession,
+		&c.queuesUnknownSession, &firstOfPair,
 	); err != nil {
 		return relayAttemptState{}, err
+	}
+	if firstOfPair != nil {
+		return relayAttemptState{firstOfPair: *firstOfPair}, nil
 	}
 
 	// The attempt row is locked by the read above, so the claim this statement reads on the
@@ -185,7 +195,7 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	var renewed time.Time
 	if err := tx.QueryRow(ctx, intentClaimMirrorSQL("comment_deliveries", "",
 		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
-			  and `+intentClaimHeldHere("$4"), "claimed_at", "$4"),
+			  and (`+intentClaimHeldHere("$4")+` or `+attemptTwinClaimSQL+`)`, "claimed_at", "$4"),
 		intent.PostID, intent.Target, intent.Attempt, intent.ID).Scan(&renewed); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			if heldUntil == nil {
@@ -223,6 +233,29 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 	return state, nil
 }
+
+// attemptTwinOf is whether the delivery_intents row named row is another pending intent of the
+// attempt that $1 (the comment), $2 (the target) and $3 (the attempt) name than the intent $4:
+// one of another kind, since an attempt holds at most one intent of each. Each kind is named, so
+// the read is a probe of delivery_intents_attempt per kind.
+func attemptTwinOf(row string) string {
+	return row + `.post_kind in ('` + model.IntentPostComment + `', '` + model.IntentPostMessage + `', '` + model.IntentPostBroadcast + `')
+		          and ` + row + `.post_id = $1 and ` + row + `.target = $2 and ` + row + `.attempt = $3
+		          and ` + row + `.id <> $4 and ` + row + `.state = 'pending'`
+}
+
+// attemptTwinClaimSQL is the one claim besides its own (intentClaimHeldHere) that the claim of
+// inspectAndClaim takes on the comment_deliveries row: the claim of the attempt's other pending
+// intent, which a Retry of the other build moved onto the intent it committed when it resumed the
+// attempt. Only the first intent of such a pair claims (firstOfPair), and no sender relays the
+// other apart from it: the guard keeps the base's senders off an attempt a comment-kind intent
+// names, and release 1 relays the later intent as the first (relayFirstOfPair). Another sender's
+// live claim still leaves the attempt to that sender.
+var attemptTwinClaimSQL = `exists (
+		      select 1 from delivery_intents twin
+		      where ` + attemptTwinOf("twin") + `
+		        and twin.claimed_at = comment_deliveries.claimed_at
+		  )`
 
 // prepare re-reads the comment's latest body under the claim, so an edit committed before the
 // send is carried in the frame and the body; resolves the mention through the listener with no
@@ -288,6 +321,9 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	}
 	c.target, c.recorded, c.renewed = target, recorded, renewed
 
+	if err := hydrateCommentReplyBlocks(ctx, c.s.deps.Store.Pool, everyReader, &comment); err != nil {
+		return resolvedDelivery{}, nil, fmt.Errorf("read the block comment %s answers for its frame: %w", comment.ID, err)
+	}
 	event := mentionFrameEvent(c.created, comment)
 	if comment.IssueKey == nil && comment.ArtifactID == nil {
 		sides := []model.Comment{comment}

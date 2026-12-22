@@ -39,13 +39,13 @@ set local lock_timeout = '500ms';
 create function embedding_window_states_mirror() returns trigger language plpgsql as $$
 declare
   v_saved text;
-  r embedding_window_states%rowtype;
+  r public.embedding_window_states%rowtype;
   v_owner uuid;
   v_kind text;
   v_side text;
   v_twin text;
 begin
-  if current_setting('dispatch.mirroring', true) = 'on' then
+  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
     return null;
   end if;
   if tg_op = 'DELETE' then
@@ -62,37 +62,37 @@ begin
   else
     return null;
   end if;
-  if r.kind = 'message_block' and not mirror_armed() then
+  if r.kind = 'message_block' and not public.mirror_armed() then
     return null;
   end if;
-  v_owner := mirror_window_owner(r.owner_key);
+  v_owner := public.mirror_window_owner(r.owner_key);
   if v_owner is null
-     or not exists (select from comments where id = v_owner and moved)
-     or not exists (select from messages where id = v_owner) then
+     or not exists (select from public.comments where id = v_owner and moved)
+     or not exists (select from public.messages where id = v_owner) then
     return null;
   end if;
-  v_twin := mirror_window_twin(r.owner_key, v_side);
-  v_saved := mirror_enter();
+  v_twin := public.mirror_window_twin(r.owner_key, v_side);
+  v_saved := public.mirror_enter();
   if tg_op = 'DELETE' then
-    delete from embedding_window_states where kind = v_kind and owner_key = v_twin;
+    delete from public.embedding_window_states where kind = v_kind and owner_key = v_twin;
   else
-    insert into embedding_window_states as w (kind, owner_key, block_state, written_at)
+    insert into public.embedding_window_states as w (kind, owner_key, block_state, written_at)
     values (v_kind, v_twin, r.block_state, r.written_at)
     on conflict (kind, owner_key) do update set block_state = excluded.block_state, written_at = excluded.written_at
     where (w.block_state, w.written_at) is distinct from (excluded.block_state, excluded.written_at);
-    delete from embeddings t
-    where t.kind = v_kind and split_part(t.id, '#', 1) = v_twin
-      and not exists (select from embeddings s
-                      where s.kind = r.kind and s.id = r.owner_key || '#' || split_part(t.id, '#', 2));
+    delete from public.embeddings t
+    where t.kind = v_kind and pg_catalog.split_part(t.id, '#', 1) = v_twin
+      and not exists (select from public.embeddings s
+                      where s.kind = r.kind and s.id = r.owner_key || '#' || pg_catalog.split_part(t.id, '#', 2));
   end if;
-  perform mirror_leave(v_saved);
+  perform public.mirror_leave(v_saved);
   return null;
 end;
 $$;
 
 create function embedding_window_states_owner_key() returns trigger language plpgsql as $$
 declare
-  r embedding_window_states%rowtype;
+  r public.embedding_window_states%rowtype;
   v_owner uuid;
 begin
   if tg_op = 'DELETE' then
@@ -100,15 +100,15 @@ begin
   else
     r := new;
   end if;
-  if current_setting('dispatch.mirroring', true) = 'on' then
+  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
     return r;
   end if;
-  v_owner := mirror_window_owner(r.owner_key);
+  v_owner := public.mirror_window_owner(r.owner_key);
   if v_owner is null
-     or (r.kind = 'comment_block' and not exists (select from comments where id = v_owner and moved)) then
+     or (r.kind = 'comment_block' and not exists (select from public.comments where id = v_owner and moved)) then
     return r;
   end if;
-  perform pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:message_block/message/' || v_owner::text, 0));
+  perform pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended('meaning_vectors:message_block/message/' || v_owner::text, 0));
   return r;
 end;
 $$;

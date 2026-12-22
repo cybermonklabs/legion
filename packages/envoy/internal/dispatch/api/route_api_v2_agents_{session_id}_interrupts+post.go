@@ -33,7 +33,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"withdrawn lists the attempts to that session whose withdrawal is recorded, in the order the session " +
 			"reported them and without duplicates. Dispatch skips malformed IDs, unknown messages and messages " +
 			"with no attempt to that session. Each new withdrawal marks the newest attempt to that session that " +
-			"existed when Stop was pressed, and appends one quiet message.withdrawn receipt. A retry made after " +
+			"existed when Stop was pressed, and appends one quiet comment.withdrawn receipt. A retry made after " +
 			"the press stays unmarked, for an answer in time and for a late one. The press time is the " +
 			"database's clock, which Dispatch reads beside the Stop request: the Stop does not wait for that " +
 			"read. When a stopped answer names a withdrawal and that read fails or does not end by the Stop's " +

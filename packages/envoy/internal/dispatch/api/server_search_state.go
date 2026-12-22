@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -45,6 +46,28 @@ type serverSearchState struct {
 	// route's own meaning statement answered, which the routed answer no longer shows once it is
 	// stamped, decorated and has fields left out.
 	searchScanned func(displaymodel.SearchResponse)
+	// movedVectorBound overrides the bound of an exact read of one project's moved posts' copies
+	// (movedCommentVectorBound); zero, which every server the deployment builds leaves it, means
+	// store.MovedCommentVectorExactWindows. Only a test sets it (testServerOptions'
+	// movedVectorExactBound), so a fixture of a few copies can stand for a project above the bound.
+	movedVectorBound int
+	// movedVectorPathsRead is handed each path a meaning statement reads a project's moved posts
+	// by (readMovedCommentPlan); nil, which every server the deployment builds leaves it, hands them
+	// to nothing. Only a test sets it: the paths are no part of a search's record, which
+	// /search-records serves to any reader.
+	movedVectorPathsRead func(map[string]store.MovedCommentVectorPath)
+	// commentMeaningArms are comment meaning arms a meaning statement unions into kinds beside the
+	// moved posts' own; nil on every server the deployment builds. Only a test sets them, and the
+	// server then runs statements of its own (searchStatementsOf, relatedStatementsOf,
+	// meaningStatementAtACut), kept in ownSearchStatements and ownRelatedStatements.
+	commentMeaningArms   []searchCommentArm
+	ownSearchStatements  sync.Map
+	ownRelatedStatements relatedStatements
+	// searchStatementObserved is handed each meaning statement of a search and of a related-item
+	// check with its arguments and its transaction, just before the statement runs; nil, which
+	// every server the deployment builds leaves it, hands it to nothing. Only a test sets it, to
+	// read the rows of the statement's own CTEs in that transaction.
+	searchStatementObserved func(ctx context.Context, tx pgx.Tx, statement string, arguments []any)
 	// meaningSlots bounds the meaning work this process runs at once; the first call of
 	// meaningSearchSlots makes it.
 	meaningSlots     meaningSlots

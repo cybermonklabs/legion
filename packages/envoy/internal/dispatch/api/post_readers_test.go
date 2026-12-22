@@ -614,7 +614,7 @@ func (rig *releaseOneRig) expireKeptCopy(t *testing.T, id string) any {
 	if _, moved := rig.moved.ShapeOf(id); moved {
 		post.Kind = listenerwire.DispatchPostMessage
 		if err := rig.database.Pool.QueryRow(ctx, `
-			insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, requested_by)
+			insert `+baseWriteMarker+` into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, requested_by)
 			select $1::uuid, coalesce(max(attempt), 0) + 1, 'steer', '', $2, 'queued', '{"kind":"user","id":"alice"}'::jsonb
 			from message_deliveries where message_id = $1::uuid
 			returning attempt`, id, envelope).Scan(&attempt); err != nil {

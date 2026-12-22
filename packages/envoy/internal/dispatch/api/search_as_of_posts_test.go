@@ -53,7 +53,10 @@ func (item cutItem) owner() string {
 
 // Both paths need the same mutations: document/comment keyword hits retain historical names and
 // text after renames and versions, while retained meaning hits must reject changed text without
-// confusing a same-text edit's new timestamp with a new body.
+// confusing a same-text edit's new timestamp with a new body. Each message is a moved post,
+// written as the base writes one (baseIssueMessage), which the moved posts' arm finds by meaning
+// at the cut as the comment with its id (searchAsOfMovedCommentArm); a comment this build wrote is
+// found by its words alone at the cut.
 func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	t.Parallel()
 	const project, title = "ASPT", "Chart the reef passages"
@@ -124,8 +127,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		case item.kind == "ask":
 			item.id = createSearchAsk(t, w.handler, item.issue, question(item.word), "Yes", "No")
 		case item.kind == "message":
-			item.id = decodeBody[model.Message](t, asOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+item.issue+"/messages",
-				map[string]any{"body": text(item.word)}, "alice")).ID
+			item.id = baseIssueMessage(t, w.database, item.issue, "alice", text(item.word))
 		case item.onDocument:
 			item.document = handbook
 			item.id = decodeBody[model.Comment](t, asOfWrite(t, w.handler, http.MethodPost, "/api/v1/artifacts/"+handbook+"/comments",
@@ -146,6 +148,11 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		processAllPending(t, w.database, w.embedder)
 	}
 	embed()
+	for _, item := range items {
+		if item.kind == "message" {
+			requireMovedPostCopied(t, w.database, item.id)
+		}
+	}
 	since := databaseCut(t, w.database)
 	awaitDatabasePast(t, w.database, since.Time())
 
@@ -237,13 +244,17 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		name  string
 		query url.Values
 		kinds []string
+		// meaning is whether the scope is a search by meaning, which finds a message as the moved
+		// post it is; the keyword scopes hold the documents and comments of this build, and their
+		// fixture flags say nothing of a message's words.
+		meaning bool
 	}{
-		{"meaning naming the project", url.Values{"project": {project}}, []string{"issue", "ask", "message"}},
-		{"meaning naming no project", url.Values{}, []string{"issue", "ask", "message"}},
+		{"meaning naming the project", url.Values{"project": {project}}, []string{"issue", "ask", "message"}, true},
+		{"meaning naming no project", url.Values{}, []string{"issue", "ask", "message"}, true},
 		{"keywords naming the project", url.Values{"q": {"charted"}, "keywords_only": {"true"}, "kind": {"document", "comment"}, "project": {project}},
-			[]string{"document", "comment"}},
+			[]string{"document", "comment"}, false},
 		{"keywords naming no project", url.Values{"q": {"charted"}, "keywords_only": {"true"}, "kind": {"document", "comment"}},
-			[]string{"document", "comment"}},
+			[]string{"document", "comment"}, false},
 	} {
 		t.Run(scope.name, func(t *testing.T) {
 			search := func(more url.Values) searchAnswer {
@@ -259,7 +270,10 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			}
 			at := search(nil)
 			for _, item := range items {
-				hit := at.hit(item.kind, item.id)
+				if !scope.meaning && item.kind == "message" {
+					continue
+				}
+				hit := at.hit(item.stored(), item.id)
 				if want := item.kept && slices.Contains(scope.kinds, item.kind); (hit != nil) != want {
 					t.Errorf("the search at the cut finds %s: %t, want %t", item.name, hit != nil, want)
 				}
@@ -304,7 +318,10 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			} {
 				answer := search(narrowed.query)
 				for _, item := range items {
-					if found, want := answer.hit(item.kind, item.id) != nil, narrowed.finds(item) && slices.Contains(scope.kinds, item.kind); found != want {
+					if !scope.meaning && item.kind == "message" {
+						continue
+					}
+					if found, want := answer.hit(item.stored(), item.id) != nil, narrowed.finds(item) && slices.Contains(scope.kinds, item.kind); found != want {
 						t.Errorf("the search at the cut narrowed to %s finds %s: %t, want %t", narrowed.name, item.name, found, want)
 					}
 				}

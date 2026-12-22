@@ -640,6 +640,8 @@ function frame(mode: "steer" | "btw", body: string): RenderInboundResult {
     id: MESSAGE,
     issueKey: null,
     mode,
+    replyFields: {},
+    replyPath: `/api/v1/messages/${MESSAGE}/reply`,
     resource: "message",
   } as unknown as DispatchDelivery
   return {

@@ -207,10 +207,10 @@ func (p searchParameters) ranksFirstAtACut() bool {
 }
 
 // wordsAloneAtACut reports whether a search is at a cut and every kind it ranks keeps no meaning
-// arm there: documents, comments or both (searchKinds.hasMeaningArm). Such a search answers by
-// its keyword statement at the cut with no meaning slot, no embedding call and no degraded marker
-// (runSearch), and unless it asked for keywords alone that statement inlines its query
-// (runKeywordSearch).
+// arm there: documents alone, since comments hold the moved posts' arm (searchKinds.hasMeaningArm).
+// Such a search answers by its keyword statement at the cut with no meaning slot, no embedding
+// call and no degraded marker (runSearch), and unless it asked for keywords alone that statement
+// inlines its query (runKeywordSearch).
 func (p searchParameters) wordsAloneAtACut() bool {
 	return p.versions != nil && !p.kinds.hasMeaningArm()
 }

@@ -99,10 +99,9 @@ const broadcastAndReplies: Walkthrough<Seeded> = {
       },
       act: async (page, _seeded, cue) => {
         // The line names the page as it opens, and the filter as the pointer sets it: the row's
-        // one Filter, named with how many narrowings are on, opens the panel that holds the
-        // machine control.
-        await linger(page, 0.3);
-        const filter = page.getByRole("button", { name: /^Filter · \d+$/ });
+        // one Filter, named "Filter" with no narrowing on and "Filter · N" with N on, opens the
+        // panel that holds the machine control.
+        const filter = page.getByRole("button", { name: /^Filter(?: · \d+)?$/ });
         await pointTo(page, filter);
         await filter.click();
         const machine = page.getByRole("button", { name: "Filter by machine" });
@@ -115,13 +114,10 @@ const broadcastAndReplies: Walkthrough<Seeded> = {
         await page.keyboard.press("Escape");
         await page.keyboard.press("Escape");
         await expect(filter).toHaveText("Filter · 1");
-        const matching = page.getByText("3 matching", { exact: true });
-        await expect(matching).toBeVisible();
-        // The pointer goes to the filter's count of agents, then to the select-all box as the
-        // line ends.
-        await linger(page, 0.6);
-        await pointTo(page, matching);
-        await linger(page, 0.7);
+        await expect(page.getByText("3 matching", { exact: true })).toBeVisible();
+        // Once the list narrows, the pointer goes straight to the select-all box, which sits
+        // beside the count of agents, with no hold: the page is still there, so a pause is dead
+        // air.
         const all = page.getByRole("checkbox", { name: "Select all matching agents" });
         await pointTo(page, all);
         await all.check();

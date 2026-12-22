@@ -968,6 +968,15 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		}
 		reads.project, reads.parties = graphstore.CommentScope("", "", *owner.SessionID, "", head)
 	}
+	_, onMessageRoute := messageRouteOf(r)
+	keepsMessageMark := onMessageRoute && actor.Kind == "user" && owner.SessionID == nil
+	var priorMark *time.Time
+	if keepsMessageMark {
+		if err := tx.QueryRow(r.Context(), ownMessageMarkPrior, actor.ID, commentThread(comment)).Scan(&priorMark); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	stored, err := queueCommentRow(r.Context(), tx, ledger, &comment, visibility, projectionKind, reads)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -979,14 +988,15 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	// refuses it, and the comment rolls back. A person's own Send of a direct post keeps its
 	// request key beside the post (comment_send_request_keys), so their read finds the key as
 	// soon as it finds the post. A message route keeps a message's recovery point, which names
-	// the post as this comment (messageRecovery). The read marks of the person's own reply in
-	// their direct conversation follow.
+	// the post as this comment (messageRecovery), and the read mark a message's write gave its
+	// person author (ownMessageMarkAtStart). The read marks of the person's own reply in their
+	// direct conversation follow.
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		if direct != nil && direct.sendRequestKey != nil {
 			b.Queue("", `insert into comment_send_request_keys (comment_id, send_request_key) values ($1, $2)`, rowID, *direct.sendRequestKey)
 		}
 		var err error
-		if _, message := messageRouteOf(r); message {
+		if onMessageRoute {
 			point := messageRecovery{CommentID: rowID, LiveView: direct != nil && direct.liveView}
 			if len(mentionTargets) > 0 {
 				point.Delivery = delivery
@@ -1000,6 +1010,9 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		}
 		if marksAgentRead != "" {
 			b.Queue("mark the writer's Agent thread read", ownAgentReplyMarksRead, marksAgentRead, actor.ID, nil, replyRoot.ID)
+		}
+		if keepsMessageMark {
+			b.Queue("keep the writer's read mark at the write's start", ownMessageMarkAtStart, actor.ID, commentThread(comment), priorMark)
 		}
 		return nil
 	}); err != nil {
@@ -1428,9 +1441,17 @@ func (s *server) queueCommentCreated(
 		payload.AskSessions = askSessions(reads.followers, thread.AskAuthorSession, comment.Author)
 	}
 	// The comment's thread_logins are read by its event's insert, after the comment's own insert
-	// and the user_threads trigger it fires.
-	event, err := s.queueLoggedEvent(ledger, owner.event("comment.created", comment.Author, payload),
-		events.ThreadLoginsOf(commentThread(*comment)), "comment", comment.ID)
+	// and the user_threads trigger it fires. A post of no issue and no document keeps no
+	// user_threads row, and its conversation's root is known here (directThreadLogins).
+	logins := events.ThreadLoginsOf(commentThread(*comment))
+	if comment.IssueKey == nil && comment.ArtifactID == nil {
+		root := comment.Author
+		if thread.ReplyRoot != nil {
+			root = thread.ReplyRoot.Author
+		}
+		payload.ThreadLogins, logins = directThreadLogins(root), nil
+	}
+	event, err := s.queueLoggedEvent(ledger, owner.event("comment.created", comment.Author, payload), logins, "comment", comment.ID)
 	if err != nil {
 		return nil, err
 	}

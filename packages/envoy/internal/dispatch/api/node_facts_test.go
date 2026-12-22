@@ -84,17 +84,6 @@ func requireFacts(t *testing.T, what string, node model.GraphNode, want nodeFact
 	}
 }
 
-// requireMessageFacts fails unless node, a message's or a block of one, carries want's facts
-// other than parent_version. A message records no revisions and its blocks belong to it, so
-// neither loader of their nodes sets a version (loadMessageNodes in refs/graph.go,
-// loadMessageBlockNodes in refs/item_block_nodes.go), and a check that it is null could never
-// fail. The parent the check keeps, the issue or the message, is what has no version.
-func requireMessageFacts(t *testing.T, what string, node model.GraphNode, want nodeFacts) {
-	t.Helper()
-	want.ParentVersion = node.ParentVersion
-	requireFacts(t, what, node, want)
-}
-
 // requireSameNode fails unless got is the node want is, carrying want's six facts.
 func requireSameNode(t *testing.T, what string, got, want model.GraphNode) {
 	t.Helper()
@@ -372,7 +361,7 @@ func TestEveryNodeKindCarriesItsFacts(t *testing.T) {
 		{"the comment in the ask's thread", itemRef("comment", inThread.ID), unchanged(alice, inThread.CreatedAt, &model.NodeParent{Kind: "ask", ID: ask.ID, Ref: itemRef("ask", ask.ID)}, nil)},
 		{"the anchored ask", itemRef("ask", anchoredAsk.ID), unchanged(alice, anchoredAsk.CreatedAt, ofSpec, new(1))},
 		{"the message", itemRef("message", message.ID), unchanged(alice, message.CreatedAt, ofChild, nil)},
-		{"the reply message", itemRef("message", replyMessage.ID), unchanged(alice, replyMessage.CreatedAt, &model.NodeParent{Kind: "message", ID: message.ID, Ref: itemRef("message", message.ID)}, nil)},
+		{"the reply message", itemRef("message", replyMessage.ID), unchanged(alice, replyMessage.CreatedAt, &model.NodeParent{Kind: "comment", ID: message.ID, Ref: itemRef("comment", message.ID)}, nil)},
 		{"the file", childRef + "/artifact/" + file.Slug, nodeFacts{MadeBy: alice, MadeAt: &file.CreatedAt, ChangedBy: alice, ChangedAt: new(versionOf(t, database, file.ID, 1).CreatedAt), Parent: ofChild}},
 		{"the image", childRef + "/artifact/" + image.Slug, nodeFacts{MadeBy: alice, MadeAt: &image.CreatedAt, ChangedBy: alice, ChangedAt: new(versionOf(t, database, image.ID, 1).CreatedAt), Parent: ofChild}},
 		{"the approval request", itemRef("ask", approval.ID), unchanged(session, approval.CreatedAt, ofSpec, new(2))},
@@ -485,10 +474,11 @@ func TestTheFactsOfAnEdgesOtherEndAreTheNodesOwn(t *testing.T) {
 // R12: a node's last change is a change of its own text or fields. An ask's edit by a person who
 // did not write it names that person; its answer and its resolution change nothing of it. A
 // comment's edit by its author moves its last change; another person resolving it does not. A
-// message's edit by its author moves its last change as a comment's does
-// (PATCH /api/v1/messages/{id}), and the blocks that edit wrote move with it, as an edited
-// comment's blocks do. A claim is no change of the issue. A spec edit is the spec's
-// last change and the edited block's, and leaves the other blocks' and every block's maker.
+// message is the comment with its id, so its edit by its author (PATCH /api/v1/messages/{id})
+// moves its last change as a comment's does, and the blocks that edit wrote move with it, each
+// part of the revision that last changed it. A claim is no change of the issue. A spec edit is
+// the spec's last change and the edited block's, and leaves the other blocks' and every block's
+// maker.
 func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -555,11 +545,12 @@ func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 	requireFacts(t, "the comment bob resolved", readNode(t, handler, commentRef), commentFacts)
 
 	// A message its author edits, the correction route this issue added: its last change is that
-	// edit, as an edited comment's is, and not the moment it was sent.
+	// edit, as an edited comment's is, and not the moment it was sent. Its address names the
+	// comment with its id, so the node and its blocks are that comment's.
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message.\n\nIts second paragraph."}, "alice")
 	messageRef := issueRef + "/message/" + message.ID
-	ofMessage := &model.NodeParent{Kind: "message", ID: message.ID, Ref: messageRef}
-	requireMessageFacts(t, "the message as sent", readNode(t, handler, messageRef),
+	ofMessage := &model.NodeParent{Kind: "comment", ID: message.ID, Ref: issueRef + "/comment/" + message.ID}
+	requireFacts(t, "the message as sent", readNode(t, handler, messageRef),
 		nodeFacts{MadeBy: alice, MadeAt: &message.CreatedAt, ChangedBy: alice, ChangedAt: &message.CreatedAt, Parent: ofIssue})
 	// messageBlockRefs is the reference to each current block of the message, by its text.
 	messageBlockRefs := func(step string) map[string]string {
@@ -573,13 +564,13 @@ func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 		return refs
 	}
 	sent := messageBlockRefs("read the message's blocks as sent")
-	requireMessageFacts(t, "a block of the message as sent", readNode(t, handler, sent["Its second paragraph."]),
-		nodeFacts{MadeBy: alice, MadeAt: &message.CreatedAt, ChangedBy: alice, ChangedAt: &message.CreatedAt, Parent: ofMessage})
+	requireFacts(t, "a block of the message as sent", readNode(t, handler, sent["Its second paragraph."]),
+		nodeFacts{MadeBy: alice, MadeAt: &message.CreatedAt, ChangedBy: alice, ChangedAt: &message.CreatedAt, Parent: ofMessage, ParentVersion: new(1)})
 	edited := editIssueMessage(t, handler, message.ID, "A message.\n\nIts second paragraph, reworded.\n\nAnd a third.", "alice")
 	if edited.EditedAt == nil || !edited.EditedAt.After(message.CreatedAt) {
 		t.Fatalf("the message's edit at %v is not after it was sent at %s", edited.EditedAt, message.CreatedAt)
 	}
-	requireMessageFacts(t, "the message alice edited", readNode(t, handler, messageRef),
+	requireFacts(t, "the message alice edited", readNode(t, handler, messageRef),
 		nodeFacts{MadeBy: alice, MadeAt: &message.CreatedAt, ChangedBy: alice, ChangedAt: edited.EditedAt, Parent: ofIssue})
 	// The blocks the edit wrote are stamped at the edit, as an edited comment's are: the block it
 	// reworded changed then, the block it added was made then, and the block it left alone keeps
@@ -589,12 +580,12 @@ func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 		t.Fatalf("the block the edit left alone is %s, want the block the message was sent with, %s",
 			corrected["A message."], sent["A message."])
 	}
-	requireMessageFacts(t, "the message block the edit left alone", readNode(t, handler, corrected["A message."]),
-		nodeFacts{MadeBy: alice, MadeAt: &message.CreatedAt, ChangedBy: alice, ChangedAt: &message.CreatedAt, Parent: ofMessage})
-	requireMessageFacts(t, "the message block the edit reworded", readNode(t, handler, corrected["Its second paragraph, reworded."]),
-		nodeFacts{MadeBy: alice, MadeAt: &message.CreatedAt, ChangedBy: alice, ChangedAt: edited.EditedAt, Parent: ofMessage})
-	requireMessageFacts(t, "the message block the edit added", readNode(t, handler, corrected["And a third."]),
-		nodeFacts{MadeBy: alice, MadeAt: edited.EditedAt, ChangedBy: alice, ChangedAt: edited.EditedAt, Parent: ofMessage})
+	requireFacts(t, "the message block the edit left alone", readNode(t, handler, corrected["A message."]),
+		nodeFacts{MadeBy: alice, MadeAt: &message.CreatedAt, ChangedBy: alice, ChangedAt: &message.CreatedAt, Parent: ofMessage, ParentVersion: new(1)})
+	requireFacts(t, "the message block the edit reworded", readNode(t, handler, corrected["Its second paragraph, reworded."]),
+		nodeFacts{MadeBy: alice, MadeAt: &message.CreatedAt, ChangedBy: alice, ChangedAt: edited.EditedAt, Parent: ofMessage, ParentVersion: new(2)})
+	requireFacts(t, "the message block the edit added", readNode(t, handler, corrected["And a third."]),
+		nodeFacts{MadeBy: alice, MadeAt: edited.EditedAt, ChangedBy: alice, ChangedAt: edited.EditedAt, Parent: ofMessage, ParentVersion: new(2)})
 
 	unclaimed := readNode(t, handler, issueRef)
 	succeeded(t, "claim the issue", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/claim", map[string]any{}, "bob"))
@@ -618,7 +609,7 @@ func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 // (edited_at), and so does each node of their current blocks, so a reference to a corrected post
 // or to a block of one says it was edited, and so does the edge that names it where it cites
 // something: the citing node of a Referenced by list. A post never edited, and its blocks, carry
-// none.
+// none. A message is the comment with its id, so its edit is that comment's.
 func TestAnEditedPostsNodeAndItsBlocksCarryTheEditTime(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -629,8 +620,8 @@ func TestAnEditedPostsNodeAndItsBlocksCarryTheEditTime(t *testing.T) {
 	body := "One.\n\nSee " + citedRef + "."
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": body}, "alice")
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": body}, "alice")
-	posts := []struct{ kind, id, table string }{
-		{"comment", comment.ID, "comments"}, {"message", message.ID, "messages"},
+	posts := []struct{ kind, id string }{
+		{"comment", comment.ID}, {"message", message.ID},
 	}
 	requireEdited := func(step string, node model.GraphNode, want *time.Time) {
 		t.Helper()
@@ -672,7 +663,7 @@ func TestAnEditedPostsNodeAndItsBlocksCarryTheEditTime(t *testing.T) {
 	editIssueMessage(t, handler, message.ID, "One, reworded.\n\nSee "+citedRef+".", "alice")
 	for _, post := range posts {
 		var editedAt time.Time
-		if err := database.Pool.QueryRow(ctx, `select edited_at from `+post.table+` where id = $1`, post.id).Scan(&editedAt); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select edited_at from comments where id = $1`, post.id).Scan(&editedAt); err != nil {
 			t.Fatalf("read the edit of %s %s: %v", post.kind, post.id, err)
 		}
 		requirePost("after the edit", post.kind, post.id, &editedAt)

@@ -1357,7 +1357,8 @@ type RelatedAsk struct {
 //
 // Outcome is "found" (Related holds at least one item), "none" (it searched and found nothing) or
 // "not_made" (it did not search to the end). Search is how it searched, "meaning_and_keywords" or
-// "keywords_only", empty when not made; SearchNote says why it searched by keywords alone.
+// "keywords_only", empty when not made; SearchNote says why it searched by keywords alone, or, with
+// meaning_and_keywords, that the moved posts of a large project were left out of its meaning half.
 // Missing is set, to the reason the check was not made, exactly when Outcome is "not_made", so a
 // client built before Outcome still says the check was skipped. SearchQuery is two or three of
 // the words the keyword search used, spelled as the text spells them, for a reader to search with

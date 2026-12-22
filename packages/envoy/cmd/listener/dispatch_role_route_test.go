@@ -248,7 +248,8 @@ func roleRouteDispatchMux(
 	return mux
 }
 
-// rigMessage is a targeted message as Dispatch's create answers it, with its attempts.
+// rigMessage is a targeted message as Dispatch's create answers it, with its attempts, and the
+// target the person sent it to, which names its attempts in the store (mentionTry).
 type rigMessage struct {
 	ID         string `json:"id"`
 	Deliveries []struct {
@@ -256,6 +257,7 @@ type rigMessage struct {
 		State     string  `json:"state"`
 		Error     *string `json:"error"`
 	} `json:"deliveries"`
+	target string
 }
 
 // requireNotKept fails the test unless answers is the listener's one answer to a send marked with
@@ -307,7 +309,7 @@ func (rig *dispatchRig) roleMessage(t *testing.T, key, role, body string) rigMes
 // and puts it in message as it then stands.
 func (rig *dispatchRig) readRoleMessage(t *testing.T, message *rigMessage, what string, done func(relayTry) bool) {
 	t.Helper()
-	try := rig.awaitTry(t, what, messageTry, done, message.ID)
+	try := rig.awaitTry(t, what, done, message.ID, message.target)
 	delivery := &message.Deliveries[0]
 	delivery.SessionID, delivery.State, delivery.Error = "", try.attempt.State, try.attempt.Error
 	if try.attempt.SessionID != nil {
@@ -333,6 +335,7 @@ func roleMessageCreated(t *testing.T, role string, created *httptest.ResponseRec
 	if len(message.Deliveries) != 1 {
 		t.Fatalf("the message to role:%s has attempts %+v, want one", role, message.Deliveries)
 	}
+	message.target = "role:" + role
 	return message
 }
 
@@ -751,13 +754,16 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		}
 		return message
 	}
-	// settleForTest ends the message's attempt 1 if it is still pending, so the relay's next try of
-	// it, on its back-off, sends nothing in a later row.
+	// settleForTest ends the message's attempt 1, which the relay keeps pending while no session
+	// holds its role, so the relay's next try of it, on its back-off, sends nothing in a later row.
 	settleForTest := func(t *testing.T, message rigMessage) {
-		if _, err := rig.database.Pool.Exec(context.Background(), `
-			update message_deliveries set state = 'failed', error = 'ended by the test'
-			where message_id = $1 and attempt = 1 and state = 'pending'`, message.ID); err != nil {
+		ended, err := rig.database.Pool.Exec(context.Background(), `
+			update comment_deliveries set state = 'failed', error = 'ended by the test'
+			where comment_id = $1 and target = $2 and attempt = 1 and state = 'pending'`, message.ID, message.target)
+		if err != nil {
 			t.Errorf("end message %s's pending attempt: %v", message.ID, err)
+		} else if ended.RowsAffected() != 1 {
+			t.Errorf("ended %d pending attempts of message %s, want its attempt 1", ended.RowsAffected(), message.ID)
 		}
 	}
 	// resumeAfter moves the message's attempt back by age, as if it had opened that long ago, and
@@ -767,16 +773,20 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 	// age, where the delivery sweep's pass sent it again before the relay (dispatch://INFRA-7343).
 	resumeAfter := func(t *testing.T, message rigMessage, age time.Duration, untilSettled bool) []watchedSend {
 		t.Helper()
-		if _, err := rig.database.Pool.Exec(t.Context(), `
-			update message_deliveries set created_at = now() - make_interval(secs => $2)
-			where message_id = $1 and attempt = 1`, message.ID, age.Seconds()); err != nil {
+		moved, err := rig.database.Pool.Exec(t.Context(), `
+			update comment_deliveries set created_at = now() - make_interval(secs => $3)
+			where comment_id = $1 and target = $2 and attempt = 1`, message.ID, message.target, age.Seconds())
+		if err != nil {
 			t.Fatalf("move message %s's attempt back by %s: %v", message.ID, age, err)
 		}
+		if moved.RowsAffected() != 1 {
+			t.Fatalf("moved %d attempts of message %s back by %s, want its attempt 1", moved.RowsAffected(), message.ID, age)
+		}
 		before := len(rig.sends.answered())
-		moved := rig.awaitTry(t, "message "+message.ID+"'s attempt as the move left it", messageTry, func(relayTry) bool { return true }, message.ID)
-		rig.awaitTry(t, "the relay's next try of message "+message.ID, messageTry, func(try relayTry) bool {
-			return settled(try) || (!untilSettled && try.tries > moved.tries)
-		}, message.ID)
+		left := rig.awaitTry(t, "message "+message.ID+"'s attempt as the move left it", func(relayTry) bool { return true }, message.ID, message.target)
+		rig.awaitTry(t, "the relay's next try of message "+message.ID, func(try relayTry) bool {
+			return settled(try) || (!untilSettled && try.tries > left.tries)
+		}, message.ID, message.target)
 		return rig.sends.answered()[before:]
 	}
 	// requireEachNotKept fails the test unless answers holds a send's answer and each is the
@@ -795,7 +805,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 	attemptOf := func(t *testing.T, message rigMessage) (state string, failure *string) {
 		t.Helper()
 		if err := rig.database.Pool.QueryRow(t.Context(), `
-			select state, error from message_deliveries where message_id = $1 and attempt = 1`, message.ID,
+			select state, error from comment_deliveries where comment_id = $1 and target = $2 and attempt = 1`, message.ID, message.target,
 		).Scan(&state, &failure); err != nil {
 			t.Fatalf("read message %s's attempt: %v", message.ID, err)
 		}
@@ -892,7 +902,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 				// the relay keeps while its delivery intent is pending, so no older build's sender,
 				// which takes only a claim-free attempt, sends it again, and it is tried again on the
 				// relay's back-off (dispatch://INFRA-7343/spec#b-r-two-builds, "Two builds at once").
-				backedOff := rig.awaitTry(t, "the relay to back the refused mention off", mentionTry, tried, comment.ID, "role:"+role)
+				backedOff := rig.awaitTry(t, "the relay to back the refused mention off", tried, comment.ID, "role:"+role)
 				if got := backedOff.attempt; got.State != "pending" || got.Error != nil || backedOff.tries < 1 || !backedOff.claimed {
 					t.Fatalf("after the refusal: %s; want the original attempt pending under the relay's claim, its try backed off", backedOff)
 				}
@@ -909,13 +919,13 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 					next := rig.register(t, "ses_"+role+"_b", "Holder B")
 					rig.claim(t, next.id, role)
 					receivedOnce(t, next, role, rig.heard(t, next, []string{body}), body)
-					sent := rig.awaitTry(t, "the relay to settle the mention once B holds "+role, mentionTry, settled, comment.ID, "role:"+role)
+					sent := rig.awaitTry(t, "the relay to settle the mention once B holds "+role, settled, comment.ID, "role:"+role)
 					if got := sent.attempt; got.State != "sent" || got.Error != nil {
 						t.Fatalf("after B claims the role: %s; want sent", sent)
 					}
 					return
 				}
-				failed := rig.awaitTry(t, "the relay to settle the mention past the hour", mentionTry, settled, comment.ID, "role:"+role)
+				failed := rig.awaitTry(t, "the relay to settle the mention past the hour", settled, comment.ID, "role:"+role)
 				if got := failed.attempt; got.State != "failed" || got.Error == nil || !strings.Contains(*got.Error, "nothing was kept, because the send names no source_session") {
 					t.Fatalf("after the hour: %s; want failed with the listener's reason", failed)
 				}

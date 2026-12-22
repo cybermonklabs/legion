@@ -426,14 +426,15 @@ func embeddingSignals(entered chan<- struct{}) func(context.Context) ([][]float3
 	}
 }
 
-// renameMessages takes messages away from the search's statements, so a keyword search of the
-// present fails with SQLSTATE 42P01 on this test's own database: its bm25 read names messages to
-// leave out deleted posts (searchBM25OwnerFilter), and its keyword statement's message arm names it
-// too. It is a failure of a statement that is no bound and no cancel.
-func renameMessages(t *testing.T, database *store.Store) {
+// renameCommentBlockTexts takes comment_block_texts away from the search's statements, so a
+// keyword search of the present fails with SQLSTATE 42P01 on this test's own database: its page's
+// read of its texts names that table for every set of kinds (searchPageAndTailReading's covered
+// block of a comment hit), and nothing before the statement reads it, so the drain and the bm25
+// read run as before. It is a failure of a statement that is no bound and no cancel.
+func renameCommentBlockTexts(t *testing.T, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `alter table messages rename to messages_taken_away`); err != nil {
-		t.Fatalf("take messages away: %v", err)
+	if _, err := database.Pool.Exec(context.Background(), `alter table comment_block_texts rename to comment_block_texts_taken_away`); err != nil {
+		t.Fatalf("take comment_block_texts away: %v", err)
 	}
 }
 
@@ -562,8 +563,8 @@ func TestRunSearchRefusesTheZeroOriginAndStoresNoRecord(t *testing.T) {
 // one ASCII space between its two words (the words' own comment says why); a User-Agent and a
 // caller id of 300 bytes, each a three-byte character across byte 256; an author of 320
 // three-byte characters, who wrote every hit; 12 distinct project keys of 10 characters, of which
-// the record keeps 10 and the count; a number_project of 10 characters; a status; four kinds, the
-// most a record names, since all five are every kind, which a record leaves out; a window; and 50
+// the record keeps 10 and the count; a number_project of 10 characters; a status; three kinds, the
+// most a record names, since all four are every kind, which a record leaves out; a window; and 50
 // hits, comments under long titles with long snippets. The client and the caller id are stored
 // cut to 256 bytes, the words are stored whole and marked whole, and the row holds no title and no
 // snippet.
@@ -636,7 +637,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	}
 	to := time.Now().UTC().Add(time.Minute)
 	query := url.Values{"q": {words}, "project": projects, "number_project": {"NUMBERPROJ"}, "status": {status}, "author": {author},
-		"from": {from.Format(time.RFC3339Nano)}, "to": {to.Format(time.RFC3339Nano)}, "kind": {"issue", "document", "comment", "message"}, "limit": {"50"}}
+		"from": {from.Format(time.RFC3339Nano)}, "to": {to.Format(time.RFC3339Nano)}, "kind": {"issue", "document", "comment"}, "limit": {"50"}}
 	response := serveSearch(handler, searchAs("/api/v2/search-results?"+query.Encode(), searcher, agent))
 	if response.Code != http.StatusOK {
 		t.Fatalf("the worst search answered %d %s", response.Code, response.Body.String())
@@ -654,7 +655,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		t.Errorf("the caller id is stored as %d bytes %q, want the 300 bytes sent cut as the access log cuts them", len(record.CallerID), record.CallerID)
 	}
 	if len(record.ResultIDs) != searchMaxLimit || record.Filters.ProjectCount != 12 || !slices.Equal(record.Filters.Projects, projects[:10]) ||
-		record.Filters.Author != author || len(record.Filters.Kinds) != 4 || record.Words != words || record.WordsCut {
+		record.Filters.Author != author || len(record.Filters.Kinds) != 3 || record.Words != words || record.WordsCut {
 		t.Errorf("the worst record holds %d results, the filters %+v and words cut %v, want every field of the worst search, its words whole",
 			len(record.ResultIDs), record.Filters, record.WordsCut)
 	}
@@ -697,9 +698,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		accesslog.Note(r.Context(), accesslog.KindBrokerToken, searcher)
 		origin = searchorigin.FromRoute(r, searchorigin.V2SearchResults)
 	}).ServeHTTP(httptest.NewRecorder(), sent)
-	kinds, known := parseSearchKinds([]string{"issue", "document", "comment", "message"})
+	kinds, known := parseSearchKinds([]string{"issue", "document", "comment"})
 	if !known {
-		t.Fatal("the four kinds of the exact worst case do not parse")
+		t.Fatal("the three kinds of the exact worst case do not parse")
 	}
 	longestStatus := slices.MaxFunc(model.IssueStatuses, func(a, b string) int { return len(a) - len(b) })
 	parameters := searchParameters{text: exact, projects: projects, numberProject: "NUMBERPROJ", status: longestStatus,
@@ -770,7 +771,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 			itemblocks.Units16(exactRecord.Words), exactRecord.WordsCut, contracts.SearchQueryMax)
 	}
 	if len(exactRecord.ResultIDs) != searchMaxLimit || exactRecord.CallerKind != accesslog.KindBrokerToken || exactRecord.Filters.ProjectCount != 12 ||
-		!slices.Equal(exactRecord.Filters.Projects, projects[:10]) || exactRecord.Filters.Author != author || len(exactRecord.Filters.Kinds) != 4 {
+		!slices.Equal(exactRecord.Filters.Projects, projects[:10]) || exactRecord.Filters.Author != author || len(exactRecord.Filters.Kinds) != 3 {
 		t.Errorf("the exact worst record holds %d results, the caller kind %s and the filters %+v, want every field of the worst case",
 			len(exactRecord.ResultIDs), exactRecord.CallerKind, exactRecord.Filters)
 	}
@@ -1201,7 +1202,7 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 	requireSearchRecordFields(t, "the answerer's search its run's deadline ended", overdueRecord,
 		answerer.wantRecord("alice", overdueAgent, "", "lighthouse overdue"), before, after)
 
-	renameMessages(t, database)
+	renameCommentBlockTexts(t, database)
 	const brokenAgent = "dispatch/1.4.0 (fallback-statement-failed)"
 	before = time.Now()
 	broken := serveSearch(handler, searchAs("/api/v1/search?q=lighthouse+broken", "alice", brokenAgent))
@@ -1570,7 +1571,9 @@ func TestBM25ReadTimeLeavesTheStatementStep(t *testing.T) {
 // search's embedding is a step, and its time is the record's embed_us; a keyword-only search has
 // no embedding; a search at a cut reads what it leaves out of its asks; and a query of no lexeme
 // runs the key and numnode reads alone, and nothing for display. In each, the steps take no more
-// than total_us.
+// than total_us. At a cut a set of documents alone runs its keyword statement, and a set that holds
+// comments runs the moved posts' arm (searchAsOfMovedCommentArm), so it embeds its query and
+// records the meaning-as-of shape.
 func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
@@ -1584,22 +1587,27 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		name, agent string
 		query       url.Values
 		steps       []string
+		// shape is the shape a search at a cut naming kinds records, empty for every other row.
+		shape string
 	}{
 		{"a full search", "dispatch/1.4.0 (steps-full)", url.Values{"q": {"lighthouse"}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, "bm25_read", searchStepEmbedWait, searchStepStatement, searchStepPostMarks, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, "bm25_read", searchStepEmbedWait, searchStepStatement, searchStepPostMarks, searchStepDisplay}, ""},
 		{"a keyword-only search", "pi-envoy/1.4.0 (steps-keywords-only)", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}},
-			[]string{searchStepKeys, searchStepNumnode, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}, ""},
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, asOfParameter: {cut.String()}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay}, ""},
 		{"comments alone at a cut", "dispatch/1.4.0 (steps-comments-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"comment"}, asOfParameter: {cut.String()}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay},
+			searchShapeMeaningAsOf},
 		{"documents alone at a cut", "dispatch/1.4.0 (steps-documents-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"document"}, asOfParameter: {cut.String()}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay},
+			searchShapeKeyword},
 		{"documents and comments alone at a cut", "dispatch/1.4.0 (steps-documents-comments-at-a-cut)",
 			url.Values{"q": {"keeper"}, "kind": {"document", "comment"}, asOfParameter: {cut.String()}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay},
+			searchShapeMeaningAsOf},
 		{"a query of no lexeme", "Bun/1.3.0", url.Values{"q": {"the of"}},
-			[]string{searchStepKeys, searchStepNumnode}},
+			[]string{searchStepKeys, searchStepNumnode}, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			target := "/api/v1/search?" + row.query.Encode()
@@ -1617,8 +1625,8 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 			want.Filters.Kinds = row.query["kind"]
 			want.ResultKinds, want.ResultIDs = answeredResults(t, target, response)
 			requireSearchRecordFields(t, row.name, record, want, before, after)
-			if row.query.Has(asOfParameter) && row.query.Has("kind") && record.Shape != searchShapeKeyword {
-				t.Errorf("the document/comment-only search at a cut records shape %q, want %q", record.Shape, searchShapeKeyword)
+			if row.shape != "" && record.Shape != row.shape {
+				t.Errorf("the search at a cut naming %v records shape %q, want %q", row.query["kind"], record.Shape, row.shape)
 			}
 			if names := searchStepNames(record.Steps); !slices.Equal(names, row.steps) {
 				t.Errorf("the steps are %v, want %v", names, row.steps)
@@ -1878,7 +1886,7 @@ func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 		ask(t, "is the lighthouse late?", "lighthouse late", "pi-envoy/1.4.0 (answerer-statement-bound)", searchOutcomeTimedOut)
 	})
 	t.Run("a statement that failed", func(t *testing.T) {
-		renameMessages(t, database)
+		renameCommentBlockTexts(t, database)
 		ask(t, "is the lighthouse broken?", "lighthouse broken", "claude-envoy/1.4.0 (answerer-statement-failed)", searchOutcomeFailed)
 	})
 }

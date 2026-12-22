@@ -364,7 +364,7 @@ var linksOutQuery = sync.OnceValue(func() string {
 // documents by ref_key and their current blocks (document_blocks, by its primary key's document),
 // and its asks and comments and their current blocks (itemBlockCurrent), each item kind's items
 // read once by the issue's key (own_<its items table>), as the out statement reads them, and the
-// message each moved comment is, by the comment's id. No link that starts at a message is read
+// message each comment is, by the comment's id. No link that starts at a message is read
 // (releaseOneEdge): the comment with its id holds it.
 //
 // Then it reads each link table twice, each read a lateral that `offset 0` keeps a nested loop
@@ -519,21 +519,21 @@ var linksInQuery = sync.OnceValue(func() string {
 		from := tables.refs + ` r left join ` + tables.blocks + ` b on b.` + tables.item + ` = r.` + tables.item + ` and b.block_id = r.block_id`
 		blockLinks = append(blockLinks, byKeys(columns, from, blockNames), byRange(columns, from, blockNames))
 	}
-	// A link written at the message a moved comment is, or at one of that message's blocks, which
-	// every stored message is with the same id, is a link into that comment or its block, with the
-	// comment as its via.
-	movedComments := `own_comments o join comments moved on moved.id = o.id and moved.moved`
+	// A link written at the message a comment is, or at one of that message's blocks, is a link
+	// into that comment or its block, with the comment as its via: every stored message is the
+	// comment with its id, and a post a message route writes answers in a message's shape, so its
+	// address can be a message's too.
 	targets = append(targets,
-		`select '`+string(ItemMessage)+`', o.id::text from `+movedComments,
+		`select '`+string(ItemMessage)+`', o.id::text from own_comments o`,
 		`select '`+ItemMessage.BlockKind()+`', b.message_node
-			from `+movedComments+`
+			from own_comments o
 			cross join lateral (
 				select b.node_id, `+messageBlockSpelling(`b.node_id`)+` from comment_blocks b
 				where b.comment_id = o.id and `+itemBlockCurrent+`
 				offset 0
 			) b (node_id, message_node)
 			where `+unhiddenKind(ItemComment.BlockKind(), `b.node_id`, closureSeen))
-	ranges = append(ranges, `select '`+ItemMessage.BlockKind()+`', `+nodeIDRange(`'`+string(ItemMessage)+`/' || o.id::text`)+`, '`+string(ItemComment)+`', o.id::text from `+movedComments)
+	ranges = append(ranges, `select '`+ItemMessage.BlockKind()+`', `+nodeIDRange(`'`+string(ItemMessage)+`/' || o.id::text`)+`, '`+string(ItemComment)+`', o.id::text from own_comments o`)
 	return `
 		with own_documents as (
 			select a.id, a.ref_key, ` + unhiddenKind("artifact", `a.ref_key`, closureSeen) + ` as visible

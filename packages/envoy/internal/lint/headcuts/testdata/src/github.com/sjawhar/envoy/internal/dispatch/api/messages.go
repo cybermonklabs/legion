@@ -5,11 +5,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// messageReplyPreview is a listed site, a function.
-func messageReplyPreview(body string) string {
-	return text.HeadRunes(body, 16) // allowed: a listed site
-}
-
 // replyFrame cuts a reply's parent with no entry of its own.
 func replyFrame(body string) string {
 	return text.HeadRunes(body, 16) // want `^headcuts: api/messages\.go replyFrame cuts Dispatch text with text\.HeadRunes: cut a head a reader draws with refs\.FirstLine, itemExcerpt or BlockExcerpt, or list the site in headcuts\.Exempt with the reason no reader draws it with its references$`

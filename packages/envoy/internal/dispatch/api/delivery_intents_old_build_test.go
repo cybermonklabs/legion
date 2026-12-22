@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -17,14 +16,15 @@ import (
 // neither does this build's delivery sweep (dispatch://INFRA-7343, R3; plan v9, Decision 1 and
 // W6). This build writes a mention, a direct message and a broadcast's copy, each committing its
 // intent, and its relay takes each and holds it at the listener stand-in, its attempt aged past
-// the claim lease so that only the claim the relay holds keeps the older build off it. Against
-// each intent, while the relay holds it and again once the relay has settled it, the older
-// build's paths take nothing - those paths are the model package's predicates, which this issue
-// leaves as they were, so reading them here reads what the older build reads:
-//   - the sweep's selection (model.OwedMentionAttemptSQL, owedMessageAttempt) selects nothing;
+// the claim lease so that only the claim the relay holds keeps the older build off it. The direct
+// message and the copy are direct posts, each an attempt to its session's mention on the comment
+// side, as the mention's is. Against each intent, while the relay holds it and again once the
+// relay has settled it, the older build's paths take nothing - those paths are the model
+// package's predicates, which this issue leaves as they were, so reading them here reads what the
+// older build reads:
+//   - the sweep's selection (model.OwedMentionAttemptSQL) selects nothing;
 //   - the claim of a Retry and of a keyed repeat (model.DeliveryClaimFreeSQL, which
-//     claimCommentDeliveryAttempt, owedCommentMentions and recordPendingMessageDelivery read)
-//     takes nothing;
+//     claimCommentDeliveryAttempt and owedCommentMentions read) takes nothing;
 //   - the outbox's reading of the mention (mentionDeliveryQuery's columns, model.MentionAbandonedSQL
 //     among them, named as mentionStateOf names them) is never abandoned and reads sent once the
 //     relay settled it, which is a reading its fallback pass publishes no copy beside;
@@ -44,8 +44,8 @@ func TestAnOldBuildSendsNoIntentOfANewBuildAgain(t *testing.T) {
 	rig := newIntentRig(t, "OLD", listener, nil, testServerOptions{})
 	run := uuid.NewString()
 	mention := oldBuildDelivery{name: "the mention", body: "A mention an older build must not send again (" + run + ")", target: "session:s-old-mention"}
-	message := oldBuildDelivery{name: "the direct message", body: "A direct message an older build must not send again (" + run + ")"}
-	copied := oldBuildDelivery{name: "the broadcast's copy", body: "A broadcast an older build must not send again (" + run + ")"}
+	message := oldBuildDelivery{name: "the direct message", body: "A direct message an older build must not send again (" + run + ")", target: "session:s-old-message"}
+	copied := oldBuildDelivery{name: "the broadcast's copy", body: "A broadcast an older build must not send again (" + run + ")", target: "session:s-old-broadcast"}
 	releases := map[string]func(){}
 	for _, delivery := range []oldBuildDelivery{mention, message, copied} {
 		releases[delivery.name] = listener.stall(t, delivery.body, 0)
@@ -123,9 +123,8 @@ func TestAnOldBuildSendsNoIntentOfANewBuildAgain(t *testing.T) {
 	rig.requireMessageCreated(t, message.body, message.post, testwait.Receive(t, "the direct message to answer", answered))
 }
 
-// oldBuildDelivery is one delivery this build committed: a mention of target by the comment post,
-// or, where target is empty, the first attempt of the message post; body is its text, the one its
-// send carries, and intent its delivery intent.
+// oldBuildDelivery is one delivery this build committed: the attempt of the post to target; body
+// is its text, the one its send carries, and intent its delivery intent.
 type oldBuildDelivery struct {
 	name, body   string
 	post, target string
@@ -140,13 +139,10 @@ const oldBuildAge = 2 * model.DeliveryClaimLapse
 // relay holds it.
 func (d oldBuildDelivery) age(t *testing.T, rig *intentRig) {
 	t.Helper()
-	statement := `update message_deliveries set created_at = created_at - make_interval(secs => $3) where message_id = $1 and attempt = $2`
-	args := []any{d.post, d.intent.Attempt, oldBuildAge.Seconds()}
-	if d.target != "" {
-		statement = `update comment_deliveries set created_at = created_at - make_interval(secs => $4) where comment_id = $1 and target = $2 and attempt = $3`
-		args = []any{d.post, d.target, d.intent.Attempt, oldBuildAge.Seconds()}
-	}
-	tag, err := rig.database.Pool.Exec(context.Background(), statement, args...)
+	tag, err := rig.database.Pool.Exec(context.Background(), `
+		update comment_deliveries set created_at = created_at - make_interval(secs => $4)
+		where comment_id = $1 and target = $2 and attempt = $3
+	`, d.post, d.target, d.intent.Attempt, oldBuildAge.Seconds())
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("age the attempt of %s past the claim lease: %v (%d rows)", d.name, err, tag.RowsAffected())
 	}
@@ -171,56 +167,27 @@ func (d oldBuildDelivery) requireOldBuildTakesNothing(t *testing.T, rig *intentR
 			t.Errorf("%s, %s takes the attempt of %s (%d rows): an older build would send it again", when, what, d.name, n)
 		}
 	}
-	if d.target != "" {
-		count("the older build's sweep (model.OwedMentionAttemptSQL)", `
-			select count(*) from comment_deliveries d
-			where d.comment_id = $1 and d.target = $2 and d.state = 'pending' and `+model.OwedMentionAttemptSQL("d"), d.post, d.target)
-		count("the claim of an older build's Retry and keyed repeat (model.DeliveryClaimFreeSQL)", `
-			select count(*) from comment_deliveries
-			where comment_id = $1 and target = $2 and state = 'pending' and `+model.DeliveryClaimFreeSQL, d.post, d.target)
-		switch state := oldOutboxMentionState(t, rig, d.post, d.target); {
-		case state == "abandoned" || state == "failed":
-			t.Errorf("%s, the older build's outbox reads the mention of %s %s, and its fallback pass publishes the session's copy beside it", when, d.name, state)
-		case settled && state != "sent":
-			t.Errorf("%s, the older build's outbox reads the mention of %s %s, want sent, which its fallback pass publishes no copy beside", when, d.name, state)
-		}
-		return
+	count("the older build's sweep (model.OwedMentionAttemptSQL)", `
+		select count(*) from comment_deliveries d
+		where d.comment_id = $1 and d.target = $2 and d.state = 'pending' and `+model.OwedMentionAttemptSQL("d"), d.post, d.target)
+	count("the claim of an older build's Retry and keyed repeat (model.DeliveryClaimFreeSQL)", `
+		select count(*) from comment_deliveries
+		where comment_id = $1 and target = $2 and state = 'pending' and `+model.DeliveryClaimFreeSQL, d.post, d.target)
+	switch state := oldOutboxMentionState(t, rig, d.post, d.target); {
+	case state == "abandoned" || state == "failed":
+		t.Errorf("%s, the older build's outbox reads the mention of %s %s, and its fallback pass publishes the session's copy beside it", when, d.name, state)
+	case settled && state != "sent":
+		t.Errorf("%s, the older build's outbox reads the mention of %s %s, want sent, which its fallback pass publishes no copy beside", when, d.name, state)
 	}
-	count("the older build's sweep (its model.OwedMessageAttemptSQL)", `
-		select count(*) from message_deliveries d
-		where `+oldBuildOwedMessageAttemptSQL("d", "$1")+` and d.message_id = $2`, contracts.DeliveryDuplicateWindow.Seconds(), d.post)
-	count("the claim of an older build's Retry and keyed repeat (recordPendingMessageDelivery's model.DeliveryClaimFreeSQL)", `
-		select count(*) from message_deliveries
-		where message_id = $1 and state = 'pending' and `+model.DeliveryClaimFreeSQL, d.post)
-}
-
-// oldBuildOwedMessageAttemptSQL is the rule by which the older build's sweep owes a targeted
-// message's attempt, read as the row named row, with windowSeconds the duplicate window in
-// seconds, as that build spells it (model.OwedMessageAttemptSQL, which release 1's comment-side
-// adoption no longer calls): its message's latest attempt, pending, held by no sender, opened
-// more than a claim lease ago and less than the duplicate window ago.
-func oldBuildOwedMessageAttemptSQL(row, windowSeconds string) string {
-	return `(` + row + `.state = 'pending' and ` + model.DeliveryClaimFreeRowSQL(row) + `
-			  and ` + row + `.created_at < now() - ` + model.DeliveryClaimLapseInterval + `
-			  and ` + row + `.created_at > now() - make_interval(secs => ` + windowSeconds + `)
-			  and ` + row + `.attempt = (select max(attempt) from message_deliveries l where l.message_id = ` + row + `.message_id))`
 }
 
 // attemptStateOf is the state the delivery's attempt row is in now.
 func attemptStateOf(t *testing.T, rig *intentRig, d oldBuildDelivery) string {
 	t.Helper()
 	var state string
-	var err error
-	if d.target != "" {
-		err = rig.database.Pool.QueryRow(context.Background(), `
-			select state from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3
-		`, d.post, d.target, d.intent.Attempt).Scan(&state)
-	} else {
-		err = rig.database.Pool.QueryRow(context.Background(), `
-			select state from message_deliveries where message_id = $1 and attempt = $2
-		`, d.post, d.intent.Attempt).Scan(&state)
-	}
-	if err != nil {
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		select state from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3
+	`, d.post, d.target, d.intent.Attempt).Scan(&state); err != nil {
 		t.Fatalf("read the attempt of %s: %v", d.name, err)
 	}
 	return state

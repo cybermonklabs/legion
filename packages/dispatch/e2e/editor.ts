@@ -416,6 +416,23 @@ export function conversationThreadScope(page: Page, project: string, turn: Locat
   return project === "iphone" ? page.getByRole("dialog", { name: "Thread" }) : turn;
 }
 
+/** The thread of a Conversation turn, opened by its Expand thread: the turn itself where the page
+ *  opens the thread in place, and the full-screen Thread dialog where it opens it there, as it
+ *  does on a phone. A collapsed comment card draws no byline, so the author of each post in the
+ *  thread, and each reply, is drawn only once it is open. */
+export async function openedTurnThread(page: Page, turn: Locator): Promise<Locator> {
+  await clickWithRendererDiagnosis(
+    "the turn's Expand thread",
+    turn.getByRole("button", { exact: true, name: "Expand thread" })
+  );
+  const dialog = page.getByRole("dialog", { name: "Thread" });
+  const opened = await settledState("the turn's opened thread", [
+    ["dialog", dialog],
+    ["in place", turn.getByRole("button", { exact: true, name: "Collapse thread" })],
+  ]);
+  return opened === "dialog" ? dialog : turn;
+}
+
 /** One paragraph of a reading, from the one definition (`@legion/proof-editor/reading`): the
  *  type a spec passes `expectParagraphReadings`, and the type the fixture table stores. */
 export type { ParagraphReading };

@@ -127,12 +127,20 @@ function nodesOn(root: TreeNode, path: readonly string[]): TreeNode[] {
   return found;
 }
 
-/** An outline holding one of each target: a message and a comment that share the id `t2`, each
+/** An outline holding one of each target: a question and a comment that share the id `t2`, each
  *  drawn as a node of its own id, an open question, a statement, and, newest of all, a comment
- *  elsewhere, which is the point while nothing is aimed. */
+ *  elsewhere, which is the point while nothing is aimed. A message is the comment with its id,
+ *  so the outline draws message `t2` as comment `t2`'s node. */
 function targets(): TreeNode {
   return issue([
-    node({ at: at(1), id: "turn-m", reference: `dispatch://${KEY}/message/t2`, type: "message" }),
+    node({
+      at: at(1),
+      id: "turn-a",
+      question: true,
+      reference: `dispatch://${KEY}/ask/t2`,
+      state: "open",
+      type: "ask",
+    }),
     comment("c1", at(2), [
       node({ at: at(3), id: "turn-c", reference: `dispatch://${KEY}/comment/t2`, type: "comment" }),
     ]),
@@ -144,13 +152,15 @@ function targets(): TreeNode {
 
 // While the reader has aimed the line, what it is aimed at is the point, over anything newer: a
 // statement it comments on by the statement's row, and an entry it replies to by the entry's own
-// id and kind, read from each row's reference.
+// id and kind, read from each row's reference. A reply an older page kept to a message answers
+// the comment with the message's id.
 test("the line's target is the point, a reply's found through its row's reference", () => {
   const root = targets();
   expect(currentPath(root, NOTHING_AIMED)).toEqual([KEY, "c9"]);
   expect(currentPath(root, commentingOn(STATEMENT))).toEqual([KEY, STATEMENT]);
   expect(currentPath(root, replyingTo("t2", "comment"))).toEqual([KEY, "c1", "turn-c"]);
-  expect(currentPath(root, replyingTo("t2", "message"))).toEqual([KEY, "turn-m"]);
+  expect(currentPath(root, replyingTo("t2", "message"))).toEqual([KEY, "c1", "turn-c"]);
+  expect(currentPath(root, replyingTo("t2", "ask"))).toEqual([KEY, "turn-a"]);
   expect(currentPath(root, replyingTo("a1", "ask"))).toEqual([KEY, "a1"]);
 });
 

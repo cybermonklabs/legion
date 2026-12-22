@@ -83,9 +83,10 @@ func (intent DeliveryIntent) GivesUp() bool {
 
 // IntentMaxRetryAge is the bound of an intent the relay first tried within it of the intent's
 // commit: still pending at its commit plus IntentMaxRetryAge, it settles failed with no further
-// send. Every other intent - one never tried, or one first tried later, held while a process of a
-// build before release 1 served - keeps the duplicate window's bound (Bound), one bound for both
-// builds (INFRA-187 v92).
+// send. It lies inside the stream's duplicate window (contracts.DeliveryDuplicateWindow), so a send
+// the relay makes before it gives up stores no second copy. Every other intent - one never tried,
+// or one first tried later, held while a process of a build before release 1 served - keeps the
+// duplicate window's bound (Bound), one bound for both builds.
 const IntentMaxRetryAge = 24 * time.Hour
 
 // Bound is the moment the relay gives intent up, and the length of the bound that applies, given

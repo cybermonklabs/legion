@@ -20,9 +20,9 @@ import (
 // statements read an event by its type, and each reads only events whose type does not come from
 // this list: the backlog move read the status moves, which are written as `issue.updated`
 // (planIssueUpdates), and the agents' answers read a person's words
-// (model.PersonWordsEventTypesSQL), which in its window are the deliveries and the messages of the
-// seed's person on a project (fillerEvent). So what matters of the turns is that the column holds
-// types a reader knows rather than one made-up value.
+// (model.PersonWordsEventTypesSQL), which are the deliveries alone (writeDeliveries, writeEvents).
+// So what matters of the turns is that the column holds types a reader knows rather than one
+// made-up value.
 //
 // Each turn's type is one the keyword fill (textversions) passes over: a type of its
 // unchangingTypes, or `artifact.version.created`, which no Dispatch writer writes and no rule of
@@ -53,30 +53,21 @@ type eventTurn struct {
 	bySession bool
 }
 
-// The turns of eventTurns whose events fillerEvent can write as a type the keyword fill reads:
-// issueUpdateTurn's are the events planIssueUpdates draws the updates of an issue from, which a
-// session writes, and personMessageTurn's, which the seed's person writes, are that person's
-// messages where the owner is a document or a project. sessionTurnsPerCycle checks both actors
-// against eventTurns.
-const (
-	issueUpdateTurn   = 1
-	personMessageTurn = 3
-)
+// issueUpdateTurn is the turn of eventTurns whose events fillerEvent can write as a type the
+// keyword fill reads: the events planIssueUpdates draws the updates of an issue from, which a
+// session writes. sessionTurnsPerCycle checks its actor against eventTurns.
+const issueUpdateTurn = 1
 
 // sessionTurnsPerCycle is how many turns of eventTurns a session writes, and sessionTurnsBefore,
 // by turn, how many of those come before the turn in eventTurns: together they count the session
 // events that come before a filler event (fillerActor).
 var sessionTurnsPerCycle, sessionTurnsBefore = countSessionTurns()
 
-// countSessionTurns counts the session turns of eventTurns, and refuses a table whose turns
-// disagree with the actors issueUpdateTurn and personMessageTurn are written by: an update of an
-// issue is a session's, and a person's message is the seed's person's.
+// countSessionTurns counts the session turns of eventTurns, and refuses a table whose
+// issueUpdateTurn the seed's person writes: an update of an issue is a session's.
 func countSessionTurns() (int, []int) {
 	if !eventTurns[issueUpdateTurn].bySession {
 		panic("dispatch-seed: issueUpdateTurn is a turn of eventTurns the seed's person writes, not a session")
-	}
-	if eventTurns[personMessageTurn].bySession {
-		panic("dispatch-seed: personMessageTurn is a turn of eventTurns a session writes, not the seed's person")
 	}
 	before := make([]int, len(eventTurns))
 	sessions := 0
@@ -475,10 +466,8 @@ func rankBefore(row string, steps int) string {
 // carrying the payload the create route gives one (issueCreatedPayload). An update (updates,
 // planIssueUpdates), a status move or a re-rank, is an `issue.updated` carrying the payload the
 // patch route gives one (issueUpdatePayload): the issue whole, whose key, title and primary
-// document are what the keyword fill reads of it. An event of the seed's person's message turn
-// (personMessageTurn) on a document or a project is a `message.created` carrying an id
-// (fillerMessagePayload). Every other event is of its turn's type (eventTurns), with a payload that
-// only says it is seeded.
+// document are what the keyword fill reads of it. Every other event is of its turn's type
+// (eventTurns), with a payload that only says it is seeded.
 func (r *seedRun) fillerEvent(position int, event eventRow, updates map[int]issueUpdate,
 	payloads map[string]model.IssueEventPayload) (string, string, error) {
 	if _, filed := r.legion.files(event); filed {
@@ -489,47 +478,32 @@ func (r *seedRun) fillerEvent(position int, event eventRow, updates map[int]issu
 		payload, err := issueUpdatePayload(payloads[r.plan.issues[event.index].Key], update, event)
 		return "issue.updated", payload, err
 	}
-	if fillerTurn(position) == personMessageTurn && event.owner != "issue" {
-		return "message.created", fillerMessagePayload(position), nil
-	}
 	return eventTurns[fillerTurn(position)].eventType, `{"seeded":true}`, nil
-}
-
-// fillerMessagePayload is the payload of the seed's person's message at position, on a document or
-// a project: an id beside the seeded mark. The id is all the keyword fill reads of a message event
-// before it passes over a message of no issue, which the keyword table leaves out (textversions'
-// decodePost), and it names no message (a space of uuidFor's of its own), so no read of a seeded
-// message meets the event.
-func fillerMessagePayload(position int) string {
-	return fmt.Sprintf(`{"id":%q,"seeded":true}`, uuidFor("filler message", position))
 }
 
 // writeEvents writes the filler events, the log beside the opening events the asks were written
 // with. Every event is published (`notify` false and `published_at` set), so a server with NATS
 // publishes no backlog of a million events on the first boot after the seed. Each event takes its
 // type and its payload from fillerEvent, so the keyword fill reads the whole log to its newest
-// event: it passes over the turns' types and reads what the filings, the updates of the issues and
-// the person's messages carry. Its actor is the turn's (fillerActor), but where the Legion history
-// names it (legionPlan.actor): a filing's session, and on an issue Legion worked the sessions of
-// its roles and the daemon's own.
+// event: it passes over the turns' types and reads what the filings and the updates of the issues
+// carry. Its actor is the turn's (fillerActor), but where the Legion history names it
+// (legionPlan.actor): a filing's session, and on an issue Legion worked the sessions of its roles
+// and the daemon's own.
 //
 // That choice, types the fill passes over rather than payloads that name seeded items, keeps what
 // the measured statements read of the log. Every event keeps the id, the owner, the seq and the
-// time the plan gives it, and every payload but those of the person's messages on a document or
-// a project, the filings, the status moves and the re-ranks keeps its few bytes, so the statements
-// that read events by owner and seq (the appends of the five write routes, the priorities read's
-// newest event) or in id order read the rows they read before; those that read by actor and time
-// (agentLastActivity) read the seed's sessions on every issue Legion did not work.
-// The answers read reads a person's words
-// only inside its window, the last 72 hours of the seed's span, where every filler event is a
-// project's (planEvents lays the owners out over the span: the issues first, then the documents,
-// then the projects, which take its last 4%), and the person's messages there stay
-// `message.created`; what leaves its indexes (events_person_words_with_declines,
-// events_person_words_destinations) is the person's filler messages on issues, older than any
-// window the read reads. Payloads that named seeded items could not stand in the turns the log
-// has - an issue holds about ten events of each turn, and only its one create, and one create of
-// each post, starts no version its rows never had - and would grow each filler payload from a few
-// bytes to an issue or a post whole.
+// time the plan gives it, and every payload but those of the filings, the status moves and the
+// re-ranks keeps its few bytes, so the statements that read events by owner and seq (the appends
+// of the five write routes, the priorities read's newest event) or in id order read the rows they
+// read before; those that read by actor and time (agentLastActivity) read the seed's sessions on
+// every issue Legion did not work.
+// No filler event is a person's words (model.PersonWordsEventTypesSQL), so the answers read's
+// window, the last 72 hours of the seed's span, holds the deliveries alone (writeDeliveries): the
+// fill reads a post's event of an issue, a document or a project as a version of the comment its
+// id names (textversions' decodePost), and a filler post would name no comment. Payloads that
+// named seeded items could not stand in the turns the log has - an issue holds about ten events of
+// each turn, and only its one create, and one create of each post, starts no version its rows
+// never had - and would grow each filler payload from a few bytes to an issue or a post whole.
 func (r *seedRun) writeEvents(ctx context.Context) error {
 	events := r.planEvents()
 	// The opening events are numbered past the filler events (askEventIDBase), which holds only

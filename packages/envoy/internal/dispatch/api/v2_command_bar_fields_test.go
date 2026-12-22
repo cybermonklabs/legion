@@ -87,6 +87,7 @@ func TestTheV2IssueReadNamesWhatItBlocksAndCountsItsComments(t *testing.T) {
 
 // GET /api/v2/search-results names the author of a comment's, a message's and an ask's hit, the
 // actor that wrote it, as GET /api/v1/search does, and an issue's hit and a document's carry none.
+// A message is the comment with its id, so its hit is a comment's.
 func TestTheV2SearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -106,7 +107,7 @@ func TestTheV2SearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 	ask := written("/asks", map[string]any{"question": "Keep the quadrant?", "options": []map[string]string{{"label": "Yes"}}})
 	for _, row := range []struct{ query, kind, id, author string }{
 		{"sextant", "comment", comment, "bob"},
-		{"compass", "message", message, "bob"},
+		{"compass", "comment", message, "bob"},
 		{"quadrant", "ask", ask, "bob"},
 		{"instruments", "issue", issue.Key, ""},
 		{"astrolabe", "document", issue.PrimaryArtifactID, ""},

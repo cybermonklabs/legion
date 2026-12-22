@@ -642,6 +642,9 @@ func (s *server) runRelatedCheck(
 	}
 	if answered {
 		suggestions.Search = relatedMeaningAndKeywords
+		if answer.response.Degraded == contracts.SearchDegradedMeaningPartial {
+			suggestions.SearchNote = relatedMovedPostsPartialNote
+		}
 		// The answered questions of the other projects are the meaning stage's alone: a check
 		// that fell back to keywords offers none.
 		fillOtherProjectItems(input, answer.otherProjects, suggestions)
@@ -818,7 +821,7 @@ func (s *server) relatedKeywordSearch(
 		return displaymodel.SearchResponse{}, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	return s.relatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, excluded)
+	return s.relatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, excluded, nil)
 }
 
 // relatedMeaningSearch runs the check's meaning statement in a read transaction of its own
@@ -827,7 +830,9 @@ func (s *server) relatedKeywordSearch(
 // needs of the index scan (searchMeaningScan says what each setting is for). beginSearchScan
 // sets the bound the server holds on the statement (searchStatementBound) ahead of those
 // settings, and relatedMeaningStage, the caller, reports a statement that bound ends as the
-// meaning search not answering.
+// meaning search not answering. The moved posts' arm reads the checked project, or each project
+// the caller may read where the check names none, each by its path (readMovedCommentPlan); an
+// answer that left a project out is marked meaning_partial, which the check's note says.
 func (s *server) relatedMeaningSearch(
 	ctx context.Context, project string, viewer model.Viewer, picked relatedTerms, vector []float32, excluded []string,
 ) (displaymodel.SearchResponse, error) {
@@ -844,31 +849,49 @@ func (s *server) relatedMeaningSearch(
 			return displaymodel.SearchResponse{}, err
 		}
 	}
-	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, viewer, picked, excluded,
-		embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
+	var named []string
+	if project != "" {
+		named = []string{project}
+	}
+	moved, err := s.readMovedCommentPlan(ctx, tx, viewer, named, project == "")
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
+	response, err := s.relatedSearch(ctx, tx, s.relatedMeaningStatementFor(project, filled), project, viewer, picked, excluded,
+		movedCommentArguments(moved.paths), embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
+	if err == nil && moved.partial() {
+		response.Degraded = contracts.SearchDegradedMeaningPartial
+	}
+	return response, err
 }
 
-// relatedMeaningStatementFor is the meaning statement for a check of project, filled being what
-// embeddingProjectKeysFilled answered in the check's own transaction: the unscoped one, whose
+// relatedMeaningStatementFor is the meaning statement for a check of project on s, filled being
+// what embeddingProjectKeysFilled answered in the check's own transaction: the unscoped one, whose
 // arms carry no project predicate, where no project is named; the scoped one, whose meaning
 // arms read `e.project_key = $2`, where one is named and the fill has labelled the rows stored
 // before that column; and the joined one, whose arms read the owner each of them joins, until
 // it has - which is the only one of the three a row the fill has not reached can answer.
 // Search picks among the same three the same way (meaningStatementFor); meaningProjectScope
-// argues why there are three statements rather than one predicate.
+// argues why there are three statements rather than one predicate. They are the process's own
+// (relatedMeaningStatements), and on a test server that adds comment meaning arms its own, with
+// those arms.
 //
 // It takes no filtered case, where search's chooser does: a search narrowing by status, author
 // or updated_since has to run the joined statement, whose comment arm applies those three
 // inside its candidate limit, and no check can narrow by them at all - the check's own q binds
 // all three empty (relatedQOpener), which is the same q every statement here opens with.
-func relatedMeaningStatementFor(project string, filled bool) relatedStatement {
+func (s *server) relatedMeaningStatementFor(project string, filled bool) relatedStatement {
+	statements := relatedMeaningStatements
+	if len(s.commentMeaningArms) > 0 {
+		statements = s.ownRelatedStatements
+	}
 	switch {
 	case project == "":
-		return relatedMeaningStatement
+		return statements.meaning
 	case filled:
-		return relatedMeaningScopedStatement
+		return statements.meaningScoped
 	default:
-		return relatedMeaningJoinedStatement
+		return statements.meaningJoined
 	}
 }
 
@@ -878,7 +901,8 @@ func relatedMeaningStatementFor(project string, filled bool) relatedStatement {
 // identity), none for the keyword query, then the chosen lexemes and their idf, the keyword
 // arms' weights. An empty tsquery (no term chosen) matches nothing, so the meaning query then
 // ranks by meaning alone. viewer is what the check's caller may read now (relatedInput.viewer),
-// which the statement binds after the acting credential, as q.viewer.
+// which the statement binds after the acting credential, as q.viewer. moved is the meaning
+// statement's last two, the moved posts' arm's (movedCommentArguments), nil for the keyword one.
 //
 // excluded is the owners the check leaves out (relatedInput.excluded). With any, the statement
 // is the one whose kinds CTE filters them (relatedStatement.excluding) and they follow the
@@ -886,7 +910,7 @@ func relatedMeaningStatementFor(project string, filled bool) relatedStatement {
 // meaning one; with none, the statement is the one without the filter.
 func (s *server) relatedSearch(
 	ctx context.Context, q queryer, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
-	excluded []string, meaning ...any,
+	excluded []string, moved []any, meaning ...any,
 ) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -916,7 +940,10 @@ func (s *server) relatedSearch(
 	// searchOriginLateral's two come last, as a search of the present that draws no tree binds
 	// them: the check draws no tree, so its statements select no snippet's source.
 	args = append(args, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
-	args = appendSearchOrigins(ctx, args, false)
+	args = append(appendSearchOrigins(ctx, args, false), moved...)
+	if tx, observed := q.(pgx.Tx); observed && s.searchStatementObserved != nil && moved != nil {
+		s.searchStatementObserved(ctx, tx, query, args)
+	}
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -958,6 +985,11 @@ func relatedKeywordsOnlyNote(reason string, meaningAllowance time.Duration) stri
 	}
 	return ""
 }
+
+// relatedMovedPostsPartialNote is Suggestions.SearchNote of a check that searched by meaning and
+// keywords but left a project's moved posts out of its meaning half: the project holds more of them
+// than the check reads exactly, and their index is still being built.
+const relatedMovedPostsPartialNote = "the moved posts of a large project were left out of the meaning half until their index is built"
 
 func milliseconds(d time.Duration) *int {
 	ms := int(d.Milliseconds())

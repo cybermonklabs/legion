@@ -93,6 +93,20 @@ func ownAgentReplyLogin(direct *directPost, actor model.Actor, root *model.Comme
 // ownAgentReplyMarksRead, which runs after the row, and a later one waits and stays unread.
 const ownAgentReplyLockRoot = `select 1 from comments where id = $1 for update`
 
+// ownMessageMarkPrior reads the read mark that a message route's person author ($1, an actor id)
+// holds on the thread ($2) its post goes in, before the post's row is written, for
+// ownMessageMarkAtStart. Every writer of that row takes the thread's owner lock, which the post's
+// write holds, so the mark read here is the one the row's trigger then raises.
+const ownMessageMarkPrior = `select read_through from user_threads where login = user_threads_login($1) and thread_id = $2::uuid`
+
+// ownMessageMarkAtStart sets that author's read mark to the later of the mark before the post ($3)
+// and the write's transaction start, after the row's trigger moved it to the row's created_at, the
+// clock at the insert (0065). A message route's post keeps the mark a message's write gave its
+// author, the message's own time, its transaction start (user_threads_record, migration
+// 20261105093501), so a reply another person committed while that write waited for the owner
+// lock stays unread for the author, who never saw it. A plain comment keeps the insert clock.
+const ownMessageMarkAtStart = `update user_threads set read_through = greatest($3::timestamptz, now()) where login = user_threads_login($1) and thread_id = $2::uuid`
+
 // ownAgentReplyMarksRead marks read, by id, the session's unread replies under the Agent thread
 // root ($4) the person ($1, actor id $2) replied under, so their row stays in the Inbox, drawn
 // read; it dismisses nothing. Run in its own statement after the root lock, with a fresh

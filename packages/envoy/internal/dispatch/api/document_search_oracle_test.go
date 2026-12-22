@@ -582,7 +582,7 @@ func pairVectorSQL(axis, other, similarity string) string {
 func fullMeaningArmStatement(scope meaningProjectScope, kinds searchKinds) string {
 	arms := kinds.candidateKinds()
 	return searchQOpener(12, true) + searchMeaningArms(searchMeaningSeenParam, scope, searchSince, arms) +
-		searchMeaningRankedPage(searchKeywordLegsSQL, searchFusedSQL, kinds.exclusion(), searchPresentTexts, "", searchMeaningSeenParam, arms)
+		searchMeaningRankedPage(searchKeywordLegsSQL, searchFusedSQL, kinds.exclusion(), searchPresentTexts, "", searchMeaningSeenParam, arms, nil)
 }
 
 func fullRelatedMeaningArmStatement(scope meaningProjectScope, excluding bool) string {
@@ -591,7 +591,7 @@ func fullRelatedMeaningArmStatement(scope meaningProjectScope, excluding bool) s
 		seen, excluded = 15, relatedExcludedOwners(14)
 	}
 	return relatedQOpener(seen) + relatedTermWeights(12) + searchMeaningArms(seen, scope, searchSince, 0) +
-		searchMeaningRankedPage(relatedKeywordLegs, relatedFusedSQL, excluded, searchPresentTexts, "", seen, 0)
+		searchMeaningRankedPage(relatedKeywordLegs, relatedFusedSQL, excluded, searchPresentTexts, "", seen, 0, nil)
 }
 
 // meaningDocumentArmStatement pairs the full shared arm generator with the frozen reference.
@@ -811,8 +811,9 @@ func TestTheMeaningDocumentArmAnswersMainsRowsAndDates(t *testing.T) {
 			wantAnswer := readStatementAnswer(t, ctx, fixture.database, statement.main, statement.mainArguments, settings)
 			gotAnswer := readStatementAnswer(t, ctx, fixture.database, statement.live, statement.arguments, settings)
 			if !slices.Equal(gotAnswer.uncapped, wantAnswer.rows) {
-				// This build's page carries total_capped last (searchPageAndTailReading), which
-				// main's text predates, so the rows are compared without it.
+				// This build's page carries the hit's covers and query (searchPageAddedColumns)
+				// and total_capped last (searchPageAndTailReading), which main's text predates,
+				// so the rows are compared without them (statementAnswer.uncapped).
 				t.Errorf("this build's statement answered\n%s\nwant main's\n%s", strings.Join(gotAnswer.uncapped, "\n"), strings.Join(wantAnswer.rows, "\n"))
 			}
 			answer := strings.Join(wantAnswer.rows, "\n")

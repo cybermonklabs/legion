@@ -335,6 +335,7 @@ func TestAcceptedCommandReceiptsDoNotReachTheInbox(t *testing.T) {
 	}
 }
 
+// A message route's post on an issue is an issue comment, so its thread's Inbox row is a comment's.
 func TestIssueMessageReplyStillReachesAuthorsInbox(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
@@ -356,7 +357,7 @@ func TestIssueMessageReplyStillReachesAuthorsInbox(t *testing.T) {
 	}) {
 		t.Errorf("issue reply audience = %#v, want alice in the Inbox", audience)
 	}
-	assertRecipientInboxRow(t, f, "alice", root, reply.ID, "message")
+	assertRecipientInboxRow(t, f, "alice", root, reply.ID, "comment")
 	assertRecipientInboxAbsent(t, f, "bob", root)
 }
 

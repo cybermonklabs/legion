@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -43,7 +44,28 @@ func commentThread(comment model.Comment) string {
 }
 
 // commentThreadLogins is a written comment's thread_logins: the logins with a Replies row on its
-// thread (commentThread). tx must hold the comment's insert.
+// thread (commentThread), and for a post of no issue and no document, which keeps no such row,
+// directThreadLogins of its conversation's root. tx must hold the comment's insert.
 func commentThreadLogins(ctx context.Context, tx pgx.Tx, comment model.Comment) ([]string, error) {
-	return events.ThreadLogins(ctx, tx, commentThread(comment))
+	if comment.IssueKey != nil || comment.ArtifactID != nil {
+		return events.ThreadLogins(ctx, tx, commentThread(comment))
+	}
+	if comment.ReplyTo == nil {
+		return directThreadLogins(comment.Author), nil
+	}
+	var root model.Actor
+	if err := tx.QueryRow(ctx, `select author from comments where id = $1`, *comment.ReplyTo).Scan(&root); err != nil {
+		return nil, fmt.Errorf("read the author of conversation root %s: %w", *comment.ReplyTo, err)
+	}
+	return directThreadLogins(root), nil
+}
+
+// directThreadLogins is the thread_logins of a post of a conversation with no issue and no
+// document, whose root root wrote: its Inbox row is the Agent row of the person who opened it, so
+// it names that person's canonical login, and nobody where a session opened it.
+func directThreadLogins(root model.Actor) []string {
+	if root.Kind != "user" {
+		return []string{}
+	}
+	return movedLogins(nil, root.ID)
 }

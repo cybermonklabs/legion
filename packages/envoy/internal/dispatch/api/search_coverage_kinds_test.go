@@ -42,7 +42,8 @@ func windowsUnder(t *testing.T, database *store.Store, kind, owner string) int64
 // message - is returned by a search of its own words as soon as the write and the block-index
 // tick have returned, which is inside the sixty seconds the index is held to, and the blocks of
 // the document, the comment, the ask and the message are indexed as windows under them by then
-// (requireIndexed, one read each).
+// (requireIndexed, one read each). This build writes a message as the comment with its id, so the
+// message is found as that comment and its blocks are that comment's windows.
 func TestASearchReturnsEveryIndexedKindWithinSixtySeconds(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -57,7 +58,7 @@ func TestASearchReturnsEveryIndexedKindWithinSixtySeconds(t *testing.T) {
 		{"astrolabe", "document", corpus.primaryArtifactID},
 		{"sextant", "comment", corpus.commentID},
 		{"quadrant", "ask", corpus.askID},
-		{"compass", "message", corpus.messageID},
+		{"compass", "comment", corpus.messageID},
 		{"instruments", "issue", corpus.issueKey},
 	} {
 		requireIndexed(t, "the "+item.kind+" searched for by its own word "+item.query,
@@ -68,7 +69,7 @@ func TestASearchReturnsEveryIndexedKindWithinSixtySeconds(t *testing.T) {
 		{"document_block", corpus.primaryArtifactID},
 		{"comment_block", "comment/" + corpus.commentID},
 		{"ask_part", "ask/" + corpus.askID},
-		{"message_block", "message/" + corpus.messageID},
+		{"comment_block", "comment/" + corpus.messageID},
 	} {
 		requireIndexed(t, "a "+window.kind+" window under "+window.owner, windowsUnder(t, database, window.kind, window.owner) > 0)
 	}
@@ -82,7 +83,7 @@ func TestTheBackfillLeavesEveryIndexedKindComplete(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
-	seedSearchCorpus(t, handler)
+	seedCoverageCorpus(t, handler, database)
 	// The windows of the corpus's items and documents are the block-index tick's, which no test
 	// server runs of its own (INFRA-988): without this pass the four window kinds hold nothing
 	// and the report has no kind to call complete.
@@ -232,7 +233,7 @@ func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 	embedder := &fakeEmbedder{}
 	documentClock := clocktest.New(time.Now())
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, documentClock: documentClock})
-	corpus := seedSearchCorpus(t, handler)
+	corpus := seedCoverageCorpus(t, handler, database)
 	// The four window kinds are the block-index tick's to write (INFRA-988), and this test
 	// needs every covered kind complete before it can tell an uncovered one from it.
 	windowOwedOwners(t, deps)

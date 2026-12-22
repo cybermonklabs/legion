@@ -3546,7 +3546,7 @@ type LivePressKind =
   | "a Snooze refused in one commit with the live read"
   | "a refused hand-on"
   | "a click on no control while a Reply is out"
-  | "a composer Reply waiting on an agent's state"
+  | "a composer Reply naming a session whose state no read answers"
   | "a composer Reply out";
 
 /** One `LivePressKind` on X, listed alone or above the other row Y. */
@@ -3954,17 +3954,18 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
       x: "reply:ask-done",
     };
   },
-  "a composer Reply waiting on an agent's state": (ys) => {
+  "a composer Reply naming a session whose state no read answers": (ys) => {
     // The draft names a session no read of the page has answered for, and the reads of the
-    // sessions never answer, so the Send waits on that session's state and posts nothing.
+    // sessions never answer. A draft with no leading command goes as steer, whatever the session
+    // takes, so the Send waits on no session's state: it posts at once, and stays out until
+    // Dispatch answers it.
     const states = spyOn(api, "listAgentStates").mockReturnValue(new Promise(() => {}));
     const agents = spyOn(api, "listAgents").mockReturnValue(new Promise(() => {}));
-    const thread = composerThread(
-      ys,
-      "dispatch://agent/01a0e0c1-0000-7000-8000-00000000f00d Then I take it from six."
-    );
+    const draft = "dispatch://agent/01a0e0c1-0000-7000-8000-00000000f00d Then I take it from six.";
+    const thread = composerThread(ys, draft);
     return {
       ...thread,
+      answer: thread.land,
       press: async (user, pane) => {
         await thread.press(user, pane);
         await waitFor(() =>
@@ -3972,7 +3973,12 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
             "01a0e0c1-0000-7000-8000-00000000f00d"
           )
         );
-        expect(thread.createComment).not.toHaveBeenCalled();
+        expect(thread.createComment).toHaveBeenCalledTimes(1);
+        expect(thread.createComment).toHaveBeenCalledWith(
+          "CORE-1",
+          { body: draft, delivery: "steer", reply_to: "comment-1" },
+          expect.objectContaining({ key: expect.any(String) })
+        );
       },
       restore: () => {
         thread.restore();

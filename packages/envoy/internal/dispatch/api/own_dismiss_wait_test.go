@@ -87,8 +87,8 @@ func TestAnOwnWriteLeavesAReplyThatCommittedWhileItWaitedUnread(t *testing.T) {
 		request := newDispatchRequest(t, http.MethodPost, path,
 			map[string]any{"body": "I am checking.", "in_reply_to": root.ID}, "alice")
 		run(t, root.ID, request, http.StatusCreated, `
-			insert into messages (issue_key, author, body, in_reply_to)
-			values ($1, '{"kind":"user","id":"bob"}', 'It closes at six.', $2)
+			insert into comments (issue_key, author, body, reply_to, answers)
+			values ($1, '{"kind":"user","id":"bob"}', 'It closes at six.', $2, $2)
 			returning id::text, created_at`)
 	})
 }

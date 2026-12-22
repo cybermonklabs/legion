@@ -133,9 +133,10 @@ func TestTheBlocksRoutesSayWhereMeaningSearchStands(t *testing.T) {
 	}
 
 	// An item whose windows are not written - what a build before them left behind - reads none
-	// for every block, and no read writes one.
+	// for every block, and no read writes one. A message route's post is the comment of its id,
+	// whose windows are the comment's own.
 	if _, err := database.Pool.Exec(context.Background(),
-		`delete from embeddings where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, message.ID); err != nil {
+		`delete from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1`, message.ID); err != nil {
 		t.Fatalf("drop the message's windows: %v", err)
 	}
 	for index, block := range itemBlocks("with no window", "/api/v1/messages/"+message.ID+"/blocks") {

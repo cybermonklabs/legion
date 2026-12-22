@@ -29,11 +29,11 @@ alter table embeddings add column moved boolean not null default false;
 
 create function embeddings_moved_mark() returns trigger language plpgsql as $$
 declare
-  v_owner text := split_part(new.id, '#', 1);
+  v_owner text := pg_catalog.split_part(new.id, '#', 1);
 begin
   if v_owner ~* '^comment/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
     new.moved := coalesce(
-      (select c.moved from comments c where c.id = split_part(v_owner, '/', 2)::uuid), false);
+      (select c.moved from public.comments c where c.id = pg_catalog.split_part(v_owner, '/', 2)::uuid), false);
   end if;
   return new;
 end $$;

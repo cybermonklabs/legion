@@ -300,7 +300,7 @@ func TestASettledDeliveryStatesTheSessionNodeUnderItsReceipt(t *testing.T) {
 			attempts[0].SessionID == nil || *attempts[0].SessionID != mentioned {
 			t.Fatalf("the mention's settled attempts = %#v, want one sent attempt pinned to %s", attempts, mentioned)
 		}
-		receipt := settleReceipt(t, database, "comment.delivery", "comment_id", comment.ID)
+		receipt := settleReceipt(t, database, comment.ID)
 		requireSessionStatedUnder(t, database, mentioned, receipt)
 	})
 
@@ -315,26 +315,26 @@ func TestASettledDeliveryStatesTheSessionNodeUnderItsReceipt(t *testing.T) {
 			attempts[0].State != model.DeliveryStateSent || attempts[0].SessionID != targeted {
 			t.Fatalf("the message's attempts = %#v, want one sent attempt pinned to %s", attempts, targeted)
 		}
-		receipt := settleReceipt(t, database, "message.delivery", "message_id", message.ID)
+		receipt := settleReceipt(t, database, message.ID)
 		requireSessionStatedUnder(t, database, targeted, receipt)
 	})
 }
 
-// settleReceipt is the id of the one receipt of kind eventType whose payload names id under
-// field: the event a delivery's settle appended for its one attempt.
-func settleReceipt(t *testing.T, database *store.Store, eventType, field, id string) int64 {
+// settleReceipt is the id of the one comment.delivery receipt of the post id: the event a
+// delivery's settle appended for its one attempt.
+func settleReceipt(t *testing.T, database *store.Store, id string) int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
-		`select id from events where type = $1 and payload ->> $2 = $3 order by id`, eventType, field, id)
+		`select id from events where type = 'comment.delivery' and payload ->> 'comment_id' = $1 order by id`, id)
 	if err != nil {
-		t.Fatalf("read the %s receipts of %s: %v", eventType, id, err)
+		t.Fatalf("read the comment.delivery receipts of %s: %v", id, err)
 	}
 	receipts, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
-		t.Fatalf("read the %s receipts of %s: %v", eventType, id, err)
+		t.Fatalf("read the comment.delivery receipts of %s: %v", id, err)
 	}
 	if len(receipts) != 1 {
-		t.Fatalf("the log holds the %s receipts %v of %s, want the one its settle appended", eventType, receipts, id)
+		t.Fatalf("the log holds the comment.delivery receipts %v of %s, want the one its settle appended", receipts, id)
 	}
 	return receipts[0]
 }

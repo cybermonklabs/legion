@@ -30,11 +30,12 @@ func derivedHandler(t *testing.T) (http.Handler, *store.Store) {
 	return withDeadline(t, handler), database
 }
 
-// A message is inserted in the batch that appends its event, so the message the route answers and
-// its event carry is built before the insert runs (insertedMessage): its created_at, the
-// transaction's now(); its in_reply_to, in the uuid type's text form whatever form the request
-// spelled it in; its author as the jsonb column decodes. Each equals the stored row, as it did when
-// the route read the row back from the insert.
+// A message is the comment with its id, which the message route inserts in the batch that appends
+// its comment.created event, so the message the route answers is built from the comment the write
+// leaves: its created_at, the clock the write read for the row; its in_reply_to, in the uuid
+// type's text form whatever form the request spelled it in; its author as the jsonb column
+// decodes. Each equals the stored comment row and its event, as it did when the route read the
+// row back from the insert.
 func TestDerivedMessageIsTheStoredRow(t *testing.T) {
 	t.Parallel()
 	handler, database := derivedHandler(t)
@@ -56,13 +57,13 @@ func TestDerivedMessageIsTheStoredRow(t *testing.T) {
 	var author []byte
 	var payloadMatches bool
 	if err := database.Pool.QueryRow(context.Background(), `
-		select m.created_at, m.in_reply_to::text, m.author,
-		       (e.payload->>'created_at')::timestamptz = m.created_at
-		         and e.payload->>'in_reply_to' = m.in_reply_to::text
-		         and e.payload->'author' = m.author
-		         and e.payload->>'id' = m.id::text
-		from messages m join events e on e.type = 'message.answered' and e.payload->>'id' = m.id::text
-		where m.id = $1
+		select c.created_at, c.reply_to::text, c.author,
+		       (e.payload->>'created_at')::timestamptz = c.created_at
+		         and e.payload->>'reply_to' = c.reply_to::text
+		         and e.payload->'author' = c.author
+		         and e.payload->>'id' = c.id::text
+		from comments c join events e on e.type = 'comment.created' and e.payload->>'id' = c.id::text
+		where c.id = $1
 	`, answered.ID).Scan(&stored.CreatedAt, &stored.InReplyTo, &author, &payloadMatches); err != nil {
 		t.Fatalf("read the stored reply and its event: %v", err)
 	}
@@ -76,7 +77,7 @@ func TestDerivedMessageIsTheStoredRow(t *testing.T) {
 		t.Errorf("answered author %+v, stored %s", answered.Author, author)
 	}
 	if !payloadMatches {
-		t.Errorf("the message.answered event's message differs from the stored row")
+		t.Errorf("the comment.created event's comment differs from the stored row")
 	}
 }
 

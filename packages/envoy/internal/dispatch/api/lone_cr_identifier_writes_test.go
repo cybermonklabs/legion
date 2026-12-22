@@ -526,7 +526,7 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 					return dispatchRequest(t, handler, http.MethodPost, prefix+interruptTestPath, agentInterruptInput{TurnID: sent}, "alice")
 				})
 				wantStatus(t, "interrupt", response, http.StatusOK)
-				if got := storedText(t, database, "the withdrawal's turn", `select payload->>'turn_id' from events where type = 'message.withdrawn' and payload->>'message_id' = $1`, message.ID); got != sent {
+				if got := storedText(t, database, "the withdrawal's turn", `select payload->>'turn_id' from events where type = 'comment.withdrawn' and payload->>'comment_id' = $1`, message.ID); got != sent {
 					t.Errorf("turn = %q, want %q", got, sent)
 				}
 			}

@@ -59,10 +59,13 @@ var replyQuoteAnswerExceptions = map[string]string{
 		"(specOpenQuestions sets no thread), so it holds no reply",
 }
 
-// deliveryFrameKind is the delivery frame's message.created (finishPendingMessageDelivery): the
-// event a frame replays a message to its session as, which the event part holds beside the kinds
-// of the log.
-const deliveryFrameKind = "message.created, the delivery frame"
+// deliveryFrameKind is the delivery frame's comment.created: the event a frame sends a post to its
+// session as, a comment mention's stored event (mentionFrameEvent) or a direct post's frame
+// (directPostFrame), which the event part holds beside the kinds of the log.
+const deliveryFrameKind = "comment.created, the delivery frame"
+
+const releaseOneWritesNoMessageEvent = "a message route writes the comment with the message's id and appends its " +
+	"comment event, a row of its own, so no reply's write appends a message event; a base build's is read as it stands"
 
 // replyQuoteEventExceptions are the event kinds of refs.EventPostKinds that no reply's write
 // appends, each with the reason.
@@ -72,8 +75,9 @@ var replyQuoteEventExceptions = map[string]string{
 		"(replies cannot carry anchors)",
 	"suggestion.accepted": "a suggestion is a root's (replies cannot carry suggestions), so no reply writes one",
 	"suggestion.rejected": "a suggestion is a root's (replies cannot carry suggestions), so no reply writes one",
-	"message.created": "a message naming in_reply_to is written as message.answered (createStoredMessage), so a " +
-		"reply's own event in the log is never message.created; the delivery frame that replays it is, and is a row",
+	"message.created":     releaseOneWritesNoMessageEvent,
+	"message.edited":      releaseOneWritesNoMessageEvent,
+	"message.answered":    releaseOneWritesNoMessageEvent,
 }
 
 // R8 over every answer that can hold a reply_block, as each route's declaration states its answers
@@ -86,11 +90,12 @@ var replyQuoteEventExceptions = map[string]string{
 // read again, gives neither member and the deleted_at of a reply to them, and both of a reply to
 // the ask and to the direct posts, which no route deletes.
 //
-// The event part holds every kind of refs.EventPostKinds and the delivery frame's message.created
+// The event part holds every kind of refs.EventPostKinds and the delivery frame's comment.created
 // the same way: each is written for a quoting reply by a row, or excepted with its reason. Each
 // event of a reply written before the delete carries both members and still carries them in the
 // feed after it; each written after the delete carries neither; and a reply's own comment.deleted
-// or message.deleted carries neither whenever it is written.
+// carries neither whenever it is written. A message is the comment with its id, so a message
+// reply's events are its comment's.
 func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 	t.Parallel()
 	f := newQuotedPosts(t)
@@ -222,15 +227,13 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 		// delete: an edit, a resolve, a retried delivery.
 		again []string
 	}{
-		"comment.created":  {inFeed("comment.created"), []string{"comment"}, nil},
-		"comment.answered": {inFeed("comment.answered"), []string{"callback"}, nil},
-		"comment.edited":   {inFeed("comment.edited"), []string{"comment"}, []string{"comment"}},
+		"comment.created":  {inFeed("comment.created"), []string{"comment", "message"}, nil},
+		"comment.answered": {inFeed("comment.answered"), []string{"callback", "session"}, nil},
+		"comment.edited":   {inFeed("comment.edited"), []string{"comment", "message"}, []string{"comment", "message"}},
 		"comment.resolved": {inFeed("comment.resolved"), []string{"comment"}, []string{"comment"}},
-		"message.answered": {inFeed("message.answered"), []string{"message", "session"}, nil},
-		"message.edited":   {inFeed("message.edited"), []string{"message"}, []string{"message"}},
 		deliveryFrameKind: {func(t *testing.T, id string) []json.RawMessage {
 			t.Helper()
-			return eventsAbout(f.listener.frames(t), "message.created", id)
+			return eventsAbout(f.listener.frames(t), "comment.created", id)
 		}, []string{"message", "direct", "copy"}, []string{"message"}},
 	}
 	kinds := append(slices.Collect(maps.Keys(refs.EventPostKinds)), deliveryFrameKind)
@@ -304,7 +307,7 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 			}
 		}
 		for _, own := range []struct{ kind, name string }{
-			{"comment.deleted", spare("comment")(pass)}, {"message.deleted", spare("message")(pass)},
+			{"comment.deleted", spare("comment")(pass)}, {"comment.deleted", spare("message")(pass)},
 		} {
 			payloads := feedPayloads(t, handler, issueFeed, own.kind, reply(own.name))
 			if len(payloads) != 1 {
@@ -312,5 +315,57 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 			}
 			requireQuoted(t, fmt.Sprintf("pass %d: the %s reply's own %s", pass, own.name, own.kind), payloads[0], reply(own.name), unquoted)
 		}
+	}
+}
+
+// A direct post's frame carries the block it answers as that block's post stands at the send, as a
+// mention's frame does: a retry while the answered post stands carries its quote, its occurrence
+// and the block's text, and a retry after that post was deleted carries none of them. No route
+// deletes a post of a direct conversation, so the test leaves the answered post as a delete
+// leaves one: its row marked deleted with its body cleared (deleteAsAnOlderBuild) and its blocks'
+// excerpts cleared, as refs.TombstoneItem clears them.
+func TestARetriedDirectPostFrameCarriesNoWordOfAPostDeletedBeforeIt(t *testing.T) {
+	t.Parallel()
+	f := newQuotedPosts(t)
+	reply := f.replies["direct"].id
+	// retry sends the reply's delivery again and answers the frame that send carried.
+	retry := func(step string) []byte {
+		t.Helper()
+		before := len(eventsAbout(f.listener.frames(t), "comment.created", reply))
+		if retried := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/messages/"+reply+"/deliveries",
+			map[string]any{"delivery": "steer"}, "alice"); retried.Code != http.StatusCreated {
+			t.Fatalf("%s: retry the direct reply's delivery: status=%d body=%s", step, retried.Code, retried.Body.String())
+		}
+		awaitIntentsSettled(t, f.database, reply)
+		frames := eventsAbout(f.listener.frames(t), "comment.created", reply)
+		if len(frames) <= before {
+			t.Fatalf("%s: the retry sent no frame of reply %s", step, reply)
+		}
+		return frames[len(frames)-1]
+	}
+	blockText := func(step string, frame []byte) any {
+		t.Helper()
+		blocks := replyBlocksIn(t, step, frame, reply)
+		if len(blocks) != 1 || blocks[0] == nil {
+			t.Fatalf("%s: the frame carries the reply_blocks %v, want the one block the reply answers", step, blocks)
+		}
+		return blocks[0]["text"]
+	}
+
+	standing := retry("a retry while the answered post stands")
+	requireQuoted(t, "a retry while the answered post stands", standing, reply, quoting(quotedWord, 1))
+	if text := blockText("a retry while the answered post stands", standing); text != quotedTwice {
+		t.Fatalf("a retry while the answered post stands: the block's text is %v, want %q", text, quotedTwice)
+	}
+
+	deleteAsAnOlderBuild(t, f.database, f.posts["direct"])
+	if _, err := f.database.Pool.Exec(t.Context(), `update comment_blocks set excerpt = '' where comment_id = $1`, f.posts["direct"]); err != nil {
+		t.Fatalf("clear the answered post's excerpts: %v", err)
+	}
+	deleted := retry("a retry after the answered post was deleted")
+	requireQuoted(t, "a retry after the answered post was deleted", deleted, reply, unquoted)
+	requireBlockMark(t, "a retry after the answered post was deleted", deleted, reply, "deleted_at")
+	if text := blockText("a retry after the answered post was deleted", deleted); text != nil && text != "" {
+		t.Fatalf("a retry after the answered post was deleted: the block's text is %v, want none", text)
 	}
 }

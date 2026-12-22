@@ -134,6 +134,14 @@ type releaseOneRig struct {
 	kept map[string]string
 }
 
+// baseWriteMarker is written into each statement a releaseOneRig sends in a base process's place
+// once the rig serves (expireKeptCopy, baseEditOfAMovedPost), after its first word, since
+// pg_stat_statements records a statement from its first token and drops a comment before it: a
+// write of a message table that only a build before release 1 makes, which
+// TestReleaseOneSendsNoStatementThatNamesAMessageTable leaves out of the statements release 1
+// sends.
+const baseWriteMarker = "/* a base process's write */"
+
 func newReleaseOneRig(t *testing.T) *releaseOneRig {
 	t.Helper()
 	steer := []string{"steer"}

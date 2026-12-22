@@ -15,7 +15,7 @@ import (
 // quote of such text, a comment's and an ask's, and the quotes an edit's refresh writes back over
 // ones an earlier write stored with their carriage returns, in each row and its event. Each is
 // written through /api/v1, and through /api/v2 where both serve it, and read back from the row it
-// is stored in. An identifier's lone carriage return keeps its existing handling and warns instead
+// is stored in, a comment's for a message route's post and attempt. An identifier's lone carriage return keeps its existing handling and warns instead
 // (TestSessionAndGateIdentifierWritesWarnOfALoneCR, TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR).
 func TestReplyAndAnchorWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()
@@ -82,7 +82,7 @@ func TestReplyAndAnchorWritesStoreLineFeeds(t *testing.T) {
 			"actor": session, "attempt": 1, "error": sent,
 		}), http.StatusOK, "report the error the session met")
 		requireLineFeeds(t, "the attempt's error", stored(t, "the attempt's error",
-			`select error from message_deliveries where message_id = $1::uuid and attempt = 1`, message), sent)
+			`select error from comment_deliveries where comment_id = $1::uuid and attempt = 1`, message), sent)
 	}
 	quoteOfComment := func(t *testing.T, prefix string) {
 		comment := createdID(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": crBlock}, "alice"))
@@ -100,13 +100,13 @@ func TestReplyAndAnchorWritesStoreLineFeeds(t *testing.T) {
 		message := createIssueMessage(t, handler, key, map[string]any{"body": crBlock}, "alice").ID
 		reply := createdID(t, dispatchRequest(t, handler, http.MethodPost, prefix+"/issues/"+key+"/messages",
 			withQuote(map[string]any{"body": "On the first words.", "in_reply_to": message}, "in_reply_to_block", "b1", sent, -1), "alice"))
-		requireLineFeeds(t, "the reply's quote", replyQuote(t, "messages", reply), sent)
+		requireLineFeeds(t, "the reply's quote", replyQuote(t, "comments", reply), sent)
 	}
 	quoteOfDelivery := func(t *testing.T, prefix string) {
 		message := targeted(t, crBlock)
 		reply := createdID(t, bearerRequest(t, handler, http.MethodPost, prefix+"/messages/"+message+"/"+replies[prefix],
 			callbackAs("s1", withQuote(map[string]any{"body": "The session on the first words."}, "in_reply_to_block", "b1", sent, -1))))
-		requireLineFeeds(t, "the reply's quote", replyQuote(t, "messages", reply), sent)
+		requireLineFeeds(t, "the reply's quote", replyQuote(t, "comments", reply), sent)
 	}
 	const crSpec = "Intro.\n\n" + crBlock + "\n"
 	anchor := map[string]any{"artifact": "spec", "quote": sent}

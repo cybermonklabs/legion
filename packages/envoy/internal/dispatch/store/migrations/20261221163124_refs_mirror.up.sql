@@ -24,25 +24,25 @@ declare
   v_saved text;
   v_uuid constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
 begin
-  if current_setting('dispatch.mirroring', true) = 'on' then
+  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
     return null;
   end if;
-  v_saved := mirror_enter();
+  v_saved := public.mirror_enter();
   if tg_op <> 'INSERT' and old.from_kind in ('message', 'comment') and old.from_id ~ v_uuid then
     if old.from_kind = 'message' then
-      perform mirror_message_ref_to_comment(old.from_id::uuid, old.to_kind, old.to_id);
+      perform public.mirror_message_ref_to_comment(old.from_id::uuid, old.to_kind, old.to_id);
     else
-      perform mirror_comment_ref_to_message(old.from_id::uuid, old.to_kind, old.to_id);
+      perform public.mirror_comment_ref_to_message(old.from_id::uuid, old.to_kind, old.to_id);
     end if;
   end if;
   if tg_op <> 'DELETE' and new.from_kind in ('message', 'comment') and new.from_id ~ v_uuid then
     if new.from_kind = 'message' then
-      perform mirror_message_ref_to_comment(new.from_id::uuid, new.to_kind, new.to_id);
+      perform public.mirror_message_ref_to_comment(new.from_id::uuid, new.to_kind, new.to_id);
     else
-      perform mirror_comment_ref_to_message(new.from_id::uuid, new.to_kind, new.to_id);
+      perform public.mirror_comment_ref_to_message(new.from_id::uuid, new.to_kind, new.to_id);
     end if;
   end if;
-  perform mirror_leave(v_saved);
+  perform public.mirror_leave(v_saved);
   return null;
 end;
 $$;

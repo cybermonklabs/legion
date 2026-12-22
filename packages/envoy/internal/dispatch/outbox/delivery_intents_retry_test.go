@@ -107,8 +107,11 @@ func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 // insert woke (its dispatch_delivery_intents notice), with no timer moved. For a mention, whose
 // comment's event the outbox has not published or an older build's outbox has published, attempt 1
 // then settles as the base's supersedeCommentDelivery settles it, failed with the superseded text
-// and its claim given back, sending nothing, and its intent is refused. For a message, attempt 1
-// is sent after attempt 2 under the same key and reads duplicate.
+// and its claim given back, sending nothing, and its intent is refused. For a message, which the
+// agent message route stores as a direct post and keys by its one mention
+// (model.CommentMentionIdempotencyKey; only a carried post keeps the message's <id>:<mode>), and
+// whose Retry the message route makes, attempt 1 is sent after attempt 2 under the same key and
+// reads duplicate.
 func TestARetryIsSentAtOnceBesideAPendingAttempt(t *testing.T) {
 	t.Parallel()
 	const session = "s-retry"
@@ -184,10 +187,11 @@ func TestARetryIsSentAtOnceBesideAPendingAttempt(t *testing.T) {
 		rig := newRelayRig(t, listener)
 		timers := clocktest.New(time.Time{})
 		_, atRest := rig.runRelay(t, timers)
+		target := "session:" + session
 		message := rig.directMessage(t, session, "s-retry, a message retried beside its first attempt.")
 		first := requireCommittedIntents(t, rig.database, message, 1)[0]
-		if key := message + ":steer"; first.DedupeID != key {
-			t.Fatalf("the message's intent carries the dedupe id %q, want the attempt's own key %q (plan v9, D2)", first.DedupeID, key)
+		if key := model.CommentMentionIdempotencyKey(message, target, "steer"); first.DedupeID != key {
+			t.Fatalf("the message's intent carries the dedupe id %q, want its one mention's key in its mode %q", first.DedupeID, key)
 		}
 		awaitFailedTry(t, rig.database, first.ID, 1)
 		atRest("the holder resting with attempt 1 backed off")
@@ -208,9 +212,9 @@ func TestARetryIsSentAtOnceBesideAPendingAttempt(t *testing.T) {
 
 		dueIntent(t, rig.database, first.ID)
 		awaitFiring(t, timers, "attempt 1 sent after the Retry", func() bool {
-			return messageAttempt(t, rig.database, message, 1).state != model.DeliveryStatePending
+			return commentAttempt(t, rig.database, message, target, 1).state != model.DeliveryStatePending
 		})
-		if attempt := messageAttempt(t, rig.database, message, 1); attempt.state != model.DeliveryStateSent || !attempt.duplicate {
+		if attempt := commentAttempt(t, rig.database, message, target, 1); attempt.state != model.DeliveryStateSent || !attempt.duplicate {
 			t.Fatalf("attempt 1 reads %s (duplicate %t, error %v), want sent and duplicate: the Retry landed under the same key",
 				attempt.state, attempt.duplicate, attempt.failure)
 		}

@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `SEARCH_DEGRADED_MEANING_PARTIAL` (`meaning_partial`, `contracts.SearchDegradedMeaningPartial`
+  in Go) marks a search whose meaning half left out the moved posts of a project whose index is
+  not built yet. The `dispatch_search` and `dispatch_related` descriptions say that a post that
+  was a message is found by meaning at the present and at a past time, and that a past-time
+  search of documents alone takes no meaning slot. `relatedCheckModeWords` adds the server's
+  `search_note` after "meaning and keywords" as it does after "keywords only". The web app's
+  search palette says what a `meaning_partial` answer left out.
+time: 2026-12-22T12:00:00Z
+custom:
+  Issue: INFRA-9373

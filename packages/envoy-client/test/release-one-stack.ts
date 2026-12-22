@@ -115,6 +115,7 @@ export async function startListenerIdentity(directory: string): Promise<Listener
     new TextEncoder().encode(unsigned)
   );
   const tokenFile = path.join(directory, "dispatch-identity");
+  // fixture-secret-next-line: a token this file's issuer signs for the listener to check against its keys, which only the Dispatch server reads; no client holds it, and its signature is made with a key drawn for this run
   writeFileSync(tokenFile, `${unsigned}.${base64url(new Uint8Array(signature))}\n`, {
     mode: 0o600,
   });

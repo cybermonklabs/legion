@@ -47,7 +47,8 @@ func snippetOf(t *testing.T, body displaymodel.SearchResponse, kind, id string) 
 // A hit whose text holds an angled path, `<org/repo>`, which the substitution turns into a tag,
 // keeps the snippet the first headline gives: the split text's parser reads a tag where the
 // stored text reads none, so the second headline stands for no range of the stored text
-// (pmdoc.PartsHeadline). The message is found by the meaning list alone, as the rows above are.
+// (pmdoc.PartsHeadline). The moved post, written as the base writes one (baseIssueMessage), is
+// found by the meaning list alone (searchMovedCommentArm), as the rows above are.
 //
 // Negative control, seen failing: without the tag check in PartsHeadline, the snippet writes the
 // angled path's bytes over with the view's spaces, `Clone   and read …`.
@@ -56,13 +57,14 @@ func TestASnippetKeepsASourceTheSplitWouldReadAsATag(t *testing.T) {
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"search": queryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "SNAG", "Snippet angles", "")
-	message := searchIssueMessage(t, handler, issue.Key, "alice", "Clone <org/repo> and read search.go now.")
+	message := baseIssueMessage(t, database, issue.Key, "alice", "Clone <org/repo> and read search.go now.")
 	embedWindowsAs(t, database, embedder, "message_block", "message/"+message, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
+	requireMovedPostCopied(t, database, message)
 	body := searchResponse(t, handler, url.Values{"q": {"search"}}.Encode())
 	// The snippet escapes the angles, as it does for any raw HTML of a body.
-	if got, want := snippetOf(t, body, "message", message), "Clone &lt;org/repo&gt; and read search.go now."; got != want {
-		t.Errorf("the message's snippet is %q; want %q", got, want)
+	if got, want := snippetOf(t, body, "comment", message), "Clone &lt;org/repo&gt; and read search.go now."; got != want {
+		t.Errorf("the moved post's snippet is %q; want %q", got, want)
 	}
 }
 
@@ -70,8 +72,9 @@ func TestASnippetKeepsASourceTheSplitWouldReadAsATag(t *testing.T) {
 // URL, has that word marked in its snippet: ts_headline marks no part of such a token, so where
 // its headline marks nothing, the snippet is cut again from the same text with each `.`, `:` or
 // `/` between two letters or digits read as a space, and its marks set back into the text as
-// written. Each message is found by the meaning list alone, its window embedded near the query, as a
-// hit found through a part of a joined name is: no keyword list holds a lexeme for the part.
+// written. Each moved post, written as the base writes one (baseIssueMessage), is found by the
+// meaning list alone (searchMovedCommentArm), its window embedded near the query, as a hit found
+// through a part of a joined name is: no keyword list holds a lexeme for the part.
 //
 // Negative control: the release before marks nothing in any of the three snippets, as the
 // headline of the text as written holds no mark.
@@ -87,12 +90,13 @@ func TestASnippetMarksAWordInsideAJoinedName(t *testing.T) {
 			embedder := &fakeEmbedder{vectors: map[string][]float32{row.word: queryVector()}}
 			handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 			issue := createInteractionIssue(t, handler, "SNIP", "Snippet parts", "")
-			message := searchIssueMessage(t, handler, issue.Key, "alice", row.body)
+			message := baseIssueMessage(t, database, issue.Key, "alice", row.body)
 			embedWindowsAs(t, database, embedder, "message_block", "message/"+message, angledVector(0.9, 2))
 			processAllPending(t, database, embedder)
+			requireMovedPostCopied(t, database, message)
 			body := searchResponse(t, handler, url.Values{"q": {row.word}}.Encode())
-			if snippet := snippetOf(t, body, "message", message); !strings.Contains(snippet, row.want) {
-				t.Errorf("q=%s: the message's snippet is %q; want it to hold %q", row.word, snippet, row.want)
+			if snippet := snippetOf(t, body, "comment", message); !strings.Contains(snippet, row.want) {
+				t.Errorf("q=%s: the moved post's snippet is %q; want it to hold %q", row.word, snippet, row.want)
 			}
 		})
 	}

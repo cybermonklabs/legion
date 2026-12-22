@@ -1447,7 +1447,7 @@
         "a compact answered ask's Write a reply opens its composer as the next keyboard stop": 2.62,
         "a deep link to an old unanchored comment scrolls its Conversation turn into view": 2.55,
         "a long session title never widens the Activity list past its column @phone": 1.56,
-        "a message reply nests under its parent with the quoted link, and deep links scroll to the parent turn": 2.43,
+        "a message reply is listed in its parent's thread, and deep links scroll to the parent turn": 2.43,
         "a reply in a session-authored comment thread pre-fills a deletable agent mention": 1.43,
         "a reply quotes the passage it names": 2.93,
         "a retracted ask takes a reply in its thread, drawn under the ask": 1.96,

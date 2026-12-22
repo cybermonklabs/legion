@@ -4,6 +4,7 @@ import {
   SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_PHRASE,
   type SearchAsk,
@@ -72,6 +73,15 @@ describe("searchAnswer: degraded wording", () => {
       "Search indexes are still being built after a deploy: keyword results may miss or misrank items."
     );
     expect(details.degraded).toBe(SEARCH_DEGRADED_INDEXES_BUILDING);
+  });
+
+  test("labels results whose meaning half left out a large project's moved posts", () => {
+    const search = { ...fakeSearchResponse([hit]), degraded: SEARCH_DEGRADED_MEANING_PARTIAL };
+    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+    expect(text).toContain(
+      "Posts that were messages in a large project were searched by keyword only until their index is built."
+    );
+    expect(details.degraded).toBe(SEARCH_DEGRADED_MEANING_PARTIAL);
   });
 
   test("a busy search's answer prints the keyword-only warning that released clients print", () => {

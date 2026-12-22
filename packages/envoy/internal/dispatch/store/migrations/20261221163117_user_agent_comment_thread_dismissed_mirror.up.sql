@@ -19,19 +19,19 @@ create function user_agent_comment_thread_dismissed_mirror() returns trigger lan
 declare
   v_saved text;
 begin
-  if current_setting('dispatch.mirroring', true) = 'on' then
+  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
     return null;
   end if;
-  v_saved := mirror_enter();
+  v_saved := public.mirror_enter();
   if tg_op = 'DELETE' then
-    perform mirror_comment_dismissal_to_message(old.comment_id, old.login);
+    perform public.mirror_comment_dismissal_to_message(old.comment_id, old.login);
   else
-    perform mirror_comment_dismissal_to_message(new.comment_id, new.login);
+    perform public.mirror_comment_dismissal_to_message(new.comment_id, new.login);
     if tg_op = 'UPDATE' and (old.comment_id, old.login) <> (new.comment_id, new.login) then
-      perform mirror_comment_dismissal_to_message(old.comment_id, old.login);
+      perform public.mirror_comment_dismissal_to_message(old.comment_id, old.login);
     end if;
   end if;
-  perform mirror_leave(v_saved);
+  perform public.mirror_leave(v_saved);
   return null;
 end;
 $$;

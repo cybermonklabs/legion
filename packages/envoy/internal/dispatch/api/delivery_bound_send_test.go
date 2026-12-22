@@ -79,50 +79,50 @@ func (l *resumeListener) forget() {
 	l.sends = nil
 }
 
-// strandStoredAttempt sets attempt 1 of the message or comment back to pending, as a process that
-// died between its claim and its settle leaves it, claimed and created age ago (`null` claims
-// nothing).
-func strandStoredAttempt(t *testing.T, database *store.Store, table, column, id, claimed, created string) {
+// strandStoredAttempt sets attempt 1 of the post back to pending, as a process that died between
+// its claim and its settle leaves it, claimed and created age ago (`null` claims nothing).
+func strandStoredAttempt(t *testing.T, database *store.Store, id, claimed, created string) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		update `+table+`
+	tag, err := database.Pool.Exec(context.Background(), `
+		update comment_deliveries
 		set state = 'pending', envelope_id = null, error = null, duplicate = false,
 		    claimed_at = now() - `+claimed+`::interval, created_at = now() - `+created+`::interval
-		where `+column+` = $1 and attempt = 1
-	`, id); err != nil {
-		t.Fatalf("strand attempt 1 of %s %s: %v", table, id, err)
+		where comment_id = $1 and attempt = 1
+	`, id)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("strand attempt 1 of %s: %v (%d rows)", id, err, tag.RowsAffected())
 	}
 }
 
-// attemptStates is every attempt of the message or comment, in order, as "<attempt>:<state>".
-func attemptStates(t *testing.T, database *store.Store, table, column, id string) []string {
+// attemptStates is every attempt of the post, in order, as "<attempt>:<state>".
+func attemptStates(t *testing.T, database *store.Store, id string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select attempt::text || ':' || state from `+table+` where `+column+` = $1 order by attempt
+		select attempt::text || ':' || state from comment_deliveries where comment_id = $1 order by attempt
 	`, id)
 	if err != nil {
-		t.Fatalf("read the attempts of %s %s: %v", table, id, err)
+		t.Fatalf("read the attempts of %s: %v", id, err)
 	}
 	defer rows.Close()
 	var states []string
 	for rows.Next() {
 		var state string
 		if err := rows.Scan(&state); err != nil {
-			t.Fatalf("read an attempt of %s %s: %v", table, id, err)
+			t.Fatalf("read an attempt of %s: %v", id, err)
 		}
 		states = append(states, state)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the attempts of %s %s: %v", table, id, err)
+		t.Fatalf("read the attempts of %s: %v", id, err)
 	}
 	return states
 }
 
 // The urgency a targeted message was sent with lives on its attempt row
-// (message_deliveries.urgency, migration 0158), and the send that takes the attempt reads it
-// from there. The relay therefore carries no urgency of its own - it is handed the intent and
-// the attempt's number and nothing else - and a stranded urgent message it takes still reaches
-// the listener as urgent, not as a plain steer. The delivery sweep sends nothing at all now
+// (comment_deliveries.urgency), and the send that takes the attempt reads it from there. The
+// relay therefore carries no urgency of its own - it is handed the intent and the attempt's
+// number and nothing else - and a stranded urgent message it takes still reaches the listener as
+// urgent, not as a plain steer. The delivery sweep sends nothing at all now
 // (settleOwedDeliveries): the attempts that can be sent are the relay's (dispatch://INFRA-7343,
 // W6), so what this row drives is that relay.
 func TestTheRelaySendsAStrandedAttemptWithTheUrgencyItRecorded(t *testing.T) {
@@ -135,16 +135,16 @@ func TestTheRelaySendsAStrandedAttemptWithTheUrgencyItRecorded(t *testing.T) {
 	stranded := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Stranded, and urgent", "target": "session:s1", "delivery": "steer", "urgency": "high",
 	}, "alice")
-	strandStoredAttempt(t, database, "message_deliveries", "message_id", stranded.ID, "'2 minutes'", "'2 minutes'")
+	strandStoredAttempt(t, database, stranded.ID, "'2 minutes'", "'2 minutes'")
 	listener.forget()
 
 	relaySeededIntents(t, served, database, stranded.ID)
 
-	want := resumeSend{key: stranded.ID + ":steer", target: "s1", urgency: "high"}
+	want := resumeSend{key: model.CommentMentionIdempotencyKey(stranded.ID, "session:s1", "steer"), target: "s1", urgency: "high"}
 	if sends := listener.answered(); len(sends) != 1 || sends[0] != want {
 		t.Fatalf("the relay sent %#v, want exactly %#v: the urgency the attempt recorded", sends, want)
 	}
-	if states := attemptStates(t, database, "message_deliveries", "message_id", stranded.ID); !slices.Equal(states, []string{"1:sent"}) {
+	if states := attemptStates(t, database, stranded.ID); !slices.Equal(states, []string{"1:sent"}) {
 		t.Fatalf("attempts = %v, want attempt 1 alone, sent", states)
 	}
 }
@@ -174,27 +174,27 @@ func TestARetryCarriesTheUrgencyOfTheAttemptItResumesAndNoneOnANewAttempt(t *tes
 			name: "a same-mode Retry of a lapsed attempt resumes it", claimed: "'2 minutes'", delivery: "steer",
 			wantAttempt: 1,
 			wantSend: func(m model.Message) resumeSend {
-				return resumeSend{key: m.ID + ":steer", target: "s1", urgency: "high"}
+				return resumeSend{key: model.CommentMentionIdempotencyKey(m.ID, "session:s1", "steer"), target: "s1", urgency: "high"}
 			},
 		},
 		{
 			name: "a Retry in another mode opens a new attempt", claimed: "'2 minutes'", delivery: "btw",
 			wantAttempt: 2,
 			wantSend: func(m model.Message) resumeSend {
-				return resumeSend{key: m.ID + ":btw", target: "s1"}
+				return resumeSend{key: model.CommentMentionIdempotencyKey(m.ID, "session:s1", "btw"), target: "s1"}
 			},
 		},
 		{
 			name: "a Retry beside a live claim opens a new attempt", claimed: "'0 seconds'", delivery: "steer",
 			wantAttempt: 2,
 			wantSend: func(m model.Message) resumeSend {
-				return resumeSend{key: m.ID + ":steer", target: "s1"}
+				return resumeSend{key: model.CommentMentionIdempotencyKey(m.ID, "session:s1", "steer"), target: "s1"}
 			},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			message := urgent(test.name)
-			strandStoredAttempt(t, database, "message_deliveries", "message_id", message.ID, test.claimed, "'2 minutes'")
+			strandStoredAttempt(t, database, message.ID, test.claimed, "'2 minutes'")
 			// The attempt goes back to pending with its intent, as the sender that died between
 			// its send and its settle left both (Decision 1): a same-mode Retry re-arms that very
 			// intent, and a Retry that opens an attempt of its own leaves it behind the newer one

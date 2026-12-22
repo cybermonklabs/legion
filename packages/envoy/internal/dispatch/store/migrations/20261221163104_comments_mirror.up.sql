@@ -24,7 +24,7 @@ create function comments_mirror() returns trigger language plpgsql as $$
 declare
   v_saved text;
 begin
-  if current_setting('dispatch.mirroring', true) = 'on' then
+  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
     return null;
   end if;
   if tg_op = 'DELETE' then
@@ -34,14 +34,14 @@ begin
   elsif not new.moved then
     return null;
   end if;
-  v_saved := mirror_enter();
+  v_saved := public.mirror_enter();
   if tg_op = 'DELETE' then
-    perform mirror_comment_to_message(old.id);
+    perform public.mirror_comment_to_message(old.id);
   else
-    perform mirror_carry_comment(new.id);
-    perform mirror_comment_to_message(new.id);
+    perform public.mirror_carry_comment(new.id);
+    perform public.mirror_comment_to_message(new.id);
   end if;
-  perform mirror_leave(v_saved);
+  perform public.mirror_leave(v_saved);
   return null;
 end;
 $$;

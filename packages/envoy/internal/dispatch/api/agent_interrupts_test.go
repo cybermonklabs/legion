@@ -896,8 +896,8 @@ func TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession(t *testing.T)
 	first := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 	second := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 	seedExec(t, database, "a newer attempt to the same session and a later one elsewhere", `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-		values ($1, 2, 'steer', $2, 'queued'), ($1, 3, 'steer', 'another-session', 'queued')
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		values ($1, 'session:' || $2, 2, 'steer', $2, 'queued'), ($1, 'session:' || $2, 3, 'steer', 'another-session', 'queued')
 	`, first.ID, interruptTestSession)
 	setStopped(t, stream, interruptTestSession, second.ID, first.ID, second.ID)
 	expectInterrupt(t, postInterrupt(t, handler, "turn"), "turn", agentstream.Stopped, []string{second.ID, first.ID}, "")
@@ -1444,7 +1444,7 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 	served.detached.Wait()
 	registryDown.Store(false)
 	seedExec(t, database, "an attempt that refuses its withdrawal update", `
-		alter table message_deliveries add constraint test_withdrawal_refused
+		alter table comment_deliveries add constraint test_withdrawal_refused
 		check (withdrawn_at is null) not valid
 	`)
 	setStopped(t, stream, interruptTestSession, rejected.ID)

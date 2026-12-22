@@ -22,18 +22,18 @@ create function outbox_role_undelivered_notes_mirror() returns trigger language 
 declare
   v_saved text;
 begin
-  if current_setting('dispatch.mirroring', true) = 'on' or tg_op = 'DELETE' then
+  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' or tg_op = 'DELETE' then
     return null;
   end if;
-  v_saved := mirror_enter();
+  v_saved := public.mirror_enter();
   if (tg_op = 'INSERT' and new.message_id is not null)
      or (tg_op = 'UPDATE' and old.message_id is distinct from new.message_id) then
-    perform mirror_role_note(new.event_id, new.role, 'message');
+    perform public.mirror_role_note(new.event_id, new.role, 'message');
   elsif (tg_op = 'INSERT' and new.comment_id is not null)
      or (tg_op = 'UPDATE' and old.comment_id is distinct from new.comment_id) then
-    perform mirror_role_note(new.event_id, new.role, 'comment');
+    perform public.mirror_role_note(new.event_id, new.role, 'comment');
   end if;
-  perform mirror_leave(v_saved);
+  perform public.mirror_leave(v_saved);
   return null;
 end;
 $$;

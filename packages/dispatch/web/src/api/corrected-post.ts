@@ -1104,11 +1104,12 @@ function markedAnswerRow(row: MyAnswerRow, post: CorrectedPost): MyAnswerRow | u
  *  copy of the post. */
 function markedAgentRows(answer: unknown, post: CorrectedPost): AgentCommentRow[] | undefined {
   return markEach(rowsOf<AgentCommentRow>(answer), (row) => {
-    const root = markedComment(row, post);
     const replies = markEach(row.replies, (reply) => markedComment(reply, post));
-    return root === undefined && replies === undefined
-      ? undefined
-      : { ...row, ...root, replies: replies ?? row.replies };
+    const root = markedComment(row, post);
+    if (root === undefined) return replies === undefined ? undefined : { ...row, replies };
+    // A delete takes the words' tree out of the root, so the row's own tree is not spread back.
+    const { body_tree: _tree, ...fields } = row;
+    return { ...fields, ...root, replies: replies ?? row.replies };
   });
 }
 

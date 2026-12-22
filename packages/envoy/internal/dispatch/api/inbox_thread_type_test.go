@@ -158,8 +158,10 @@ func dismissedByType(t *testing.T, handler http.Handler, login string, at time.T
 // thread, so its Mark all read and its Select all's dismissal by the narrowing take none: the ask
 // threads the list hides stay unread and in the Inbox. A narrowing to one ask type takes that
 // type's threads alone, and the Dismissed view's restore by the narrowing puts back only the
-// types it names. Both go through the routes by type: the routes by kind take no type (api/server.go,
-// decodeJSON), so a build that serves no route by type answers 404 rather than writing every kind.
+// types it names. A message route's post is a comment, so the issue message's thread is a
+// comment's, and the type message, which the routes still take, names no thread. Both go through
+// the routes by type: the routes by kind take no type (api/server.go, decodeJSON), so a build that
+// serves no route by type answers 404 rather than writing every kind.
 func TestAWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes(t *testing.T) {
 	t.Parallel()
 	seed := seedThreadTypes(t)
@@ -198,12 +200,19 @@ func TestAWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes(t *testing.T) {
 		t.Fatalf("after the dismissal under Comment and Message, the Dismissed view holds %v, want %v", got, want)
 	}
 
-	restore := map[string]any{"type": []string{"message"}, "restore": true}
-	if restored := dismissedByType(t, seed.handler, "alice", time.Now(), restore); restored != 1 {
-		t.Fatalf("a restore under Message put back %d threads, want the message thread", restored)
+	restoreMessages := map[string]any{"type": []string{"message"}, "restore": true}
+	if restored := dismissedByType(t, seed.handler, "alice", time.Now(), restoreMessages); restored != 0 {
+		t.Fatalf("a restore under Message put back %d threads, want none: no thread is a message's", restored)
 	}
-	if got, want := threadsInState(t, seed.handler, "alice", myRepliesStateDismissed), []string{seed.comment}; !slices.Equal(got, want) {
-		t.Fatalf("after the restore under Message, the Dismissed view holds %v, want the comment thread %v", got, want)
+	if dismissed := dismissedByType(t, seed.handler, "alice", time.Now(), map[string]any{"type": []string{"decision"}}); dismissed != 1 {
+		t.Fatalf("a dismissal under Decision took %d threads, want the decision's", dismissed)
+	}
+	restore := map[string]any{"type": []string{"comment"}, "restore": true}
+	if restored := dismissedByType(t, seed.handler, "alice", time.Now(), restore); restored != 2 {
+		t.Fatalf("a restore under Comment put back %d threads, want the comment and the message thread", restored)
+	}
+	if got, want := threadsInState(t, seed.handler, "alice", myRepliesStateDismissed), []string{seed.decision}; !slices.Equal(got, want) {
+		t.Fatalf("after the restore under Comment, the Dismissed view holds %v, want the decision's thread %v", got, want)
 	}
 }
 

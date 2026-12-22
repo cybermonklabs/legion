@@ -19,25 +19,25 @@ create function going_request_posts_mirror() returns trigger language plpgsql as
 declare
   v_saved text;
 begin
-  if current_setting('dispatch.mirroring', true) = 'on' then
+  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
     return null;
   end if;
-  v_saved := mirror_enter();
+  v_saved := public.mirror_enter();
   if tg_op <> 'INSERT' then
     if old.message_id is not null then
-      perform mirror_going_post(old.request_id, old.message_id, 'message');
+      perform public.mirror_going_post(old.request_id, old.message_id, 'message');
     else
-      perform mirror_going_post(old.request_id, old.comment_id, 'comment');
+      perform public.mirror_going_post(old.request_id, old.comment_id, 'comment');
     end if;
   end if;
   if tg_op <> 'DELETE' then
     if new.message_id is not null then
-      perform mirror_going_post(new.request_id, new.message_id, 'message');
+      perform public.mirror_going_post(new.request_id, new.message_id, 'message');
     else
-      perform mirror_going_post(new.request_id, new.comment_id, 'comment');
+      perform public.mirror_going_post(new.request_id, new.comment_id, 'comment');
     end if;
   end if;
-  perform mirror_leave(v_saved);
+  perform public.mirror_leave(v_saved);
   return null;
 end;
 $$;

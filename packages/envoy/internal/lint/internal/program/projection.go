@@ -22,8 +22,9 @@ import (
 
 // ProjectionWriteHead matches the head of every statement that writes a projected table: an
 // insert or a delete, which makes or unmakes a row, and an update, which changes columns of a row
-// that is already there. Its first group is the verb, its second the table.
-var ProjectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(` +
+// that is already there. The table may be qualified by schema public, as a trigger function names
+// it. Its first group is the verb, its second the table, without its schema.
+var ProjectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(?:public\.)?(` +
 	literalAlternation(slices.Sorted(maps.Keys(censustest.ProjectedColumns))) + `)\b`)
 
 // literalAlternation is a regular expression matching any one of words, each read literally.
@@ -37,8 +38,8 @@ func literalAlternation(words []string) string {
 
 // runtimeTableHead matches text that ends where a write's table begins: a literal of a
 // concatenation, the expression after it naming that table, or the text of a format before the
-// verb whose argument names it.
-var runtimeTableHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?$`)
+// verb whose argument names it. The schema public may stand before the table.
+var runtimeTableHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(?:public\.)?$`)
 
 // How a statement's text goes on past its table, by its verb's first word: an update's alias and
 // set (UpdateGoesOn, which ends at the set), a delete's alias and where, using or returning or

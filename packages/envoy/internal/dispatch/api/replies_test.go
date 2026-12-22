@@ -250,7 +250,7 @@ func TestMyRepliesListsAnAnswerSomeoneElseGave(t *testing.T) {
 
 // A comment on a passage of an issue's document, a comment on a project document and an issue
 // message thread each reach the page, each linking to its root; ?issue= and ?artifact= narrow the
-// rows to one owner.
+// rows to one owner. A message route's post is a comment, so the message thread is a comment row.
 func TestMyRepliesListsDocumentAndMessageThreads(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -291,7 +291,7 @@ func TestMyRepliesListsDocumentAndMessageThreads(t *testing.T) {
 		row.Ref != "/projects/TEST/documents/"+document.Slug+"?comment="+documentRoot.ID {
 		t.Fatalf("project document row = %#v", row)
 	}
-	if row := replyRow(t, page, message.ID); row.Kind != "message" || row.Ref != "/issues/"+other.Key+"/messages/"+message.ID ||
+	if row := replyRow(t, page, message.ID); row.Kind != "comment" || row.Ref != "/issues/"+other.Key+"/comments/"+message.ID ||
 		row.Subject != "Status?" || row.Reply.ID != messageReply.ID || row.Reply.FirstLine != "Green." {
 		t.Fatalf("message row = %#v", row)
 	}
@@ -635,7 +635,8 @@ func requireThreadLogins(t *testing.T, database *store.Store, eventType, id stri
 }
 
 // A comment, message or ask event names the people with a Replies row in its thread once the write
-// is in - the people whose Replies count it can move - and nobody who never wrote there.
+// is in - the people whose Replies count it can move - and nobody who never wrote there. A message
+// route's post is a comment, so its events are comment.created.
 func TestReplyEventsNameTheThreadsParticipants(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -652,9 +653,9 @@ func TestReplyEventsNameTheThreadsParticipants(t *testing.T) {
 	elsewhere := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Unrelated."}, "bob")
 	requireThreadLogins(t, database, "comment.created", elsewhere.ID, "bob")
 
-	// An issue message thread, found up in_reply_to from a reply two levels down.
+	// An issue message thread, found up its replies from a reply two levels down.
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Status?"}, "alice")
-	requireThreadLogins(t, database, "message.created", message.ID, "alice")
+	requireThreadLogins(t, database, "comment.created", message.ID, "alice")
 	answered := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
 		"body": "Green.", "in_reply_to": message.ID, "actor": sessionActor(),
 	})
@@ -662,9 +663,9 @@ func TestReplyEventsNameTheThreadsParticipants(t *testing.T) {
 		t.Fatalf("session reply: status=%d body=%s", answered.Code, answered.Body.String())
 	}
 	answer := decodeBody[model.Message](t, answered)
-	requireThreadLogins(t, database, "message.answered", answer.ID, "alice")
+	requireThreadLogins(t, database, "comment.created", answer.ID, "alice")
 	deeper := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Thanks.", "in_reply_to": answer.ID}, "bob")
-	requireThreadLogins(t, database, "message.answered", deeper.ID, "alice", "bob")
+	requireThreadLogins(t, database, "comment.created", deeper.ID, "alice", "bob")
 
 	// An ask a session opened: nobody until a person replies or answers.
 	ask := createAnswerListAsk(t, handler, issue.Key, "Ship on Friday?")
@@ -691,23 +692,23 @@ func TestReplyEventsNameTheThreadsParticipants(t *testing.T) {
 	requireThreadLogins(t, database, "ask.resolved", bobsAsk.ID, "bob")
 }
 
-// A direct conversation keeps no Replies row, so its messages name the Inbox the Agent row of
-// that conversation sits in: the canonical login of the person who opened the thread, and nobody
-// when no person opened it. A session's reply to an issue message through the same reply route
-// still names the issue thread's writers.
+// A direct conversation keeps no Replies row, so its posts name the Inbox the Agent row of that
+// conversation sits in: the canonical login of the person who opened the thread, and nobody when
+// no person opened it. A session's answer to an issue message's attempt through the same reply
+// route still names the issue thread's writers.
 func TestDirectMessagesNameTheThreadRootsAuthor(t *testing.T) {
 	t.Parallel()
 	handler, database, root, reply, _ := directConversationFrom(t, "Alice")
-	requireThreadLogins(t, database, "message.created", root.ID, "alice")
+	requireThreadLogins(t, database, "comment.created", root.ID, "alice")
 	direct := reply("On it.")
 	if direct.Code != http.StatusCreated {
 		t.Fatalf("direct reply: status=%d body=%s", direct.Code, direct.Body.String())
 	}
-	requireThreadLogins(t, database, "message.answered", decodeBody[model.Message](t, direct).ID, "alice")
+	requireThreadLogins(t, database, "comment.answered", decodeBody[model.Message](t, direct).ID, "alice")
 
 	// No Agent row holds a thread no person opened, so a reply in one names nobody, as [].
 	if _, err := database.Pool.Exec(context.Background(), `
-		update messages set author = jsonb_build_object('kind', 'session', 'id', 's0') where id = $1
+		update comments set author = jsonb_build_object('kind', 'session', 'id', 's0') where id = $1
 	`, root.ID); err != nil {
 		t.Fatalf("rewrite the thread root's author: %v", err)
 	}
@@ -715,7 +716,7 @@ func TestDirectMessagesNameTheThreadRootsAuthor(t *testing.T) {
 	if followUp.Code != http.StatusCreated {
 		t.Fatalf("follow-up reply: status=%d body=%s", followUp.Code, followUp.Body.String())
 	}
-	requireThreadLogins(t, database, "message.answered", decodeBody[model.Message](t, followUp).ID)
+	requireThreadLogins(t, database, "comment.answered", decodeBody[model.Message](t, followUp).ID)
 
 	issue := createInteractionIssue(t, handler, "TEST", "Targeted", "A spec")
 	targeted := createIssueMessage(t, handler, issue.Key, map[string]any{
@@ -725,5 +726,5 @@ func TestDirectMessagesNameTheThreadRootsAuthor(t *testing.T) {
 	if answered.Code != http.StatusCreated {
 		t.Fatalf("issue reply: status=%d body=%s", answered.Code, answered.Body.String())
 	}
-	requireThreadLogins(t, database, "message.answered", decodeBody[model.Message](t, answered).ID, "alice")
+	requireThreadLogins(t, database, "comment.answered", decodeBody[model.Message](t, answered).ID, "alice")
 }

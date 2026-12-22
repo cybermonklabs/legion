@@ -30,7 +30,8 @@ const maintenanceLease = "suggestion-outcomes"
 // RunMaintenanceSweep removes request keys past contracts.IdempotencyKeyTTL (sweepRequestKeys)
 // and spent DPoP proofs past their acceptance window (dpopreplay.DPoPProofs.Sweep). It finishes
 // expired answer runs with no terminal event, states runs past their TTL gone, and removes
-// their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners.
+// their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners, and up to 100
+// queued moved posts' copies of their windows.
 // It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
 // with their opened hits (sweepSearchRecords), and settles owed delivery attempts nothing can send
 // any more (settleDeliveries; the relay sends the others, dispatch://INFRA-7343). A nil callback
@@ -72,7 +73,8 @@ func runMaintenanceSweepOn(
 // record sweep, in that order, then the owed deliveries' settle where settleDeliveries is not nil.
 // Each sweep's failure is logged and the next still runs. A test triggers one pass by calling it,
 // rather than running the loop on an interval shortened to bring a tick sooner.
-// The meaning-vector owner repair also runs between the answer run and search record sweeps.
+// The meaning-vector owner repair and the moved posts' copies repair also run between the answer
+// run and search record sweeps.
 func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries func(context.Context) error) {
 	if err := sweepRequestKeys(ctx, pool); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
@@ -94,6 +96,18 @@ func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries fun
 		}
 	} else if count > 0 {
 		slog.Info("dispatch: meaning vector owners repaired", "count", count)
+	}
+	moved, err := store.RepairMovedCommentVectors(ctx, pool, store.MovedCommentVectorRepairBatch)
+	if err != nil {
+		if ctx.Err() == nil {
+			if errors.Is(err, store.ErrMeaningVectorOwnerRepairStatisticsUnavailable) {
+				slog.Warn("dispatch: moved comment vector repair failed", "error", err)
+			} else {
+				slog.Error("dispatch: moved comment vector repair failed", "error", err)
+			}
+		}
+	} else if moved > 0 {
+		slog.Info("dispatch: moved comment vectors repaired", "count", moved)
 	}
 	if err := sweepSearchRecords(ctx, pool); err != nil {
 		slog.Warn("dispatch: search record sweep failed", "error", err)

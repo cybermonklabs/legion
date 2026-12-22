@@ -30,7 +30,7 @@ alter table comments add column moved boolean not null default false;
 
 create function comments_moved_mark() returns trigger language plpgsql as $$
 begin
-  if exists (select from comments c where c.id in (new.reply_to, new.answers) and c.moved) then
+  if exists (select from public.comments c where c.id in (new.reply_to, new.answers) and c.moved) then
     new.moved := true;
   end if;
   return new;

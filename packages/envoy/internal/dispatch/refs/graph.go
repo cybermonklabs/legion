@@ -143,14 +143,19 @@ func releaseOneEdge(alias string) string {
 
 // movedPostEnds is the condition that the edge aliased alias ends at the node of kind whose id
 // the SQL id names: at the node, and for a comment at the message with its id too, which every
-// stored message is, and for a comment's block at the message's block of the same id.
+// stored message is, and for a comment's block at the message's block of the same id. A block's
+// two ends are bounded by one list of kinds and one list of ids, which graph_tuples_current_in
+// reads as an index range, where an OR of the two pairs alone is read by bitmap or by filter;
+// the OR after the lists keeps the two pairs and drops the lists' cross product.
 func movedPostEnds(alias, kind, id string) string {
 	switch kind {
 	case string(ItemComment):
 		return alias + `.to_kind in ('` + string(ItemComment) + `', '` + string(ItemMessage) + `') and ` + alias + `.to_id = ` + id
 	case ItemComment.BlockKind():
-		return `(` + alias + `.to_kind = '` + kind + `' and ` + alias + `.to_id = ` + id + ` or ` +
-			alias + `.to_kind = '` + ItemMessage.BlockKind() + `' and ` + alias + `.to_id = ` + messageBlockSpelling(id) + `)`
+		message := messageBlockSpelling(id)
+		return alias + `.to_kind in ('` + kind + `', '` + ItemMessage.BlockKind() + `') and ` + alias + `.to_id in (` + id + `, ` + message + `) and (` +
+			alias + `.to_kind = '` + kind + `' and ` + alias + `.to_id = ` + id + ` or ` +
+			alias + `.to_kind = '` + ItemMessage.BlockKind() + `' and ` + alias + `.to_id = ` + message + `)`
 	}
 	return alias + `.to_kind = '` + kind + `' and ` + alias + `.to_id = ` + id
 }
@@ -947,7 +952,7 @@ func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets 
 			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
 			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status, Project: node.Project,
 		}
-		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
+		if kind, _ := movedPostTarget(key[0], key[1]); itemTarget(kind) && len(node.MadeBy) > 0 {
 			name.Author = &node.MadeBy[0]
 		}
 		names[Target{Kind: key[0], ID: key[1]}] = name
@@ -1012,9 +1017,9 @@ func resolveTargets(ctx context.Context, q store.Queryer, who model.Actor, byRef
 	return resolveNodes(ctx, q, who, byRefKey, rows)
 }
 
-// itemTarget reports whether kind, the kind a target is stored under (TargetOf), is an item's,
-// an ask's, a comment's or a message's (itemKinds), or that of a block of one
-// (ItemKind.BlockKind): the targets a TargetName names the Author of.
+// itemTarget reports whether kind, the kind a target is read as (movedPostTarget), is an item's,
+// an ask's or a comment's (itemKinds), or that of a block of one (ItemKind.BlockKind): the
+// targets a TargetName names the Author of.
 func itemTarget(kind string) bool {
 	return slices.ContainsFunc(itemKinds, func(item ItemKind) bool {
 		return kind == string(item) || kind == item.BlockKind()

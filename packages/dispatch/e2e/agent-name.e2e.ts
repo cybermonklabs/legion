@@ -17,6 +17,7 @@ import {
   untitledShort,
 } from "./agent-name";
 import { setLiveSessions, setSessionLive } from "./agents";
+import { openedTurnThread } from "./editor";
 import { askCard } from "./inbox-pane";
 import { devices, expect, test } from "./test";
 import { asUser } from "./users";
@@ -51,21 +52,22 @@ test("Claimed by, a Conversation turn, an Inbox ask card and a margin comment sh
       running: false,
     });
 
-    // Conversation turns, the untitled agent by its short id.
+    // Conversation turns, each in its opened thread, the untitled agent by its short id.
     await page.goto(`/issues/${seeded.runIssue}/conversation`);
-    await expectAgent(messageTurn(page, seeded.runMessage), runId, {
+    await expectAgent(await openedTurnThread(page, messageTurn(page, seeded.runMessage)), runId, {
       hidden: runStamped,
       name: runCurrent,
       running: true,
     });
-    await expectAgent(messageTurn(page, seeded.stopMessage), stopId, {
+    await expectAgent(await openedTurnThread(page, messageTurn(page, seeded.stopMessage)), stopId, {
       name: stopStamped,
       running: false,
     });
-    await expectAgent(messageTurn(page, seeded.untitledMessage), untitledId, {
-      name: untitledShort,
-      running: false,
-    });
+    await expectAgent(
+      await openedTurnThread(page, messageTurn(page, seeded.untitledMessage)),
+      untitledId,
+      { name: untitledShort, running: false }
+    );
 
     // Inbox ask cards: the asker's control, which opens its popover of copy handles and Reaches,
     // stays, and the live link sits beside it, never inside it. The card is the pane's, beside
@@ -159,11 +161,13 @@ test("the page reads its agents' states together, asks nothing per agent, and sh
     await page.goto(`/issues/${seeded.runIssue}/conversation`);
     const claim = agentIn(page.getByTestId("issue-claim"), runId);
     await expect(claim).toHaveAttribute("data-agent-state", "running");
-    await expect(agentIn(messageTurn(page, seeded.stopMessage), stopId)).toHaveAttribute(
-      "data-agent-state",
-      "not-running"
-    );
-    await expect(agentIn(messageTurn(page, seeded.untitledMessage), untitledId)).toBeVisible();
+    // Each turn draws its agent once its thread is open, so the page draws all three agents with
+    // the three threads open.
+    const runTurn = await openedTurnThread(page, messageTurn(page, seeded.runMessage));
+    const stopTurn = await openedTurnThread(page, messageTurn(page, seeded.stopMessage));
+    const untitledTurn = await openedTurnThread(page, messageTurn(page, seeded.untitledMessage));
+    await expect(agentIn(stopTurn, stopId)).toHaveAttribute("data-agent-state", "not-running");
+    await expect(agentIn(untitledTurn, untitledId)).toBeVisible();
     await expect
       .poll(() => statesReads.at(-1)?.searchParams.getAll("id").sort())
       .toEqual([runId, stopId, untitledId].sort());
@@ -179,9 +183,7 @@ test("the page reads its agents' states together, asks nothing per agent, and sh
     // TanStack's notifyManager batches its delivery on a zero-delay page timer.
     await page.clock.runFor(1);
     await expect(claim).toContainText("Running agent (renamed)");
-    await expect(agentIn(messageTurn(page, seeded.runMessage), runId)).toContainText(
-      "Running agent (renamed)"
-    );
+    await expect(agentIn(runTurn, runId)).toContainText("Running agent (renamed)");
     await setSessionLive(runId, false);
     await page.clock.fastForward(15_000);
     await page.clock.runFor(1);

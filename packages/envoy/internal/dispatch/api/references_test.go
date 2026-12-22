@@ -881,17 +881,14 @@ func shownLines(lines []string) string {
 	return strings.Join(lines, "\n\t")
 }
 
-// insertRemovedItemBlock writes block b9 of the item id of kind (comment, message or ask) as a
-// later revision leaves a block it removed: with no position, and the time it was removed. No
-// route writes a removed block of an item at a time the test chooses, and none removes a block of
-// a message, which never changes.
+// insertRemovedItemBlock writes block b9 of the item id of kind (comment or ask) as a later
+// revision leaves a block it removed: with no position, and the time it was removed. No route
+// writes a removed block of an item at a time the test chooses.
 func insertRemovedItemBlock(t *testing.T, database *store.Store, kind, id string) {
 	t.Helper()
 	statements := map[string]string{
 		"comment": `insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at, removed_at)
 			values ($1::uuid, 'b9', $2, null, 'paragraph', 'sum', 'A removed block.', 1, now(), now())`,
-		"message": `insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at, removed_at)
-			values ($1::uuid, 'b9', $2, null, 'paragraph', 'sum', 'A removed block.', now(), now(), now())`,
 		"ask": `insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at, removed_at)
 			values ($1::uuid, 'b9', $2, null, 'option', 'sum', 'A removed option.', 1, now(), now())`,
 	}
@@ -941,6 +938,10 @@ func insertRemovedBlockLink(t *testing.T, database *store.Store, kind, id, toKin
 // links at depth 1, and truncated is false. The ETag moves when another document links to X's spec
 // later and when the comment X's checks link to is edited, and neither moves X's last_seq or the
 // kinds and via of any row.
+//
+// A message is the comment with its id, which the message route writes, so each message of the
+// fixture is listed, and names a row's via, as that comment, also where a link spells its
+// address as a message's; a removed block of X's message is a removed block of that comment.
 func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 	t.Parallel()
 	// No document settles during the test, so no version but the test's own moves the ETag.
@@ -1018,7 +1019,7 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 	insertRemovedItemBlock(t, database, "ask", ask.ID)
 	insertRemovedBlockLink(t, database, "ask", ask.ID, "artifact", removedTarget.RefKey)
 	insertRemovedItemBlock(t, database, "comment", comment.ID)
-	insertRemovedItemBlock(t, database, "message", issueMessage.ID)
+	insertRemovedItemBlock(t, database, "comment", issueMessage.ID)
 
 	citing := createIssue("OPS", "The issue whose content links to the issue whose references are read", "", "The citing issue's spec.\n")
 	citesIssue := upload(citing.Key, "cites-the-issue.md", "It cites "+issueRef+" here.\n")
@@ -1059,7 +1060,7 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 		linkRow("issue", other.Key, mentions, "comment", comment.ID),
 		linkRow("ask", otherAsk.ID, mentions, "comment", comment.ID),
 		linkRow("comment", otherComment.ID, mentions, "comment", comment.ID),
-		linkRow("message", otherMessage.ID, mentions, "comment", comment.ID),
+		linkRow("comment", otherMessage.ID, mentions, "comment", comment.ID),
 		linkRow("artifact", other.PrimaryArtifactID, mentions, "comment", comment.ID),
 		linkRow("artifact", second.ID, mentions, "comment", comment.ID),
 		linkRow("ask", secondAsk.ID, mentions, "comment", comment.ID),
@@ -1071,8 +1072,8 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 		linkRow("artifact", citesIssue.ID, mentions, "issue", issue.Key),
 		linkRow("artifact", citesBlock.ID, mentions, "artifact", specRefKey),
 		linkRow("comment", citesSpec.ID, mentions, "artifact", specRefKey),
-		linkRow("message", citesTwo.ID, mentions, "ask", ask.ID),
-		linkRow("ask", citesMessage.ID, mentions, "message", issueMessage.ID),
+		linkRow("comment", citesTwo.ID, mentions, "ask", ask.ID),
+		linkRow("ask", citesMessage.ID, mentions, "comment", issueMessage.ID),
 		linkRow("comment", citesPart.ID, mentions, "ask", ask.ID),
 		linkRow("artifact", childChecks.ID, serves, "artifact", specRefKey),
 	}
@@ -1088,13 +1089,13 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 		{"artifact", checks.ID}:               "the issue's own checks",
 		{"ask", ask.ID}:                       "the issue's own ask",
 		{"comment", comment.ID}:               "the issue's own comment",
-		{"message", issueMessage.ID}:          "the issue's own message",
+		{"comment", issueMessage.ID}:          "the issue's own message",
 		{"issue", parent.Key}:                 "its parent, which only a structural edge joins to it",
 		{"issue", child.Key}:                  "its child, which only a structural edge joins to it",
 		{"artifact", design.ID}:               "the fourth document, which only a hidden pointer reaches",
 		{"artifact", removedTarget.ID}:        "a node only a removed part of the issue's ask links to",
 		{"comment", intoRemovedComment.ID}:    "a source whose only link is into a removed block of the issue's comment",
-		{"message", intoRemovedMessage.ID}:    "a source whose only link is into a removed block of the issue's message",
+		{"comment", intoRemovedMessage.ID}:    "a source whose only link is into a removed block of the issue's message",
 		{"artifact", intoRemovedPart.ID}:      "a source whose only link is into a removed part of the issue's ask",
 		{"comment", removedSource.ID}:         "a comment whose only link into the issue's content a removed block holds",
 	}
@@ -1378,11 +1379,11 @@ func graphEdges(t *testing.T, handler http.Handler, query url.Values) model.Grap
 	return decodeBody[model.GraphReferences](t, response)
 }
 
-// A message on an ACME issue that cites a LEGION ask is a backlink on that ask: the edge names
-// the message's block holding the link (R7), under the message's own issue, project, and
-// dispatch:// address, carries the block's text as excerpt, and is stamped with the events.id of
-// the message.created write. Read from the message, the same edge points out at the ask. Filters
-// narrow it and malformed input is 400.
+// A message on an ACME issue that cites a LEGION ask is a backlink on that ask: the message is the
+// comment with its id, so the edge names the block of that comment holding the link (R7), under its
+// own issue, project, and dispatch:// address, carries the block's text as excerpt, and is stamped
+// with the events.id of the comment.created the message route appends. Read from the message's
+// address, the same edge points out at the ask. Filters narrow it and malformed input is 400.
 func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 	t.Parallel()
 	// The server's clock is a fake the test never moves, so its since reads wait out a held-back
@@ -1409,9 +1410,9 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 	message := decodeBody[model.Message](t, messageResponse)
 	var messageEventID int64
 	if err := database.Pool.QueryRow(context.Background(), `
-		select id from events where issue_key = $1 and type = 'message.created'
+		select id from events where issue_key = $1 and type = 'comment.created'
 	`, acme.Key).Scan(&messageEventID); err != nil {
-		t.Fatalf("read message.created event: %v", err)
+		t.Fatalf("read the message's comment.created event: %v", err)
 	}
 
 	incoming := graphEdges(t, handler, url.Values{"to": {askRef}})
@@ -1429,14 +1430,15 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 	}
 	edge := incoming.Edges[0]
 	acmeKey := acme.Key
-	messageRef := "dispatch://" + acme.Key + "/message/" + message.ID
+	commentRef := "dispatch://" + acme.Key + "/comment/" + message.ID
 	// An edge's block node carries no text, only the node a reference read names does; the edge's
 	// excerpt holds the block's text.
 	wantNode := model.GraphNode{
-		Kind: "block", ID: "message/" + message.ID + "#b1", BlockID: "b1", IssueKey: &acmeKey, Project: "ACME", Ref: messageRef + "#b-b1",
-		MadeBy: []model.Actor{message.Author}, MadeAt: &message.CreatedAt, ChangedBy: []model.Actor{message.Author}, ChangedAt: &message.CreatedAt,
-		Parent: &model.NodeParent{Kind: "message", ID: message.ID, Ref: messageRef},
-		State:  graphstore.StateLive, Visibility: graphstore.VisibilityProject,
+		Kind: "block", ID: "comment/" + message.ID + "#b1", BlockID: "b1", IssueKey: &acmeKey, Project: "ACME", Ref: commentRef + "#b-b1",
+		ChangedVersion: 1,
+		MadeBy:         []model.Actor{message.Author}, MadeAt: &message.CreatedAt, ChangedBy: []model.Actor{message.Author}, ChangedAt: &message.CreatedAt,
+		Parent: &model.NodeParent{Kind: "comment", ID: message.ID, Ref: commentRef}, ParentVersion: new(1),
+		State: graphstore.StateLive, Visibility: graphstore.VisibilityProject,
 	}
 	if edge.Kind != "mentions" || edge.Direction != "in" || !reflect.DeepEqual(edge.Node, wantNode) {
 		t.Fatalf("backlink edge = %#v; want mentions in from %#v", edge, wantNode)

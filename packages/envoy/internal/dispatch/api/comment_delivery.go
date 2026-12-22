@@ -866,22 +866,24 @@ func refusedMentionAnswer(mention ResolvedMention, pending *model.CommentDeliver
 // mentionFrameEvent is the comment.created event a mention's frame replays, carrying the
 // comment's text as stored holds it - the comment as the relay read it after its claim
 // (commentRelay.prepare) - rather than as the event recorded it when the comment was created: its
-// body, cut to the share an event carries (model.EventBody), and the time of its last edit, which
-// are what an edit of a comment moves. The rest of the event - the mentions as they were
-// resolved, the thread, the routes the outbox decided on - is the creation's, which no later
-// write changes. So a frame carries no text that an edit committed before its claim replaced,
-// and it says what the body sent beside it says (listenerSendInput). created carries a
-// model.CommentEventPayload or the map loadCommentCreatedEvent decoded; either is copied, never
-// written, since the caller may hand one event to every mention of its comment.
+// body, cut to the share an event carries (model.EventBody), the time of its last edit, and the
+// block it answers as that block's post stands (stored.ReplyBlock, which the relay reads at the
+// send), which are what an edit of the comment and a delete of the post it answers move. The rest
+// of the event - the mentions as they were resolved, the thread, the routes the outbox decided on
+// - is the creation's, which no later write changes. So a frame carries no text that an edit
+// committed before its claim replaced, and no word of a post deleted before it, and it says what
+// the body sent beside it says (listenerSendInput). created carries a model.CommentEventPayload or
+// the map loadCommentCreatedEvent decoded; either is copied, never written, since the caller may
+// hand one event to every mention of its comment.
 func mentionFrameEvent(created model.Event, stored model.Comment) model.Event {
 	body, truncated := model.EventBody(stored.Body)
 	switch payload := created.Payload.(type) {
 	case model.CommentEventPayload:
-		payload.Body, payload.BodyTruncated, payload.EditedAt = body, truncated, stored.EditedAt
+		payload.Body, payload.BodyTruncated, payload.EditedAt, payload.ReplyBlock = body, truncated, stored.EditedAt, stored.ReplyBlock
 		created.Payload = payload
 	case map[string]any:
 		copied := maps.Clone(payload)
-		copied["body"], copied["edited_at"] = body, stored.EditedAt
+		copied["body"], copied["edited_at"], copied["reply_block"] = body, stored.EditedAt, stored.ReplyBlock
 		// The key is omitted where the body rides whole, as the payload's own omitempty omits it.
 		delete(copied, "body_truncated")
 		if truncated {
@@ -951,19 +953,20 @@ func directPostPayloadOf(comment model.Comment) directPostPayload {
 
 // directPostFrame is the event of the frame of an attempt of a direct post (this issue's spec,
 // "The frame of a direct post"): the header of created, and its payload, cut to the keys a direct
-// post's frame holds, carrying the post as stored holds it now - its body and its edit, as a
-// mention's frame carries them (mentionFrameEvent), and its owner, which the relay writes on a
-// carried post that no session owned before it builds the frame - and its attempts as they stand,
-// the one the frame delivers among them. created is the post's stored comment.created read by its
-// id (loadDirectPostCreatedEvent), or, for a carried post, which has none, the event its row makes
-// (carriedCreatedEvent). It answers a copy and writes nothing, so one event serves every attempt.
+// post's frame holds, carrying the post as stored holds it now - its body, its edit and the block
+// it answers as that block's post stands, as a mention's frame carries them (mentionFrameEvent),
+// and its owner, which the relay writes on a carried post that no session owned before it builds
+// the frame - and its attempts as they stand, the one the frame delivers among them. created is
+// the post's stored comment.created read by its id (loadDirectPostCreatedEvent), or, for a carried
+// post, which has none, the event its row makes (carriedCreatedEvent). It answers a copy and
+// writes nothing, so one event serves every attempt.
 func directPostFrame(created model.Event, stored model.Comment, deliveries []model.CommentDelivery) (model.Event, error) {
 	payload, ok := created.Payload.(directPostPayload)
 	if !ok {
 		return model.Event{}, fmt.Errorf("the comment.created of direct post %s carries a %T, not a direct post's payload", stored.ID, created.Payload)
 	}
 	payload.Body, payload.BodyTruncated = model.EventBody(stored.Body)
-	payload.EditedAt, payload.DirectSessionID = stored.EditedAt, stored.DirectSessionID
+	payload.EditedAt, payload.DirectSessionID, payload.ReplyBlock = stored.EditedAt, stored.DirectSessionID, stored.ReplyBlock
 	payload.Deliveries = directPostDeliveries(deliveries)
 	created.Payload = payload
 	return created, nil

@@ -537,24 +537,27 @@ func TestAmbiguousFirstLineTreesRespectTheTextStart(t *testing.T) {
 // DisplayBody - no string holding `<!--` or `legion:`, formatted words and search highlight
 // intact - while the raw snippet field of the comment hit still holds the footer's text. A
 // document hit whose paragraph holds the same comment inline keeps it in its snippet_tree
-// (DisplayLatest).
+// (DisplayLatest). A message is the comment with its id, so both posts' hits are comment hits,
+// told apart by their ids.
 func TestBodyModeSearchHitSnippetsDrawTheFooterAsNothing(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	const term = "sextantbody"
 	spec := "# Spec\n\nA **document** citing " + term + " here. " + bodyTreeFooter + "\n"
 	issue := createInteractionIssue(t, handler, "SRCHB", "Search body trees", spec)
-
-	commentBody := "A **formatted** comment citing " + term + "\n\n" + bodyTreeFooter
-	if res := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
-		map[string]any{"body": commentBody}, "alice"); res.Code != http.StatusCreated {
-		t.Fatalf("create the comment: status=%d body=%s", res.Code, res.Body.String())
+	written := func(what, path, body string) string {
+		t.Helper()
+		res := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+path, map[string]any{"body": body}, "alice")
+		if res.Code != http.StatusCreated {
+			t.Fatalf("create the %s: status=%d body=%s", what, res.Code, res.Body.String())
+		}
+		return decodeBody[struct {
+			ID string `json:"id"`
+		}](t, res).ID
 	}
-
-	messageBody := "A **formatted** message citing " + term + "\n\n" + bodyTreeFooter
-	if res := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
-		map[string]any{"body": messageBody}, "alice"); res.Code != http.StatusCreated {
-		t.Fatalf("create the message: status=%d body=%s", res.Code, res.Body.String())
+	posts := map[string]string{
+		"comment": written("comment", "/comments", "A **formatted** comment citing "+term+"\n\n"+bodyTreeFooter),
+		"message": written("message", "/messages", "A **formatted** message citing "+term+"\n\n"+bodyTreeFooter),
 	}
 
 	var answer displaymodel.SearchResponse
@@ -563,31 +566,36 @@ func TestBodyModeSearchHitSnippetsDrawTheFooterAsNothing(t *testing.T) {
 		t.Fatalf("decode the search answer: %v", err)
 	}
 	byKind := make(map[string]displaymodel.SearchResult, len(answer.Results))
+	byID := make(map[string]displaymodel.SearchResult, len(answer.Results))
 	for _, result := range answer.Results {
 		byKind[result.Kind] = result
+		byID[result.ID] = result
 	}
-	for _, kind := range []string{"comment", "message", "document"} {
-		if _, ok := byKind[kind]; !ok {
-			t.Fatalf("search for %q returned kinds %v, want %q: %s", term, byKind, kind, raw.Body.String())
+	if _, ok := byKind["document"]; !ok {
+		t.Fatalf("search for %q returned kinds %v, want a document: %s", term, byKind, raw.Body.String())
+	}
+	for what, id := range posts {
+		if hit, ok := byID[id]; !ok || hit.Kind != "comment" {
+			t.Fatalf("search for %q returned %v, want the %s %s as a comment hit: %s", term, byID, what, id, raw.Body.String())
 		}
 	}
 
-	for _, kind := range []string{"comment", "message"} {
-		t.Run(kind+" hit drops footer", func(t *testing.T) {
-			hit := byKind[kind]
+	for _, what := range []string{"comment", "message"} {
+		t.Run(what+" hit drops footer", func(t *testing.T) {
+			hit := byID[posts[what]]
 			if hit.SnippetTree == nil {
-				t.Fatalf("%s hit carries no snippet_tree", kind)
+				t.Fatalf("%s hit carries no snippet_tree", what)
 			}
-			requireTreeWithoutTheFooter(t, kind+" snippet", json.RawMessage(hit.SnippetTree), "formatted")
+			requireTreeWithoutTheFooter(t, what+" snippet", json.RawMessage(hit.SnippetTree), "formatted")
 			highlighted := strings.Join(highlightedText(t, json.RawMessage(hit.SnippetTree)), " ")
 			if !strings.Contains(strings.ToLower(highlighted), term) {
-				t.Errorf("%s hit highlights %q, want %q: %s", kind, highlighted, term, hit.SnippetTree)
+				t.Errorf("%s hit highlights %q, want %q: %s", what, highlighted, term, hit.SnippetTree)
 			}
 		})
 	}
 
-	if !strings.Contains(html.UnescapeString(byKind["comment"].Snippet), bodyTreeFooter) {
-		t.Errorf("comment hit's snippet = %q, want the footer kept in the raw snippet field", byKind["comment"].Snippet)
+	if comment := byID[posts["comment"]]; !strings.Contains(html.UnescapeString(comment.Snippet), bodyTreeFooter) {
+		t.Errorf("comment hit's snippet = %q, want the footer kept in the raw snippet field", comment.Snippet)
 	}
 
 	t.Run("document hit keeps comment", func(t *testing.T) {

@@ -465,16 +465,18 @@ func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 // removed after the cut, which answers 404 as of the cut; whether it names what the world holds
 // only after the cut, which answers 404 at the cut and so as of it; whether it is a search whose
 // query matches the comment reserved for its author (asOfWorld.hidden) at the cut, which must
-// show that comment to its author and hide it from asOfOtherPerson (hiddenShown); and whether it
+// show that comment to its author and hide it from asOfOtherPerson (hiddenShown); whether it
 // is a search whose query matches the question of the ask answered and then resolved before the
 // cut (asOfWorld.resolved), which must show that ask with a snippet that holds no word of its
-// answer (resolvedAnswerShown).
+// answer (resolvedAnswerShown); and whether it is a search by meaning, which its meaning statement
+// must answer, with no degraded mark (meaningAnswered).
 type asOfRead struct {
 	target   string
 	removed  bool
 	missing  bool
 	hidden   bool
 	resolved bool
+	meaning  bool
 }
 
 // asOfRow is one route of kind answers and the reads the harness makes of it. window, where it
@@ -492,12 +494,14 @@ func asOfOne(target func(w *asOfWorld) string) func(w *asOfWorld) []asOfRead {
 	return func(w *asOfWorld) []asOfRead { return []asOfRead{{target: target(w)}} }
 }
 
-// asOfSearchReads is a search route's four reads: a query the world's text matched at the cut,
+// asOfSearchReads is a search route's five reads: a query the world's text matched at the cut,
 // the comment reserved for its author among it (asOfWorld.hidden); two words that matched nothing
 // together at the cut; a word only the edited message's text
-// at the cut holds, which the fill reads from its edit (message.edited); and a word only the
+// at the cut holds, which the fill reads from its edit (message.edited); a word only the
 // question of the ask answered and then resolved before the cut holds (asOfWorld.resolved), whose
-// keyword table version at the cut, the answer's, holds its answer's words.
+// keyword table version at the cut, the answer's, holds its answer's words; and a search by meaning
+// of comments, so a statement at the cut of the moved posts' arm (searchAsOfMovedCommentArm) runs
+// under the harness, which runs only where the server has an embedder (newAsOfRig).
 func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
 	return func(*asOfWorld) []asOfRead {
 		return []asOfRead{
@@ -505,6 +509,7 @@ func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
 			{target: path + "?" + url.Values{"q": {asOfTwoWordQuery}, "keywords_only": {"true"}}.Encode()},
 			{target: path + "?" + url.Values{"q": {asOfEditedMessageWord}, "keywords_only": {"true"}}.Encode()},
 			{target: path + "?" + url.Values{"q": {asOfResolvedQuestionWord}, "keywords_only": {"true"}}.Encode(), resolved: true},
+			{target: path + "?" + url.Values{"q": {asOfSearchWord}, "kind": {"comment"}}.Encode(), meaning: true},
 		}
 	}
 }
@@ -617,10 +622,12 @@ func newAsOfListener(t *testing.T) string {
 }
 
 // newAsOfRig is the package's broker-token rig on a traced store (newAsOfRigOn), whose tracer
-// records the statements of each read the harness marks.
+// records the statements of each read the harness marks, with the related-words embedder, so a
+// search by meaning of comments at a cut runs its meaning statement: with no embedder it answers by
+// its words, marked embedder_unavailable.
 func newAsOfRig(t *testing.T) *asOfRig {
 	t.Helper()
-	return newTracedAsOfRig(t, testServerOptions{})
+	return newTracedAsOfRig(t, testServerOptions{embedder: &relatedWordsEmbedder{}})
 }
 
 // newAsOfRigLoggingTo is newAsOfRig on a server that writes its lines to logger
@@ -828,6 +835,10 @@ func withAsOfValue(t *testing.T, target, value string) string {
 // holds. Each search read whose query matches its question (asOfRead.resolved) must show that ask
 // with a snippet that holds no word of its answer, at the cut and as of it (resolvedAnswerShown),
 // so the row cannot pass because the ask matched nothing.
+//
+// Each search read by meaning of comments (asOfRead.meaning) must be answered by its meaning
+// statement, with no degraded mark, at the cut and as of it (meaningAnswered), so the statement at
+// the cut of the moved posts' arm runs under the harness, and its reads under the comparison.
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)
@@ -862,6 +873,9 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 					t.Fatalf("%s as %s, %s: at the cut, %s", row.route, caller.name, read.target, problem)
 				}
 				if problem := world.resolvedAnswerShown(read, answer); problem != "" {
+					t.Fatalf("%s as %s, %s: at the cut, %s", row.route, caller.name, read.target, problem)
+				}
+				if problem := meaningAnswered(read, answer); problem != "" {
 					t.Fatalf("%s as %s, %s: at the cut, %s", row.route, caller.name, read.target, problem)
 				}
 				then[readKey{rowIndex, readIndex, callerIndex}] = answer
@@ -899,6 +913,9 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 					if problem := world.resolvedAnswerShown(read, answer); problem != "" {
 						problems = append(problems, "as of the cut, "+problem)
 					}
+					if problem := meaningAnswered(read, answer); problem != "" {
+						problems = append(problems, "as of the cut, "+problem)
+					}
 					if len(problems) > 0 {
 						t.Errorf("%s as %s, %s:\n  %s", row.route, caller.name, read.target, strings.Join(problems, "\n  "))
 					}
@@ -909,6 +926,9 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 				problems := comparison.problems(then[readKey{rowIndex, readIndex, author}], answer)
 				problems = append(problems, asOfReadWrites(rig.statements.take())...)
 				if problem := world.resolvedAnswerShown(read, answer); problem != "" {
+					problems = append(problems, "with the token cut at the cut, "+problem)
+				}
+				if problem := meaningAnswered(read, answer); problem != "" {
 					problems = append(problems, "with the token cut at the cut, "+problem)
 				}
 				if len(problems) > 0 {
@@ -983,6 +1003,25 @@ func (w *asOfWorld) resolvedAnswerShown(read asOfRead, answer asOfAnswer) string
 	if snippet := page.Results[index].Snippet; strings.Contains(strings.ToLower(snippet), asOfResolvedAnswerWord) {
 		return fmt.Sprintf("the snippet of the ask %s, which was resolved after it was answered, shows %q, a word of its answer: %q",
 			w.resolved, asOfResolvedAnswerWord, snippet)
+	}
+	return ""
+}
+
+// meaningAnswered says how answer, an answer to read at the cut or as of it, fails to be its
+// meaning statement's, and is empty when it is. It holds nothing of a read that is no search by
+// meaning (asOfRead.meaning), or of a read the caller's scopes refused. A degraded mark says the
+// meaning statement did not answer: with no embedder, or with every slot held, a search whose kinds
+// hold comments answers by its words alone, marked embedder_unavailable.
+func meaningAnswered(read asOfRead, answer asOfAnswer) string {
+	if !read.meaning || answer.status != http.StatusOK {
+		return ""
+	}
+	var page displaymodel.SearchResponse
+	if err := json.Unmarshal(answer.body, &page); err != nil {
+		return fmt.Sprintf("the search answered %s (%v), want a page of hits", abbreviateAnswer(answer.body), err)
+	}
+	if page.Degraded != "" {
+		return fmt.Sprintf("the search by meaning answered degraded %q, want its meaning statement's answer", page.Degraded)
 	}
 	return ""
 }

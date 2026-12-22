@@ -75,11 +75,24 @@ func presentPageArguments(ctx context.Context, parameters searchParameters, mean
 	return searchQueryArguments(ctx, parameters)
 }
 
+// presentPageBound is the page statement's whole argument list for parameters over read: its own
+// (presentPageArguments), the bm25 read's (searchBM25StatementArguments) and, for a meaning
+// statement, the moved posts' arm's two, reading no project's copies (withMovedArguments).
+func presentPageBound(ctx context.Context, parameters searchParameters, meaning bool, read searchBM25Read) []any {
+	arguments := searchBM25StatementArguments(presentPageArguments(ctx, parameters, meaning), read)
+	if meaning {
+		return withMovedArguments(arguments)
+	}
+	return arguments
+}
+
 // inStatementCount is page, a page statement of the present for parameters, with the capped count
 // inside it again, as #10155's statement counted, in place of the count statement's answer it
 // binds (searchBM25Totals): the same count (searchBM25CountSQL), numbered as the page statement
-// numbers its parameters. While the count's GIN index is missing the page statement counts the
-// fused hits inside itself already, and is answered as it is.
+// numbers its parameters. A meaning statement's moved posts' arm then binds its two one place
+// lower, where a statement that counts inside itself binds them (searchBM25MovedParams). While the
+// count's GIN index is missing the page statement counts the fused hits inside itself already, and
+// is answered as it is.
 func inStatementCount(t testing.TB, page string, parameters searchParameters, meaning bool) string {
 	t.Helper()
 	p := presentPageParams(parameters, meaning)
@@ -94,7 +107,15 @@ func inStatementCount(t testing.TB, page string, parameters searchParameters, me
 		t.Fatalf("the page statement binds no one count (%s):\n%s", bound, page)
 	}
 	counted := "counted as (select (" + searchBM25CountSQL(parameters.projectScope(), parameters.kinds.candidateKinds(), p) + ") as matched)"
-	return strings.Replace(page, bound, counted, 1)
+	page = strings.Replace(page, bound, counted, 1)
+	if meaning {
+		moved := searchBM25MovedParams(p, parameters.missingIndexes)
+		page = strings.NewReplacer(
+			searchParam(moved.exact)+"::text[]", searchParam(moved.exact-1)+"::text[]",
+			searchParam(moved.walked)+"::text[]", searchParam(moved.walked-1)+"::text[]",
+		).Replace(page)
+	}
+	return page
 }
 
 // presentCountedRead is the bm25 read of parameters with its capped count (readBM25, countBM25),
@@ -193,11 +214,11 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 				}
 				page := presentPageStatement(parameters, row.meaning)
 				got := readStatementAnswer(t, ctx, database, page,
-					searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), read), nil)
+					presentPageBound(ctx, parameters, row.meaning, read), nil)
 				inside := read
 				inside.matched = nil
 				want := readStatementAnswer(t, ctx, database, inStatementCount(t, page, parameters, row.meaning),
-					searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), inside), nil)
+					presentPageBound(ctx, parameters, row.meaning, inside), nil)
 				if want.total == 0 {
 					t.Fatalf("the page statement with its count inside counts nothing for %q: the fixture tests no row", row.text)
 				}

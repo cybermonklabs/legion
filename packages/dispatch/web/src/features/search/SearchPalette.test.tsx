@@ -3,6 +3,7 @@ import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_PHRASE,
@@ -2167,6 +2168,31 @@ test("shows hits with a notice while the search indexes are still being built", 
 
     expect(line.textContent).toBe(
       "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
+    );
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+// A search whose meaning half left out a large project's moved posts while their index is built
+// still ran by meaning: the notice names what it left out, not that the search ran on words alone.
+test("shows hits with a notice while a large project's moved posts wait for their index", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    degraded: SEARCH_DEGRADED_MEANING_PARTIAL,
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    const line = await screen.findByTestId("search-degraded");
+
+    expect(line.textContent).toBe(
+      "Posts that were messages in a large project are found by their words alone until their index is built, so one that uses other words may be missing."
     );
     expect(screen.getAllByRole("option")).toHaveLength(3);
   } finally {
