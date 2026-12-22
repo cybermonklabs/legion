@@ -73,7 +73,8 @@ type PullRequestReview struct {
 // SuccessfulChecks keeps strict GitHub successes separately from the window's PassedChecks,
 // which can also include neutral and skipped runs. StatusContexts are the contexts of the
 // commit statuses of that view, sorted, each once, nil where it holds none. CheckRuns are the
-// view's check runs, each with its App (windowPullRequestCheckRuns).
+// view's newest run of each check name by each App, each with its App and failed by its own
+// conclusion (windowPullRequestCheckRuns).
 // approvalCheck is the reconcile's last read of the approval check, and approvalCheckAnswered
 // is the greatest run id of that check a read has answered. windowApprovalCheck reads them with
 // checkRuns, the check runs of the view ChecksHead's checks are read from. ReviewDecision is
@@ -550,7 +551,9 @@ func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope)
 // recordWindowChecks reduces a checks settlement into the checks of the head it settled
 // (recordWindowObservation), whether or not that head is the pull request's head yet: a head's
 // checks can settle before the push that makes it the head reaches Dispatch, and after its
-// successor's.
+// successor's. The settlement's check_runs_by_app, where it names them, gives the window the
+// newest run of each check name by each App (windowAppRuns), which a required check that the rules
+// pin to an App is judged by.
 //
 // Where check, the deployment's approval check, is configured, a settlement at the facts row's
 // head that names a run of check's name also asks for one direct read of the pull request
@@ -612,11 +615,11 @@ func askWindowApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo string, num
 
 // decodeWindowSettlement is the part of a checks settlement's payload its order and its failed
 // checks read: its check runs, generation and snapshot, its failed and cancelled groups as the
-// listener classified them, and its statuses.
+// listener classified them, its statuses and its runs by App (check_runs_by_app).
 func decodeWindowSettlement(fields map[string]json.RawMessage) (cistore.Summary, error) {
 	var s cistore.Summary
 	for name, into := range map[string]any{"check_runs": &s.CheckRuns, "generation": &s.Generation, "snapshot": &s.Snapshot,
-		"failed": &s.Failed, "cancelled": &s.Cancelled, "statuses": &s.Statuses} {
+		"failed": &s.Failed, "cancelled": &s.Cancelled, "statuses": &s.Statuses, "check_runs_by_app": &s.CheckRunsByApp} {
 		if raw, ok := fields[name]; ok {
 			if err := json.Unmarshal(raw, into); err != nil {
 				return cistore.Summary{}, fmt.Errorf("window checks settlement's %s: %w", name, err)
