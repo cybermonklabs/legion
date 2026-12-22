@@ -63,7 +63,7 @@ harness_test(
 )
 
 # The wrapper preserves a checked inner's output after TERM, gives it the seconds left of its
-# deadline, and runs one shard of its tests or refuses invalid shard settings.
+# deadline budget, and runs one shard of its tests or refuses invalid shard settings.
 harness_test(
     name = "wrapper_test",
     src = "wrapper.test.sh",

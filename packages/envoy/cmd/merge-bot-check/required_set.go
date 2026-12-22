@@ -201,6 +201,12 @@ func checkRulesetSettings(out *result, rules ruleset, requiresVerification bool)
 		case "pull_request":
 			pullRequest = true
 			reviews = rule.Parameters.RequiredApprovingReviewCount
+			switch codeOwnerReview := rule.Parameters.RequireCodeOwnerReview; {
+			case codeOwnerReview == nil:
+				out.unread("ruleset %d's pull_request rule records no require_code_owner_review", rules.ID)
+			case !*codeOwnerReview:
+				out.fail("ruleset %d's pull_request rule requires require_code_owner_review to be true", rules.ID)
+			}
 			if len(rule.Parameters.AllowedMergeMethods) == 0 {
 				out.unread("ruleset %d's pull_request rule records no allowed_merge_methods", rules.ID)
 			}

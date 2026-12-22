@@ -295,7 +295,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
     ] + options + ["--"] + command
     if services:
         if images:
-            fail("%s: a target with services runs under block-network, where Docker does not answer, so it starts no images" % name)
+            fail("%s: a target with services runs its runner under service_runner_test (bazel/sh/defs.bzl), which loads no images, so it starts none" % name)
         if kwargs.get("env_inherit"):
             fail("%s: a target with services inherits no variable of the job; give it in env" % name)
         runner = _RUNNER

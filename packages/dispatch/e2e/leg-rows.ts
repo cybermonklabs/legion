@@ -1,13 +1,6 @@
 /** Compare each leg's selected rows with the rows its reporter recorded.
- *  A complete run must report each selected row exactly once.
- *
- * Why it is needed beside the merge job's count. That job compares the rows the legs printed with
- * the rows the merged report holds, and both count only what the legs ran: a file that no leg
- * kept is missing from both, and a file two legs kept is in both twice, so the counts agree and
- * the run is green. On 2026-11-22 a planted reporter that put the selection's last file on no leg
- * ran 1,616 of the full lane's 1,617 rows, and that count read 1,616 against 1,616. What can see
- * it is the selection itself, which every leg reads whole before it keeps its own part
- * (`preprocess`), against the rows each leg was given to run (`onBegin`).
+ * Comparing the two lists catches a file that no leg ran or that two legs ran. A count
+ * from a merged report alone sees only the rows the legs ran, so it misses both faults.
  *
  * A row is any string that names it the same way in both lists: the reporter writes
  * `JSON.stringify([project, file, ...titles])`, one a line. Nothing here imports Playwright.
@@ -25,7 +18,7 @@ const shownAtMost = 10;
 
 /** A row's name in a leg's lists: its project, its file and its titles, from a Playwright
  *  `TestCase.titlePath()` (whose first entry is the root's empty title), as one JSON line. One
- *  spelling for both lists, which the reporter writes and the merge job reads. */
+ *  spelling for both lists, which the reporter writes and the row reader checks. */
 export function rowId(titlePath: readonly string[]): string {
   return JSON.stringify(titlePath.slice(1));
 }

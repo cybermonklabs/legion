@@ -144,6 +144,7 @@ filegroup(
         "//tools/moves/internal/gitx:context_files",
         "//tools/moves/internal/manifest:context_files",
         "//tools/moves/internal/refuse:context_files",
+        "//tools/moves/internal/registryinputs:context_files",
         "//tools/moves/internal/transform:context_files",
         "//tools/moves/internal/tsbridge:context_files",
         "//tools/moves/internal/vcs:context_files",
@@ -257,12 +258,14 @@ go_vet_darwin(
 
 # The module's Go files for gofmt: every *.go file of :tree, test files and testdata among them,
 # the files gofmt -l reads (bazel/tree_files.bzl), so an edit to any other file of the module
-# leaves the check cached.
+# leaves the check cached. The check that every TestMain runs its tests through testwait.Run
+# (//packages/envoy/testwait:testwait_test) reads them too.
 # keep
 tree_files(
     name = "gofmt_files",
     srcs = [":tree"],
     name_suffixes = [".go"],
+    visibility = ["//packages/envoy/testwait:__pkg__"],
 )
 
 # Job test-arm64: the gofmt check of this module: gofmt -l packages/daemon,
@@ -419,15 +422,12 @@ exports_files(
     ],
 )
 
-# The daemon's legion as source (bazel/go:srcs.bzl), for the targets that build it with a go
-# command rather than run a binary Bazel built, so their runs compile none of it as Bazel actions.
-# `visibility` names their packages, and a `bazel query` of this target's rdeps names the targets.
+# The Go source closure of legion, which textcheck's go list test reads to type-check its packages.
 # keep
 go_srcs(
     name = "legion_go_srcs",
     visibility = [
-        "//packages/daemon/internal/leakguard:__pkg__",
-        "//packages/daemon/internal/stream:__pkg__",
+        "//packages/daemon/internal/textcheck:__pkg__",
     ],
     deps = ["//packages/daemon/cmd/legion"],
 )
@@ -469,9 +469,10 @@ go_srcs(
     ],
 )
 
-# The guides' layout target reads this package's architecture.
+# The guides' line-break test (//scripts:bun_test_semantic_line_breaks_guides) reads this package's
+# architecture.
 # keep
 exports_files(
     ["ARCHITECTURE.md"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//scripts:__pkg__"],
 )

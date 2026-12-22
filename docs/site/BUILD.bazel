@@ -25,6 +25,8 @@ bun_script_test(
     tags = ["x86_64"],
 )
 
+# The screenshots run the prebuilt Dispatch server against the target's PostgreSQL and Chromium.
+# The site uses declared inputs for the Dispatch dashboard and the CLI and broker reference pages.
 bun_script_test(
     name = "build",
     size = "medium",
@@ -134,17 +136,6 @@ cipher_reference(
 exports_files(
     ["package.json"],
     visibility = ["//visibility:public"],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-exports_files(
-    [
-        "src/content/docs/legion/concepts.md",
-        "src/content/docs/legion/troubleshooting.md",
-    ],
-    visibility = [
-        "//packages/pi-legion:__pkg__",
-    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

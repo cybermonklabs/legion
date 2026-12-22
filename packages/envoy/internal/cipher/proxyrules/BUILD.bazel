@@ -78,9 +78,12 @@ go_srcs(
 # Job test-arm64: the airlock model's build, proofs and axioms, Go comparison rows, 120 s fuzz,
 # and each mutant patch, run by the models command. The tool wrapper supplies the pinned Lean and
 # Go toolchains and a writable copy of the declared sources; the runner makes its own scratch trees.
+# Of this directory it reads this package's files alone (all_files: airlock.go, the Lean project,
+# testdata and its mutant patches), never proxyrulestest's, which proxyrules_test does not import.
 # The models command validates the whole manifest, so the copy also holds every other model's code
 # paths: the stall-notice-envoy model's packages (internal/mergestate, internal/webhook,
-# internal/dispatch/githubapp, cmd/listener and cmd/dispatch).
+# internal/dispatch/githubapp, cmd/listener and cmd/dispatch) and the delivery-promise models'
+# listenerwire/native with its replay package, modelreplay/deliverypromise.
 # keep
 with_tools_test(
     name = "formal_model_airlock",
@@ -93,8 +96,8 @@ with_tools_test(
         "airlock",
     ],
     data = [
+        ":all_files",
         ":formal_model_go_srcs",
-        ":tree",
         "//:.github/ci-tools.yaml",
         "//:.github/scripts/ci-tools.sh",
         "//:go_work",
@@ -104,6 +107,8 @@ with_tools_test(
         "//packages/envoy/internal/dispatch/githubapp:all_files",
         "//packages/envoy/internal/mergestate:all_files",
         "//packages/envoy/internal/webhook:all_files",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//packages/envoy/modelreplay/deliverypromise:all_files",
         "//packages/envoy/modelreplay/fixturelock:tree",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
         "//tests/models:tree",

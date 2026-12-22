@@ -1,26 +1,48 @@
 load("//bazel/go:defs.bzl", "go_test")
+load(":inputs.bzl", "registry_test_files")
 
-# TestRegistryMoves reads the checkout's Git history for the selected comparison base.
+# A map change selects the test in CI. Its bytes reach the test only through the comparison,
+# not from the working tree. A change to the producer itself also selects the test.
+registry_test_files(
+    name = "test_files",
+    srcs = ["inputs.bzl"],
+    registry = glob(
+        ["*/**"],
+        allow_empty = True,
+    ),
+)
 
+# The repository rule reads CI's selection before the sandbox runs. The test reads only its
+# directory/path facts and the complete Git trees and ordering logs for new move maps.
 go_test(
     name = "registry_test",
     srcs = [
+        "declared_test.go",
         "registry_test.go",
         "report_test.go",
     ],
-    deadline = 900,  # keep
-    env_inherit = [
-        "LEGION_BASE_KIND",
-        "LEGION_BASE_REQUIRED",
-        "LEGION_BASE_SHA",
+    data = [
+        "//tools/moves/internal/registryinputs",
+        "@registry_inputs//:bun",
+        "@registry_inputs//:comparison.json",
+        "@registry_inputs//:go",
+        "@registry_inputs//:trees.pack",
+        "@registry_inputs//:typescript",
     ],  # keep
-    tags = ["no-sandbox"],  # keep
+    deadline = 900,  # keep
+    env = {
+        "LEGION_REGISTRY_BUN": "$(rlocationpath @registry_inputs//:bun)",
+        "LEGION_REGISTRY_COMPARISON": "$(rlocationpath @registry_inputs//:comparison.json)",
+        "LEGION_REGISTRY_GO": "$(rlocationpath @registry_inputs//:go)",
+        "LEGION_REGISTRY_PROJECTOR": "$(rlocationpath //tools/moves/internal/registryinputs)",
+        "LEGION_REGISTRY_TYPESCRIPT": "$(rlocationpath @registry_inputs//:typescript)",
+    },  # keep
     deps = [
-        "//tools/internal/testcheckout",
         "//tools/moves/internal/check",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/testrepo",
+        "//tools/moves/internal/tsbridge",
     ],
 )

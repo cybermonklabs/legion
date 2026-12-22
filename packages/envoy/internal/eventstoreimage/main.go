@@ -67,9 +67,10 @@ const (
 const readerPort = "4195/tcp"
 
 // The containers' limits (docs/testing/containers-a-test-starts.md): ClickHouse capped at 1 GiB,
-// as the plan's container is, with telemetrytest's clickhouse/legion.xml sized to fit it; NATS,
-// which holds a few hundred small messages, at half a CPU and 256 MiB; the reader, one process
-// reading a few hundred small messages, at half a CPU and 256 MiB.
+// as the plan's container is, with telemetrytest's clickhouse/legion.xml sized to fit it, unless a
+// start names another cap (StartArgs.ClickHouseMemory); NATS, which holds a few hundred small
+// messages, at half a CPU and 256 MiB; the reader, one process reading a few hundred small
+// messages, at half a CPU and 256 MiB.
 const (
 	clickHouseNanoCPUs = 2_000_000_000
 	clickHouseMemory   = 1 << 30
@@ -203,7 +204,7 @@ func startStore(ctx context.Context, args helper.StartArgs) (helper.StartReply, 
 				testcontainers.ContainerFile{Reader: strings.NewReader(args.UsersConfig), ContainerFilePath: "/etc/clickhouse-server/users.d/legion.xml", FileMode: 0o644},
 			),
 			testcontainers.WithExposedPorts("8123/tcp", "9000/tcp"),
-			testcontainers.WithHostConfigModifier(limited(clickHouseNanoCPUs, clickHouseMemory)),
+			testcontainers.WithHostConfigModifier(limited(clickHouseNanoCPUs, cmp.Or(args.ClickHouseMemory, clickHouseMemory))),
 			testcontainers.WithWaitStrategy(wait.ForHTTP("/ping").WithPort("8123/tcp").WithStartupTimeout(startDeadline)),
 		))
 	})

@@ -3,14 +3,24 @@
 Run named Go tests in a Kubernetes build Job, including tests that need private inputs, an unpushed commit, a local patch, or the worker image.
 
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
-The PostgreSQL server has the extensions installed by `legion-testpg`.
-The test role is a superuser.
-As on CI's servers, `template1` holds no `vector`: the runner drops the copy `legion-testpg` makes there as the cluster's superuser, so a migration that creates `vector` runs as the test role, which then owns it, as Dispatch's vector migration tests require.
-The server allows at most 1,255 connections and 10 prepared transactions.
-The Job checks these values and records them in `run.json`.
-The server starts with every setting of CI's Postgres services (`.github/scripts/postgres-service-settings.sh --command`), `pg_textsearch.compress_segments=off` among them.
-It preloads `pg_stat_statements` and `pg_textsearch`, as CI's `bazel/postgres:server_pg_stat` does, so the tests that CI runs on that server, such as the Dispatch priorities read's bounds, run on the Job's one server.
-The Job exports its PostgreSQL URL as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, and `BROKER_TEST_DATABASE_URL`, as the daemon and Envoy tests expect.
+CI's Bazel targets with `services = ["postgres"]`, which hold these packages' tests, run on `//bazel/postgres:server`: `bazel/postgres/pg_server.sh` on the Bazel-pinned PostgreSQL 18.7.
+The Job runs the PostgreSQL container image pinned in `daemon-go-job.yaml` with settings from `.github/scripts/postgres-service-settings.sh --command`.
+It uses the `en_US.utf8` locale, a one-iteration SCRAM password verifier and a 1 GiB `/dev/shm`.
+Two differences remain:
+
+- The image is PostgreSQL 18.6, not 18.7.
+
+- The sidecars keep dynamic shared memory in `/dev/shm` (`posix`), where `pg_server.sh` sets `dynamic_shared_memory_type=mmap`.
+
+Before the first step, the Job reads each setting back and checks that the role is a superuser.
+A setting with another value stops the Job before any verdict.
+The Job records the settings and the database's locale in `run.json`.
+The Job exports its main database URL as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, and `LEGION_E2E_PG_DSN`.
+The second server adds the settings from `//bazel/postgres:server_pg_stat` in `bazel/postgres/BUILD.bazel` and listens on port 5433. The Job exports its URL as `DISPATCH_PG_STAT_DATABASE_URL`.
+A step runs on the server that CI runs its tests on.
+A test runs on the pg_stat server where a `go_test_part` target of its package's `BUILD.bazel` at the commit sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
+The client splits a step that names tests of both servers into two steps, the pg_stat tests second, and `config.json` marks such a step with `"database": "pg_stat"`.
+The client refuses a step when such a target names no list it can read.
 The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
 The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh`, of the relay and of the push step copies its check into that directory whenever it is there, and refuses where it cannot write it.
 The runner sets `LEGION_PREPUSH_STRACE`, the strace recorder of the leak guard's push tests, to the build that `bazel/tools/prepush-strace/install.sh` makes, as CI does.
@@ -83,7 +93,7 @@ When NATS is enabled, the runner passes `-p 1` to each Go test step because pack
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
 Do not pass credentials through `--env`.
 The values are stored in the Job specification, the bucket's input `config.json` and `run.json`, and the output directory's `job.yaml`, `config.json` and `run.json`.
-The runner owns `LEGION_TESTPG_DIR`, `LEGION_TEST_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL` and `LEGION_PREPUSH_STRACE`; `--env` refuses those names.
+The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL` and `LEGION_PREPUSH_STRACE`; `--env` refuses those names.
 Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
 `--image` selects a worker image by digest.
 `--timeout` sets the Go test timeout for each package's test binary (default `60m`).
@@ -97,6 +107,8 @@ The defaults come from the runs that took them, 2026-12-14 to 2026-12-20.
 Disk is their largest use, 17.6 GiB, plus a tenth, rounded up to a whole GiB.
 Memory is the pod's high-water mark: without `--race` it reached 28.6 GiB, which plus a tenth gives 32 GiB.
 Runs under `--race` reached the 32 GiB limit itself, so their unbounded peak is unmeasured, and they keep the 32 GiB they ran at.
+For a `--race` run of several hundred tests of `./internal/daemon` or `./cmd/legion`, pass `--memory 40Gi`: race runs of 669 to 693 of their tests reached up to 31.4 GiB on December 11–13.
+For large `./internal/store` runs such as the pause-hold test that used about 34 GiB, pass `--disk 48Gi`.
 A per-minute sample of memory can sit well below the peak: a run of all of `./internal/dispatch/api` at 14 GiB was killed for memory, though no sample showed more than 11.8 GiB.
 Some runs need more disk: from 2026-12-11 to 2026-12-13, a long store test wrote 33.9 GiB.
 When the test container runs out of memory, the kernel kills it, and the client prints the failed Job's reason, which names the container's exit code 137, and exits 3.

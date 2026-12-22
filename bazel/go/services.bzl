@@ -108,12 +108,18 @@ SERVICES = {
     ),
 }
 
-# The tags that take a test out of the sandbox or let it reach the network. A service owner without
-# no-sandbox runs under block-network: linux-sandbox gives it a network namespace of its own, and its
-# servers answer on its own loopback. Where no linux-sandbox runs (processwrapper-sandbox),
-# svcinit on Linux still holds each port it assigned until the server binds it (bazel/patches'
-# rules_itest-hold-service-ports.patch), so no other test's bind of port 0 or connect() gets it.
+# The tags that take a test out of the sandbox or let it reach the network. A service owner runs
+# under block-network unless it is tagged no-sandbox or requires-docker (service_test_tags):
+# linux-sandbox gives it a network namespace of its own, and its servers answer on its own
+# loopback. Where no linux-sandbox runs (processwrapper-sandbox), and in the runner's namespace a
+# requires-docker owner shares, svcinit on Linux still holds each port it assigned until the server
+# binds it (bazel/patches' rules_itest-hold-service-ports.patch), so no other test's bind of port 0
+# or connect() gets it.
 SANDBOX_EXITS = ["no-sandbox", "requires-network", "local"]
+
+# The tag of a test that starts containers (bazel/sh/defs.bzl's REQUIRES_DOCKER, which loads this
+# file, so it cannot be loaded from there).
+_REQUIRES_DOCKER = "requires-docker"
 
 def without(tags, dropped):
     """tags, each once, less those of dropped."""
@@ -185,7 +191,14 @@ def service_test_tags(tags):
     not stop such a read: the external test_tags gave the target for it stays. An owner runs under
     block-network, so its tests reach nothing but the servers it starts.
 
-    One exception: an owner tagged no-sandbox keeps it, and stays external whatever cacheable
+    Two exceptions. An owner tagged requires-docker (bazel/sh/defs.bzl) runs under the
+    requires-network test_tags gave it for that tag, in the runner's network namespace, where Docker
+    answers and publishes its containers' ports (in a namespace of its own neither does), and stays
+    cacheable, as every requires-docker test: its images are inputs of its key, and CI's runner
+    closes every route of its test but to that Docker's networks and to loopback's local port range
+    (bazel/tools/test-docker.sh), where svcinit's ports for its servers are.
+
+    An owner tagged no-sandbox keeps it, and stays external whatever cacheable
     says, since its tests write outside the sandbox's writable paths. svcinit holds each port it
     assigned until the server binds it (bazel/patches' rules_itest-hold-service-ports.patch), so its
     servers on the host's loopback collide with no other test's. It is for a test whose servers
@@ -195,4 +208,6 @@ def service_test_tags(tags):
     kept = without(tags, SANDBOX_EXITS + ["block-network"])
     if "no-sandbox" in tags:
         return kept + ([] if "external" in kept else ["external"]) + ["no-sandbox"]
+    if _REQUIRES_DOCKER in tags:
+        return kept + ["requires-network"]
     return kept + ["block-network"]

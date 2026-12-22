@@ -39,6 +39,12 @@ _IDENTITY_TAGS = [
 # selects them: its one `projects=` list, the full lane's, split by the rule that a
 # `--project=stub*` is the stub stack's and every other project the real stack's.
 # e2e/population.test.ts holds this table to that script, so the two cannot drift.
+FULL_STUB_PROJECTS = [
+    "stub",
+    "stub-phone",
+    "stub-layout",
+]
+
 _LANE_PROJECTS = {
     "full": {
         "real": [
@@ -51,11 +57,7 @@ _LANE_PROJECTS = {
             "chromium-plain-http",
             "chromium-plain-http-sign-out",
         ],
-        "stub": [
-            "stub",
-            "stub-phone",
-            "stub-layout",
-        ],
+        "stub": FULL_STUB_PROJECTS,
     },
 }
 

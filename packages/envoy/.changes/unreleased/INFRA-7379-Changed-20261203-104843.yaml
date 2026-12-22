@@ -2,7 +2,8 @@ kind: Changed
 body: |-
   Each rule of Go code that a test of the Dispatch server (`cmd/dispatch`, `internal/dispatch`) held
   by parsing the module's Go source is now a `go/analysis` analyzer under `internal/lint/<name>`,
-  and the test is gone, except the `t.Parallel` rule, which `testparallel` holds as before.
+  and the test is gone, except the `t.Parallel` rule, which golangci-lint's `paralleltest` checks
+  in the quality report.
   `cmd/code-rules` runs every analyzer of `lint.Analyzers`; the Bazel test
   `//packages/envoy:code_rules_vet` runs it as `go vet -vettool` over the module for linux, once for
   each build tag set that `bazel/go/go_build_tags.py` prints, and fails on a finding, which

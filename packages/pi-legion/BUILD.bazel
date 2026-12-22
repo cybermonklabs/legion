@@ -160,7 +160,6 @@ _RIG_DATA = _PLUGIN_DATA + [
     # scripts/skill-scenarios/rig.test.ts's judge-omp rows (rig.sh's judge_profiles) and its
     # controller profile row (cmd_profile) copy this repository's Oh My Pi pin.
     "//:.omp-pin",
-    "//docs/site:src/content/docs/legion/concepts.md",
     "//packages/dispatch:e2e_files",
     # rig.sh reads the worker image's ARG OMP_SHA256 for the Oh My Pi it installs.
     "//packages/daemon:docker/worker.Dockerfile",
@@ -305,19 +304,22 @@ served_parsers(
     },
 )
 
-# This checkout's builds the replay tests read, and whose parser bun_test reads (_ROW_PROGRAMS): the
-# tests' Dispatch parser, the same with the document-text glue's undeclared form
-# (replay-write-contracts.test.ts calls the upload handler through it) and the captured-ask tests'
-# oracle in its nodes form, built once by an action Bazel caches (served-parsers.ts) from the
-# declared Go sources of what they import and //:go_work, with @go_module_proxy's modules, and no
-# network. They name no commit (served-checkout.ts REPOSITORY_BUILD), so their bytes change only
-# with the sources they are built from.
+# This checkout's parser and captured-ask oracle in its nodes form, built offline by
+# served-parsers.ts. The action takes Go sources through Dispatch's compile dependencies and
+# module versions from //:go_work and @go_module_proxy. The binaries name no checkout commit
+# (served-checkout.ts REPOSITORY_BUILD).
 repository_parsers(
     name = "repository_parsers",
-    srcs = _PARSER_SRCS + [
-        "//:go_work",
-        "//packages/envoy:pi_legion_parser_go_srcs",
-    ],
+    srcs = _PARSER_SRCS + ["//:go_work"],
+    deps = ["//packages/envoy/cmd/dispatch"],
+)
+
+# captured-asks.test.ts reads the docs package's Go declarations to check glue selection.
+filegroup(
+    name = "repository_parser_docs_sources",
+    testonly = True,
+    srcs = [":repository_parsers"],
+    output_group = "docs_sources",
 )
 
 _ROW_PROGRAMS_ENV = dict(
@@ -429,20 +431,18 @@ bun_test(
     tools = _GO_TOOLS,
 )
 
-# The replay tests, in the sandbox under block-network, in four workers, which cpu:4 reserves as it
-# does for bun_test: each reads the built parser, ask oracle and kept sources of the commit Dispatch
-# served its cases (:served_parsers), and this checkout's parsers and oracle (:repository_parsers),
-# so no row fetches a commit or builds one, and the lane holds no go. Of this checkout's Go it reads
-# the docs package's sources alone, whose ask glue a captured-ask row selects.
+# The replay tests run offline and read the built parsers and oracles from :served_parsers and
+# :repository_parsers. The latter also supplies the docs sources for the glue-selection check;
+# the replay does not need the pmdoc sources that the rest of the rig receives.
 bun_test(
     name = "bun_test_replay",
     srcs = _REPLAY_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = ["--parallel=4"] + _REPLAY_TESTS,
-    data = _RIG_DATA + [
+    data = [label for label in _RIG_DATA if label != "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion"] + [
+        ":repository_parser_docs_sources",
         ":repository_parsers",
         ":served_parsers",
-        "//packages/envoy/internal/dispatch/docs:go_files",
     ],
     deadline = 1800,
     env = {
@@ -656,8 +656,9 @@ harness_test(
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# The guides' layout target reads this package's architecture.
+# The guides' line-break test (//scripts:bun_test_semantic_line_breaks_guides) reads this package's
+# architecture.
 exports_files(
     ["ARCHITECTURE.md"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//scripts:__pkg__"],
 )

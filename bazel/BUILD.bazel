@@ -1,15 +1,20 @@
+load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
-# Shared Bazel label parsing and Git history helpers.
+# Shared Bazel label parsing, tool manifest and Git history helpers.
 exports_files(
     [
         "bazel_patterns.py",
+        "ci-tools-excerpt.sh",
         "edited-migrations-base.sh",
         "fetch-main-history.sh",
     ],
     visibility = ["//visibility:public"],
 )
+
+exports_files(["chromium-runtime.lock.json"])
 
 # Job test-arm64: test-inventory.sh over a scratch checkout and a stand-in Bazel, which it calls
 # once, for one query of every rule with each select() flattened. The wrappers' inner tests (tag
@@ -46,6 +51,35 @@ harness_test(
         "change-base.sh",
         "//bazel/sh:test-lib.sh",
     ],
+)
+
+tool_harness_test(
+    name = "ci_tools_excerpt_test",
+    src = "ci-tools-excerpt.test.sh",
+    data = [
+        "ci-tools-excerpt.sh",
+        "//:.github/ci-tools.yaml",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = ["pyyaml"],
+)
+
+# The selected and excluded names of tree_files in a small source tree.
+tree_files(
+    name = "tree_files_fixture",
+    srcs = glob(["testdata/tree-files/**"]),
+    exclude_name_suffixes = [".skip.keep"],
+    name_suffixes = [
+        ".keep",
+        ".script",
+    ],
+    paths = ["bazel/testdata/tree-files/explicit.skip.keep"],
+)
+
+harness_test(
+    name = "tree_files_test",
+    src = "tree-files.test.sh",
+    data = [":tree_files_fixture"],
 )
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).

@@ -4,15 +4,11 @@
  *  database before every row, so two stacks cannot share one: the pool starts a server per stack
  *  and hands it to that stack's Dispatch servers and psql as `DATABASE_URL`.
  *
- *  - `DISPATCH_E2E_PG_IMAGE` is a `docker run` of the image digest the caller names: a
- *    developer's path on a machine with Docker and no PostgreSQL binaries.
- *  - `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`, which is the `shard`
- *    and `alone` jobs' path and an issue pod's: those two jobs of that workflow run in a
- *    container that carries PostgreSQL 18 with `vector`, where there are Postgres binaries and
- *    no Docker socket, and they name that installation's directory. It is also the path of the
- *    host browser targets (//packages/dispatch:e2e_verified_github and :e2e_multiprocess_witness),
- *    which name the bin/ of the PostgreSQL 18 tree they declare (//bazel/postgres, with pgvector
- *    and pg_textsearch), so their stacks read no image and no Docker.
+ *  - `DISPATCH_E2E_PG_IMAGE` starts the Postgres image the caller names. Use it on a
+ *    machine with Docker but without PostgreSQL binaries.
+ *  - `DISPATCH_E2E_PG_BIN` names the directory containing `initdb` and `pg_ctl`. The sealed
+ *    browser targets use the PostgreSQL 18 tree declared by Bazel, with pgvector and
+ *    pg_textsearch. A local run can instead name the machine's installation.
  *
  *  Both keep the stack's data under the run's own temporary directory, which the pool makes and
  *  removes (`e2e/harness-pool.ts`), and both serve on a unix socket in a directory of the stack's

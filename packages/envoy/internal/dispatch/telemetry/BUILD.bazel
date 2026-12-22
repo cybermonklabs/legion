@@ -26,10 +26,35 @@ go_library(
 #
 # Tests within a part are serial. They reuse one pair of servers and start
 # with fresh databases and streams; tests that use the reader start their own.
+#
+# The stored timeline's case (timeline_stored_test.go) waits out the refresh's 10-second margin at
+# each of its steps, and the volume case (timeline_volume_test.go) fills a store of 7 million rows,
+# on servers of its own sized 2 GiB, and stores every issue's timeline before it reads; each has a
+# named part, the volume case's under the eternal timeout (CONTAINER_PART_TIMEOUTS).
 # keep
 CONTAINER_PARTS = {
+    "telemetry_containers_acceptance_edges_test": [
+        "TestAStackedPrerequisiteIsABlockedByEdge",
+        "TestLegionReaderReadsTheResultsDeploysAndEdgesOfAPublicProjectAlone",
+        "TestTheCheckResultsOfAnIssue",
+        "TestTheDeploysAnnouncedOnAnIssue",
+    ],
     "telemetry_containers_one_record_test": [
         "TestOneRecord",
+    ],
+    "telemetry_containers_prerequisite_edges_test": [
+        "TestAStackedPullRequestIsABlockedByEdgeWithNoLink",
+        "TestLegionReaderReadsTheStackEdgesOfAPublicProjectAlone",
+    ],
+    "telemetry_containers_project_deploys_test": [
+        "TestEveryDeployOfAProjectsRepositories",
+        "TestLegionReaderReadsTheDeploysOfAPublicProjectAlone",
+    ],
+    "telemetry_containers_timeline_refresh_test": [
+        "TestTheStoredTimelineFollowsEachChange",
+    ],
+    "telemetry_containers_timeline_volume_test": [
+        "TestTheTimelineReadsOneIssueInUnderASecond",
     ],
     "telemetry_containers_1_test": [
         "TestGithubUseViewsAnchorWindowOnVisibleHours",
@@ -37,6 +62,7 @@ CONTAINER_PARTS = {
         "TestLegionReaderReadsNoGithubUseRowOfAProjectNotMarkedPublic",
         "TestStoreFixtureResetsTheDatabaseAndStreams",
         "TestTheBusWriterReachesEveryTypedTableThroughBusIn",
+        "TestTheTimelinesFiguresByIssueType",
     ],
     "telemetry_containers_2_test": [
         "TestAPrivateProjectsRowsReachNoViewLegionReaderReads",
@@ -69,8 +95,38 @@ CONTAINER_PARTS = {
         "TestTheSchemaLoginHoldsNoSettingsProfileGrant",
     ],
     "telemetry_containers_7_test": [
-        "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
+        "TestLegionReaderReadsTheTimelineOfAPublicProjectAlone",
+        "TestTheTimelineOfAFarmRunIssue",
+        "TestTheTimelineOfALegionRunIssue",
+        "TestTheTimelineOfStepsAReopenAndAnOpenVisit",
     ],
+    "telemetry_containers_8_test": [
+        "TestAGithubDeliveryInsertReadsOnlyItsPullRequestsCredits",
+        "TestALiveDispatchEventOutranksItsHistoryCopy",
+        "TestAVisibilityChangeOnlyInHistoryGuardsTheReaders",
+        "TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair",
+    ],
+    "telemetry_containers_9_test": [
+        "TestEachVisitNamesItsWorkflowVersion",
+        "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
+        "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
+    ],
+    "telemetry_containers_versions_blockers_test": [
+        "TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone",
+        "TestTheHoursIssuesWaitedOnABlocker",
+        "TestThePromptsCountDeliveriesNotSends",
+        "TestTheReleaseAResumedSessionLoaded",
+        "TestTheSpecAndPlanVersionsOfAnIssue",
+    ],
+}
+
+# The parts that need more than telemetry_test's timeout: the stored timeline's case, which waits
+# out the refresh's margin at each step (274 to 462 s on a dev box), long (900 s); the volume case,
+# eternal (3,600 s).
+# keep
+CONTAINER_PART_TIMEOUTS = {
+    "telemetry_containers_timeline_refresh_test": "long",
+    "telemetry_containers_timeline_volume_test": "eternal",
 }
 
 CONTAINERS = [test for tests in CONTAINER_PARTS.values() for test in tests]
@@ -78,15 +134,25 @@ CONTAINERS = [test for tests in CONTAINER_PARTS.values() for test in tests]
 go_test(
     name = "telemetry_test",
     srcs = [
+        "acceptance_edges_test.go",
         "design_gate_golden_test.go",
+        "dispatch_record_golden_test.go",
         "export_test.go",
         "github_rate_example_test.go",
         "github_rate_test.go",
         "github_use_instant_test.go",
         "github_use_test.go",
+        "prerequisite_edges_test.go",
+        "project_deploys_test.go",
         "store_schema_test.go",
         "store_test.go",
         "telemetry_test.go",
+        "timeline_fixture_test.go",
+        "timeline_stored_test.go",
+        "timeline_test.go",
+        "timeline_volume_test.go",
+        "versions_blockers_test.go",
+        "visit_versions_test.go",
     ],
     # The container cases are the telemetry_containers_*_test parts'.
     args = [
@@ -94,15 +160,21 @@ go_test(
         anchored(CONTAINERS),
     ],  # keep
     # TestTheReferencePageListsEveryColumn reads the page, a top-level document test_files leaves out.
-    # TestTheDesignGateCaseIsWhatTheDaemonsStateLanePublishes reads the daemon's state lane golden.
+    # TestTheDesignGateCaseIsWhatTheDaemonsStateLanePublishes reads the daemon's state lane golden, and
+    # dispatch_record_golden_test.go holds the dispatch-record case to the outbox's events.
     data = [
         "REFERENCE.md",
         "//packages/contracts:fixtures/daemon-api/state-events.json",
+        "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",
+        "//packages/contracts:fixtures/dispatch-events/step-recorded.json",
     ],  # keep
     embed = [":telemetry"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
+        "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
@@ -110,6 +182,7 @@ go_test(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testnatsstream",
+        "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
@@ -136,10 +209,18 @@ filegroup(
 # leg's only test; 1,337 MB in run 50592398535's test-arm64 (9) at 07:04:28Z), a lower bound, since
 # the line lists three processes and its NATS and Redpanda Connect containers were not among them;
 # with a tenth more (INFRA-6469). Bazel would otherwise count a medium test's 100 MB.
+# The volume part's ClickHouse runs on 2 GiB, but on CI run 50703801985's test-arm64 (2) (job
+# 156460792425, https://github.com/cybermonklabs/legion/actions/runs/50703801985), beside two or
+# three other actions (step_daemon_fuzz_test among them), its leg's `ci-leg: machine` lines show its
+# ClickHouse server process at most 1,137 MB (01:16:18Z) and its Redpanda Connect process 200 MB
+# (01:19:05Z): 1,337 MB, with a tenth more 1,471 MB, inside the same reservation.
 # keep
 [
     go_test_part(
         name = name,
+        # A part CONTAINER_PART_TIMEOUTS names takes its timeout from there; every other part gets
+        # None, the test's default.
+        timeout = CONTAINER_PART_TIMEOUTS.get(name),
         of = "telemetry_test",
         args = [
             "-test.run",

@@ -4,6 +4,7 @@ load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build", "dispatch_release_source")
@@ -45,14 +46,15 @@ harness_test(
 
 # Job test-x86_64: the apply test for airlock-mutants.sh's patches (git apply --check of each; no
 # database, model or Lean). Each mutant patch of proxyrules, proxy, policy and requests must apply
-# to the files it mutates.
+# to the files it mutates. Each patch, and each file it mutates, is in its package's all_files:
+# proxyrules' patches mutate airlock.go and lean/Airlock/Model.lean, both of the proxyrules package.
 harness_test(
     name = "airlock_mutants_apply_test",
     src = "airlock-mutants-apply.test.sh",
     data = [
         "//packages/envoy/internal/cipher/policy:all_files",
         "//packages/envoy/internal/cipher/proxy:all_files",
-        "//packages/envoy/internal/cipher/proxyrules:tree",
+        "//packages/envoy/internal/cipher/proxyrules:all_files",
         "//packages/envoy/internal/cipher/requests:all_files",
     ],
     deadline = 900,
@@ -199,6 +201,22 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# A test job's leg that holds it, with that leg's test Docker (requires-docker): dev-postgres.sh
+# against a real server of its pinned image, which it creates allowing 10 prepared transactions and
+# preparing one, reuses as it is, and refuses where a server of the same image allows none. That
+# Docker cannot pull, so the image is the one //bazel/images:ci_pgvector_textsearch loads, which
+# MODULE.bazel pulls at the digest dev-postgres.sh pins; the harness maps that one reference to the
+# loaded tag it reads here and refuses every other.
+tool_harness_test(
+    name = "dev_postgres_runtime_test",
+    src = "dev-postgres.runtime.test.sh",
+    data = [":files"],
+    deadline = 900,
+    env = {"DEV_POSTGRES_RUNTIME_IMAGE_TAG": IMAGE_TAGS["//bazel/images:ci_pgvector_textsearch"]},
+    images = ["//bazel/images:ci_pgvector_textsearch"],
+    tags = ["requires-docker"],
+)
+
 # Job test-x86_64: the credential-isolation test for dev-stack.sh (fakes go/psql/curl/env/python3;
 # no real Postgres or network), one run of the driver.
 harness_test(
@@ -334,7 +352,7 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# The isolation test for telemetry-rig.sh (a stub go; no container and no network).
+# The isolation test for telemetry-rig.sh (a stub bazel; no container and no network).
 harness_test(
     name = "telemetry_rig_test",
     src = "telemetry-rig.test.sh",
@@ -684,43 +702,9 @@ exports_files(
 # of both packages would all skip there, and forced-order.sh fails a package whose every
 # forced-order test skipped. internal/forcedorder's rows, which check the rig's own waits, run once,
 # on the linked server.
-# resources and cpu for the daemon run: on the declared go it compiles its race build from an empty
-# Go cache inside its own action. Its process tree's summed RSS, read once a second in a 4-CPU
-# x86_64 build Job, peaked at 1,083,120 KiB; it reserves a tenth more and two CPUs.
-# keep
-with_tools_test(
-    name = "forced_order_daemon_test",
-    timeout = "long",
-    args = [
-        "packages/envoy/scripts/forced-order.sh",
-        "-C",
-        "packages/daemon",
-        "./internal/testnats/",
-    ],
-    data = [
-        "forced-order.sh",
-        ":forced_order_go_srcs",
-        "//:go_work",
-        "//packages/daemon/internal/testnats:all_files",
-        "//packages/envoy/internal/testnats:all_files",
-    ],
-    deadline = 900,
-    tags = [
-        "cpu:2",
-        "resources:memory:1200",
-        "x86_64",
-    ],
-    test = "//bazel/sh:checkout.sh",
-    tools = [
-        "go",
-        "jq",
-        "source_tree",
-    ],
-)
 
 # The daemon intake's forced-order rows (durable_names_forced_order_test.go and
-# durable_names_reader_close_test.go), in a run of their own, so internal/testnats keeps the daemon
-# run's 10-minute package deadline to itself. Each row opens a database cloned from the package's
+# durable_names_reader_close_test.go). Each row opens a database cloned from the package's
 # migrated template (testpg.ClonePool), which skips where LEGION_TEST_PG_DSN is unset, and
 # forced-order.sh fails a package whose forced-order tests all skipped. The target's postgres
 # service, a server of its own (bazel/postgres/pg_server.sh), gives it LEGION_TEST_PG_DSN, as it
@@ -857,7 +841,6 @@ go_srcs(
     name = "forced_order_go_srcs",
     testonly = True,
     deps = [
-        "//packages/daemon/internal/testnats:testnats_test",
         "//packages/envoy/cmd/listener:listener_test",
         "//packages/envoy/consumernames:consumernames_test",
         "//packages/envoy/internal/bus:bus_test",
@@ -1134,6 +1117,7 @@ sh_binary(
     for build, pin in [
         ("base", "BASE_COMMIT"),
         ("first_rollout", "FIRST_ROLLOUT_COMMIT"),
+        ("include_parent", "INCLUDE_PARENT_COMMIT"),
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
         ("rank_first", "RANK_FIRST_COMMIT"),
         ("retry_rollback", "RETRY_ROLLBACK_COMMIT"),

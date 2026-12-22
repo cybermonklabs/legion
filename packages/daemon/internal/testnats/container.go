@@ -10,7 +10,10 @@
 // it, and those of starts still running then.
 //
 // A target whose tests start a container holds the helper in its data and names its runfiles path
-// in LEGION_TEST_NATS_IMAGE_HELPER; it runs outside the sandbox, which keeps the Docker socket out.
+// in LEGION_TEST_NATS_IMAGE_HELPER. It is a requires-docker test (bazel/sh/defs.bzl): it loads the
+// image of each release it starts (//bazel/images) and names the loaded tag in
+// LEGION_TEST_NATS_IMAGE_<release, dots as underscores>, which the helper starts instead of the
+// digest, so it runs in the sandbox.
 
 package testnats
 

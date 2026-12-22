@@ -264,7 +264,7 @@ def wrapper_contract_tests():
         _require(str(public["srcs"][0]).endswith("//bazel/sh:deadline.sh"), name + " lost its outer deadline")
         _require(public["args"][0] == deadline, name + " lost its outer deadline")
         _require("deadline:" + deadline in public["tags"], name + " has the wrong deadline tag")
-        _require(not [arg for arg in public["args"] if arg.startswith("-test.timeout")], name + " passes its inner a Go timeout of its own, which overrides what is left of the deadline as deadline.sh and wrapper.sh give it in TEST_TIMEOUT, got %r" % (public["args"],))
+        _require(not [arg for arg in public["args"] if arg.startswith("-test.timeout")], name + " passes its inner a Go timeout of its own, which overrides what is left of deadline.sh's budget as deadline.sh and wrapper.sh give it in TEST_TIMEOUT, got %r" % (public["args"],))
         _require(list(public["args"][-len(inner["args"]):]) == list(inner["args"]), name + " must pass its inner its own args last, got %r" % (public["args"],))
         _require(inner["args"][0] == "-test.paniconexit0", name + " inner must take -test.paniconexit0 first, as go test passes it, got %r" % (inner["args"],))
         _require(public["env"].get("WRAPPER_USER_ENV") == "kept", name + " lost the user's env")
@@ -364,9 +364,11 @@ _OTHER_IMAGE = "//bazel/images:ci_nats_2_10"
 def docker_contract():
     """requires-docker (bazel/sh/defs.bzl): a Go test that starts containers names its images and
     runs under with-tools.sh, which loads them; it stays in the sandbox and cacheable; a part starts
-    its base's images, or none with images = []; and docker_refusal refuses each declaration the
-    macros fail on. manual: a machine with no Docker fails the two that load an image, with nothing
-    wrong; CI's selection keeps manual tests, so a test leg runs them."""
+    its base's images, or none with images = []; a service owner, and a shared part of one, loads
+    them after svcinit has started its servers and runs in the runner's network namespace, not
+    under block-network; and docker_refusal refuses each declaration the macros fail on. manual: a
+    machine with no Docker fails the ones that load an image, with nothing wrong; CI's selection
+    keeps manual tests, so a test leg runs them."""
     go_test(
         name = "docker_test",
         srcs = ["pipeline_test.go"],
@@ -413,22 +415,77 @@ def docker_contract():
     _require("LEGION_TEST_IMAGES" not in (no_images.get("env") or {}), "docker_no_images_part_test loads its base's images")
     _require(not [variable for variable in DOCKER_ENV if variable in no_images["env_inherit"]], "docker_no_images_part_test inherits the test Docker's settings, got %r" % (no_images["env_inherit"],))
 
-    for what, tags, images, services, env, refused in [
-        ("a requires-docker test", [REQUIRES_DOCKER], [_DOCKER_IMAGE], [], {}, ""),
-        ("images without requires-docker", [], [_DOCKER_IMAGE], [], {}, "requires-docker and images go together"),
-        ("requires-docker without images", [REQUIRES_DOCKER], [], [], {}, "requires-docker and images go together"),
-        ("requires-docker beside block-network", [REQUIRES_DOCKER, "block-network"], [_DOCKER_IMAGE], [], {}, "takes none of block-network"),
-        ("requires-docker beside local", [REQUIRES_DOCKER, "local"], [_DOCKER_IMAGE], [], {}, "takes none of local"),
-        ("requires-docker beside no-sandbox", [REQUIRES_DOCKER, "no-sandbox"], [_DOCKER_IMAGE], [], {}, "takes none of no-sandbox"),
-        ("a service owner with images", [REQUIRES_DOCKER], [_DOCKER_IMAGE], ["postgres"], {}, "a service owner runs under block-network"),
-        ("an image that is no loader of the tag table", [REQUIRES_DOCKER], ["//i:a"], [], {}, "is no loader of bazel/images/tags.bzl"),
-        ("a service owner tagged requires-docker", [REQUIRES_DOCKER], [], ["postgres"], {}, "a service owner runs under block-network"),
-        ("a service owner", [], [], ["postgres"], {}, ""),
-        ("an env tag of a loader its images name", [REQUIRES_DOCKER], [_DOCKER_IMAGE], [], {"T": IMAGE_TAGS[_DOCKER_IMAGE]}, ""),
-        ("an env tag of a loader its images do not name", [REQUIRES_DOCKER], [_DOCKER_IMAGE], [], {"T": IMAGE_TAGS[_OTHER_IMAGE]}, "images do not name //bazel/images:ci_nats_2_10"),
-        ("an env tag no loader loads", [REQUIRES_DOCKER], [_DOCKER_IMAGE], [], {"T": "ghcr.io/cybermonklabs/legion/ci:postgres-3950ad7c"}, ""),
+    # A service owner that starts containers (_service_go_test), and a shared part of a service
+    # owner that names images (_shared_part): both run TestServicesDocker, which reads the loaded
+    # image and the target's Postgres.
+    docker_env = {
+        "WRAPPER_USER_ENV": "kept",
+        "WRAPPER_DOCKER_IMAGE": IMAGE_TAGS[_DOCKER_IMAGE],
+    }
+    go_test(
+        name = "docker_service_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestServicesDocker$$"],
+        deadline = 65,
+        env = docker_env,
+        images = [_DOCKER_IMAGE],
+        services = ["postgres"],
+        tags = [
+            "manual",
+            REQUIRES_DOCKER,
+        ],
+    )
+    go_test(
+        name = "docker_shared_service_base_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestNoTools$$"],
+        deadline = 65,
+        env = {"WRAPPER_USER_ENV": "kept"},
+        services = ["postgres"],
+        shared_inner = True,
+    )
+    go_test_part(
+        name = "docker_shared_service_part_test",
+        of = "docker_shared_service_base_test",
+        args = ["-test.run", "^TestServicesDocker$$"],
+        env = docker_env,
+        images = [_DOCKER_IMAGE],
+        shared = True,
+        tags = [
+            "manual",
+            REQUIRES_DOCKER,
+        ],
+    )
+    for name in ["docker_service_test", "docker_shared_service_part_test"]:
+        public = native.existing_rule(name)
+        service = native.existing_rule(name + "_service")
+        run = native.existing_rule(name + "_run")
+        tags = public["tags"]
+        _require(public["kind"] == "timed_service_test", "%s is no service owner under its deadline, got %s" % (name, public["kind"]))
+        _require(REQUIRES_DOCKER in tags and "requires-network" in tags, "%s does not run in the runner's network namespace, where Docker answers, got %r" % (name, tags))
+        _require(not [tag for tag in tags if tag in ["external", "block-network", "no-sandbox", "local"]], "%s is external, leaves the sandbox or takes a network namespace of its own, got %r" % (name, tags))
+        _require([tag for tag in tags if tag.startswith(IMAGE_TAG)] == [IMAGE_TAG + str(Label(_DOCKER_IMAGE))], "%s names its images in no image= tag a part can read, got %r" % (name, tags))
+        env = dict(service["env"] or {}, **(run.get("env") or {}))
+        _require(env.get("LEGION_TEST_IMAGES") in ["$(rlocationpath %s)" % label for label in [_DOCKER_IMAGE, str(Label(_DOCKER_IMAGE))]], "%s does not load its image, got %r" % (name, env))
+        _require(env.get("TESTCONTAINERS_RYUK_DISABLED") == "true", name + " starts Testcontainers' reaper, an image no target loads")
+        _require("LEGION_TEST_PG_DSN" in env, name + " lost its Postgres service's URL")
+        _require([variable for variable in DOCKER_ENV if variable in service["env_inherit"]] == DOCKER_ENV, "%s does not inherit the test Docker's settings, got %r" % (name, service["env_inherit"]))
+        for held in [_DOCKER_IMAGE, "//bazel/tools:test-docker.sh", "//bazel/tools:with-tools.sh"]:
+            _require(any([str(label).endswith(held) for label in service["data"]]), "%s does not hold %s in data" % (name, held))
+
+    for what, tags, images, env, refused in [
+        ("a requires-docker test", [REQUIRES_DOCKER], [_DOCKER_IMAGE], {}, ""),
+        ("images without requires-docker", [], [_DOCKER_IMAGE], {}, "requires-docker and images go together"),
+        ("requires-docker without images", [REQUIRES_DOCKER], [], {}, "requires-docker and images go together"),
+        ("requires-docker beside block-network", [REQUIRES_DOCKER, "block-network"], [_DOCKER_IMAGE], {}, "takes none of block-network"),
+        ("requires-docker beside local", [REQUIRES_DOCKER, "local"], [_DOCKER_IMAGE], {}, "takes none of local"),
+        ("requires-docker beside no-sandbox", [REQUIRES_DOCKER, "no-sandbox"], [_DOCKER_IMAGE], {}, "takes none of no-sandbox"),
+        ("an image that is no loader of the tag table", [REQUIRES_DOCKER], ["//i:a"], {}, "is no loader of bazel/images/tags.bzl"),
+        ("an env tag of a loader its images name", [REQUIRES_DOCKER], [_DOCKER_IMAGE], {"T": IMAGE_TAGS[_DOCKER_IMAGE]}, ""),
+        ("an env tag of a loader its images do not name", [REQUIRES_DOCKER], [_DOCKER_IMAGE], {"T": IMAGE_TAGS[_OTHER_IMAGE]}, "images do not name //bazel/images:ci_nats_2_10"),
+        ("an env tag no loader loads", [REQUIRES_DOCKER], [_DOCKER_IMAGE], {"T": "ghcr.io/cybermonklabs/legion/ci:postgres-3950ad7c"}, ""),
     ]:
-        reason = docker_refusal(tags, images, services, env)
+        reason = docker_refusal(tags, images, env)
         _require(refused in reason if refused else reason == "", "%s: docker_refusal says %r, want %s" % (what, reason, repr(refused) if refused else "no refusal"))
 
 def shared_contract():

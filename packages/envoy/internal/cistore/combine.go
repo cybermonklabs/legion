@@ -20,11 +20,13 @@ type keyCombiner struct {
 // the write that carried it, or that it now writes the next batch itself. The channel receives at
 // most one message, so a send never blocks. status is the context of the commit status the
 // mutation records (recordStatus), and empty for a check run's or a check suite's: at the record's
-// bounds a status gives way (write).
+// bounds a status gives way (write). heldOnly is a held write's (Store.RecordHeld, updateHeld),
+// which a write applies to a record it read and to no new one (batch.apply).
 type pendingMutation struct {
-	mutate func(*State) bool
-	status string
-	done   chan combineOutcome
+	mutate   func(*State) bool
+	status   string
+	heldOnly bool
+	done     chan combineOutcome
 }
 
 type combineOutcome struct {
@@ -60,10 +62,17 @@ type combineOutcome struct {
 // status is the context of the commit status mutate records, and empty for a check run or a check
 // suite (pendingMutation).
 func (s *Store) update(ctx context.Context, owner, repo, number, sha, status string, mutate func(*State) bool) (changed bool, err error) {
+	return s.updateWith(ctx, owner, repo, number, sha, &pendingMutation{mutate: mutate, status: status, done: make(chan combineOutcome, 1)})
+}
+
+func (s *Store) updateHeld(ctx context.Context, owner, repo, number, sha string, mutate func(*State) bool) (changed bool, err error) {
+	return s.updateWith(ctx, owner, repo, number, sha, &pendingMutation{mutate: mutate, heldOnly: true, done: make(chan combineOutcome, 1)})
+}
+
+func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string, own *pendingMutation) (changed bool, err error) {
 	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	key := Key(owner, repo, number, sha)
-	own := &pendingMutation{mutate: mutate, status: status, done: make(chan combineOutcome, 1)}
 	s.combineMu.Lock()
 	c := s.combiners[key]
 	writer := c == nil
@@ -199,17 +208,24 @@ type batch struct {
 }
 
 // apply applies the batch's mutations to st in arrival order, a commit status's only when
-// statuses is set, and reports whether any of them changed st. Each apply answers for every
-// caller afresh, since a retry applies the batch to a record it has read again, and a write at a
-// bound applies it again without its statuses (write), so what the apply whose record was written
-// left is what each caller is told; a status left out changed nothing.
-func (b *batch) apply(st *State, statuses bool) bool {
+// statuses is set and a held write's only when stored says the write read a record, and reports
+// whether any of them changed st. Each apply answers for every caller afresh, since a retry
+// applies the batch to a record it has read again, and a write at a bound applies it again
+// without its statuses (write), so what the apply whose record was written left is what each
+// caller is told; a status left out changed nothing, and neither does a held write that found no
+// record, which is the whole of its rule: the record of a commit the bucket no longer holds is
+// never made again (updateHeld).
+func (b *batch) apply(st *State, statuses, stored bool) bool {
 	changed := false
 	for i, pending := range b.pending {
-		b.changed[i] = (statuses || pending.status == "") && pending.mutate(st)
+		b.changed[i] = (statuses || pending.status == "") && (stored || !pending.heldOnly) && pending.mutate(st)
 		changed = changed || b.changed[i]
 	}
 	return changed
+}
+
+func (b *batch) hasHeldOnlyMutation() bool {
+	return slices.ContainsFunc(b.pending, func(pending *pendingMutation) bool { return pending.heldOnly })
 }
 
 // statuses returns the contexts of the commit statuses that changed the record at the batch's

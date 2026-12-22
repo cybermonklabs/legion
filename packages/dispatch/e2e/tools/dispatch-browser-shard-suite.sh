@@ -323,18 +323,13 @@ export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$report/blob-report"
 export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-$leg.zip"
 # Where e2e/shard-reporter.ts writes this leg's two row lists, <leg>.selection.jsonl and
-# <leg>.ran.jsonl (DISPATCH_E2E_LEG_NAME): the rows/ directory the upload carries beside the blob
-# report, as it carries the row count written below. The merge job's reading one holds the legs'
-# lists against each other (packages/dispatch/e2e/tools/leg-rows.ts), which is what sees a row of
-# the selection that no leg ran or that two ran; the row count cannot, since it counts only what
-# the legs ran.
+# <leg>.ran.jsonl. e2e/tools/dispatch-browser-target-rows.ts compares the lists to detect
+# rows that no leg ran or that two legs ran. A count of the rows the legs ran misses both.
 export DISPATCH_E2E_LEG_ROWS_DIR="$report/rows"
 export DISPATCH_E2E_LEG_NAME="$leg"
-# The full lane's projects, named rather than left to the config. This one assignment names all
-# of them, the stub ones among them, and is the one list of them: e2e/__tests__/full-lane.test.ts
-# reads it and holds the groups to the files its projects select. A group runs the part of the
-# lane that is its stack's: the `stub*` projects for a stub group, the others for a real-stack
-# group (taken below). `stub-layout` holds the layout rows and caps them at one worker
+# The full lane's projects. e2e/population.test.ts reads this list to check the population index.
+# The `stub*` projects run in stub groups; the others run in real-stack groups.
+# `stub-layout` holds the layout rows and caps them at one worker
 # (`workers: 1` in the config): four layout rows at once on four workers read past the time a
 # layout reading is given (`layoutRowTimeoutMs`, packages/dispatch/e2e/layout-check.ts).
 projects="--project=chromium --project=iphone --project=webkit --project=webkit-iphone
@@ -471,8 +466,7 @@ fi
 # `junit` beside them where Bazel names the target's test.xml (XML_OUTPUT_FILE), for the same
 # reason: the configuration's junit reporter never loads under this command line. Its options are
 # Playwright's environment variables for the junit reporter (lib/runner/index.js of 1.64.1):
-# the file, each case's project in its name, and each failed try before the last. The daily
-# flaky-test reading (tools/bazelci/results) reads the target's cases from that file.
+# the file, each case's project in its name, and each failed try before the last.
 #
 # Keep the browser in its own session so a signal to this wrapper can stop its whole
 # process tree. The FIFO keeps tee's status separate without losing the suite's status.

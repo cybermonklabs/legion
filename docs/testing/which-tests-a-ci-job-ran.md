@@ -7,6 +7,9 @@ Each `testResult` event names the target, run, shard and attempt; `cachedLocally
 The job log prints output for failed tests.
 For a local run, Bazel's `test.log` and `test.xml` are under the target's testlogs directory reported by `bazel info bazel-testlogs`.
 
+Declared test data affect Bazel's cache key. When a test needs only a few rows of `.github/ci-tools.yaml`, it can declare a `ci_tools_excerpt` (`bazel/ci_tools_excerpt.bzl`) instead of the whole file.
+Changing an unrelated row can still make bazel-diff select the test, but Bazel can reuse its result if the excerpt and other inputs are unchanged.
+
 To rerun particular tests on a GitHub runner, dispatch the workflow with space-separated Bazel labels:
 
 ```sh

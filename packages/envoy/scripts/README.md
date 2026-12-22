@@ -1106,7 +1106,6 @@ and created again, a JetStream API request held while its server shuts down, rel
 ```bash
 packages/envoy/scripts/forced-order.sh ./internal/testnats/hooktest/
 packages/envoy/scripts/forced-order.sh -server 2.10.29 ./internal/testnats/hooktest/
-packages/envoy/scripts/forced-order.sh -C packages/daemon ./internal/testnats/
 packages/envoy/scripts/forced-order.sh -drop write.preIO ./internal/testnats/hooktest/
 packages/envoy/scripts/forced-order.sh -timeout 25m ./internal/bus/
 ```
@@ -1177,8 +1176,8 @@ candidate's group but the candidate's, so the candidate answers its info with no
 deletes the candidate only once its votes are released and it is led: no member answers a
 delete of a consumer whose group has no leader.
 The v2.10.29 target runs hooktest and `./consumernames/` alone: the session consumers and the listener refuse 2.10.29, which also has no `dedupe.reset`, so their rows would all skip there and leave a package whose every forced-order test skipped.
-`forced_order_daemon_test` and `forced_order_intake_test`, in the `test-x86_64` legs, run the script with `-C packages/daemon` and no `-server`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
-`forced_order_daemon_test` runs `./internal/testnats/`, and `forced_order_intake_test` runs `./internal/intake/`, whose four rows (`durable_names_forced_order_test.go` and `durable_names_reader_close_test.go`) each clone a database and need `LEGION_TEST_PG_DSN`, which the target's own Postgres service gives them.
+`forced_order_intake_test`, in the `test-x86_64` legs, runs the script with `-C packages/daemon` and no `-server`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
+It runs `./internal/intake/`, whose four rows (`durable_names_forced_order_test.go` and `durable_names_reader_close_test.go`) each clone a database and need `LEGION_TEST_PG_DSN`, which the target's own Postgres service gives them.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
 Every forced-order target runs go test under a 10-minute timeout (its `GO_TEST_TIMEOUT`, or the script's default) and has a `deadline` of 900 seconds, which bounds the whole target, compilation and listing included.
 
@@ -2089,6 +2088,10 @@ The copy stays in the Job.
 `corpus-copy.sh` restores the nightly evaluation export only in that Job as the evaluation account.
 For its own tests, it can also restore a local directory that holds a dump of a seeded database.
 It prints the restored database's `DATABASE_URL`.
+It restores each table that `corpus-copy-tables.txt` lists.
+A table marked `optional` there is restored where the night holds its file, and a night without that file is still whole.
+`artifact_version_forms` is optional, so a restore from an export without it writes each document version with no form row, which reads as a whole version that records no schema version.
+This release writes whole versions only, so such a restore reads each version's text as written; a delta row restored without its form row would read as a file and lose its text.
 
 Run `search-smoke.sh` inside the same Job with `--no-snippets`.
 For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.
@@ -2157,9 +2160,17 @@ where no model can be called, and production's embedder does not answer a develo
   projects, how many items of each kind, and when they were read.
 - `load` migrates the empty database by starting the server once, writes the slice into it with
   production's keys, ids, block ids and read times, each block's text cut by its byte range of the
-  markdown's UTF-8, and then starts the server again and reads each item back through it. It also
-  takes the loaded documents out of the server's re-index queues and records each as indexed and
-  stated at its version: the server's block and references passes would otherwise cut each
+  markdown's UTF-8, and then starts the server again and reads each item back through it. The
+  slice goes in in one transaction, from the plan `card_questions.py load-plan` writes, a
+  statement or a document version a line. Where the database the binary migrated has the version
+  accessor (its function `artifact_version_text`), the binary's own `envoy-dispatch
+  load-card-corpus` writes the plan, each version through the accessor's writer (`versions.Insert`),
+  with a form row holding the schema version its text needs; a binary with no such command is
+  UNKNOWN there. Where it has none, as a database a build from before the accessor migrated has
+  none, `card_questions.py plan-sql` writes the plan as SQL with each version a whole row, the one
+  form such a build stores, so the harness still loads a corpus for such a build. It also takes the
+  loaded documents out of the server's re-index queues and records each as indexed and stated at
+  its version: the server's block and references passes would otherwise cut each
   document again from a tree the slice does not hold, give its unnamed blocks new ids and write
   production's as deleted. Each block's stored text is checked against the database's own rows
   once the server has run, not read back through it: the card reads those rows, no route serves
@@ -2216,9 +2227,10 @@ fact asked and link the item that holds it, which must grade `answers`.
 `grading-key.tsv` beside it joins the ids back and is never shown to the grader. `score`
 reads a grades file of `id<TAB>grade` lines and prints the useful rate overall and by kind; it is
 UNKNOWN (exit 2) when a control has the wrong grade or an answer has none, and a new reader grades
-again. `card-questions.test.sh` checks the bar, each UNKNOWN, the reads, the loader's SQL and the
-controls over stand-ins, its run record and steps line as a real server logged them
-(`fixtures/card-questions/server-log.txt`); CI runs it as `//packages/envoy/scripts:card_questions_test`.
+again. `card-questions.test.sh` checks the bar, each UNKNOWN, the reads, the loader's plan, each
+branch of `load` and the controls over stand-ins, its run record and steps line as a real server
+logged them (`fixtures/card-questions/server-log.txt`); CI runs it as
+`//packages/envoy/scripts:card_questions_test`.
 
 ### The grading rule
 
@@ -2412,6 +2424,35 @@ A target that prepares a build reads the checkout: the runner resolves the decla
 runfile to the checkout and verifies that it is the git root, so such a target runs outside the
 sandbox and is external. A copied runfile without a checkout is an error, not a substitute for that
 history.
+
+## capture-stored-formats.sh
+
+Captures the `artifact_versions` rows that one Dispatch release stores, for the stored-format
+fixtures of `internal/dispatch/api/testdata/stored-formats/` (its `README.md` names each fixture's
+release, commit and command), which `TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase` reads.
+It builds the release's server alone from `git archive <tag>`, with the tag's own `go.mod` and
+`GOTOOLCHAIN=auto`, boots it on the empty database `CAPTURE_DATABASE_URL` names, signs in as that
+release's own local harness does, and drives it with `curl`: a project, an issue, a document, its
+replacement and a named version. Once the server has stopped it writes
+`select to_jsonb(v) - 'search' from artifact_versions v order by number` to `<out-dir>/rows.jsonl`.
+
+If another socket takes the server's port before it binds, the script starts it again on another
+port on the same database, up to five starts in all.
+Before sign-in or writes, readiness requires `GET /api/v1/projects` to reject a different bearer
+with 401 and accept the capture's fresh `DISPATCH_AGENT_TOKEN` with 200.
+The probes give `curl` their bearer headers on standard input, not in process arguments.
+An unauthenticated `/healthz` 200 alone cannot pass this check.
+Each start has a 600-second readiness deadline.
+Only an address-in-use bind error permits another start.
+
+```bash
+CAPTURE_DATABASE_URL='postgres://<user>@127.0.0.1:5432/<empty database>?sslmode=disable' \
+  packages/envoy/scripts/capture-stored-formats.sh legion-envoy-v<version> <out-dir>
+```
+
+It needs `git`, `tar`, `go`, `curl`, `jq` and `psql`, and a clone that holds the tag. A capture of
+every release builds sixteen servers, which is heavy work: run it in a Kubernetes Job, not on a
+machine that runs other work.
 
 ## build-released-scalar-client.sh
 

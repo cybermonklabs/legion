@@ -7,6 +7,10 @@
     {
       "file": "next-event.patch",
       "sha256": "c1e3f6e9f020b011295592d28b6b271bc65e85e4b001b35eccbe79d619567098"
+    },
+    {
+      "file": "sched-attr.patch",
+      "sha256": "d4a51e5f8e2083692a2c76402982b6cb82b15b9935e248f74557265ae239cdf2"
     }
   ]
 }

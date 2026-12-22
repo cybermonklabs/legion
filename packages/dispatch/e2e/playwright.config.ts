@@ -531,6 +531,8 @@ export default defineConfig({
           ] as const,
         ]
       : []),
+    // The sealed browser runner sets this so the alone and bus targets write a blob report.
+    ...(process.env.PLAYWRIGHT_BLOB_OUTPUT_NAME ? [["blob"] as const] : []),
     // Bazel names the JUnit report test.xml. Include the project name and retry outcomes.
     ...(process.env.XML_OUTPUT_FILE
       ? [

@@ -1,5 +1,5 @@
 {
-  "repo": "cybermonklabs/legion",
+  "repo": "acme/widgets",
   "ruleset": {
     "id": 12331919,
     "bypass_actors": [],
@@ -11,6 +11,10 @@
             {
               "context": "ci",
               "integration_id": 15368
+            },
+            {
+              "context": "Dispatch verification",
+              "integration_id": 5341305
             }
           ],
           "strict_required_status_checks_policy": false
@@ -25,6 +29,7 @@
           "allowed_merge_methods": [
             "squash"
           ],
+          "require_code_owner_review": true,
           "required_approving_review_count": 1
         }
       }
@@ -46,6 +51,10 @@
           {
             "context": "ci",
             "integration_id": 15368
+          },
+          {
+            "context": "Dispatch verification",
+            "integration_id": 5341305
           }
         ]
       }

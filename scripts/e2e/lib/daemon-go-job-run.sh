@@ -65,6 +65,36 @@ daemon_go_nats_server() {
   printf '%s\n' "$said"
 }
 
+# daemon_go_postgres <config> <key> <dsn>: holds the database at <dsn> to the settings the config's
+# <key> lists: postgres_settings from .github/scripts/postgres-service-settings.sh --command,
+# or postgres_pg_stat_settings, which adds the options of //bazel/postgres:server_pg_stat.
+# Each `show` must print the expected value, and the role must be a superuser. The runner records
+# the settings and locale in run.json. An empty list is refused: it would pass any server.
+# It prints one line of what it read, or an error naming each value that differs and returns 1.
+daemon_go_postgres() {
+  local config=$1 key=$2 dsn=$3 setting shown identity rolsuper datcollate datctype datlocprovider problems='' i
+  local -a settings=() shows=() values=()
+  mapfile -t settings < <(jq -r --arg key "$key" '.[$key] // [] | .[]' "$config")
+  [ "${#settings[@]}" -gt 0 ] || { echo "invalid PostgreSQL settings: the configuration names no PostgreSQL settings in $key to hold the server to" >&2; return 1; }
+  for setting in "${settings[@]}"; do shows+=(-c "show ${setting%%=*}"); done
+  shown=$(psql "$dsn" -XAtq -v ON_ERROR_STOP=1 "${shows[@]}") || { echo "invalid PostgreSQL settings: the server at $dsn did not answer them" >&2; return 1; }
+  mapfile -t values <<<"$shown"
+  identity=$(psql "$dsn" -XAtq -v ON_ERROR_STOP=1 \
+    -c 'select rolsuper, datcollate, datctype, datlocprovider from pg_roles, pg_database where rolname = current_user and datname = current_database()') ||
+    { echo "invalid PostgreSQL settings: the server at $dsn did not say who it serves" >&2; return 1; }
+  IFS='|' read -r rolsuper datcollate datctype datlocprovider <<<"$identity"
+  [ "$rolsuper" = t ] || problems+=" rolsuper=$rolsuper, not t;"
+  server=$(jq -cn --arg rolsuper "$rolsuper" --arg datcollate "$datcollate" --arg datctype "$datctype" --arg datlocprovider "$datlocprovider" \
+    '{rolsuper: ($rolsuper == "t"), settings: {}, datcollate: $datcollate, datctype: $datctype, datlocprovider: $datlocprovider}')
+  for i in "${!settings[@]}"; do
+    setting=${settings[$i]}
+    [ "${values[$i]-}" = "${setting#*=}" ] || problems+=" ${setting%%=*}=${values[$i]-}, not ${setting#*=};"
+    server=$(jq -c --arg name "${setting%%=*}" --arg value "${values[$i]-}" '.settings[$name] = $value' <<<"$server")
+  done
+  [ "${#problems}" -eq 0 ] || { echo "invalid PostgreSQL settings at $dsn:${problems%;}" >&2; return 1; }
+  printf 'PostgreSQL at %s: rolsuper=%s %s datcollate=%s datctype=%s datlocprovider=%s\n' "${dsn##*@}" "$rolsuper" "${settings[*]}" "$datcollate" "$datctype" "$datlocprovider"
+}
+
 daemon_go_module_downloads() {
   [ -d "$1" ] || return 0
   # Go writes lock files and checksums even when it uses only the tar's files.
@@ -73,18 +103,19 @@ daemon_go_module_downloads() {
 }
 
 daemon_go_main() {
-  local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages tests status name result where row port nats_pid=''
+  local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages tests status name result where row port nats_pid='' server postgresql
   local -a verdict_rows=() step_codes=()
   # shellcheck disable=SC1091
   source "$(dirname "$0")/report-port.sh"
-  mkdir -p "$out/artifacts" "$scratch/testpg" "$scratch/bin" "$scratch/nats"
+  mkdir -p "$out/artifacts" "$scratch/bin" "$scratch/nats"
   local download_cache=${GOMODCACHE:-$scratch/gomod}/cache/download
   local cache_baseline=$scratch/module-downloads-before
   daemon_go_module_downloads "$download_cache" > "$cache_baseline" || cache_baseline=''
-  export LEGION_TESTPG_DIR="$scratch/testpg"
-  export LEGION_TEST_PG_DSN='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable'
-  export DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN"
-  export BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN"
+  # The postgres and postgres-pg-stat sidecars in daemon-go-job.yaml listen on distinct ports.
+  local dsn='postgres://postgres:ci@localhost:5432/postgres?sslmode=disable'
+  local pg_stat_dsn='postgres://postgres:ci@localhost:5433/postgres?sslmode=disable'
+  export DISPATCH_TEST_DATABASE_URL="$dsn" BROKER_TEST_DATABASE_URL="$dsn" LEGION_TEST_PG_DSN="$dsn" LEGION_E2E_PG_DSN="$dsn"
+  export DISPATCH_PG_STAT_DATABASE_URL="$pg_stat_dsn"
   export LEGION_GO_JOB_ARTIFACTS="$out/artifacts"
   # The leak guard's push tests record with LEGION_PREPUSH_STRACE: the install-strace build that the
   # client copied into the Job's input. It is set only once the copy has the digest the client read
@@ -100,33 +131,10 @@ daemon_go_main() {
     chmod 0555 "$scratch/bin/prepush-strace"
     export LEGION_PREPUSH_STRACE="$scratch/bin/prepush-strace"
   fi
-  legion-testpg ensure
-  local pg_bin pg_user rolsuper max_connections max_prepared_transactions
-  pg_bin=$(pg_config --bindir)
-  pg_user=$(id -un)
-  psql -Xq -v ON_ERROR_STOP=1 -h "$LEGION_TESTPG_DIR/sockets" -p 5433 -U "$pg_user" -d postgres \
-    -c 'ALTER ROLE legion_test SUPERUSER'
-  # CI's servers hold no vector in template1, so the Dispatch migration that creates it runs as the
-  # test login, which then owns it, and the store's vector tests read that owner. legion-testpg puts
-  # vector in template1 as the cluster's superuser, so this server drops that copy to match CI's.
-  psql -Xq -v ON_ERROR_STOP=1 -h "$LEGION_TESTPG_DIR/sockets" -p 5433 -U "$pg_user" -d template1 \
-    -c 'DROP EXTENSION vector'
-  legion-testpg stop
-  # Every setting of CI's Postgres services (.github/scripts/postgres-service-settings.sh --command),
-  # and the preload of CI's pg_stat server (bazel/postgres:server_pg_stat), whose tests, such as the
-  # Dispatch priorities read's bounds, the Job runs on this one server. lib/daemon-go-job.test.ts
-  # holds these options to both.
-  "$pg_bin/pg_ctl" --pgdata "$LEGION_TESTPG_DIR/data" --log "$LEGION_TESTPG_DIR/server.log" --wait --timeout 120 \
-    --options "-p 5433 -k $LEGION_TESTPG_DIR/sockets -c listen_addresses=127.0.0.1 -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1255 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off -c shared_buffers=256MB -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0" start
-  rolsuper=$(psql "$LEGION_TEST_PG_DSN" -XAtq -v ON_ERROR_STOP=1 -c 'select rolsuper from pg_roles where rolname = current_user')
-  max_connections=$(psql "$LEGION_TEST_PG_DSN" -XAtq -v ON_ERROR_STOP=1 -c 'show max_connections')
-  max_prepared_transactions=$(psql "$LEGION_TEST_PG_DSN" -XAtq -v ON_ERROR_STOP=1 -c 'show max_prepared_transactions')
-  [[ $rolsuper = t && $max_connections =~ ^[0-9]+$ && $max_prepared_transactions =~ ^[0-9]+$ ]] &&
-    [ "$max_connections" -ge 1255 ] && [ "$max_prepared_transactions" -ge 10 ] || {
-      echo "invalid PostgreSQL settings: rolsuper=$rolsuper max_connections=$max_connections max_prepared_transactions=$max_prepared_transactions" >&2
-      return 3
-    }
-  printf 'PostgreSQL: rolsuper=%s max_connections=%s max_prepared_transactions=%s\n' "$rolsuper" "$max_connections" "$max_prepared_transactions"
+  daemon_go_postgres "$config" postgres_settings "$dsn" || return 3
+  postgresql=$(jq -c '{postgres: .}' <<<"$server")
+  daemon_go_postgres "$config" postgres_pg_stat_settings "$pg_stat_dsn" || return 3
+  postgresql=$(jq -c --argjson server "$server" '.postgres_pg_stat = $server' <<<"$postgresql")
   if ! command -v cc >/dev/null; then
     if [ "$(jq -r '.race' "$config")" = true ]; then echo 'no cc for --race' >&2; else echo 'no cc for cgo' >&2; fi
     return 3
@@ -163,12 +171,19 @@ daemon_go_main() {
     module=$(go -C "$dir" mod edit -json | jq -er '.Module.Path')
     names=$(jq -c '.tests' <<<"$step")
     local pattern
-    local -a race=()
+    local -a race=() database=()
     pattern=$(IFS='|'; echo "${tests[*]}")
     [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
+    # A step the client put on the pg_stat server reads it as CI's targets there do: storetest
+    # opens the server DISPATCH_TEST_DATABASE_URL_FROM names.
+    case $(jq -r '.database // "postgres"' <<<"$step") in
+      postgres) ;;
+      pg_stat) database=(DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL) ;;
+      *) echo "step $n names a database the Job does not run: $(jq -c '.database' <<<"$step")" >&2; return 3 ;;
+    esac
     # A test can print a framing byte itself; the shared process identity remains trusted.
     set +e
-    env -u OUTPUT -u INPUT go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
+    env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM "${database[@]}" go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
     local -a statuses=("${PIPESTATUS[@]}")
     set -e
     [ "${statuses[1]}" -eq 0 ] || { echo "step $n: could not write its log" >&2; return 3; }
@@ -185,11 +200,9 @@ daemon_go_main() {
   [ -z "$nats_pid" ] || kill "$nats_pid" 2>/dev/null || true
   local status_json
   status_json=$(printf '%s\n' "${step_codes[@]}" | jq -s '.')
-  jq --arg job "${JOB_NAME:-}" --argjson connections "$max_connections" --argjson prepared "$max_prepared_transactions" \
-    --argjson statuses "$status_json" '
+  jq --arg job "${JOB_NAME:-}" --argjson postgresql "$postgresql" --argjson statuses "$status_json" '
       del(.go_module_cache_misses, .go_module_cache_miss_count) |
-      .job = $job | .step_exit_codes = $statuses |
-      .postgresql = {rolsuper: true, max_connections: $connections, max_prepared_transactions: $prepared}
+      .job = $job | .step_exit_codes = $statuses | .postgresql = $postgresql
     ' "$config" > "$out/run.json"
   if ! { [ -n "$cache_baseline" ] &&
     daemon_go_module_downloads "$download_cache" > "$scratch/module-downloads-after" &&

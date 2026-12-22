@@ -40,22 +40,24 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 /** The parser, pinned: shfmt, the release the shfmt row of .github/ci-tools.yaml names (or its
- *  shfmt-aarch64 row on arm64), which scripts/fetch-ci-tool.sh fetches once per
- *  directory and holds to the row's sha256. */
-const fetchCiTool = join(
-  import.meta.dir,
-  "..",
-  "..",
-  "..",
-  ".github",
-  "scripts",
-  "fetch-ci-tool.sh"
-);
+ *  shfmt-aarch64 row on arm64). Under Bazel the shfmt tool of bazel/tools/defs.bzl names it in
+ *  LEGION_TEST_SHFMT, held to the row's sha256 by the repository that fetched it; anywhere else
+ *  scripts/fetch-ci-tool.sh fetches it once per directory and holds it to that sha256. */
+const declaredShfmt = "LEGION_TEST_SHFMT";
+const fetchCiTool = join(import.meta.dir, "..", "..", "fetch-ci-tool.sh");
 
 /** What the scan found. */
 export interface SourceScan {
@@ -290,25 +292,38 @@ const escapeShape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g
 const isGlob = (text: string): boolean => /[*?]|\[[^\]]+\]/.test(text);
 
 /** The directory a caller has the parser fetched into (fetchShfmtIn), or undefined for one the
- *  scan makes itself. */
+ *  scan makes itself. Neither is used where LEGION_TEST_SHFMT names the parser. */
 let shfmtHome: string | undefined;
 let shfmtPath: string | undefined;
 
 /** Has the parser fetched into `directory`, which the caller made and removes, from the next
  *  parse on; undefined gives it back a directory of the scan's own. A bun test file gives its own
  *  temporaryDirectory in a beforeAll and undefined in an afterAll: bun test runs no `exit`
- *  handler, so a directory of the scan's own would outlive the run. */
+ *  handler, so a directory of the scan's own would outlive the run. Where LEGION_TEST_SHFMT names
+ *  the parser nothing is fetched, and the directory stays empty. */
 export function fetchShfmtIn(directory: string | undefined): void {
   shfmtHome = directory;
 }
 
-/** The shfmt binary, fetched with scripts/fetch-ci-tool.sh into the caller's directory
- *  (fetchShfmtIn) or into a directory of the scan's own, which the process's exit removes. It is
- *  fetched again where that directory has changed or the binary is gone, as the next file of a bun
- *  process finds once the first file's afterAll has removed its directory.
- *  Throws, naming the fetch, when it cannot be fetched: the scan cannot read shell without it, and
- *  must not pass over it. A directory of the scan's own is removed before that throw. */
+/** The shfmt binary: the one LEGION_TEST_SHFMT names where it is set and not empty, else the one
+ *  scripts/fetch-ci-tool.sh fetches into the caller's directory (fetchShfmtIn) or into a
+ *  directory of the scan's own, which the process's exit removes. It is fetched again where that
+ *  directory has changed or the binary is gone, as the next file of a bun process finds once the
+ *  first file's afterAll has removed its directory.
+ *  Throws, naming the variable or the fetch, when the variable names no executable file or the
+ *  fetch fails: the scan cannot read shell without it, and must not pass over it. A directory of
+ *  the scan's own is removed before that throw. */
 function shfmt(): string {
+  const declared = process.env[declaredShfmt];
+  if (declared !== undefined && declared !== "") {
+    try {
+      accessSync(declared, constants.X_OK);
+      if (statSync(declared).isFile()) return declared;
+    } catch {}
+    throw new Error(
+      `the source scan cannot parse shell: ${declaredShfmt} names ${declared}, which is no executable file`
+    );
+  }
   if (
     shfmtPath !== undefined &&
     (shfmtHome === undefined || dirname(shfmtPath) === shfmtHome) &&
