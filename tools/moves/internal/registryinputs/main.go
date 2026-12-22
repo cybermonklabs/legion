@@ -1,9 +1,12 @@
 // Command registryinputs projects the Git facts the registry test needs. Of a move map an entry
-// adds it reads only the fields that name objects outside the entry's two trees: patches_base,
-// and a module_merge kind, whose go mod tidy reads the modules the head's root go.sum pins.
+// adds it reads only the fields that name what lies outside the entry's two trees: patches_base,
+// a commit the test reads, and a module_merge map's sources, whose go mod tidy reads the module
+// versions that their go.sum files and the head's root go.sum name.
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +14,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -68,15 +72,17 @@ type projection struct {
 	Mode         string        `json:"mode,omitempty"`
 	Entries      *[]comparison `json:"entries,omitempty"`
 	ObjectFormat string        `json:"object_format,omitempty"`
-	// modules holds, by entry head, the root go.mod and go.sum of each head whose entry adds a
-	// module_merge map; run writes them beside the comparison for the declared module cache.
-	modules map[string]map[string][]byte
+	// sums holds, by the SHA-256 of its bytes, each go.sum that names module versions a
+	// module_merge map's go mod tidy can read; run writes them beside the comparison, and
+	// inputs.bzl downloads those versions into the declared module tree.
+	sums map[string][]byte
 }
 
 // addedMap is what the projection reads of a map an entry adds.
 type addedMap struct {
-	Kind        string `json:"kind"`
-	PatchesBase string `json:"patches_base"`
+	Kind        string   `json:"kind"`
+	PatchesBase string   `json:"patches_base"`
+	Sources     []string `json:"sources"`
 }
 
 type gitRepo struct {
@@ -116,10 +122,13 @@ func (r gitRepo) commit(ref string) (string, error) {
 }
 
 // file returns the blob at path in rev, fetching it in a blobless checkout, and false where rev
-// has no file at path.
+// has no file at path or path names nothing inside the repository.
 func (r gitRepo) file(rev, path string) ([]byte, bool, error) {
-	entry, err := r.line("ls-tree", rev, "--", path)
-	if err != nil || entry == "" {
+	if !filepath.IsLocal(path) {
+		return nil, false, nil
+	}
+	entry, err := r.line("--literal-pathspecs", "ls-tree", rev, "--", path)
+	if err != nil || len(strings.Fields(entry)) < 2 || strings.Fields(entry)[1] != "blob" {
 		return nil, false, err
 	}
 	args := []string{"cat-file", "blob", rev + ":" + path}
@@ -319,7 +328,7 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 	}
 	entries := []comparison{}
 	trees, commits := map[string]bool{}, map[string]bool{}
-	modules := map[string]map[string][]byte{}
+	sums := map[string][]byte{}
 	for _, span := range ranges {
 		atBase, err := ids(span.before)
 		if err != nil {
@@ -392,33 +401,41 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 			for _, m := range read {
 				// A patches_base that is no commit here, a tag of one included, is left to the
 				// test, which refuses it.
+				patchesBase := ""
 				if oid.MatchString(m.PatchesBase) {
 					if found, err := r.commit(m.PatchesBase); err == nil && found == m.PatchesBase {
-						commits[found] = true
+						commits[found], patchesBase = true, found
 					}
 				}
-				if m.Kind == "module_merge" && modules[span.after] == nil {
-					files := map[string][]byte{}
-					for _, name := range []string{"go.mod", "go.sum"} {
-						raw, present, err := r.file(span.after, name)
-						if err != nil {
-							return data, err
-						}
-						if present {
-							files[name] = raw
-						}
+				if m.Kind != "module_merge" {
+					continue
+				}
+				// The test folds the sources on the entry's base and, for a patch's preimages, on
+				// patches_base. Each tidy starts from what those sources require, so it can read
+				// any version their go.sum files name, and it ends at what the head's root go.sum
+				// names.
+				reads := [][2]string{{span.after, "go.sum"}}
+				for _, source := range m.Sources {
+					reads = append(reads, [2]string{span.before, path.Join(source, "go.sum")})
+					if patchesBase != "" {
+						reads = append(reads, [2]string{patchesBase, path.Join(source, "go.sum")})
 					}
-					// Only a root module with a go.sum requires a module: tidy writes none for
-					// a module with no dependencies, which needs no module source.
-					if files["go.mod"] != nil && files["go.sum"] != nil {
-						modules[span.after] = files
+				}
+				for _, at := range reads {
+					raw, present, err := r.file(at[0], at[1])
+					if err != nil {
+						return data, err
+					}
+					if present {
+						key := sha256.Sum256(raw)
+						sums[hex.EncodeToString(key[:])] = raw
 					}
 				}
 			}
 		}
 		entries = append(entries, entry)
 	}
-	data = projection{State: "base", Mode: mode, Entries: &entries, modules: modules}
+	data = projection{State: "base", Mode: mode, Entries: &entries, sums: sums}
 	if len(trees) != 0 {
 		data.ObjectFormat, err = r.line("rev-parse", "--show-object-format")
 		if err != nil {
@@ -521,17 +538,15 @@ func run(checkout, out string) error {
 	if err := errors.Join(err, pack.Close()); err != nil {
 		return err
 	}
-	// modules/<head>/ holds each module_merge head's root go.mod and go.sum, the files whose
-	// pinned modules the declared module cache serves (inputs.bzl).
-	for head, files := range data.modules {
-		dir := filepath.Join(out, "modules", head)
+	// A directory named by its go.sum's own hash, not by a commit, keeps the module download's
+	// action key (inputs.bzl) the same for every head whose go.sum files are the same.
+	for key, content := range data.sums {
+		dir := filepath.Join(out, "modules", key)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
-		for name, content := range files {
-			if err := os.WriteFile(filepath.Join(dir, name), content, 0o644); err != nil {
-				return err
-			}
+		if err := os.WriteFile(filepath.Join(dir, "go.sum"), content, 0o644); err != nil {
+			return err
 		}
 	}
 	raw, err := json.Marshal(data)

@@ -15,27 +15,38 @@ failures=0
 # The stand-in go: `go mod download` writes example.com/m v1.0.0 into the module cache, as a real
 # download would, then runs $MODULE_PROXY_TEST_EDIT in the directory it was called in, where a case
 # changes a module file. module-proxy.sh calls it at the tree's root (go.work) and in mod/.
-# `go mod download <module>@<version>...` writes each version it names.
+# `go mod download <module>@<version>...` writes the zip, go.mod and info of each version it names,
+# and `go list -m -json <module>@<version>...` the go.mod and info alone; each refuses to run
+# outside a module whose go.sum holds the sums, where go would not hold the files to them.
 mkdir -p "$work/sdk/bin"
 cat > "$work/sdk/bin/go" <<'GO'
 #!/usr/bin/env bash
 set -euo pipefail
+zip=yes named=no
 case "$*" in
 "mod download") versions=(example.com/m@v1.0.0) ;;
 "mod download "*)
   shift 2
-  versions=("$@")
+  versions=("$@") named=yes
+  ;;
+"list -m -json "*)
+  shift 3
+  versions=("$@") named=yes zip=no
   ;;
 *)
   echo "stand-in go: unexpected arguments: $*" >&2
   exit 2
   ;;
 esac
+if [ "$named" = yes ] && ! grep -q '^example.com/t v1.0.0/go.mod ' go.sum 2>/dev/null; then
+  echo "stand-in go: named versions fetched outside a module that holds the sums" >&2
+  exit 2
+fi
 for version in "${versions[@]}"; do
   module=${version%@*} v=${version#*@}
   at=$GOMODCACHE/cache/download/$module/@v
   mkdir -p "$at"
-  printf 'zip\n' > "$at/$v.zip"
+  [ "$zip" = no ] || printf 'zip\n' > "$at/$v.zip"
   printf 'module %s\n' "$module" > "$at/$v.mod"
   printf '{"Version":"%s","Time":"2026-01-01T00:00:00Z"}\n' "$v" > "$at/$v.info"
 done
@@ -82,9 +93,9 @@ run "released: a download that changes a module's go.mod is reported, and the pi
   "wrote the module files above" '[ ! -f go.mod ] || printf "require example.com/n v1.0.0\n" >> go.mod'
 
 # sums: the go.sum names example.com/m v1.0.0 by its zip and its go.mod, and example.com/t v1.0.0,
-# which no go.mod requires, by its go.mod alone. The download fetches both versions by name, and the
-# tree keeps m's zip and both go.mod files, and not t's zip.
-name="sums: each version the sums name is fetched, and a zip they name by its go.mod alone dropped"
+# which the tree's go.mod does not require, by its go.mod alone. The tree holds m's zip and both
+# go.mod files, and no zip of t.
+name="sums: each version the sums name is fetched, and only the go.mod of one they name by it alone"
 case_dir=$(mktemp -d "$work/case.XXXXXX")
 mkdir -p "$case_dir/tree"
 printf 'module example.com/use\n\ngo 1.24\n\nrequire example.com/m v1.0.0\n' > "$case_dir/tree/go.mod"

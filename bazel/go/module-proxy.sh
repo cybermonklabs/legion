@@ -7,7 +7,8 @@
 #   bazel/go/module-proxy.sh <go> <go-module-pinned.sh> <tree> <out> <who> [<mode>]
 #
 # <tree> is a writable directory holding go.work, go.work.sum and each go.mod and go.sum at their
-# paths from the repository's root; the download runs there, and the caller may delete it after.
+# paths from the repository's root; the workspace and released downloads run there, and the caller
+# may delete it after.
 # <out> is the directory the proxy tree is written into. <who> names the caller in each refusal.
 #
 # The workspace and released modes download the workspace's modules and each module's own: a build
@@ -25,12 +26,12 @@
 # tree reaches every module of that tree and its checked-in sums pin what its own builds read.
 # Either way the tree this script writes holds only modules those sums pin.
 #
-# <mode> is sums for module files whose sums name more than their go.mod files require: the root
-# go.mod and go.sum of a module_merge head (tools/moves/registry/inputs.bzl). Their go mod tidy
-# reads every module version the go.sum names, such as a module that only a dependency's tests
-# import, and `go mod download` of the module leaves such a version out. There the download fetches
-# each module version the sums name, in a module of its own that holds the sums, so go holds each
-# zip and go.mod to them, and the zip of a version the sums name only by its go.mod is dropped.
+# <mode> is sums for go.sum files that name more than any go.mod in the tree requires: the go.sum
+# files that a module_merge map's go mod tidy can read (tools/moves/registry/inputs.bzl), which
+# name versions such as a module that only a dependency's tests import. There the download fetches,
+# in a module of its own that holds the sums so that go holds each file to them, the zip and go.mod
+# of each version a line pins with h1:, and the go.mod alone of each version named by its go.mod
+# line only.
 #
 # Every mode takes the sums as the tree holds them before the download: `go mod download` in
 # workspace mode writes a sum to go.work.sum for every module it downloads that no sums file
@@ -76,8 +77,10 @@ if [ "$mode" = sums ]; then
   mkdir -p "$work/sums-module"
   printf 'module sums\n' > "$work/sums-module/go.mod"
   cp "$work/sums" "$work/sums-module/go.sum"
-  awk '{ version = $2; sub("/go.mod$", "", version); print $1 "@" version }' "$work/sums" | LC_ALL=C sort -u > "$work/versions"
-  (cd "$work/sums-module" && GOWORK=off xargs -r "$go" mod download < "$work/versions")
+  awk 'NF >= 3 && $2 !~ /\/go\.mod$/ { print $1 "@" $2 }' "$work/sums" | LC_ALL=C sort -u > "$work/zip-versions"
+  awk 'NF >= 3 && $2 ~ /\/go\.mod$/ { sub("/go.mod$", "", $2); print $1 "@" $2 }' "$work/sums" | LC_ALL=C sort -u > "$work/mod-versions"
+  (cd "$work/sums-module" && GOWORK=off xargs -r "$go" mod download < "$work/zip-versions")
+  (cd "$work/sums-module" && GOWORK=off xargs -r "$go" list -m -json < "$work/mod-versions" > /dev/null)
 else
   # A build of this tree runs in the workspace the tree carries, and the workspace's own version
   # choice can be higher than any one module's requirements, so both downloads run in both modes:
@@ -102,10 +105,13 @@ if ! diff "$work/files-before" "$work/files-after" >&2; then
 fi
 
 download=$GOMODCACHE/cache/download
+mkdir -p "$download"
 (cd "$download" && find . -path ./sumdb -prune -o -type f -name '*.zip' -print) > "$work/zips"
-if bash "$pinned" "$work/sums" "$work/zips" > "$work/unpinned"; then
+if [ "$mode" = sums ] && [ ! -s "$work/zips" ]; then
   :
-elif [ "$mode" = workspace ] || [ ! -s "$work/unpinned" ]; then
+elif bash "$pinned" "$work/sums" "$work/zips" > "$work/unpinned"; then
+  :
+elif [ "$mode" != released ] || [ ! -s "$work/unpinned" ]; then
   echo "$who: the tree holds only modules the checked-in sums pin, so run go mod tidy where those modules are required and commit the sums" >&2
   exit 1
 else
@@ -113,11 +119,10 @@ else
   # commit carries pin what its own builds read. The rest are dropped here, so the tree still
   # holds only modules those sums pin; a build that needs one of them fails on the missing zip,
   # as it would against any proxy, rather than reading a module nothing in the commit pins.
-  # In sums mode the dropped zips are those of the versions the sums name by their go.mod alone.
   while IFS= read -r zip; do
     rm -f "$download/$zip"
   done < "$work/unpinned"
-  echo "$who: dropped $(wc -l < "$work/unpinned") zips of modules the sums do not pin with an h1: line" >&2
+  echo "$who: dropped $(wc -l < "$work/unpinned") zips of modules this released commit's sums do not pin" >&2
 fi
 
 mkdir -p "$out"
@@ -126,7 +131,7 @@ cd "$download"
 # alone: the proxy's also carries a time and the module's VCS origin, which no checksum covers and
 # no build reads.
 find . -path ./sumdb -prune -o -type f \( -name '*.mod' -o -name '*.zip' \) -print0 |
-  xargs -0 cp --parents -t "$out"
+  xargs -0 -r cp --parents -t "$out"
 find . -path ./sumdb -prune -o -type f -name '*.info' -print | while IFS= read -r info; do
   version=$(sed -n 's/^{"Version":"\([^"]*\)".*/\1/p' "$info")
   [ -n "$version" ] || {

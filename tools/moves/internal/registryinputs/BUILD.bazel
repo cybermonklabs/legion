@@ -1,11 +1,11 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library")
-load("//bazel/go:module_proxy.bzl", "go_module_proxy")
+load("//tools/moves/registry:inputs.bzl", "registry_modules")
 
 exports_files(
     [
         "main.go",
-        "testdata/fold/go.mod",
         "testdata/fold/go.sum",
+        "testdata/fold/patches-base/go.sum",
     ],
     visibility = ["//tools/moves/registry:__pkg__"],
 )
@@ -23,14 +23,13 @@ go_binary(
     visibility = ["//tools/moves/registry:__pkg__"],
 )
 
-# The registry test's fold fixture reads its modules from this tree, made from the root module
-# files of that fixture's head as @registry_inputs//:modules is made from a run's heads.
-go_module_proxy(
+# The registry test's fold fixture reads its modules from this tree, made from the go.sum files
+# the projector writes for that fixture as @registry_inputs//:modules is made from a run's.
+registry_modules(
     name = "fixture_modules",
     srcs = [
-        "testdata/fold/go.mod",
         "testdata/fold/go.sum",
+        "testdata/fold/patches-base/go.sum",
     ],
-    mode = "sums",
     visibility = ["//tools/moves/registry:__pkg__"],
 )
