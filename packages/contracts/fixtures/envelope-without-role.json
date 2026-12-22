@@ -1,4 +1,5 @@
 {
+  "format": 1,
   "event_id": "evt-role-field",
   "source": "agent",
   "source_event_id": "agent.ses_sender.evt-role-field",
@@ -15,6 +16,15 @@
   "payload_summary": "Review the plan",
   "payload": "Review the plan before noon.",
   "payload_ref": "ref-role-field",
+  "github_event": "push",
+  "github_body": "{\"ref\":\"refs/heads/main\"}",
+  "github_body_omitted": {
+    "body_omitted": "max_payload",
+    "body_bytes": 1048577,
+    "event": "push",
+    "delivery": "delivery-role-field",
+    "repository": "example-org/example-repo"
+  },
   "trace_id": "trace-role-field",
   "sender": {
     "session_id": "ses_sender",
