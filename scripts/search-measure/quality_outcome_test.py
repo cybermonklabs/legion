@@ -8,6 +8,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from http.server import HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from dispatch_read import SEARCH_USER_AGENT
@@ -430,7 +431,7 @@ class OutcomeTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         return server
 
-    def test_production_runs_in_order_and_replaces_both_artifact_versions(self):
+    def test_production_paces_search_modes_and_publishes_each_report_once(self):
         one = agent("A052", pool={GOOD: 2})
         versions = {number: data(dict(one, context=context()), meta={**header(number, frozen=number == 2),
                                                                      "judge_model": SET_MODEL}) for number in (2, 3)}
@@ -451,30 +452,34 @@ class OutcomeTest(unittest.TestCase):
         bearer.write_text("stand-in-token\n", encoding="utf-8")
         self.client.token = "stand-in-token"
         written = {}
+        waits = []
+
+        def record_pause(seconds):
+            waits.append((seconds, len(server.requests)))
 
         def upload(issue, name, path, *, omit_env, token=None):
             self.assertEqual(issue, ISSUE)
             saved = read_saved_run(path)
             self.assertEqual(name, names[saved.mode])
             self.assertIsNone(token)
+            self.assertNotIn(name, written)
             written[name] = saved
 
         with patch.dict(os.environ, DISPATCH_URL=f"http://127.0.0.1:{server.server_port}",
                         DISPATCH_TOKEN_FILE=str(bearer), no_proxy="127.0.0.1"), \
                 patch("score_set.ReadOnlyDispatch", return_value=self.client), \
-                patch("score_set.write_artifact", side_effect=upload):
+                patch("score_set.write_artifact", side_effect=upload), \
+                patch("score_set.time", SimpleNamespace(sleep=record_pause)):
             out, _ = self.invoke(["production", "--set-issue", ISSUE, "--baseline", str(baseline),
                                   "--cache", str(self.directory / "cache"), "--model-under-test", "none", "--no-judge"])
-        first, last = server.requests
-        self.assertNotIn("keywords_only", first[2])
-        self.assertEqual(last[2]["keywords_only"], ["true"])
+        self.assertCountEqual([params.get("keywords_only", []) for _, _, params, *_ in server.requests],
+                              [[], ["true"]])
         self.assertEqual([row[3:] for row in server.requests], [(SEARCH_USER_AGENT, "Bearer stand-in-token")] * 2)
-        self.assertEqual(list(written), list(names.values()))
+        self.assertEqual(waits, [(1.0, 1)])
+        self.assertCountEqual(written, names.values())
         for mode, name in names.items():
             self.assertEqual(written[name].header["label"], f"production-{mode}")
             self.assertEqual(written[name].header["set_version"], 2)
             self.assertEqual(written[name].header["pace_s"], 1.0)
             self.assertIn(f"production-{mode}: ", out)
-        gap = out.split("Smallest gap between search starts: ")[1].split()[0]
-        self.assertGreaterEqual(float(gap), 1)
         self.assertIn("nDCG@10: baseline 1.00 (n=1), later 1.00 (n=1)", out)
