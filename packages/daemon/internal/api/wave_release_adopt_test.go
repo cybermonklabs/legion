@@ -142,15 +142,15 @@ func (a *adoptionHarness) releaseUnsettled(keys ...string) *httptest.ResponseRec
 	return a.requestUnsettled(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": a.architect.grant(a.t), "issues": keys}, nil)
 }
 
-// assertTheArchitectsBacklogStands is the architect of adoptionTree writing backlog on key in
-// Dispatch (ownersBacklog). The daemon takes that write as a person's move because that architect
+// assertTheArchitectsBacklogStands is the architect of adoptionTree writing icebox on key in
+// Dispatch (ownersIcebox; an architect cannot write backlog). The daemon takes that write as a person's move because that architect
 // owns key in its tree: key leaves the workflow as a child of adoptionTree, at phase done with no
 // linger of its own.
 func (a *adoptionHarness) assertTheArchitectsBacklogStands(key string) {
 	a.t.Helper()
-	ownersBacklog(a.t, a.harness, []intake.Handler{blockers.NewMirror(a.records, testDispatchProject), a.engine, a.admission}, a.statuses, a.architect, key)
+	ownersIcebox(a.t, a.harness, []intake.Handler{blockers.NewMirror(a.records, testDispatchProject), a.engine, a.admission}, a.statuses, a.architect, key)
 	if got := a.record(key); got.Tree != adoptionTree || got.Lingers() {
-		a.t.Fatalf("%s after the backlog of the architect of %s = %#v, want it out of the workflow as a child of that tree, with no linger of its own", key, adoptionTree, got)
+		a.t.Fatalf("%s after the icebox of the architect of %s = %#v, want it out of the workflow as a child of that tree, with no linger of its own", key, adoptionTree, got)
 	}
 }
 

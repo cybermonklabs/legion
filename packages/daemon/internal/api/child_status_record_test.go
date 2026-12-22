@@ -205,27 +205,28 @@ func TestTheEndChildRuleGolden(t *testing.T) {
 	golden(t, "end-child-rule.json", map[string]string{"rule": record.EndChildRule, "notTakenYet": record.StatusNotTakenYet})
 }
 
-// The restart of a running child is its owning architect's backlog, then rerun_child
-// (dispatch://INFRA-3178/spec R5). The root architect writes backlog on the child in Dispatch, and
+// The restart of a running child is its owning architect's icebox, then rerun_child
+// (dispatch://INFRA-3178/spec R5; an architect cannot write backlog, which Dispatch takes only from a
+// person or the project's controller). The root architect writes icebox on the child in Dispatch, and
 // the daemon takes that write from its event as it takes a person's move: the child leaves the
 // workflow at the write's own sequence. rerun_child then starts the child's next run in the record
 // within its own request, as the todo move's event would, without waiting for that event: the
 // rerun writes todo to Dispatch, and the child's entry into planning writes in_progress, the
 // status of that phase, over it. The write's echo, once it arrives, changes nothing.
-func TestTheOwningArchitectsBacklogThenRerunChildRestartsTheChild(t *testing.T) {
+func TestTheOwningArchitectsIceboxThenRerunChildRestartsTheChild(t *testing.T) {
 	h, handlers, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-	backlog := intake.DispatchIssue{Key: statusChild, Seq: 5, Type: "issue.updated", Status: "backlog", Title: "the child", Parent: statusRoot, Rank: "B",
+	icebox := intake.DispatchIssue{Key: statusChild, Seq: 5, Type: "issue.updated", Status: "icebox", Title: "the child", Parent: statusRoot, Rank: "B",
 		ResolvedRepo: "acme/widgets", ActorSession: architect.session}
-	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", "owner-backlog", backlog, handlers...); err != nil {
-		t.Fatalf("apply the root architect's backlog of the child: %v", err)
+	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", "owner-icebox", icebox, handlers...); err != nil {
+		t.Fatalf("apply the root architect's icebox of the child: %v", err)
 	}
 	shown := statuses.issues[statusChild]
-	shown.Status, shown.LastSeq = "backlog", 5
+	shown.Status, shown.LastSeq = "icebox", 5
 	statuses.issues[statusChild] = shown
 	out := recordedChild(t, h, statusChild)
-	if out == nil || out.Phase != phase.Done || out.Status != "backlog" || out.LastDispatchSeq != 5 || out.Generation != 1 {
-		t.Fatalf("the child after its owning architect's backlog = %#v, want it out of the workflow (phase done, status backlog) at the write's sequence 5", out)
+	if out == nil || out.Phase != phase.Done || out.Status != "icebox" || out.LastDispatchSeq != 5 || out.Generation != 1 {
+		t.Fatalf("the child after its owning architect's icebox = %#v, want it out of the workflow (phase done, status icebox) at the write's sequence 5", out)
 	}
 	planners := superviseRows(t, h, "start", claim.RolePlanner)
 
@@ -234,7 +235,7 @@ func TestTheOwningArchitectsBacklogThenRerunChildRestartsTheChild(t *testing.T) 
 		t.Fatalf("rerun = %d %s, want 200 {}", recorder.Code, recorder.Body)
 	}
 	if want := []statusWrite{{issue: statusChild, status: "todo", seq: 5}}; !reflect.DeepEqual(statuses.writes, want) {
-		t.Fatalf("Dispatch writes = %#v, want %#v: the architect's own backlog is no write of the daemon", statuses.writes, want)
+		t.Fatalf("Dispatch writes = %#v, want %#v: the architect's own icebox is no write of the daemon", statuses.writes, want)
 	}
 	rerun := recordedChild(t, h, statusChild)
 	if rerun == nil || rerun.Phase != phase.Planning || rerun.Status != "in_progress" || rerun.LastDispatchSeq != 6 || rerun.Generation != 2 {
