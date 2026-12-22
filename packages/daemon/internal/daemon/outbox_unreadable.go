@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// outboxUnreadableLine is the line the runner logs, once in the life of its process, for each
-// outbox row this build cannot read: a row a newer build wrote, of a kind, a crit name, a value or
-// a lane this build does not know. Such a row is never claimed, run, retried or finished, so its
-// lane waits behind it until a build that reads it runs it.
 const outboxUnreadableLine = "this build cannot read the outbox row, so the row stays in place, unrun, and its lane waits behind it"
 
 // unreadableListed is why this build cannot read a row a lane listed, nil where it can: the
@@ -22,7 +18,7 @@ func unreadableListed(row record.OutboxRow) *record.Unreadable {
 	if _, unreadable := record.DecodeOutboxPayload(row); unreadable != nil {
 		return unreadable
 	}
-	if lane := record.EffectiveLane(row); record.LaneKinds(lane) == nil {
+	if lane := record.EffectiveLane(row); !lane.Known() {
 		return &record.Unreadable{Why: record.UnreadableLane, Detail: fmt.Sprintf("row %d: lane %q is not a lane this build runs", row.ID, lane)}
 	}
 	return nil
@@ -36,14 +32,11 @@ type unreadableAt struct {
 	first bool
 }
 
-// unreadableRows is the runner's memory of the rows it cannot read: for each lane, the kinds of the
-// unreadable rows of that lane's latest list, which UnreadableRows counts, and the rows it has
-// logged in this process, so each is logged once however often its lane lists it. A lane leaves
-// both when the sweep finds no row of it in the outbox (forget): its rows are gone, and a row's
-// lane never changes, so no row of it comes back. So the outbox's size bounds the memory.
+// unreadableRows keeps each lane's latest counts by kind and the row IDs it has logged.
+// The sweep forgets a lane only when no row of it remains; a stored row does not move lanes.
 type unreadableRows struct {
 	mu     sync.Mutex
-	latest map[record.LaneKey]map[int64]record.OutboxKind
+	latest map[record.LaneKey]map[record.OutboxKind]int
 	logged map[record.LaneKey]map[int64]bool
 }
 
@@ -58,22 +51,25 @@ func (u *unreadableRows) remember(key record.LaneKey, rows []record.OutboxRow) [
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.latest == nil {
-		u.latest, u.logged = map[record.LaneKey]map[int64]record.OutboxKind{}, map[record.LaneKey]map[int64]bool{}
-	}
 	if len(unread) == 0 {
 		delete(u.latest, key)
 		return nil
 	}
-	kinds := make(map[int64]record.OutboxKind, len(unread))
+	if u.latest == nil {
+		u.latest = map[record.LaneKey]map[record.OutboxKind]int{}
+		u.logged = map[record.LaneKey]map[int64]bool{}
+	}
+	kinds := map[record.OutboxKind]int{}
 	if u.logged[key] == nil {
 		u.logged[key] = map[int64]bool{}
 	}
 	for i, listed := range unread {
 		row := rows[listed.at]
-		kinds[row.ID] = row.Kind
-		unread[i].first = !u.logged[key][row.ID]
-		u.logged[key][row.ID] = true
+		kinds[row.Kind]++
+		if !u.logged[key][row.ID] {
+			unread[i].first = true
+			u.logged[key][row.ID] = true
+		}
 	}
 	u.latest[key] = kinds
 	return unread
@@ -106,9 +102,9 @@ func (u *unreadableRows) forget(lanes []record.LaneKey) {
 func (u *unreadableRows) countInto(counts map[string]int) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	for _, rows := range u.latest {
-		for _, kind := range rows {
-			counts[string(kind)]++
+	for _, kinds := range u.latest {
+		for kind, count := range kinds {
+			counts[string(kind)] += count
 		}
 	}
 }

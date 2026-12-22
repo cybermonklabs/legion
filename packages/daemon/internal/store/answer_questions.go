@@ -61,7 +61,8 @@ const (
 // HoldsDecision is set where the question is recorded and never changed: its hand-off carries a
 // person's decision on the agent's ask, and the agent's claim was released then, so the loop gave
 // the decision to nobody else and holds it for the agent's wake (Wake). The wake carries the
-// decision, which goes to the architect or controller if the claim fails or retires first.
+// decision. The Wakes implementation must pass it to the architect or controller if the claim
+// fails or retires first.
 //
 // DecisionRelayed is set with HoldsDecision and never changed either: whether the parked-decision
 // relay carries the held decision itself, as the loop read it where it recorded the question

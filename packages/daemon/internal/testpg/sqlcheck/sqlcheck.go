@@ -219,8 +219,8 @@ func senders() ([]string, bool) {
 		product, placed := false, false
 		for {
 			frame, more := frames.Next()
-			if strings.HasPrefix(frame.Function, module) {
-				callers = append(callers, strings.TrimPrefix(frame.Function, module))
+			if caller, ok := strings.CutPrefix(frame.Function, module); ok {
+				callers = append(callers, caller)
 				if !placed && !slices.ContainsFunc(plumbing, func(prefix string) bool { return strings.HasPrefix(frame.Function, prefix) }) {
 					placed, product = true, !strings.HasSuffix(frame.File, "_test.go")
 				}
@@ -232,7 +232,6 @@ func senders() ([]string, bool) {
 	}
 }
 
-// querier reads rows, as a pool does.
 type querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
@@ -251,7 +250,6 @@ type schema struct {
 	aggregates      map[string]bool
 }
 
-// loaded is the schema once Load has read it.
 var loaded atomic.Pointer[schema]
 
 // errNotLoaded refuses every classing before Load has read the tables of tree state.
@@ -341,14 +339,10 @@ func loadFunctions(ctx context.Context, q querier) (map[string]function, error) 
 		return nil, fmt.Errorf("read the bodies of the database's own functions: %w", err)
 	}
 	found := map[string]function{}
-	defer rows.Close()
-	for rows.Next() {
-		var name, language, source, sqlBody, definition string
-		var inputCount int
-		var argumentNames, argumentModes []string
-		if err := rows.Scan(&name, &language, &source, &sqlBody, &definition, &inputCount, &argumentNames, &argumentModes); err != nil {
-			return nil, fmt.Errorf("read the bodies of the database's own functions: %w", err)
-		}
+	var name, language, source, sqlBody, definition string
+	var inputCount int
+	var argumentNames, argumentModes []string
+	if _, err := pgx.ForEachRow(rows, []any{&name, &language, &source, &sqlBody, &definition, &inputCount, &argumentNames, &argumentModes}, func() error {
 		statements, writes, err := bodyStatements(language, source, sqlBody, definition)
 		held := found[name]
 		if err != nil {
@@ -357,8 +351,8 @@ func loadFunctions(ctx context.Context, q querier) (map[string]function, error) 
 		inputs, variadic := inputArguments(inputCount, argumentNames, argumentModes)
 		held.bodies = append(held.bodies, body{statements: statements, inputs: inputs, variadic: variadic, written: writes, sql: language == "sql"})
 		found[name] = held
-	}
-	if err := rows.Err(); err != nil {
+		return nil
+	}); err != nil {
 		return nil, fmt.Errorf("read the bodies of the database's own functions: %w", err)
 	}
 	for name, held := range found {
@@ -430,20 +424,17 @@ func loadColumns(ctx context.Context, q querier) (relations, functions map[strin
 		if err != nil {
 			return nil, nil, fmt.Errorf("read the columns of the database's relations and functions: %w", err)
 		}
-		type named struct {
-			Name    string
-			Columns []string
-		}
-		found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[named])
-		if err != nil {
-			return nil, nil, fmt.Errorf("read the columns of the database's relations and functions: %w", err)
-		}
 		columns, none := map[string][]string{}, map[string]bool{}
-		for _, each := range found {
-			columns[each.Name] = append(columns[each.Name], each.Columns...)
-			if len(each.Columns) == 0 {
-				none[each.Name] = true
+		var name string
+		var names []string
+		if _, err := pgx.ForEachRow(rows, []any{&name, &names}, func() error {
+			columns[name] = append(columns[name], names...)
+			if len(names) == 0 {
+				none[name] = true
 			}
+			return nil
+		}); err != nil {
+			return nil, nil, fmt.Errorf("read the columns of the database's relations and functions: %w", err)
 		}
 		return columns, none, nil
 	}
