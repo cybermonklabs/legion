@@ -467,16 +467,18 @@ snapshot() {
   local label=$1 dir=$evidence/captures/$1 task issue
   mkdir -p "$dir"
   date -u +%FT%TZ >"$dir/at"
+  # A read that fails (a column a build's store does not have yet) keeps its error as the file's
+  # content and stops nothing: a snapshot records, it decides no step of the run.
   db "select c.token, c.state, c.session, c.session_agent, c.start_plan_task, c.plugin_contract, d.delivery_id, d.plan_task, d.queued_at, d.delivered_at, d.confirmed_at, d.wait_id from claims c left join pending_task_deliveries d on d.claim_token=c.token where c.issue in ('${issue_x:-}','${issue_y:-}','${issue_z:-}') order by c.token" \
-    >"$dir/claims.tsv" 2>&1
+    >"$dir/claims.tsv" 2>&1 || true
   claims_json >"$dir/claims.json" 2>&1 || true
   # The daemon's record of each step: an open run is a step the daemon still holds its agent to,
   # the attempt (starts) its task is, and any wait an agent declared.
   db "select issue, task, kind, place, starts, claim, run, started_at, declared_wait from step_starts where issue in ('${issue_x:-}','${issue_y:-}','${issue_z:-}') order by issue, task, kind, place" \
-    >"$dir/steps.tsv" 2>&1
+    >"$dir/steps.tsv" 2>&1 || true
   # The plugin floor a held task needs (PR 2's column; an error before B2 has migrated the store).
   db "select claim_token, delivery_id, plan_task, plugin_contract_floor from pending_task_deliveries order by claim_token" \
-    >"$dir/floors.tsv" 2>&1
+    >"$dir/floors.tsv" 2>&1 || true
   # One line per task: the prompts holding its task's text, the turns of its claim's session that
   # read the withheld text instead, and the session files holding its task's text.
   for task in x-silent x-wrong y-wait y-drop y-noask z-old; do
