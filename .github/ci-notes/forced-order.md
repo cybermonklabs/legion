@@ -21,6 +21,8 @@ They check that neither `quiet`, `judgedOrWaiting` nor the window read of `TestA
 The file requires `odatrace`; an ordinary `legion_test` run does not execute these tests.
 `forced-order.sh` applies the server hooks and runs `go test -tags odatrace -race -run '^TestForcedOrder'`.
 It fails a package whose forced-order tests all skip.
+`forced_order_linked_test` passes `-split-bus`: each test of `internal/bus` installs the server's process-wide hook, so one process runs them one at a time, and the script runs them as three processes of one race-instrumented test binary.
+It fails unless each test the binary lists ended once, passed or skipped, and one of them passed.
 
 The linked target declares the Legion package's `all_files` so its tagged test source is an input even when the default Go configuration excludes it.
 `forced_order_linked_go_srcs` also depends on `legion_test`, whose visibility admits the scripts package, to declare the tests' transitive Go sources and embedded files.
