@@ -486,6 +486,56 @@ func (s *Postgres) PullRequestRowOfRun(ctx context.Context, tx pgx.Tx, ref StepR
 	return pullRequestOfRun(ctx, tx, ref, fmt.Sprintf("read the pull request row of %s", ref.describe()), "PullRequestRowOfRun")
 }
 
+// runPullRequestRowsSQL is pullRequestOfRunSQL for many runs at once: the row of each pull request
+// by the issue of its run and the repository and number the run stores, the repository compared
+// without case.
+const runPullRequestRowsSQL = "select " + pullRequestColumns + ` from pull_requests
+	where (issue, lower(repo), number) in (select named.issue, lower(named.repo), named.number
+		from unnest($1::text[], $2::text[], $3::int[]) as named (issue, repo, number))`
+
+// RunPullRequestRows reads what PullRequestRowOfRun reads for each of runs, by run, in one statement
+// whatever the number of runs, for a reader inside a fact's shared transaction. A run that names no
+// pull request, or one the record no longer holds, has no entry.
+func RunPullRequestRows(ctx context.Context, tx pgx.Tx, runs []Run) (map[StepRef]*PullRequest, error) {
+	type named struct {
+		issue, repo string
+		number      int
+	}
+	var issues, repos []string
+	var numbers []int
+	for _, run := range runs {
+		if run.PullRequest != nil {
+			issues, repos, numbers = append(issues, run.Ref.Issue()), append(repos, run.PullRequest.Repo), append(numbers, run.PullRequest.Number)
+		}
+	}
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	const describe = "read the pull request rows the runs name"
+	rows, err := tx.Query(ctx, runPullRequestRowsSQL, issues, repos, numbers)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	read, err := collectPullRequests(rows, describe, "RunPullRequestRows")
+	if err != nil {
+		return nil, err
+	}
+	byName := make(map[named]*PullRequest, len(read))
+	for at := range read {
+		byName[named{read[at].Issue, strings.ToLower(read[at].Repo), read[at].Number}] = &read[at]
+	}
+	rowsOfRuns := make(map[StepRef]*PullRequest, len(read))
+	for _, run := range runs {
+		if run.PullRequest == nil {
+			continue
+		}
+		if pr := byName[named{run.Ref.Issue(), strings.ToLower(run.PullRequest.Repo), run.PullRequest.Number}]; pr != nil {
+			rowsOfRuns[run.Ref] = pr
+		}
+	}
+	return rowsOfRuns, nil
+}
+
 func (s *Postgres) MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
 	return mergePullRequest(ctx, tx, issue, "MergePullRequestRow")
 }
@@ -717,7 +767,7 @@ func (s *Postgres) StackedMergesOnBase(ctx context.Context, tx pgx.Tx, repo, bas
 }
 
 func (s *Postgres) StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error) {
-	rows, err := tx.Query(ctx, `select pr.issue, pr.branch, pr.stacked_check_after from pull_requests pr
+	rows, err := tx.Query(ctx, `select pr.issue, pr.branch, pr.stacked_check_after, pr.stacked_check_base from pull_requests pr
 		join issues i on i.key = pr.issue
 		where i.project = $1 and lower(pr.repo) = lower($2) and pr.stacked_check_base = $3 and pr.stacked_check_base <> ''
 		order by pr.issue, pr.branch`, project, repo, branch)
@@ -727,6 +777,19 @@ func (s *Postgres) StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, re
 	waits, err := pgx.CollectRows(rows, pgx.RowToStructByPos[StackedCheckWait])
 	if err != nil {
 		return nil, fmt.Errorf("read stacked check waits on %s %s: %w", repo, branch, err)
+	}
+	return waits, nil
+}
+
+func (s *Postgres) StackedCheckWaitsOf(ctx context.Context, tx pgx.Tx, issue, repo string) ([]StackedCheckWait, error) {
+	rows, err := tx.Query(ctx, `select issue, branch, stacked_check_after, stacked_check_base from pull_requests
+		where issue = $1 and lower(repo) = lower($2) and stacked_check_base <> '' order by branch`, issue, repo)
+	if err != nil {
+		return nil, fmt.Errorf("read the stacked check waits of %s in %s: %w", issue, repo, err)
+	}
+	waits, err := pgx.CollectRows(rows, pgx.RowToStructByPos[StackedCheckWait])
+	if err != nil {
+		return nil, fmt.Errorf("read the stacked check waits of %s in %s: %w", issue, repo, err)
 	}
 	return waits, nil
 }

@@ -875,13 +875,23 @@ func (c Core) endStep(ctx context.Context, tx pgx.Tx, subject string, s workflow
 		position := on.line.taskPlace(s.ReturnedTo).Position
 		returnedTo = &position
 	}
-	// Save can clear a decision when the review returns to its own step.
+	// The end of a step a review decision ended names the pull request the decision read at the
+	// end's commit (#11049), first from the row as the load read it: Save can clear a decision when
+	// the review returns to its own step. A decision this apply wrote, which the core decides and
+	// ends in one apply, is only in the row Save left.
 	var pull *record.StepPullRequest
 	if q, ok := ctx.Value(startsKey{}).(*starts); ok && s.Commit != "" &&
 		s.Place >= 1 && s.Place <= int64(len(on.line.phases)) && on.line.phases[s.Place-1] == phase.Reviewing {
 		task, place := on.line.rowKey(s.Place)
 		row, _ := record.StepRowOf(q.phaseRows, claim.Role(s.Role), task, place)
-		pull = row.Decision.PullRequestAt(s.Commit)
+		if pull = row.Decision.PullRequestAt(s.Commit); pull == nil {
+			saved, err := c.store.Phases(ctx, tx, on.issue.Key)
+			if err != nil {
+				return err
+			}
+			row, _ = record.StepRowOf(saved, claim.Role(s.Role), task, place)
+			pull = row.Decision.PullRequestAt(s.Commit)
+		}
 	}
 	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit, pull); err != nil {
 		return err
@@ -991,27 +1001,27 @@ func (c Core) acceptancePart(ctx context.Context, tx pgx.Tx, on owed) (string, e
 }
 
 // lateReview sends l's worker the report of the review whose request for changes returned its
-// input before the reviewer completed: the reviewer's row of that report, as the engine tells it
-// (Engine.AttestationReport).
+// input before the reviewer completed, as the engine tells a reviewer's row (Engine.AttestationReport):
+// the row of the report l carries (carriedRow) and the review's head and body. It reads no row back:
+// the step that emitted l may have joined the reviewed task again since (the core's rejoinAttester),
+// which leaves the reviewer's row its completion alone (rejoinedRow), and Save wrote that row.
 func (c Core) lateReview(ctx context.Context, tx pgx.Tx, subject string, l workflow.LateReview) error {
 	issue, err := c.issue(ctx, tx, subject)
 	if err != nil {
 		return err
 	}
-	stored, err := c.store.Plan(ctx, tx, subject, issue.Generation)
-	if err != nil {
-		return err
-	}
-	reviewed, ok := lineOf(linesOf(stored), l.Reviewed)
-	if !ok {
-		return fmt.Errorf("tell the late review of task %s of %s: the plan holds no such task", l.Reviewed, subject)
-	}
-	row, _, err := c.handoffOf(ctx, tx, owed{issue: issue, line: reviewed}, l.Report, 0)
-	if err != nil {
-		return err
-	}
+	row := carriedRow(issue.Key, l.Report)
+	row.Decision = &record.ReviewDecision{State: workflow.DecisionChangesRequested, Head: l.ReviewHead, Body: l.ReviewBody}
 	return c.flow.Enqueue(ctx, tx, subject, record.CapPrompt{Role: claim.Role(l.Role), Claim: claim.Token(l.Claim),
 		Body: fmt.Sprintf("Task %s's rejected review now has its handoff report.%s", l.Reviewed, c.flow.AttestationReport(issue, row))})
+}
+
+// carriedRow is the phases row of issue that h, a report the core carried, came from, as far as the
+// engine reads a report (startReport, attestationReport): its role, record, version, session, body,
+// head, verdict and summary.
+func carriedRow(issue string, h workflow.Handoff) record.PhaseRow {
+	return record.PhaseRow{Issue: issue, Role: claim.Role(h.Role), HandoffCommit: h.Head, Verdict: h.Verdict, Summary: h.Summary,
+		HandoffRecord: h.Record, HandoffVersion: int(h.Version), HandoffReport: h.Body, HandoffSession: h.Session}
 }
 
 // readInputs queues the ancestry read of r's task's head its attestation waits for, unless an

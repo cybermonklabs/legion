@@ -133,9 +133,12 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 // clears a sign-off of an earlier visit (the core's enter), deletes the place's sign-off
 // (record.Store.TakeSignOff), so no later load presents it as the sign-off of this visit. A decision
 // the core carries forward, marks or clears keeps the pull request the prior decision names
-// (record.ReviewDecision.PullRequest); a deciding decision the core newly writes (INFRA-3570 S3: the
-// core alone decides the round, as the engine's review handler did before) names ownPull, the
-// task's own pull request it was decided on.
+// (record.ReviewDecision.PullRequest): the prior is the decision of the same review, the same
+// Review and Entry, and reads the same. A review with another id is another decision, whatever its
+// words, so a deciding decision the core newly writes (INFRA-3570 S3: the core alone decides the
+// round, as the engine's review handler did before) names ownPull, the task's own pull request it
+// was decided on. The words still count beside the identity: a review GitHub gave no id (Review 0)
+// can decide (reviewFresh) and has no identity to tell it from another.
 func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []line, was, next []workflow.Row, ownPull workflow.PullRequest) error {
 	var phases []record.PhaseRow
 	for _, row := range next {
@@ -173,8 +176,8 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		decision := decisionTo(row.Decision)
 		switch prior := written.Decision; {
 		case decision == nil:
-		case prior != nil && prior.State == decision.State && prior.Head == decision.Head && prior.Body == decision.Body &&
-			prior.Person == decision.Person:
+		case prior != nil && prior.Review == decision.Review && prior.Entry == decision.Entry && prior.State == decision.State &&
+			prior.Head == decision.Head && prior.Body == decision.Body && prior.Person == decision.Person:
 			decision.PullRequest = prior.PullRequest
 		case ownPull.State != "" && (row.Decision.State == workflow.DecisionApproved || row.Decision.State == workflow.DecisionChangesRequested):
 			decision.PullRequest = &record.StepPullRequest{Repo: ownPull.Repo, Number: int(ownPull.Number)}

@@ -190,8 +190,9 @@ func (e Events) Review(ctx context.Context, tx pgx.Tx, issue, key, task string, 
 // heldRead says whether err is a load's refusal of an issue the core holds for its plan's
 // unrecorded needs (corerun.HeldSubject, Core.Load): the core steps nothing of such an issue, so no
 // round of it stands to read, and each read of a round below answers as for none rather than fail
-// the fact that asks. The load that finds the hold writes it as every load does
-// (Engine.HoldForSinks), the one write such a read makes.
+// the fact that asks. The read writes nothing, the hold included (corerun.Reading): the load of an
+// apply writes it (Engine.HoldForSinks), and the state route reads the round in a read-only
+// snapshot.
 func heldRead(err error) bool {
 	var holding *corerun.HeldSubject
 	return errors.As(err, &holding)

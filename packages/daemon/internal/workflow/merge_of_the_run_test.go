@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // mergedDeployRead is the daemon's read of acme/deploy#6990, which key links, as GitHub answers it
@@ -505,7 +506,7 @@ func TestADirectMergeWhileReviewingAppliesOnceAfterItsWrites(t *testing.T) {
 			engine.coreEvents = door
 			deliver := func(id string) {
 				t.Helper()
-				result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", id, merge, engine, admissionStub{})
+				result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "github", id, merge, engine, admissionStub{})
 				if err != nil {
 					t.Fatalf("apply merge delivery %s: %v", id, err)
 				}

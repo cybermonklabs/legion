@@ -380,3 +380,47 @@ func TestASettleThatLoadedAnotherPullRequestStartsAReplacedTasksCarriedRerun(t *
 		})
 	}
 }
+
+// A lingering tree starts no rerun at a replacement's reset either (quality review of #11469, Q4):
+// the settle finds task a at its merge bound to o/r#7, its own pull request now o/r#8, the tester's
+// step stale (Reruns [3]) and no run of the generation, and loads #8. The reset
+// (resetForReplacement) binds the merge to #8, reads its approval no told why, joins #8's review
+// round with the tester's stale step and tells the merger to hold, as in a running tree, but owes no
+// start of the tester's step, owed or held for its agent, whether or not the merge can land: the one
+// start of a rerun (oweRerun) starts none while the tree lingers, as the settle's start of a carried
+// rerun starts none (TestALingeringTreeStartsNoRerunItsRunEndEnded). The control is the same settle
+// in a running tree, which owes the tester's start told why #8 owes it
+// (TestASettleResetsATaskWhoseMergeAReplacementTook).
+func TestALingeringTreesReplacementResetStartsNoRerun(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name                string
+		lingers, cannotLand bool
+	}{
+		{name: "a lingering tree whose merge cannot land", lingers: true, cannotLand: true},
+		{name: "a lingering tree whose merge can land", lingers: true},
+		{name: "control: a running tree"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			start := rpAtMerge("h3", func(s *State) {
+				s.Tasks[0].Reruns, s.Tasks[0].RerunWhy = []int64{3}, abWhyNewWork
+				s.Runs = nil
+				s.Lingers, s.MergeCannotLand = c.lingers, c.cannotLand
+			})
+			got, effects := rrStep(t, start, NewSettle(300))
+			a := got.Tasks[0]
+			owe, owed := rpStart(effects, Tester, 3)
+			stands := len(rrOwedAt(got, Tester, 3)) > 0 || slices.ContainsFunc(got.AgentWaiters, func(w AgentWaiter) bool { return w.Task == "a" && w.Place == 3 })
+			if owed == c.lingers || stands == c.lingers || owed && !strings.Contains(owe.Reason, "Task a waits at its merge: "+rpWhy+".") {
+				t.Fatalf("the settle owed or held the tester's start at place 3 %v told %q, the state holding it %v; want it started %v told %q: %v",
+					owed, owe.Reason, stands, !c.lingers, rpWhy, effectKinds(effects))
+			}
+			if told := rpMerger(effects); !slices.Equal(a.Reruns, []int64{3, 4}) || a.RerunWhy != rpWhy || a.MergePull != 8 ||
+				got.PullRequest.ResetWhy != rpWhy || got.PullRequest.Approval.Yes || !slices.Equal(told, []string{rpHold(rpWhy)}) {
+				t.Fatalf("the settle left reruns %v owed for %q on #%d, the approval yes %v for %q, the merger told %q; want reruns [3 4] owed for %q on #8, approval no for %q, told %q",
+					a.Reruns, a.RerunWhy, a.MergePull, got.PullRequest.Approval.Yes, got.PullRequest.ResetWhy, told, rpWhy, rpWhy, []string{rpHold(rpWhy)})
+			}
+		})
+	}
+}

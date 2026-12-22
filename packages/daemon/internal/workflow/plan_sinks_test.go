@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The words this file reads are written out, not taken from the record, so the same file runs
@@ -378,6 +379,31 @@ func TestTheBootHoldsAPlanOfTwoSinks(t *testing.T) {
 	}
 	if n := logged.lines(sinksHeldLine); n != 1 {
 		t.Errorf("two boots logged %d lines of the hold's beginning, want 1", n)
+	}
+}
+
+func TestBootKeepsTheMergeHeldWhenNoTaskOwnsIt(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, _, root, _ := seedSinks(t, pool, sinksCase{passed: record.TaskDone})
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		b := storedTaskID(t, tx, engine.store, root.Key, root.Generation, "b")
+		if err := engine.store.MoveTask(ctx, tx, b, stepPlace(1), record.TaskDone); err != nil {
+			return err
+		}
+		return engine.WriteIssue(ctx, tx, root)
+	})
+	before := storedIssue(t, pool, root.Key)
+	if before.Phase != phase.Held || before.Hold == nil || before.Hold.From != phase.Merging {
+		t.Fatalf("premise: phase %s and hold %+v, want held from merging", before.Phase, before.Hold)
+	}
+
+	rebooted(t, pool)
+	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+
+	after := storedIssue(t, pool, root.Key)
+	if after.Phase != phase.Held || after.Hold == nil || after.Hold.From != phase.Merging || after.Hold.Reason != sinksHoldReason {
+		t.Fatalf("after boot: phase %s and hold %+v, want the plan's merge still held", after.Phase, after.Hold)
 	}
 }
 
@@ -989,7 +1015,7 @@ func TestAnAgentsCallOnAPlanOfTwoSinksIsRefusedUpFront(t *testing.T) {
 			})
 			started := startsWritten(t, pool, root.Key)
 			for i, call := range calls {
-				result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", fmt.Sprintf("call-%d", i), call.fact(root, read), engine, admissionStub{})
+				result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", fmt.Sprintf("call-%d", i), call.fact(root, read), engine, admissionStub{})
 				refused := err == nil && result.Refusal != nil && result.Refusal.Code == sinksHeldCode
 				switch {
 				case tc.held && (!refused || !result.Unspent || !strings.Contains(result.Refusal.Message, sinksVersionWords)):

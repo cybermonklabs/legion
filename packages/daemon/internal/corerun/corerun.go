@@ -12,11 +12,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// Pool is the database a Runner applies on: its transactions, and the turn of its facts
-// (store.Pool.FactTurn), which an apply outside a fact takes before it opens its transaction.
+// Pool is the database a Runner applies on: its transactions, and the gate of its facts
+// (store.Pool.FactGate), which an apply outside a fact waits in, exclusive, before its transaction
+// (store.TransactScoped). Nothing in this package calls FactGate: the method is here so that a pool
+// with no fact gate cannot be handed to a runner (NewComposed, and workflowcore.Runner, take a
+// Pool). store.TransactScoped finds the gate only at run time, and runs a pool without one
+// ungated, so a runner on such a pool would hold a connection while it waits on the barrier,
+// outside the gate's arrival order.
 type Pool interface {
 	store.TxPool
-	FactTurn(ctx context.Context) (func(), error)
+	FactGate(ctx context.Context, exclusive bool) (release func(), err error)
 }
 
 // Effect is what the runner reads of one effect the step emitted.
@@ -60,6 +65,8 @@ type Core[S, E, F any] interface {
 	LockComposition(ctx context.Context, tx pgx.Tx, subject string) (core.Time, error)
 	// Load reads, in tx, the state of subject that e needs, from the core's own tables and kept. A
 	// subject the core holds is refused with a *HeldSubject, and what Load wrote of the hold stands.
+	// A Load of StateIn (Reading) writes nothing: it refuses a held subject with a *HeldSubject
+	// without writing the hold.
 	Load(ctx context.Context, tx pgx.Tx, subject string, e E, kept Kept[F]) (S, error)
 	// ComposedStep is the composed step: it applies event to before in tx, after the project lock
 	// and the subject lock, and answers the next state and the effects the runner carries and keeps.
@@ -130,6 +137,18 @@ type HeldSubject struct {
 
 func (h *HeldSubject) Error() string {
 	return "the core holds its subject and steps none of its events: " + h.Words
+}
+
+// readingKey marks the context of a Load that StateIn makes (Reading).
+type readingKey struct{}
+
+// Reading says whether ctx is that of a Load that StateIn makes: a read for a caller that needs the
+// core's answer on the record as it stands, in a transaction that may be read-only (the state
+// route's snapshot). Such a Load writes nothing, and refuses a subject the core holds with a
+// *HeldSubject without writing the hold; only the Load of an apply writes it.
+func Reading(ctx context.Context) bool {
+	_, reading := ctx.Value(readingKey{}).(struct{})
+	return reading
 }
 
 // Result is what one apply answers.

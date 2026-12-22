@@ -60,15 +60,13 @@ func settle(s State, at core.Time) (State, []Effect) {
 // whether or not something starts its old first rerun, where the settle loaded the replacement's
 // row; where it loaded another pull request (another task's, the settle's subject), that reset waits
 // for a fact that loads the replacement, and the task's carried first rerun is started as any other's.
-// A lingering tree starts no rerun, as it releases no held retro (releaseHeldRetro) and starts no
-// held start (agentAvailable): where its merge cannot land, the settle's run end (runOver) ends the
-// first rerun's run, and a start owed again would raise it anew at each fact.
+// A lingering tree starts no rerun here either, as at every start of a rerun (oweRerun).
 func (st *stepping) oweCarriedReruns() {
 	for ti, t := range st.s.Tasks {
 		if ReplacedAtMerge(t) && st.resetForReplacement(ti) {
 			continue
 		}
-		if st.s.Lingers || standing(t) != Merging || len(t.Reruns) == 0 || rerunStarted(st.s, t, t.Reruns[0]) {
+		if standing(t) != Merging || len(t.Reruns) == 0 || rerunStarted(st.s, t, t.Reruns[0]) {
 			continue
 		}
 		st.oweRerun(ti)
@@ -436,7 +434,7 @@ func lastReport(s State, t Task) Handoff {
 		word = ""
 	}
 	return Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit, Verdict: row.Verdict,
-		Summary: row.Summary, Body: row.Report}
+		Summary: row.Summary, Body: row.Report, Record: row.Record}
 }
 
 // joinCarried makes the join of the issue's own running tasks whose join wait a re-admission carried

@@ -201,7 +201,7 @@ func stepRunsMigrated(t *testing.T, seeds ...string) *Store {
 	return store
 }
 
-// migrateStepRuns is Migrate over the embedded migrations through this one alone (Store.migrate),
+// migrateStepRuns is Migrate over the embedded migrations through this one alone (pg.Pool.Migrate),
 // the set the release that ships it deploys, and answers how many it applied. A migration a later
 // release adds is never applied here, so each count this file checks is of this migration alone,
 // whatever lands above it.

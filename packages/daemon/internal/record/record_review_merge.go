@@ -130,12 +130,13 @@ type ReviewOrder struct {
 	ID          int64
 }
 
-// StackedCheckWait is a close whose check waits for the queried branch to merge after After, and
-// the branch of the pull request of Issue that holds the wait, the row SetStackedCheckWait writes.
+// A wait lives on the merged pull request, not on its issue. Base can differ from the pull
+// request's base because a merge can move the wait to another branch.
 type StackedCheckWait struct {
 	Issue  string
 	Branch string
 	After  time.Time
+	Base   string
 }
 
 // ConflictRead is a first CONFLICTING read of a pull request's head (PullRequest.ConflictRead):

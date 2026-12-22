@@ -226,20 +226,28 @@ func TestTheRetrosRatingAndALateReportReachTheirStepRecords(t *testing.T) {
 	}
 }
 
-// A late review tells the worker of the input the report of the reviewer's row it carries.
+// A late review tells the worker of the input the report it carries and reads no row: the step that
+// emitted it may have joined the reviewed task again, which leaves the reviewer's row its
+// completion alone (the core's rejoinedRow), as written here. The message carries the test's own
+// data unchanged: the report's body, the review's reason, the summary, the session and the head.
+// The fault it catches: a carrier that reads the report back from that row, finds none and fails
+// the apply.
 func TestALateReviewTellsTheReviewersReport(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing, nil)
-	report := workflow.Handoff{Word: "review", Version: 2, Role: "reviewer", Session: "ses-reviewer", Head: "h4", Summary: "two findings", Body: `{"head":"h4"}`}
-	r.completed(record.PhaseRow{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", StepPlace: 4, HandoffCommit: "h4",
-		Summary: "two findings", HandoffRecord: "rec-review", HandoffVersion: 2, HandoffReport: `{"head":"h4"}`, HandoffSession: "ses-reviewer"})
+	report := workflow.Handoff{Word: "review", Version: 2, Role: "reviewer", Session: "ses-reviewer", Head: "h4", Summary: "two findings", Body: `{"findings":2}`,
+		Record: "rec-review"}
+	r.completed(record.PhaseRow{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", StepPlace: 4})
 	r.carry("late", nil, workflow.Effect{Kind: workflow.EffectLateReview, Late: workflow.LateReview{Claim: "legion-legion-legion-208-implementer",
-		Role: "implementer", Task: "default", Reviewed: "default", Report: report}})
+		Role: "implementer", Task: "default", Reviewed: "default", Report: report, ReviewHead: "h5", ReviewBody: "fix the empty list"}})
 	got := payloads[record.CapPrompt](r, record.CapPrompt{}.OutboxKind())
-	if len(got) != 1 || got[0].Claim != "legion-legion-legion-208-implementer" || got[0].Role != claim.RoleImplementer ||
-		!strings.HasPrefix(got[0].Body, "Task default's rejected review now has its handoff report.") ||
-		!strings.Contains(got[0].Body, "Report: two findings") || !strings.Contains(got[0].Body, "review version 2") {
-		t.Fatalf("the issue's kept prompts = %+v, want the implementer told the reviewer's report", got)
+	if len(got) != 1 || got[0].Claim != "legion-legion-legion-208-implementer" || got[0].Role != claim.RoleImplementer {
+		t.Fatalf("the issue's kept prompts = %+v, want one, to the implementer", got)
+	}
+	for _, mark := range []string{`{"findings":2}`, "fix the empty list", "two findings", "ses-reviewer", "h4"} {
+		if !strings.Contains(got[0].Body, mark) {
+			t.Errorf("the implementer is told %q, want %q in it unchanged", got[0].Body, mark)
+		}
 	}
 }
 
@@ -402,6 +410,68 @@ func TestSavingAMarkKeepsReviewProvenanceAndClearingTheDecisionDropsIt(t *testin
 	change("clear", func(decision *workflow.ReviewDecision) { *decision = workflow.ReviewDecision{} })
 	if got := read(); got != nil {
 		t.Fatalf("the cleared decision = %+v, want none", got)
+	}
+}
+
+// The end of a step a review decision ended names the pull request the decision read (#11049),
+// though the core wrote that decision and ended the step in one apply, as the engine's review
+// handler wrote the decision with the pull request it decided on and ended the step from that row.
+// The reviewer's run names no pull request: #42, which the round took as the task's own, stands on
+// a branch the run is not on, so only the decision the apply saved names #42. The control, kept: a
+// decision the load already held names #42 on the end the same way.
+func TestAStepEndNamesThePullRequestOfTheDecisionItsApplyWrote(t *testing.T) {
+	t.Parallel()
+	own := workflow.PullRequest{State: workflow.PullRequestOpen, Repo: "sjawhar/legion", Number: 42, Head: "h4", Task: "default",
+		Branch: claim.IssueBranch(issueKey) + "-elsewhere"}
+	decide := func(s *workflow.State) {
+		s.PullRequest = own
+		decision := workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h4", Body: "Rename the widget.", Person: true,
+			Review: 11, Entry: 1}
+		for i := range s.Rows {
+			if s.Rows[i].Role == "reviewer" && s.Rows[i].Place == 4 {
+				s.Rows[i].Decision = decision
+				return
+			}
+		}
+		s.Rows = append(s.Rows, workflow.Row{Task: "default", Place: 4, Role: "reviewer", Claim: "legion-legion-legion-208-reviewer",
+			Decision: decision})
+	}
+	end := workflow.Effect{Kind: workflow.EffectEndStep, Step: workflow.StepRecord{Task: "default", Place: 4, Role: "reviewer", Entry: 1,
+		Result: workflow.ResultFailed, ReturnedTo: 2, Commit: "h4"}}
+	for _, tc := range []struct {
+		name     string
+		loadHeld bool
+	}{
+		{name: "a decision the apply wrote"},
+		{name: "control: a decision the load held", loadHeld: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, phase.Reviewing, nil)
+			r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h4", Branch: own.Branch})
+			r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
+			if n := r.count(`select count(*) from step_starts where issue = $1 and role = 'reviewer' and run = 'open' and pr_number is null
+				and not given_pull_known`, issueKey); n != 1 {
+				t.Fatalf("the reviewer's open runs naming no pull request = %d, want its one run: the case needs a run that names none", n)
+			}
+			if tc.loadHeld {
+				r.carry("decide", decide)
+				r.carry("return", func(s *workflow.State) { s.Tasks[0].At = 2 }, end)
+			} else {
+				r.carry("decide and return", func(s *workflow.State) { decide(s); s.Tasks[0].At = 2 }, end)
+			}
+			var ended []record.StepRecord
+			for _, write := range payloads[record.StepRecord](r, record.StepRecord{}.OutboxKind()) {
+				if write.Role == "reviewer" && write.Result != nil {
+					ended = append(ended, write)
+				}
+			}
+			if len(ended) != 1 || ended[0].EndCommit == nil || *ended[0].EndCommit != "h4" || ended[0].StepPullRequest == nil ||
+				*ended[0].StepPullRequest != (record.StepPullRequest{Repo: own.Repo, Number: int(own.Number)}) {
+				t.Fatalf("the reviewer's ended step records = %+v, want one at h4 naming %s#%d, the pull request its decision read",
+					ended, own.Repo, own.Number)
+			}
+		})
 	}
 }
 

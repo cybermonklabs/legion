@@ -14,6 +14,7 @@ go_library(
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/store",
+        "//packages/daemon/internal/treelock",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -23,7 +24,7 @@ go_test(
     srcs = [
         "apply_in_test.go",
         "apply_time_test.go",
-        "fact_turn_test.go",
+        "fact_gate_test.go",
         "keep_before_carry_test.go",
         "point_lock_test.go",
         "point_time_test.go",

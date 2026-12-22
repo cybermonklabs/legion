@@ -325,7 +325,7 @@ close_run_pull_requests() {
 # version, and the head that report names, which the `legion` tool holds to be the commit the
 # workspace stands on, pushed to `legion/<issue>@origin`,
 # for the implementer's implementing round and which a planner's, a tester's or a reviewer's report
-# naming none leaves out; for retro and the merger the commit the workspace stands on — emptied
+# naming none leaves out; the merger's report names the pull request head GitHub merged — emptied
 # when that row's step runs again (for an issue with no plan rows, when the role's next phase
 # starts on its one row), and, on the implementer's one row of an issue with no plan rows, the
 # review rounds that requested changes (an issue with plan rows counts them on its task). The
