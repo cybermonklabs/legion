@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const includeParentRolloutBase = "0b42e195a94068fd4143a73b2791b4f1c62e5e51"
+const includeParentRolloutBase = "62dcd0c3176ca25911611e2bb32d07d3f7bd01de"
 const includeParentRolloutKey = "rolling-include-parent"
 
 func TestIncludeParentPatchAcrossTwoBuilds(t *testing.T) {
