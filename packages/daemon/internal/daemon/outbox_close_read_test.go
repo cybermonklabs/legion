@@ -527,7 +527,7 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			results := dispatch.IssueResults{Issue: "LEGION-208", VerificationArtifactID: "verification-208", Checks: tc.checks}
-			if got := needsReadAtHead(results, record.CloseFacts{Merge: record.Merge{Head: mergeHead}}); got != tc.want {
+			if got := needsReadAtHead(results, record.CloseFacts{}, record.Merge{Head: mergeHead}); got != tc.want {
 				t.Fatalf("needsReadAtHead = %t, want %t", got, tc.want)
 			}
 			board := &closeReadBoard{
@@ -538,7 +538,7 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 			}
 			runner := &outbox{dispatch: board, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			answer, err := runner.readCloseChecks(t.Context(), record.Issue{Key: results.Issue, Repo: "acme/widgets",
-				Merge: record.Merge{Head: mergeHead, Repo: "acme/widgets"}})
+				Merge: record.Merge{Head: mergeHead, Repo: "acme/widgets"}}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
