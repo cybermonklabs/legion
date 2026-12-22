@@ -263,18 +263,19 @@ func TestAGateWriteFromAnEarlierTakeLandsOverNoLaterTake(t *testing.T) {
 
 // A close keeps the latest until the gate was ever opened to (writeGate's LastUntil), so a
 // hand-back over a gate a lost holder already closed still waits for a request the listener sent
-// under it. Here two renewals open the gate until 30 s and then 35 s on, a holder that lost the
-// lock closes it, and the hand-back that comes after finds it closed and still waits until 1 s
-// before the later until: the 35 s less the 25 s the listener keeps ahead of an until it sends
-// under, plus githubapp.RequestTimeout's 20 s for the request, the 3 s the listener may take to
-// write the strike its answer calls for, and gateDrainMargin's 1 s.
+// under it. Here two renewals open the gate until 20 s and then 25 s on, both inside what a gate
+// of this release asks for (gateOpenFor), a holder that lost the lock closes it, and the hand-back
+// that comes after finds it closed and still waits until 1 s before the later until: the 25 s less
+// the 25 s the listener keeps ahead of an until it sends under, plus githubapp.RequestTimeout's
+// 20 s for the request, the 3 s the listener may take to write the strike its answer calls for,
+// and gateDrainMargin's 1 s.
 func TestAClosedGateKeepsTheLatestUntilItWasOpenedTo(t *testing.T) {
 	t.Parallel()
 	h := newHandoff(t, "")
 	ctx := t.Context()
 	now := time.Now()
-	later := now.Add(35 * time.Second)
-	for _, until := range []time.Time{now.Add(30 * time.Second), later} {
+	later := now.Add(25 * time.Second)
+	for _, until := range []time.Time{now.Add(20 * time.Second), later} {
 		if _, err := writeGate(ctx, h.state, h.hook, redeliver.GateState{Until: until, Holder: "lost", Epoch: 1}); err != nil {
 			t.Fatalf("open the gate until %s: %v", until.Format(time.RFC3339Nano), err)
 		}
@@ -300,8 +301,8 @@ func TestAClosedGateKeepsTheLatestUntilItWasOpenedTo(t *testing.T) {
 	if !report.drainedUntil.Equal(want) {
 		t.Fatalf("the hand-back over the closed gate drained until %s, want %s", report.drainedUntil.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
 	}
-	if len(waited) != 1 || waited[0] < 30*time.Second {
-		t.Fatalf("the hand-back over the closed gate waited %v, want one wait of about 31 s", waited)
+	if len(waited) != 1 || waited[0] < 20*time.Second {
+		t.Fatalf("the hand-back over the closed gate waited %v, want one wait of about 23 s", waited)
 	}
 }
 
@@ -397,7 +398,7 @@ func TestAHandBackClosesTheGateDrainsCarriesAndLowersTheFence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fence: %v", err)
 	}
-	until := time.Now().Add(time.Hour)
+	until := time.Now().Add(gateOpenFor)
 	if _, err := writeGate(t.Context(), h.state, h.hook, redeliver.GateState{Until: until, Holder: "test", Epoch: epoch}); err != nil {
 		t.Fatalf("open the gate: %v", err)
 	}
@@ -429,7 +430,7 @@ func TestAHandBackClosesTheGateDrainsCarriesAndLowersTheFence(t *testing.T) {
 	// request once the gate has 25 s or less left, githubapp.RequestTimeout ends a request 20 s after
 	// it starts, the listener writes the strike its answer calls for within 3 s or not at all, and
 	// gateDrainMargin waits 1 s more for the clocks' offset.
-	if want := until.Add(-time.Second); len(drained) != 1 || !report.drainedUntil.Equal(want) || drained[0] < time.Hour-3*time.Second {
+	if want := until.Add(-time.Second); len(drained) != 1 || !report.drainedUntil.Equal(want) || drained[0] < gateOpenFor-5*time.Second {
 		t.Fatalf("the hand-back waited %v until %s, want one wait until %s", drained, report.drainedUntil.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
 	}
 	limit, found := h.earlierDispatchHeld()
