@@ -3,10 +3,14 @@
 # Needs git, jq, python3 (with PyYAML unless --no-nats), gcc, go, kubectl, gcloud, a manager kubeconfig and the build bucket in LEGION_BUILD_JOB_SETTINGS.
 set -euo pipefail
 ref='' out='' patch='' image=''
-# Disk leaves headroom over the largest measured store workload. The pod's memory high-water
-# mark reached 28.6 GiB without --race and the 32 GiB limit with --race. A run's CPU is its
-# timing condition (cpu-qos: guaranteed); the 95th-percentile one-minute peak was 7.2 cores.
-timeout=60m deadline=7200 cpu=8 memory=32Gi disk=48Gi race=false nats=true dry=false
+# The memory and disk defaults come from the runs of this script that took them, 2026-12-14 to 2026-12-20.
+# Disk: the largest use, 17.6 GiB, plus a tenth, rounded up (20Gi). Memory: the pod's high-water mark
+# (container_memory_max_usage_bytes) reached 28.6 GiB without --race, which plus a tenth gives 32Gi; a run of the
+# same package at 14Gi was killed for memory, though no per-minute sample showed more than 11.8 GiB. Runs under
+# --race reached the 32 GiB limit itself, so their unbounded peak is unmeasured; they keep the same 32Gi, the
+# size they ran at. A run's CPU is its timing condition (cpu-qos: guaranteed), and the 95th-percentile run's
+# one-minute peak, 7.2 cores, nearly fills the 8.
+timeout=60m deadline=7200 cpu=8 memory=32Gi disk=20Gi race=false nats=true dry=false
 wait_slack=${LEGION_DAEMON_GO_JOB_WAIT_SLACK:-3600}
 session=${OMP_SESSION_ID:-} title=''
 steps=() envs=()

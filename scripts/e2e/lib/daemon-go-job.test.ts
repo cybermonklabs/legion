@@ -2485,10 +2485,10 @@ test("dry-run requests the measured defaults, and --cpu, --memory and --disk rep
     const amounts = { cpu, memory, "ephemeral-storage": disk };
     return { requests: amounts, limits: amounts, scratch };
   };
-  expect(render("defaults", [])).toEqual(shape("8", "32Gi", "48Gi", "46Gi"));
-  expect(render("race", ["--race"])).toEqual(shape("8", "32Gi", "48Gi", "46Gi"));
+  expect(render("defaults", [])).toEqual(shape("8", "32Gi", "20Gi", "18Gi"));
+  expect(render("race", ["--race"])).toEqual(shape("8", "32Gi", "20Gi", "18Gi"));
   expect(render("memory-race", ["--memory", "24Gi", "--race"])).toEqual(
-    shape("8", "24Gi", "48Gi", "46Gi")
+    shape("8", "24Gi", "20Gi", "18Gi")
   );
   // The smallest and largest disk the client takes; scratch keeps 2 GiB out of each.
   expect(render("smallest-disk", ["--disk", "3Gi"])).toEqual(shape("8", "32Gi", "3Gi", "1Gi"));
