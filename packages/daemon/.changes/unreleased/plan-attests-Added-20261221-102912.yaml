@@ -1,9 +1,10 @@
 kind: Added
 body: |-
-  A task's testing and review steps attest the implementation tasks it lists in `attests`, and a task with an implementation step also attests its own work; the owner's acceptance attests nothing.
+  A task's testing and review steps attest the implementation tasks it lists in `attests`, and a task with an implementation step also attests its own work; in such a task the steps at or after its last implementation step attest its listed tasks, or, where it has none, every testing and review step does. The owner's acceptance attests nothing.
   A reference in `attests` that names no task of the plan, a task of another issue, or a task the listing task does not need is refused, naming both.
-  A need alone no longer makes a step attest that work or that work wait for the step; plans registered before this release keep the targets their needs gave them, and a later version that leaves out `attests` keeps that filled list.
-  A listed task that fails, or whose head moves, after its attester joined makes the attester join again at its first testing or review step.
+  A need alone no longer makes a step attest that work or that work wait for the step; plans registered before this release keep the targets their needs gave them, and a later version that leaves out `attests` keeps that filled list, filled again from the version's needs.
+  A listed task that fails, or whose head moves, after its attester joined makes the attester join again at its first testing or review step that attests that work, without running its implementation again.
+  A later version may change a running task's `attests`: its current attempt keeps the list it started with, and its next attempt uses the new one.
 time: 2026-12-21T10:29:12Z
 custom:
   Issue: INFRA-3570

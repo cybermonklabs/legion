@@ -98,9 +98,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
   A task that needs others joins their work before its first step starts.
   An input's pass of its own last step lets that start happen but does not make the input done.
-  A task's testing and review steps record evidence for its own work where it has an implementation step, and for each task its `attests` lists that has an implementation step; without `attests` a task with no implementation step attests no task, and a need alone adds no wait for an attester.
+  A task's testing and review steps record evidence for its own work where it has an implementation step, and for each task its `attests` lists that has an implementation step; in a task with an implementation step the steps at or after its last implementation step record the listed tasks' evidence, or every testing and review step does where none follows it.
+  Without `attests` a task with no implementation step attests no task, and a need alone adds no wait for an attester.
   The workflow refuses a plan whose `attests` names no task of the plan, a task of another issue, or a task the listing task does not need, since an attester reads the work its needs supply.
-  A failed attestation sends back only the inputs it names, then the attester joins their corrected work again.
+  A failed attestation sends back only the inputs it names, then the attester joins their corrected work again, at its first testing or review step that attests that work, without running its own implementation again.
 
 - A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
   GitHub keeps a branch and its commits whatever becomes of its task, so a generation never gives one name twice.

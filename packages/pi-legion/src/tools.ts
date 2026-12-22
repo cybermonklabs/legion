@@ -1125,7 +1125,7 @@ export function createLegionTool(deps: {
         "passes its own steps, from their joined work. " +
         "A task's testing or review steps attest the implementation tasks it lists in `attests`, using the same references as `needs`; without `attests` a task without implementation attests no task, as a need supplies and orders work and attests nothing. " +
         "Legion refuses an `attests` reference that names no task in this plan, a task of another issue, or a task the listing task does not need. " +
-        "An implementing task attests its own work and then its listed tasks. A listed task with no implementation step adds nothing. The owner's acceptance attests nothing. Runs started before task attestations do not use `attests`. " +
+        "An implementing task attests its own work and then its listed tasks, its listed tasks from its steps after its last implementation step, or from every testing or review step where none follows it. A listed task with no implementation step adds nothing. The owner's acceptance attests nothing. Runs started before task attestations do not use `attests`. " +
         "A dependency's pass is not an attestation permitting merge. Independent tasks run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
         "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
         "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
