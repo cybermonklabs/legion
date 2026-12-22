@@ -98,7 +98,7 @@ type planTaskInput struct {
 // putIssuePlan writes the plan of one run of an issue and answers it as it stands after the
 // write. A higher version replaces the plan fact. A write of the same version, source and
 // document can fill missing block IDs or attesters without replacing the other fields of the
-// fact (workflowstore.PutPlan).
+// fact. A write that sets no field, or one sent again, changes nothing (workflowstore.PutPlan).
 func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 	var input planRecordInput
 	if err := decodeJSON(r, &input); err != nil {
