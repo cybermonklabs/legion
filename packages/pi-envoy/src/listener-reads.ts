@@ -41,7 +41,7 @@ export type UnregisterTopics = (
   sessionID: string,
   topics: readonly string[],
   warnings: UnregisterWarnings,
-  keys?: Pick<UnsubscribeInput, "shortRegistryKeys" | "exactShortKeys">
+  keys?: Pick<UnsubscribeInput, "shortRegistryKeys" | "exactShortKeys" | "exactTopics">
 ) => Promise<boolean>;
 
 export interface ListenerReadsDeps {

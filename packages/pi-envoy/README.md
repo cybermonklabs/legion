@@ -395,15 +395,18 @@ streams, moves to that place once the journal holds it.
 
 ## A `task` subagent
 
-A `task` subagent runs its own instance of this extension inside its parent's process and shares
-the parent's Envoy identity (`subagentSessionCheck` in `@legion/pi-shared/subagent-session`): the
-instance skips its `session_start` and its session switches, so it registers nothing and opens no
-relay subject. Its reply address is its parent's session, found through the sessions each
-top-level instance publishes under `Symbol.for("legion.pi-envoy.envoy-session")`
-(`src/envoy-session.ts`); when none of them is its parent, it has no reply address. The listener
-forwards a role message to no holder that is the message's own source, so a subagent's
-`envoy_publish` to a role its parent holds reaches no session: the subagent reaches its parent
-with a `write` to the parent's `agent://` address.
+A `task` subagent runs its own instance of this extension inside its parent's process.
+It can use `envoy_subscribe`, `envoy_unsubscribe` and `envoy_list` for its own topic subscriptions.
+The parent's listener registration carries those topics, but a matching event reaches the
+subagent's conversation, not the parent's unless the parent also follows it.
+The subagent's subscriptions end when its session shuts down.
+
+The subagent opens no relay subject and has no Envoy identity of its own.
+Its reply address is its parent's session (`src/envoy-session.ts`); when the extension cannot
+find its parent, it has no reply address.
+The listener forwards a role message to no holder that is the message's own source, so a
+subagent's `envoy_publish` to a role its parent holds reaches no session.
+The subagent reaches its parent with a `write` to the parent's `agent://` address.
 
 ## Session identity
 

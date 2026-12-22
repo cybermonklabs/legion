@@ -1,4 +1,31 @@
 import path from "node:path";
+import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
+import type { SubscribeResult } from "@legion/envoy-client/transport";
+import type { AgentRef } from "@oh-my-pi/pi-coding-agent";
+
+export interface SubagentTopicTarget {
+  readonly topics: Map<string, number>;
+  readonly open: () => boolean;
+  readonly deliver: (frame: ConsumerFrame) => void | Promise<void>;
+}
+
+export interface SubagentTopicRelay {
+  subscribe(
+    target: SubagentTopicTarget,
+    topics: readonly string[]
+  ): Promise<{
+    readonly answer: SubscribeResult;
+    readonly added: string[];
+    readonly already: string[];
+    readonly refused: string[];
+  }>;
+  unsubscribe(target: SubagentTopicTarget, topics: readonly string[]): Promise<string[]>;
+}
+
+interface EnvoySessionRecord {
+  readonly sessionID: string;
+  readonly topicRelay?: SubagentTopicRelay;
+}
 
 /**
  * The Envoy session each top-level session of this process registered, keyed by its transcript
@@ -23,15 +50,15 @@ import path from "node:path";
 const ENVOY_SESSIONS = Symbol.for("legion.pi-envoy.envoy-session");
 
 interface GlobalEnvoySessionStore {
-  [key: symbol]: Map<string, string> | undefined;
+  [key: symbol]: Map<string, EnvoySessionRecord> | undefined;
 }
 
 const store = globalThis as unknown as GlobalEnvoySessionStore;
 
-function recordedSessions(): Map<string, string> {
+function recordedSessions(): Map<string, EnvoySessionRecord> {
   const existing = store[ENVOY_SESSIONS];
   if (existing !== undefined) return existing;
-  const created = new Map<string, string>();
+  const created = new Map<string, EnvoySessionRecord>();
   store[ENVOY_SESSIONS] = created;
   return created;
 }
@@ -54,6 +81,7 @@ export function recordEnvoySession(entry: {
   readonly previousKey: string | undefined;
   readonly sessionFile: string | undefined;
   readonly sessionID: string;
+  readonly topicRelay?: SubagentTopicRelay;
 }): string | undefined {
   const sessions = recordedSessions();
   // A transcript path is absolute, so the id-based key of a session with no transcript on disk
@@ -65,7 +93,7 @@ export function recordEnvoySession(entry: {
     sessions.delete(entry.previousKey);
   }
   if (key === undefined) return undefined;
-  sessions.set(key, entry.sessionID);
+  sessions.set(key, { sessionID: entry.sessionID, topicRelay: entry.topicRelay });
   return key;
 }
 
@@ -84,6 +112,40 @@ export function recordEnvoySession(entry: {
  * worse than a subagent that admits it has no reply address.
  */
 export function resolveEnvoySession(sessionFile: string | undefined): string {
+  const direct = transcriptParent(sessionFile);
+  if (direct !== undefined) return direct.sessionID;
+  const sessions = recordedSessions();
+  return sessions.size === 1 ? (sessions.values().next().value?.sessionID ?? "") : "";
+}
+
+export function resolveSubagentTopicRelay(
+  sessionFile: string | undefined,
+  childID: string,
+  roster: readonly AgentRef[] | undefined
+): SubagentTopicRelay | undefined {
+  // The host roster can resolve ancestry without a transcript on disk, even with several roots.
+  let ref = roster?.find((agent) => agent.session?.sessionManager.getSessionId() === childID);
+  if (ref !== undefined && "parentId" in ref) {
+    for (let remaining = roster?.length ?? 0; ref !== undefined && remaining > 0; remaining--) {
+      if (ref.kind === "main") {
+        const root = ref.session?.sessionManager.getSessionId();
+        if (!root) return undefined;
+        for (const record of recordedSessions().values()) {
+          if (record.sessionID === root) return record.topicRelay;
+        }
+        return undefined;
+      }
+      const parent: unknown = "parentId" in ref ? ref.parentId : undefined;
+      ref = roster?.find((agent) => agent.id === parent);
+    }
+    return undefined;
+  }
+  // With no ancestry API, a matching transcript ancestor proves ownership. The looser
+  // fallback for displaying a reply address is not enough to borrow a session's relay.
+  return transcriptParent(sessionFile)?.topicRelay;
+}
+
+function transcriptParent(sessionFile: string | undefined): EnvoySessionRecord | undefined {
   const sessions = recordedSessions();
   for (let candidate = sessionFile; candidate !== undefined; ) {
     const directory = path.dirname(candidate);
@@ -95,8 +157,7 @@ export function resolveEnvoySession(sessionFile: string | undefined): string {
     if (path.dirname(directory) === directory) break;
     candidate = parent;
   }
-  if (sessions.size !== 1) return "";
-  return [...sessions.values()][0] ?? "";
+  return undefined;
 }
 
 // The record outlives every extension instance in the process; a suite that boots several
