@@ -31,7 +31,9 @@ Both forms read the service declarations from the tested tree, including `--patc
 The client refuses a step when such a target names no list it can read.
 If the tested package's Bazel target declares `services = ["postgres_bun"]`, both named and whole-package steps use a separate login for that package's tests on the primary server.
 That login uses 4,096 SCRAM iterations for Bun's SQL client, including Oh My Pi's session store.
-Other steps keep the default login.
+In a named step with several packages, the Job selects the login and server for each package separately.
+Packages without a `postgres_bun` target keep the default login, and each package's `postgres_pg_stat` tests still use port 5433.
+The verdict combines the runs of the named step: a test is missing only if no listed package ran it.
 The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
 The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh`, of the relay and of the push step copies its check into that directory whenever it is there, and refuses where it cannot write it.
 The runner sets `LEGION_PREPUSH_STRACE`, the strace recorder of the leak guard's push tests, to the build that `.github/actions/install-strace/install.sh` makes, as CI does.

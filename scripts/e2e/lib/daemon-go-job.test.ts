@@ -2609,6 +2609,8 @@ go_test_part(
       "packages/daemon:./internal/answer:TestBun,TestBunStat",
       "--step",
       "packages/daemon:./internal/answer:*",
+      "--step",
+      "packages/daemon:./internal/admit,./internal/answer:TestFirst,TestBun,TestSecond,TestBunStat",
       "--timeout",
       "1h30m",
       "--env",
@@ -2734,6 +2736,25 @@ go_test_part(
       whole_package: true,
       pg_stat_tests: ["TestBunStat"],
       database: "postgres_bun",
+    },
+    {
+      dir: "packages/daemon",
+      packages: ["./internal/admit", "./internal/answer"],
+      tests: ["TestFirst", "TestBun", "TestSecond", "TestBunStat"],
+      runs: [
+        {
+          database: "postgres",
+          packages: ["./internal/admit"],
+          tests: ["TestFirst", "TestBun", "TestBunStat"],
+        },
+        {
+          database: "postgres_bun",
+          packages: ["./internal/answer"],
+          tests: ["TestFirst", "TestBun", "TestSecond"],
+        },
+        { database: "pg_stat", packages: ["./internal/admit"], tests: ["TestSecond"] },
+        { database: "pg_stat", packages: ["./internal/answer"], tests: ["TestBunStat"] },
+      ],
     },
   ]);
   expect(config.postgres_settings).toEqual(postgresSettings);
@@ -4019,7 +4040,14 @@ test("the runner routes pg_stat and Bun steps without changing the default login
     `#!/bin/bash
 if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
 printf '%s\\n' "\${LEGION_TEST_PG_DSN-}" "\${DISPATCH_TEST_DATABASE_URL-}" "\${BROKER_TEST_DATABASE_URL-}" "\${LEGION_E2E_PG_DSN-}" "\${DISPATCH_PG_STAT_DATABASE_URL-}" "from=\${DISPATCH_TEST_DATABASE_URL_FROM-}" >> "$LEGION_GO_JOB_ARTIFACTS/database-env.txt"
-echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestFake"}'
+case "\${*: -1}" in
+  ./internal/admit) echo '{"Action":"pass","Package":"example.test/daemon/internal/admit","Test":"TestPlain"}' ;;
+  ./internal/answer)
+    if [[ "$*" == *TestStats* ]]; then test=TestStats; else test=TestBun; fi
+    printf '{"Action":"pass","Package":"example.test/daemon/internal/answer","Test":"%s"}\\n' "$test"
+    ;;
+  *) echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestFake"}' ;;
+esac
 `,
     { mode: 0o755 }
   );
@@ -4051,6 +4079,16 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
           tests: ["TestFake"],
           database: "pg_stat",
         },
+        {
+          dir: "packages/daemon",
+          packages: ["./internal/admit", "./internal/answer"],
+          tests: ["TestPlain", "TestBun", "TestStats"],
+          runs: [
+            { database: "postgres", packages: ["./internal/admit"], tests: ["TestPlain"] },
+            { database: "postgres_bun", packages: ["./internal/answer"], tests: ["TestBun"] },
+            { database: "pg_stat", packages: ["./internal/answer"], tests: ["TestStats"] },
+          ],
+        },
       ],
     })
   );
@@ -4070,9 +4108,14 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
   const exported = `${ciDatabase}\n${ciDatabase}\n${ciDatabase}\n${ciDatabase}\n${pgStatDatabase}\n`;
   const bunDatabase = ciDatabase.replace("postgres://postgres:", "postgres://postgres_bun:");
   const bunExported = `${bunDatabase}\n${bunDatabase}\n${bunDatabase}\n${ciDatabase}\n${pgStatDatabase}\n`;
-  expect(readFileSync(join(remote, "artifacts/database-env.txt"), "utf8")).toBe(
-    `${exported}from=\n${bunExported}from=\n${exported}from=DISPATCH_PG_STAT_DATABASE_URL\n`
-  );
+  const expected = `${exported}from=\n${bunExported}from=\n${exported}from=DISPATCH_PG_STAT_DATABASE_URL\n`;
+  expect(readFileSync(join(remote, "artifacts/database-env.txt"), "utf8")).toBe(expected.repeat(2));
+  expect(readFileSync(join(out, "verdict.tsv"), "utf8").split("\n").slice(3)).toEqual([
+    "4\tTestPlain\tPASS\t./internal/admit",
+    "4\tTestBun\tPASS\t./internal/answer",
+    "4\tTestStats\tPASS\t./internal/answer",
+    "",
+  ]);
 });
 
 test.each([

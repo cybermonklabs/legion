@@ -135,6 +135,17 @@ daemon_go_module_downloads() {
     LC_ALL=C sort
 }
 
+daemon_go_database_env() {
+  local kind=$1 bun_dsn=$2
+  local -n assignments=$3
+  case "$kind" in
+    postgres) assignments=() ;;
+    pg_stat) assignments=(DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL) ;;
+    postgres_bun) assignments=(LEGION_TEST_PG_DSN="$bun_dsn" DISPATCH_TEST_DATABASE_URL="$bun_dsn" BROKER_TEST_DATABASE_URL="$bun_dsn") ;;
+    *) echo "database the Job does not run: $kind" >&2; return 3 ;;
+  esac
+}
+
 daemon_go_main() {
   local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages tests status name result where row port nats_pid='' server postgresql
   local -a verdict_rows=() step_codes=() race=() database=() go_flags=() go_test=()
@@ -252,13 +263,7 @@ daemon_go_main() {
     : >"$logged"
     : >"$errors"
     names=$(jq -c '.tests' <<<"$step")
-    database=()
-    case $(jq -r '.database // "postgres"' <<<"$step") in
-      postgres) ;;
-      pg_stat) database=(DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL) ;;
-      postgres_bun) database=(LEGION_TEST_PG_DSN="$bun_dsn" DISPATCH_TEST_DATABASE_URL="$bun_dsn" BROKER_TEST_DATABASE_URL="$bun_dsn") ;;
-      *) echo "step $n names a database the Job does not run: $(jq -c '.database' <<<"$step")" >&2; return 3 ;;
-    esac
+    daemon_go_database_env "$(jq -r '.database // "postgres"' <<<"$step")" "$bun_dsn" database || return 3
     whole=$(jq -r '.whole_package // false' <<<"$step")
     step_status=0
     if [ "$whole" = true ]; then
@@ -304,11 +309,16 @@ daemon_go_main() {
         [ "$status" -eq 0 ] || step_status=$status
       fi
     else
-      mapfile -t tests < <(jq -r '.tests[]' <<<"$step")
-      pattern=$(IFS='|'; echo "${tests[*]}")
-      daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-        "${database[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${packages[@]}" || return 3
-      step_status=$status
+      local invocation
+      while IFS= read -r invocation; do
+        mapfile -t packages < <(jq -r '.packages[]' <<<"$invocation")
+        mapfile -t tests < <(jq -r '.tests[]' <<<"$invocation")
+        pattern=$(IFS='|'; echo "${tests[*]}")
+        daemon_go_database_env "$(jq -r '.database // "postgres"' <<<"$invocation")" "$bun_dsn" database || return 3
+        daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
+          "${database[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${packages[@]}" || return 3
+        [ "$status" -eq 0 ] || step_status=$status
+      done < <(jq -c '(.runs // [.])[]' <<<"$step")
     fi
     jq -c --slurpfile names <(printf '%s' "$names") '.tests = $names[0]' <<<"$step" >>"$actual_steps"
     step_codes+=("$step_status")

@@ -154,24 +154,36 @@ for step in "${steps[@]}"; do
     build=$dir/${name#./}
     build=${build%/}
     [ "$name" != . ] || build=$dir
-    if GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files --error-unmatch -- "$build/BUILD.bazel" >/dev/null 2>&1; then
-      GIT_INDEX_FILE="$work/tree.index" git -C "$root" show ":$build/BUILD.bazel" || exit 1
-    fi
-    printf '\n'
-  done | daemon_go_database_metadata) || refuse "cannot tell which server CI runs $step on"
+    {
+      if GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files --error-unmatch -- "$build/BUILD.bazel" >/dev/null 2>&1; then
+        GIT_INDEX_FILE="$work/tree.index" git -C "$root" show ":$build/BUILD.bazel" || exit 1
+      fi
+    } | daemon_go_database_metadata | jq -c --arg package "$name" '. + {package:$package}' || exit 1
+  done | jq -cs '.') || refuse "cannot tell which server CI runs $step on"
   # Linux caps one argument or environment string at 128 KiB (MAX_ARG_STRLEN), and the step list
   # of a whole package's tests passes it, so the list travels on stdin and in files, never as one.
   step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --argjson databases "$databases" --slurpfile list <(printf '%s' "$step_json") '
     {dir:$dir, packages:($pkgs|split(","))} as $step | split(",") as $tests |
-    $databases.pg_stat as $pg_stat |
-    ($step + (if $databases.postgres_bun then {database:"postgres_bun"} else {} end)) as $primary |
+    def requested($stat; $on_stat): $tests | map(select((. as $t | $stat | index($t) != null) == $on_stat));
+    $databases[0] as $first |
+    $first.pg_stat as $pg_stat |
+    ($step + (if $first.postgres_bun then {database:"postgres_bun"} else {} end)) as $primary |
     $list[0] + (if $tests == ["*"] then
       [$primary + {whole_package:true, tests:[], pg_stat_tests:$pg_stat}]
-    else
-      ($tests | map(select(. as $t | $pg_stat | index($t) == null))) as $service |
-      ($tests | map(select(. as $t | $pg_stat | index($t) != null))) as $stat |
+    elif ($databases | map(del(.package)) | unique | length) == 1 then
+      (requested($pg_stat; false)) as $service |
+      (requested($pg_stat; true)) as $stat |
       [if ($service | length) > 0 then $primary + {tests:$service} else empty end,
         if ($stat | length) > 0 then $step + {tests:$stat, database:"pg_stat"} else empty end]
+    else
+      # Judge the named tests over all packages, as for a single Go invocation. Splitting the
+      # receipt would report a test missing in every run except the one whose package owns it.
+      [$step + {tests:$tests, runs:[
+        (false, true) as $on_stat | $databases[] |
+        {packages:[.package], tests:requested(.pg_stat; $on_stat),
+         database:(if $on_stat then "pg_stat" elif .postgres_bun then "postgres_bun" else "postgres" end)}
+        | select(.tests | length > 0)
+      ]}]
     end)')
 done
 # The Job's steps, which a split step (above) makes more than the --step flags.
