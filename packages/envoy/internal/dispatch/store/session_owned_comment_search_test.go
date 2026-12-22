@@ -19,8 +19,10 @@ const searchItemsCommentOwnerVersion = 20261221163020
 // that row is dropped, so the keyword arm that reads search_items never answers it and its words
 // never enter the index's statistics. The migration deletes such a row that stood before it.
 //
-// The control drops search_items_comment_owner: the fill then writes the direct post's row, since
-// the fill's comment source reads every comment, so it is the trigger that keeps the row out.
+// The control drops search_items_comment_owner: the upsert a base build's fill or worker sends for
+// the direct post, whose comment source reads every comment, then stores its row, so it is the
+// trigger that keeps that build's row out. This build's own drain and fill leave the post out by
+// their comment source's filter (searchItemSources) as well, so they cannot show the trigger.
 func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -101,10 +103,13 @@ func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testin
 	}
 	held("after a fill from its start", owned)
 
-	seedSearchItemsExec(t, store, "a direct upsert of the direct post's row", `
+	// The upsert a base build's fill or worker writes for a comment, its comment source reading
+	// every comment.
+	const baseUpsert = `
 		insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
 		values ('comment', $1, now(), 'comment', $1, 'A direct post about tables.', to_tsvector('simple', 'tables'))
-		on conflict (kind, id) do update set text = excluded.text, search = excluded.search`, direct)
+		on conflict (kind, id) do update set text = excluded.text, search = excluded.search`
+	seedSearchItemsExec(t, store, "a direct upsert of the direct post's row", baseUpsert, direct)
 	held("after a direct upsert of the direct post's row", owned)
 
 	t.Run("the migration deletes the row of such a comment that stood before it", func(t *testing.T) {
@@ -132,14 +137,11 @@ func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testin
 		}
 	})
 
-	t.Run("control: with search_items_comment_owner dropped, the fill writes the direct post's row", func(t *testing.T) {
+	t.Run("control: with search_items_comment_owner dropped, a base build's upsert writes the direct post's row", func(t *testing.T) {
 		seedSearchItemsExec(t, store, "the trigger dropped", `drop trigger search_items_comment_owner on search_items`)
-		restartSearchItemsFill(t, store)
-		if _, err := store.FillSearchItems(ctx); err != nil {
-			t.Fatalf("fill the search items: %v", err)
-		}
+		seedSearchItemsExec(t, store, "a base build's upsert of the direct post's row", baseUpsert, direct)
 		if _, ok := storedSearchItems(t, store)[searchItemKey{"comment", direct}]; !ok {
-			t.Errorf("with the trigger dropped the fill writes no row of the direct post: the test no longer shows that the trigger keeps it out")
+			t.Errorf("with the trigger dropped a base build's upsert writes no row of the direct post: the test no longer shows that the trigger keeps it out")
 		}
 	})
 }

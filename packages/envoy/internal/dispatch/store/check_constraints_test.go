@@ -126,7 +126,7 @@ var checkKinds = map[string]checkClass{
 	"related_checks.related_checks_outcome_check":                              words("api.RelatedCheckOutcomes", goWords(&api.RelatedCheckOutcomes), false),
 	"related_checks.related_checks_reason_check":                               words("api.RelatedCheckReasons", goWords(&api.RelatedCheckReasons), true),
 	"related_checks.related_checks_search_check":                               words("api.RelatedCheckSearchModes", goWords(&api.RelatedCheckSearchModes), true),
-	"search_items.search_items_kind_check":                                     words("store's search item sources (searchItemSources)", store.SearchItemKindsForTest, false),
+	"search_items.search_items_kind_check":                                     searchItemKindsCheck,
 	"search_records.search_records_fallback_reason_check":                      words("api.SearchRecordFallbackReasons", goWords(&api.SearchRecordFallbackReasons), true),
 	"search_records.search_records_source_check":                               words("searchorigin.Sources", searchorigin.Sources, false),
 	"search_records.search_records_status_check":                               words("api.SearchRecordStatuses", goWords(&api.SearchRecordStatuses), false),
@@ -320,6 +320,7 @@ var checkKinds = map[string]checkClass{
 	"message_blocks.message_blocks_check":                                             rowInvariant,
 	"message_deliveries.message_deliveries_accepted_check":                            rowInvariant,
 	"messages.messages_issue_or_target":                                               rowInvariant,
+	"mirror_carry_armed.mirror_carry_armed_id_check":                                  singleton,
 	"near_copy_checks.near_copy_checks_check":                                         rowInvariant,
 	"near_copy_checks.near_copy_checks_check1":                                        rowInvariant,
 	"near_copy_checks.near_copy_checks_check2":                                        rowInvariant,
@@ -415,6 +416,11 @@ var (
 	singleton        = onlySQL("the schema restricts the primary key to one value to keep a single state row")
 	sourceQueueKinds = onlySQL("migrations and their triggers supply the kinds. Go drains the queue")
 )
+
+// searchItemKindsCheck holds message reserved: a base build's fill and worker write rows of kind
+// message while it serves beside this one, which reads none of them.
+var searchItemKindsCheck = reserving(words("store's search item sources (searchItemSources)", store.SearchItemKindsForTest, false),
+	"a base build's fill and worker write rows of kind message while it serves beside this one", "message")
 
 func onlySQL(reason string) checkClass {
 	return checkClass{kind: unmirrored, reason: reason}
