@@ -1024,8 +1024,8 @@ theorem joinedCurrent_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) (t
   rw [joinInputs_back hy t hr]
 
 theorem stepRow_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) (t : Task) :
-    stepRow y.s t = stepRow x.s t := by
-  unfold stepRow
+    SettleAttest.stepRow y.s t = SettleAttest.stepRow x.s t := by
+  unfold SettleAttest.stepRow
   rw [hy.2.2.2.rows]
 
 theorem ready_back {x y : Stepping} (hy : Claim x x.s.tasks.length y) {t : Task} (h : JoinReady y.s t) :
