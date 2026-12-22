@@ -248,7 +248,7 @@ theorem factsOKL_of {stepFn : State → Event → State × List Effect} :
 its parts. -/
 def FactKeepsInv (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (reaches : Notice → Prop) (s : State) (acts : List Act) («at» : Core.Time) (mid post : List Act),
-    Inv s → Kept s → FactActs stepFn «at» mid post s [] acts →
+    Inv s → Kept s → FactActs stepFn «at» mid post s [] acts → ModelledFact stepFn s acts «at» mid post →
     (∀ t n, NoticeOwed (factOf stepFn s acts «at» mid post) t n → reaches n) →
     Inv (factOf stepFn s acts «at» mid post) ∧ Kept (factOf stepFn s acts «at» mid post) ∧
       Progressing reaches (factOf stepFn s acts «at» mid post)
@@ -259,7 +259,7 @@ open task of an issue that wants agents has a next move. The fact's close is Go'
 `mid` before its `AgentAvailable` and `post` after it. -/
 def FactKeepsProgress (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (reaches : Notice → Prop) (s : State) (acts : List Act) («at» : Core.Time) (mid post : List Act),
-    InvL s → Kept s → FactActsL stepFn «at» mid post s [] acts →
+    InvL s → Kept s → FactActsL stepFn «at» mid post s [] acts → ModelledFact stepFn s acts «at» mid post →
     (∀ t n, NoticeOwed (factOf stepFn s acts «at» mid post) t n → reaches n) →
     InvL (factOf stepFn s acts «at» mid post) ∧ Kept (factOf stepFn s acts «at» mid post) ∧
       Progressing reaches (factOf stepFn s acts «at» mid post)
@@ -269,7 +269,7 @@ def FactKeepsProgress (stepFn : State → Event → State × List Effect) : Prop
 move. -/
 def RunKeepsProgress (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (reaches : Notice → Prop) (s : State) (facts : List (List Act × Core.Time × List Act × List Act)), InvL s →
-    Kept s → FactsOKL stepFn s facts → ∀ k, 0 < k → k ≤ facts.length →
+    Kept s → FactsOKL stepFn s facts → ModelledFacts stepFn s facts → ∀ k, 0 < k → k ≤ facts.length →
       (∀ t n, NoticeOwed (runFacts stepFn s (facts.take k)) t n → reaches n) →
       Progressing reaches (runFacts stepFn s (facts.take k))
 

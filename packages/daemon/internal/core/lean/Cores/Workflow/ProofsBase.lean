@@ -66,12 +66,12 @@ abbrev current (s : State) (r : Report) : Bool := reported s r == stands s r || 
 /-- Whether the ordinary report has the task's active place and run. -/
 abbrev placed (s : State) (r : Report) : Bool := reportPlaced s (task s r) (place s r) r
 
-/-- `lateReview` (doc.go rule 14b), as the copy tests it. -/
-abbrev late (s : State) (r : Report) : Bool := current s r && lateReviewReport s (task s r) (row s r) (entry s r) r
+/-- The current workflow has no late-review bypass. -/
+abbrev late (_s : State) (_r : Report) : Bool := false
 
 abbrev reviews (s : State) (r : Report) : Bool := effectiveReview (task s r) (place s r) (entry s r) r
 
-abbrev decidesReview (s : State) (r : Report) : Bool := reviews s r && current s r && !late s r
+abbrev decidesReview (s : State) (r : Report) : Bool := reviews s r && current s r
 
 abbrev reviewGate (s : State) (r : Report) : Option (Int64 × String × String) :=
   reviewAdmission (reviews s r) (entryOf s r).2 (decidesReview s r) (row s r) (entry s r) r
@@ -94,7 +94,10 @@ abbrev reportPhase (s : State) (r : Report) : Phase :=
   if rerun s r then (stepAt (task s r) (place s r)).1.phase else stands s r
 
 def answeredRound (s : State) (r : Report) : Core.EffectID :=
-  if current s r && !late s r && reportPhase s r == Reviewing then (task s r).round else 0
+  if current s r && (reportPhase s r == Reviewing ||
+      reportPhase s r == StepPhase && reviewStep (stepAt (task s r) (place s r)).1) then
+    (task s r).round
+  else 0
 
 end Case
 
@@ -785,6 +788,62 @@ theorem tasks_set_getD_self (l : List Task) (i : Nat) : l.set i (l.getD i defaul
   · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h, Option.getD_some, List.set_getElem_self]
   · exact List.set_eq_of_length_le (Nat.le_of_not_lt h)
 
+theorem forIn_invariant {α β : Type} (l : List α) (init : β) (f : α → β → Id (ForInStep β)) (P : β → Prop)
+    (h0 : P init)
+    (hs : ∀ a b, P b → P (ForInStep.run (f a b))) :
+    P (forIn l init f) := by
+  induction l generalizing init with
+  | nil => exact h0
+  | cons a l ih =>
+    rw [List.forIn_cons]
+    have h1 := hs a init h0
+    generalize f a init = m at h1 ⊢
+    cases m with
+    | yield y =>
+      have hy : P y := h1
+      exact ih y hy
+    | done y =>
+      have hy : P y := h1
+      exact hy
+
+
+theorem closeOwed_keeps_tasks (st : Stepping) (matches : Owed → Bool) (outcome : Core.Outcome) :
+    (closeOwed st matches outcome).s.tasks = st.s.tasks := by
+  unfold closeOwed
+  simp only [Id.run_bind]
+  split
+  all_goals
+    refine forIn_invariant (β := Stepping × List Owed) _ _ _
+      (fun p => p.1.s.tasks = st.s.tasks) rfl ?_
+    intro o p hp
+    split <;> exact hp
+
+theorem keepAttestations_keeps_round (st : Stepping) (ti : Nat) (r : Report) (kept : List Attestation) :
+    ((keepAttestations st ti r kept).s.tasks.getD ti default).round =
+      (st.s.tasks.getD ti default).round := by
+  unfold keepAttestations
+  simp only [Id.run_bind, Id.run_pure, id_run, id_bind, id_pure]
+  generalize he : Id.run (forIn kept st fun a x =>
+    pure (ForInStep.yield { x with s.evidence := putAttestation x.s.evidence a })) = x
+  have hx : x.s.tasks = st.s.tasks := by
+    rw [← he]
+    exact forIn_invariant _ _ _ (fun z => z.s.tasks = st.s.tasks) rfl (fun _ _ hz => hz)
+  split
+  · rw [hx]
+  · generalize hj : Id.run (forIn r.read.inputs
+        { x.s.tasks.getD ti default with joinedHead := r.commit, joinedInputs := [] } fun input task =>
+          pure (ForInStep.yield (if input.key != task.id then
+            { task with joinedInputs := task.joinedInputs ++ [input] } else task))) = y
+    have hy : y.round = (x.s.tasks.getD ti default).round := by
+      rw [← hj]
+      refine forIn_invariant _ _ _ (fun task => task.round = (x.s.tasks.getD ti default).round) rfl ?_
+      intro input task ht
+      split <;> exact ht
+    change ((x.s.tasks.set ti y).getD ti default).round = _
+    by_cases h : ti < x.s.tasks.length
+    · rw [List.getD_eq_getElem?_getD, List.getElem?_set_self h, Option.getD_some, hy, hx]
+    · rw [List.set_eq_of_length_le (Nat.le_of_not_lt h), hx]
+
 theorem RoundSet.refl (a : List Task) (ti : Nat) : RoundSet a a ti := by
   refine ⟨(a.getD ti default).round, ?_⟩
   show a = a.set ti (a.getD ti default)
@@ -835,8 +894,8 @@ theorem clearRound_tasks (st : Stepping) (ti : Nat) :
   · exact ⟨0, rfl⟩
 
 theorem clearRound_state (st : Stepping) (ti : Nat) :
-    (clearRound st ti).2 = { st with s.tasks := putTask st.s.tasks ti
-      { st.s.tasks.getD ti default with round := 0 } } := by
+    (clearRound st ti).2 =
+      { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with round := 0 } } := by
   rw [clearRound_snd]
   split
   · rename_i hz
@@ -1070,26 +1129,30 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
       Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, hPlacement, fc,
       l1.1, l1.2, l3, l4, l5, l6, l7, l8, fwk, rg, rh]
-    by_cases hLate : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = true
-    · have zero : Case.answeredRound s r = 0 := by
-        simp only [Case.answeredRound, Case.late, fc, hLate, Bool.true_and, Bool.not_true, Bool.false_and,
-          Bool.false_eq_true, ↓reduceIte]
-      simp only [hLate, ↓reduceIte]
-      repeat' (with_reducible apply finishes_ite)
-      all_goals first | with_reducible apply finishes_settle zero | with_reducible apply finishes_settle' zero
-      all_goals repeat' reach_step
-      all_goals (apply Reach.base'; simp only [takenWith, Case.completedLinks, Case.attestingRow,
-        Case.decidesReview, Case.late, fc, hLate, Bool.and_true, Bool.true_and, Bool.not_true, Bool.and_false] <;> rfl)
-    · have lateFalse := Bool.eq_false_iff.mpr hLate
-      have er : Case.answeredRound s r =
-          (if Case.reportPhase s r == Reviewing then (Case.task s r).round else 0) := by
-        simp only [Case.answeredRound, Case.late, fc, lateFalse, Bool.true_and, Bool.not_false]
-      simp only [lateFalse, Bool.false_eq_true, ↓reduceIte]
+    have hAttestRound (st : Stepping) (kept : List Attestation) :
+        ((if s.attests then keepAttestations st (Case.index s r) r kept else st).s.tasks.getD
+          (Case.index s r) default).round = (st.s.tasks.getD (Case.index s r) default).round := by
+      split
+      · exact keepAttestations_keeps_round _ _ _ _
+      · rfl
+    by_cases hEnd : (Case.reportPhase s r == Reviewing ||
+        Case.reportPhase s r == StepPhase && reviewStep (stepAt (Case.task s r) (Case.place s r)).1) = true
+    · have er : Case.answeredRound s r = (Case.task s r).round := by
+        simp only [Case.answeredRound, fc, Bool.true_and, hEnd, ↓reduceIte]
+      simp only [Case.reportPhase, hEnd, ↓reduceIte, clearRound_fst, hAttestRound, closeOwed_keeps_tasks]
       repeat' (with_reducible apply finishes_ite)
       all_goals first | with_reducible apply finishes_answered_at' er | with_reducible apply finishes_answered_at er
       all_goals repeat' reach_step
       all_goals (apply Reach.base'; simp only [takenWith, Case.completedLinks, Case.attestingRow,
-        Case.decidesReview, Case.late, fc, lateFalse, Bool.and_true, Bool.true_and, Bool.not_false] <;> rfl)
+        Case.decidesReview, fc, Bool.and_true, Bool.true_and] <;> rfl)
+    · have zero : Case.answeredRound s r = 0 := by
+        simp only [Case.answeredRound, fc, Bool.true_and, hEnd, ↓reduceIte]
+      simp only [Case.reportPhase, hEnd, ↓reduceIte]
+      repeat' (with_reducible apply finishes_ite)
+      all_goals first | with_reducible apply finishes_settle zero | with_reducible apply finishes_settle' zero
+      all_goals repeat' reach_step
+      all_goals (apply Reach.base'; simp only [takenWith, Case.completedLinks, Case.attestingRow,
+        Case.decidesReview, fc, Bool.and_true, Bool.true_and] <;> rfl)
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
     have hlf := RefusedLater.left hR hC
     simp only [site, fc] at l2
@@ -1321,7 +1384,8 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     have hc' := Bool.eq_false_iff.mpr (show ¬ Case.current s r = true from hc)
     have hl' := Bool.eq_false_iff.mpr (show ¬ leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true
       from hl)
-    simp [hc', hl'] at hPhase
+    rw [hc', hl'] at hPhase
+    contradiction
   by_cases hW : WritesAcceptance s r
   · have hw : writesAcceptance s (Case.task s r) (Case.row s r) = true := hW
     navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, hp, hPhase, hw]
@@ -1395,23 +1459,6 @@ def ForInStep.run {β : Type} : ForInStep β → β
 def EvidenceOnly (st p : Stepping) : Prop :=
   p.effects = st.effects ∧ p.s = { st.s with evidence := p.s.evidence }
 
-theorem forIn_invariant {α β : Type} (l : List α) (init : β) (f : α → β → Id (ForInStep β)) (P : β → Prop)
-    (h0 : P init)
-    (hs : ∀ a b, P b → P (ForInStep.run (f a b))) :
-    P (forIn l init f) := by
-  induction l generalizing init with
-  | nil => exact h0
-  | cons a l ih =>
-    rw [List.forIn_cons]
-    have h1 := hs a init h0
-    generalize f a init = m at h1 ⊢
-    cases m with
-    | yield y =>
-      have hy : P y := h1
-      exact ih y hy
-    | done y =>
-      have hy : P y := h1
-      exact hy
 
 
 /-- A loop that either goes on with no answer or stops with the one answer `c`, and what follows it. -/
@@ -1492,44 +1539,43 @@ evidence is of a later attempt or entry, so a pass is not always recorded (see t
 theorem approveAttestation_shape (st : Stepping) (t : Task) (row : Row) :
     EvidenceOnly st (approveAttestation st t row).2 ∧
     ((approveAttestation st t row).1 = false → (approveAttestation st t row).2 = st) ∧
-    (attestedInputs st.s t t.«at» = [] → approveAttestation st t row = (true, st)) := by
+    (attestedInputs st.s t (if reviewRerun t then row.place else t.«at») = [] →
+      approveAttestation st t row = (true, st)) := by
+  let inputs := attestedInputs st.s t (if reviewRerun t then row.place else t.«at»)
   unfold approveAttestation
   simp only [Id.run_pure, Id.run_bind]
-  split
-  · exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ => rfl⟩
-  split
-  · refine ⟨⟨rfl, rfl⟩, fun _ => rfl, fun he => ?_⟩
-    rename_i h1 h2
-    exact absurd (by simp only [he, List.length_nil, beq_self_eq_true] : ((attestedInputs st.s t t.«at»).length == 0) = true) h1
-  · rename_i h1 h2
-    have hloop : ∀ l : List Attestation, ∀ init : Stepping, EvidenceOnly st init →
-        EvidenceOnly st (Id.run (forIn l init fun a st' => pure (ForInStep.yield
-          { st' with s.evidence := putAttestation st'.s.evidence a }))) := by
-      intro l init h0
-      refine forIn_invariant l init _ (fun st' => EvidenceOnly st st') h0 ?_
-      rintro a st' ⟨he, hs⟩
-      refine ⟨he, ?_⟩
-      show ({ st'.s with evidence := putAttestation st'.s.evidence a } : State) = _
-      rw [hs]
-      rfl
-    refine bind_forIn_opt (c := (false, st)) (init := (none, []))
-      (Q := fun d => EvidenceOnly st d.2 ∧ (d.1 = false → d.2 = st) ∧
-        (attestedInputs st.s t t.«at» = [] → d = (true, st))) _ _ _ (Or.inl rfl) ?_ ?_
-    · intro id b hb
-      repeat' split
-      all_goals simp only [ForInStep.run]
-      all_goals first
-        | exact Or.inr rfl
-        | exact Or.inl rfl
-        | exact hb
-    · rintro p (hp | hp)
-      · simp only [hp]
-        refine ⟨hloop _ st ⟨rfl, rfl⟩, fun h => absurd h (by simp), fun he => ?_⟩
-        exact absurd (by simp only [he, List.length_nil, beq_self_eq_true] :
-          ((attestedInputs st.s t t.«at»).length == 0) = true) h1
-      · simp only [hp]
-        exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun he => absurd (by simp only [he, List.length_nil, beq_self_eq_true] :
-          ((attestedInputs st.s t t.«at»).length == 0) = true) h1⟩
+  by_cases hlen : (inputs.length == 0) = true
+  · rw [ite_eq_left hlen]
+    exact ⟨⟨rfl, rfl⟩, fun h => Bool.noConfusion h, fun _ => rfl⟩
+  · rw [ite_eq_right hlen]
+    have hne : inputs ≠ [] := fun h => hlen (by simp [h])
+    split
+    · exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun h => (hne h).elim⟩
+    · have hloop : ∀ l : List Attestation, ∀ init : Stepping, EvidenceOnly st init →
+          EvidenceOnly st (Id.run (forIn l init fun a st' => pure (ForInStep.yield
+            { st' with s.evidence := putAttestation st'.s.evidence a }))) := by
+        intro l init h0
+        refine forIn_invariant l init _ (fun st' => EvidenceOnly st st') h0 ?_
+        rintro a st' ⟨he, hs⟩
+        refine ⟨he, ?_⟩
+        show ({ st'.s with evidence := putAttestation st'.s.evidence a } : State) = _
+        rw [hs]
+        rfl
+      refine bind_forIn_opt (c := (false, st)) (init := (none, []))
+        (Q := fun d => EvidenceOnly st d.2 ∧ (d.1 = false → d.2 = st) ∧
+          (inputs = [] → d = (true, st))) _ _ _ (Or.inl rfl) ?_ ?_
+      · intro id b hb
+        repeat' split
+        all_goals simp only [ForInStep.run]
+        all_goals first
+          | exact Or.inr rfl
+          | exact Or.inl rfl
+          | exact hb
+      · rintro p (hp | hp)
+        · simp only [hp]
+          exact ⟨hloop _ st ⟨rfl, rfl⟩, fun h => Bool.noConfusion h, fun h => (hne h).elim⟩
+        · simp only [hp]
+          exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun h => (hne h).elim⟩
 
 /-- info: 'Workflow.approveAttestation_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms approveAttestation_shape

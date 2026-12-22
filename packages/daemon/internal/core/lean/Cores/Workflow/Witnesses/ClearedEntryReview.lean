@@ -1,42 +1,28 @@
 import Cores.Workflow.Witnesses.Round
 
 /-!
-# Legion's own review of a cleared entry moves no commit
+# Only the given review entry moves the reviewed head
 
-The store's generation clear empties a run's entry task and keeps its entry number until the promotion raises the next
-entry (`record/store_generation.go:385-388` at 3e5132c7). The loader reads that run as given no task (`Run.given`, from
-`Given: run.Entry.Task != ""`, `corerun/workflowcore/load.go:666` on `origin/infra-3570/s3-review-round` at 8ebab77c). So a
-review from before a re-admission that names the cleared entry is of another run, and moves no commit (R27: "A review
-of another run moves nothing"; the deleted engine's `reviewedCommitStays`, `workflow/review.go:1262-1265` at 3e5132c7).
-`decideEach` moves the commit only for the entry that stands with its task given.
-
-Issue `LEG-7` (`Witnesses/Round.lean`): task `a` on implement (1), review (2), merge (3), at its review, its own pull
-request `acme/app#7` open at `h2`, the reviewer's row completed at `h2` with no reviewed commit.
-
-- `cleared_review_moves_nothing`: the reviewer's run of entry 1 cleared (`given` false). Legion's own approval for the
-  reviewer's claim and entry 1, at `h2`, still decides the round (who decides is not changed), and moves no commit: the
-  reviewer's row keeps no reviewed head and no review read.
-- Controls: `given_review_moves_commit`, the same review where entry 1 stands with its task given, moves the commit to
-  `h2`; `promoted_review_moves_commit`, after the promotion raised entry 2 with its task given, Legion's own approval
-  for entry 2 moves it; `promoted_old_review_moves_nothing`, after the promotion, the review of entry 1 is of an earlier
-  run and decides nothing.
-
-`ReviewMovesOnlyGiven` states the cleared case and the promoted control of a step; the copy meets it
-(`review_moves_only_given`), and `Faults/ClearedEntryMoves.lean`, the guard without `given`, is refuted by it.
+A generation clear keeps the run's entry number but removes its task. A completion of
+that cleared entry is refused. After a return and promotion, the prior entry is stale.
+The current given entry records both the reviewed head and the per-run read.
 -/
 
 namespace Workflow.Witnesses.ClearedEntryReview
 
 open Workflow Workflow.Rows.Fixtures Workflow.Witnesses.Round
 
-/-- The reviewer's run at place 2 of entry `entry`, its entry's task given where `taskGiven`. -/
-def reviewerRun (entry : Int64) (taskGiven : Bool) : Run := { run "a" 2 Reviewer entry with given := taskGiven }
+def reviewHead : String := "abcdef0123456789abcdef0123456789abcdef01"
 
-/-- Task `a` at its review, the implementer's run of entry 1 and the reviewer's run `rr`, its own pull request open at
-`h2` with GitHub's merge state clean, the reviewer's row completed at `h2` with no decision and no reviewed commit. -/
+/-- The reviewer's run at place 2 of entry `entry`, its entry's task given where `taskGiven`. -/
+def reviewerRun (entry : Int64) (taskGiven : Bool) : Run :=
+  { run "a" 2 Reviewer entry with given := taskGiven, reviewType := true }
+
+/-- Task `a` at review with run `rr`, its own clean pull request at `reviewHead`, and no prior decision. -/
 def atReview (rr : Run) : State :=
-  { issue [task "a" line 2] [run "a" 1 Implementer 1, rr] with
-    pullRequest := pull "h2" MergeStateClean, rows := [reviewRow default] }
+  let pr := { pull reviewHead MergeStateClean with task := "a" }
+  let row := { Workflow.Witnesses.Round.reviewRow default with commit := reviewHead }
+  { issue [task "a" line 2] [run "a" 1 Implementer 1, rr] with pullRequest := pr, rows := [row] }
 
 /-- After the store's generation clear: the reviewer's run keeps entry 1, its entry's task emptied. -/
 def cleared : State := atReview (reviewerRun 1 false)
@@ -44,56 +30,62 @@ def cleared : State := atReview (reviewerRun 1 false)
 /-- The minimal control: entry 1 stands with its task given. -/
 def givenHere : State := atReview (reviewerRun 1 true)
 
-/-- After the promotion: the reviewer's run raised to entry 2, its entry's task given. -/
-def promoted : State := atReview (reviewerRun 2 true)
+/-- A return raises entry 2 for new work, so the previous entry cannot complete it. -/
+def promoted : State := atReview { reviewerRun 2 true with movedBack := true }
 
-/-- Legion's own approval of `acme/app#7` at `h2`, the review App's for the reviewer's claim and `entry`. -/
-def ownApproval (entry : Int64) : Event := reviewEvent (appReview DecisionApproved entry) MergeStateClean
+/-- An App approval of the launch head, as used by the historical plant. -/
+def ownApproval (entry : Int64) : Event :=
+  let pr := { pull reviewHead MergeStateClean with task := "a" }
+  let rv := { appReview DecisionApproved entry with head := reviewHead }
+  NewPullRequest 300 { task := "a", pullRequest := pr, tells := false, cause := CauseReview, review := rv }
+
+/-- The reviewer's completion of the named entry at the current head. -/
+def approvalCompletion (entry : Int64) : Event :=
+  NewReport 400 { reportOf ("review-a-" ++ toString entry) Reviewer "a" entry VerdictPass "approved" with
+    commit := reviewHead, body := "ship it", record := "rec-a", version := 1, session := "s-review" }
 
 /-- The reviewer's row at place 2 after the step `stepFn` takes `e` at `s`. -/
 def reviewerRow (stepFn : State → Event → State × List Effect) (s : State) (e : Event) : Row :=
   rowAt (stepFn s e).1.rows "a" 2 Reviewer
 
-/-- The review read Legion's own review of `entry` at `h2` records. -/
-def readAt (entry : Int64) : ReviewRead := { claim := Workflow.Witnesses.Round.reviewerClaim, head := "h2", entry }
+/-- The current entry's read of the reported commit. -/
+def readAt (entry : Int64) : ReviewRead := { claim := Workflow.Witnesses.Round.reviewerClaim, head := reviewHead, entry }
 
-/-- The review of the cleared entry decides the round and moves no commit. -/
-theorem cleared_review_moves_nothing :
-    (reviewerRow step cleared (ownApproval 1)).decision.state = DecisionApproved ∧
-      (reviewerRow step cleared (ownApproval 1)).reviewedHead = "" ∧
-      (reviewerRow step cleared (ownApproval 1)).reviews = [] := by
-  decide +kernel
+/-- A refusal emits its answer but spends no completion and makes no other write. -/
+def ClearedRefused (out : State × List Effect) : Prop :=
+  out.1 = { cleared with lastEffect := cleared.lastEffect + 1 } ∧
+    out.2.map (fun e => (e.kind, e.refuse.status, e.refuse.code)) =
+      [(EffectRefuse, 403, "VERDICT_CALLER_FORBIDDEN")]
 
-/-- The control: the same review where entry 1 stands with its task given moves the commit to `h2`. -/
+theorem cleared_review_moves_nothing : ClearedRefused (step cleared (approvalCompletion 1)) := by
+  exact And.intro (by decide +kernel) (by decide +kernel)
+
 theorem given_review_moves_commit :
-    (reviewerRow step givenHere (ownApproval 1)).reviewedHead = "h2" ∧
-      (reviewerRow step givenHere (ownApproval 1)).reviews = [readAt 1] := by
+    (reviewerRow step givenHere (approvalCompletion 1)).reviewedHead = reviewHead ∧
+      (reviewerRow step givenHere (approvalCompletion 1)).reviews = [readAt 1] := by
   decide +kernel
 
-/-- The control after the promotion: Legion's own approval of the promoted entry 2, its task given, moves the commit. -/
 theorem promoted_review_moves_commit :
-    (reviewerRow step promoted (ownApproval 2)).reviewedHead = "h2" ∧
-      (reviewerRow step promoted (ownApproval 2)).reviews = [readAt 2] := by
+    (reviewerRow step promoted (approvalCompletion 2)).reviewedHead = reviewHead ∧
+      (reviewerRow step promoted (approvalCompletion 2)).reviews = [readAt 2] := by
   decide +kernel
 
-/-- After the promotion, the review of entry 1 is of an earlier run: it decides nothing and moves no commit. -/
 theorem promoted_old_review_moves_nothing :
-    (reviewerRow step promoted (ownApproval 1)).decision.state = "" ∧
-      (reviewerRow step promoted (ownApproval 1)).reviewedHead = "" ∧
-      (reviewerRow step promoted (ownApproval 1)).reviews = [] := by
-  decide +kernel
+    let out := step promoted (approvalCompletion 1)
+    out.2.any (fun e => e.kind == EffectRefuse && e.refuse.code == "HANDOFF_STALE_ENTRY") = true ∧
+      out.1.applied = promoted.applied ∧ out.1.rows = promoted.rows := by
+  repeat' apply And.intro
+  all_goals decide +kernel
 
-/-- A step moves the reviewed commit only for the entry that stands with its task given: on the table's case, Legion's
-own review of the cleared entry moves none, and its review of the promoted entry moves it to `h2`. -/
+/-- Only the current given entry can write the read; a raw approval does not write it. -/
 def ReviewMovesOnlyGiven (stepFn : State → Event → State × List Effect) : Prop :=
   (reviewerRow stepFn cleared (ownApproval 1)).reviewedHead = "" ∧
-    (reviewerRow stepFn cleared (ownApproval 1)).reviews = [] ∧
-    (reviewerRow stepFn promoted (ownApproval 2)).reviewedHead = "h2"
+    ClearedRefused (stepFn cleared (approvalCompletion 1)) ∧
+    (reviewerRow stepFn promoted (approvalCompletion 2)).reviewedHead = reviewHead ∧
+    (reviewerRow stepFn promoted (approvalCompletion 2)).reviews = [readAt 2]
 
-/-- The copy meets `ReviewMovesOnlyGiven`. -/
 theorem review_moves_only_given : ReviewMovesOnlyGiven step := by
-  unfold ReviewMovesOnlyGiven
-  decide +kernel
+  exact ⟨by decide +kernel, cleared_review_moves_nothing, promoted_review_moves_commit⟩
 
 /--
 info: 'Workflow.Witnesses.ClearedEntryReview.cleared_review_moves_nothing' depends on axioms: [propext,
