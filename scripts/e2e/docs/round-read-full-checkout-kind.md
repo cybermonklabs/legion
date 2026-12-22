@@ -1,6 +1,6 @@
 # round-read-full-checkout-kind.sh
 
-This proof shows that a pod update round's read of an issue workspace has a budget of its own: at least 30 minutes, or `slow_command_timeout_seconds` where that is longer.
+This proof shows that a pod update round's read of an issue workspace is not bounded by `slow_command_timeout_seconds` alone: with that setting below what this checkout's snapshot takes, the read still finishes, after the setting's time has passed and within 30 minutes and a sweep of the round's bound, where a commit that bounds the read by the setting alone times it out.
 It runs a whole daemon, a listener built from the checkout, scratch Dispatch, NATS and PostgreSQL, and launches one issue in a real Legion Sandbox pod under gVisor on a private kind cluster.
 The issue's repository is the driver's own https git origin, whose default branch holds one commit of 451,940 files in 1,393 folders, 578,480,128 bytes.
 The driver is `TestThePodUpdateRoundReadsAFullCheckoutLive` in `packages/daemon/internal/daemon/round_read_full_checkout_live_test.go`, whose header says what it holds and how; its fixture, the origin, the daemon's boot and the model stand-in, is in `round_read_full_checkout_fixture_test.go` beside it.
@@ -14,11 +14,13 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 2. `boot-large-budget`: the daemon boots with `slow_command_timeout_seconds` at 3600 s, so the adoption's two snapshots of the checkout pass, `pod_update_grace_minutes` at 1, the idle release off, and a sweep every 10 s.
    The store holds the issue in implementing, the owner's plan at version 1 (task a: the implementer; task b, waiting on a: the reviewer), and the implementer's start.
 
-3. `the-pod-holds-the-full-checkout`: within 30 minutes the implementer runs in its pod, the daemon logs its adoption of the working copy, and the model stand-in holds its first turn.
-   Read as the implementer's worker-shim runs its commands, the working copy is the whole tree (`jj sparse list` prints `.`, and 451,940 files are on disk outside `.git` and `.jj`), git tracks 451,940 files, it is clean, and the pod's watchman serves nothing.
+3. `the-pod-holds-the-full-checkout`: the run waits up to 30 minutes each, one after the other, for the implementer's process in its pod, for the daemon's line of its adoption of the working copy, and for the model stand-in to hold its first turn.
+   Read as the implementer's worker-shim runs its commands, the pod's watchman serves nothing.
+   The run then waits up to 35 minutes for the end of the CodeGraph warm-up the implementer's shim runs over the workspace, so the probes do not run beside it; its lease must be gone, and is checked again before plan version 2.
+   The working copy is the whole tree (`jj sparse list` prints `.`, and 451,940 files are on disk outside `.git`, `.jj` and `.codegraph`), git tracks 451,940 files, and it is clean.
 
 4. `probe`: the driver times the round read's snapshot, `jj log -R <workspace> -r @ --no-graph -T 'commit_id ++ " " ++ empty'`, three times as the shim runs it.
-   The small setting is a third of the fastest run, in whole seconds, and at least 1 s.
+   The small setting is a third of the fastest run, in whole seconds, and at least 1 s; each run must find the working copy empty of changes.
 
 5. `restart-small-budget`: the driver stops the daemon and boots it again with the small setting, on the same held API and worker-stream sockets.
    The implementer keeps its pod, its process generation and its held turn; no adoption, refused adoption or stale pod address is logged; the snapshot is timed again.
@@ -32,8 +34,8 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 
 8. The script checks that the daemon registered at least one role's session at the broker.
 
-The run ends void, exit 2, when the first probe's fastest run is under 3 s, when the second is under twice the small setting, or when the kind volumes' directory has under 10 GB free.
-A watchman that serves answers this snapshot in about a tenth of a second, so the void rules also fail a run whose watchman is not stopped.
+The run ends void, exit 2, when the first probe's fastest run is under 3 s, when the second is under twice the small setting, when the replacement's line comes within the small setting of the round's bound, or when the kind volumes' directory has under 10 GB free.
+A watchman that serves answers this snapshot in about a tenth of a second, so the void rules also void a run whose watchman serves.
 `report.json` in the evidence holds every value the run measured: the probe runs, the small setting, the restart, the round, its outcome line and the time from the round's bound to that line.
 That time is an upper bound of the read's time, since the daemon logs no start of the read; the second probe is a separate snapshot of the same checkout, measured before the round, and bounds nothing of the round's read.
 
@@ -82,7 +84,7 @@ LEGION_E2E_IMAGE='<head image>@sha256:<digest>' \
 ```
 
 Without `LEGION_E2E_IMAGE`, the script names the head worker image of the checkout's commit.
-The proof runs in a container of that image on the kind network, beside the run's PostgreSQL, with a test timeout of 150 minutes.
+The proof runs in a container of that image on the kind network, beside the run's PostgreSQL, with a test timeout of 190 minutes.
 The kind node's local-path volumes go to `/mnt/legion-e2e`, made with sudo, on a GitHub-hosted runner, and under the run's work directory, in `RUNNER_TEMP` or `/tmp`, elsewhere.
 The run creates its own kind cluster and PostgreSQL container and removes both, and its volumes, at exit.
 Set `ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR` to choose the evidence directory, a fresh one: the run refuses a directory that holds `void`, `report.json` or `transcript.log` of an earlier run.
