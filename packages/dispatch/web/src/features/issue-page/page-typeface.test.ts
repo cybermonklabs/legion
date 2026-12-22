@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import * as ts from "typescript";
 import { subsetRanges } from "@legion/design/inter-subset";
+import * as ts from "typescript";
 
 /**
- * The page draws its own words in its typeface, the cut of Inter that `fonts/inter/subset.sh`
- * writes, whose `unicode-range` is that script's UNICODES (`fonts/inter/subset.test.ts`). A
+ * The page draws its own words in the Inter subset from `@legion/design`. Its face's
+ * `unicode-range` matches `subset.sh`'s UNICODES, as the design package's subset test holds. A
  * character outside UNICODES is drawn in a face of the reader's own machine, at that face's
  * width, or in none. So every string, template and JSX text of the page's own source - each file
  * of this directory but its tests and fixtures, `page-words.ts` among them, and the shared files

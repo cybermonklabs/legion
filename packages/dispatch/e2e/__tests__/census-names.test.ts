@@ -19,7 +19,7 @@ const scratch = temporaryDirectories("census-names");
  *  this repository names it. */
 const oldName = ["@sjawhar", "dispatch"].join("/");
 
-/** A tree with each kind the group counts written the allowed way: the package's three manifests
+/** A tree with each kind the group counts written the allowed way: the two manifests
  *  under its new name, an app file that imports its own module, a harness module that imports the
  *  broker client by its package, and an outside page that imports the harness by its package. The
  *  group reads the four source files and none of the manifests or the README. */
@@ -33,7 +33,7 @@ const clean: Tree = {
   "packages/dispatch/web/src/app.ts":
     'import { helper } from "./lib/helper";\nexport { helper };\n',
   "packages/dispatch/web/src/lib/helper.ts": "export const helper = 1;\n",
-  "packages/dispatch/web/src/fonts/inter/package.json": json({ name: "inter" }),
+  "packages/design/src/fonts/inter/package.json": json({ name: "Inter" }),
 };
 
 /** The lines of the five counts, each 0 unless given. */
@@ -49,8 +49,7 @@ function counts(
     "count relative imports into packages/cipher-client/src from packages/dispatch/e2e: " +
       `${given.brokerImports ?? 0}`,
     `count tracked files that name the old package name: ${given.oldName ?? 0}`,
-    "count package.json files under packages/dispatch other than the package's own, " +
-      `e2e/package.json and web/src/fonts/inter/package.json: ${given.manifests ?? 0}`,
+    `count package.json files under packages/dispatch outside the two packages: ${given.manifests ?? 0}`,
   ];
 }
 
@@ -164,7 +163,7 @@ test(
 );
 
 test(
-  "CN6: a package.json under packages/dispatch other than the three allowed is a hit",
+  "CN6: a package.json under packages/dispatch other than the two allowed is a hit",
   async () => {
     const tree = { ...clean, "packages/dispatch/web/package.json": json({ name: "web" }) };
     expect(await census(committed(scratch, tree))).toEqual({
@@ -172,8 +171,7 @@ test(
       lines: [
         "group names",
         "files read: 4",
-        "hit packages/dispatch/web/package.json: " +
-          "a package.json under packages/dispatch beyond the three it holds",
+        "hit packages/dispatch/web/package.json: an unexpected package.json under packages/dispatch",
         ...counts({ manifests: 1 }),
       ],
     });

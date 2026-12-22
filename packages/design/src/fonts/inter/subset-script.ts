@@ -2,12 +2,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
- * subset.sh's values as the checks read them: the font file's SHA-256 and the characters it keeps
- * (UNICODES), which `subset.test.ts` holds the shipped file and the face's `unicode-range` to and
- * `features/issue-page/page-typeface.test.ts` holds the page's own text to. One other check reads
- * the script itself: `main`'s `features/issue-page/shared-controls.tooltips.test.tsx`, in its case
- * "inside NoTooltips no shared control draws a character the page's typeface lacks", with its own
- * pattern for an entry, which takes four to six hex digits where `subsetRanges` takes one to six.
+ * The font hash and character ranges pinned by subset.sh. The font and its CSS declaration are
+ * checked here; Dispatch also checks the text its issue page draws against those ranges.
  */
 
 const subsetSh = readFileSync(join(import.meta.dir, "subset.sh"), "utf8");

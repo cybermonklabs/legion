@@ -8,8 +8,8 @@ import { type ThemeTokenDeclaration, themeTokenDeclarations } from "./built-css-
 import * as classes from "./classes";
 import { classStringsOf, SHELL_CLASS_FUNCTION_BRANCHES } from "./classes-in-build-css";
 import { type CssBlock, ruleDeclarations, topLevelBlocks, withoutComments } from "./css-source";
-import { readAppStyles } from "./read-app-styles";
 import { COLOR_FAMILIES } from "./raw-color-pattern";
+import { readAppStyles } from "./read-app-styles";
 import * as shellClasses from "./shell-classes";
 
 /**

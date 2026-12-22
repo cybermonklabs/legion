@@ -25,11 +25,17 @@ function declarations(css: string): [light: Map<string, string>, dark: Map<strin
   return [light, new Map([...light, ...overrides])];
 }
 
-function resolve(values: ReadonlyMap<string, string>, name: string, path: readonly string[] = []): string {
+function resolve(
+  values: ReadonlyMap<string, string>,
+  name: string,
+  path: readonly string[] = []
+): string {
   if (path.includes(name)) throw new Error(`cyclic reference: ${[...path, name].join(" -> ")}`);
   const value = values.get(name);
   if (!value) throw new Error(`missing ${name}`);
-  return value.replace(/var\((--[\w-]+)\)/g, (_, ref: string) => resolve(values, ref, [...path, name]));
+  return value.replace(/var\((--[\w-]+)\)/g, (_, ref: string) =>
+    resolve(values, ref, [...path, name])
+  );
 }
 
 const fixtures = new URL("./fixtures/", import.meta.url);

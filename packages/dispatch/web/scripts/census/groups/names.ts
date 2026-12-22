@@ -12,8 +12,7 @@
  *    import;
  *  - tracked files that name the package's old name, other than `packages/envoy/docker/Dockerfile`,
  *    which is printed on a line of its own and counted nowhere;
- *  - `package.json` files under `packages/dispatch` other than the package's own,
- *    `e2e/package.json` and `web/src/fonts/inter/package.json`.
+ *  - `package.json` files under `packages/dispatch` other than its two package manifests.
  *
  *  Imports are read from TypeScript's syntax tree (`parsedImports`) in each tracked `.ts`, `.tsx`,
  *  `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs` and `.mdx` file that one of the first three counts
@@ -44,7 +43,6 @@ const dockerfile = "packages/envoy/docker/Dockerfile";
 const allowedManifests = [
   "packages/dispatch/package.json",
   "packages/dispatch/e2e/package.json",
-  "packages/dispatch/web/src/fonts/inter/package.json",
 ];
 
 /** The name parts that make a file of `web/src` a test file. */
@@ -56,8 +54,7 @@ const kinds = {
     "files outside packages/dispatch with a relative import into packages/dispatch/e2e",
   brokerImports: "relative imports into packages/cipher-client/src from packages/dispatch/e2e",
   oldName: "tracked files that name the old package name",
-  manifests:
-    "package.json files under packages/dispatch other than the package's own, e2e/package.json and web/src/fonts/inter/package.json",
+  manifests: "package.json files under packages/dispatch outside the two packages",
 } as const;
 
 /** Whether `path`, repository-relative, is `directory` or under it. */
@@ -206,7 +203,7 @@ const names: CensusGroup = {
       manifests++;
       hits.push({
         path,
-        detail: "a package.json under packages/dispatch beyond the three it holds",
+        detail: "an unexpected package.json under packages/dispatch",
       });
     }
 

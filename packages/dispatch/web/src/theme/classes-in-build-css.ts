@@ -9,8 +9,8 @@ import {
   themeTokenDeclarations,
 } from "./built-css-tokens";
 import * as classes from "./classes";
-import * as shellClasses from "./shell-classes";
 import { readAppStyles } from "./read-app-styles";
+import * as shellClasses from "./shell-classes";
 
 /**
  * The exact regression this check exists to catch: a class string in `classes.ts` or

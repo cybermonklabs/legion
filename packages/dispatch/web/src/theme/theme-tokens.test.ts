@@ -4,10 +4,10 @@ import { join } from "node:path";
 import * as ts from "typescript";
 
 import { stripComments } from "../__tests__/strip-comments";
-import { readAppStyles } from "./read-app-styles";
 import { findColors } from "./css-colors";
 import { topLevelBlocks } from "./css-source";
 import { isColorUtilityMatch, RAW_COLOR_PATTERN } from "./raw-color-pattern";
+import { readAppStyles } from "./read-app-styles";
 
 /**
  * Each colour the web app draws comes from a `@theme` token of `styles.css`:

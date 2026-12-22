@@ -1,6 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { readAppStyles } from "./read-app-styles";
-
 import {
   declarationsWithTrailingComment,
   quotedEnd,
@@ -9,6 +7,7 @@ import {
   topLevelBlocks,
   withoutComments,
 } from "./css-source";
+import { readAppStyles } from "./read-app-styles";
 
 describe("css-source", () => {
   test("keeps a /* inside a string intact without cutting the rule after it", () => {

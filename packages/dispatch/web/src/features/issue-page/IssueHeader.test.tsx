@@ -8,6 +8,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import { subsetRanges } from "@legion/design/inter-subset";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), and a blur of the window and its focus as the reader comes back.
@@ -16,7 +17,6 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
 import {
@@ -47,7 +47,6 @@ import type {
   StatusChangeAnswer,
   UserIssueState,
 } from "../../api/types";
-import { subsetRanges } from "@legion/design/inter-subset";
 import * as waitingItems from "../dashboard/useWaitingItems";
 import { decision } from "../decision-card/decision-fixture";
 import {

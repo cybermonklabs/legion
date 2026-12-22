@@ -17,7 +17,7 @@ test("finds the stylesheet the built index.html links", () => {
   // The icon is a link too, and the comment holds a stylesheet link that links nothing.
   expect(BUILT_INDEX).toContain('<link rel="icon" href="/favicon.svg"');
   expect(BUILT_INDEX).toContain('<link rel="stylesheet" href="/assets/commented-out.css">');
-  expect(linkedStylesheets(BUILT_INDEX)).toEqual(["/assets/index-BsWGiEj6.css"]);
+  expect(linkedStylesheets(BUILT_INDEX)).toEqual(["/assets/index-vQxt1EQa.css"]);
 });
 
 test("a stylesheet link inside a comment, after an unclosed one or inside overlapping ones links nothing", () => {
@@ -56,7 +56,7 @@ test("reads the light --color-* tokens of the minified theme layer", () => {
   expect(BUILT_LIGHT).toContain("--color-chart-outline:#fff;");
   expect([...light].filter((token) => !token.startsWith("--color-"))).toEqual([]);
   expect(BUILT_LIGHT).toContain("--font-sans:");
-  expect(light.size).toBe(254);
+  expect(light.size).toBe(282);
   expect(dark.size).toBe(0);
 });
 
@@ -68,7 +68,7 @@ test("reads the dark --color-* tokens of the minified dark-scheme block", () => 
   }
   // A token the same in both schemes has no dark declaration.
   expect(dark).not.toContain("--color-presence-1");
-  expect(dark.size).toBe(126);
+  expect(dark.size).toBe(131);
   expect(light.size).toBe(0);
 });
 

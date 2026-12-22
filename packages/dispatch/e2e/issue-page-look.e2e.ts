@@ -1,7 +1,7 @@
 /** @stack real: route content, the served font asset and notices, and client-side navigation. */
 
-import { ROUTES } from "../web/src/route-data";
 import type { ArtifactUploadResponse } from "../web/src/api/types";
+import { ROUTES } from "../web/src/route-data";
 import { createIssue, createProject, createProjectDocument, dashboardOrigin } from "./api";
 import { documentEditor } from "./editor";
 import { withIssuePage } from "./issue-page-option";
@@ -99,7 +99,9 @@ test("every route uses the shipped typeface", async ({ page }) => {
   expect(ROUTES.length).toBeGreaterThan(0);
   for (const route of ROUTES) {
     const extra = additional[route.id as keyof typeof additional];
-    const reviewed = reviewedRoutes.find((row) => (route.paths as readonly string[]).includes(row.pattern));
+    const reviewed = reviewedRoutes.find((row) =>
+      (route.paths as readonly string[]).includes(row.pattern)
+    );
     const path = extra?.path ?? reviewed?.path(seed);
     if (!path) throw new Error(`No typeface witness for ${route.id}`);
     await test.step(`${route.id} (${path})`, async () => {
@@ -115,7 +117,8 @@ test("every route uses the shipped typeface", async ({ page }) => {
         body: await stackOf(page.locator("body")),
         "--font-sans": await rootFontSans(page),
       };
-      for (const [element, stack] of Object.entries(stacks)) expectInter(stack, `${where}: ${element}`);
+      for (const [element, stack] of Object.entries(stacks))
+        expectInter(stack, `${where}: ${element}`);
       await expect.poll(() => typefaceStatuses(page), { message: where }).toEqual(["loaded"]);
       console.log(`c-typeface: ${where}`);
     });
@@ -133,7 +136,6 @@ test("project document code keeps the monospace face", async ({ page }) => {
   await expect(code).toBeVisible();
   expect(stackFamilies(await stackOf(code))[0]).toBe("ui-monospace");
 });
-
 
 // The row carries `@phone` for the first row's reason, and for one of the phone's own: at a phone
 // width the link back to the Inbox is the top bar's, which the shell draws below `xl` in place of
