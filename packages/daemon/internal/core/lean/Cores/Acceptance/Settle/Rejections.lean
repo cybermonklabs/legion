@@ -33,7 +33,7 @@ theorem joinedTask_state (t : Task) : (joinedTask t).state = t.state := by
 
 theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
   intro h
-  obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h completeCase.s 0 (by decide)
+  obtain ⟨R, A, B, D, hR0, hA, hB, hD, hS⟩ := h completeCase.s 0 (by decide)
   rw [show R = releaseVerifying { s := completeCase.s, effects := [], «at» := 0 } from hR0,
     releaseVerifying_of_none _ (by decide +kernel)] at hA
   have hK := hA.kept
@@ -53,35 +53,18 @@ theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
     simpa using this
   have hB' : B = _ := hB
   have hBt : B.s.tasks = A.s.tasks := by rw [hB']
-  have hBo : B.s.outOfWorkflow = false := by rw [hB']; exact hK.2.2.2.2.2.1
   have hBl : B.s.lingers = false := by rw [hB']; exact hK.2.2.2.1
-  have hBw : B.s.treeWaits = false := by rw [hB']; exact hK.2.2.2.2.2.2
-  obtain ⟨-, -, hC3⟩ := hC
-  obtain ⟨X, hX0, hXn, hXr⟩ := hC3 hBo hBl hBw
-  have hBlen : B.s.tasks.length = 1 := by rw [hBt, hlen]
-  rw [hBlen] at hXn
-  have hR0 := hXr 0 (by rw [hBlen]; decide)
-  have hnot : ¬ HeldAtRetro ((X 0).s.tasks.getD 0 default) := by
-    rw [hX0, hBt, ha]
-    intro hh
-    have h2 := hh.2.1
-    simp only [List.getD_cons_zero] at h2
-    rw [haS] at h2
-    exact absurd h2 (by decide)
-  have hX1 : X 1 = X 0 := hR0.1 hnot
-  have hCB : C = B := by rw [← hXn, hX1, hX0]
-  have hCl : C.s.lingers = false := by rw [hCB]; exact hBl
-  have hD' := hD.2 hCl
+  have hD' := hD.2 hBl
   have hDt : (D.s.tasks.getD 0 default).state = TaskDone := by
     rw [hD']
-    show ((C.s.tasks.map joinedTask).getD 0 default).state = TaskDone
-    rw [hCB, hBt, ha]
+    show ((B.s.tasks.map joinedTask).getD 0 default).state = TaskDone
+    rw [hBt, ha]
     simp [joinedTask_state, haS]
   have hts : ∀ t ∈ D.s.tasks, t.state = TaskDone := by
     intro t ht
     rw [hD'] at ht
-    change t ∈ C.s.tasks.map joinedTask at ht
-    rw [hCB, hBt, ha] at ht
+    change t ∈ B.s.tasks.map joinedTask at ht
+    rw [hBt, ha] at ht
     simp only [List.map_cons, List.map_nil, List.mem_singleton] at ht
     rw [ht, joinedTask_state, haS]
   have hD0 : returnLacking D = D :=

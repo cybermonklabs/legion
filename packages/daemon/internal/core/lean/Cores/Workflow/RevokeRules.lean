@@ -90,20 +90,16 @@ theorem entry_keeps {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
     EntryKeeps T' (s'.tasks.getD i default) := by
   have hw : ∀ X : Task, EntryKeeps T' X → EntryKeeps T' ((B.s.tasks.set i X).getD i default) := fun X hX => by
     rw [Workflow.getD_set_self hi]; exact hX
-  have hwait : EntryKeeps T' (if HoldPoint T' then { T' with retroHeldTold := [] } else T') := by
-    unfold EntryKeeps; split <;> exact ⟨rfl, rfl, Or.inl rfl⟩
-  have hbusy : EntryKeeps T' { (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with wait := WaitAgent } := by
-    unfold EntryKeeps; split <;> exact ⟨rfl, rfl, Or.inr rfl⟩
-  have hverify :
-      EntryKeeps T' { (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with state := TaskVerifying } := by
-    unfold EntryKeeps; split <;> exact ⟨rfl, rfl, Or.inl rfl⟩
+  have hwait : EntryKeeps T' T' := ⟨rfl, rfl, Or.inl rfl⟩
+  have hbusy : EntryKeeps T' { T' with wait := WaitAgent } := ⟨rfl, rfl, Or.inr rfl⟩
+  have hverify : EntryKeeps T' { T' with state := TaskVerifying } := ⟨rfl, rfl, Or.inl rfl⟩
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
     fun ho => by rw [ho.1]
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
       · rw [hout (h3 hh hc ha)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
@@ -117,7 +113,7 @@ theorem entry_keeps {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
         exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait) (fun ho => by rw [hout ho]; exact hw _ hwait)
     · rw [hout (h2 hh hc)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
   · rw [hout (h1 hh)]
-    split <;> exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
+    exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
 
 /-- An entry writes no task but the entered one. -/
 theorem entry_others {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
@@ -132,7 +128,7 @@ theorem entry_others {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hando
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
       · rw [hout (h3 hh hc ha)]; exact hw _
@@ -146,7 +142,7 @@ theorem entry_others {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hando
         exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _) (fun ho => by rw [hout ho]; exact hw _)
     · rw [hout (h2 hh hc)]; exact hw _
   · rw [hout (h1 hh)]
-    split <;> exact hw _
+    exact hw _
 
 theorem passRecorded_pass (st : Stepping) (j : Nat) :
     (SettleFrame.passRecorded st j).1.pass = (st.s.tasks.getD j default).pass := by
@@ -368,13 +364,10 @@ theorem Started.owed {X Y : Task} {s s' : State} (h : Started X s Y) (ho : OwedA
     Started X s' Y :=
   ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.imp_left ho.2⟩
 
-/-- A retro hold applies only where `heldBefore` holds the task: at its retro, or at a merge beside no retro. -/
-theorem retroHold_held {s : State} {t : Task} (h : (retroHoldOf s t).2 = true) : (heldBefore t).2 = true := by
-  unfold retroHoldOf at h
-  revert h
-  generalize heldBefore t = p
-  obtain ⟨before, at_⟩ := p
-  cases at_ <;> simp
+/-- Terminal child holds apply at retro or a merge with no retro. -/
+theorem retroHold_held {s : State} {t : Task} (h : terminalHold s t = true) : (heldBefore t).2 = true := by
+  unfold terminalHold at h
+  exact (Bool.and_eq_true.mp (Bool.and_eq_true.mp h).1).1
 
 /-- A task's leaving of its place (`leftFrom`, LEGION 2026-12-19 04:37:14Z) withdraws only that task's starts: every
 other task is owed as before. -/
@@ -416,7 +409,7 @@ theorem entry_owedAt_other {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c :
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
       · exact same (h3 hh hc ha) rfl
@@ -430,7 +423,7 @@ theorem entry_owedAt_other {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c :
         exact by_bool j6 j7 (fun ho => filt [] (by simp) ho (List.append_nil _).symm)
           (fun ho => filt _ (fun o ho' => by rw [List.mem_singleton.1 ho']) ho rfl)
     · exact same (h2 hh hc) rfl
-  · exact same (h1 hh) (by split <;> rfl)
+  · exact same (h1 hh) rfl
 
 /-- An entry at a step that is no hold point, no acceptance and no merge leaves the entered task with its id, line and
 place, in its state or waiting for its children, and its start owed there (the ready case, `OwedAt`) or held, waiting
@@ -452,19 +445,18 @@ theorem entry_started {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
     fun X ho hn => by
       rw [ho.1]
       exact (congrArg (fun l : List Task => l.getD i default) hn).trans (Workflow.getD_set_self hi)
-  have hw : (if HoldPoint T' then { T' with retroHeldTold := [] } else T') = T' := ite_eq_right hhp
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  have hh : (retroHoldOf B.s T').2 = false := by
-    cases hr : (retroHoldOf B.s T').2
+  have hh : terminalHold B.s T' = false := by
+    cases hr : terminalHold B.s T'
     · rfl
     · exact absurd ((heldBefore_iff_holdPoint T').1 (retroHold_held hr)) hhp
   cases hc : childrenHold B T' ended.phase
   · refine by_prop (h4 hh hc hacc)
       (fun hb => And.intro (h5 hh hc hacc hb) (And.intro (h6 hh hc hacc hb) (h7 hh hc hacc hb)))
       (fun ho => ?_) (fun hr => ?_)
-    · rw [hget _ ho rfl, hw]
+    · rw [hget _ ho rfl]
       exact ⟨rfl, rfl, rfl, Or.inl rfl, Or.inr (Or.inl rfl)⟩
     · obtain ⟨i5, i6, i7⟩ := hr
       refine by_bool (fun ht => And.intro ht (i5 ht)) (fun ht => And.intro (i6 ht) (i7 ht)) (fun hq => ?_)
@@ -473,7 +465,7 @@ theorem entry_started {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
       · obtain ⟨j6, j7⟩ := hr
         refine by_bool (fun ht => And.intro ht (j6 ht)) j7 (fun hq => ?_) (fun ho => ?_)
         · exact absurd hq.1 (by simp [hmer])
-        · rw [hget _ ho rfl, hw]
+        · rw [hget _ ho rfl]
           refine ⟨rfl, rfl, rfl, Or.inl rfl, Or.inl ?_⟩
           unfold OwedAt
           rw [hout ho]
@@ -889,8 +881,6 @@ theorem no_rerun_at_failing_head {s : State} {t : Core.Time} {r : Report} (hv : 
 #guard_msgs in #print axioms Started.not_revocable
 /-- info: 'Workflow.RevokeRules.Started.owed' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Started.owed
-/-- info: 'Workflow.RevokeRules.retroHold_held' depends on axioms: [propext] -/
-#guard_msgs in #print axioms retroHold_held
 /-- info: 'Workflow.RevokeRules.entry_owedAt_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms entry_owedAt_other
 /-- info: 'Workflow.RevokeRules.entry_started' depends on axioms: [propext, Classical.choice, Quot.sound] -/

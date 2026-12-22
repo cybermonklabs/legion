@@ -114,14 +114,13 @@ theorem agent_available_routed :
     held availableRun 3 = [stepRef] := by
   decide +kernel
 
-/-- `SettlePasses.settleState`: task `a` is held for its children at its retro, place 2, with no
-hold left on the acceptance, and an open run of its own retro's place that is not the retro of no
-phase; task `c` runs at its testing place waiting for a join a re-admission carried. -/
+/-- Task `a` has a saved terminal wait at its retro and an obsolete open run. Task `c` waits for a carried join. -/
 def settleState : State := { (default : State) with
   issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect", lastEffect := 4,
+  childrenWait := { owner := "a", start := Retro, since := 200, children := ["L-9"], reason := "" },
   tasks := [
     { (default : Task) with
-      id := "a", «at» := 2, state := TaskHeldForChildren,
+      id := "a", «at» := 2, state := TaskAwaitingChildren,
       line := [
         { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", implements := true },
         { (default : LineStep) with phase := Retro, role := Implementer, claim := "i" }] },
@@ -134,14 +133,12 @@ def settleState : State := { (default : State) with
 def settling : WorkflowState := ⟨Table.empty, [settleState]⟩
 def settle : WorkflowEvent := workflowCoreEvent "L-7" (NewSettle 300)
 
-/-- A settle that passes a step on: the core ends the step, owes the next one, opens it and joins;
-the step passes on the end, the owe and the join, and the table makes the `step` obligation. -/
+/-- The settle routes the old run's end and the carried join, without opening the saved terminal wait. -/
 theorem settle_routed :
-    routedKinds (stepWorkflow defaultLimits settling settle).2 =
-      [(partWorkflow, EffectEndStep), (partWorkflow, EffectOweTask), (partTable, "ask_point"),
-       (partTable, "ask_point"), (partTable, "ask_point"), (partWorkflow, EffectJoin)] ∧
-    (stepWorkflow defaultLimits settling settle).1.table.entries.map (·.id) =
-      [⟨ObligationStep, "L-7/a/2/implementer/1", 6⟩] := by
+    let out := stepWorkflow defaultLimits settling settle
+    routedKinds out.2 = [(partWorkflow, EffectEndStep), (partWorkflow, EffectJoin)] ∧
+    out.1.table.entries.map (·.id) = [] ∧
+    (out.1.issues.getD 0 default).childrenWait = settleState.childrenWait := by
   decide +kernel
 
 /-- Task `a` owed its implementer step, whose run of generation 2 generation 3 finds over, with the
