@@ -361,12 +361,12 @@ func TestAnUnreadableSeedStopsTheWorkflowCleanupBatch(t *testing.T) {
 	const issue = "LEGION-208"
 	const payload = `{"step":"spec","artifactId":"artifact-208","basisArtifactId":"artifact-100","basisVersion":3,"ask":"ask-100","generation":2,"registeredAt":"2026-09-23T01:00:00Z"}`
 	var first int64
-	if err := pool.QueryRow(ctx, `insert into outbox (issue, kind, payload, next_at)
-		values ($1, 'pending_basis_seed', $2::jsonb || '{"crit":["future"]}', now() - interval '1 second') returning id`, issue, payload).Scan(&first); err != nil {
+	if err := pool.QueryRow(ctx, `insert into outbox (issue, kind, payload, attempts, next_at, last_error)
+		values ($1, 'pending_basis_seed', $2::jsonb || '{"crit":["future"]}', 0, now() - interval '1 second', '') returning id`, issue, payload).Scan(&first); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `insert into outbox (issue, kind, payload, next_at)
-		values ($1, 'pending_basis_seed', $2::jsonb, now())`, issue, payload); err != nil {
+	if _, err := pool.Exec(ctx, `insert into outbox (issue, kind, payload, attempts, next_at, last_error)
+		values ($1, 'pending_basis_seed', $2::jsonb, 0, now(), '')`, issue, payload); err != nil {
 		t.Fatal(err)
 	}
 	check := func(want int) {
