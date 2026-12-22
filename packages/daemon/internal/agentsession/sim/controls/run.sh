@@ -17,6 +17,12 @@ start-without-fenced-write) run='^TestSimulation$/^quint$' want='returned before
 act-before-saving) run='^TestSimulation$/^saved$/^kill-during-tool$' want='SavedBeforeActed:' ;;
 rerun-in-doubt) run='^TestSimulation$/^saved$/^lost-record$' want='NoSecondStart:' ;;
 result-after-cancel) run='^TestSimulation$/^saved$/^cancel-running$' want='CancelEndsTurn:' ;;
+fork-start-during-rewind) run='^TestForkSimulation$/^P-after-checkpoint$' want='NoStartAfterRewind:' ;;
+fork-skip-recovered-close) run='^TestForkSimulation$/^P-after-checkpoint$' want='RewindStopsChildren:' ;;
+fork-rewrite-after-crash) run='^TestForkSimulation$/^P-after-checkpoint$' want='OneRewindPerRequest:' ;;
+fork-cover-request-only) run='^TestForkSimulation$/^P-after-checkpoint$' want='LineMatchesTree:' ;;
+fork-rewind-before-turn-ends) run='^TestForkSimulation$/^P-after-checkpoint$' want='AbandonedTurnOffLine:' ;;
+fork-clear-unlisted-input) run='^TestForkSimulation$/^P-after-checkpoint$' want='InputsSurviveRewind:' ;;
 *)
   echo "control $control: no such control" >&2
   exit 2

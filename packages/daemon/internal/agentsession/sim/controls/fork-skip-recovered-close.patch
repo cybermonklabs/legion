@@ -1,0 +1,18 @@
+--- a/packages/daemon/internal/agentsession/driver/rewind.go
++++ b/packages/daemon/internal/agentsession/driver/rewind.go
+@@ -61,14 +61,7 @@
+ }
+ 
+ func (s *session) resumeRewindCloses() error {
+-	cp, err := s.log().NewestRewind(s.ctx(), s.id)
+-	if err != nil {
+-		return fmt.Errorf("find the last rewind: %w", err)
+-	}
+-	if cp == nil {
+-		return nil
+-	}
+-	return s.sendRewindCloses(cp.RewindRequest, cp.RewindTo, cp.ClosedChildren)
++	return nil
+ }
+ 
+ func (s *session) sendRewindCloses(request, to int64, children []uuid.UUID) error {
