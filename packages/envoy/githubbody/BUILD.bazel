@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "githubbody",
+    srcs = ["githubbody.go"],
+    importpath = "github.com/sjawhar/envoy/githubbody",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+    ],
+)
+
+go_test(
+    name = "githubbody_test",
+    srcs = ["githubbody_test.go"],
+    data = [
+        "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
+    ],
+    deps = [
+        ":githubbody",
+        "//packages/envoy/listenerwire",
+    ],
+)

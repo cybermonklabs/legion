@@ -66,11 +66,12 @@ with_tools_test(
     ],
 )
 
-# Nightly deep search of the fixture model with the same declared inputs as the CI leg.
+# The fixture's deeper simulation and exhaustive checks run before every merge.
 # keep
 with_tools_test(
     name = "formal_model_fixture_deep",
-    size = "enormous",
+    size = "large",
+    timeout = "long",
     args = [
         "--",
         "bash",
@@ -87,7 +88,6 @@ with_tools_test(
     tags = [
         "block-network",
         "cpu:16",
-        "merge-group-excluded",
         "resources:memory:6000",
     ],
     test = "//bazel/sh:checkout.sh",

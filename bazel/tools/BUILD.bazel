@@ -14,10 +14,13 @@ load(":quint_home.bzl", "quint_home")
 # action runs, that every module zip it keeps has an h1: line in the checked-in sums.
 exports_files(
     [
+        "alpine-tools.lock.json",
         "bun-checkout.sh",
         "go-module-pinned.sh",
+        "prepush-strace/source.json",
         "race_memory.py",
         "with-tools.sh",
+        "zig-cc.sh",
     ],
     visibility = ["//visibility:public"],
 )
@@ -169,6 +172,42 @@ linux_tool(
 )
 
 linux_tool(
+    name = "git",
+    repository = "alpine_tools",
+    row = False,
+    target = "git",
+)
+
+linux_tool(
+    name = "zig",
+    repository = "zig",
+    row = False,
+    target = "zig",
+)
+
+linux_tool(
+    name = "zig_lib",
+    repository = "zig",
+    row = False,
+    target = "lib",
+)
+
+# The push tests need the stop-handling fix carried by this recorder, not any strace 6.8.
+genrule(
+    name = "prepush_strace",
+    srcs = [
+        "prepush-strace/next-event.patch",
+        "prepush-strace/sched-attr.patch",
+        "prepush-strace/source.json",
+        "@prepush_strace_source//:strace.tar.xz",
+    ],
+    outs = ["prepush-strace/bin/strace"],
+    cmd = "bash $(execpath prepush-strace/build.sh) $(execpath @prepush_strace_source//:strace.tar.xz) $@",
+    tools = ["prepush-strace/build.sh"],
+    visibility = ["//visibility:public"],
+)
+
+linux_tool(
     name = "jj",
     repository = "jj",
     target = "jj",
@@ -241,6 +280,15 @@ linux_tool(
     name = "docker_compose_2_12_2",
     repository = "docker_compose_2_12_2",
     target = "docker-compose",
+)
+
+alias(
+    name = "docker_compose_2_40_3",
+    actual = select({
+        "@rules_go//go/platform:linux_arm64": "@docker_compose_2_40_3_linux_arm64//file",
+        "//conditions:default": "@docker_compose_2_40_3_linux_amd64//file",
+    }),
+    visibility = ["//visibility:public"],
 )
 
 linux_tool(
@@ -394,6 +442,7 @@ _PINS = {
     for tool, rows in {
         "actionlint": ["actionlint"],
         "bazel": ["bazel"],
+        "cc": [],
         "changie": ["changie"],
         "claude": ["claude"],
         "clustered_hub": [
@@ -405,6 +454,7 @@ _PINS = {
         "crane": ["crane"],
         "docker_compose_2_12_2": ["docker_compose_2_12_2"],
         "gh": ["gh"],
+        "git": [],
         "go": [],
         "go_licenses": [],
         "gofmt": [],
@@ -414,6 +464,7 @@ _PINS = {
         "lean": ["lean"],
         "nats_servers": [],
         "omp": ["omp"],
+        "prepush_strace": [],
         "pulumi": ["pulumi"],
         "model_tools": [
             "quint",

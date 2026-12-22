@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -63,6 +64,12 @@ const (
 	// into the pod that replaced it. This daemon saves and restores no work: it decodes the frame
 	// only so that such a launcher's connection stays open, and drops it (LauncherRestored).
 	TypeLauncherRestored = "launcher_restored"
+	// The project release's read of the unpushed work of the workspace every role of an issue
+	// shares: the daemon asking one role's shim how many commits of the issue's work no remote
+	// branch or tag holds, and whether its working copy holds a change. The answer carries the
+	// count and the flag, never a commit.
+	TypeReadUnpushed       = "read-unpushed"
+	TypeReadUnpushedResult = "read-unpushed-result"
 	// The workspace read: the daemon asking one role's shim whether the workspace every role of
 	// its issue shares holds work that no branch or tag on origin holds, and the shim's answer.
 	// It is a jj query that moves none of the work, so the answer is small and crosses on one line.
@@ -1077,6 +1084,47 @@ type LauncherRestored struct {
 	Error   string `json:"error,omitempty"`
 }
 
+// MaxReadUnpushedSessions bounds the frame and the work of evaluating the generated revset.
+// The shim puts the revset in a private file for Jujutsu, with one attribution term per name.
+// The bound leaves room for six roles to have 42 sessions each, counting a session's id and file
+// id once when they coincide.
+// The daemon reads no workspace whose issue's claims hold more, and asks the pod's roles
+// instead (internal/daemon's projectReleaser.unpushedRead): a list cut to the bound could
+// leave a commit of the issue uncounted.
+const MaxReadUnpushedSessions = 256
+
+// ReadUnpushed asks the shim whether the workspace it runs in holds the issue's unpushed work, for
+// a project release that is about to delete the pod with its disk. The daemon names the issue,
+// whether the record holds the issue's pull request merged (Merged), the session names the issue's
+// claims hold (Sessions: claim_sessions' `session` and `file-id` names that meet
+// claim.SessionIDRule), and the budget, never a command or a path: the shim reads the workspace
+// with the jj it already works in, and sends no commit and runs no git. Until the merge the shim
+// counts a commit whose `Omp-Session` trailer names one of Sessions, or whose `Dispatch` trailer
+// names Issue, as the issue's own (internal/shim's unpushedRevset). A frame with no `merged` member
+// reads as a pull request that has not merged, which counts more commits, never fewer.
+// MergedHeads carries stored final heads to exclude with their ancestors, as WorkspaceWork does.
+type ReadUnpushed struct {
+	ID          string   `json:"id"`
+	Issue       string   `json:"issue"`
+	Merged      bool     `json:"merged"`
+	Sessions    []string `json:"sessions,omitempty"`
+	MergedHeads []string `json:"mergedHeads,omitempty"`
+	TimeoutMs   int      `json:"timeoutMs"`
+}
+
+// ReadUnpushedResult answers ReadUnpushed with two facts and nothing of the work itself: Commits
+// is how many commits of the issue's unpushed work the workspace holds (internal/shim's
+// unpushedRevset), and WorkingCopyChanged is whether the shim's own working copy holds a change.
+// A refusal carries its reason and claims neither, so a shim that could not read the workspace
+// never answers that nothing is unpushed.
+type ReadUnpushedResult struct {
+	ID                 string `json:"id"`
+	OK                 bool   `json:"ok"`
+	Commits            int    `json:"commits"`
+	WorkingCopyChanged bool   `json:"workingCopyChanged"`
+	Error              string `json:"error,omitempty"`
+}
+
 // LauncherLeakCheck is one slice of the shared public leak check on its way to a pod's launcher:
 // the daemon reads the check's directory at the tag the launcher's hello named
 // (LauncherHello.LeakCheckTag), packs it, and pushes it before it starts a role of that launcher,
@@ -1158,6 +1206,8 @@ func (LauncherStopResult) FrameType() string           { return TypeLauncherStop
 func (WorkspaceWork) FrameType() string                { return TypeWorkspaceWork }
 func (WorkspaceWorkResult) FrameType() string          { return TypeWorkspaceWorkResult }
 func (LauncherRestored) FrameType() string             { return TypeLauncherRestored }
+func (ReadUnpushed) FrameType() string                 { return TypeReadUnpushed }
+func (ReadUnpushedResult) FrameType() string           { return TypeReadUnpushedResult }
 func (LauncherMemoryKill) FrameType() string           { return TypeLauncherMemoryKill }
 func (LauncherVolumeReport) FrameType() string         { return TypeLauncherVolumeReport }
 func (LauncherLeakCheck) FrameType() string            { return TypeLauncherLeakCheck }
@@ -1305,6 +1355,16 @@ func (f LauncherRestored) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeLauncherRestored, plain(f))
 }
 
+func (f ReadUnpushed) MarshalJSON() ([]byte, error) {
+	type plain ReadUnpushed
+	return marshalFrame(TypeReadUnpushed, plain(f))
+}
+
+func (f ReadUnpushedResult) MarshalJSON() ([]byte, error) {
+	type plain ReadUnpushedResult
+	return marshalFrame(TypeReadUnpushedResult, plain(f))
+}
+
 func (f LauncherMemoryKill) MarshalJSON() ([]byte, error) {
 	type plain LauncherMemoryKill
 	return marshalFrame(TypeLauncherMemoryKill, plain(f))
@@ -1353,29 +1413,68 @@ func (f Handoff) Validate() error {
 	return nil
 }
 
-// issueKeyShape is a Dispatch issue key, the one shape an issue has. A workspace read names the
-// issue whose workspace the shim reads, so a frame whose issue is not one is refused here rather
-// than acted on.
-var issueKeyShape = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
+// Validate refuses invalid issue keys and session ids before the shim uses them in a revset,
+// and refuses requests beyond MaxReadUnpushedSessions rather than truncating their attribution.
+func (f ReadUnpushed) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: read-unpushed carries no id", ErrMalformedFrame)
+	case !claim.IsIssueKey(f.Issue):
+		return fmt.Errorf("%w: read-unpushed issue %q is not an issue key", ErrMalformedFrame, f.Issue)
+	case f.TimeoutMs <= 0:
+		return fmt.Errorf("%w: read-unpushed timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
+	case len(f.Sessions) > MaxReadUnpushedSessions:
+		return fmt.Errorf("%w: read-unpushed names %d sessions, limit %d", ErrMalformedFrame, len(f.Sessions), MaxReadUnpushedSessions)
+	}
+	for _, session := range f.Sessions {
+		if !claim.SessionIDRule.MatchString(session) {
+			return fmt.Errorf("%w: read-unpushed session %q is not a session id", ErrMalformedFrame, session)
+		}
+	}
+	return validateWorkspaceMergedHeads("read-unpushed", f.MergedHeads)
+}
 
-// Validate refuses a workspace read the shim would refuse. The daemon is its only sender. A merged
-// head is put into the read's jj revset and git command line (workspace.ReadWork,
+// Validate refuses a read result the daemon could not act on: one answering no request, a
+// negative count, a refusal with no reason, and a refusal that still counts work, which a reader
+// of the counts alone would take for a read.
+func (f ReadUnpushedResult) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: read-unpushed-result carries no id", ErrMalformedFrame)
+	case f.Commits < 0:
+		return fmt.Errorf("%w: read-unpushed-result counts %d commits", ErrMalformedFrame, f.Commits)
+	case !f.OK && f.Error == "":
+		return fmt.Errorf("%w: read-unpushed-result refuses without a reason", ErrMalformedFrame)
+	case !f.OK && (f.Commits != 0 || f.WorkingCopyChanged):
+		return fmt.Errorf("%w: read-unpushed-result refuses and still counts unpushed work", ErrMalformedFrame)
+	}
+	return nil
+}
+
+// Validate refuses a workspace read the shim would refuse. The daemon is its only sender. Its issue
+// is held to the issue-key shape (claim.IsIssueKey), since it names the issue whose workspace is
+// read. A merged head is put into the read's jj revset and git command line (workspace.ReadWork,
 // workspace.ReadAllWork), so a frame carries only commit ids there (commitIDShape), and at most
 // MaxWorkspaceWorkMergedHeads of them.
 func (f WorkspaceWork) Validate() error {
 	switch {
 	case f.ID == "":
 		return fmt.Errorf("%w: workspace-work carries no id", ErrMalformedFrame)
-	case !issueKeyShape.MatchString(f.Issue):
+	case !claim.IsIssueKey(f.Issue):
 		return fmt.Errorf("%w: workspace-work issue %q is not an issue key", ErrMalformedFrame, f.Issue)
 	case f.TimeoutMs <= 0:
 		return fmt.Errorf("%w: workspace-work timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
-	case len(f.MergedHeads) > MaxWorkspaceWorkMergedHeads:
-		return fmt.Errorf("%w: workspace-work carries %d merged heads, limit %d", ErrMalformedFrame, len(f.MergedHeads), MaxWorkspaceWorkMergedHeads)
 	}
-	for i, head := range f.MergedHeads {
+	return validateWorkspaceMergedHeads("workspace-work", f.MergedHeads)
+}
+
+func validateWorkspaceMergedHeads(kind string, heads []string) error {
+	if len(heads) > MaxWorkspaceWorkMergedHeads {
+		return fmt.Errorf("%w: %s carries %d merged heads, limit %d", ErrMalformedFrame, kind, len(heads), MaxWorkspaceWorkMergedHeads)
+	}
+	for i, head := range heads {
 		if !commitIDShape.MatchString(head) {
-			return fmt.Errorf("%w: workspace-work mergedHeads %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(head))
+			return fmt.Errorf("%w: %s mergedHeads %d, %q, is not a commit id", ErrMalformedFrame, kind, i, cutForError(head))
 		}
 	}
 	return nil
@@ -1833,6 +1932,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[WorkspaceWorkResult](trimmed)
 	case TypeLauncherRestored:
 		return decodeInto[LauncherRestored](trimmed)
+	case TypeReadUnpushed:
+		return decodeInto[ReadUnpushed](trimmed)
+	case TypeReadUnpushedResult:
+		return decodeInto[ReadUnpushedResult](trimmed)
 	case TypeLauncherMemoryKill:
 		return decodeInto[LauncherMemoryKill](trimmed)
 	case TypeLauncherVolumeReport:
