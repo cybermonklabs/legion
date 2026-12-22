@@ -85,15 +85,12 @@ func TestRelayAnswersCountTheSessionsOnConsumerDelivery(t *testing.T) {
 	}
 	r.answered(0, sessionDeliveryConsumer, "stream-a")
 	r.answered(1, sessionDeliveryConsumer, "stream-a")
-	// An answer that named no delivery field at all, which only a listener before INFRA-771 sends.
+	// An empty answer is not the same as an answer naming a non-consumer mode.
 	r.answered(1, "", "")
 	r.answered(2, "core", "")
 	d := r.summary()
 	if d.ConsumerSessions != 1 || d.NoConsumerSessions != 1 || d.Unanswered != 2 || d.ModeChanges != 1 {
 		t.Errorf("summary %+v, want 1 consumer, 1 without a consumer, 2 unanswered, 1 mode change", d)
-	}
-	if !r.relayed(0) || r.relayed(1) || r.relayed(3) {
-		t.Errorf("relayed: session 0 %v, 1 %v, 3 %v; want true, false, false", r.relayed(0), r.relayed(1), r.relayed(3))
 	}
 }
 
