@@ -29,7 +29,7 @@ func TestAHeldConflictNoticeRetriedAfterUpgradeDoesNotStoreAnotherCopy(t *testin
 	natsURL := testnats.URL(t)
 	listener := startIdleRigListener(t, natsURL, "held-notice-compatibility")
 	publisher := notify.New(listener.url, "")
-	runner, id, topic := queueConflictNoticeForPublisher(t, publisher)
+	runner, id, topic := queueConflictNoticeOn(t, publisher)
 	leased := claimedRow(t, runner, id)
 	if leased.LeaseUntil == nil {
 		t.Fatal("the prior daemon's send must leave a leased row to retry")

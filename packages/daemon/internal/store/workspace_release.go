@@ -12,9 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // This file is the record of an issue pod that no path can read: the observation of that read and
@@ -93,15 +92,12 @@ func noReaderNoticeRow(row IdleReleaseRow, kind string) error {
 }
 
 // recordNoReader writes the observation of decline, a decline of a pod no path can read
-// (IdleReleaseDecline.NoReader), with its architect's notice row, through tx, the decline's own
-// transaction, which holds the lifecycle serializer (recordDecline's callers), and answers whether
-// it queued it. It writes the observation only where no observation of the issue's pod
-// (decline.PodUID) stands: the first read is told once for each pod, whatever turn, start, restart
-// or delete of the decline came between two such reads. Every writer of the table holds the serializer, so two
-// declines of one pod cannot both find none; the primary key refuses a second row of one pod all
-// the same, which rolls the writer back rather than tell twice. The observation names no
-// controller row (controller_outbox_id is null): only an observation an earlier release wrote
-// names one.
+// (IdleReleaseDecline.NoReader), with its architect's notice row, in the decline's transaction
+// under the project barrier (recordDecline's callers), and answers whether it queued the notice.
+// It inserts the observation only if none stands for the issue's pod (decline.PodUID). The barrier
+// orders competing declines of that pod; the primary key also refuses a duplicate, rolling back
+// the notice with it. A new observation does not name a controller row (controller_outbox_id is
+// null); only observations from earlier releases can name one.
 //
 // A later read of a pod an observation names records itself on that observation as the pod's last
 // read: its moment (last_read_at, decline.At) and its evidence (last_evidence), as the first read's
@@ -205,7 +201,7 @@ const NoReaderDelivered = "delivered"
 // NoReaderDelivered, at the moment at, where the listener took the publish, or the reason the row
 // ended undelivered, with no moment. It writes only the recipient's own record, found by the
 // recipient's own row id, so a row of the controller never writes the architect's record. A row
-// that waits is not ended, and writes nothing. It takes the lifecycle serializer, as every writer
+// that waits is not ended, and writes nothing. It takes the project barrier, as every writer
 // of the observations does. It answers whether an observation names row: one the way back's
 // delete of the table left no record of answers false, and so does a row a later notice of the same
 // pod took the place of (recordNoReader).
@@ -229,7 +225,7 @@ func EndNoReaderNoticeTx(ctx context.Context, tx pgx.Tx, recipient NoReaderRecip
 	default:
 		return false, fmt.Errorf("the notice row %d of a pod no path can read names no recipient the records know (%q)", row, recipient)
 	}
-	if err := treelifecycle.Serialize(ctx, tx); err != nil {
+	if err := treelock.Ensure(ctx, tx); err != nil {
 		return false, err
 	}
 	tag, err := tx.Exec(ctx, statement, row, outcome, delivered)
@@ -371,7 +367,7 @@ func scanConfirmation(row pgx.Row) (PodReleaseConfirmation, error) {
 // (claims.project), as the decline holds it. The daemon service that calls it refuses a pod that
 // is not the issue's pod in the runtime now; this refuses, before anything is written, a request
 // that lacks what consent needs (ErrPodReleaseConsentMissing) and an issue of another project
-// (ErrPodReleaseOtherProject), and, under the lifecycle serializer, a pod no observation names or
+// (ErrPodReleaseOtherProject), and, under the project barrier, a pod no observation names or
 // one the decline on record does not hold as a pod no path can read (ErrPodReleaseNotNoReader),
 // and a pod other than the one that decline names (ErrPodReleasePodMismatch). A read that found
 // work, or an ordinary failed read, is never overridden by a person's word: its decline refuses
@@ -384,11 +380,11 @@ func scanConfirmation(row pgx.Row) (PodReleaseConfirmation, error) {
 // The record carries the fence it is taken at: the newest start row of the issue's claims and
 // their newest turn start. The claims in a turn and the fence come from one read of the issue's
 // claims (confirmationClaims), so both are of one snapshot: a running turn the read finds blocks
-// the request unless it is the caller's allowed turn, and a turn that starts after it is a turn
-// after the fence. The allowed turn is still included in the fence. No claim's turn start
-// takes the serializer, so with two reads a turn that started between them would be the fence
-// itself, and the confirmation would hold over that turn's work. A claim that starts, or starts a
-// turn, after the fence ends its authority (pods.ReleaseConfirmation.Holds) and keeps the record.
+// the request unless it is the caller's allowed turn. The allowed turn is still included in the
+// fence. A claim can start a turn without taking the project barrier. With two reads, a turn
+// starting between them could escape the turn check but still be included in the fence. A claim
+// that starts or starts a turn after the fence ends the confirmation's authority
+// (pods.ReleaseConfirmation.Holds) but leaves its record.
 // The same request for the same pod and fence answers the record on file, unchanged: the first
 // person, reference, reason and moment stay. recorded is whether this call wrote the record, false
 // where it answers the one on file, so the caller can tell a new confirmation from a repeat. It
@@ -404,10 +400,7 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 	if !claim.KeyOfProject(project, request.Issue) {
 		return PodReleaseConfirmation{}, false, fmt.Errorf("%w: %s is not of project %s: %w", ErrPodReleaseOtherProject, request.Issue, project, claim.ErrKeyOfAnotherProject)
 	}
-	err = Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
+	err = TransactScoped(ctx, s.pool, "confirm pod release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var ownTurn claim.Token
 		if request.By.Kind == PodReleaseByArchitect {
 			if err := request.CheckOwner(ctx, tx); err != nil {
@@ -497,17 +490,14 @@ const confirmationClaims = `select coalesce(string_agg(token || ' (' || state ||
 // and whether one does: the newest confirmation of that pod, where it holds against the issue's
 // claims and decline as they stand (confirmationHolds): no claim with a process is in a turn, no
 // claim was started or started a turn since it was given, and the decline on record keeps no work
-// of the pod. The read takes the lifecycle serializer and joins the caller's transaction where
-// one is open, so an act that reads it at its decision reads the claims its own fences read.
-// A confirmation that no longer holds is not answered, and its record stays. The act's own fences
-// still apply, and the act records its use with UsePodReleaseConfirmation.
+// of the pod. The read takes the project barrier and joins the caller's transaction where one is
+// open, so an act reads the confirmation at its own decision. A confirmation that no longer holds
+// is not returned, and its record stays. The act's own fences still apply, and it records its use
+// with UsePodReleaseConfirmation.
 func (s *Store) PodReleaseConfirmationNow(ctx context.Context, project, issue, pod string) (PodReleaseConfirmation, bool, error) {
 	var found PodReleaseConfirmation
 	var holds bool
-	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
+	err := TransactScoped(ctx, s.pool, "read pod release confirmation", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		confirmed, err := scanConfirmation(tx.QueryRow(ctx, `select `+confirmationColumns+` from workspace_release_confirmations
 			where project = $1 and issue = $2 and pod_uid = $3 order by id desc limit 1`, project, issue, pod))
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -529,8 +519,8 @@ func (s *Store) PodReleaseConfirmationNow(ctx context.Context, project, issue, p
 
 // UsePodReleaseConfirmation records that the confirmation id of issue's pod pod let act through at
 // at, the act's decision (used_at, used_act), and answers whether it did: only where the
-// confirmation is that pod's and still holds (confirmationHolds), read under the lifecycle
-// serializer in the caller's transaction where one is open, which is the transaction the act
+// confirmation is that pod's and still holds (confirmationHolds), read under the project
+// barrier in the caller's transaction where one is open, which is the transaction the act
 // decides in. A confirmation that no longer holds records nothing, and the act does not go on
 // under it. A use whose decision comes after the one on record writes over it. A use whose
 // decision does not, which commits after a later decision's use, as two acts that decide at once
@@ -543,10 +533,7 @@ func (s *Store) UsePodReleaseConfirmation(ctx context.Context, project, issue, p
 		return false, fmt.Errorf("the use of a confirmation of %s's pod needs an act the records know (%q) and its moment", issue, act)
 	}
 	var used bool
-	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
+	err := TransactScoped(ctx, s.pool, "use pod release confirmation", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		confirmed, err := scanConfirmation(tx.QueryRow(ctx, `select `+confirmationColumns+` from workspace_release_confirmations
 			where id = $1 and project = $2 and issue = $3 for update`, id, project, issue))
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -648,7 +635,7 @@ func (s *Store) WorkspaceReleaseRecords(ctx context.Context, project, issue stri
 }
 
 // WorkspaceReleaseRecordsTx is issue's records as tx reads them (WorkspaceReleaseRecords), so a
-// route can take them in the transaction it records a confirmation in. It takes no serializer: it
+// route can take them in the transaction it records a confirmation in. It takes no barrier: it
 // decides nothing.
 func WorkspaceReleaseRecordsTx(ctx context.Context, tx pgx.Tx, project, issue string) (WorkspaceReleaseRecords, error) {
 	byIssue, err := readWorkspaceReleaseRecords(ctx, tx, project, issue)
@@ -661,7 +648,7 @@ func WorkspaceReleaseRecordsTx(ctx context.Context, tx pgx.Tx, project, issue st
 // WorkspaceReleaseRecordsOfProjectTx is the records of each issue of project that holds any, by
 // issue, as tx reads them (WorkspaceReleaseRecordsTx): an issue that holds none has no entry. It is
 // the read of the daemon's state, which takes them in its own snapshot with two statements for the
-// whole project rather than two for each issue. It takes no serializer: it decides nothing, and a
+// whole project rather than two for each issue. It takes no barrier: it decides nothing, and a
 // read of the state must not wait behind the facts the daemon applies.
 func WorkspaceReleaseRecordsOfProjectTx(ctx context.Context, tx pgx.Tx, project string) (map[string]WorkspaceReleaseRecords, error) {
 	return readWorkspaceReleaseRecords(ctx, tx, project, "")
