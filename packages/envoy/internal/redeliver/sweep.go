@@ -482,9 +482,15 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 			run.report.Since = owed.Bound
 		}
 	}
-	_, holdRevision, err := s.readHold()
+	startHold, holdRevision, err := s.readHold()
 	if err != nil {
 		return Report{}, err
+	}
+	if len(startHold.Owed) > 0 {
+		// A hold that owes requests is settled, never cleared: the sweep that clears it would
+		// forget a limit whose strike the bucket refused (hold.Owed).
+		s.settleVoid(ctx, now)
+		holdRevision = 0
 	}
 	// The back-fill runs ahead of the listing, so a sweep that dies part way through its listing
 	// still leaves the records it indexed, and the listing decides each such record with its entry
@@ -571,13 +577,18 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 }
 
 // stoppedAtLimit reports whether err stopped the sweep at a rate limit: the hold kept the request
-// back (limitHeld), or GitHub answered over a limit, which strikes the hold (rateLimited).
+// back (limitHeld), GitHub answered a redelivery request over a limit, which decide has struck
+// already (struckLimit), or GitHub answered a listing over a limit, which strikes the hold
+// (rateLimited).
 func (s *Sweeper) stoppedAtLimit(ctx context.Context, report *Report, err error) bool {
 	var held *heldLimit
+	var struck *struckLimit
 	limited, isLimit := githubapp.AsRateLimit(err)
 	switch {
 	case errors.As(err, &held):
 		report.Complete, report.RateLimitedUntil, report.Gated = false, held.until, held.gateClosed
+	case errors.As(err, &struck):
+		s.reportStruck(report, struck.limited, struck.hold)
 	case isLimit:
 		s.rateLimited(ctx, report, limited)
 	default:
@@ -770,8 +781,16 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 	if readBackFoundNone {
 		unsent.Awaiting, unsent.Unanswered = since, markedAt
 	}
+	// The request is owed in the hold before it is sent, so a limit whose strike the bucket refuses
+	// still holds a hand-back's earlier sweep (hold.Owed); a request that cannot be owed is not sent.
+	if err := s.owe(ctx, guid, claim.ClaimedAt); err != nil {
+		s.undoClaim(guid, unsent, claim, claimRevision, decision)
+		return decision, false, fmt.Errorf("owe the redelivery request in the hold: %w", bucketErr(err))
+	}
 	// Another process may have recorded a limit since this sweep read them; nothing is sent under it.
+	// It is the last thing before the request, which a hand-back's drain counts on (LastStrikeBy).
 	if err := s.limitHeld(ctx); err != nil {
+		s.paid(ctx, guid)
 		s.undoClaim(guid, unsent, claim, claimRevision, decision)
 		decision.Outcome = RateLimited
 		return decision, false, err
@@ -779,11 +798,15 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 	err = s.GitHub.Redeliver(ctx, newest.ID)
 	var limited *githubapp.RateLimitError
 	if errors.As(err, &limited) {
-		// GitHub refused to take the request at all.
+		// GitHub refused to take the request at all. The strike, which pays the request, is
+		// written before the claim's undo, which can be slow: a hand-back waits only for a strike
+		// to land within strikeWriteBound of the answer (GateState.LastStrikeBy).
+		struck := s.strike(ctx, limited, guid)
 		s.undoClaim(guid, unsent, claim, claimRevision, decision)
 		decision.Outcome = RateLimited
-		return decision, true, err
+		return decision, true, &struckLimit{limited: limited, hold: struck}
 	}
+	s.paid(ctx, guid)
 	answered := current
 	answered.LastAttemptAt = claim.ClaimedAt
 	// A request GitHub accepted, or one whose answer was lost or was a server error, awaits its

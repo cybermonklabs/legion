@@ -122,7 +122,7 @@ func (c *holdCarry) carryWith(ctx context.Context, kv bus.KeyValue) (redeliver.H
 	if found && app.Until.After(from.Until) {
 		from.Until = app.Until
 	}
-	held, wrote, err := redeliver.CarryHold(kv, c.hook, from)
+	held, wrote, err := redeliver.CarryHold(ctx, kv, c.hook, from)
 	if err != nil {
 		return redeliver.Hold{}, err
 	}

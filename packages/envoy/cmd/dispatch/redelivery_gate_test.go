@@ -466,7 +466,7 @@ func TestRedeliveryHandoffHandsTheSweepBackOnceTheLeaseIsFree(t *testing.T) {
 		t.Fatalf("open the gate: %v", err)
 	}
 	until := time.Now().Add(10 * time.Minute).UTC().Truncate(time.Second)
-	if _, _, err := redeliver.CarryHold(h.state, h.hook, redeliver.Hold{Until: until, Strikes: 1, StruckAt: time.Now().UTC().Truncate(time.Second)}); err != nil {
+	if _, _, err := redeliver.CarryHold(t.Context(), h.state, h.hook, redeliver.Hold{Until: until, Strikes: 1, StruckAt: time.Now().UTC().Truncate(time.Second)}); err != nil {
 		t.Fatalf("write the listener's hold: %v", err)
 	}
 	env := envGetter(map[string]string{"DATABASE_URL": h.pool.Config().ConnString(), "NATS_URLS": h.natsURL})

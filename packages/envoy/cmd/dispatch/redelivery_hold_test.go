@@ -136,8 +136,8 @@ func (h *handoff) sweep() (report redeliver.Report, listings, redeliveries int) 
 }
 
 // bucketHold is the hold the bucket keeps for the handoff's hook, read as the listener's sweep
-// reads it: the key hold, or <hook>.hold for a named hook, whose value holds until, strikes and
-// struck_at. It is zero where the bucket keeps none.
+// reads it: the key hold, or <hook>.hold for a named hook, whose value holds until, strikes,
+// struck_at and owed. It is zero where the bucket keeps none.
 func (h *handoff) bucketHold() redeliver.Hold {
 	h.t.Helper()
 	key := "hold"
@@ -152,9 +152,10 @@ func (h *handoff) bucketHold() redeliver.Hold {
 		h.t.Fatalf("read the bucket's %s: %v", key, err)
 	}
 	var stored struct {
-		Until    time.Time `json:"until"`
-		Strikes  int       `json:"strikes"`
-		StruckAt time.Time `json:"struck_at"`
+		Until    time.Time            `json:"until"`
+		Strikes  int                  `json:"strikes"`
+		StruckAt time.Time            `json:"struck_at"`
+		Owed     map[string]time.Time `json:"owed"`
 	}
 	if err := json.Unmarshal(entry.Value(), &stored); err != nil {
 		h.t.Fatalf("decode the bucket's %s (%q): %v", key, entry.Value(), err)
@@ -399,7 +400,7 @@ func TestAHandoffCarriesNoDeadlineAlreadyPast(t *testing.T) {
 		t.Parallel()
 		h := newHandoff(t, "")
 		ended := time.Now().Add(-time.Minute)
-		if _, _, err := redeliver.CarryHold(h.state, "", redeliver.Hold{Until: ended, Strikes: 2, StruckAt: ended.Add(-2 * time.Minute)}); err != nil {
+		if _, _, err := redeliver.CarryHold(t.Context(), h.state, "", redeliver.Hold{Until: ended, Strikes: 2, StruckAt: ended.Add(-2 * time.Minute)}); err != nil {
 			t.Fatalf("write the listener's ended hold: %v", err)
 		}
 		h.carryOnce()
