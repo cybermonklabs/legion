@@ -204,8 +204,7 @@ type WorkspaceRef struct {
 }
 
 // CancelApplied is the body of KindCancelApplied: the driver stopped Turn and killed its running
-// calls. A body with no code, one written before Code existed or with Code left empty, reads as
-// CodeCancelled.
+// calls. A missing "code" key reads as CodeCancelled. Go omits the key when Code is empty.
 type CancelApplied struct {
 	Turn   int      `json:"turn"`
 	Killed []string `json:"killed"`

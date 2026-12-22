@@ -83,8 +83,14 @@ func (l *PG) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event
 // WriteChunks stores chunks as call's output chunks from, from+1, ..., fenced by epoch as Write is.
 func (l *PG) WriteChunks(ctx context.Context, sid uuid.UUID, epoch int64, callID string, from int, chunks [][]byte) error {
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		if _, err := lockHead(ctx, tx, sid, &epoch); err != nil {
+		h, err := lockHead(ctx, tx, sid, &epoch)
+		if err != nil {
 			return err
+		}
+		if len(chunks) > 0 {
+			if err := h.requireChunkPlan(ctx, tx, callID); err != nil {
+				return err
+			}
 		}
 		for i, chunk := range chunks {
 			if err := storeChunk(ctx, tx, sid, callID, from+i, chunk); err != nil {
@@ -213,6 +219,7 @@ type lockedHead struct {
 	closePending      bool
 	workspace         *event.WorkspaceRef
 	workspaceSet      bool
+	chunkPlan         string // last call verified for output in this transaction
 	changed           bool
 }
 
@@ -275,7 +282,7 @@ func (h *lockedHead) save(ctx context.Context, tx pg.Tx) error {
 func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor event.Actor, operators []string, opts AppendOpts, ev event.Event) (int64, bool, error) {
 	switch ev.Kind {
 	case event.KindOutputChunk:
-		return 0, false, insertChunk(ctx, tx, ev)
+		return 0, false, h.insertChunk(ctx, tx, ev)
 	case event.KindInput, event.KindCancelRequested, event.KindCompactRequested, event.KindCloseRequested,
 		event.KindWorkspaceSet:
 		return h.applyGateway(ctx, tx, actor, operators, opts, ev)
@@ -576,12 +583,36 @@ func (h *lockedHead) insert(ctx context.Context, tx pg.Tx, ev event.Event) (int6
 	return seq, nil
 }
 
-func insertChunk(ctx context.Context, tx pg.Tx, ev event.Event) error {
+func (h *lockedHead) insertChunk(ctx context.Context, tx pg.Tx, ev event.Event) error {
 	var b event.OutputChunk
 	if err := json.Unmarshal(ev.Body, &b); err != nil {
 		return fmt.Errorf("%w: %w", ErrWriter, err)
 	}
+	if err := h.requireChunkPlan(ctx, tx, b.CallID); err != nil {
+		return err
+	}
 	return storeChunk(ctx, tx, ev.Session, b.CallID, b.N, ev.Raw)
+}
+
+// requireChunkPlan runs under the session lock. A plan remains in the log after the call ends;
+// late and repeated output from that call is still valid. A batch for one call needs one lookup.
+func (h *lockedHead) requireChunkPlan(ctx context.Context, tx pg.Tx, call string) error {
+	if call == "" {
+		return fmt.Errorf("%w: a chunk needs a call", ErrWriter)
+	}
+	if h.chunkPlan == call {
+		return nil
+	}
+	var planned bool
+	if err := tx.QueryRow(ctx, pg.Read(`select exists (select 1 from events
+		where session_id = $1 and call_id = $2 and kind = 'tool_planned')`, h.sid, call)).Scan(&planned); err != nil {
+		return err
+	}
+	if !planned {
+		return fmt.Errorf("call %s: %w", call, ErrNotPlanned)
+	}
+	h.chunkPlan = call
+	return nil
 }
 
 // storeChunk stores chunk n of call's output, keeping a chunk already stored under (call, n).

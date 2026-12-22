@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	aisdk "github.com/grafana/ai-sdk"
 )
 
 // The recordings the rows below serve, byte for byte, are the model gateway's own streams for one
@@ -386,15 +388,32 @@ func TestACallReadsItsReplyAgainstFinal(t *testing.T) {
 	}
 }
 
-// A Call the package cannot make is an error before any request: a tool choice naming a tool the
-// call does not offer, a tool with no name or offered twice, and no output token or time bound.
+func TestCallOptionsLeaveSpareCapacityUntouched(t *testing.T) {
+	t.Parallel()
+	base := make([]aisdk.StreamOption, 1, 4)
+	base[0] = aisdk.WithMaxRetries(0)
+	c := &caller{opts: base}
+	opts := c.callOptions(nil, nil)
+	if len(opts) != 3 || opts[1] == nil || opts[2] == nil {
+		t.Fatal("call options lack the model messages or stop rule")
+	}
+	for i, opt := range base[len(base):cap(base)] {
+		if opt != nil {
+			t.Errorf("call wrote an option into spare slot %d of the caller's options", len(base)+i)
+		}
+	}
+}
+
+// A Call the package cannot make is an error before any request, including when a tool choice
+// names a tool not offered or a tool has no name, is offered twice or has no valid schema.
 func TestACallItCannotMakeIsRefusedBeforeAnyRequest(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t)
 	for name, change := range map[string]func(*CallRequest){
 		"a choice of a tool not offered": func(r *CallRequest) { r.ToolChoice = ToolChoice{Type: ToolChoiceTool, Name: "write"} },
-		"a tool with no name":            func(r *CallRequest) { r.Tools = append(r.Tools, ToolSpec{}) },
+		"a tool with no name":            func(r *CallRequest) { r.Tools[0].Name = "" },
 		"a tool offered twice":           func(r *CallRequest) { r.Tools = append(r.Tools, r.Tools[0]) },
+		"an invalid tool schema":         func(r *CallRequest) { r.Tools[0].Schema = json.RawMessage(`{`) },
 		"no output token bound":          func(r *CallRequest) { r.OutputTokens = 0 },
 		"no time bound":                  func(r *CallRequest) { r.Time = 0 },
 		"an unknown tool choice":         func(r *CallRequest) { r.ToolChoice = ToolChoice{Type: "any"} },

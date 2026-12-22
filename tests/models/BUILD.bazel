@@ -23,8 +23,11 @@ _MANIFEST_READS = [
 
 # Job test-arm64: the model manifest's validation, run from the root: `models validate`. `env` runs
 # the command by its runfiles path, which checkout.sh expands.
+# Keep the existing moderate timeout for the small checkout checks.
 step_test(
     name = "formal_models_validate",
+    size = "small",
+    timeout = "moderate",
     command = [
         "env",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
@@ -39,6 +42,8 @@ step_test(
 # ci` gives exactly these ids, so a model added to the manifest without its target fails here.
 step_test(
     name = "formal_models_listed",
+    size = "small",
+    timeout = "moderate",
     command = [
         "bash",
         "tests/models/matrix-leg.sh",
@@ -88,6 +93,8 @@ step_test(
 # not, and when it cannot read a list.
 step_test(
     name = "agentsession_steps",
+    size = "small",
+    timeout = "moderate",
     command = [
         "bash",
         "tests/models/agentsession/steps-agree.sh",
