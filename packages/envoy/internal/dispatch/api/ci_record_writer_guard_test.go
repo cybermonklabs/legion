@@ -36,7 +36,7 @@ func TestNoMigrationOrScriptWritesTheCIRecord(t *testing.T) {
 		}
 	}
 	if !moduleTextScanSkipped("ci_event_intake_test.go", fakeFile("ci_event_intake_test.go")) ||
-		moduleTextScanSkipped("20261222062635_ci_check_runs.up.sql", fakeFile("20261222062635_ci_check_runs.up.sql")) {
+		moduleTextScanSkipped("20261222141718_ci_check_runs.up.sql", fakeFile("20261222141718_ci_check_runs.up.sql")) {
 		t.Error("the text scan reads a test file, or leaves out a migration")
 	}
 	if t.Failed() {
