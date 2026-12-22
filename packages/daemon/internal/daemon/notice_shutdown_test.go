@@ -51,12 +51,15 @@ type shutdownSend struct {
 // shutdownProxy is one phase of the shutdown front (shutdownFront.arm): the issues whose publishes
 // it records, those of them it holds, and whether it holds the request before the listener sees it
 // or the listener's answer after the listener took it. Neither hold invents an Envoy answer.
+// refused names the issues whose publishes it answers itself as the listener answers a role no
+// live session holds (404 unclaimed), keeping nothing, as a role's holder that does not take a
+// message leaves it.
 type shutdownProxy struct {
-	issues, held []string
-	holdAnswer   bool
-	release      chan struct{}
-	mu           sync.Mutex
-	sends        []*shutdownSend
+	issues, held, refused []string
+	holdAnswer            bool
+	release               chan struct{}
+	mu                    sync.Mutex
+	sends                 []*shutdownSend
 }
 
 // shutdownFront is the one address every daemon of a proof reaches the listener at. It is the
@@ -138,6 +141,12 @@ func startShutdownFront(t *testing.T, socket net.Listener, upstream string) *shu
 				send.returned = true
 				p.mu.Unlock()
 			}()
+			if slices.Contains(p.refused, issue) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"error":"no holder for role `+wire.Topic+`","reason":"unclaimed","claim_revision":0}`+"\n")
+				return
+			}
 			if !p.holdAnswer && slices.Contains(p.held, issue) {
 				select {
 				case <-p.release:
@@ -166,6 +175,14 @@ func startShutdownFront(t *testing.T, socket net.Listener, upstream string) *shu
 // the listener through it.
 func (f *shutdownFront) arm(issues, held []string, holdAnswer bool) *shutdownProxy {
 	p := &shutdownProxy{issues: issues, held: held, holdAnswer: holdAnswer, release: make(chan struct{})}
+	f.current.Store(p)
+	return p
+}
+
+// armRefusing makes a phase of issues current whose publishes of refused it answers 404 unclaimed
+// (shutdownProxy.refused), and answers it.
+func (f *shutdownFront) armRefusing(issues, refused []string) *shutdownProxy {
+	p := &shutdownProxy{issues: issues, refused: refused, release: make(chan struct{})}
 	f.current.Store(p)
 	return p
 }
@@ -230,10 +247,17 @@ func newNoticeShutdownRig(t *testing.T) *noticeShutdownRig {
 // architect's session is a real Envoy session registered for that role, which receives the copy.
 func (r *noticeShutdownRig) issueAndRecipient(title string) (string, *idleRigController) {
 	r.t.Helper()
+	return r.issueAndRecipientReading(title, true)
+}
+
+// issueAndRecipientReading is issueAndRecipient whose recipient answers its relay frames where
+// reads is set, and, where it is not, takes none, so Envoy never has its receipt.
+func (r *noticeShutdownRig) issueAndRecipientReading(title string, reads bool) (string, *idleRigController) {
+	r.t.Helper()
 	issue := r.create(asSession, title, map[string]any{"labels": []string{"legion"}})
 	shown := r.setStatus(issue.Key, "in_progress")
 	role := r.architectToken(issue.Key)
-	recipient := r.agents.startController("ses_shutdown_"+strings.ToLower(issue.Key), true)
+	recipient := r.agents.startController("ses_shutdown_"+strings.ToLower(issue.Key), reads)
 	recipient.beat(nil)
 	if err := recipient.post("/v1/roles/set", map[string]string{"role": string(role), "session_id": recipient.session}); err != nil {
 		r.t.Fatalf("register %s's recipient on Envoy: %v", issue.Key, err)
