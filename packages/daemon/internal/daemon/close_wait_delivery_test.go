@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -30,27 +31,13 @@ const (
 	publishedLine     = "outbox notice published"
 )
 
-// namedNotice is a notice the workflow queues, named by the kind and the place that words it.
-type namedNotice struct {
-	name   string
-	notice record.Notice
-}
-
 // standingNotice is the close-wait-standing notice the workflow queues on LEGION-2 while it waits
 // in verifying, worded as the workflow words it (workflow's tellEachStanding).
 var standingNotice = record.Notice{Kind: record.CloseWaitStandingNotice, Role: claim.RoleArchitect,
-	Reason: "LEGION-2 still waits in verifying for its close. Each term that holds it:\n- check c-done has no pass\nRead the whole wait in close-wait.md."}
+	Reason: "LEGION-2 still waits in verifying for its close. Other terms that hold it:\n- Its child LEGION-3 is open in Dispatch at in_progress since 2026-01-01T00:00:00Z.\nRead the whole wait in close-wait.md."}
 
-// noResultForms is each form of the close-wait-no-result notice the workflow queues on LEGION-2,
-// worded as the workflow words it: at the first usable read after its production check closed
-// (workflow's closeNoResultAtRead, through closeWaitNoResult), and at the first read that counts
-// where the project's `production_check` is off (workflow's tellAtOnce).
-var noResultForms = []namedNotice{
-	{name: "close-wait-no-result after its production check closed", notice: record.Notice{Kind: record.CloseWaitNoResultNotice, Role: claim.RoleArchitect,
-		Reason: "The production check of LEGION-2 closed as not_run, at generation 1 and merge commit merge-2. These checks have no pass:\n- c-done (no, no_result)\nLEGION-2 stays open in verifying. Read what its close waits for in close-wait.md."}},
-	{name: "close-wait-no-result with no role to run its checks", notice: record.Notice{Kind: record.CloseWaitNoResultNotice, Role: claim.RoleArchitect,
-		Reason: "No role of this project runs a check after the merge of LEGION-2. These checks have no pass:\n- c-done (no, no_result)\nHave an eligible agent run each check and record its result."}},
-}
+var productionNoResultNotice = record.Notice{Kind: record.CloseWaitNoResultNotice, Role: claim.RoleArchitect,
+	Reason: "The production check of LEGION-2 closed as not_run, at generation 1 and merge commit merge-2. These checks have no pass:\n- c-done (no, no_result)\nLEGION-2 stays open in verifying. Read what its close waits for in close-wait.md."}
 
 // checkSettings is each `production_check` the project of the runner's workflow can hold: the
 // tester's role, and off (no role).
@@ -238,7 +225,7 @@ func (r *closeWaitRig) release() {
 		By: supervise.SuspendedByReleased}); err != nil {
 		r.t.Fatalf("release the root architect's claim: %v", err)
 	}
-	r.architect.Wait()
+	testwait.Returns(r.t, "the architect's machine's decisions in flight to end", r.architect.Wait)
 	held := r.architect.Claim()
 	if !held.Released() {
 		r.t.Fatalf("the root architect after the release = %s by %q, want it released", held.State, held.SuspendedBy)
@@ -446,14 +433,10 @@ func TestACloseWaitStandingNoticeIsToldOnlyWhileItsIssueVerifies(t *testing.T) {
 	})
 }
 
-// A close-wait-no-result notice tells the owning architect that a check of LEGION-2 has no
-// result. That holds for as long as the issue is in the workflow (record.InWorkflow), on an open
-// next change too, where the workflow itself can queue the notice (workflow's tellAtOnce through
-// judgeOpenChange, with `production_check` off). So the delivery drops it only where the record
-// its read finds holds the issue out of the workflow, by its status or by its phase done, and
-// reads neither the project's `production_check`, nor whether a next change is open
-// (record.OnNextChange), nor the notice's text: each form of the notice, under either setting,
-// meets the same six standings alike. A drop finishes the row before anything wakes the
+// A missing-result notice from a finished production check holds while the issue is in the
+// workflow. A next change or turning production checking off does not invalidate the earlier
+// result. The route drops the notice when the issue leaves by its phase or status.
+// A drop finishes the row before anything wakes the
 // architect, as close-wait-standing's does, and a published or drop line names the phase and the
 // status the read found and the runner's clock at that read. A person's close during a next
 // change is applied through the workflow, which ends that change and leaves the issue done with a
@@ -471,13 +454,11 @@ func TestACloseWaitNoResultNoticeIsDroppedOnlyOutOfTheWorkflow(t *testing.T) {
 		{name: "parked by a person on a next change", move: parkedByAPersonOnANextChange, phase: phase.Done, status: "in_progress", dropped: true},
 		{name: "in backlog while in verifying", move: byHand(closeWaitChild(phase.Verifying, "backlog")), phase: phase.Verifying, status: "backlog", dropped: true},
 	}
-	for _, form := range noResultForms {
-		for _, setting := range checkSettings {
-			t.Run(form.name+", "+setting.name, func(t *testing.T) {
-				t.Parallel()
-				runCloseWaitCases(t, setting.role, form.notice, cases)
-			})
-		}
+	for _, setting := range checkSettings {
+		t.Run(setting.name, func(t *testing.T) {
+			t.Parallel()
+			runCloseWaitCases(t, setting.role, productionNoResultNotice, cases)
+		})
 	}
 }
 
@@ -489,10 +470,10 @@ func TestACloseWaitNoticeWhoseIssueCameBackToVerifyingIsPublished(t *testing.T) 
 	t.Parallel()
 	back := []closeWaitCase{{name: "back in verifying after a next change", move: byHand(onNextChange(), backInVerifying()),
 		phase: phase.Verifying, status: "testing"}}
-	for _, named := range append([]namedNotice{{name: "close-wait-standing", notice: standingNotice}}, noResultForms...) {
-		t.Run(named.name, func(t *testing.T) {
+	for _, notice := range []record.Notice{standingNotice, productionNoResultNotice} {
+		t.Run(string(notice.Kind), func(t *testing.T) {
 			t.Parallel()
-			runCloseWaitCases(t, claim.RoleTester, named.notice, back)
+			runCloseWaitCases(t, claim.RoleTester, notice, back)
 		})
 	}
 }
