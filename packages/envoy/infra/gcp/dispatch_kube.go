@@ -551,6 +551,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.signInOn {
 		dispatchData["DISPATCH_SIGNIN_CLIENT_SECRET"] = refuseDispatchSeedInSecret(args.SignInClientSecret, dispatch, "signInClientSecret")
 	}
+	if s.eventStore {
+		dispatchData[dispatchEventStorePasswordKey] = dispatchEventStorePassword(args.EventStore.SchemaPassword, dispatch)
+	}
 	dispatchSecret, err := corev1.NewSecret(ctx, dispatchSecretName, &corev1.SecretArgs{Metadata: metadata(dispatchSecretName), StringData: dispatchData}, child...)
 	if err != nil {
 		return dispatchAccountUIDs{}, err
@@ -1165,6 +1168,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		// The profiler binds 127.0.0.1 inside the pod, so no Service or NetworkPolicy changes:
 		// an operator reaches it through kubectl port-forward.
 		appEnv = append(appEnv, valueEnv("DISPATCH_PPROF_PORT", strconv.Itoa(s.pprofPort)))
+	}
+	if s.eventStore {
+		// The event store's ClickHouse, which Dispatch applies the event schema to. Its password is
+		// a key of <hostname>-dispatch, whose checksum the pod carries, so a new password rolls the
+		// app's pods.
+		appEnv = append(appEnv, dispatchEventStoreEnv(args.EventStore, dispatch, dispatchSecretName)...)
 	}
 	if s.apiV1End != "" {
 		// The end of /api/v1, which Dispatch holds /api/v1 requests to: a Sunset header while
