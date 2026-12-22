@@ -305,6 +305,84 @@ func readsFrom(t *testing.T, written map[int]string, r recorded) int {
 	return deepest
 }
 
+// systemMarks are the indexes of the blocks of a request's system prompt that carry a cache mark.
+func systemMarks(t *testing.T, r recorded) []int {
+	t.Helper()
+	var out []int
+	blocks, _ := r.decoded(t)["system"].([]any)
+	for i, block := range blocks {
+		if held, _ := block.(map[string]any); held["cache_control"] != nil {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// beforeTheMessages is what a request holds before its messages, with every cache mark taken out:
+// its tools and its system prompt, which is the prefix a mark at the system prompt's end writes.
+func beforeTheMessages(t *testing.T, r recorded) string {
+	t.Helper()
+	body := r.decoded(t)
+	prefix, err := json.Marshal(withoutMarks([]any{body["tools"], body["system"]}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(prefix)
+}
+
+// A run that sets CacheSystem marks the end of its system prompt, so the tools and the prompt are
+// a cached prefix of their own that a run of any other conversation sends byte for byte: what a
+// caller with one prompt and a different record each time reads back. The mark takes one of the
+// four Anthropic allows, so the history takes one boundary fewer than it would without it: the
+// request carries four marks, the system prompt's, the history's last question and its end, and
+// the newest message's, and not the deepest boundary a run that marks no system prompt reaches.
+func TestAMarkedSystemPromptIsTheSamePrefixOfEveryRun(t *testing.T) {
+	t.Parallel()
+	const answer = "The migration is still left."
+	s := newStandIn(t,
+		anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5, CacheWrite: 2200}, anthropicText(answer)),
+		anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5, CacheRead: 2200}, anthropicText(answer)),
+	)
+	f := newFixture(t, s, AnthropicMessages, 1)
+	f.req.System = cacheFiller("You answer the question with the tools you are given.")
+	f.req.CacheSystem = true
+	f.req.History = anthropicAnswered()
+	f.req.Input = []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "What does note.txt say?"}}}}
+	if result, err := Run(context.Background(), f.req); err != nil || result.Fault != "" {
+		t.Fatalf("the run of the conversation: %+v, %v", result, err)
+	}
+	// Another conversation of the same caller: a question of its own, with nothing before it.
+	f.req.History = nil
+	f.req.Input = []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "And what does other.txt say?"}}}}
+	if result, err := Run(context.Background(), f.req); err != nil || result.Fault != "" {
+		t.Fatalf("the run of the other conversation: %+v, %v", result, err)
+	}
+	got := s.requests()
+	if len(got) != 2 {
+		t.Fatalf("%d model calls, want 2", len(got))
+	}
+	for i, r := range got {
+		blocks, _ := r.decoded(t)["system"].([]any)
+		if len(blocks) == 0 {
+			t.Fatalf("call %d carries no system prompt", i+1)
+		}
+		if marks := systemMarks(t, r); !reflect.DeepEqual(marks, []int{len(blocks) - 1}) {
+			t.Errorf("call %d marks system blocks %v, want the last of its %d alone", i+1, marks, len(blocks))
+		}
+	}
+	if first, second := beforeTheMessages(t, got[0]), beforeTheMessages(t, got[1]); first != second {
+		t.Errorf("the two calls send different bytes before their messages:\n%s\n---\n%s", first, second)
+	}
+	// The first call's messages on the wire: the conversation's two exchanges (0, 1, 2, 3) and
+	// the new question (4). A run that marks no system prompt marks message 1 as well.
+	if n := countKey(got[0].decoded(t), "cache_control"); n != 4 {
+		t.Errorf("the first call carries %d cache marks, want 4 (never above 4)", n)
+	}
+	if marks := marked(t, got[0]); !reflect.DeepEqual(marks, []int{2, 3, 4}) {
+		t.Errorf("the first call marks messages %v, want [2 3 4]: the history's last question, its end and the newest message", marks)
+	}
+}
+
 // A second run of a conversation the caller grew by an exchange reads what the run before it
 // wrote: its request carries a breakpoint on the message the first run's history ended at and
 // on the question that run was given, the two positions the first run wrote entries at, so the
