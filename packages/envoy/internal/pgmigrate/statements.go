@@ -31,8 +31,13 @@ type Statement interface{ isStatement() }
 
 // DML is an INSERT, UPDATE, DELETE, MERGE, SELECT, VALUES or TABLE (a WITH of them included), a
 // body's PERFORM, SELECT … INTO and FOR … IN, RETURN QUERY or OPEN … FOR static query, and a
-// CALL (its procedure among CalledNames): admitted whatever its tables, so it names none.
-type DML struct{}
+// CALL (its procedure among CalledNames): it builds no index. Writes is each relation it inserts
+// into, updates, deletes from or merges into; Reads, where it writes, each relation its query reads,
+// which a table the run creates and fills counts the size of.
+type DML struct {
+	Writes []RelationName
+	Reads  []RelationName
+}
 
 // TableStatement is a statement that builds no index and rewrites none (the allow-list's
 // TableStatement row): admitted whatever its tables. A statement naming several tables gives one
@@ -91,12 +96,14 @@ type AlterIndexOther struct{ Index RelationName }
 // Unclassified is a statement whose head the reader does not know.
 type Unclassified struct{ Head string }
 
-// CreateTable is CREATE [UNLOGGED | TEMPORARY] TABLE, or CREATE TABLE … AS.
+// CreateTable is CREATE [UNLOGGED | TEMPORARY] TABLE, or CREATE TABLE … AS, whose Reads are the
+// relations its query reads, which the new table counts the size of.
 type CreateTable struct {
 	Table       RelationName
 	Partitioned bool // PARTITION BY
 	IfNotExists bool // IF NOT EXISTS: where the name already names a table, the guard's and CheckAdded's maps leave that table as it is (not created in the run)
 	Temporary   bool // TEMP or TEMPORARY, or a name written in pg_temp: the session's table, beside any other of its name
+	Reads       []RelationName
 }
 
 // RenameRelation is ALTER TABLE | INDEX | VIEW | MATERIALIZED VIEW | FOREIGN TABLE | SEQUENCE …
