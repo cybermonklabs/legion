@@ -423,6 +423,13 @@ func newLandingRig(t *testing.T, layers ...int) (*stagingRig, *landingGitHub) {
 		r.b.Stacks = mergebot.Stacks{stagingRepo: true}
 		r.recordGroup(t)
 	}
+	return passedLanding(t, r, stacks...)
+}
+
+// passedLanding wires the stand-in GitHub as r's landing reads and writes, with stacks as
+// wireLandingGitHub takes them, and passes r's staging in land mode with no landing begun.
+func passedLanding(t *testing.T, r *stagingRig, stacks ...[]int) (*stagingRig, *landingGitHub) {
+	t.Helper()
 	g := wireLandingGitHub(r, stacks...)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
 	// The step that passes the staging goes on to land it; it lands nothing without the lease, so
