@@ -62,6 +62,40 @@ describe("judge", () => {
     expect(judge(run())).toHaveLength(3);
   });
 
+  test("right's pull request that GitHub closed as merged when combine's merge carried its work is no third merge", () => {
+    // The daemon joins right's head into combine's branch (the join commit), so combine's merge
+    // brings that commit onto main, and GitHub records right's pull request as merged by it.
+    const join = "9".repeat(40);
+    const e = run();
+    e.merges.push({
+      number: 12,
+      task: "right",
+      mergedAt: "2026-12-22T06:50:02Z",
+      base: "main",
+      paths: [`runs/${issue}/right.txt`],
+      mergeCommit: join,
+      head: "8".repeat(40),
+    });
+    e.ancestry = { ...e.ancestry, [`${join}..${combineHead}`]: true };
+    const lines = judge(e);
+    expect(lines.join("\n")).toContain("#12 of right");
+  });
+
+  test("right's pull request merged on its own is a third merge", () => {
+    const e = run();
+    e.merges.push({
+      number: 12,
+      task: "right",
+      mergedAt: "2026-12-22T06:52:00Z",
+      base: "main",
+      paths: [`runs/${issue}/right.txt`],
+      mergeCommit: "7".repeat(40),
+      head: "8".repeat(40),
+    });
+    e.ancestry = { ...e.ancestry, [`${"7".repeat(40)}..${combineHead}`]: false };
+    expect(() => judge(e)).toThrow("expected two merges");
+  });
+
   test("the one-merge control: a run with left's merge alone removed fails", () => {
     const e = run();
     e.merges = e.merges.filter((m) => m.task !== "left");

@@ -70,7 +70,20 @@ const sameFiles = (a: string[], b: string[]) =>
 export function judge(e: Evidence): string[] {
   if (!e.steps.length) throw new Unknown("no Dispatch step records");
   if (!e.defaultBranch) throw new Unknown("no default branch");
-  const merged = e.merges.filter((m) => m.base === e.defaultBranch);
+  const onDefault = e.merges.filter((m) => m.base === e.defaultBranch);
+  // GitHub closes a pull request as merged when another merge brings its merge commit onto the
+  // default branch: the daemon joins right's head into combine's branch, so combine's merge carries
+  // that join, and right's pull request reads as merged at that time. Such a pull request is that
+  // merge's, not a merge of its own; left's merge, which combine's head also holds, came before.
+  const carrier = (m: Merge) =>
+    onDefault.find(
+      (n) =>
+        n.number !== m.number &&
+        e.ancestry[`${m.mergeCommit}..${n.head}`] === true &&
+        Date.parse(m.mergedAt) >= Date.parse(n.mergedAt)
+    );
+  const carried = onDefault.filter((m) => carrier(m) !== undefined);
+  const merged = onDefault.filter((m) => !carried.includes(m));
   check(
     merged.length === 2,
     `expected two merges into ${e.defaultBranch}, one by left and one by combine; observed ${merged.length}`
@@ -131,6 +144,10 @@ export function judge(e: Evidence): string[] {
   return [
     `left merged #${left.number} at ${left.mergedAt} holding only its own work`,
     `combine started ${new Date(firstCombine).toISOString()}, after left's merge, and merged #${combine.number} at ${combine.mergedAt} with right's work, on a head that holds left's merge`,
+    ...carried.map(
+      (m) =>
+        `#${m.number} of ${m.task} reads as merged at ${m.mergedAt} because #${carrier(m)?.number}'s merge carried its merge commit, and counts as no merge of its own`
+    ),
     `the issue closed at ${e.doneAt}, after both merges, every step and the standing pass of ${e.checks.length} check(s)`,
   ];
 }
@@ -219,15 +236,17 @@ async function evidence(repo: string, capture: string): Promise<Evidence> {
       head: pull.head.sha,
     });
   }
-  // The same default-branch merges the judge counts: each of left's against each of combine's.
+  // Each default-branch merge's merge commit against each other default-branch merge's head: the
+  // judge reads from them which merges GitHub records through another, and whether combine's head
+  // holds left's merge.
   const ancestry: Record<string, boolean> = {};
   const onDefault = merges.filter((m) => m.base === default_branch);
-  for (const left of onDefault.filter((m) => m.task === "left" && m.mergeCommit))
-    for (const combine of onDefault.filter((m) => m.task === "combine")) {
+  for (const m of onDefault.filter((pull) => pull.mergeCommit))
+    for (const n of onDefault.filter((pull) => pull.number !== m.number)) {
       const compared = await gh<{ behind_by: number }>(
-        `repos/${repo}/compare/${left.mergeCommit}...${combine.head}`
+        `repos/${repo}/compare/${m.mergeCommit}...${n.head}`
       );
-      ancestry[`${left.mergeCommit}..${combine.head}`] = compared.behind_by === 0;
+      ancestry[`${m.mergeCommit}..${n.head}`] = compared.behind_by === 0;
     }
   return {
     issue: stepsRead.issue,
