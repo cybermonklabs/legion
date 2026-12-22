@@ -89,8 +89,8 @@ func appTransient(err error) bool {
 // Under an App's JWT the next attempt of its installation read joins the shared read still in
 // flight (appauth.Manager.InstalledOwners), which appauth drops at its installationReadLimit
 // (1 min) when GitHub never answers it, inside the production retry's worst case of 2 min 20 s, so an
-// attempt after that asks GitHub afresh. In token mode the installation read and the logins read
-// are both the App's token_command's release of every installation, whose run appauth's
+// attempt after that asks GitHub afresh. In token mode without a Cipher endpoint both reads
+// need the App's token_command's release of every installation, whose run appauth's
 // runTokenCommand shares: an attempt whose bound ends while the command runs is pending
 // (ErrCommandPending), the next attempt joins the run still going, and a run that finishes
 // between two attempts is kept for the next one (appauth's finishedRunKeep), so the command does
@@ -293,13 +293,9 @@ func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, oneApp bool, wait
 	return review, nil
 }
 
-// proveAppKeys proves each role App's key with GitHub's App-level read of its installations
-// (appauth.OwnerInstallations.InstalledOwners: GET /app/installations under the App's JWT, or, for
-// an App on token_command, the command's release of every installation), one App after the other,
-// both reads as one attempt run again after a failure GitHub reports as its own trouble
-// (appauth.TransientError), with a pending command spending no attempt (appAttempt): the two Apps
-// share one retry budget, so the boot spends at most the start's retry on GitHub's trouble however the
-// failures fall between them, and an attempt after one App's read answered reads only the other's.
+// proveAppKeys reads each role App's installations in one retry budget. The boot reads under
+// the App's key, through Cipher, or from the token command's release when no endpoint is set.
+// Once one App answers, retries read only the other.
 // Under github_apps.one_app_for_both_roles (oneApp) it reads the implement App alone (distinctApps).
 // GitHub's rate limit on either read spends no attempt either: it is waited out on the start's
 // waits until the time GitHub names (appAttempt), and a read GitHub still refuses for it once
@@ -313,7 +309,7 @@ func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, oneApp bool, wait
 // from the first launch on (plan.appOwners). That read is kept apart from a bundle's: the drift
 // check never compares a pod against it (appauth.GitHubDirs), since no mint has run at boot to say
 // which of those owners a bundle leaves out. Nothing of the boot mints a token for an owner.
-func proveAppKeys(ctx context.Context, apps appauth.OwnerInstallations, installed *appauth.Installed, oneApp bool, waits *startWaits, log *slog.Logger) error {
+func proveAppKeys(ctx context.Context, readOwners func(context.Context, appauth.AppRole) ([]string, error), installed *appauth.Installed, oneApp bool, waits *startWaits, log *slog.Logger) error {
 	const call = "GitHub App key proof"
 	read := distinctApps(oneApp)
 	owners := make(map[appauth.AppRole][]string, len(appauth.Roles))
@@ -322,7 +318,7 @@ func proveAppKeys(ctx context.Context, apps appauth.OwnerInstallations, installe
 			if _, proved := owners[role]; proved {
 				continue
 			}
-			answered, err := apps.InstalledOwners(ctx, role)
+			answered, err := readOwners(ctx, role)
 			if err != nil {
 				return fmt.Errorf("prove the %s App's key by reading its installations: %w", role, err)
 			}
