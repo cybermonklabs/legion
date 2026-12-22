@@ -91,11 +91,11 @@ func prepareAbortRows(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
 		const holdID = "h-released-done"
-		hold(t, c, holdID, holdrecord.WorkflowBucketsCreate, nil)
+		hold(t, c, holdID, holdrecord.WorkflowBucketsRestore, nil)
 		if _, err := c.PutRecord(ctx, holdID, "cohort", "cohort", 0, cohort); err != nil {
 			t.Fatal(err)
 		}
-		run(t, c, holdID, cmd("buckets create"), nil, nil)
+		run(t, c, holdID, cmd("buckets restore"), nil, nil)
 		release(t, c, holdID)
 		var refusal *holdrecord.RouteError
 		if err := c.DeleteCohort(ctx, holdID); !errors.As(err, &refusal) || refusal.Code != "hold_mismatch" {

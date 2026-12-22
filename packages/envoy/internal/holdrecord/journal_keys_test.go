@@ -95,12 +95,12 @@ func keyRotationRows(t *testing.T) {
 		// (c23c8c1b87 names no key id, and its client keeps no refusal text).
 		r := newRig(t)
 		c := r.client(t)
-		hold(t, c, "h-old", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-old", cmd("buckets create"), nil, nil)
+		hold(t, c, "h-old", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-old", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-old")
 		oldEnd := row(t, c).Gen
-		hold(t, c, "h-new", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-new", cmd("buckets create"), nil, nil)
+		hold(t, c, "h-new", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-new", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-new")
 		retired, retiredKey := newKey(t)
 		signedBefore(t, r, retiredKey, "h-old", oldEnd)

@@ -28,8 +28,8 @@ func journalBindingRows(t *testing.T) {
 	}
 	liveHold := func(t *testing.T, c *holdrecord.Client) holdrecord.Row {
 		t.Helper()
-		held := hold(t, c, "h-live", holdrecord.WorkflowBucketsCreate, nil)
-		if _, err := c.Admit(ctx, "h-live", cmd("buckets create"), nil); err != nil {
+		held := hold(t, c, "h-live", holdrecord.WorkflowBucketsRestore, nil)
+		if _, err := c.Admit(ctx, "h-live", cmd("buckets restore"), nil); err != nil {
 			t.Fatal(err)
 		}
 		return held
@@ -37,8 +37,8 @@ func journalBindingRows(t *testing.T) {
 
 	t.Run("B5-JOURNAL: another history's journal of the live hold, at a higher gen, with no restart: refused, naming the row its log does not hold", func(t *testing.T) {
 		// Claude's round-10 probe B5-JOURNAL, as a genuine fork: a point-in-time restore taken
-		// while h-live was held with buckets create's intent pending. History 1 ran on the second
-		// replica: create done, then hold release, the row moved to released at gen 4. Its journal
+		// while h-live was held with buckets restore's intent pending. History 1 ran on the second
+		// replica: restore done, then hold release, the row moved to released at gen 4. Its journal
 		// was saved, the tables restored to the restore point, and the first replica, which never
 		// restarted and never saw history 1, serves the restore. Both histories share h-live's held
 		// entry, so a journal bound to that entry alone would pass; history 1's release done entry
@@ -52,7 +52,7 @@ func journalBindingRows(t *testing.T) {
 		}
 		r.UseReplica(true)
 		first := r.client(t)
-		if err := first.AppendDone(ctx, "h-live", "buckets create", nil); err != nil {
+		if err := first.AppendDone(ctx, "h-live", "buckets restore", nil); err != nil {
 			t.Fatal(err)
 		}
 		release(t, first, "h-live")
@@ -77,7 +77,7 @@ func journalBindingRows(t *testing.T) {
 
 	t.Run("a journal entry that names no hold row it was written under is unknown", func(t *testing.T) {
 		// Claude's round-10 probe B5-JOURNAL as written: h-live's journal with entries appended
-		// that name no row (create done, then hold release), signed by the operator at a higher
+		// that name no row (restore done, then hold release), signed by the operator at a higher
 		// gen. Every entry the operator's client writes names its row, and this PR writes the
 		// first journals, so an entry that names none is no journal of the routes. Fails with no
 		// binding check, as at 886868daac: released is stored on the replica that never
@@ -87,7 +87,7 @@ func journalBindingRows(t *testing.T) {
 		liveHold(t, c)
 		d, gen := journal(t, c, "h-live")
 		d.Ops = append(d.Ops,
-			holdrecord.Operation{Command: "buckets create", State: holdrecord.StateDone},
+			holdrecord.Operation{Command: "buckets restore", State: holdrecord.StateDone},
 			holdrecord.Operation{Command: holdrecord.CommandRelease, State: holdrecord.StateIntent},
 			holdrecord.Operation{Command: holdrecord.CommandRelease, State: holdrecord.StateDone})
 		d.Complete = true
@@ -103,7 +103,7 @@ func journalBindingRows(t *testing.T) {
 		loseRow(t, r)
 		fresh := r.client(t)
 		got := restoreRefusal(t, fresh, lostRowGen(t, fresh), natsgrant.OperatorPhaseReleased, "")
-		if !refusedWith(got, http.StatusConflict, "below_floor", `hold "h-live"'s journal entry`, "buckets create done", "names no hold row it was written under", handRepair) {
+		if !refusedWith(got, http.StatusConflict, "below_floor", `hold "h-live"'s journal entry`, "buckets restore done", "names no hold row it was written under", handRepair) {
 			t.Errorf("the released restore answered %s; want 409 below_floor naming h-live's entry that names no row and the hand repair", refusalText(got))
 		}
 		if g, phase := rowStored(t, r); g != 0 {
@@ -123,8 +123,8 @@ func journalBindingRows(t *testing.T) {
 		readmeSays(t, cutLogRestart)
 		r := newRig(t)
 		c := r.client(t)
-		hold(t, c, "h-a", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-a", cmd("buckets create"), nil, nil)
+		hold(t, c, "h-a", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-a", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-a")
 		r.UseReplica(true)
 		row(t, r.client(t))

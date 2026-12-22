@@ -90,12 +90,12 @@ func keyIDRows(t *testing.T) {
 		// entries as missing and blames another history or a cut log, naming no key id.
 		r := newRig(t)
 		c := r.client(t)
-		hold(t, c, "h-old", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-old", cmd("buckets create"), nil, nil)
+		hold(t, c, "h-old", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-old", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-old")
 		oldEnd := row(t, c).Gen
-		hold(t, c, "h-new", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-new", cmd("buckets create"), nil, nil)
+		hold(t, c, "h-new", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-new", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-new")
 		retired, retiredKey := newKey(t)
 		resignLog(t, r, retiredKey, oldEnd)
@@ -108,7 +108,7 @@ func keyIDRows(t *testing.T) {
 		// last; then the old key was removed from the list before step 4 deleted what it signed.
 		// Fails as ENTRIES-RETIRED does.
 		r := newRig(t)
-		hold(t, r.client(t), "h-live", holdrecord.WorkflowBucketsCreate, nil)
+		hold(t, r.client(t), "h-live", holdrecord.WorkflowBucketsRestore, nil)
 		old, oldKey := newKey(t)
 		signedBy(t, r, oldKey)
 		r.RestartListing(old) // step 1
