@@ -19,7 +19,13 @@
 -- delivery by its key and no stored row changes.
 --
 -- events.github_deliveries_public lists the columns the table had when the view was made, so it is
--- made again with the same text to list the two, and legion_reader's grant on it is given again.
+-- made again to list the two, and legion_reader's grant on it is given again. It is made as
+-- migration 20261222123001_github_deliveries_named_repository makes it, with that migration's
+-- named_repository column, byte for byte: the runner applies every version a store has not
+-- recorded, whatever its order, so a store that applied that migration first applies this one
+-- after it, and the view this one makes must keep its filter. named_repository is the repository
+-- a row names, from its payload where the row has none (a CI delivery's copy or marker), and the
+-- view keeps no row that names none or names a private project's repository.
 --
 -- Every statement can run again over what it made: ALTER ... ADD COLUMN IF NOT EXISTS, CREATE OR
 -- REPLACE VIEW and a GRANT.
@@ -31,10 +37,16 @@ ALTER TABLE events.github_deliveries
     ADD COLUMN IF NOT EXISTS repository_node_id String DEFAULT if(JSONHas(payload, 'repository_node_id'),
         JSONExtractString(payload, 'repository_node_id'), JSONExtractString(payload, 'repository', 'node_id'));
 
+ALTER TABLE events.github_deliveries
+    ADD COLUMN IF NOT EXISTS named_repository String DEFAULT multiIf(repository != '', repository,
+        JSONType(payload, 'repository') = 'String', lower(JSONExtractString(payload, 'repository')),
+        lower(JSONExtractString(payload, 'repository', 'full_name')));
+
 CREATE OR REPLACE VIEW events.github_deliveries_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT * FROM events.github_deliveries
 WHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
-    AND repository NOT IN (SELECT repository FROM events.private_repositories);
+    AND named_repository != ''
+    AND named_repository NOT IN (SELECT repository FROM events.private_repositories);
 
 GRANT ON CLUSTER events SELECT ON events.github_deliveries_public TO legion_reader, legion_dispatch_reader;

@@ -12,7 +12,11 @@ body: |-
   migrations, adds the columns `repository_id` and `repository_node_id` to
   `events.github_deliveries` and `events.github_deliveries_public`, read from each stored payload:
   its own two fields, or, in a CI delivery's copy (GitHub's body whole), its `repository.id` and
-  `repository.node_id` (0 and empty for a payload an older listener published). The timeline's
+  `repository.node_id` (0 and empty for a payload an older listener published). It also makes
+  `events.github_deliveries_public` as migration `20261222123001_github_deliveries_named_repository`
+  makes it, with the same `named_repository` column, so whichever of the two a store applies last
+  leaves that view's filter in place: a CI copy or marker of a private project's repository, and a
+  GitHub row that names no repository, are not shown to `legion_reader`. The timeline's
   `events.pull_request_deliveries` still keys a pull request by owner/name (REFERENCE.md says why).
 time: 2026-12-22T10:18:26Z
 custom:
