@@ -3,11 +3,11 @@ import Cores.Acceptance.Settle.Common
 /-!
 # A rejoin that keeps the task's owed tasks is no settle
 
-doc.go:654-656: a task that implements nothing "goes back to its first attesting place, running, its Pass and
-JoinAttempt raised, its owed tasks mooted as entry superseded, and its join asked (join)". At `e6eeae09` nothing in
-`settle_moves` or `AttestationsSettled` read `Owed`, so `keepOut` met both. They now carry the chain of the pass's steps
-(`SettleAttest.SettleStep`), whose rejoin is `rejoinedFrom`: the owed tasks of the rejoined task are mooted and leave
-`Owed`.
+doc.go "To settle the attestations": a task that implements nothing "goes back to its first attesting place, running,
+its Pass and JoinAttempt raised, its owed tasks mooted as entry superseded, and its join asked (join)". At `e6eeae09`
+nothing in `settle_moves` or `AttestationsSettled` read `Owed`, so `keepOut` met both. They now carry the chain of the
+pass's steps (`SettleAttest.SettleStep`), whose rejoin is `rejoinedFrom`: the owed tasks of the rejoined task are mooted
+and leave `Owed`.
 
 `rejoinOwedCase` is `rejoinCase` with one task owed for `a`. The copy moots it (one `moot` effect, `Owed` empty) and
 asks the join (`rejoin_facts`, `keepOut_settle_differs`, the controls). `keepOut` rejoins `a` and asks the join but keeps

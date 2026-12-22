@@ -327,7 +327,7 @@ func TestTheBootsCredentialFixUpWithNoPaneUserNamesItsBound(t *testing.T) {
 	}()
 
 	// A fix-up that waits on the blocked git past its bound waits for ever: no process writes the
-	// FIFO. The test binary's deadline catches that.
+	// FIFO. testwait.Receive catches that.
 	err = testwait.Receive(t, "the fix-up's answer", answered)
 
 	var ended *paneuser.BoundError
