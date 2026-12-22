@@ -112,9 +112,8 @@ type Readiness struct {
 //   - Its checks were read at this head (LeftOutFactChecks), and a success stands there for each
 //     check main's ruleset requires (mergewindow.RequiredHeadChecks): ci-ok first where the ruleset
 //     requires it (LeftOutCIOKNotPassed), and any other (LeftOutCheckNotPassed, the check in Check),
-//     excluding the window's check by either name (mergewindow.CheckRunName,
-//     mergewindow.OrderCheckRunName) and mergewindow.BotCheckRunName. Counting any of them as a
-//     required check would make readiness circular. A check
+//     excluding the window's check by either name (merge-window or Legion merge order) and
+//     merge-bot. Counting any of them as a required check would make readiness circular. A check
 //     still running, one the record holds no conclusion of, a skipped one and a cancelled one are
 //     no success (the strict-success output of delivery.windowCheckResults). A check that apps
 //     pins to an App succeeds only by a run of that App: a commit status of its name, and a run

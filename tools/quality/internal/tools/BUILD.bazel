@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
+load(":npm_cache.bzl", "npm_cache")
 
 go_library(
     name = "tools",
@@ -28,8 +30,15 @@ go_library(
     ],
 )
 
+npm_cache(name = "npm_cache")
+
+_DOCKER_CASES = "^Test(DockerCancellationRemovesOnlyItsOwnedContainer|IntegrationDockerMountReadsARootHoldingAColon)$$"
+
+_DOCKER_IMAGE = "//bazel/images:ci_busybox"
+
 go_test(
     name = "tools_test",
+    size = "large",  # keep
     srcs = [
         "depcruise_test.go",
         "docker_linux_test.go",
@@ -48,7 +57,9 @@ go_test(
         "tsc_test.go",
         "unread_test.go",
     ],
+    args = ["-test.skip=" + _DOCKER_CASES],  # keep
     data = glob(["testdata/**"]) + [
+        ":npm_cache",  # keep
         "//:.dependency-cruiser.json",  # keep
         "//:.markdownlint.jsonc",  # keep
         "//:.ryl.toml",  # keep
@@ -59,11 +70,16 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":tools"],
-    # TestDockerCancellationRemovesOnlyItsOwnedContainer starts containers through the runner's
-    # Docker on GitHub Actions.
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    env = {
+        "QUALITY_NPM_CACHE": "$(rlocationpath :npm_cache)",
+        "QUALITY_REQUIRE_TOOLS": "1",
+    },  # keep
+    tags = ["block-network"],  # keep
+    target_compatible_with = ["@platforms//os:linux"],  # keep
+    tools = [
+        "bun",
+        "shellcheck",
+        "sqruff",
     ],  # keep
     deps = [
         "//packages/envoy/testexec",
@@ -82,6 +98,18 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+go_test_part(
+    name = "tools_docker_test",
+    size = "medium",
+    of = "tools_test",
+    args = ["-test.run=" + _DOCKER_CASES],
+    data = [],
+    deadline = 180,
+    env = {"QUALITY_TEST_DOCKER_IMAGE": IMAGE_TAGS[_DOCKER_IMAGE]},
+    images = [_DOCKER_IMAGE],
+    tags = ["requires-docker"],
 )
 
 # The pin the boundary check reads golangci-lint's version from (GolangciVersion),

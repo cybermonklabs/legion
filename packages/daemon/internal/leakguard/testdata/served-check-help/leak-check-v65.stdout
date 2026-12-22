@@ -1,0 +1,12 @@
+Usage: public-leak-check.sh MODE [ARGS...] or public-leak-check.sh REMOTE URL
+
+  check-public-text -- FILE...  Check public text in files; use - for standard input.
+  gh-guard -- ARGS...           Check a GitHub CLI invocation before it runs.
+  --commits -- REV...           Check commit messages and changes for the given revisions.
+  --tree [-- DIR]               Check the tracked files in a working tree.
+  --build-bytecode              Build the Python module's bytecode and its hash file.
+  --build-bytecode-for -- DIR   Build bytecode for installation at the absolute path DIR.
+  --check-bytecode              Verify the installed bytecode.
+  --help, -h                    Show this help.
+
+See README.md for details.
