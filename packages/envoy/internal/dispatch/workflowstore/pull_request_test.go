@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -152,5 +153,37 @@ func TestStepPullRequestListRefusesOverflowWithoutChangingTheRun(t *testing.T) {
 	}
 	if got := steps[0].Record().PullRequests; !reflect.DeepEqual(got, write.PullRequests) {
 		t.Fatalf("overflow changed the list: %v", got)
+	}
+}
+
+func TestAStepRecordKeepsEveryOtherPullRequestItsRunNamed(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	pulls := make([]model.StepPullRequest, 21)
+	for i := range pulls {
+		pulls[i] = model.StepPullRequest{Repo: "Acme/Docs", Number: i + 1}
+	}
+	for _, first := range []int{21, 20} {
+		t.Run(fmt.Sprintf("%d on the first write", first), func(t *testing.T) {
+			id := uuid.NewString()
+			start := startOf(implementer(id), minute(0))
+			start.PullRequests = pulls[:first]
+			put(t, pool, start, minute(0))
+			end := endOf(implementer(id), ResultPassed, minute(1))
+			// A later spelling of the same repository must not replace the original pair.
+			end.PullRequests = append([]model.StepPullRequest{{Repo: "acme/docs", Number: 1}}, pulls[first:]...)
+			finished := put(t, pool, end, minute(1))
+			if finished.EndedAt == nil || !reflect.DeepEqual(finished.PullRequests, pulls) {
+				t.Fatalf("the end kept %v, want an ended step with all %v", finished.PullRequests, pulls)
+			}
+			for _, step := range issueSteps(t, pool, "LEG-1") {
+				if step.ID == id {
+					if got := step.Record().PullRequests; !reflect.DeepEqual(got, pulls) {
+						t.Fatalf("the steps read kept %v, want all %v", got, pulls)
+					}
+					return
+				}
+			}
+			t.Fatalf("the steps read returned no record for %s", id)
+		})
 	}
 }
