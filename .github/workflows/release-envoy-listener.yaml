@@ -71,6 +71,9 @@ concurrency:
 permissions: {}
 
 env:
+  # The prefix of this release line's tags. A fork sets the repository variable
+  # ENVOY_RELEASE_TAG_PREFIX to cut a line of its own, whose numbers never take upstream's.
+  ENVOY_RELEASE_TAG_PREFIX: ${{ vars.ENVOY_RELEASE_TAG_PREFIX || 'legion-envoy-v' }}
   # The one version computation's arguments, shared by release_build and release_publish.
   # why: .github/ci-notes/release-envoy-listener.md#the-arguments-of-the-one-version-computation
   LEGION_ENVOY_VERSION_ARGS: >-
@@ -707,7 +710,7 @@ jobs:
         id: version
         run: |
           # shellcheck disable=SC2086 # $LEGION_ENVOY_VERSION_ARGS is the argument list, split on purpose
-          .github/scripts/release-push.sh version legion-envoy-v $LEGION_ENVOY_VERSION_ARGS >> "$GITHUB_OUTPUT"
+          .github/scripts/release-push.sh version "$ENVOY_RELEASE_TAG_PREFIX" $LEGION_ENVOY_VERSION_ARGS >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/install-changie
         if: steps.version.outputs.skip != 'true'
       # This release's own changelog entries, for the GitHub release's body.
@@ -719,7 +722,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           .github/scripts/release-push.sh fold-notes "$VERSION" \
-            "$RUNNER_TEMP/release-notes.md" packages/envoy legion-envoy-v >> "$GITHUB_OUTPUT"
+            "$RUNNER_TEMP/release-notes.md" packages/envoy "$ENVOY_RELEASE_TAG_PREFIX" >> "$GITHUB_OUTPUT"
       # The entries as rendered, for release_publish; a release with none uploads nothing. Not named
       # legion-envoy-*, for the reason the docker legs' digest artifact is not.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -1071,7 +1074,7 @@ jobs:
         run: |
           status=0
           # shellcheck disable=SC2086 # $LEGION_ENVOY_VERSION_ARGS is the argument list, split on purpose
-          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" version legion-envoy-v --expect "$VERSION" $LEGION_ENVOY_VERSION_ARGS >/dev/null || status=$?
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" version "$ENVOY_RELEASE_TAG_PREFIX" --expect "$VERSION" $LEGION_ENVOY_VERSION_ARGS >/dev/null || status=$?
           case $status in
             0) echo "release=true" >> "$GITHUB_OUTPUT" ;;
             3) ;;
@@ -1121,7 +1124,7 @@ jobs:
           archives+=("${subjects[@]}")
           # Every file the build jobs hand over: the archives and dispatch_grant's document.
           handed=("${archives[@]}" dispatch-grant.json)
-          tag=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" handed legion-envoy-v "$VERSION" assets "${handed[@]}")
+          tag=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" handed "$ENVOY_RELEASE_TAG_PREFIX" "$VERSION" assets "${handed[@]}")
           (cd assets && sha256sum -- "${handed[@]}" > SHA256SUMS)
           {
             echo "tag=$tag"
@@ -1250,9 +1253,9 @@ jobs:
           TAG: ${{ steps.assets.outputs.tag }}
         run: |
           previous=$(git for-each-ref --count=1 --sort=-v:refname --merged "$GITHUB_SHA" --no-contains "$GITHUB_SHA" \
-            --format='%(refname:strip=2)' 'refs/tags/legion-envoy-v*')
+            --format='%(refname:strip=2)' "refs/tags/${ENVOY_RELEASE_TAG_PREFIX}*")
           if [ -z "$previous" ]; then
-            echo "::warning::no legion-envoy-v* release before $TAG is in the history of $GITHUB_SHA, so no two-build run is dispatched"
+            echo "::warning::no $ENVOY_RELEASE_TAG_PREFIX* release before $TAG is in the history of $GITHUB_SHA, so no two-build run is dispatched"
             exit 0
           fi
           commit=$(git rev-parse --verify "refs/tags/$previous^{commit}")
