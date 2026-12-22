@@ -1,0 +1,12 @@
+# rebuild-stores-held-copy: the rebuild after a restore stores again a copy whose id the restored mailbox stream still holds within its duplicate window, which nats-server drops as a duplicate, so the mailbox holds two unexpired copies of one source, which violates copiesOnce.
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -496,7 +496,7 @@
+   action rebuildStep(t: int): bool =
+     val p = proc(t)
+     val at = fanout.rebuildAt
+-    val ws = if (at < fanout.rebuildTo) writesFor(t, at).select(w => w.kind != "register" and not(heldInWindow(w)))
++    val ws = if (at < fanout.rebuildTo) writesFor(t, at).select(w => w.kind != "register")
+       else COPY_ORDER.foldl([], (acc, c) =>
+         if (registeredIn(p.applied, c, fanout.rebuildTo)) acc.append(newItem(c, "rebuild_complete", 0, Set(), t, now)) else acc)
+     val out = appendItems(ws)
