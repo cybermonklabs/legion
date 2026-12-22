@@ -76,10 +76,19 @@ func (r *policyReplica) Announce(ctx context.Context) error {
 
 // Wait asks every replicaBeat at which addresses a commit of this process's generation would wait
 // (store.ActivationWaiting), logging activationWaitMessage whenever they change, and answers nil
-// once there are none. A read that fails refuses the start, and so does a signal.
+// once there are none, or once the head is no longer of a lower generation than this process's:
+// another process activated it, or a later one, and the load that follows adopts that head or
+// refuses it. A read that fails refuses the start, and so does a signal.
 func (r *policyReplica) Wait(ctx context.Context, _ error) error {
 	var logged []string
 	for {
+		head, err := r.store.PolicyIdentity(ctx)
+		if err != nil {
+			return fmt.Errorf("broker: read the policy head while the first policy load waited to activate profile generation %d: %w", r.row.ProfileGeneration, err)
+		}
+		if head.ProfileGeneration >= r.row.ProfileGeneration {
+			return nil
+		}
 		addresses, err := r.store.ActivationWaiting(ctx, r.row.ProfileGeneration, r.row.ProfileFileDigest, r.row.ConfigurationDigest)
 		if err != nil {
 			return fmt.Errorf("broker: read the addresses the activation of profile generation %d waits at: %w", r.row.ProfileGeneration, err)
