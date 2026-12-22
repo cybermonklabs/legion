@@ -16,16 +16,20 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 var updateRefusalGoldens = flag.Bool("updateRefusalGoldens", false, "rewrite testdata/refusal-bytes.json and the files of testdata/code-renderings/")
@@ -123,6 +127,8 @@ func TestEachAPIRefusalKeepsItsBytes(t *testing.T) {
 	apiIssueRefusalRows(t, rows, handler, database)
 	apiDocumentRefusalRows(t, rows, handler, served)
 	apiBrokerRefusalRows(t, rows)
+	apiGitHubRefusalRows(t, rows)
+	apiListenerRefusalRows(t, rows)
 	apiLimitedTokenRefusalRows(t, rows)
 	apiINFRA979LayerRefusalRows(t, rows, handler)
 	apiINFRA979RefusalRows(t, rows, handler, database)
@@ -418,6 +424,30 @@ func apiKeyReplayRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 	if refused := decodeBody[statusChangeRefusal](t, response); !replayed(response) || !reflect.DeepEqual(refused.Changed, point.Changed) {
 		t.Fatalf("status-only keyed answer omitted its recovery entry: %s", response.Body.String())
 	}
+
+	// A kept refusal whose message an earlier build wrote from another system's words is answered
+	// again with its code's fixed message, and on a route that relays the secrets broker under the
+	// broker's rule, each member it keeps where the broker wrote it.
+	keptRefusal := func(pattern, target string, pathValues map[string]string, key string, status int, stored string) *httptest.ResponseRecorder {
+		body := map[string]any{"state": "approved"}
+		holdRequestKey(t, database, heldKey{
+			login: "alice", key: key, status: &status, pattern: pattern,
+			request: jsonRequest(t, http.MethodPost, target, body, pathValues),
+		})
+		seedExec(t, database, "a refusal an earlier build kept",
+			`update request_keys set response = $2, headers = $3 where login = 'alice' and idempotency_key = $1`,
+			key, []byte(stored), []byte(`{"Content-Type":["application/json"]}`))
+		return keyedRequest(t, handler, http.MethodPost, target, body, "alice", key)
+	}
+	rows.record(t, "v1/kept-upstream-refusal-replayed", "GITHUB_UNREADABLE", http.StatusBadGateway, keptRefusal(
+		"/api/v1/issues/{key}/results", "/api/v1/issues/GOLD-1/results", map[string]string{"key": "GOLD-1"},
+		"fixed-kept-github-refusal", http.StatusBadGateway, `{"code":"GITHUB_UNREADABLE","error":"GitHub could not be read for whether acme/tools, `+
+			`a repository the issue links a pull request in, holds commit 9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f: `+
+			`GET https://api.github.com/repos/acme/tools/pulls/7: 500 Internal Server Error: Server Error. Nothing was recorded: record the result again"}`+"\n"),
+		&upstreamTextReplaced)
+	rows.record(t, "v1/kept-broker-refusal-replayed", "DECIDE_ON_BROKER_PAGE", http.StatusForbidden, keptRefusal(
+		"/api/v1/credential-requests/{id}/approve", "/api/v1/credential-requests/rec1/approve", map[string]string{"id": "rec1"},
+		"fixed-kept-broker-refusal", http.StatusForbidden, refusalBrokerDeclared), &upstreamTextReplaced)
 }
 
 func apiIssueRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler, database *store.Store) {
@@ -517,12 +547,21 @@ func apiDocumentRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Hand
 	rows.record(t, "v1/spec-form", "SPEC_FORM", 409, reviewFormVersion(t, form.handler, id, 1, "approved"), nil)
 }
 
+// The secrets broker writes each refusal with json.NewEncoder and appends answer_id after the
+// members it wrote (internal/cipher/answer), so each answer the stand-in gives below ends in a
+// newline and holds answer_id last, as the broker's captured answer does
+// (testdata/broker-refusals/decide-on-broker-page.http).
+const (
+	refusalBrokerDeclared = `{"code":"DECIDE_ON_BROKER_PAGE","error":"decide on the broker's page",` +
+		`"approve_url":"https://secrets.example.test/approve/rec1","answer_id":"answer-fixed-1"}` + "\n"
+	refusalBrokerUndeclared = `{"code":"GRANT_SHIFTING","error":"a code a newer broker answers","answer_id":"answer-fixed-2"}` + "\n"
+)
+
 func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows) {
 	t.Helper()
 	broker := newRefusingBroker(t)
 	handler, _, _ := newTestServer(t, testServerOptions{agentSecretsURL: broker.server.URL, clock: clocktest.New(refusalFixtureTime)})
-	const declared = `{"code":"DECIDE_ON_BROKER_PAGE","error":"decide on the broker's page","answer_id":"answer-fixed-1","approve_url":"https://secrets.example.test/approve/rec1"}`
-	const undeclared = `{"code":"GRANT_SHIFTING","error":"a code a newer broker answers","answer_id":"answer-fixed-2"}`
+	const declared, undeclared = refusalBrokerDeclared, refusalBrokerUndeclared
 	for _, row := range []struct {
 		name, method, target, body, code string
 		status, result                   int
@@ -530,7 +569,7 @@ func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows) {
 	}{
 		{"v1/broker-declared", http.MethodPost, "/api/v1/credential-requests/rec1/approve", declared, "DECIDE_ON_BROKER_PAGE", 403, 403, nil},
 		{"v1/broker-undeclared", http.MethodPost, "/api/v1/credential-grants/grant1/revoke", undeclared, "GRANT_SHIFTING", 409, 409, nil},
-		{"v1/broker-code-shape", http.MethodPost, "/api/v1/credential-grants/grant1/revoke", `{"code":"bad-code","error":"a refusal with a nonconforming code"}`, "AGENT_SECRETS_UNAVAILABLE", 409, 409, nil},
+		{"v1/broker-code-shape", http.MethodPost, "/api/v1/credential-grants/grant1/revoke", `{"code":"bad-code","error":"a refusal with a nonconforming code"}` + "\n", "AGENT_SECRETS_UNAVAILABLE", 409, 409, nil},
 		{"v1/broker-gateway-html", http.MethodGet, "/api/v1/signins", `<html>Bad Gateway</html>`, "AGENT_SECRETS_UNAVAILABLE", 502, 502, nil},
 		{"v2/broker-declared", http.MethodPut, "/api/v2/credential-requests/rec1/state", declared, "DECIDE_ON_BROKER_PAGE", 403, 403, map[string]any{"state": "approved"}},
 		{"v2/broker-undeclared", http.MethodDelete, "/api/v2/credential-grants/grant1", undeclared, "AGENT_SECRETS_REFUSAL_UNDECLARED", 409, 502, nil},
@@ -542,6 +581,206 @@ func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows) {
 		}
 		rows.record(t, row.name, row.code, row.result, response, &upstreamTextReplaced)
 	}
+}
+
+// apiGitHubRefusalRows are the /api/v1 refusals of a read of GitHub that failed, each under the
+// fixed message that stands in place of the GitHub client's error text: the App's installation, a
+// linked repository's read for a recorded result, an architecture source's save and its sync, the
+// delivery settings' deploy repository, and a results token's check run that GitHub refuses and
+// that GitHub does not answer.
+func apiGitHubRefusalRows(t *testing.T, rows apiRefusalRows) {
+	t.Helper()
+	installation := appInstallationServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"message":"Bad credentials","documentation_url":"https://docs.github.com/rest","status":"401"}`)
+	})
+	rows.record(t, "v1/github-app-installation-unreadable", "GITHUB_UNREADABLE", http.StatusBadGateway,
+		dispatchRequest(t, installation, http.MethodGet, "/api/v1/github/app-installation/acme/widgets", nil, "alice"), &upstreamTextReplaced)
+
+	const commit = "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f"
+	github := http.NewServeMux()
+	github.HandleFunc("GET /repos/acme/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
+	})
+	github.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"token":"ghs_fake_77","expires_at":"2099-01-01T00:00:00Z"}`)
+	})
+	github.HandleFunc("GET /repos/acme/widgets/commits/"+commit, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = io.WriteString(w, `{"message":"No commit found for SHA: `+commit+`"}`)
+	})
+	github.HandleFunc("GET /repos/acme/tools/pulls/7", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, `{"message":"Server Error"}`)
+	})
+	linked, _, _ := newTestServer(t, testServerOptions{
+		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)},
+		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: github.ServeHTTP}),
+	})
+	issue := issueInRepository(t, linked, "RELL", "acme/widgets", "A linked read that did not answer").Key
+	uploadDocument(t, linked, "/api/v1/issues/"+issue, "verification.md", twoChecks)
+	linkPullRequests(t, linked, issue, "https://github.com/acme/tools/pull/7")
+	rows.record(t, "v1/result-linked-read-unreadable", "GITHUB_UNREADABLE", http.StatusBadGateway,
+		recordResult(t, linked, issue, resultBody("k1", "pass", commit, nil)), &upstreamTextReplaced)
+
+	sources := twoSourceFake()
+	architecture, _ := newArchitectureSourceServer(t, sources)
+	createTestProject(t, architecture, "CORE")
+	rows.record(t, "v1/architecture-source-access", "SOURCE_ACCESS", http.StatusConflict,
+		dispatchRequest(t, architecture, http.MethodPut, sourcePath("CORE", "legion/missing"), map[string]string{"branch": "main"}, "alice"), &upstreamTextReplaced)
+	putSource(t, architecture, "CORE", "legion/arch", "main")
+	sources.repos["legion/arch"].branchMissing = true
+	rows.record(t, "v1/architecture-source-sync-access", "SOURCE_ACCESS", http.StatusConflict,
+		dispatchRequest(t, architecture, http.MethodPost, sourcePath("CORE", "legion/arch")+"/sync", nil, "alice"), &upstreamTextReplaced)
+	rows.record(t, "v1/delivery-settings-access", "DELIVERY_SETTINGS_ACCESS", http.StatusConflict,
+		dispatchRequest(t, architecture, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
+			"deploy_repo": "acme/widgets", "deploy_workflow_path": ".github/workflows/deploy.yml",
+			"production_job_names":    []string{"widgets-release / widgets-release"},
+			"pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "population_authors": []string{"octocat"},
+		}, "alice"), &upstreamTextReplaced)
+
+	for _, row := range []struct {
+		name, code       string
+		upstream, status int
+	}{
+		{"v1/result-check-run-not-shown", "CHECK_RUN_NOT_SHOWN", http.StatusNotFound, http.StatusForbidden},
+		{"v1/result-check-run-unreadable", "CHECK_RUN_UNREADABLE", http.StatusBadGateway, http.StatusServiceUnavailable},
+	} {
+		rig := newSpecResultsRig(t)
+		rig.github.checkRunStatus = row.upstream
+		rows.record(t, row.name, row.code, row.status, rig.post(t, specResultsProject, rig.token(nil), passOf(buildCheck)), &upstreamTextReplaced)
+	}
+}
+
+// refusalListenerOutage answers a call of the Envoy listener 503, as a listener that cannot serve
+// the call answers it.
+func refusalListenerOutage(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = io.WriteString(w, `{"error":"the listener is draining"}`)
+}
+
+// withLinkID is response with id, an id the server chose for the request's path, written as {id}
+// in its Link header: the row holds every other byte of the answer, the rest of its Link included,
+// and an id that differs from run to run does not fail it.
+func withLinkID(response *httptest.ResponseRecorder, id string) *httptest.ResponseRecorder {
+	held := httptest.NewRecorder()
+	for name, values := range response.Result().Header {
+		for _, value := range values {
+			if name == "Link" {
+				value = strings.ReplaceAll(value, id, "{id}")
+			}
+			held.Header().Add(name, value)
+		}
+	}
+	held.WriteHeader(response.Code)
+	_, _ = held.Write(response.Body.Bytes())
+	return held
+}
+
+// apiListenerRefusalRows are the /api/v1 refusals of a call of the Envoy listener that failed, each
+// under the fixed message that stands in place of the listener client's error text: a broadcast's
+// recipient lookup, an unsubscribe, the agents list, a claim's read of its holder, and a reply's
+// read of who may answer what was kept for a role, of a role's holder and of a session's
+// successors.
+func apiListenerRefusalRows(t *testing.T, rows apiRefusalRows) {
+	t.Helper()
+	recipients, _ := newBroadcastListener(t, broadcastSessions, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/tester" {
+			return false
+		}
+		refusalListenerOutage(w)
+		return true
+	})
+	broadcast, _ := newTargetedMessageHandler(t, recipients.URL)
+	rows.record(t, "v1/broadcast-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable, postBroadcast(t, broadcast, map[string]any{
+		"body": "Status?", "delivery": "steer", "session_ids": []string{"planner", "tester"},
+	}, "alice"), &upstreamTextReplaced)
+
+	var topic atomic.Pointer[string]
+	interests := http.NewServeMux()
+	interests.HandleFunc("GET /v1/interests/planner", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"session_id":"planner","topics":[%q],"updated_at":1700000000000}`, *topic.Load())
+	})
+	interests.HandleFunc("POST /v1/interests/unsubscribe", func(w http.ResponseWriter, _ *http.Request) { refusalListenerOutage(w) })
+	interests.HandleFunc("GET /v1/sessions", func(w http.ResponseWriter, _ *http.Request) { refusalListenerOutage(w) })
+	listener := httptest.NewServer(interests)
+	testcleanup.Add(t, listener.Close)
+	subscribers, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+	key := createTestIssue(t, subscribers, "TEST", "Remove a subscription")
+	subscription := "notifications.dispatch.issue." + key + ".>"
+	topic.Store(&subscription)
+	rows.record(t, "v1/unsubscribe-failed", "ENVOY_UNSUBSCRIBE_FAILED", http.StatusBadGateway,
+		dispatchRequest(t, subscribers, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice"), &upstreamTextReplaced)
+	rows.record(t, "v1/agents-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
+		dispatchRequest(t, agentsHandler(t, listener.URL), http.MethodGet, "/api/v1/agents", nil, "alice"), &upstreamTextReplaced)
+
+	var holderUnread atomic.Bool
+	holders, _ := newBroadcastListener(t, broadcastSessions, func(w http.ResponseWriter, r *http.Request) bool {
+		if !holderUnread.Load() || r.Method != http.MethodGet || r.URL.Path != "/v1/registry/planner" {
+			return false
+		}
+		refusalListenerOutage(w)
+		return true
+	})
+	claims, _ := newTargetedMessageHandler(t, holders.URL)
+	claim := "/api/v1/issues/" + claimIssueKey(t, claims, "todo") + "/claim"
+	requireRefusalSetup(t, bearerRequest(t, claims, http.MethodPost, claim, map[string]any{"actor": claimActorBody("planner", "planner")}), http.StatusOK)
+	holderUnread.Store(true)
+	rows.record(t, "v1/claim-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
+		bearerRequest(t, claims, http.MethodPost, claim, map[string]any{"actor": claimActorBody("tester", "tester")}), &upstreamTextReplaced)
+
+	// The reply's first read of the role, the role-holder rule's, names no holder; its second, of
+	// who may answer what was kept for the role, is the one that fails.
+	var keptRoleUnread atomic.Bool
+	var roleReads atomic.Int32
+	stopped := newStoppedAgentListener(t)
+	served := stopped.Config.Handler
+	stopped.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if keptRoleUnread.Load() && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/") && roleReads.Add(1) > 1 {
+			refusalListenerOutage(w)
+			return
+		}
+		served.ServeHTTP(w, r)
+	})
+	mentions, mentionsDatabase := newTargetedMessageHandler(t, stopped.URL)
+	mentioned := createInteractionIssue(t, mentions, "TEST", "A kept mention's reply", "before")
+	target := "role:" + unstartedRole
+	comment := decodeMentionedComment(t, postMentionedComment(t, mentions, mentioned.Key, map[string]any{
+		"body": "Can the reviewer explain this?", "delivery": "btw", "mentions": []map[string]any{{"target": target}},
+	}))
+	if settled := settledCommentDeliveries(t, mentionsDatabase, comment.ID); len(settled) != 1 ||
+		settled[0].State != model.DeliveryStateQueued || settled[0].SessionID != nil {
+		t.Fatalf("the role mention's attempts = %#v, want one kept for the role", settled)
+	}
+	keptRoleUnread.Store(true)
+	rows.record(t, "v1/kept-role-reply-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
+		withLinkID(bearerRequest(t, mentions, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+			"actor": map[string]any{"kind": "session", "id": "first-reviewer"}, "attempt": 1, "target": target, "body": "Answered.",
+		}), comment.ID), &upstreamTextReplaced)
+
+	const role, previous, replier = "golden-reviewer", "ses_previous", "ses_replier"
+	routes := &roleRouteListener{holders: map[string]string{}, lapsed: map[string]bool{}}
+	routes.claim(role, previous, true)
+	var repliesUnread atomic.Bool
+	replyListener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if repliesUnread.Load() && r.Method == http.MethodGet && (r.URL.Path == "/v1/roles/"+role || r.URL.Path == "/v1/sessions/"+previous+"/successors") {
+			refusalListenerOutage(w)
+			return
+		}
+		routes.serve(w, r)
+	}))
+	testcleanup.Add(t, replyListener.Close)
+	replies, replyDatabase, _ := newTestServer(t, testServerOptions{envoyURL: replyListener.URL})
+	replied := createInteractionIssue(t, replies, "TEST", "Replies to a role and a session", "before")
+	rig := &roleRouteReplies{listener: routes, handler: replies, database: replyDatabase, issue: replied.Key}
+	toRole, toSession := rig.message(t, role, previous, "Who reviewed this?"), rig.direct(t, previous, "Did this reach you?")
+	repliesUnread.Store(true)
+	rows.record(t, "v1/message-reply-role-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
+		withLinkID(rig.replyMessage(t, toRole, replier, map[string]any{"body": "A reply"}, false), toRole.ID), &upstreamTextReplaced)
+	rows.record(t, "v1/message-reply-successors-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
+		withLinkID(rig.replyMessage(t, toSession, replier, map[string]any{"body": "A reply"}, false), toSession.ID), &upstreamTextReplaced)
 }
 
 func apiLimitedTokenRefusalRows(t *testing.T, rows apiRefusalRows) {
@@ -638,9 +877,12 @@ func apiTestHookRefusalRows(t *testing.T, rows apiRefusalRows) {
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, clock: clocktest.New(refusalFixtureTime)})
 	originalDocs := served.deps.Docs
 	served.deps.Docs = hookRefusalDocs{originalDocs.(*docs.Service)}
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/_test/artifacts/"+chosenID("f0000100", 2)+"/ask-attributes", nil, "alice")
+	hooked := chosenID("f0000100", 2)
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/_test/artifacts/"+hooked+"/ask-attributes", nil, "alice")
+	v1Response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+hooked+"/_test/ask-attributes", nil, "alice")
 	served.deps.Docs = originalDocs
 	rows.record(t, "v2/test-hook-failed", "TEST_HOOK_FAILED", 500, response, &upstreamTextReplaced)
+	rows.record(t, "v1/test-hook-failed", "TEST_HOOK_FAILED", 500, v1Response, &upstreamTextReplaced)
 
 	frame := map[string]any{"responding": true}
 	v1Stream := "/api/v1/agents/" + plannerSessionID + "/stream/_test/publish?as=responder"

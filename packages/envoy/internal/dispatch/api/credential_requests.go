@@ -20,12 +20,14 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -90,8 +92,9 @@ func (s *server) brokerCaller(w http.ResponseWriter, r *http.Request, deciding b
 // broker's own status and code, e.g. 409 RECORD_TERMINAL, but none of its words: the message is
 // the fixed one /api/v2 answers the code with
 // (brokerMessageOnWire), or one that names the status and code where no call declares it
-// (brokerUndeclaredMessage), and the body carries answer_id and approve_url beside code and error
-// and no other member of the broker's. A code that does not have a code's shape
+// (brokerUndeclaredMessage), and the body carries answer_id and approve_url beside code and error,
+// each member where the broker's body holds it (brokerRefusalV1), and no other member of the
+// broker's. A code that does not have a code's shape
 // (apicode.IsValidCodeShape), as a gateway's page or a body that is no JSON object holds, is no
 // code the browser may read: the answer keeps the status and is AGENT_SECRETS_UNAVAILABLE. A 503
 // keeps the broker's Retry-After. /api/v2 writes a broker's success body through it too, and a
@@ -113,9 +116,9 @@ func relayBrokerResponse(w http.ResponseWriter, r *http.Request, body json.RawMe
 			if !declared {
 				message = brokerUndeclaredMessage(brokerErr.Status, brokerErr.Code)
 			}
-			kept := keptBrokerMembers(brokerErr.Body)
+			kept, order := keptBrokerMembers(brokerErr.Body), objectMemberNames(brokerErr.Body)
 			apirefusal.WriteBody(w, r, apirefusal.V1, apicode.Relayed(brokerErr.Code, brokerErr.Status), 0, func(name string) any {
-				return kept.refusal(name, message)
+				return brokerRefusalV1{refusal: kept.refusal(name, message), order: order}
 			})
 			return
 		}
@@ -124,6 +127,64 @@ func relayBrokerResponse(w http.ResponseWriter, r *http.Request, body json.RawMe
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(body)
+}
+
+// brokerRefusalV1 is the body /api/v1 relays a refusal of the secrets broker with: the members of
+// brokerRefusalV2 in the order the broker's body names them, so each member /api/v1 keeps stands
+// where the broker wrote it, as deployed clients of /api/v1 read the broker's bytes. A member the
+// broker's body does not name follows, in brokerRefusalV2's order.
+type brokerRefusalV1 struct {
+	refusal brokerRefusalV2
+	// order is the names of the members of the broker's body, in its order (objectMemberNames).
+	order []string
+}
+
+func (body brokerRefusalV1) MarshalJSON() ([]byte, error) {
+	encoded, err := json.Marshal(body.refusal)
+	if err != nil {
+		return nil, err
+	}
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &values); err != nil {
+		return nil, err
+	}
+	var object bytes.Buffer
+	object.WriteByte('{')
+	for _, name := range slices.Concat(body.order, objectMemberNames(encoded)) {
+		value, held := values[name]
+		if !held {
+			continue
+		}
+		delete(values, name)
+		if object.Len() > 1 {
+			object.WriteByte(',')
+		}
+		key, _ := json.Marshal(name) // a string always encodes
+		object.Write(key)
+		object.WriteByte(':')
+		object.Write(value)
+	}
+	object.WriteByte('}')
+	return object.Bytes(), nil
+}
+
+// objectMemberNames is the names of the members of the JSON object data, in their order: none for
+// data that is no JSON object, and those before the first member that does not decode.
+func objectMemberNames(data []byte) []string {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
+		return nil
+	}
+	var names []string
+	for decoder.More() {
+		key, err := decoder.Token()
+		var value json.RawMessage
+		if err != nil || decoder.Decode(&value) != nil {
+			return names
+		}
+		names = append(names, key.(string))
+	}
+	return names
 }
 
 // writeBrokerUnanswered answers, in both versions, a call of the broker that failed before the
@@ -252,8 +313,8 @@ func brokerApproverAtBrowser(r *http.Request) bool {
 
 // approveCredentialRecord and denyCredentialRecord decide a machine login, whose decision carries
 // the code the person typed. A secret request is decided on the broker's own page alone: the broker
-// answers either route for one 403 DECIDE_ON_BROKER_PAGE with its approve_url, relayed verbatim like
-// every answer.
+// answers either route for one 403 DECIDE_ON_BROKER_PAGE with its approve_url, which /api/v1 relays
+// as it relays every refusal of the broker's (relayBrokerResponse).
 func (s *server) approveCredentialRecord(w http.ResponseWriter, r *http.Request) {
 	actor, client, ok := s.decidingBrokerCaller(w, r)
 	if !ok {

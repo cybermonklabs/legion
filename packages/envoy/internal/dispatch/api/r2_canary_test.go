@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -343,11 +344,17 @@ func r2SourceAccess(t *testing.T) {
 
 	// GitHub's client already discards the body's message when it constructs these sentinels.
 	// Inject the wrapped error at the transport so the API receives both the sentinel and the text.
+	// The fake serves under a path of its own (githubtest.Serve), which every request's path
+	// starts with.
+	base, err := url.Parse(options.githubAPIBase)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var failing atomic.Bool
 	client, err := githubapp.New(options.app, options.githubAPIBase, githubapp.WithHTTPClient(&http.Client{
 		Transport: r2Transport(func(r *http.Request) (*http.Response, error) {
 			if failing.Load() {
-				switch r.URL.Path {
+				switch strings.TrimPrefix(r.URL.Path, base.Path) {
 				case "/repos/" + repo + "/git/ref/heads/" + branch, "/repos/" + repo + "/commits/" + branch:
 					return nil, fmt.Errorf("%w: %s", githubapp.ErrNoBranch, r2UpstreamText)
 				case "/repos/acme/widgets/installation":

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -225,7 +226,8 @@ func joinMembers(members []rawMember) []byte {
 }
 
 // apiV2ProblemRefusalRows are the /api/v2 rows of the refusals a route the rules of /api/v2 bind
-// writes, each a problem: the keyed layer's, the drain's, and each rich body such a route writes.
+// writes, each a problem: the keyed layer's, the drain's, the scope gate's, and each rich body such
+// a route writes.
 func apiV2ProblemRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler, database *store.Store, served *server) {
 	t.Helper()
 	const create = "/api/v2/issues"
@@ -250,6 +252,11 @@ func apiV2ProblemRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 	}
 	requireRefusalSetup(t, drain(512), http.StatusConflict)
 	rows.record(t, "v2/drain-too-large", "REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge, drain(createRoute.BodyLimit.Bytes+1), nil)
+
+	// The scope gate, a layer in front of the handler, answers a problem on such a route too: a
+	// read-only token holds no person scope, which GET /api/v2/nodes requires.
+	reader := mintPersonalToken(t, handler, "alice", "scope-missing", []string{model.ScopeRead})
+	rows.record(t, "v2/scope-missing", "OAUTH_SCOPE_REQUIRED", http.StatusForbidden, agentRequest(t, handler, http.MethodGet, "/api/v2/nodes", nil, reader.Token), nil)
 
 	// The keyed layer answers a repeat whose first answer it did not keep at that answer's status.
 	large := http.NewServeMux()

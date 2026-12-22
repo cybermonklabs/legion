@@ -1,4 +1,18 @@
 {
+  "v1/agents-envoy-unavailable": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/agents\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not answer\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
   "v1/ambiguous-target": {
     "status": 409,
     "content_type": "application/json",
@@ -33,6 +47,34 @@
       "pull_request": 6997
     }
   },
+  "v1/architecture-source-access": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/projects/CORE/architecture-sources/legion/missing\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"SOURCE_ACCESS\",\"error\":\"Dispatch cannot read branch main of legion/missing: the GitHub App is not installed\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/architecture-source-sync-access": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/projects/CORE/architecture-syncs\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"SOURCE_ACCESS\",\"error\":\"Dispatch cannot read branch main of legion/arch: the branch does not exist\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
   "v1/authentication": {
     "status": 401,
     "content_type": "application/json",
@@ -42,6 +84,20 @@
       ]
     },
     "body": "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\"}\n"
+  },
+  "v1/broadcast-envoy-unavailable": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/broadcasts\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not answer for every session the broadcast names, so nothing was sent; send it again\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
   },
   "v1/broker-code-shape": {
     "status": 409,
@@ -65,7 +121,7 @@
         "\u003c/api/v2/credential-requests/rec1/state\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"answer_id\":\"answer-fixed-1\",\"approve_url\":\"https://secrets.example.test/approve/rec1\"}\n",
+    "body": "{\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"approve_url\":\"https://secrets.example.test/approve/rec1\",\"answer_id\":\"answer-fixed-1\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 11667
@@ -94,6 +150,34 @@
       ]
     },
     "body": "{\"code\":\"GRANT_SHIFTING\",\"error\":\"the secrets broker answered 409 GRANT_SHIFTING\",\"answer_id\":\"answer-fixed-2\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/claim-envoy-unavailable": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/TEST-1/claim\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say whether session planner (planner) is still working\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/delivery-settings-access": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/settings/delivery\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"DELIVERY_SETTINGS_ACCESS\",\"error\":\"Dispatch cannot read the deploy repository acme/widgets: the GitHub App is not installed\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 11667
@@ -139,6 +223,20 @@
     },
     "body": "{\"code\":\"FOREIGN_CHILD_OPEN\",\"error\":\"ACME-3 has an open child of another project: SIDE-1 (SIDE, triage); it is accepted or closed only once each is done or in icebox\",\"issues\":[{\"key\":\"SIDE-1\",\"project\":\"SIDE\",\"status\":\"triage\"}]}\n"
   },
+  "v1/github-app-installation-unreadable": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/repositories/acme/widgets/app-installation\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"GITHUB_UNREADABLE\",\"error\":\"GitHub could not be read for the GitHub App installation on acme/widgets\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
   "v1/id-prefix-candidates": {
     "status": 409,
     "content_type": "application/json",
@@ -169,6 +267,23 @@
     },
     "body": "{\"candidates\":[{\"key\":\"GOLD-1\",\"title\":\"Astrolabe calibration drifts after a reseat\",\"status\":\"triage\",\"snippet\":\"\\u003cmark\\u003eAstrolabe\\u003c/mark\\u003e \\u003cmark\\u003ecalibration\\u003c/mark\\u003e \\u003cmark\\u003edrifts\\u003c/mark\\u003e after a \\u003cmark\\u003ereseat\\u003c/mark\\u003e\",\"shared_terms\":17,\"href\":\"/issues/GOLD-1\"}],\"code\":\"POSSIBLE_DUPLICATE\",\"error\":\"possible duplicate of GOLD-1: Astrolabe calibration drifts after a reseat\"}\n"
   },
+  "v1/kept-broker-refusal-replayed": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Idempotency-Replayed": [
+        "?1"
+      ],
+      "Link": [
+        "\u003c/api/v2/credential-requests/rec1/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"DECIDE_ON_BROKER_PAGE\",\"error\":\"a secret request is decided only on the secrets broker's own page, not through Dispatch\",\"approve_url\":\"https://secrets.example.test/approve/rec1\",\"answer_id\":\"answer-fixed-1\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
   "v1/kept-refusal-replayed": {
     "status": 400,
     "content_type": "application/json",
@@ -181,6 +296,65 @@
       ]
     },
     "body": "{\"code\":\"INVALID_ISSUE\",\"error\":\"title is required\"}\n"
+  },
+  "v1/kept-role-reply-envoy-unavailable": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/comments/{id}/replies\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say who holds legion-test-test-1-reviewer\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/kept-upstream-refusal-replayed": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {
+      "Idempotency-Replayed": [
+        "?1"
+      ],
+      "Link": [
+        "\u003c/api/v2/issues/GOLD-1/results\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"GITHUB_UNREADABLE\",\"error\":\"GitHub could not be read for this request\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/message-reply-role-envoy-unavailable": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/messages/{id}/replies\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say who holds role:golden-reviewer, so Dispatch cannot tell whether this session may answer this delivery\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/message-reply-successors-envoy-unavailable": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/messages/{id}/replies\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say which sessions replaced ses_previous, so Dispatch cannot tell whether this session may answer this delivery\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
   },
   "v1/parent-status-conflict": {
     "status": 409,
@@ -215,6 +389,48 @@
       ]
     },
     "body": "{\"code\":\"READ_ONLY_TOKEN\",\"error\":\"this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads: nothing ran\"}\n"
+  },
+  "v1/result-check-run-not-shown": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"CHECK_RUN_NOT_SHOWN\",\"error\":\"GitHub refuses Dispatch the read of check run 97 of example-org/example-repo, as it refuses a check run the App cannot see or that does not exist, so this token's run is not proven: the result is refused, and a write again is refused the same\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/result-check-run-unreadable": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"CHECK_RUN_UNREADABLE\",\"error\":\"GitHub did not answer the read of check run 97 of example-org/example-repo, so the result was not judged; write it again\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v1/result-linked-read-unreadable": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/RELL-1/results\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"GITHUB_UNREADABLE\",\"error\":\"GitHub could not be read for whether acme/tools, a repository the issue links a pull request in, holds commit 9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f. Nothing was recorded: record the result again\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
   },
   "v1/results-only-token": {
     "status": 403,
@@ -287,6 +503,20 @@
     },
     "body": "{\"code\":\"STATUS_CHANGE_INPUT\",\"error\":\"status is required\",\"changed\":[]}\n"
   },
+  "v1/test-hook-failed": {
+    "status": 500,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/_test/artifacts/f0000100-0000-4000-8000-000000000002/ask-attributes\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"TEST_HOOK_FAILED\",\"error\":\"the document test hook failed\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
   "v1/test-hook-stream-unavailable": {
     "status": 503,
     "content_type": "application/json",
@@ -296,6 +526,20 @@
       ]
     },
     "body": "{\"code\":\"STREAM_UNAVAILABLE\",\"error\":\"this deployment's relay takes frames from sessions, not from a test hook\"}\n"
+  },
+  "v1/unsubscribe-failed": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/TEST-1/subscribers/planner\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ENVOY_UNSUBSCRIBE_FAILED\",\"error\":\"the Envoy listener did not remove the subscription\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
   },
   "v1/user-state-stale": {
     "status": 409,
@@ -590,6 +834,12 @@
     "content_type": "application/problem+json",
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#query_key_unknown\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"this route does not declare the query key \\\"unknown\\\"; it declares exclude, include, session\",\"code\":\"QUERY_KEY_UNKNOWN\",\"error\":\"this route does not declare the query key \\\"unknown\\\"; it declares exclude, include, session\",\"key\":\"unknown\",\"declared\":[\"exclude\",\"include\",\"session\"]}\n"
+  },
+  "v2/scope-missing": {
+    "status": 403,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#oauth_scope_required\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"this request's credential does not hold the person scope, which this route requires\",\"code\":\"OAUTH_SCOPE_REQUIRED\",\"error\":\"this request's credential does not hold the person scope, which this route requires\"}\n"
   },
   "v2/spec-form": {
     "status": 409,

@@ -1003,6 +1003,8 @@ var (
 	ThreadIDInput = both("THREAD_ID_INPUT", http.StatusBadRequest)
 	// TokenIDInput refuses an agent token's {id} in a path that is no whole uuid.
 	TokenIDInput = both("TOKEN_ID_INPUT", http.StatusBadRequest)
+	// TokenExpired is a personal agent token used at or after its expiry: its owner mints a new one
+	// in Settings.
 	TokenExpired = both("TOKEN_EXPIRED", http.StatusUnauthorized)
 	// TokenRevoked is a personal agent token that has been revoked.
 	TokenRevoked     = both("TOKEN_REVOKED", http.StatusUnauthorized)
