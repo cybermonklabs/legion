@@ -6,7 +6,7 @@ import Cores.Close.Strings
 The copy of `internal/record/close_wait.go`'s check rules, which the close's judge
 `Rules.closeWaitOf` reads unchanged: `CheckMerge`, `basisRepository`, `CloseCheckOf`,
 `liveWaitsForResult`, `checkAtNewestMerge`, `mergeBranchBasis`, `AfterMergeBasis`'s answer,
-`checkAtMergeHead`, `subjectAtHead`, `productionTerm` (over the checks `Rules` assesses),
+`checkAtMergeHead`, `subjectAtHead`, `mergeHeadIsBasis`, `productionTerm` (over the checks `Rules` assesses),
 `ProductionCheck.CountsFor`, `ProductionCheckState`, `UnapprovedChecks` and `sameCheckBlock`, each
 a definition of the same name. `Rules.closeWaitOf` owns the close verdict.
 A Go loop that returns at its first match is a `find?`, and
@@ -110,6 +110,12 @@ def subjectAtHead (check : CheckBlock) (merge : Merge) : Option PassStandsSubjec
   check.passStands.subjects.find? fun subject =>
     sameCommit subject.basis.commit merge.head && same f.renames (f.basisRepository subject.basis) merge.repo
 
+/-- `mergeHeadIsBasis`. The ordinary Dispatch read supplies applicability for diagnostic reads. -/
+def mergeHeadIsBasis (check : CheckBlock) (merge : Merge) : Bool :=
+  check.comparedWith.any fun basis =>
+    basis.kind == BasisPullRequest && sameCommit basis.commit merge.head &&
+      same f.renames (f.basisRepository basis) merge.repo
+
 /-- The check with its state at one of its subjects, as `checkAtMergeHead`'s `atSubject` reads it:
 the subject's answer, reason and results, and its basis's commit. -/
 def _root_.Close.CheckBlock.atSubject (check : CheckBlock) (subject : PassStandsSubject) : CheckBlock :=
@@ -125,29 +131,32 @@ def readAtMergeHead (check : CheckBlock) (atMergeHead : Option (List CheckBlock)
     else if check.passStands.reason == ReasonNotYetDue ||
         (check.passStands.answer == PassStandsUnknown && check.passStands.reason == ReasonReadFailed) then
       (some check, true)
-    else if !check.branches.isEmpty && check.passStands.subjects.any (fun subject => !subject.basis.merged) then
-      (none, false)
     else
-      match f.subjectAtHead check merge with
-      | some subject => (some (check.atSubject subject), true)
-      | none =>
-        if check.branches.isEmpty then
-          match atMergeHead with
-          | none => (none, false)
-          | some reads =>
-            if !sameCommit merge.head f.merge.head || !same f.renames merge.repo f.merge.repo then (none, false)
-            else
-              match reads.find? (fun read => read.blockID == check.blockID && read.when == CheckBeforeMerge &&
-                  read.comparedWith.any (fun basis => basis.kind == BasisNamed && sameCommit basis.commit merge.head)) with
-              | some read => (some read, true)
-              | none => (none, false)
-        else
-          match check.passStands.subjects with
-          | [] => (some check, true)
-          | subject :: _ =>
-            if trimSpace check.ciRepo != "" && !same f.renames (f.basisRepository subject.basis) merge.repo then
-              (none, false)
-            else (some (check.atSubject subject), true)
+      let atHead := f.subjectAtHead check merge
+      let useApplicable := !check.branches.isEmpty || (atHead.isNone && !f.mergeHeadIsBasis check merge)
+      if useApplicable && check.passStands.subjects.any (fun subject => !subject.basis.merged) then
+        (none, false)
+      else
+        match atHead with
+        | some subject => (some (check.atSubject subject), true)
+        | none =>
+          if !useApplicable then
+            match atMergeHead with
+            | none => (none, false)
+            | some reads =>
+              if !sameCommit merge.head f.merge.head || !same f.renames merge.repo f.merge.repo then (none, false)
+              else
+                match reads.find? (fun read => read.blockID == check.blockID && read.when == CheckBeforeMerge &&
+                    read.comparedWith.any (fun basis => basis.kind == BasisNamed && sameCommit basis.commit merge.head)) with
+                | some read => (some read, true)
+                | none => (none, false)
+          else
+            match check.passStands.subjects with
+            | [] => (some check, true)
+            | subject :: _ =>
+              if trimSpace check.ciRepo != "" && !same f.renames (f.basisRepository subject.basis) merge.repo then
+                (none, false)
+              else (some (check.atSubject subject), true)
 
 /-- The check as `checkAtNewestMerge` reads it, by the check's class: the block whose Dispatch
 answer decides it, and whether the read holds the issue's newest merge for it. -/
