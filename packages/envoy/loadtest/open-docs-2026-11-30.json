@@ -7,7 +7,7 @@
   "source": {
     "log": "Dispatch's access log in Cloud Logging: the `_Default` bucket (30 days), or the deployment's 90-day request-log view",
     "query": "resource.type=\"k8s_container\" AND resource.labels.namespace_name=\"dispatch\" AND resource.labels.container_name=\"envoy-dispatch\" AND textPayload:\"route=/ws/doc/{room}\" AND timestamp>=\"2026-11-30T04:00:00Z\" AND timestamp<\"2026-12-02T16:00:00Z\"",
-    "view_after_30_days": "For a day older than 30 days, pass -view projects/<project>/locations/global/buckets/<bucket>/views/<view>.",
+    "view_after_30_days": "For a day older than 30 days, pass -view projects/fixture-project/locations/global/buckets/<bucket>/views/<view>.",
     "sizes": "Dispatch API GET /api/v1/artifacts/{id}: the size of the newest version with created_at <= peak.at (model.VersionSize)."
   },
   "readings_s": 15,

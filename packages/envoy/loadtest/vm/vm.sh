@@ -837,7 +837,7 @@ ssh_cmd() {
   ((${#SSH[@]})) || die "the deployment file $CONFIG gives an empty ssh_command"
   [ -n "$SSH_KEY" ] || die "ssh_cmd: no OS Login key yet; oslogin_ready runs before the first ssh of a subcommand"
   SSH+=(-F /dev/null -i "$SSH_KEY"
-    -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$RUN_DIR/known_hosts")
+    -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$RUN_DIR/other-known_hosts")
 }
 
 # remote_argv ARGS...: ARGS as one word the machine's shell parses back into exactly these

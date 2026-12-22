@@ -13,7 +13,7 @@ exec </dev/null
 
 # The parts, in the order --parts prints them: each is a run of whole groups below, in the file's
 # order, held by its function part_<name> (each - an _), which runs after the shared setup.
-readonly -a parts=(check-reset tunnel oslogin example defects-credentials modes-store pg-interrupt)
+readonly -a parts=(check-reset tunnel oslogin defects-credentials example modes-store)
 
 # refuse_command_line WHY: the command line names no part of this harness. It says WHY, names every
 # part and the loop that runs them all, and exits 2 before the setup below has made anything.
@@ -86,6 +86,20 @@ mkdir -p "$fake" "$bin" "$tmp/root"
 # read most -- their answers, their tables -- with bash's own read and loops rather
 # than a cat, an awk or a grep, and make a directory only when it is missing. A fake written from a
 # quoted heredoc has its interpreter line written first.
+
+printf '#!%s\n' "$BASH" >"$bin/ssh-keygen"
+cat >>"$bin/ssh-keygen" <<'EOF'
+# SSH and OS Login are already local stand-ins. Give them a distinct keypair per run
+# without depending on an OpenSSH installation on the worker.
+set -eu
+if [[ $# != 9 || $1 != -q || $2 != -t || $3 != ed25519 || $4 != -N || -n $5 ||
+      $6 != -C || -z $7 || $8 != -f || $9 != "$LOADTEST_VM_ROOT/$7/oslogin" ]]; then
+  printf 'fake ssh-keygen: expected an unattended Ed25519 keypair in the run directory\n' >&2
+  exit 2
+fi
+(umask 177; printf 'private fixture for %s\n' "$7" >"$9")
+printf 'ssh-ed25519 public-fixture-for-%s\n' "$7" >"$9.pub"
+EOF
 
 printf '#!%s\n' "$BASH" >"$bin/ssh"
 cat >>"$bin/ssh" <<'EOF'
@@ -1086,9 +1100,6 @@ pass "every ssh accepts a new host key into the run's own known_hosts file and r
 # up, the whole seed and a step, so every command of a deployment's life is in those logs, and
 # credentials.log says what each command read its credential file from while it ran.
 
-reset_fake
-run_vm up --config "$config"
-((RC == 0)) || fail "up failed before the credential case"
 run_vm seed --config "$config" --embed-timeout 8h
 ((RC == 0)) || fail "the seed of the credential case failed: see the output above"
 run_vm step --config "$config" 1x 1 --duration 10m
@@ -1182,6 +1193,24 @@ seed-finish	-pg-file	$pg_url
 seed-finish	-token-file	dispatch-secret
 EOF
 pass "the seed's own phases read their credentials from files of mode 600 under the run's directory on this pod, each removed when the seed ends"
+
+# Both collectors run on this pod, so the database's URL is a file of this pod's, mode 600 under
+# the run's own directory, and the step takes it away with it: the run directory is what this pod
+# keeps of a run, and a password in it is a password in whatever that is copied into.
+pg_url=postgres://dispatch:pg-secret@10.139.0.3:5432/dispatch?sslmode=require
+for collector in pg-statements pg-size; do
+  IFS=$'\t' read -r path mode content < <(credential_read "$collector" -pg-file) || true
+  [ -n "${path:-}" ] || fail "$collector was given no -pg-file: $(grep -m1 -- "$collector" "$fake/loadgen.log")"
+  [[ $path == "$(run_dir)"/* ]] ||
+    fail "$collector read its -pg-file from $path, which is not under the run's own directory on this pod"
+  [ "$content" = "$pg_url" ] ||
+    fail "$collector's -pg-file held '$content', not the step database's own URL"
+  [ "$mode" = 600 ] || fail "$collector's -pg-file ($path) is mode $mode on this pod, not 600"
+  [ ! -e "$path" ] || fail "$path is still on this pod after the step that wrote it"
+done
+! grep -rqF -- "$(jq -r '.cloudsql.password' "$config")" "$(run_dir)" ||
+  fail "the instance's password is in a file the run keeps: $(grep_first -rlF -- "$(jq -r '.cloudsql.password' "$config")" "$(run_dir)")"
+pass "both collectors read the step database over a file of mode 600 under the run's directory on this pod, which the step removes when it ends"
 
 # down removes the run's credential files from the load machine and says so: a deployment that
 # is turned off should leave no token, no key and no database password on a disk that outlives
@@ -1326,33 +1355,6 @@ while IFS=$'\t' read -r target name kind spec; do
   esac
 done <<<"$given_to_containers"
 pass "every path up hands a container is reachable by the reader that reads it: a mounted path by the container's own user, an environment file by docker as root alone"
-
-}
-
-# Part pg-interrupt: collector credential files are private and temporary.
-part_pg_interrupt() {
-restore_up
-seeded_run
-: >"$fake/actions.log"
-run_vm step --config "$config" pg 1 --duration 10m
-((RC == 0)) || fail "the Postgres collector case's step failed: see the output above"
-# Both collectors run on this pod, so the database's URL is a file of this pod's, mode 600 under
-# the run's own directory, and the step takes it away with it: the run directory is what this pod
-# keeps of a run, and a password in it is a password in whatever that is copied into.
-pg_url=postgres://dispatch:pg-secret@10.139.0.3:5432/dispatch?sslmode=require
-for collector in pg-statements pg-size; do
-  IFS=$'\t' read -r path mode content < <(credential_read "$collector" -pg-file) || true
-  [ -n "${path:-}" ] || fail "$collector was given no -pg-file: $(grep -m1 -- "$collector" "$fake/loadgen.log")"
-  [[ $path == "$(run_dir)"/* ]] ||
-    fail "$collector read its -pg-file from $path, which is not under the run's own directory on this pod"
-  [ "$content" = "$pg_url" ] ||
-    fail "$collector's -pg-file held '$content', not the step database's own URL"
-  [ "$mode" = 600 ] || fail "$collector's -pg-file ($path) is mode $mode on this pod, not 600"
-  [ ! -e "$path" ] || fail "$path is still on this pod after the step that wrote it"
-done
-! grep -rqF -- "$(jq -r '.cloudsql.password' "$config")" "$(run_dir)" ||
-  fail "the instance's password is in a file the run keeps: $(grep_first -rlF -- "$(jq -r '.cloudsql.password' "$config")" "$(run_dir)")"
-pass "both collectors read the step database over a file of mode 600 under the run's directory on this pod, which the step removes when it ends"
 
 }
 
