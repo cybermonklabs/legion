@@ -134,7 +134,7 @@ func holdingRegistry(t *testing.T, client *bus.Client, watcherNow func() time.Ti
 	// through the watcher replaced here.
 	r.watcher.End(testwait.Context(t))
 	held := &holdingCache{Cache: sessionCache{r}}
-	r.watcher = kvwatch.New("session registry", r.watcher.KV(), held, kvwatch.WithNow(watcherNow), kvwatch.WithRequestWait(r.watcher.RequestWait()))
+	r.watcher = kvwatch.New("session registry", r.watcher.KV(), held, kvwatch.WithNow(watcherNow))
 	r.watcher.Start()
 	waitFollowing(t, r)
 	return r, held
