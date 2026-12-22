@@ -36,9 +36,9 @@ func TestVFixEndAttestingRoutes(t *testing.T) {
 		before := r.dependentStepSnapshot(p)
 		defects := r.defectCount()
 		r.settleCI(number, head, "failure")
-		r.awaitTesterWake(tester, endCICheck, head)
-		r.assertUnchanged(p, before)
 		r.assertDefects(defects)
+		r.assertUnchanged(p, before)
+		r.awaitTesterWake(tester, endCICheck, head)
 		r.assertNoFix("c")
 
 		// The old failure arrives after the new failure, while the same tester can still act.
@@ -495,6 +495,12 @@ func (r *ciFixEndRig) walkCIFixEndE(q *stepClaimant, hasM, returnE bool) {
 	r.awaitOwnerNotice("ci-failed", endCICheck)
 	r.assertUnchanged("q", before)
 	r.failAttestation(woken, head, "q", "Q's serializer produced an invalid record")
+	if hasM {
+		r.assertUnchanged("m", mBefore)
+		if state := r.taskStates()["m"]; state != record.TaskDone {
+			r.t.Fatalf("returning Q moved M from done to %s", state)
+		}
+	}
 	fixed := r.returnAndPass("q", q, "Q's serializer produced an invalid record")
 	again, corrected := r.takeStep("e", phase.Testing)
 	r.assertJoin(corrected, fixed, head)
