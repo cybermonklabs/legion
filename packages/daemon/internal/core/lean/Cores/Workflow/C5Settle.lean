@@ -400,7 +400,8 @@ theorem AddsOwes.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroH
   repeat' adds_step
 
 theorem AddsOwes.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    {reason : String} (h : AddsOwes a x) : AddsOwes a (awaitChildren x ti t mb c n reason) := by
+    {reason : String} {kids : List OpenChild} (h : AddsOwes a x) :
+    AddsOwes a (awaitChildren x ti t mb c n reason kids) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' adds_step
 

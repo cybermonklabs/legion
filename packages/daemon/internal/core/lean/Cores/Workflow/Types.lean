@@ -229,7 +229,6 @@ structure Task where
   pullHead : String
   pullMergeForward : MergeForward
   pullMergedIntoIssueBase : Bool := false
-  agentHeldByChildren : Bool := false
   /-- The task, held for its children before its retro, was held by a move back out of merging: the hold sets it from
   its move's `movedBack` (`holdsStart`), each later tell of the same hold reads it (`retroHeldWords`), and the release
   clears it. The engine keeps it as its mark `retro-held-moved-back` of the run (`workflow/retro_hold.go:100-124`). -/
@@ -382,7 +381,6 @@ structure AgentOccupant where
   place : Int64
   agent : String
   claimAgent : String
-  childrenHeld : Bool
   deriving DecidableEq, Repr, Inhabited
 
 structure AgentWaiter where
@@ -395,7 +393,6 @@ structure AgentWaiter where
   claimAgent : String
   since : Core.Time
   episode : Core.EffectID
-  childrenHeld : Bool
   start : Owe
   deriving DecidableEq, Repr, Inhabited
 
@@ -467,6 +464,8 @@ structure State where
   ownArchitect : String
   childrenWait : ChildrenWait
   childrenWaitedAt : Core.Time
+  /-- The selected stored plan has source `owner`. Unset when there is no plan or the source is `default`. -/
+  explicitPlan : Bool := false
   openChildren : List OpenChild
   beneath : List String
   resting : List RestingRoot
@@ -845,6 +844,7 @@ structure Effect where
   join : Join
   agentWait : AgentWaitIdentity := default
   message : Message
+  children : List OpenChild := []
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"

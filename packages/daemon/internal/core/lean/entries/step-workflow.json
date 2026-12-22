@@ -10688,6 +10688,30 @@
       "witness": "Workflow.Faults.OweAgain.refutes"
     },
     {
+      "id": "go-child-hold-counts-tasks",
+      "kind": "go",
+      "test": "TestChildBoundariesAgreeWithLean/owner_one/next_step",
+      "refutes": "TestChildBoundariesAgreeWithLean"
+    },
+    {
+      "id": "go-retro-hold-ignores-plan-source",
+      "kind": "go",
+      "test": "TestChildBoundariesAgreeWithLean/owner_one/retro",
+      "refutes": "TestChildBoundariesAgreeWithLean"
+    },
+    {
+      "id": "go-legacy-child-hold-reads-current-merge",
+      "kind": "go",
+      "test": "TestLegacyChildHoldAfterOwnMerge/retro",
+      "refutes": "TestLegacyChildHoldAfterOwnMerge"
+    },
+    {
+      "id": "go-child-wait-owner-reserves-agent",
+      "kind": "go",
+      "test": "TestChildWaitOwnerDoesNotReserveAgent",
+      "refutes": "TestAgentWaitAgreesWithLean"
+    },
+    {
       "id": "lean-moved-at",
       "kind": "go",
       "test": "TestStepAgreesWithLean_PlantedFault/lean_moved_at",

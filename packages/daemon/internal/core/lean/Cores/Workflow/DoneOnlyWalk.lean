@@ -645,8 +645,8 @@ theorem KeepsDone.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : Retro
     | (split <;> exact TaskOK.notDone ht rfl (by dsimp only; decide))
 
 theorem KeepsDone.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    {reason : String} (h : KeepsDone a x) (ht : TaskOK a.s ti t) :
-    KeepsDone a (awaitChildren x ti t mb c n reason) := by
+    {reason : String} {kids : List OpenChild} (h : KeepsDone a x) (ht : TaskOK a.s ti t) :
+    KeepsDone a (awaitChildren x ti t mb c n reason kids) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' kd_step
   all_goals exact TaskOK.notDone ht rfl (by dsimp only; decide)
@@ -947,7 +947,10 @@ theorem DoneOnly.entry_state {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c
         exact SettleAttest.by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait)
           (fun ho => by rw [hout ho]; exact hw _ hwait)
     · rw [hout (h2 hh hc)]; exact hw _ (Or.inr (show TaskAwaitingChildren ≠ TaskDone by decide))
-  · rw [hout (h1 hh)]; exact hw _ (Or.inr (show TaskHeldForChildren ≠ TaskDone by decide))
+  · rw [hout (h1 hh)]
+    split
+    · exact hw _ (Or.inr (show TaskHeldForChildren ≠ TaskDone by decide))
+    · exact hw _ (Or.inr (show TaskAwaitingChildren ≠ TaskDone by decide))
 
 /-- A move of a task the gate of the walk did not make done leaves it done only where the reference holds it done, it
 merges, or the plan does not attest (`DoneBefore`): the merge's gate a move reads (`passAttested`) runs only for a

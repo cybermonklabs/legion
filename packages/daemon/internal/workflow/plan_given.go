@@ -225,7 +225,7 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 // intake.HeldPlan.Reads), which compareVersion refuses before it compares anything, and the rows
 // the write stores (givenRows), each step named with its agent (record.NameAgents). source is the
 // source the version is stored with (givenRows): the owner's, but for an issue whose group runs
-// the project's default steps (takesNoPlan), whose one version taken changes nothing but the text
+// the project's default steps, whose one version taken changes nothing but the text
 // of the task default and keeps the source default, as the steps it runs are still the project's.
 // released says the version waits at generation 0 for a release by the giver's tree
 // (intake.PlanGiven.Adopting, releasedToFirstStep), whose first step judges its givers in that
@@ -254,7 +254,7 @@ func (g givenVersion) retextsAlone() bool {
 }
 
 // retakesDefault says whether the version is the version in force (taken) as an issue whose group
-// runs the project's default steps (takesNoPlan) stored it from its owner: one that changed
+// runs the project's default steps stored it from its owner: one that changed
 // nothing but the text of its running task default (retextsAlone), which keeps the source default
 // (givenRows). An owner's version in force, one waiting at generation 0 among them, is not.
 func (g givenVersion) retakesDefault() bool {
@@ -284,7 +284,7 @@ func (g givenVersion) writesAnew(task string) bool {
 //
 // Before the first step of the generation the version is given at, a version in force there that
 // only earlier owners gave is one that step passes over (record.GivenByEarlierOwners, read through
-// the engine's store as the first step reads it, passOverEarlierOwners), so the give is judged as
+// the engine's store as planFirstStep reads it), so the give is judged as
 // the generation's first plan, and planGiven deletes that version before it writes (passedOver).
 // The version in force as the judgement then reads it is the one the generation runs or the first
 // step will run, and a give of that very version is answered taken (taken), whoever gave it
@@ -322,7 +322,7 @@ func (g givenVersion) writesAnew(task string) bool {
 // version in force given again (taken) is named and refused nothing, since nothing of it is written
 // but its giver.
 //
-// A recorded issue whose group runs the project's default steps (groupOf, takesNoPlan) takes one
+// A recorded issue whose plan group runs the project's default steps takes one
 // kind of version from its owner: a later version that changes nothing but the text of a running
 // task of the plan in force (retextsAlone), its task default. It is stored with the source
 // default, not owner: the issue still runs the project's default steps, which its plan node and
@@ -373,7 +373,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		if err != nil {
 			return givenVersion{}, nil, err
 		}
-		if takesNoPlan(group) {
+		if group.UsesDefaultPlan() {
 			if refusal != nil || !(given.retextsAlone() || given.retakesDefault()) {
 				return givenVersion{}, intake.PlanNotTaken(issue.Key, group), nil
 			}
@@ -1027,11 +1027,11 @@ func stopsEnded(fact intake.PlanGiven, given givenVersion, written writtenVersio
 // waits there for the issue's next first step. An issue the route read unrecorded waits while it
 // stands before that step (beforeItsWork), and its generation holds no plan the step keeps — none,
 // or only one earlier owners gave (record.GivenByEarlierOwners), which the step passes over
-// (passOverEarlierOwners) — so the step takes the newest plan its owner gave, or passes it over
-// too for an issue whose group takes none (planFirstStep). Once a plan of the generation is the
-// one its run walks, the default steps the step wrote or a plan of its owner's, the run went on
-// without the one given at generation 0. A child parked at done waits for the run its next todo
-// starts where that todo runs it again at a first step (record.ReentersAtFirstStep): that run is
+// (planFirstStep), so the step takes the newest plan its owner gave unless its group takes none.
+// Once a plan of the generation is the one its run walks, the default steps the step wrote or a
+// plan of its owner's, the run went on without the one given at generation 0. A child parked at
+// done waits for the run its next todo starts where that todo reenters at a first step
+// (record.ReentersAtFirstStep): that run is
 // a new generation, whose first step takes the newest plan its owner gave, whatever the parked
 // generation holds.
 // versionRefusal reads the group only after this judgement, so a plan given at generation 0 for an

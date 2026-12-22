@@ -64,7 +64,7 @@ func (s projectScope) QueuedRootsUnder(ctx context.Context, tx pgx.Tx, key strin
 //
 // The faults it catches are a judgement through a read of its own, each in its row: the give's
 // (its control: versionRefusal judging through record.NewStore(), under which version 1 names both
-// architects), the first step's (its control: record.PlansOfEarlierOwners judging through
+// architects), the first step's (its control: record.FirstStepPlansOf judging through
 // record.NewStore(), under which the first step runs version 1 of LEGION-209's architect, in the
 // second and the third row), and the wait's (its control: waitsAtZero judging through
 // record.NewStore(), under which the plan of generation 0 is refused PLAN_STALE_GENERATION).

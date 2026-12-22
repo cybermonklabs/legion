@@ -886,20 +886,23 @@ kept and nothing owed. The old relation fixed the output's Beneath to that of th
 `AttestFrame` left that stepping's Beneath free, so it admitted this output for `retroCase`. -/
 def holdOut : Stepping := settlePass { retroCase with s.beneath := ["c"] }
 
-/-- `x` held for its children at its retro, its retro-held code told. -/
-def holdTask : Task :=
-  { retroTask with «at» := 2, wait := "", state := TaskHeldForChildren, retroHeldTold := [signOffChildInWorkflow] }
+/-- `x`'s terminal start is saved, with no retro run opened. -/
+def holdTask : Task := { retroTask with «at» := 2, wait := "", state := TaskAwaitingChildren }
 
-/-- The two outputs differ in the tasks, runs, owed tasks, Beneath, last effect id and effects, and in nothing else:
-the copy owes the task and opens its wait before the phase-finished notice and the end of the run; the held move tells
-the retro-held notice after the phase-finished one. -/
+/-- The terminal wait saves the retro start instead of opening it. It leaves earlier runs untouched. -/
 theorem holdOut_writes :
     retroOut.s.runs ≠ [] ∧ retroOut.s.owed ≠ [] ∧
       holdOut.s =
-        { retroOut.s with tasks := [holdTask], runs := [], owed := [], beneath := ["c"], lastEffect := 3 } ∧
+        { retroOut.s with
+          tasks := [holdTask], runs := [], owed := [], beneath := ["c"], lastEffect := 4
+          childrenWait := {
+            owner := "x", start := Retro, since := retroCase.«at», children := ["c"]
+            reason := childrenWaitReason retroCase.s.issue
+              (heldCause (ending0 retroCase).1.phase (ending0 retroCase).1.role false)
+              [{ (default : OpenChild) with key := "c" }] } } ∧
       retroOut.s.tasks = [{ retroTask with «at» := 2, wait := "" }] ∧ holdOut.«at» = retroOut.«at» ∧
       retroOut.effects.map (·.kind) = [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] ∧
-      holdOut.effects.map (·.kind) = [EffectNotice, EffectNotice, EffectEndStep] := by
+      holdOut.effects.map (·.kind) = [EffectNotice, EffectAwaitChildren, EffectNotice, EffectEndStep] := by
   decide +kernel
 
 /-- The stepping the held move starts from under the old relation: `settleAt retroCase 0` with `x`'s wait left and

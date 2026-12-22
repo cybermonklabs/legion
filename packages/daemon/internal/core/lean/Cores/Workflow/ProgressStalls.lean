@@ -843,7 +843,7 @@ def testStart : Owe :=
 /-- The core's held start of `testStart` (episode 1) in generation 3. -/
 def testHeld : AgentWaiter :=
   { generation := 3, task := "a", place := 1, role := Tester, claim := "t", agent := "", claimAgent := "t",
-    since := 100, episode := 1, childrenHeld := false, start := testStart }
+    since := 100, episode := 1, start := testStart }
 
 /-- Generation 3: `a` waits for its agent on `testHeld`, an agent no running step holds. -/
 def beforeAgentReadmit : State :=
@@ -892,7 +892,7 @@ def mergeStart : Owe :=
 /-- A held start of `a`'s merge (episode 1) in generation 3: a wait the core never makes (`NoMergeWaits`). -/
 def mergeHeld : AgentWaiter :=
   { generation := 3, task := "a", place := 1, role := Merger, claim := "m", agent := "", claimAgent := "m",
-    since := 100, episode := 1, childrenHeld := false, start := mergeStart }
+    since := 100, episode := 1, start := mergeStart }
 
 /-- Task `a` waits for its agent at its merge, its own pull request merged to main, no link holding the close; its start
 is owed at that place. -/

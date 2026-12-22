@@ -177,7 +177,7 @@ theorem midKeeps_of_fields {x : State} {at_ : Core.Time} {y : Stepping} (hF : Fi
     (hr : ∀ id, (∀ u ∈ y.s.tasks, u.id = id → Attesting u) → ∀ p r, rowOf y.s.rows id p r = rowOf x.rows id p r)
     (hh : ∀ j, (y.s.tasks.getD j default).wait = WaitVerifying → (x.tasks.getD j default).wait = WaitVerifying) :
     MidKeeps x y.s :=
-  ⟨hl, ht, hF.2.2.1, hF.1, hF.2.1, hF.2.2.2.2.2.2.2.2.1, hF.2.2.2.2.2.2.2.2.2.2, hr, hF.2.2.2.1, hF.2.2.2.2.1,
+  ⟨hl, ht, hF.2.2.1, hF.1, hF.2.1, hF.2.2.2.2.2.2.2.2.1, hF.2.2.2.2.2.2.2.2.2.2.1, hr, hF.2.2.2.1, hF.2.2.2.2.1,
     hF.2.2.2.2.2.1, hF.2.2.2.2.2.2.1, hh⟩
 
 /-- Two lists of rows that agree at each index, but where neither row is of the task `id`, give the same row of `id`. -/
@@ -380,7 +380,7 @@ theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hok : ∀ e, a 
       have hFq : Fields { s := x, effects := [], «at» := at_ } q := by
         rw [← hq]; exact Fields.forgetRunningAgent (Fields.mootOwed (Fields.refl _))
       have hF := Fields.waitAgent (t := x.tasks.getD ti default) (step := stp) (start := start) (since := since) hFq
-      obtain ⟨_, _, _, _, _, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, htk, -⟩ :=
+      obtain ⟨_, _, _, _, _, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, htk, -⟩ :=
         Rows.EnterExact.waitAgent_shape q (x.tasks.getD ti default) stp start since
       have hidx : (taskIndex q.s.tasks (x.tasks.getD ti default).id).1 = ti := by rw [hqt, takes_index hT]
       have hm : CloseMoved (x.tasks.getD ti default) { x.tasks.getD ti default with wait := WaitAgent } :=

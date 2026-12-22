@@ -623,8 +623,8 @@ theorem KeepsPast.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : Retro
     | (split <;> exact TaskPast.notDone ht rfl (by dsimp only; decide))
 
 theorem KeepsPast.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    {reason : String} (h : KeepsPast a x) (ht : TaskPast a.s ti t) :
-    KeepsPast a (awaitChildren x ti t mb c n reason) := by
+    {reason : String} {kids : List OpenChild} (h : KeepsPast a x) (ht : TaskPast a.s ti t) :
+    KeepsPast a (awaitChildren x ti t mb c n reason kids) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' kp_step
   all_goals exact TaskPast.notDone ht rfl (by dsimp only; decide)

@@ -73,20 +73,28 @@ theorem holdsStart_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (en
     (k : Nat) (hkk : (taskIndex st.s.tasks t.id).1 = k) (hkl : k < st.s.tasks.length)
     (hget : st.s.tasks.getD k default = t) :
     ((holdsStart st t mb c ended reason).2.s.tasks.getD k default).wait = t.wait := by
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run, hkk]
-  split
-  · unfold holdRetro
-    simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
-    split <;> simp only [Rows.emit_tasks, Rows.tellEnded_tasks, Rows.ite_s_tasks, Rows.ite_id_s_tasks,
-      putTask_getD hkl, ite_self]
-  · split
-    · unfold awaitChildren
-      simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run, Rows.id_bind]
-      split <;> simp only [Rows.emit_tasks, putTask_getD hkl]
-    · split
+  have haw : ∀ (q : Stepping) (kids : List OpenChild), q.s.tasks = st.s.tasks →
+      ((awaitChildren q k t mb c ended reason kids).s.tasks.getD k default).wait = t.wait := by
+    intro q kids hq
+    unfold awaitChildren
+    simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run, Rows.id_bind]
+    repeat' split
+    all_goals simp only [Rows.emit_tasks, hq, putTask_getD hkl]
+  cases hr : (retroHoldOf st.s t).2
+  · cases hc : childrenHold st t ended.phase
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure, hkk]
+      split <;> dsimp only [Id.run, pure, bind]
       · simp only [putTask_getD hkl]
       · rw [hget]
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure, hkk]
+      exact haw st _ rfl
+  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure, hkk]
+    split
+    · unfold holdRetro
+      simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
+      split <;> simp only [Rows.emit_tasks, Rows.tellEnded_tasks, Rows.ite_s_tasks, Rows.ite_id_s_tasks,
+        putTask_getD hkl, ite_self]
+    · exact haw (tellEnded st ended) _ (Rows.tellEnded_tasks _ _)
 
 /-- `enterReady` leaves the task it enters, at its index, waiting as it did. -/
 theorem enterReady_wait (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)

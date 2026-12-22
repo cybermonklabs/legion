@@ -998,13 +998,15 @@ instance (tasks : List Task) (p : Phase) (role : String) : Decidable (WorksAt ta
 instance (tasks : List Task) (p : Phase) : Decidable (SomeWorks tasks p) := by
   unfold SomeWorks; infer_instance
 
-/-- doc.go:463-467, rule 10: r left its phase, at' being stoodAt(T): where the merger reports at verifying while
-MergerOwed, or else at' is not admitted, some role works at' and r.Role is none of them; and in both cases r ran
-unreported. -/
+/-- A terminal child wait takes only the unreported final review of its owner. Otherwise the
+ordinary rules for an unreported departed phase apply. -/
 def LeftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Prop :=
-  (r.role = Merger ∧ stoodPhase t = Verifying ∧ s.mergerOwed = true ∨
-    stoodPhase t ≠ Admitted ∧ SomeWorks s.tasks (stoodPhase t) ∧ ¬ WorksAt s.tasks (stoodPhase t) r.role) ∧
-  RanUnreported row entry r.claim
+  if terminalChildWait s t then
+    r.role = Reviewer ∧ entry.place = stepCount t ∧ entry.place + 1 = t.«at» ∧ RanUnreported row entry r.claim
+  else
+    (r.role = Merger ∧ stoodPhase t = Verifying ∧ s.mergerOwed = true ∨
+      stoodPhase t ≠ Admitted ∧ SomeWorks s.tasks (stoodPhase t) ∧ ¬ WorksAt s.tasks (stoodPhase t) r.role) ∧
+    RanUnreported row entry r.claim
 
 instance (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
     Decidable (LeftItsPhase s t row entry r) := by
@@ -1096,6 +1098,14 @@ theorem leftItsPhase_rule (s : State) (t : Task) (row : Row) (entry : Run) (r : 
   simp only [stoodAt_rule, workingRoles_eq, someWorks_iff, worksAt_iff, ranUnreported_rule]
   unfold LeftItsPhase
   simp only [Id.run]
+  by_cases ht : terminalChildWait s t = true
+  case pos =>
+    simp only [ht, ↓reduceIte, Id.run_pure]
+    rw [Bool.eq_iff_iff]
+    change (r.role == Reviewer && entry.place == stepCount t && entry.place + 1 == t.«at» &&
+      decide (RanUnreported row entry r.claim)) = true ↔ _
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, and_assoc]
+  simp only [ht, ↓reduceIte, Id.run_pure]
   by_cases hA : r.role = Merger ∧ stoodPhase t = Verifying ∧ s.mergerOwed = true
   · have hA' : (r.role == Merger && stoodPhase t == Verifying && s.mergerOwed) = true := by
       simp [hA.1, hA.2.1, hA.2.2]

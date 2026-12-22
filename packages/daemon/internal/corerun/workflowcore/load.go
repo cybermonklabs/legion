@@ -131,14 +131,12 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if issue.ChildrenWaitedAt != nil {
 		s.ChildrenWaitedAt = TimeOf(*issue.ChildrenWaitedAt)
 	}
+	s.ExplicitPlan = stored.Explicit()
 	lines := linesOf(stored)
 	for _, l := range lines {
 		task, err := c.task(ctx, tx, *issue, l)
 		if err != nil {
 			return workflow.State{}, err
-		}
-		if task.At > 0 && task.At <= int64(len(l.phases)) {
-			task.AgentHeldByChildren = record.StartHeldByChildren(*issue, stored, task.ID, l.phases[task.At-1])
 		}
 		s.Tasks = append(s.Tasks, task)
 	}
@@ -152,7 +150,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	s.RunningAgentsKnown = true
 	for _, step := range running {
 		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent),
-			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)})
+			ClaimAgent: string(step.RunsAsAgent)})
 	}
 	if s.Rows, err = c.rows(ctx, tx, *issue, lines); err != nil {
 		return workflow.State{}, err
@@ -177,6 +175,15 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	if s.LostWorkers, err = lostWorkers(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
+	}
+	// Select the sign-off's task before reading the tree holds: whether a child holds the
+	// actual sign-off depends on whether that task's pull request has merged.
+	if e.Kind == workflow.EventSignOff {
+		if refusal, task := workflow.SignOffJudgement(s, e.SignOffTask); refusal == nil {
+			if err := c.subjectOf(ctx, tx, *issue, stored, task, &s); err != nil {
+				return workflow.State{}, err
+			}
+		}
 	}
 	if err := c.tree(ctx, tx, *issue, &s); err != nil {
 		return workflow.State{}, err
@@ -204,10 +211,6 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	case workflow.EventSettle:
 		if task, ok := settleSubject(s); ok {
 			err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
-		}
-	case workflow.EventSignOff:
-		if refusal, accepted := workflow.SignOffJudgement(s, e.SignOffTask); refusal == nil {
-			err = c.subjectOf(ctx, tx, *issue, stored, accepted, &s)
 		}
 	case workflow.EventBackward:
 		// The architect's move is fenced on the run of accepting its route read (State.OpenStep): the
@@ -827,18 +830,11 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 // latest run of the task's place names, where that place has a run (none where the run names
 // none), else the task's own; the issue's merge pull request for a run with no plan rows.
 func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, stored *record.StoredPlan, task string) (*record.PullRequest, error) {
-	row, ok := stored.TaskOf(task)
-	switch {
-	case stored == nil:
-		return c.store.MergePullRequestRow(ctx, tx, issue)
-	case !ok:
+	if _, ok := stored.TaskOf(task); stored != nil && !ok {
 		return nil, nil
 	}
-	pr, ran, err := c.store.PullRequestRowOfLatestRun(ctx, tx, row.ID, row.Place)
-	if err == nil && !ran {
-		pr, err = c.store.PullRequestRowOfTask(ctx, tx, row.ID)
-	}
-	return pr, err
+	pulls, err := c.store.CurrentTaskPullRequestRows(ctx, tx, map[string]string{issue: task})
+	return pulls[issue], err
 }
 
 // pullRequestOf is pr as the core reads it: its state, head and draft flag, its name, task and

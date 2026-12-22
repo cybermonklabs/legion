@@ -165,8 +165,8 @@ index, and every chain ends in a running step ([ProgressHeldChain.lean](Progress
 with the fix the release starts the held start the ready task queued behind (`ActsControl.closeU_ok`, `between_acts`,
 `acts_hold`, `acts_release`, `acts_progress`); the close's contract refuses the order before the fix
 (`regression_refused`), under which nothing blocks the held start at the close's end and guarantee 1 is false
-(`regression_ok`, `regression_hold`, `preFix_refuted`). An agent held by children leaves its held start with no
-blocker, a hold `AtWrites NoHolds` takes (`Holds.agent_held_cx`).
+(`regression_ok`, `regression_hold`, `preFix_refuted`). A task awaiting children keeps its agent start parked and
+has no next move; its task state is excluded by `NoHolds` (`Holds.agent_held_cx`).
 
 The premises are the loader's contract `InvL` (`ContractL`, every part of the proof's `Contract` but `OwesApart`, its
 part `NoMergeWaits` among them: no held start is a merge's, which every core event keeps (`waitAgent_keeps`), every
@@ -235,6 +235,17 @@ The input contract is supported by two guarantees on the plan and its stored tas
 - `plan_tasks`' primary key is `(issue, generation, task)` (migration `20261117034837_issue_plans.up.sql:95`), so a generation holds one row per task id, and a later version replaces rows by that key.
 
 The runner's contract is that `State.tasks` comes from the `plan_tasks` rows of `State.generation` only; `Task` has no generation field. [`TestLoadOnlyIncludesTasksOfTheCurrentGeneration`](https://github.com/cybermonklabs/legion/blob/c693bf2499b7/packages/daemon/internal/corerun/workflowcore/generation_test.go), on `infra-3570/co-composed` at `c693bf2499b7`, guards that contract.
+
+`State.explicitPlan` is true exactly when the selected stored plan's `Version.Source` is `owner`; a default plan
+or no plan gives false. The loader reads the stored source, not the number of tasks.
+[`TestLoadReadsExplicitPlanFromSelectedSource`](https://github.com/cybermonklabs/legion/blob/99a31a50d3fe59b12fadcbd2682363cc0a1103b8/packages/daemon/internal/corerun/workflowcore/child_plan_load_test.go)
+checks all three cases. Open children can hold the default integration task's ordinary start or its first
+terminal start until the issue's own pull request merges. A merge into another issue's branch does not count.
+An existing legacy `TaskHeldForChildren` row still waits for its child work even after the issue's own
+pull request merges. A new wait or a sign-off uses the actual merge status.
+A terminal wait saves the default task's start without marking any earlier run as preceding the wait. The
+final review report can still arrive for that exact task and run. A resting root holds the retro separately.
+A parked waiter of the child wait's owner does not reserve its agent.
 
 No line step in phase `Merging` carries `Implements`. A merging step marked as implementing admits an `entry_superseded` moot with no work carrier on the unrestricted core state. The runner's [`lineSteps`](https://github.com/cybermonklabs/legion/blob/3b62fccee733/packages/daemon/internal/corerun/workflowcore/line.go#L156-L170) sets `Implements` only on a `PlaceStep`; its synthetic merge is a `PlaceMerge` ([`taskPlace`](https://github.com/cybermonklabs/legion/blob/3b62fccee733/packages/daemon/internal/corerun/workflowcore/line.go#L98-L108)), and [`plan.RunsAs`](https://github.com/cybermonklabs/legion/blob/3b62fccee733/packages/daemon/internal/plan/plan.go#L410-L415) does not map a planned role to `Merging`. LEGION is adding a projection test for the contract.
 

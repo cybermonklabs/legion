@@ -476,7 +476,7 @@ func restartOut(s State, at core.Time, r restart) (State, []Effect) {
 	case restartAwaitChildren:
 		t := taskAtIndex(s.Tasks, r.ti)
 		step := t.Line[t.At-1]
-		st.awaitChildren(r.ti, t, false, Handoff{}, r.reason, Notice{Phase: step.Phase, Role: step.Role, Why: r.reason})
+		st.awaitChildren(r.ti, t, false, Handoff{}, r.reason, Notice{Phase: step.Phase, Role: step.Role, Why: r.reason}, st.s.OpenChildren)
 	}
 	return st.s, st.effects
 }

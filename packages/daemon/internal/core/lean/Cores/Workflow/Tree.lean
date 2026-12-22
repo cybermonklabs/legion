@@ -149,7 +149,8 @@ def restingNames (roots : List RestingRoot) : String :=
     if steps != "" then s!"{root.key} (its {steps}, in {root.phase})" else s!"{root.key} (in {root.phase})")
 
 def openChildNames («open» : List OpenChild) : String :=
-  ", ".intercalate («open».map fun child => s!"{child.key} ({child.status})")
+  ", ".intercalate («open».map fun child =>
+    if child.status == "" then child.key else s!"{child.key} ({child.status})")
 
 def childCycleSentences («open» : List OpenChild) : String := Id.run do
   let mut sentences := ""
@@ -176,8 +177,10 @@ def startNamed (t : Task) (place : Int64) : String :=
   if step.phase == StepPhase && step.role != "" then s!"the {step.role}'s step" else step.phase
 
 def awaitingChildrenWords (parent : String) (t : Task) (cause : String) («open» : List OpenChild) : String := Id.run do
+  if terminalChildPhase (stepAt t t.«at»).1.phase then
+    return s!"{parent} is in awaiting_children, holding the start of {startNamed t t.«at»}: {cause}. The default task waits for this included work: {openChildNames «open»}. It starts there once the work finishes. " ++ childrenLeave
   let words :=
-    s!"{parent} is in awaiting_children, holding the start of {startNamed t t.«at»}: {cause}. No phase of {parent} starts while Dispatch shows an open child under it: {openChildNames «open»}." ++
+    s!"{parent} is in awaiting_children, holding the start of {startNamed t t.«at»}: {cause}. The default task waits for these open children: {openChildNames «open»}." ++
       childCycleSentences «open»
   let mut back := ""
   let place := childrenReturnPlace t
@@ -186,7 +189,7 @@ def awaitingChildrenWords (parent : String) (t : Task) (cause : String) («open�
   return words ++
     s!" The wait ends when no child under {parent} is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under {parent} to an issue outside its tree or to no parent." ++
     s!" Then {parent} goes back to the start it held by itself{back}, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of {parent} runs on its head merged with the tip of the pull request's base branch." ++
-    s!" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused ({waitingOnChildren})." ++
+    s!" It holds no admission slot while it waits. Legion refuses request_backward_move, sign_off and stop_task ({waitingOnChildren})." ++
     s!" {childrenLeave}"
 
 /-! ## Holds on a start -/
@@ -197,13 +200,31 @@ def heldBefore (t : Task) : String × Bool :=
   else if phase == Merging && !(t.line.any fun step => step.phase == Retro) then (heldBeforeMerge, true)
   else ("", false)
 
+/-- A merge into another issue's branch does not count as the issue's own merge. -/
+def mergedToMain (pr : PullRequest) : Bool :=
+  pr.state == PullRequestMerged && !pr.mergedIntoIssueBase
+
+def childrenAreTaskInputs (s : State) (ownMerged : Bool := mergedToMain s.pullRequest) : Bool :=
+  !s.explicitPlan && !ownMerged
+
+/-- The first of the three holds on the issue's acceptance, in R8's order, with the issues it names (the engine's
+`acceptanceHeld`, `workflow/engine.go:3704-3731`): the one reader of the holds the sign-off reads, the settle's pass
+(`signOffHeld`) and the sign-off event alike. -/
+def acceptanceHoldOf (s : State) (ownMerged : Bool := mergedToMain s.pullRequest) : String × String × Bool :=
+  if childrenAreTaskInputs s ownMerged && !s.beneath.isEmpty then
+    (signOffChildInWorkflow, ", ".intercalate s.beneath, true)
+  else if !s.resting.isEmpty then (signOffRestingRoot, restingNames s.resting, true)
+  else if childrenAreTaskInputs s ownMerged && !s.openChildren.isEmpty then
+    (signOffChildOpen, openChildNames s.openChildren, true)
+  else ("", "", false)
 def retroHoldOf (s : State) (t : Task) : RetroHold × Bool :=
   let (before, at_) := heldBefore t
   if !at_ then (default, false)
-  else if s.beneath.length > 0 then ({ code := signOffChildInWorkflow, names := ", ".intercalate s.beneath, before }, true)
-  else if s.resting.length > 0 then ({ code := signOffRestingRoot, names := restingNames s.resting, before }, true)
-  else if s.openChildren.length > 0 then ({ code := signOffChildOpen, names := openChildNames s.openChildren, before }, true)
-  else (default, false)
+  else
+    -- An existing legacy hold keeps its release condition until the row is translated.
+    let merged := t.state != TaskHeldForChildren && mergedToMain s.pullRequest
+    let (code, names, holds) := acceptanceHoldOf s merged
+    if holds then ({ code, names, before }, true) else (default, false)
 
 /-- Go's `holdRetro`: `t` held for its children at its retro, which starts nothing: the owner is told the step finished,
 and told the hold once for each hold and each run of the retro, in the words of the move that entered the hold, which
@@ -226,35 +247,36 @@ def holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : 
 
 def childrenHold (st : Stepping) (t : Task) («from» : Phase) : Bool :=
   let s := st.s
-  let merged := s.pullRequest.state == PullRequestMerged && !s.pullRequest.mergedIntoIssueBase
-  s.openChildren.length > 0 && openChildHolds «from» && openChildHolds (stepAt t t.«at»).1.phase && !merged &&
-    s.childrenWait.start == "" && s.tasks.length <= 1
+  s.openChildren.length > 0 && openChildHolds «from» && openChildHolds (stepAt t t.«at»).1.phase &&
+    childrenAreTaskInputs s && s.childrenWait.start == ""
 
-/-- Go's `awaitChildren`: `t`'s start held at its place on the issue's wait on its open children. The wait's reason
+/-- Go's `awaitChildren`: `t`'s start held at its place on the issue's wait on the children `open`. The wait's reason
 names what the held start was for (`heldCause`, the move's notice words first); the await_children effect carries the
-move's own `reason` (`Owe.reason`), which the held task names, and that cause (`Notice.why`), which names the record's
-wait. -/
+move's own `reason` (`Owe.reason`), which the held task names, that cause (`Notice.why`), which names the record's
+wait, and the children the wait is on (`children`). -/
 def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carried : Handoff) (ended : Notice)
-    (reason : String := "") : Stepping := Id.run do
+    (reason : String := "") («open» : List OpenChild := st.s.openChildren) : Stepping := Id.run do
   let s := st.s
   let mut st := st
   let step := (stepAt t t.«at»).1
   let «from» := ended.phase
   let cause := heldCause «from» ended.role movedBack ended.why
   let mut children : List String := []
-  for child in s.openChildren do
+  for child in «open» do
     if !children.contains child.key then
       children := children ++ [child.key]
   let t := { t with state := TaskAwaitingChildren }
   st := { st with s.tasks := putTask st.s.tasks ti t }
   st := { st with s.childrenWait := { owner := t.id, start := step.phase,
-                                      reason := childrenWaitReason s.issue cause s.openChildren, since := st.«at»,
+                                      reason := childrenWaitReason s.issue cause «open», since := st.«at»,
                                       children } }
-  st := { st with s.childrenWaitedAt := st.«at» }
-  if st.s.runs.any (fun run => !run.beforeWait) then
-    st := { st with s.runs := st.s.runs.map fun run => { run with beforeWait := true } }
+  if !terminalChildPhase step.phase then
+    st := { st with s.childrenWaitedAt := st.«at» }
+    if st.s.runs.any (fun run => !run.beforeWait) then
+      st := { st with s.runs := st.s.runs.map fun run => { run with beforeWait := true } }
   st := (emit st { (default : Effect) with
     kind := EffectAwaitChildren
+    children := «open»
     owe := { (default : Owe) with
       claim := claimOf st.s t t.«at», role := step.role, task := t.id, place := t.«at», phase := step.phase,
       movedBack, report := carried, reason }
@@ -264,8 +286,13 @@ def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carr
     notice := { (default : Notice) with
       to := s.owner, kind := NoticeAwaitingChildren, task := t.id, place := t.«at», role := Architect, phase := «from»,
       summary := carried.summary, verdict := carried.verdict,
-      why := awaitingChildrenWords s.issue t cause s.openChildren } }).2
+      why := awaitingChildrenWords s.issue t cause «open» } }).2
   return st
+
+def completionChildren (s : State) : List OpenChild :=
+  s.beneath.foldl (fun kids key =>
+    if kids.any (fun child => child.key == key) then kids
+    else kids ++ [{ (default : OpenChild) with key }]) s.openChildren
 
 /-- Go's `holdsStart`: whether the move that put `t` at its place holds the start there rather than entering it, and
 that hold; `reason` is the move's reason and `ended` its notice of the step it ended. -/
@@ -274,7 +301,9 @@ def holdsStart (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff)
   let (ti, _) := taskIndex st.s.tasks t.id
   let (hold, ok) := retroHoldOf st.s t
   if ok then
-    return (true, holdRetro st ti { t with retroHeldMovedBack := movedBack } hold ended)
+    return (true, if hold.code == signOffRestingRoot then
+        holdRetro st ti { t with retroHeldMovedBack := movedBack } hold ended
+      else awaitChildren (tellEnded st ended) ti t movedBack carried ended reason (completionChildren st.s))
   if childrenHold st t ended.phase then
     return (true, awaitChildren st ti t movedBack carried ended reason)
   let mut st := st
@@ -354,14 +383,6 @@ def issueStanding (s : State) : Phase :=
     else if p == Admitted && s.ownState == "done" then Done
     else p
 
-/-- The first of the three holds on the issue's acceptance, in R8's order, with the issues it names (the engine's
-`acceptanceHeld`, `workflow/engine.go:3704-3731`): the one reader of the holds the sign-off reads, the settle's pass
-(`signOffHeld`) and the sign-off event alike. -/
-def acceptanceHoldOf (s : State) : String × String × Bool :=
-  if !s.beneath.isEmpty then (signOffChildInWorkflow, ", ".intercalate s.beneath, true)
-  else if !s.resting.isEmpty then (signOffRestingRoot, restingNames s.resting, true)
-  else if !s.openChildren.isEmpty then (signOffChildOpen, openChildNames s.openChildren, true)
-  else ("", "", false)
 
 def ownTreeChildMover : String := "A child that runs as a tree of its own is moved by its own architect or a person."
 
@@ -370,26 +391,16 @@ def endChildrenFirst (hold : String) : String :=
   endChildWords ++ " When a child can neither finish nor take one of these moves, ask the person. Hold the " ++ hold ++
     " until they answer."
 
-/-- The words of the start a held acceptance of `t` goes back to once no child under it is open (the engine's
-`heldAcceptanceBack`, `workflow/engine.go:3684-3689`): the first step after the implementer's, where that is not
-the acceptance. -/
-def heldAcceptanceBack (t : Task) : String :=
-  let back := (stepAt t (childrenReturnPlace t)).1.phase
-  if back != Accepting then ", a held acceptance as " ++ back else ""
-
-/-- The sign-off's refusal of a hold (`acceptanceHolds`' sign_off texts, `workflow/engine.go:3634-3660`), `back` the
-words of `heldAcceptanceBack`. -/
-def signOffHoldWords (code issue names back : String) : String :=
+/-- Refusing sign-off leaves an already-running acceptance in place. -/
+def signOffHoldWords (code issue names : String) : String :=
   if code == signOffChildInWorkflow then
-    s!"{issue} is not accepted while these issues beneath it are still in the workflow: {names}. A parent is accepted only once no issue beneath it is still in the workflow and not in verifying, on a head that need not carry its children's merges, once each check a role runs has a pass at that head whose observed line names a base commit that carries every needed child's merge. Run each one to done: unless the pull request of {issue} has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held{back}; otherwise sign off again. " ++
+    s!"{issue} is not accepted while these issues beneath it are still in the workflow: {names}. The default task waits for their included work. The parent releases its admission slot for this wait if it holds one. Sign off again once that work finishes. " ++
       endChildrenFirst "acceptance"
   else if code == signOffRestingRoot then
     s!"{issue} is not accepted while these roots that rest on its approval are still in the workflow: {names}. The design-gate step of each rests on an approval of {issue}, so {issue} is accepted after them. Each is a tree of its own: its own architect, or a person, moves it. Sign off again once each one is done or out of the workflow"
   else
-    s!"{issue} is not accepted while these Dispatch children of it are open: {names}. A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " ++
-      otherProjectChild ++
-      s!" Unless the pull request of {issue} has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held{back}; otherwise sign off again. " ++
-      ownTreeChildMover ++ " " ++ endChildrenFirst "acceptance"
+    s!"{issue} is not accepted while these Dispatch children of it are open: {names}. The default task waits for those children. The parent releases its admission slot for this wait if it holds one. Sign off again once they finish. " ++
+      otherProjectChild ++ " " ++ ownTreeChildMover ++ " " ++ endChildrenFirst "acceptance"
 
 /-- Where the return out of awaiting_children takes the start `t` holds (the engine's `goesBack`,
 `workflow/awaiting_children.go:1357-1362`). -/

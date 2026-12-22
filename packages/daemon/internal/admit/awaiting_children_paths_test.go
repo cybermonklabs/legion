@@ -4,7 +4,6 @@ import (
 	"context"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -299,17 +298,15 @@ func TestAReadmissionClearsTheHeldStart(t *testing.T) {
 func TestARestartBetweenTheMoveAndTheReturnChangesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	given := "Continue LEGION-300. Issue: LEGION-300. Phase: implementing. Reason: a review asked for changes."
-	spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
-	seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
-	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"}, 3, given, fixedNow.Add(-time.Hour))
+	admission := quiet(t, 2)
+	spSeedParent(t, pool, spParent, phase.Testing, true, nil)
+	pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 	seedMirrorChild(t, pool, spChild, "backlog", spParent)
-
-	spPass(t, pool, quiet(t, 2))
+	pwApplied(t, pool, admission, "api", "tested", intake.HandoffComplete{Generation: 1, Issue: spParent,
+		Role: claim.RoleTester, Claim: pwRoleToken(t, spParent, claim.RoleTester), Verdict: "fail",
+		Summary: "a check failed", Commit: "head-42", HandoffRecord: "test-1", HandoffVersion: 1})
+	wait := pwHeld(t, pool, spParent, phase.Implementing, "the tester completed testing", spChild+" (backlog)")
 	moved := issue(t, pool, spParent)
-	if moved.Phase != phase.AwaitingChildren || moved.ChildrenWait == nil || moved.ChildrenWait.Task != given {
-		t.Fatalf("the parent after the move = phase %s, held start %+v; want awaiting_children holding implementing on %q", moved.Phase, moved.ChildrenWait, given)
-	}
 
 	// The restart: nothing of the first admission or its engine is used again, and the record is
 	// all the restarted one reads.
@@ -327,7 +324,7 @@ func TestARestartBetweenTheMoveAndTheReturnChangesNothing(t *testing.T) {
 		t.Fatalf("the parent after its child is done = phase %s, held start %+v; want implementing with nothing held", back.Phase, back.ChildrenWait)
 	}
 	starts := startsOf(t, pool, spParent)
-	if len(starts) != 1 || starts[0].role != claim.RoleImplementer || !strings.HasPrefix(starts[0].task, given) {
+	if len(starts) != 1 || starts[0].role != claim.RoleImplementer || starts[0].task != wait.Task {
 		t.Fatalf("starts of %s = %+v, want the implementer's on the task it held", spParent, starts)
 	}
 }

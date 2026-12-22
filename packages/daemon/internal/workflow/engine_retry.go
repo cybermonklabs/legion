@@ -445,8 +445,7 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 // (restart, withBaseMergeRun).
 // The release restarts the held phase on the entry it was raised on (restart raises none), so a
 // phase whose role stands on an entry a role's move back raised out of retro or merging is
-// restarted whatever its children are, as the admission pass leaves it (record.Run.AcceptedEntry,
-// StopForChildren): the child-wait guard holds only starts from a phase before retro.
+// restarted whatever its children are: the entry already exists, so this is not a new start.
 //
 // Its callers have established that the tree does not linger, which is what holds every member
 // where it stood.

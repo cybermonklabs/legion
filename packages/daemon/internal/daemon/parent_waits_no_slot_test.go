@@ -2,9 +2,12 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
@@ -16,10 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The daemon's side of a parent waiting on its open Dispatch children (dispatch://INFRA-3320 R11,
-// R12, R13, and its check dispatch://INFRA-3320/artifact/verification-md#b-k13): the controller
-// tick's re-read, which is the only read that reaches a child filed and not released, the restart
-// between the move and the return, and the release of the waiting parent's pod.
+// A parent's saved default-task wait survives a daemon restart and ends when a controller listing
+// shows its child closed. Releasing a quiet pod with that wait arms no worker backstop.
 func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	t.Parallel()
 	parent := startedParent
@@ -29,18 +30,17 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	// on a blocker of its own, and the waiting parent's open child, once the mirror holds it, is
 	// the bound's last key. Every one of them is a key of this project, so each turn takes them
 	// from the one listing it makes for the children of the issues whose phases started, and reads
-	// none of them singly: the listing holds every key of the project with the fields a single read
-	// gives. The first turn takes the filed child from that listing, though it sends the daemon no
-	// event, and its own admission pass moves the parent. A daemon restart before the next turn, on
-	// a new store with a new engine and a new admission, finds the parent waiting with the start it
-	// held; the child then moves to icebox, with no event either, and one more turn takes the
-	// parent back to that start.
-	t.Run("the tick's re-read moves a parent over a child filed in triage, a restart keeps the start it holds, and the child's move to icebox brings it back", func(t *testing.T) {
+	// none of them singly: the listing gives the fields a single read would give.
+	// The first turn takes the filed child from that listing, though it sends the daemon no
+	// event. A restart on a new store, engine and admission keeps the saved wait. The child
+	// then moves to icebox without an event, and the next listing returns the saved start.
+	t.Run("a listing finds the filed child, a restart keeps the wait, and moving the child to icebox returns the start", func(t *testing.T) {
 		ctx := context.Background()
 		pool := isolatedOutboxPool(t)
 		client := &tickDispatch{summaries: []dispatch.IssueSummary{filed}}
 		w := tickRuntime(t, pool, client)
 		seedStartedParent(t, pool, startedParent)
+		putSavedParentWait(t, pool, startedParent, filedChild, phase.Implementing)
 		seedBlockedRoots(t, pool, blockers.ReadFanout-1)
 
 		w.applyControllerTick(ctx, time.Now())
@@ -108,15 +108,11 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 	})
 
-	// The release of a waiting parent's quiet pod arms no backstop for any role of it: the release
-	// in implementing arms the released implementer's, and the same release once the tick has
-	// moved the parent into awaiting_children cancels that earlier backstop and arms none, since
-	// no role works the phase (outbox.armBackstops, workflow.OpenStepsOf).
+	// An earlier release at implementing arms the implementer's backstop. Arming again with
+	// a saved wait must clear that backstop and arm none, since the parent has no running step.
 	t.Run("a release of the waiting parent's pod arms no backstop", func(t *testing.T) {
 		ctx := context.Background()
 		pool := isolatedOutboxPool(t)
-		client := &tickDispatch{summaries: []dispatch.IssueSummary{filed}}
-		w := tickRuntime(t, pool, client)
 		seedStartedParent(t, pool, startedParent)
 		project, err := claim.ProjectToken("CAPTURE")
 		if err != nil {
@@ -151,10 +147,10 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("open backstops after the release in implementing = %d, want the implementer's one", open)
 		}
 
-		w.applyControllerTick(ctx, time.Now())
+		putSavedParentWait(t, pool, startedParent, filedChild, phase.Implementing)
 		waiting := recordOf(t, pool, record.NewStore(), startedParent)
 		if waiting.Phase != phase.AwaitingChildren {
-			t.Fatalf("%s after the turn = %s, want awaiting_children", startedParent, waiting.Phase)
+			t.Fatalf("%s stands in %s, want the stored awaiting_children wait", startedParent, waiting.Phase)
 		}
 
 		if err := runner.armBackstops(ctx, waiting); err != nil {
@@ -164,6 +160,49 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("open backstops after the release in awaiting_children = %d, want none", open)
 		}
 	})
+}
+
+func putSavedParentWait(t *testing.T, pool *store.Pool, parent, child string, start phase.Phase) {
+	t.Helper()
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return seedSavedParentWait(ctx, tx, record.NewStore(), parent, child, start)
+	}); err != nil {
+		t.Fatalf("seed a saved child wait for %s: %v", parent, err)
+	}
+}
+
+// seedSavedParentWait represents a default task whose start was saved and not delivered.
+func seedSavedParentWait(ctx context.Context, tx pgx.Tx, records record.Store, parent, child string, start phase.Phase) error {
+	issue, err := records.Issue(ctx, tx, parent)
+	if err != nil {
+		return err
+	}
+	plan, err := records.Plan(ctx, tx, parent, issue.Generation)
+	if err != nil {
+		return err
+	}
+	task, ok := plan.TaskOf("default")
+	if !ok {
+		return fmt.Errorf("%s has no default task to hold", parent)
+	}
+	runs, err := records.OpenRuns(ctx, tx, []string{parent})
+	if err != nil {
+		return err
+	}
+	for _, run := range runs {
+		if run.Ref.Task() == task.ID {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+				return err
+			}
+		}
+	}
+	issue.Status = "in_progress"
+	issue.SetChildrenWait(&record.ChildrenWait{Owner: task.ID, Start: start, Task: "Continue " + parent + ".",
+		Reason: child + " is open", Since: time.Now().UTC().Truncate(time.Microsecond), Children: []string{child}})
+	if err := records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.AwaitingChildren}); err != nil {
+		return err
+	}
+	return records.ReleaseSlot(ctx, tx, parent)
 }
 
 // sameChildrenWait says whether a and b are one held start, its moment compared as an instant.

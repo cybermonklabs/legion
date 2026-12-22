@@ -124,39 +124,9 @@ func keptAdmittedNow(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Fatalf("slots = %#v, want %s holding one", slots(t, pool), key)
 }
 
-// A reviewed parent that keeps its slot through its approval gives that slot up to a Dispatch child
-// of its own by the children-first protocol, at a cap of one: the child takes the parent's only
-// slot as ordinary new work, no other issue takes one, and the parent comes back through the
-// ordinary line once the child is done.
-//
-// What runs: the approval (a maintainer's review applied through the mirror, the engine and the
-// admission pass), the architect's sign-off applied by the engine alone, the admission passes, the
-// child's done and the done of the root ranked above the parent's tree (Dispatch events applied
-// through the mirror, the engine and the admission pass), and the lane's own DueRows and ClaimRow
-// at their transaction boundaries. What is seeded: the parent's slot, gate, pull request and
-// reviewer completion (reviewedRoot), the two roots that never started (seedWaiting), the child's
-// record at admitted and its Dispatch mirror row (the release of a child, written as a project
-// listing writes the mirror), the read of the delivery rank that release asks for, and the finish
-// of the child's branch row, which its own lane makes once GitHub holds the branch (runBranchRows).
-//
-// The readings, in order:
-//   - After the approval the parent stands in accepting on the slot tuple it held in reviewing, and
-//     the root that never started holds none.
-//   - With the child released, the sign-off is refused naming it, and the parent stays in accepting
-//     on that tuple.
-//   - One ordinary pass moves the parent into awaiting_children holding its acceptance and naming
-//     the child, gives the parent's slot up, and starts the child's planning on the only slot as a
-//     new grant. The cap counts one holder. No start of the parent is claimable. The child's
-//     planner start is marked for its slot, and the lane's listing and claim refuse it while its
-//     branch row stands, then list it and claim it.
-//   - A root ranked above the parent's tree joins the line and holds no slot while the cap is full.
-//   - The child's done returns the parent to testing (workflow's Walk.returnPlace for a held acceptance) on a
-//     new tester entry raised as a move back out of awaiting_children. The decision read before
-//     that return ranks the two roots that never started and not the parent, so the root ranked
-//     above the parent's tree takes the freed slot, and the read the pass asks for puts the
-//     returned parent first in the line.
-//   - That root's done frees its slot, and the parent takes it as a new grant: its tester's start
-//     is marked, listed and claimed, and the line holds the root that never started.
+// A default task gives its slot to a released child when its review completes and the next start
+// waits on that child. Both the child's first start and the parent's returned start take their
+// slots through the admission line.
 func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *testing.T) {
 	t.Parallel()
 	const (
@@ -170,37 +140,21 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 	kept := reviewedRoot(t, pool, parent, 0)
 	seedWaiting(t, pool, never, "Z")
 
-	approve(t, pool, admission, parent)
 	assertSlots(t, pool, []record.Slot{kept})
-	if holdsSlot(t, pool, never) {
-		t.Fatalf("slots = %#v, want %s holding none: the cap's one slot is the approved parent's", slots(t, pool), never)
-	}
 
 	putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: child, Tree: parent, Parent: record.ParentOf(parent), Phase: phase.Admitted, Generation: 1,
 		Status: "todo", DispatchStatus: "todo", Rank: "B1", LastDispatchSeq: 2})
 	seedMirrorChild(t, pool, child, "todo", parent)
 
-	by, generation, entry := rootArchitectsRead(t, pool, parent)
-	signOff, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "sign-off",
-		intake.SignOff{Issue: parent, By: by, Generation: generation, Entry: entry}, admission.engine)
-	if err != nil {
-		t.Fatalf("apply the sign-off of %s: %v", parent, err)
-	}
-	if signOff.Refusal == nil || signOff.Refusal.Code != "SIGNOFF_CHILD_IN_WORKFLOW" || !strings.Contains(signOff.Refusal.Message, child) {
-		t.Fatalf("the sign-off of %s with %s released beneath it = %+v, want SIGNOFF_CHILD_IN_WORKFLOW naming %s", parent, child, signOff.Refusal, child)
-	}
-	standsIn(t, pool, parent, phase.Accepting, "a refused sign-off moves nothing")
-	assertSlots(t, pool, []record.Slot{kept})
-	// The read a release's own pass asks for, which the mirror write above runs no pass for: a
-	// decision that does not rank the child would start the root ranked behind it first.
+	// Rank the child before the approval's admission pass can grant the slot.
 	seedFixtureRank(t, pool, admission)
 
-	spPass(t, pool, admission)
-	stopped := issue(t, pool, parent)
-	if stopped.Phase != phase.AwaitingChildren || stopped.ChildrenWait == nil || stopped.ChildrenWait.Start != phase.Accepting ||
-		!slices.Contains(stopped.ChildrenWait.Children, child) {
-		t.Fatalf("%s after the pass = phase %s, wait %+v; want awaiting_children holding its acceptance for %s", parent, stopped.Phase, stopped.ChildrenWait, child)
+	pwApplied(t, pool, admission, "github", "approval-"+parent, pwReview("APPROVED", "the change is right"))
+	heldParent := issue(t, pool, parent)
+	if heldParent.Phase != phase.AwaitingChildren || heldParent.ChildrenWait == nil || heldParent.ChildrenWait.Start != phase.Accepting ||
+		!slices.Contains(heldParent.ChildrenWait.Children, child) {
+		t.Fatalf("%s after approval = phase %s, wait %+v; want its new acceptance held for %s", parent, heldParent.Phase, heldParent.ChildrenWait, child)
 	}
 	if got := pnSlotted(t, pool); !slices.Equal(got, []string{child}) {
 		t.Fatalf("slots = %v, want %s's alone: the parent's wait gives its slot up, and the child takes it before %s", got, child, never)
@@ -270,5 +224,37 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 	keptClaimsStartOf(t, pool, tester, claim.RoleTester, phase.Testing)
 	if waiting := lineKeys(spLine(t, pool)); !slices.Equal(waiting, []string{never}) {
 		t.Fatalf("the waiting line = %v, want %s, the root that never started", waiting, never)
+	}
+}
+
+// Refusing sign-off on the existing entry must not keep a released child from taking the slot
+// it needs to finish the parent's wait.
+func TestSignOffStillRefusesAnAlreadyAcceptingParentWithAReleasedChild(t *testing.T) {
+	t.Parallel()
+	const parent, child = "LEGION-600", "LEGION-601"
+	pool := migratedPool(t)
+	admission := pwAdmission(t, 1)
+	kept := reviewedRoot(t, pool, parent, 0)
+	approve(t, pool, admission, parent)
+	assertSlots(t, pool, []record.Slot{kept})
+	putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: testProject, Title: child, Tree: parent, Parent: record.ParentOf(parent), Phase: phase.Admitted, Generation: 1,
+		Status: "todo", DispatchStatus: "todo", Rank: "B1", LastDispatchSeq: 2})
+	seedMirrorChild(t, pool, child, "todo", parent)
+
+	by, generation, entry := rootArchitectsRead(t, pool, parent)
+	signOff, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "sign-off",
+		intake.SignOff{Issue: parent, By: by, Generation: generation, Entry: entry}, admission.engine)
+	if err != nil {
+		t.Fatalf("apply the sign-off of %s: %v", parent, err)
+	}
+	if signOff.Refusal == nil || signOff.Refusal.Code != "SIGNOFF_CHILD_IN_WORKFLOW" || !strings.Contains(signOff.Refusal.Message, child) {
+		t.Fatalf("the sign-off of %s with %s released beneath it = %+v, want SIGNOFF_CHILD_IN_WORKFLOW naming %s", parent, child, signOff.Refusal, child)
+	}
+	spPass(t, pool, admission)
+	standsIn(t, pool, parent, phase.Accepting, "the refusal and the next pass leave acceptance in progress")
+	assertRowHolders(t, pool, child)
+	if mark, after := issue(t, pool, parent).ReleasedForWaitAt, openStepOf(t, pool, parent); mark == nil || after != entry {
+		t.Fatalf("parent after the pass has release mark %v and entry %+v; want a release mark and the same entry %+v", mark, after, entry)
 	}
 }

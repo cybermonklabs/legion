@@ -41,7 +41,7 @@ open Workflow SettleFrame SettleAttest SettlePasses SettleRules SettleKeeps Acce
 /-- A core-owned held start of task `o` at its place 1, episode 3. -/
 def w0 : AgentWaiter :=
   { generation := 0, task := "o", place := 1, role := Implementer, claim := "c", agent := "a", claimAgent := "a",
-    since := 1, episode := 3, childrenHeld := false, start := default }
+    since := 1, episode := 3, start := default }
 
 /-- `gateCase` with an issue key and owner, a read of `m`'s own head `h` standing, `o` waiting for its agent with its
 held start `w0`, the allocator at 3. -/

@@ -420,11 +420,9 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 				Head: "3333333333333333333333333333333333333333", Checks: []string{"k1"}, Check: "k1", State: "no", Reason: "fail"}, keeps: heldTesting}},
 		"ControllerTick": {
 			{name: "applied to the running tree", arrange: none, fact: intake.ControllerTick{}},
-			// A Dispatch child opened under a member in the middle of its phase holds it: the pass
-			// moves it to awaiting_children, which runs no step (dispatch://INFRA-3320 R9).
-			{name: "an open child stops a member in the middle of its phase", arrange: func(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ intake.Handler) {
+			{name: "an open child leaves a member's running step open", arrange: func(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ intake.Handler) {
 				spMirror(t, pool, "LEGION-777", "todo", planning, 1)
-			}, source: "controller", fact: intake.ControllerTick{}, leaves: planning},
+			}, source: "controller", fact: intake.ControllerTick{}, keeps: planning},
 		},
 	}
 	kinds := appliedFactKinds(t)

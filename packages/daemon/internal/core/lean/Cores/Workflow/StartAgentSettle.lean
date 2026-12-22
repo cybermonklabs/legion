@@ -51,7 +51,7 @@ theorem calm_done {X Y : State} (hd : DoneEvery X.tasks Y.tasks) (hk : Y.running
   rcases hd.2.2 j with h | ⟨-, h⟩
   · rw [hg] at h
     rw [h] at hl ⊢
-    exact ⟨_, getD_mem hjX, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho hl⟩
+    exact ⟨_, getD_mem hjX, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl ho hl⟩
   · rw [hg] at h
     rw [h] at hl
     exact absurd hl.1 done_ne_running
@@ -238,7 +238,7 @@ theorem joinCarried_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (joinCa
         (SettleFrame.map_id_set (l := x.s.tasks) (i := ti)
           (x := { x.s.tasks.getD ti default with joinUnqueued := false }) rfl).trans hx.2⟩
       intro hi hl _
-      exact ⟨_, getD_mem hi, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl (fun _ h => h) hl⟩
+      exact ⟨_, getD_mem hi, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl (fun _ h => h) hl⟩
 
 /-! ## The settle of the attestations -/
 
@@ -282,8 +282,8 @@ theorem releaseVerifying_calm (x : Stepping) : Calm x.s (releaseVerifying x).s :
       rw [he] at hl ⊢
       have hwa : (if (u0.state == TaskPassed) = true then "" else WaitAttestation) = WaitAttestation := by
         rw [if_neg (by rw [(hl.1 : u0.state = TaskRunning)]; decide)]
-      refine ⟨u0, hu0, rfl, rfl, rfl, rfl, ⟨hl.1, hl.2.1, ?_⟩⟩
-      rcases hl.2.2 with hw | ⟨o, ho, h4, h5, h6⟩
+      refine ⟨u0, hu0, rfl, rfl, rfl, rfl, ⟨hl.1, ?_⟩⟩
+      rcases hl.2 with hw | ⟨o, ho, h4, h5, h6⟩
       · have hw' : (if (u0.state == TaskPassed) = true then "" else WaitAttestation) = "" := hw
         rw [hwa] at hw'
         exact absurd hw' (by show WaitAttestation ≠ ""; decide)
@@ -299,7 +299,7 @@ theorem rejoin_calm (x : Stepping) (ti : Nat) {c : Bool} : Calm x.s (rejoinAttes
   · exact waitVerifying_calm x ti
   · rw [clearRejoinedRound_eq, mootOwed_eq]
     refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) ?_
-    rintro - ⟨-, -, hw | ⟨o, ho, hot, -⟩⟩ -
+    rintro - ⟨-, hw | ⟨o, ho, hot, -⟩⟩ -
     · exact absurd hw waitJoin_ne
     · have hf := (List.mem_filter.1 ho).2
       simp [hot] at hf

@@ -10,6 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -61,7 +62,7 @@ type PlanGroup string
 
 const (
 	PlanGroupOwner      PlanGroup = "owner"
-	PlanGroupDefault    PlanGroup = "default"
+	PlanGroupDefault    PlanGroup = record.DefaultPlanGroup
 	PlanGroupOwnerAlone PlanGroup = "owner-alone"
 )
 

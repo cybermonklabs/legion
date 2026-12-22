@@ -98,19 +98,18 @@ def heldIdentity (s : State) (i : Nat) : AgentIdentity :=
 
 /-- The task waits for its agent on the core's held start at index `i` (R6; INFRA-6532 R7's held start row): the start
 is the core's own (`episode ≠ 0`, `README.md`, "The input's contracts"), of the issue's generation, valid
-(`invalidAgentWait`, `Step.lean:88-103`), and not held by children. -/
+(`invalidAgentWait`, `Step.lean`). A valid wait can be parked while its task awaits children. -/
 def HeldStart (s : State) (t : Task) (i : Nat) : Prop :=
   i < s.agentWaiters.length ∧ (s.agentWaiters.getD i default).task = t.id ∧
     (s.agentWaiters.getD i default).place = t.«at» ∧ (s.agentWaiters.getD i default).generation = s.generation ∧
-    (s.agentWaiters.getD i default).episode ≠ 0 ∧ invalidAgentWait s (s.agentWaiters.getD i default) = "" ∧
-    (s.agentWaiters.getD i default).childrenHeld = false
+    (s.agentWaiters.getD i default).episode ≠ 0 ∧ invalidAgentWait s (s.agentWaiters.getD i default) = ""
 
 instance (s : State) (t : Task) (i : Nat) : Decidable (HeldStart s t i) := by unfold HeldStart; infer_instance
 
 /-- An occupant of the running steps holds the agent the held start at index `i` waits for (`agentRunning`'s branch
 over the record's running steps, `Step.lean:40-45`). -/
 def OccupantHolds (s : State) (i : Nat) (a : AgentOccupant) : Prop :=
-  a ∈ s.runningAgents ∧ a.task ≠ (s.agentWaiters.getD i default).task ∧ a.childrenHeld = false ∧
+  a ∈ s.runningAgents ∧ a.task ≠ (s.agentWaiters.getD i default).task ∧
     agentsMatch (heldIdentity s i) { planned := a.agent, claim := a.claimAgent } = true
 
 instance (s : State) (i : Nat) (a : AgentOccupant) : Decidable (OccupantHolds s i a) := by
@@ -119,10 +118,9 @@ instance (s : State) (i : Nat) (a : AgentOccupant) : Decidable (OccupantHolds s 
 /-- A held start before the one at index `i` holds the same agent (`agentWaitReady`, `Step.lean:170-174`). -/
 def EarlierHolds (s : State) (i j : Nat) : Prop :=
   j < i ∧ (s.agentWaiters.getD j default).generation = s.generation ∧
-    (s.agentWaiters.getD j default).childrenHeld = false ∧ invalidAgentWait s (s.agentWaiters.getD j default) = "" ∧
+    invalidAgentWait s (s.agentWaiters.getD j default) = "" ∧
     (taskIndex s.tasks (s.agentWaiters.getD j default).task).2 = true ∧
     (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD j default).task).1 default).state = TaskRunning ∧
-    (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD j default).task).1 default).agentHeldByChildren = false ∧
     agentsMatch (heldIdentity s i)
       { planned := (s.agentWaiters.getD j default).agent, claim := (s.agentWaiters.getD j default).claimAgent } = true
 
@@ -396,26 +394,13 @@ def Contract (s : State) : Prop :=
 
 /-! ## No hold: the holds R29, R41 and R42 forbid (#10082) -/
 
-/-- No hold the spec forbids stands, and none can start: the tree does not linger (R41), no issue beneath, resting root
-or open Dispatch child holds a retro or a start (R5, R29, R37), and no task or held start is held: `held` (R42),
-`held_for_children` and `awaiting_children` (R29), an agent held by children (R29). The copy still has each of these
-holds. `ProgressHolds.lean` gives, for the linger, each retro hold (beneath, resting root, open child),
-`awaiting_children` and an agent held by children, a state and a fact that leave an open task with no next move, each
-with its control. The task states `held`, `held_for_children` and `awaiting_children` are already outside `Ledger []`
-(`ledger_unheld`), and no write makes them but the engine's holds of a ready task's start, which the split below takes.
-An agent held by children leaves its held start unreleased with nothing holding its agent, which M2 does not read as a
-move (`Blocked`; `agent_held_cx`). A held start held by children
-gives no counterexample on #10082 either: the re-admission, which on b66fed97's model made one its task's only current
-start, ends every wait for an agent and leaves no held start of its generation (`ProgressHolds.lean`,
-`readmit_ends_waits`, `stale_children_excluded`). The proof's
-invariant keeps `NoHolds` (every core event keeps it); the statement does not assume it: `fact_keeps_progress_step`
-(`ProgressFinal.lean`) splits on a hold at the fact's first state or after a write, a `sorry` naming p-core-holds,
-which removes these holds from the copy after the cutover (`ProgressHolds.holds_stalls` reaches it). -/
+/-- The tree does not linger, no issue beneath, resting root or open child can hold a move, and no
+task is held or awaits children. A start parked while a task awaits children is excluded by the task
+state, not by a second hold on its waiter. `ProgressFinal.lean` splits on this predicate at the first
+state and after each write; the top-level progress statement does not assume it. -/
 def NoHolds (s : State) : Prop :=
   s.lingers = false ∧ s.beneath = [] ∧ s.resting = [] ∧ s.openChildren = [] ∧
-    (∀ t ∈ s.tasks, t.state ≠ TaskHeld ∧ t.state ≠ TaskHeldForChildren ∧ t.state ≠ TaskAwaitingChildren ∧
-      t.agentHeldByChildren = false) ∧
-    (∀ w ∈ s.agentWaiters, w.childrenHeld = false)
+    ∀ t ∈ s.tasks, t.state ≠ TaskHeld ∧ t.state ≠ TaskHeldForChildren ∧ t.state ≠ TaskAwaitingChildren
 
 /-! ## What a task carries from one fact to the next -/
 

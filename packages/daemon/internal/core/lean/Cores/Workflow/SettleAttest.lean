@@ -1982,7 +1982,8 @@ theorem entry_tasks {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
         obtain ⟨j6, j7⟩ := hr
         exact by_bool j6 j7 (fun ho => ⟨_, hout ho⟩) (fun ho => ⟨_, hout ho⟩)
     · exact ⟨_, hout (h2 hh hc)⟩
-  · exact ⟨_, hout (h1 hh)⟩
+  · have he := hout (h1 hh)
+    split at he <;> exact ⟨_, he⟩
 
 /-- A move from `B` of the task at index `k` leaves every other task of `B`. -/
 theorem movesFrom_other {s : State} {B : Stepping} {k : Nat} {c : Handoff} {e : Notice} {w : StepRecord}
@@ -3030,7 +3031,8 @@ theorem entry_task_at {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
         obtain ⟨j6, j7⟩ := hr
         exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait) (fun ho => by rw [hout ho]; exact hw _ hwait)
     · rw [hout (h2 hh hc)]; exact hw _ rfl
-  · rw [hout (h1 hh)]; exact hw _ rfl
+  · rw [hout (h1 hh)]
+    split <;> exact hw _ rfl
 
 /-- A move from `B` of the task at index `k`, its pass `T` with its wait left: past the last place it waits for
 nothing; else it stands at the next place. -/

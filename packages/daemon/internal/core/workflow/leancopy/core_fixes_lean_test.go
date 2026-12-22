@@ -3,6 +3,7 @@
 package leancopy_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
@@ -105,8 +106,13 @@ func TestCoreFixesAgreeWithLean(t *testing.T) {
 				s.Tasks[1].State = workflow.TaskDone
 			},
 			check: func(t *testing.T, s workflow.State, effects []workflow.Effect) {
-				if owesRetro(effects) || s.Tasks[0].State != workflow.TaskHeldForChildren {
-					t.Fatalf("task a = %+v, effects %+v: want the retro held for the open child", s.Tasks[0], effects)
+				wait := s.ChildrenWait
+				saved := slices.ContainsFunc(effects, func(f workflow.Effect) bool {
+					return f.Kind == workflow.EffectAwaitChildren && f.Owe.Task == "a" && f.Owe.Place == 4 && f.Owe.Phase == workflow.Retro
+				})
+				if owesRetro(effects) || s.Tasks[0].State != workflow.TaskAwaitingChildren || !saved ||
+					wait.Owner != "a" || wait.Start != workflow.Retro || !slices.Equal(wait.Children, []string{"LEG-9"}) {
+					t.Fatalf("task a = %+v, wait %+v, effects %+v: want its retro saved for LEG-9 and no retro owed", s.Tasks[0], wait, effects)
 				}
 			},
 		},

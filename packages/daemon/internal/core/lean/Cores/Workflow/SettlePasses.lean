@@ -523,7 +523,7 @@ theorem entry_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
         obtain ⟨j6, j7⟩ := hr
         exact by_bool j6 j7 (fun ho => (hout ho).trans rfl) (fun ho => (hout ho).trans rfl)
     · exact (hout (h2 hh hc)).trans rfl
-  · exact (hout (h1 hh)).trans rfl
+  · exact (hout (h1 hh)).trans (by split <;> rfl)
 
 /-- A release only adds effects. -/
 theorem ReleaseOne.prefix {k : Nat} {X Y : Stepping} (h : ReleaseOne k X Y) :

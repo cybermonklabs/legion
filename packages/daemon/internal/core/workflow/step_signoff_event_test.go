@@ -136,7 +136,7 @@ func TestStepSignOffEventRefusals(t *testing.T) {
 			with(accepting(), func(s *State) { s.Beneath = []string{"LEG-9", "LEG-10"} }),
 			func(w string) bool {
 				return strings.HasPrefix(w, "LEG-7 is not accepted while these issues beneath it are still in the workflow: LEG-9, LEG-10. ") &&
-					strings.Contains(w, "the start it held, a held acceptance as reviewing; otherwise sign off again. ")
+					strings.Contains(w, "Sign off again once that work finishes.")
 			}},
 		{"a root resting on the issue's approval", "", signOffRestingRoot,
 			with(accepting(), func(s *State) {
@@ -147,27 +147,27 @@ func TestStepSignOffEventRefusals(t *testing.T) {
 					"The design-gate step of each rests on an approval of LEG-7, so LEG-7 is accepted after them. Each is a tree of its own: its own architect, or a person, moves it. "+
 					"Sign off again once each one is done or out of the workflow"
 			}},
-		{"an open Dispatch child, the held acceptance going back as reviewing", "", signOffChildOpen,
+		{"an open Dispatch child of the default task", "", signOffChildOpen,
 			with(accepting(), openChildren(child)),
 			func(w string) bool {
 				return strings.HasPrefix(w, "LEG-7 is not accepted while these Dispatch children of it are open: LEG-8 (todo). ") &&
-					strings.Contains(w, "the start it held, a held acceptance as reviewing; otherwise sign off again. ")
+					strings.Contains(w, "Sign off again once they finish.")
 			}},
-		{"an open Dispatch child on implementer and acceptance, the held acceptance naming no step", "", signOffChildOpen,
+		{"an open Dispatch child at the default task's acceptance with no intervening step", "", signOffChildOpen,
 			with(accepting(), func(s *State) {
 				s.OpenChildren = []OpenChild{child}
 				s.Tasks[0].Line, s.Tasks[0].At = shortLine, 2
 			}),
 			func(w string) bool {
-				return strings.Contains(w, "goes back by itself to the start it held; otherwise sign off again. ")
+				return strings.Contains(w, "Sign off again once they finish.")
 			}},
-		{"an open Dispatch child on today's line, the held acceptance going back as testing", "", signOffChildOpen,
+		{"an open Dispatch child while the default task is at acceptance", "", signOffChildOpen,
 			with(accepting(), func(s *State) {
 				s.OpenChildren = []OpenChild{child}
 				s.Tasks[0].Line, s.Tasks[0].At = todaysLine, 4
 			}),
 			func(w string) bool {
-				return strings.Contains(w, "the start it held, a held acceptance as testing; otherwise sign off again. ")
+				return strings.Contains(w, "Sign off again once they finish.")
 			}},
 		{"the issue waits in awaiting_children on an open child", "", waitingOnChildren,
 			with(accepting(), func(s *State) {

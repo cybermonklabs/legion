@@ -284,10 +284,11 @@ theorem settleSignOffs_noSigned (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nod
 /-- (E6) The pass of the attestation settle writes neither Lingers nor what a hold on the acceptance reads. -/
 theorem settlePass_holds (x : Stepping) :
     (settlePass x).s.lingers = x.s.lingers ∧ signOffHeld (settlePass x).s = signOffHeld x.s := by
-  obtain ⟨-, hl, -, hb, hr, hc, -⟩ := Progress.Close.Fields.settlePass (Progress.Close.Fields.refl x)
+  obtain ⟨-, hl, -, hb, hr, hc, -, hp, -, -, -, he⟩ :=
+    Progress.Close.Fields.settlePass (Progress.Close.Fields.refl x)
   refine ⟨hl, ?_⟩
-  unfold signOffHeld acceptanceHoldOf
-  rw [hb, hr, hc]
+  unfold signOffHeld acceptanceHoldOf childrenAreTaskInputs
+  rw [hb, hr, hc, hp, he]
 
 /-- info: 'Workflow.SignOffVisit.moveOn_rows_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms moveOn_rows_other

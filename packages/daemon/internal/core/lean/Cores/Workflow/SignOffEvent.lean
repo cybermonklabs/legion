@@ -66,15 +66,14 @@ def TaskFound (s : State) (task : String) (T : Task) : Prop :=
   T ∈ s.tasks ∧ taskStandingOf s T = Accepting ∧
     (task ≠ "" ∧ ¬ NoPlan s ∧ T.id = task ∨ task = "" ∧ AtAcceptance s = [T])
 
-/-- The first hold on the acceptance refuses the sign-off of `T` (`acceptanceHeld`, engine.go:3704-3731, in R8's
-order), its words naming the issues it holds by and the start a held acceptance goes back to. -/
-def HoldRefused (s : State) (T : Task) (code words : String) : Prop :=
-  s.beneath ≠ [] ∧ code = signOffChildInWorkflow ∧
-    words = signOffHoldWords code s.issue (", ".intercalate s.beneath) (heldAcceptanceBack T) ∨
-  s.beneath = [] ∧ s.resting ≠ [] ∧ code = signOffRestingRoot ∧
-    words = signOffHoldWords code s.issue (restingNames s.resting) (heldAcceptanceBack T) ∨
-  s.beneath = [] ∧ s.resting = [] ∧ s.openChildren ≠ [] ∧ code = signOffChildOpen ∧
-    words = signOffHoldWords code s.issue (openChildNames s.openChildren) (heldAcceptanceBack T)
+/-- The first hold on acceptance refuses sign-off, naming the issues that hold it. -/
+def HoldRefused (s : State) (code words : String) : Prop :=
+  BeneathHolds s ∧ code = signOffChildInWorkflow ∧
+    words = signOffHoldWords code s.issue (", ".intercalate s.beneath) ∨
+  ¬ BeneathHolds s ∧ s.resting ≠ [] ∧ code = signOffRestingRoot ∧
+    words = signOffHoldWords code s.issue (restingNames s.resting) ∨
+  ¬ BeneathHolds s ∧ s.resting = [] ∧ OpenChildrenHold s ∧ code = signOffChildOpen ∧
+    words = signOffHoldWords code s.issue (openChildNames s.openChildren)
 
 /-- The task's step waits for the join of its needs, which refuses its sign-off (SIGNOFF_JOIN_WAITING, Go's
 `signOffJudged`, `core/workflow/signoff.go`; LEGION, 2026-12-19 11:10:53Z), with Go's words. -/
@@ -90,12 +89,11 @@ def Refused (s : State) (task code words : String) : Prop :=
       words = signOffWaitingWords s.issue (waitOwner s) s.openChildren ∨
     issueStanding s ≠ AwaitingChildren ∧
       (TaskRefused s task code words ∨
-        ∃ T, TaskFound s task T ∧ (JoinRefused s T code words ∨ T.wait ≠ WaitJoin ∧ HoldRefused s T code words))
+        ∃ T, TaskFound s task T ∧ (JoinRefused s T code words ∨ T.wait ≠ WaitJoin ∧ HoldRefused s code words))
 
 /-- Nothing refuses the owner's sign-off of `task`, which acts on `T`. -/
 def Accepted (s : State) (task : String) (T : Task) : Prop :=
-  issueStanding s ≠ AwaitingChildren ∧ TaskFound s task T ∧ T.wait ≠ WaitJoin ∧ s.beneath = [] ∧ s.resting = [] ∧
-    s.openChildren = []
+  issueStanding s ≠ AwaitingChildren ∧ TaskFound s task T ∧ T.wait ≠ WaitJoin ∧ ¬ AcceptanceHeld s
 
 /-! ## The statements -/
 
@@ -305,71 +303,55 @@ theorem taskOf_cases (s : State) (task : String) :
 theorem ne_nil_of_isEmpty {α : Type} {l : List α} (h : l.isEmpty = false) : l ≠ [] := fun e => by simp [e] at h
 
 theorem holdOf_cases (s : State) :
-    s.beneath ≠ [] ∧ acceptanceHoldOf s = (signOffChildInWorkflow, ", ".intercalate s.beneath, true) ∨
-    s.beneath = [] ∧ s.resting ≠ [] ∧ acceptanceHoldOf s = (signOffRestingRoot, restingNames s.resting, true) ∨
-    s.beneath = [] ∧ s.resting = [] ∧ s.openChildren ≠ [] ∧
+    BeneathHolds s ∧ acceptanceHoldOf s = (signOffChildInWorkflow, ", ".intercalate s.beneath, true) ∨
+    ¬ BeneathHolds s ∧ s.resting ≠ [] ∧ acceptanceHoldOf s = (signOffRestingRoot, restingNames s.resting, true) ∨
+    ¬ BeneathHolds s ∧ s.resting = [] ∧ OpenChildrenHold s ∧
       acceptanceHoldOf s = (signOffChildOpen, openChildNames s.openChildren, true) ∨
-    s.beneath = [] ∧ s.resting = [] ∧ s.openChildren = [] ∧ acceptanceHoldOf s = ("", "", false) := by
-  unfold acceptanceHoldOf
-  cases e1 : s.beneath.isEmpty
-  · simp only [Bool.not_false, ↓reduceIte]
-    exact Or.inl ⟨ne_nil_of_isEmpty e1, by trivial⟩
-  · have h1 := List.isEmpty_iff.mp e1
-    cases e2 : s.resting.isEmpty
-    · simp only [Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
-      exact Or.inr (Or.inl ⟨h1, ne_nil_of_isEmpty e2, by trivial⟩)
-    · have h2 := List.isEmpty_iff.mp e2
-      cases e3 : s.openChildren.isEmpty
-      · simp only [Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
-        exact Or.inr (Or.inr (Or.inl ⟨h1, h2, ne_nil_of_isEmpty e3, by trivial⟩))
-      · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-        exact Or.inr (Or.inr (Or.inr ⟨h1, h2, List.isEmpty_iff.mp e3, by trivial⟩))
+    ¬ BeneathHolds s ∧ s.resting = [] ∧ ¬ OpenChildrenHold s ∧ acceptanceHoldOf s = ("", "", false) := by
+  cases hc : childrenAreTaskInputs s <;> by_cases h1 : s.beneath = [] <;>
+    by_cases h2 : s.resting = [] <;> by_cases h3 : s.openChildren = [] <;>
+    simp [acceptanceHoldOf, BeneathHolds, OpenChildrenHold, hc, h1, h2, h3]
 
-theorem holdRefused_of {s : State} {T : Task} (h : (acceptanceHoldOf s).2.2 = true) :
-    HoldRefused s T (acceptanceHoldOf s).1
-      (signOffHoldWords (acceptanceHoldOf s).1 s.issue (acceptanceHoldOf s).2.1 (heldAcceptanceBack T)) := by
+theorem holdRefused_of {s : State} (h : (acceptanceHoldOf s).2.2 = true) :
+    HoldRefused s (acceptanceHoldOf s).1
+      (signOffHoldWords (acceptanceHoldOf s).1 s.issue (acceptanceHoldOf s).2.1) := by
   rcases holdOf_cases s with ⟨h1, he⟩ | ⟨h1, h2, he⟩ | ⟨h1, h2, h3, he⟩ | ⟨-, -, -, he⟩
   · rw [he]; exact Or.inl ⟨h1, rfl, rfl⟩
   · rw [he]; exact Or.inr (Or.inl ⟨h1, h2, rfl, rfl⟩)
   · rw [he]; exact Or.inr (Or.inr ⟨h1, h2, h3, rfl, rfl⟩)
   · rw [he] at h; exact absurd h (by decide)
 
-theorem holdOf_of_refused {s : State} {T : Task} {code words : String} (h : HoldRefused s T code words) :
+theorem holdOf_of_refused {s : State} {code words : String} (h : HoldRefused s code words) :
     (acceptanceHoldOf s).2.2 = true ∧ (acceptanceHoldOf s).1 = code ∧
-      signOffHoldWords (acceptanceHoldOf s).1 s.issue (acceptanceHoldOf s).2.1 (heldAcceptanceBack T) = words := by
+      signOffHoldWords (acceptanceHoldOf s).1 s.issue (acceptanceHoldOf s).2.1 = words := by
   rcases holdOf_cases s with ⟨g1, he⟩ | ⟨g1, g2, he⟩ | ⟨g1, g2, g3, he⟩ | ⟨g1, g2, g3, he⟩ <;> rw [he]
   · rcases h with ⟨-, rfl, rfl⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
     · exact ⟨rfl, rfl, rfl⟩
-    · exact absurd h1 g1
-    · exact absurd h1 g1
-  · rcases h with ⟨h1, -⟩ | ⟨-, -, rfl, rfl⟩ | ⟨-, h2, -⟩
     · exact absurd g1 h1
+    · exact absurd g1 h1
+  · rcases h with ⟨h1, -⟩ | ⟨-, -, rfl, rfl⟩ | ⟨-, h2, -⟩
+    · exact absurd h1 g1
     · exact ⟨rfl, rfl, rfl⟩
     · exact absurd h2 g2
   · rcases h with ⟨h1, -⟩ | ⟨-, h2, -⟩ | ⟨-, -, -, rfl, rfl⟩
-    · exact absurd g1 h1
+    · exact absurd h1 g1
     · exact absurd g2 h2
     · exact ⟨rfl, rfl, rfl⟩
   · rcases h with ⟨h1, -⟩ | ⟨-, h2, -⟩ | ⟨-, -, h3, -⟩
-    · exact absurd g1 h1
+    · exact absurd h1 g1
     · exact absurd g2 h2
-    · exact absurd g3 h3
+    · exact absurd h3 g3
 
-theorem holdOf_free {s : State} (h : (acceptanceHoldOf s).2.2 = false) :
-    s.beneath = [] ∧ s.resting = [] ∧ s.openChildren = [] := by
-  rcases holdOf_cases s with ⟨-, he⟩ | ⟨-, -, he⟩ | ⟨-, -, -, he⟩ | ⟨g1, g2, g3, -⟩
-  · rw [he] at h; exact absurd h (show ¬ (true = false) by decide)
-  · rw [he] at h; exact absurd h (show ¬ (true = false) by decide)
-  · rw [he] at h; exact absurd h (show ¬ (true = false) by decide)
-  · exact ⟨g1, g2, g3⟩
+theorem holdOf_free {s : State} (h : (acceptanceHoldOf s).2.2 = false) : ¬ AcceptanceHeld s := by
+  intro held
+  have ht := (signOffHeld_iff s).mpr held
+  rw [signOffHeld, h] at ht
+  exact absurd ht (by decide)
 
-theorem holdOf_none {s : State} (h : s.beneath = [] ∧ s.resting = [] ∧ s.openChildren = []) :
-    (acceptanceHoldOf s).2.2 = false := by
-  rcases holdOf_cases s with ⟨g1, -⟩ | ⟨-, g2, -⟩ | ⟨-, -, g3, -⟩ | ⟨-, -, -, he⟩
-  · exact absurd h.1 g1
-  · exact absurd h.2.1 g2
-  · exact absurd h.2.2 g3
-  · rw [he]
+theorem holdOf_none {s : State} (h : ¬ AcceptanceHeld s) : (acceptanceHoldOf s).2.2 = false := by
+  cases he : (acceptanceHoldOf s).2.2
+  · rfl
+  · exact absurd ((signOffHeld_iff s).mp he) h
 
 /-! ## The judgement -/
 
@@ -396,7 +378,7 @@ theorem judged_held {s : State} {task : String} {ti : Nat} (hw : issueStanding s
     (hh : (acceptanceHoldOf s).2.2 = true) :
     signOffJudged s task =
       ((acceptanceHoldOf s).1,
-        signOffHoldWords (acceptanceHoldOf s).1 s.issue (acceptanceHoldOf s).2.1 (heldAcceptanceBack (s.tasks.getD ti default)),
+        signOffHoldWords (acceptanceHoldOf s).1 s.issue (acceptanceHoldOf s).2.1,
         ti) := by
   have h' : (issueStanding s == AwaitingChildren) = false := by simpa using hw
   have hj' : ((s.tasks.getD ti default).wait == WaitJoin) = false := by simpa using hj
@@ -414,7 +396,7 @@ theorem taskRefused_code {s : State} {task code words : String} (h : TaskRefused
   rcases h with ⟨-, -, rfl, -⟩ | ⟨-, -, -, rfl, -⟩ | ⟨-, -, -, -, -, -, rfl, -⟩ | ⟨-, -, rfl, -⟩ | ⟨-, -, rfl, -⟩ <;>
     decide
 
-theorem holdRefused_code {s : State} {T : Task} {code words : String} (h : HoldRefused s T code words) : code ≠ "" := by
+theorem holdRefused_code {s : State} {code words : String} (h : HoldRefused s code words) : code ≠ "" := by
   rcases h with ⟨-, rfl, -⟩ | ⟨-, -, rfl, -⟩ | ⟨-, -, -, rfl, -⟩ <;> decide
 
 theorem refused_code {s : State} {task code words : String} (h : Refused s task code words) : code ≠ "" := by
@@ -438,7 +420,7 @@ theorem judged_of_refused {s : State} {task code words : String} (hN : (s.tasks.
     exact ⟨rfl, rfl⟩
   · obtain ⟨ti, hti, -, hg⟩ := taskOf_of_found hN hT
     obtain ⟨h1, h2, h3⟩ := holdOf_of_refused hh
-    rw [judged_held hw hti (by rw [hg]; exact hj) h1, hg]
+    rw [judged_held hw hti (by rw [hg]; exact hj) h1]
     exact ⟨h2, h3⟩
 
 /-- A sign-off the statement accepts is accepted by the judgement, of its task. -/
@@ -446,9 +428,9 @@ theorem judged_of_accepted {s : State} {task : String} {T : Task} (hN : (s.tasks
     (h : Accepted s task T) :
     (signOffJudged s task).1 = "" ∧ (signOffJudged s task).2.2 < s.tasks.length ∧
       s.tasks.getD (signOffJudged s task).2.2 default = T := by
-  obtain ⟨hw, hT, hj, h1, h2, h3⟩ := h
+  obtain ⟨hw, hT, hj, hh⟩ := h
   obtain ⟨ti, hti, hl, hg⟩ := taskOf_of_found hN hT
-  rw [judged_free hw hti (by rw [hg]; exact hj) (holdOf_none ⟨h1, h2, h3⟩)]
+  rw [judged_free hw hti (by rw [hg]; exact hj) (holdOf_none hh)]
   exact ⟨rfl, hl, hg⟩
 
 /-- A refusal of the judgement is one the statement names. -/
@@ -483,10 +465,9 @@ theorem accepted_of_judged {s : State} {task : String} (h : (signOffJudged s tas
         exact absurd (show ("SIGNOFF_JOIN_WAITING" : String) = "" from h) (by decide)
       · cases hh : (acceptanceHoldOf s).2.2
         · rw [judged_free hw he hj hh]
-          obtain ⟨h1, h2, h3⟩ := holdOf_free hh
-          exact ⟨hl, hw, hf, hj, h1, h2, h3⟩
+          exact ⟨hl, hw, hf, hj, holdOf_free hh⟩
         · rw [judged_held hw he hj hh] at h
-          exact absurd h (holdRefused_code (holdRefused_of (T := s.tasks.getD ti default) hh))
+          exact absurd h (holdRefused_code (holdRefused_of hh))
 
 /-- Each refusal names one code and one set of words. -/
 theorem refused_unique {s : State} {task c w c' w' : String} (hN : (s.tasks.map (·.id)).Nodup)

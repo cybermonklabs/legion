@@ -338,7 +338,7 @@ theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tas
     exact absurd hp (by decide)
   | firstPlan s' hr =>
     intro t ht _ hp
-    rw [(hr.2.1 t ht).1.1] at hp
+    rw [(hr.2.1 t ht).1] at hp
     exact absurd hp (by decide)
   | runStarted s' hr =>
     intro t ht _ hp

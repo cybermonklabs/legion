@@ -281,7 +281,7 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
     refine hstill fun u hu hu' _ => ?_
     obtain rfl := hsame u hu hu'
     exact carried_held hrun hw (by rw [hstep])
-      (heldStart_iff.mpr ⟨w, hwm, hwt, hwp, hwg, hwe, hwi, h.2.1.2.2.2.2.2 w hwm⟩)
+      (heldStart_iff.mpr ⟨w, hwm, hwt, hwp, hwg, hwe, hwi⟩)
   · -- the main path: no valid held start of the task stands at its place in the generation, so the task, which
     -- keeps a held start where it waits for its agent (`Ledger`, exempt or not), waits for nothing
     rename_i hr
@@ -289,7 +289,7 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
       rcases hwait with hw | hw
       · exact hw
       · exfalso
-        obtain ⟨w, hwm, hwt, hwp, hwg, hwe, hwi, -⟩ :=
+        obtain ⟨w, hwm, hwt, hwp, hwg, hwe, hwi⟩ :=
           heldStart_iff.mp ((h.2.2.1 _ hmem).2.1 hrun hw)
         refine forIn_some s.agentWaiters at_ _ (fun w => w.generation = s.generation ∧
             w.task = (s.tasks.getD ti default).id ∧ w.place = (s.tasks.getD ti default).«at» ∧ w.episode ≠ 0 ∧
@@ -379,7 +379,7 @@ theorem endHold_keeps {P : List (String × Int64)} {st : Stepping} (h : Progress
   have K1 : ProgressEntry.Keeps ((T.id, T.«at») :: P)
       { st with s.tasks := putTask st.s.tasks ti { T with wait := "", pass := T.pass + 1 } } :=
     putTask_keeps h hlt _ (by rw [hT]) (by rw [hT]) (by rw [hT])
-      (fun hI => (invAt_iff.mp hI).1.noHolds.2.2.2.2.1 T hTm)
+      (fun hI => (invAt_iff.mp hI).1.noHolds.2.2.2.2 T hTm)
       (fun hp => absurd (hrun.symm.trans hp) running_ne_passed)
       (fun _ _ _ _ => Or.inl ⟨⟨hrun, rfl⟩, hstep⟩) (fun x hx _ => List.mem_cons_of_mem _ hx)
       (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)

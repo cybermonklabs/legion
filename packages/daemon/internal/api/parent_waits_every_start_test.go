@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,10 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// inEngineFact runs fn in one transaction scoped as a fact's is (intake.ApplyFact): commit hooks,
-// the engine's open fact and its settle before the commit. It is how the admission pass calls the
-// engine's moves of a parent into awaiting_children and back (workflow's StopForChildren and
-// ReturnFromChildren), which the API's harness has no admission pass to call.
+// inEngineFact runs fn with the workflow engine's commit hooks and settles the fact before commit.
+// The API harness has no admission pass to call ReturnFromChildren.
 func inEngineFact(t *testing.T, h *harness, engine *workflow.Engine, fn func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
 	if err := store.Transact(engine.OpenFact(pg.InClass(context.Background(), pg.ClassFacts)), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -32,27 +31,15 @@ func inEngineFact(t *testing.T, h *harness, engine *workflow.Engine, fn func(ctx
 	}
 }
 
-// The completion route's side of a parent's wait on its children (dispatch://INFRA-3320 R10 and
-// R12): staleTesterCompletionAfterTheReturn, which the check
-// dispatch://INFRA-3320/artifact/verification-md#b-k12 runs here, beside internal/admit's and
-// internal/daemon's test of the same name, and #b-k13 runs in TestParentWaitsHoldsNoSlotAndComesBack.
+// The return from a stored child wait must reject the tester's earlier entry at the same head.
 func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	t.Run(staleCompletionAfterTheReturn, staleTesterCompletionAfterTheReturn)
 }
 
-// staleCompletionAfterTheReturn is the name of the case staleTesterCompletionAfterTheReturn runs.
-const staleCompletionAfterTheReturn = "the stopped tester's completion from before the wait is refused after the return at the same head, and the return's task's completion is taken"
+const staleCompletionAfterTheReturn = "a tester's old entry is refused after a stored child wait returns at the same head"
 
-// staleTesterCompletionAfterTheReturn is a parent whose tester is in the middle of testing when an
-// admission pass finds a child open under it and stops the tester into awaiting_children, holding
-// testing; the tester's claim still serves the stopped entry, since the retirement of its task
-// leaves that (supervise's RetireStoppedTask). Once no child is open the return takes the held
-// testing back as testing, on an entry of its own raised as a move back out of awaiting_children
-// (record.RunEntry.MovedBack). The workflow core reads a tester's completion as one of the phase
-// the issue stands in, so what refuses the stopped round's completion is its entry rule: it is
-// behind an entry a move back raised, and the core refuses it HANDOFF_STALE_ENTRY at the very head
-// the record holds, moving nothing and spending no key. The completion of the return's own task is
-// taken.
+// The old tester still serves the entry that was current when the daemon saved the wait.
+// On return it must take the new entry before it can report.
 func staleTesterCompletionAfterTheReturn(t *testing.T) {
 	const parent, child = "LEGION-208", "LEGION-301"
 	h, engine, _ := newEntryHarness(t)
@@ -74,19 +61,23 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 	tester := newLiveClaim(t, h, parent, claim.RoleTester)
 	stopped := takeStart(t, h, tester.token, parent, claim.RoleTester)
 
-	// A child is released under the parent: the admission pass stops the tester in the middle of
-	// testing and the parent waits, holding testing.
-	inEngineFact(t, h, engine, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := record.NewStore().Issue(ctx, tx, parent)
+	// Seed a wait saved by the old daemon after it ended the tester's run.
+	old := entryRunOf(t, h, parent, claim.RoleTester)
+	records := record.NewStore()
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := records.Issue(ctx, tx, parent)
 		if err != nil {
 			return err
 		}
-		moved, err := engine.StopForChildren(ctx, tx, *issue, []record.OpenChild{{Key: child, Status: "todo"}}, nil)
-		if err == nil && !moved {
-			t.Errorf("the pass left %s where it stood, want it moved to awaiting_children", parent)
+		if _, _, err := records.EndRun(ctx, tx, old.Ref, ""); err != nil {
+			return err
 		}
-		return err
-	})
+		issue.SetChildrenWait(&record.ChildrenWait{Owner: old.Ref.Task(), Start: phase.Testing, Task: old.Entry.Given,
+			TaskPull: old.Entry.GivenPull, Reason: child + " was open", Since: time.Now().UTC(), Children: []string{child}})
+		return records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.AwaitingChildren})
+	}); err != nil {
+		t.Fatalf("seed the stored child wait: %v", err)
+	}
 	assertIssuePhase(t, h, phase.AwaitingChildren)
 
 	// The child is finished: the next pass takes the parent back.

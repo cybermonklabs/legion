@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/core/childwait"
 )
 
 // AwaitingChildren is the phase of a task whose start the issue's wait on its open children holds.
@@ -68,12 +69,17 @@ type retroHold struct {
 func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, reason string, ended Notice) bool {
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
 	if hold, ok := retroHoldOf(st.s, t); ok {
-		t.RetroHeldMovedBack = movedBack
-		st.holdRetro(ti, t, hold, ended)
+		if hold.code == signOffRestingRoot {
+			t.RetroHeldMovedBack = movedBack
+			st.holdRetro(ti, t, hold, ended)
+		} else {
+			st.tellEnded(ended)
+			st.awaitChildren(ti, t, movedBack, carried, reason, ended, completionChildren(st.s))
+		}
 		return true
 	}
 	if st.childrenHold(t, ended.Phase) {
-		st.awaitChildren(ti, t, movedBack, carried, reason, ended)
+		st.awaitChildren(ti, t, movedBack, carried, reason, ended, st.s.OpenChildren)
 		return true
 	}
 	if _, at := heldBefore(t); at && t.RetroHeldTold != nil {
@@ -93,7 +99,8 @@ func retroHoldOf(s State, t Task) (retroHold, bool) {
 	if !at {
 		return retroHold{}, false
 	}
-	if code, names, holds := acceptanceHoldOf(s); holds {
+	merged := t.State != TaskHeldForChildren && mergedToMain(s.PullRequest)
+	if code, names, holds := acceptanceHoldOf(s, merged); holds {
 		return retroHold{code: code, names: names, before: before}, true
 	}
 	return retroHold{}, false
@@ -104,13 +111,13 @@ func retroHoldOf(s State, t Task) (retroHold, bool) {
 // (Beneath), a root that rests on its approval (Resting), an open Dispatch child (OpenChildren). It
 // is the one reader of the holds: the retro's hold, the settle's sign-off pass and the sign-off
 // event read them through it.
-func acceptanceHoldOf(s State) (code, names string, holds bool) {
-	switch {
-	case len(s.Beneath) > 0:
+func acceptanceHoldOf(s State, ownMerged bool) (code, names string, holds bool) {
+	switch childwait.HoldAcceptance(s.ExplicitPlan, ownMerged, len(s.Beneath) != 0, len(s.Resting) != 0, len(s.OpenChildren) != 0) {
+	case childwait.AcceptanceBeneath:
 		return signOffChildInWorkflow, strings.Join(s.Beneath, ", "), true
-	case len(s.Resting) > 0:
+	case childwait.AcceptanceResting:
 		return signOffRestingRoot, restingNames(s.Resting), true
-	case len(s.OpenChildren) > 0:
+	case childwait.AcceptanceOpenChild:
 		return signOffChildOpen, openChildNames(s.OpenChildren), true
 	}
 	return "", "", false
@@ -151,59 +158,60 @@ func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
 	}
 }
 
-// childrenHold says whether an open Dispatch child of the issue holds t's start at its place: a
-// start of planning through accepting, or of step, out of one of them (from), on a pull request that
-// has not merged as the issue's own. An open child binds no task, so it holds the start of a plan of
-// one task alone, and a wait holds one start, so an issue that waits already holds no other.
 func (st *stepping) childrenHold(t Task, from Phase) bool {
 	s := st.s
-	merged := s.PullRequest.State == PullRequestMerged && !s.PullRequest.MergedIntoIssueBase
-	return len(s.OpenChildren) > 0 && openChildHolds(from) && openChildHolds(t.Line[t.At-1].Phase) && !merged &&
-		s.ChildrenWait.Start == "" && len(s.Tasks) <= 1
+	return len(s.OpenChildren) > 0 && childwait.StartPhase(string(from)) &&
+		childwait.HoldsStart(s.ExplicitPlan, mergedToMain(s.PullRequest), s.ChildrenWait.Start != "", string(t.Line[t.At-1].Phase))
 }
 
-func openChildHolds(p Phase) bool {
-	switch p {
-	case Planning, Implementing, Testing, Reviewing, StepPhase, Accepting:
-		return true
-	}
-	return false
-}
-
-// awaitChildren holds t's start at its place on the issue's wait on its open children. The moment
-// of the wait outlives it: every run started before it ran up to a phase the wait stopped, and the
-// return starts that work again on an entry of its own, so no such run reports its phase. The owner
-// is told the wait in place of the step's end (ended), since no phase starts. The wait's reason
-// names what the held start was for (heldCause). The await_children effect carries the move's own
-// reason (Owe.Reason), which the held task names, and that cause (Notice.Why), which names the
-// record's wait, as main's engine did for its own held move (holdForChildren).
-func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
+// awaitChildren saves a start instead of entering its phase.
+// A nonterminal return can repeat a prior step, so older runs cannot report across that wait.
+// The wait's reason names what the held start was for (heldCause). The await_children effect
+// carries the move's own reason (Owe.Reason), which the held task names, and that cause
+// (Notice.Why), which names the record's wait, as main's engine did for its own held move
+// (holdForChildren), with the children the wait is on (open).
+func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handoff, reason string, ended Notice, open []OpenChild) {
 	s := st.s
 	step := t.Line[t.At-1]
 	from := ended.Phase
 	cause := heldCause(from, ended.Role, movedBack, ended.Why)
 	var children []string
-	for _, child := range s.OpenChildren {
+	for _, child := range open {
 		if !slices.Contains(children, child.Key) {
 			children = append(children, child.Key)
 		}
 	}
 	t.State = TaskAwaitingChildren
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	st.s.ChildrenWait = ChildrenWait{Owner: t.ID, Start: step.Phase, Reason: childrenWaitReason(s.Issue, cause, s.OpenChildren),
+	st.s.ChildrenWait = ChildrenWait{Owner: t.ID, Start: step.Phase, Reason: childrenWaitReason(s.Issue, cause, open),
 		Since: st.at, Children: children}
-	st.s.ChildrenWaitedAt = st.at
-	if slices.ContainsFunc(st.s.Runs, func(run Run) bool { return !run.BeforeWait }) {
-		st.s.Runs = slices.Clone(st.s.Runs)
-		for i := range st.s.Runs {
-			st.s.Runs[i].BeforeWait = true
+	if !childwait.TerminalPhase(string(step.Phase)) {
+		st.s.ChildrenWaitedAt = st.at
+		if slices.ContainsFunc(st.s.Runs, func(run Run) bool { return !run.BeforeWait }) {
+			st.s.Runs = slices.Clone(st.s.Runs)
+			for i := range st.s.Runs {
+				st.s.Runs[i].BeforeWait = true
+			}
 		}
 	}
 	st.emit(Effect{Kind: EffectAwaitChildren, Owe: Owe{Claim: claimOf(st.s, t, t.At), Role: step.Role, Task: t.ID, Place: t.At,
-		Phase: step.Phase, MovedBack: movedBack, Report: carried, Reason: reason}, Notice: Notice{Why: cause}})
+		Phase: step.Phase, MovedBack: movedBack, Report: carried, Reason: reason}, Notice: Notice{Why: cause}, Children: open})
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeAwaitingChildren, Task: t.ID, Place: t.At,
 		Role: Architect, Phase: from, Summary: carried.Summary, Verdict: carried.Verdict,
-		Why: awaitingChildrenWords(s.Issue, t, cause, s.OpenChildren)}})
+		Why: awaitingChildrenWords(s.Issue, t, cause, open)}})
+}
+
+func completionChildren(s State) []OpenChild {
+	if len(s.Beneath) == 0 {
+		return s.OpenChildren
+	}
+	open := slices.Clone(s.OpenChildren)
+	for _, key := range s.Beneath {
+		if !slices.ContainsFunc(open, func(child OpenChild) bool { return child.Key == key }) {
+			open = append(open, OpenChild{Key: key})
+		}
+	}
+	return open
 }
 
 // childrenReturnPlace is the place the return out of the wait takes the start held at t's place

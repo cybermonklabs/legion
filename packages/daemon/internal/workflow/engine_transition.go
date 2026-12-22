@@ -251,7 +251,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// it — an issue beneath it whose work has still to happen (record.WorkBeneath), a root that
 	// rests on its approval still in the workflow, an open Dispatch child of it — Legion holds it
 	// before its retro, and its merge on that line, instead (retroHeld, holdBeforeRetro).
-	held, err := e.retroHeld(ctx, tx, issue, w, row.To)
+	held, err := e.retroHeld(ctx, tx, s, row.To, pr)
 	if err != nil {
 		return err
 	}

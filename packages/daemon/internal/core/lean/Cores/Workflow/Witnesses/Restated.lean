@@ -28,13 +28,14 @@ def holdState : State := { (default : State) with
 
 def holdStepping : Stepping := { s := holdState, effects := [], «at» := 0 }
 
-/-- The retro hold's reset applies only when no hold applies: a hold that still applies keeps its told
-record, withdraws nothing, and only tells. -/
+/-- A new terminal wait keeps the told record and existing obligations, and saves the start
+after telling the ended phase. -/
 theorem live_hold_keeps_record_and_obligations :
     let out := holdsStart holdStepping holdTask false default { (default : Notice) with kind := "phase-finished" }
     out.1 = true ∧
     (out.2.s.tasks.getD 0 default).retroHeldTold = ["SIGNOFF_CHILD_OPEN"] ∧
-    out.2.s.owed = holdState.owed ∧ out.2.effects.map (·.kind) = [EffectNotice] := by
+    out.2.s.owed = holdState.owed ∧ (out.2.s.tasks.getD 0 default).state = TaskAwaitingChildren ∧
+    out.2.effects.map (·.kind) = [EffectNotice, EffectAwaitChildren, EffectNotice] := by
   decide +kernel
 
 /-! ## A held attesting pass ends its reporting run's step -/
@@ -167,8 +168,8 @@ owner is told: nothing is owed. -/
 theorem busy_retro_start_holds_for_open_child :
     let next := step (busyRetroFreed [{ (default : OpenChild) with key := "L-9", status := "todo" }]) agentFree
     next.2.any (fun e => e.kind == EffectOweTask && e.owe.task == "a") = false ∧
-    next.2.any (fun e => e.kind == EffectNotice && e.notice.kind == NoticeRetroHeld) = true ∧
-    (next.1.tasks.getD 0 default).state = TaskHeldForChildren := by
+    next.2.any (fun e => e.kind == EffectNotice && e.notice.kind == NoticeAwaitingChildren) = true ∧
+    (next.1.tasks.getD 0 default).state = TaskAwaitingChildren ∧ next.1.childrenWait.start = Retro := by
   decide +kernel
 
 /-- info: 'Workflow.Witnesses.live_hold_keeps_record_and_obligations' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -245,7 +245,15 @@ def returnRefusal (issue : String) (t : Task) (site : Int64) (reported : Phase) 
 def ranUnreported (row : Row) (entry : Run) (claim : String) : Bool :=
   claim != "" && row.completed == 0 && entry.given && !entry.beforeWait
 
+def terminalChildPhase (p : Phase) : Bool := p == Retro || p == Merging
+
+def terminalChildWait (s : State) (t : Task) : Bool :=
+  t.state == TaskAwaitingChildren && s.childrenWait.owner == t.id && terminalChildPhase s.childrenWait.start
+
 def leftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Bool := Id.run do
+  if terminalChildWait s t then
+    return r.role == Reviewer && entry.place == stepCount t && entry.place + 1 == t.«at» &&
+      ranUnreported row entry r.claim
   let «at» := stoodAt t
   if r.role == Merger && «at» == Verifying && s.mergerOwed then
     return ranUnreported row entry r.claim

@@ -90,6 +90,7 @@ type State struct {
 	OwnArchitect     string
 	ChildrenWait     ChildrenWait
 	ChildrenWaitedAt core.Time
+	ExplicitPlan     bool
 	OpenChildren     []OpenChild
 	Beneath          []string
 	Resting          []RestingRoot
@@ -193,13 +194,11 @@ type Task struct {
 	PullMergeForward        MergeForward
 	PullMergedIntoIssueBase bool
 
-	AgentHeldByChildren bool
 	// RetroHeldMovedBack says the task, held for its children before its retro, was held by a move
 	// back out of merging: the hold sets it from its move's movedBack (holdsStart), each later tell
 	// of the same hold reads it (retroHeldWords), and the release clears it. The engine keeps it as
 	// its mark retro-held-moved-back of the run (workflow/retro_hold.go:100-124).
 	RetroHeldMovedBack bool
-
 	// PassedHeadOnMain says whether t's last passed head is an ancestor of the head of the issue's
 	// base branch: a person merged its work to main outside Legion's merge. The loader reads it
 	// with each task, and onMain is it or the task's own pull request's merge.
@@ -297,15 +296,12 @@ type Owed struct {
 	Entry  int64
 }
 
-// AgentOccupant is a running step's two agent identities, and the place on its task's line it runs
-// at. The record also lists held steps; ChildrenHeld marks the distinct children-wait case that
-// does not reserve an agent.
+// AgentOccupant identifies a step that reserves an agent.
 type AgentOccupant struct {
-	Task         string
-	Place        int64
-	Agent        string
-	ClaimAgent   string
-	ChildrenHeld bool
+	Task       string
+	Place      int64
+	Agent      string
+	ClaimAgent string
 }
 
 // AgentWaiter is a wait for an agent the core owns (Episode above 0, its start obligation's): the
@@ -313,17 +309,16 @@ type AgentOccupant struct {
 // obligation together, though the step still reads one as a wait it does not own. The slice is
 // sorted by Since and then Task. Start is kept until it ends.
 type AgentWaiter struct {
-	Generation   int64
-	Task         string
-	Place        int64
-	Role         string
-	Claim        string
-	Agent        string
-	ClaimAgent   string
-	Since        core.Time
-	Episode      core.EffectID
-	ChildrenHeld bool
-	Start        Owe
+	Generation int64
+	Task       string
+	Place      int64
+	Role       string
+	Claim      string
+	Agent      string
+	ClaimAgent string
+	Since      core.Time
+	Episode    core.EffectID
+	Start      Owe
 }
 
 // AgentWaitIdentity stays on the retained await_agent effect after the task's wait row is cleared.
@@ -626,7 +621,8 @@ type Effect struct {
 	Join      Join
 	AgentWait AgentWaitIdentity
 
-	Message Message
+	Message  Message
+	Children []OpenChild `json:",omitempty"`
 }
 
 // The results a move ends a run with, and the end of a run no move named.

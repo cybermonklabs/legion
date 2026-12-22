@@ -275,8 +275,9 @@ theorem opensSince_takeMerge {issue owner : String} {pre : List Effect} (st : St
   opens_since
 
 theorem opensSince_awaitChildren {issue owner : String} {pre : List Effect} (st : Stepping) (ti : Nat) (t : Task)
-    (mb : Bool) (c : Handoff) (ended : Notice) {reason : String} (h : OpensSince issue owner pre st) :
-    OpensSince issue owner pre (awaitChildren st ti t mb c ended reason) := by
+    (mb : Bool) (c : Handoff) (ended : Notice) {reason : String} {kids : List OpenChild}
+    (h : OpensSince issue owner pre st) :
+    OpensSince issue owner pre (awaitChildren st ti t mb c ended reason kids) := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   opens_since
@@ -291,13 +292,17 @@ theorem opensSince_holdRetro {issue owner : String} {pre : List Effect} (st : St
 theorem opensSince_holdsStart {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (mb : Bool)
     (c : Handoff) (ended : Notice) {reason : String} (h : OpensSince issue owner pre st) :
     OpensSince issue owner pre (holdsStart st t mb c ended reason).2 := by
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  repeat' split
-  all_goals first
-    | exact h
-    | exact opensSince_holdRetro _ _ _ _ _ h
-    | exact opensSince_awaitChildren _ _ _ _ _ _ h
+  cases hr : (retroHoldOf st.s t).2
+  · cases hc : childrenHold st t ended.phase
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      split <;> exact h
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      exact opensSince_awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c ended h
+  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
+    split
+    · exact opensSince_holdRetro st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } _ ended h
+    · exact opensSince_awaitChildren (tellEnded st ended) (taskIndex st.s.tasks t.id).1 t mb c ended
+        (opensSince_tellEnded st ended h)
 
 theorem opensSince_enterReady {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep)
     (claim : String) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool)
@@ -365,7 +370,6 @@ theorem enteredAs_put (st : Stepping) (k : Nat) (u t : Task) (c : Handoff) (reas
       ChildrenHold st.s t ended.phase := by
     unfold ChildrenHold
     rw [hs]
-    simp [putTask]
   have hB : Busy { st.s with tasks := putTask st.s.tasks k u } u ↔ Busy st.s t := by
     rw [EnterExact.busy_put st.s k u hX]
     unfold Busy

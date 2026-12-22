@@ -44,10 +44,10 @@ theorem grows_holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
   · exact (grows_putTask _ _ _).trans (grows_tellEnded _ _)
 
 theorem grows_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
-    {reason : String} : Grows st (awaitChildren st ti t mb c n reason) := by
+    {reason : String} {kids : List OpenChild} : Grows st (awaitChildren st ti t mb c n reason kids) := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure]
-  split
+  repeat' split
   all_goals exact ((grows_of_eq rfl rfl).trans (grows_emit _ _)).trans (grows_emit _ _)
 
 theorem grows_rememberHeldRetroAgent (st : Stepping) (task : String) :
@@ -61,14 +61,18 @@ theorem grows_rememberHeldRetroAgent (st : Stepping) (task : String) :
 
 theorem grows_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String} :
     Grows st (holdsStart st t mb c n reason).2 := by
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals first
-    | exact Grows.refl _
-    | exact grows_putTask _ _ _
-    | exact grows_holdRetro _ _ _ _ _
-    | exact grows_awaitChildren _ _ _ _ _ _
+  cases hr : (retroHoldOf st.s t).2
+  · cases hc : childrenHold st t n.phase
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure]
+      split
+      · exact grows_putTask _ _ _
+      · exact Grows.refl _
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure]
+      exact grows_awaitChildren _ _ _ _ _ _
+  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
+    split
+    · exact grows_holdRetro _ _ _ _ _
+    · exact (grows_tellEnded _ _).trans (grows_awaitChildren _ _ _ _ _ _)
 
 theorem grows_enterRest (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
     (fresh : Bool := false) : Grows st (enterRest st t mb c reason n fresh) := by
@@ -147,7 +151,7 @@ theorem enter_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P 
   have hc := (invAt_iff.mp hI).1
   have hN := hc.contract.nodup
   have hti : taskIndex st.s.tasks t.id = (i, true) := by rw [← ht]; exact C5Frames.taskIndex_nodup hN hi
-  obtain ⟨-, hbn, hrs, hoc, -, -⟩ := hc.noHolds
+  obtain ⟨-, hbn, hrs, hoc, -⟩ := hc.noHolds
   have hF : Keeps P (clearSignOff (forgetRunningAgent st t.id) t) :=
     (forgetRunningAgent_keeps (Or.inr hI) t.id).fr (fr_clearSignOff _ t)
   have hFt : (clearSignOff (forgetRunningAgent st t.id) t).s.tasks = st.s.tasks := by
@@ -303,7 +307,7 @@ theorem waitAttestation_keepsQ {P Q : List (String × Int64)} {st : Stepping} (h
     refine putTask_keeps h2 (by rw [hmt]; exact hi) _ (by rw [hmt, hT]) (by rw [hmt, hT]) (by rw [hmt, hT]) ?_ ?_ ?_
       ?_ ?_
     · intro _
-      refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hrun]; decide)
+      refine ⟨?_, ?_, ?_⟩ <;> (dsimp only; rw [hrun]; decide)
     · intro hs
       dsimp only at hs
       rw [hrun] at hs
@@ -465,7 +469,7 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
   cases hheld : (passAttested st ti).1
   · have hpa := (passAttested_keeps h hi hT).1
     obtain ⟨hlen, hfs⟩ := passAttested_task st ti hi hT
-    obtain ⟨hw', hid', hl', -, hat', hst', -, -⟩ := hfs hheld
+    obtain ⟨hw', hid', hl', -, hat', hst', -⟩ := hfs hheld
     rw [moveOn_through hheld]
     dsimp only
     generalize (passAttested st ti).2 = B at hpa hlen hw' hid' hl' hat' hst' ⊢
@@ -511,7 +515,7 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
       refine putTask_keeps (forgetRunningAgent_keeps (Or.inr hIB) T'.id) (by rw [hFt]; exact hiL) _
         (by rw [hgetF]) (by rw [hgetF]) (by rw [hgetF]) ?_ ?_ ?_ ?_ ?_
       · intro _
-        refine ⟨?_, ?_, ?_, (hcB.noHolds.2.2.2.2.1 T' hT'mL).2.2.2⟩ <;> dsimp only <;>
+        refine ⟨?_, ?_, ?_⟩ <;> dsimp only <;>
           rcases doneState_cases B.s T' with ⟨hd, -⟩ | hd <;> rw [hd] <;> decide
       · exact fun _ => ⟨hend, hlen0⟩
       · intro _ o ho hid
@@ -547,8 +551,8 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
           (T.id, T.«at») :: P) { L with s.tasks := putTask L.s.tasks ti { T' with «at» := T'.«at» + 1 } } := by
         refine putTask_keeps hL hiL _ (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_ ?_
           (Or.inl ⟨List.mem_cons_self, by dsimp only; rw [hw']; decide⟩)
-        · intro hIB
-          refine ⟨?_, ?_, ?_, ((invAt_iff.mp hIB).1.noHolds.2.2.2.2.1 T' hT'mL).2.2.2⟩ <;>
+        · intro _
+          refine ⟨?_, ?_, ?_⟩ <;>
             (dsimp only; rw [hst', hrunT.1]; decide)
         · exact always_of_ne (by dsimp only; rw [hst', hrunT.1]; decide)
         · intro _ _ _ _
@@ -689,16 +693,16 @@ theorem setAgentWaitFailure_keeps {P : List (String × Int64)} {st : Stepping} (
   have hwm : w ∈ st.s.agentWaiters := hjw ▸ List.getElem_mem hjl
   refine core_waiters hc (by same_rfl) (fun y hy => ?_) ?_
   · rcases List.mem_or_eq_of_mem_set hy with hy | rfl
-    · exact ⟨hc.contract.episodes y hy, hc.noHolds.2.2.2.2.2 y hy, hc.contract.noMergeWaits y hy⟩
-    · exact ⟨hc.contract.episodes w hwm, hc.noHolds.2.2.2.2.2 w hwm, hc.contract.noMergeWaits w hwm⟩
+    · exact ⟨hc.contract.episodes y hy, hc.contract.noMergeWaits y hy⟩
+    · exact ⟨hc.contract.episodes w hwm, hc.contract.noMergeWaits w hwm⟩
   · intro t _ _ _ ⟨y, hy, hY⟩
     obtain ⟨k, hk, rfl⟩ := List.mem_iff_getElem.mp hy
     by_cases hkj : k = j
     · subst hkj
       refine ⟨{ w with start.failed := f }, List.mem_iff_getElem?.mpr ⟨k, List.getElem?_set_self hk⟩, ?_⟩
       rw [hjw] at hY
-      obtain ⟨h1, h2, h3, h4, h5, h6⟩ := hY
-      exact ⟨h1, h2, h3, h4, by rw [invalidAgentWait_failed]; exact h5, h6⟩
+      obtain ⟨h1, h2, h3, h4, h5⟩ := hY
+      exact ⟨h1, h2, h3, h4, by rw [invalidAgentWait_failed]; exact h5⟩
     · refine ⟨_, List.mem_iff_getElem?.mpr ⟨k, ?_⟩, hY⟩
       rw [List.getElem?_set_ne (Ne.symm hkj)]
       exact List.getElem?_eq_getElem hk
@@ -761,7 +765,6 @@ theorem inputTail_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
     (why : FailedInput) (carried : Handoff) {k : Nat} (hkk : (taskIndex st.s.tasks id).1 = k)
     (hk : k < st.s.tasks.length) (hid : input.id = (st.s.tasks.getD k default).id)
     (hl : input.line = (st.s.tasks.getD k default).line) (hn : input.needs = (st.s.tasks.getD k default).needs)
-    (hheld : input.agentHeldByChildren = (st.s.tasks.getD k default).agentHeldByChildren)
     (hrun : input.state = TaskRunning) (hw : input.wait = "") (hstep : (stepAt input input.«at»).2 = true)
     (hPQ : ∀ x ∈ P, x.1 ≠ input.id → x ∈ Q) : Keeps Q (Rows.inputTail st id input why carried) := by
   rw [inputTail_loop, hkk]
@@ -770,10 +773,8 @@ theorem inputTail_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
     refine putTask_keeps h hk input hid hl hn ?_ (always_of_ne (by rw [hrun]; decide))
       (fun _ _ _ _ => Or.inl ⟨⟨hrun, hw⟩, hstep⟩) (fun x hx _ => List.mem_cons_of_mem _ hx)
       (Or.inl ⟨List.mem_cons_self, by rw [hw]; decide⟩)
-    intro hI
-    refine ⟨by rw [hrun]; decide, by rw [hrun]; decide, by rw [hrun]; decide, ?_⟩
-    rw [hheld]
-    exact ((invAt_iff.mp hI).1.noHolds.2.2.2.2.1 _ (getD_mem hk)).2.2.2
+    intro _
+    exact ⟨by rw [hrun]; decide, by rw [hrun]; decide, by rw [hrun]; decide⟩
   refine enter_keeps hK1 (by simpa [putTask] using hk) (getD_putTask_self hk input) hrun hw hstep
     List.mem_cons_self ?_ true carried "" default
   intro x hx hne
@@ -814,7 +815,7 @@ theorem returnInput_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Ke
   have hLt : (leftFrom st (st.s.tasks.getD k default) place).s.tasks = st.s.tasks := by
     rw [leftFrom_leavesFor]; exact LeavesFor_tasks _ _ _
   refine inputTail_keeps (k := k) hLK id _ why carried (by rw [hLt]; exact hk) (by rw [hLt]; exact hi)
-    (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) rfl rfl hplace
+    (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) rfl rfl hplace
     fun x hx hne => ?_
   rcases List.mem_cons.mp hx with rfl | hx
   · exact absurd rfl hne
@@ -1038,7 +1039,7 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
       refine putTask_keeps hLv hiL _ (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_
         (fun x hx _ => List.mem_cons_of_mem _ hx) (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
       · intro _
-        refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hT.1]; decide)
+        refine ⟨?_, ?_, ?_⟩ <;> (dsimp only; rw [hT.1]; decide)
       · exact always_of_ne (by dsimp only; rw [hT.1]; decide)
       · intro _ _ _ _
         exact Or.inl ⟨⟨hT.1, rfl⟩, htarget⟩

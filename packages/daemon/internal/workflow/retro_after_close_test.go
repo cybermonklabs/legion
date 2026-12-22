@@ -952,17 +952,16 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.person(t, "LEGION-209", "done")
 			assertRetroOwed(t, r.pool, "LEGION-209", 3, mark)
 		}},
-		row{"c8 a parent held before its retro for its children, a person's done", func(t *testing.T) {
+		row{"c8 a parent waiting before merge and retro for its child, a person's done", func(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Admitted)
 			seedStepsPlan(t, r.pool, "LEGION-208", 1, "implementer", "reviewer")
-			r.member(t, heldParentChild, "LEGION-208", phase.Implementing, 43)
+			useDefaultPlanSource(t, r.pool, "LEGION-208", 1)
 			move(t, r.pool, r.engine, "LEGION-208", TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+			r.member(t, heldParentChild, "LEGION-208", phase.Implementing, 43)
 			approveReview(t, r.pool, r.engine)
-			if held := issueRecord(t, r.pool, "LEGION-208"); !record.HeldForChildren(*held) {
-				t.Fatalf("the parent = %+v, want it held before its retro for its children", held)
-			}
+			assertTerminalChildrenWait(t, r.pool, r.engine, "LEGION-208", phase.Merging, record.TaskPlace{Kind: record.PlaceMerge}, heldParentChild)
 			mark := lastOutboxID(t, r.pool)
 			r.person(t, "LEGION-208", "done")
 			assertRetroOwed(t, r.pool, "LEGION-208", 1, mark)

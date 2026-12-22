@@ -116,7 +116,8 @@ theorem entry_keeps {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
         obtain ⟨j6, j7⟩ := hr
         exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait) (fun ho => by rw [hout ho]; exact hw _ hwait)
     · rw [hout (h2 hh hc)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
-  · rw [hout (h1 hh)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
+  · rw [hout (h1 hh)]
+    split <;> exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
 
 /-- An entry writes no task but the entered one. -/
 theorem entry_others {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
@@ -144,7 +145,8 @@ theorem entry_others {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hando
         obtain ⟨j6, j7⟩ := hr
         exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _) (fun ho => by rw [hout ho]; exact hw _)
     · rw [hout (h2 hh hc)]; exact hw _
-  · rw [hout (h1 hh)]; exact hw _
+  · rw [hout (h1 hh)]
+    split <;> exact hw _
 
 theorem passRecorded_pass (st : Stepping) (j : Nat) :
     (SettleFrame.passRecorded st j).1.pass = (st.s.tasks.getD j default).pass := by
@@ -431,7 +433,7 @@ theorem entry_owedAt_other {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c :
         exact by_bool j6 j7 (fun ho => filt [] (by simp) ho (List.append_nil _).symm)
           (fun ho => filt _ (fun o ho' => by rw [List.mem_singleton.1 ho']) ho rfl)
     · exact same (h2 hh hc) rfl
-  · exact same (h1 hh) rfl
+  · exact same (h1 hh) (by split <;> rfl)
 
 /-- An entry at a step that is no hold point, no acceptance and no merge leaves the entered task with its id, line and
 place, in its state or waiting for its children, and its start owed there (the ready case, `OwedAt`) or held, waiting

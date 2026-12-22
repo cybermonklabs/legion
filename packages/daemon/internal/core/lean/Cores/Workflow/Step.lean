@@ -40,7 +40,7 @@ def startIdentity (s : State) (t : Task) (step : LineStep) (claim : String) : Ag
 def agentRunning (s : State) (except : String) (identity : AgentIdentity) : Bool := Id.run do
   if s.runningAgentsKnown then
     for running in s.runningAgents do
-      if running.task != except && !running.childrenHeld &&
+      if running.task != except &&
           agentsMatch identity { planned := running.agent, claim := running.claimAgent } then
         return true
     return false
@@ -54,7 +54,7 @@ def agentRunning (s : State) (except : String) (identity : AgentIdentity) : Bool
       step := next.1
       ok := next.2
     if !ok || task.id == except || (task.state != TaskRunning && task.state != TaskHeld &&
-        task.state != TaskHeldForChildren) || task.wait != "" || task.agentHeldByChildren ||
+        task.state != TaskHeldForChildren) || task.wait != "" ||
         step.owner || step.phase == Merging then
       continue
     if agentsMatch identity (agentOfStep step (claimOf s task place)) then
@@ -69,7 +69,7 @@ def rememberRunningAgent (st : Stepping) (t : Task) (step : LineStep) (claim : S
   else
     let a := startIdentity st.s t step claim
     let occupant : AgentOccupant :=
-      { task := t.id, place := t.«at», agent := a.planned, claimAgent := a.claim, childrenHeld := false }
+      { task := t.id, place := t.«at», agent := a.planned, claimAgent := a.claim }
     { st with s.runningAgents := put st.s.runningAgents occupant fun a b => compare a.task b.task }
 
 def rememberHeldRetroAgent (st : Stepping) (task : String) : Stepping := Id.run do
@@ -137,7 +137,7 @@ def waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since 
   st := next
   let w : AgentWaiter := { generation := identity.generation, task := t.id, place := t.«at», role := step.role,
                            claim, agent := identity.agent, claimAgent := identity.claimAgent,
-                           since := identity.since, episode := id, childrenHeld := false, start := o }
+                           since := identity.since, episode := id, start := o }
   st := { st with s.agentWaiters := put st.s.agentWaiters w fun a b =>
     (compare a.since b.since).then <| (compare a.task b.task).then (compare a.episode b.episode) }
   let (ti, _) := taskIndex st.s.tasks t.id
@@ -161,17 +161,16 @@ as the record holds them. -/
 def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
   let w := s.agentWaiters.getD index default
   let (ti, ok) := taskIndex s.tasks w.task
-  if !ok || (s.tasks.getD ti default).state != TaskRunning || w.childrenHeld ||
-      (s.tasks.getD ti default).agentHeldByChildren then return false
+  if !ok || (s.tasks.getD ti default).state != TaskRunning then return false
   let t := s.tasks.getD ti default
   let (step, found) := stepAt t w.place
   let identity : AgentIdentity :=
     if found then startIdentity s t step w.claim else { planned := w.agent, claim := w.claimAgent }
   if agentRunning s w.task identity then return false
   for earlier in s.agentWaiters.take index do
-    if earlier.generation != s.generation || earlier.childrenHeld || invalidAgentWait s earlier != "" then continue
+    if earlier.generation != s.generation || invalidAgentWait s earlier != "" then continue
     let (ti, ok) := taskIndex s.tasks earlier.task
-    if ok && (s.tasks.getD ti default).state == TaskRunning && !(s.tasks.getD ti default).agentHeldByChildren &&
+    if ok && (s.tasks.getD ti default).state == TaskRunning &&
         agentsMatch identity { planned := earlier.agent, claim := earlier.claimAgent } then return false
   return true
 
@@ -189,13 +188,13 @@ def agentBusyUnder (s : State) (t : Task) (step : LineStep) (claim : String) (id
   if agentRunning s t.id identity then return true
   if s.runningAgentsKnown then
     for w in s.agentWaiters do
-      if w.task != t.id && w.generation == s.generation && !w.childrenHeld &&
+      if w.task != t.id && w.generation == s.generation && s.childrenWait.owner != w.task &&
           invalidAgentWait s w == "" && agentsMatch identity { planned := w.agent, claim := w.claimAgent } then
         return true
     return false
   for u in s.tasks do
     let (other, ok) := stepAt u u.«at»
-    if u.id != t.id && ok && u.state == TaskRunning && u.wait == WaitAgent && !u.agentHeldByChildren &&
+    if u.id != t.id && ok && u.state == TaskRunning && u.wait == WaitAgent &&
         agentsMatch identity (agentOfStep other (claimOf s u u.«at»)) then return true
   return false
 
@@ -835,10 +834,6 @@ def endHold (st : Stepping) (ti : Nat) (reason : String) (worked : StepRecord) :
   st := enter st t true default reason default
   return (emit st { (default : Effect) with
     kind := EffectEndStep, step := { worked with result := ResultFailed, returnedTo := t.«at» } }).2
-
-/-- The pull request `pr` merged to main: merged, and not into another issue's branch. -/
-def mergedToMain (pr : PullRequest) : Bool :=
-  pr.state == PullRequestMerged && !pr.mergedIntoIssueBase
 
 /-- The head that holds the work of `t`, a task whose work is on main, at its own pull request's event `pr`: the merged
 head where `pr` merged to main, else the head of its own pull request where that merged to main, else its passed head,
@@ -1795,7 +1790,7 @@ def joinCarried (st : Stepping) : Stepping := Id.run do
   for ti in [0:st.s.tasks.length] do
     let t := st.s.tasks.getD ti default
     let (step, ok) := stepAt t t.«at»
-    if !ok || t.state != TaskRunning || t.wait != WaitJoin || !t.joinUnqueued || t.agentHeldByChildren then
+    if !ok || t.state != TaskRunning || t.wait != WaitJoin || !t.joinUnqueued then
       continue
     let t := { t with joinUnqueued := false }
     st := { st with s.tasks := putTask st.s.tasks ti t }
@@ -1935,7 +1930,7 @@ def signOffJudged (s : State) (task : String) : String × String × Nat :=
         ("SIGNOFF_JOIN_WAITING", signOffJoinWaitingWords (s.tasks.getD ti default).id s.issue, ti)
       else if (acceptanceHoldOf s).2.2 then
         ((acceptanceHoldOf s).1,
-          signOffHoldWords (acceptanceHoldOf s).1 s.issue (acceptanceHoldOf s).2.1 (heldAcceptanceBack (s.tasks.getD ti default)),
+          signOffHoldWords (acceptanceHoldOf s).1 s.issue (acceptanceHoldOf s).2.1,
           ti)
       else ("", "", ti)
 

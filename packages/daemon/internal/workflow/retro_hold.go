@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/childwait"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -33,12 +34,13 @@ import (
 // (record.SlotRule.KeepsSlotAt, which reads such a parent at its retro on either line), leaving
 // that slot free for a child. An issue with no plan rows walks today's line
 // (todaysWalk), whose last step is the owner's sign-off, so it is never held so.
-func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, to phase.Phase) (acceptanceHold, error) {
+func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, s TaskScope, to phase.Phase, pr *record.PullRequest) (acceptanceHold, error) {
+	w := s.walk
 	steps := w.steps()
 	if to != w.afterSteps() || len(steps) == 0 || steps[len(steps)-1] == phase.Accepting {
 		return acceptanceHold{}, nil
 	}
-	return e.acceptanceHeld(ctx, tx, issue)
+	return e.acceptanceHeld(ctx, tx, s.issue, s.plan.Explicit(), pr)
 }
 
 // retroHeldNotice tells the owner of parent that Legion holds it before its retro while held, the
@@ -147,7 +149,11 @@ type heldParentWait struct {
 // heldParentWaitOf decides why parent, whose task is held before its retro from the phase from,
 // still waits.
 func (e *Engine) heldParentWaitOf(ctx context.Context, tx pgx.Tx, parent record.Issue, from phase.Phase) (heldParentWait, error) {
-	held, err := e.acceptanceHeld(ctx, tx, parent)
+	stored, err := e.store.Plan(ctx, tx, parent.Key, parent.Generation)
+	if err != nil {
+		return heldParentWait{}, err
+	}
+	held, err := e.acceptanceHeld(ctx, tx, parent, stored.Explicit(), nil)
 	if err != nil || held.code != "" {
 		return heldParentWait{parent: parent, from: from, held: held}, err
 	}
@@ -239,7 +245,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 		return false, fmt.Errorf("start the held retro of %s: no task of its plan is held for the issues beneath it", parent.Key)
 	}
 	s := scopes[at]
-	held, err := e.acceptanceHeld(ctx, tx, parent)
+	held, err := e.acceptanceHeld(ctx, tx, parent, s.plan.Explicit(), nil)
 	if err != nil {
 		return false, err
 	}
@@ -307,8 +313,17 @@ func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks 
 		}
 		reports[len(reports)-1] = last
 	}
-	// A new start selects the task's current branch-own pull request once.
-	pull, err := e.startPull(ctx, tx, s, taskPull{})
+	from := phase.Held
+	var pull taskPull
+	var readmission *record.Readmission
+	if wait := parent.ChildrenWait; wait != nil && wait.Owner == s.taskID && childwait.TerminalPhase(string(wait.Start)) {
+		from = phase.AwaitingChildren
+		readmission = wait.Readmission
+		pull, err = e.savedPull(ctx, tx, s, wait.TaskPull)
+		s.issue.SetChildrenWait(nil)
+	} else {
+		pull, err = e.startPull(ctx, tx, s, taskPull{})
+	}
 	if err != nil {
 		return err
 	}
@@ -349,7 +364,7 @@ func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks 
 		started = "its merge and its retro start"
 	}
 	e.logOnCommit(ctx, "workflow: nothing holds a parent held before its retro any longer, and "+started, "issue", parent.Key, "tree", parent.Tree,
-		"task", w.Task, "act", "children_done", "from", phase.Held, "to", into, "status", parent.Status)
+		"task", w.Task, "act", "children_done", "from", from, "to", into, "status", parent.Status)
 	// The rest is the part of a move the release shares with the pass of the last step (startMove,
 	// as transition calls it), whose end of the waits on an accepted issue ends every wait of a step
 	// of another root on the parent as an ancestor: the parent now stands in its retro or its merge,
@@ -368,7 +383,7 @@ func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks 
 	// conflict. The start carries each report of the final step or join and the selected pull request.
 	return e.startMove(ctx, tx, s, pr, moveStart{into: into, role: w.endingRole(into), pull: pull, owedEffect: marks.owedEffect,
 		obligation: marks.obligation, obligationGeneration: marks.obligationGeneration,
-		start: record.WaitedStart{StartReport: moveReport(parent, last, reports, priorReportsOf(s.walk)), StepWaitFrom: phase.Held, AgentWaitEffect: agentWait,
-			AgentWaitSince: agentWaitSince},
+		start: record.WaitedStart{StartReport: moveReport(parent, last, reports, priorReportsOf(s.walk)), StepWaitFrom: from, AgentWaitEffect: agentWait,
+			AgentWaitSince: agentWaitSince, Readmission: readmission},
 		skipsMergeForward: !w.RetroBesideMerge})
 }

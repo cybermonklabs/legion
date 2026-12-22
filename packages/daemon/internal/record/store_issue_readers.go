@@ -299,6 +299,31 @@ func (s *Postgres) TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Is
 	return issues, nil
 }
 
+// TreeIssuesOf is TreeIssues for each of trees, by tree key, in one statement whatever the number
+// of trees. A tree with no recorded issue has no entry, and no trees reads nothing.
+func (s *Postgres) TreeIssuesOf(ctx context.Context, tx pgx.Tx, trees []string) (map[string][]Issue, error) {
+	if len(trees) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, string(treesIssuesSQL), trees)
+	if err != nil {
+		return nil, fmt.Errorf("list the issues of %d trees: %w", len(trees), err)
+	}
+	defer rows.Close()
+	byTree := make(map[string][]Issue)
+	for rows.Next() {
+		issue, err := scanIssue(ctx, rows)
+		if err != nil {
+			return nil, fmt.Errorf("list the issues of %d trees: %w", len(trees), err)
+		}
+		byTree[issue.Tree] = append(byTree[issue.Tree], *issue)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list the issues of %d trees: %w", len(trees), err)
+	}
+	return byTree, nil
+}
+
 // RepoNote is what the daemon last said on a Dispatch issue about its repository: the resolved
 // repository the issue showed then ("" for none) and the note posted, so an event that resolves the
 // same way posts nothing again.

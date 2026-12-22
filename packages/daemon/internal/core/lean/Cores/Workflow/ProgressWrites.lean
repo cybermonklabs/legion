@@ -669,7 +669,7 @@ theorem ledger_engineMove {P : List (String × Int64)} {s : State} {i : Nat} {t 
 keeps only a wait whose step its task's line still has (`staleWait_eq`, `WantsWait`). -/
 theorem heldStart_step {s : State} {t : Task} {i : Nat} (hN : (s.tasks.map (·.id)).Nodup) (ht : t ∈ s.tasks)
     (h : HeldStart s t i) : (stepAt t t.«at»).2 = true := by
-  obtain ⟨-, hid, hpl, hg, -, hv, -⟩ := h
+  obtain ⟨-, hid, hpl, hg, -, hv⟩ := h
   obtain ⟨k, hk, rfl⟩ := mem_getD ht
   have hidx : taskIndex s.tasks (s.agentWaiters.getD i default).task = (k, true) := by
     rw [hid]; exact C5Frames.taskIndex_nodup hN hk
@@ -690,7 +690,7 @@ theorem heldStart_step {s : State} {t : Task} {i : Nat} (hN : (s.tasks.map (·.i
 (`invalidAgentWait`, `WantsWait`). -/
 theorem heldStart_phase {s : State} {t : Task} {i : Nat} (hN : (s.tasks.map (·.id)).Nodup) (ht : t ∈ s.tasks)
     (hM : NoMergeWaits s) (h : HeldStart s t i) : phaseAt t ≠ Merging := by
-  obtain ⟨hi, hid, hpl, hg, hep, hv, -⟩ := h
+  obtain ⟨hi, hid, hpl, hg, hep, hv⟩ := h
   obtain ⟨k, hk, rfl⟩ := mem_getD ht
   have hidx : taskIndex s.tasks (s.agentWaiters.getD i default).task = (k, true) := by
     rw [hid]; exact C5Frames.taskIndex_nodup hN hk
@@ -855,7 +855,7 @@ theorem ledger_readmitFresh {E : List (String × Int64)} {s s' : State} (h : Rea
 
 /-- The first step's write of the plan leaves every task unstarted. -/
 theorem ledger_firstPlan {E : List (String × Int64)} {s s' : State} (h : FirstPlan s s') : Ledger E s' :=
-  ledger_unstarted fun u hu => (h.2.1 u hu).1
+  ledger_unstarted h.2.1
 
 /-- The run's row a first start writes leaves every task unstarted, its line the plan's or walking the retro beside the
 merge. -/
@@ -923,7 +923,7 @@ theorem mem_withTask {s : State} {i : Nat} {t : Task} (hi : i < s.tasks.length) 
 theorem not_noHolds_of_mem {s : State} {t : Task} (ht : t ∈ s.tasks)
     (h : t.state = TaskHeld ∨ t.state = TaskHeldForChildren ∨ t.state = TaskAwaitingChildren) : ¬ NoHolds s := by
   intro hn
-  obtain ⟨h1, h2, h3, -⟩ := hn.2.2.2.2.1 t ht
+  obtain ⟨h1, h2, h3⟩ := hn.2.2.2.2 t ht
   rcases h with h | h | h
   · exact h1 h
   · exact h2 h

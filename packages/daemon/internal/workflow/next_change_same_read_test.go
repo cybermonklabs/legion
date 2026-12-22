@@ -767,15 +767,15 @@ func sameReadLifecycle(t *testing.T) {
 				}
 				standAsRows(t, rig.pool, waitRoot)
 			case row.reason == record.HoldForChildren:
-				// As retroHeld holds a parent: a last step that is not acceptance, an open child holding
-				// it, and from merging only on the line of the retro beside the merge.
+				// A resting root keeps this hold in place during the read; otherwise reconciliation
+				// could release it before the test checks whether the late failure joins.
 				if row.from == phase.Merging {
 					seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 						return record.NewStore().MarkRunStarted(t.Context(), tx, waitRoot, changeGeneration, waitRoot, rig.now, true)
 					})
 				}
 				seedStepsPlan(t, rig.pool, waitRoot, changeGeneration, "implementer", "tester")
-				mirrorChild(t, rig.pool, waitChild, waitRoot, "todo", 1)
+				seedRootRestingOn(t, rig.pool, waitChild, issue)
 				issue.Hold = &record.Hold{From: row.from, Reason: row.reason}
 				seedAt(t, rig.pool, issue, row.at)
 				held := record.TaskPlace{Kind: record.PlaceRetro}

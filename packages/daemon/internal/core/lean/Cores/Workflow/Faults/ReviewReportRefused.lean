@@ -82,7 +82,8 @@ theorem entry_task_kept {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Ha
         obtain ⟨j6, j7⟩ := hr
         exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait) (fun ho => by rw [hout ho]; exact hw _ hwait)
     · rw [hout (h2 hh hc)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
-  · rw [hout (h1 hh)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
+  · rw [hout (h1 hh)]
+    split <;> exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
 
 /-- A task whose line has no owner's acceptance stands at no acceptance, at any place. -/
 theorem stepAt_not_accepting {X : Task} (h : ∀ x ∈ X.line, x.phase ≠ Accepting) (p : Int64) :

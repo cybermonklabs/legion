@@ -317,8 +317,8 @@ theorem holdRetro_tasks (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
   · exact ⟨{ t with state := TaskHeldForChildren }, rfl, by tasks_kept⟩
 
 theorem awaitChildren_tasks (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
-    {reason : String} :
-    ∃ u, key u = key t ∧ (awaitChildren st ti t mb c ended reason).s.tasks = putTask st.s.tasks ti u := by
+    {reason : String} («open» : List OpenChild := st.s.openChildren) :
+    ∃ u, key u = key t ∧ (awaitChildren st ti t mb c ended reason «open»).s.tasks = putTask st.s.tasks ti u := by
   refine ⟨{ t with state := TaskAwaitingChildren }, rfl, ?_⟩
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
@@ -331,9 +331,15 @@ theorem holdsStart_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (e
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   split
-  · obtain ⟨u, hu, h⟩ := holdRetro_tasks st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } _ ended
-    rw [h]
-    exact Frame.put (hu.trans hk)
+  · split
+    · obtain ⟨u, hu, h⟩ :=
+        holdRetro_tasks st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } _ ended
+      rw [h]
+      exact Frame.put (hu.trans hk)
+    · obtain ⟨u, hu, h⟩ := awaitChildren_tasks (tellEnded st ended) (taskIndex st.s.tasks t.id).1 t mb c ended
+        (reason := reason) (completionChildren st.s)
+      rw [h, tellEnded_tasks]
+      exact Frame.put (hu.trans hk)
   · split
     · obtain ⟨u, hu, h⟩ := awaitChildren_tasks st (taskIndex st.s.tasks t.id).1 t mb c ended (reason := reason)
       rw [h]

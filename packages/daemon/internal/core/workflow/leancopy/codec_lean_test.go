@@ -81,7 +81,7 @@ func (g *codecGen) state() workflow.State {
 		Rows: codecList(g, (*codecGen).row), Applied: codecList(g, (*codecGen).applied),
 		Owed: codecList(g, (*codecGen).owed), LastEffect: core.EffectID(g.num()),
 		PlanRoles: codecList(g, (*codecGen).text), OutOfWorkflow: g.flag(), OwnArchitect: g.text(),
-		ChildrenWait: g.childrenWait(), ChildrenWaitedAt: core.Time(g.num()),
+		ChildrenWait: g.childrenWait(), ChildrenWaitedAt: core.Time(g.num()), ExplicitPlan: g.flag(),
 		OpenChildren: codecList(g, (*codecGen).openChild), Beneath: codecList(g, (*codecGen).text),
 		Resting: codecList(g, (*codecGen).restingRoot),
 		Linked:  codecList(g, (*codecGen).pullRequest), CloseHeld: g.flag(),
@@ -173,7 +173,7 @@ func (g *codecGen) task() workflow.Task {
 		RetroHeldTold: codecList(g, (*codecGen).text), Needs: codecList(g, (*codecGen).text),
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
-		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
+		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(),
 		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input),
 		ReadComparedKnown: g.flag()}
 }
@@ -215,13 +215,13 @@ func (g *codecGen) owed() workflow.Owed {
 }
 
 func (g *codecGen) agentOccupant() workflow.AgentOccupant {
-	return workflow.AgentOccupant{Task: g.text(), Agent: g.text(), ClaimAgent: g.text(), ChildrenHeld: g.flag()}
+	return workflow.AgentOccupant{Task: g.text(), Agent: g.text(), ClaimAgent: g.text()}
 }
 
 func (g *codecGen) agentWaiter() workflow.AgentWaiter {
 	return workflow.AgentWaiter{Generation: g.num(), Task: g.text(), Place: g.num(), Role: g.text(),
 		Claim: g.text(), Agent: g.text(), ClaimAgent: g.text(), Since: core.Time(g.num()),
-		Episode: core.EffectID(g.num()), ChildrenHeld: g.flag(), Start: g.owe()}
+		Episode: core.EffectID(g.num()), Start: g.owe()}
 }
 
 func (g *codecGen) agentWaitIdentity() workflow.AgentWaitIdentity {
@@ -280,7 +280,8 @@ func (g *codecGen) effect() workflow.Effect {
 		Close: core.Close{Kind: g.text(), Subject: g.text(), Episode: g.num(), Outcome: core.Outcome(g.text())},
 		Moot:  core.Moot{Kind: g.text(), Subject: g.text(), Episode: g.num(), By: core.Withdrawal(g.text())},
 		Step:  g.stepRecord(), Read: g.pullRequestKey(), Merge: g.pullRequestKey(), Tell: g.tell(), Late: g.lateReview(),
-		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message()}
+		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message(),
+		Children: codecList(g, (*codecGen).openChild)}
 }
 
 func (g *codecGen) stepRecord() workflow.StepRecord {

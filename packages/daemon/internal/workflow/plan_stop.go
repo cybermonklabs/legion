@@ -188,22 +188,8 @@ func heldStepRole(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScop
 	return roles[0], nil
 }
 
-// stopRefusal is the refusal of a stop of s's task where it stands (TaskScope.standsAt), and nil
-// where the stop's hold can stand there. No hold is from awaiting_person or awaiting_children: the
-// issues table refuses such a hold (issues_held_from_check). A root that waits on a person before
-// its first step stands in awaiting_person, and the table refuses a wait's columns outside it
-// (issues_awaiting_shape), so its task cannot stop there, and the owner changes it with a later
-// version of its plan, or stops it once the person has answered (TaskAwaitsPerson). The task of a
-// parent that waits in awaiting_children cannot stop there either (WAITING_ON_CHILDREN): the task
-// whose start the parent's wait holds stands there, whatever its other tasks do. The owner's
-// stop_task of a parent in awaiting_children is refused before it comes this far, with the open
-// children named (waitingRefusal), and its stop of the wait's owner while another task of the
-// parent runs ends the wait first (taskStopped), so this refusal, which reads no children, answers
-// a stop the daemon makes itself, which ends no wait: at its boot, a parent may wait there with no
-// child of it open, until the next admission pass takes it back (ReturnFromChildren). The stop's
-// hold is from the phase the task stands at, as stopTask writes it, and every other phase a task
-// of the workflow stands at is one a hold can be from, a held task's among them: the phase its
-// hold is from, or its retro for a parent held for its children.
+// A stop cannot write a hold from awaiting_person or awaiting_children: issues_held_from_check
+// refuses either phase. Discarding a saved child start clears the wait before reaching here.
 func stopRefusal(s TaskScope) *intake.Refusal {
 	at, issue, task := s.standsAt(), s.issue, s.walk.Task
 	if at == phase.AwaitingPerson {
@@ -288,7 +274,7 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 // (stopWhileVerifyingRefusal): its hold would leave the issue in held with its own state
 // verifying, where its close, its next change and a todo move nothing.
 //
-// An issue whose group runs the project's default steps (groupOf, takesNoPlan) takes no stop of
+// An issue whose plan group runs the project's default steps takes no stop of
 // its tasks from its owner: the experiment decides how the issue is done. The stop is
 // answered PLAN_NOT_TAKEN before anything else is read, and the task goes on as it stood, so a
 // parent of such a group in awaiting_children is answered PLAN_NOT_TAKEN, not WAITING_ON_CHILDREN.
@@ -304,7 +290,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if takesNoPlan(group) {
+	if group.UsesDefaultPlan() {
 		return intake.Result{Refusal: intake.TaskNotStopped(issue.Key, group)}, nil
 	}
 	// The stopped task is read on its own scope (scopeOrNoPlan), whatever the plan's count of tasks;
@@ -326,7 +312,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	}
 	switch {
 	case !target.walk.Stored && beforeItsWork(*issue):
-		waiting, err := e.ownersPlanForFirstStep(ctx, tx, *issue)
+		waiting, err := e.storedPlanForFirstStep(ctx, tx, *issue, false)
 		if err != nil {
 			return intake.Result{}, err
 		}

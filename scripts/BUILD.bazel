@@ -304,6 +304,7 @@ exports_files(
         "e2e/issue-create-receiver.sh",
     ],
     visibility = [
+        "//packages/daemon/internal/core/childwait:__pkg__",
         "//packages/daemon/internal/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
@@ -427,6 +428,8 @@ control_inventory_test(
         ":control_issue_create_clients_signin_scopes_patch",
         ":control_live_conversation_send_order_case1_patch",
         ":control_live_conversation_send_order_case3_patch",
+        "//packages/daemon/internal/core/childwait:control_composed_workflows_child_wait_all_prospective_starts",
+        "//packages/daemon/internal/core/childwait:control_composed_workflows_drop_default_child_input",
         "//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue",
         "//packages/envoy/cmd/dispatch:control_issue_create_receiver_unknown_off",
         "//packages/envoy/internal/dispatch/api:control_issue_create_clients_edit_drops",

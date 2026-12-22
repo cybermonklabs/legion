@@ -473,24 +473,20 @@ func (e *Engine) ChildrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 }
 
 // AwaitChildren holds the start of start, the phase of the place the workflow core moved task id
-// to, on issue's wait on its open children, as holdForChildren does after its move: the wait keeps
-// the task that start would have given, built on the report of the step that ended, handoff, at
-// the standing of the work there, with the start's pull request and the fact's re-admission; the
-// issue is written where its tasks put it, the pod's backstops cancelled and the merge forward
-// dropped as awaitChildren does (holdChildrenWait). from is the phase the move left, movedBack
-// whether it went back and reason the move's own reason, which the held task names as the engine's
-// held move did (holdForChildren's taskReason). cause is what the held start was for as the core
-// names it (its heldCause: a move back's own notice words first, as the engine's heldCause read
-// the notice the move replaced); "" names it as the engine's own move would have. The core tells
-// the awaiting-children notice itself, so this tells none.
+// to, on issue's wait on open, the children the core selected for that wait: the wait keeps the
+// task that start would have given, built on the report of the step that ended, handoff, at the
+// standing of the work there, with the start's pull request and the fact's re-admission; the issue
+// is written where its tasks put it, the pod's backstops cancelled and the merge forward dropped
+// as awaitChildren does (holdChildrenWait). from is the phase the move left, movedBack whether it
+// went back and reason the move's own reason, which the held task names as the engine's held move
+// did (holdForChildren's taskReason). cause is what the held start was for as the core names it
+// (its heldCause: a move back's own notice words first, as the engine's heldCause read the notice
+// the move replaced); "" names it as the engine's own move would have. The core tells the
+// awaiting-children notice itself, so this tells none.
 func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, start, from phase.Phase, handoff record.PhaseRow,
-	movedBack bool, reason, cause string,
+	movedBack bool, reason, cause string, open []record.OpenChild,
 ) error {
 	s, err := e.scopeOf(ctx, tx, issue, id)
-	if err != nil {
-		return err
-	}
-	open, err := e.childrenOpen(ctx, tx, issue, nil)
 	if err != nil {
 		return err
 	}

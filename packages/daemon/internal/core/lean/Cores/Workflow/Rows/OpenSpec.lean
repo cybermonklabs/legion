@@ -275,8 +275,8 @@ theorem opensIn_takeMerge {issue owner : String} (st : Stepping) (t : Task) (ste
   opens_in
 
 theorem opensIn_awaitChildren {issue owner : String} (st : Stepping) (ti : Nat) (t : Task) (mb : Bool)
-    (c : Handoff) (ended : Notice) {reason : String} (h : OpensIn issue owner st) :
-    OpensIn issue owner (awaitChildren st ti t mb c ended reason) := by
+    (c : Handoff) (ended : Notice) {reason : String} {kids : List OpenChild} (h : OpensIn issue owner st) :
+    OpensIn issue owner (awaitChildren st ti t mb c ended reason kids) := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   opens_in
@@ -290,13 +290,17 @@ theorem opensIn_holdRetro {issue owner : String} (st : Stepping) (ti : Nat) (t :
 theorem opensIn_holdsStart {issue owner : String} (st : Stepping) (t : Task) (mb : Bool) (c : Handoff)
     (ended : Notice) {reason : String} (h : OpensIn issue owner st) :
     OpensIn issue owner (holdsStart st t mb c ended reason).2 := by
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  repeat' split
-  all_goals first
-    | exact h
-    | exact opensIn_holdRetro _ _ _ _ _ h
-    | exact opensIn_awaitChildren _ _ _ _ _ _ h
+  cases hr : (retroHoldOf st.s t).2
+  · cases hc : childrenHold st t ended.phase
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      split <;> exact h
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      exact opensIn_awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c ended h
+  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
+    split
+    · exact opensIn_holdRetro st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } _ ended h
+    · exact opensIn_awaitChildren (tellEnded st ended) (taskIndex st.s.tasks t.id).1 t mb c ended
+        (opensIn_tellEnded st ended h)
 
 theorem opensIn_enterReady {issue owner : String} (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)

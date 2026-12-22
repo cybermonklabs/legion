@@ -623,8 +623,8 @@ theorem opensAfter_takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim
   opens
 
 theorem opensAfter_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
-    {reason : String} (h : OpensAfter st.effects) :
-    OpensAfter (awaitChildren st ti t mb c ended reason).effects := by
+    {reason : String} {kids : List OpenChild} (h : OpensAfter st.effects) :
+    OpensAfter (awaitChildren st ti t mb c ended reason kids).effects := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   opens
@@ -637,13 +637,17 @@ theorem opensAfter_holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : Retro
 
 theorem opensAfter_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
     {reason : String} (h : OpensAfter st.effects) : OpensAfter (holdsStart st t mb c ended reason).2.effects := by
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  repeat' split
-  all_goals first
-    | exact h
-    | exact opensAfter_holdRetro _ _ _ _ _ h
-    | exact opensAfter_awaitChildren _ _ _ _ _ _ h
+  cases hr : (retroHoldOf st.s t).2
+  · cases hc : childrenHold st t ended.phase
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      split <;> exact h
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      exact opensAfter_awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c ended h
+  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
+    split
+    · exact opensAfter_holdRetro st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } _ ended h
+    · exact opensAfter_awaitChildren (tellEnded st ended) (taskIndex st.s.tasks t.id).1 t mb c ended
+        (opensAfter_tellEnded st ended h)
 
 theorem opensAfter_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
     (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)

@@ -154,7 +154,7 @@ func (st *stepping) settleSignOffs() {
 // signOffHeld says whether one of the three holds on the issue's acceptance holds it
 // (acceptanceHoldOf, the one reader of the holds).
 func signOffHeld(s State) bool {
-	_, _, holds := acceptanceHoldOf(s)
+	_, _, holds := acceptanceHoldOf(s, mergedToMain(s.PullRequest))
 	return holds
 }
 
@@ -174,7 +174,7 @@ func SignedOff(s State, t Task) bool {
 // acceptedReport is the report the sign-off of t's acceptance hands on: the report of the step
 // before it, the step the owner accepted, read as lastReport reads a step's report; none where the
 // acceptance is t's first step, as on the line of a task that implements nothing whose one step is
-// the owner's acceptance (the engine's acceptedReport).
+// the owner's acceptance.
 func acceptedReport(s State, t Task) Handoff {
 	step, before := stepAt(t, t.At-1)
 	if !before {
@@ -368,7 +368,7 @@ func (st *stepping) joinCarried() {
 	for ti := range st.s.Tasks {
 		t := st.s.Tasks[ti]
 		step, ok := stepAt(t, t.At)
-		if !ok || t.State != TaskRunning || t.Wait != WaitJoin || !t.JoinUnqueued || t.AgentHeldByChildren {
+		if !ok || t.State != TaskRunning || t.Wait != WaitJoin || !t.JoinUnqueued {
 			continue
 		}
 		t.JoinUnqueued = false

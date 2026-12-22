@@ -138,7 +138,7 @@ func TestTheSessionAgentMigrationRecordsTheAgentTheRowsGiveAClaimsNameLast(t *te
 // issue's generation 1, `implementer:a reviewer`, ran key a's agent on the claim implementer, and
 // its generation 2, `implementer reviewer`, gave the name implementer to the agent with no key of
 // step 1, which ran on that claim after key a's agent. After the upgrade a new owner's run deletes
-// both plans (workflow's passOverEarlierOwners), and a later version of its plan, `planner
+// both plans (workflow's planFirstStep), and a later version of its plan, `planner
 // implementer reviewer`, given after that deletion, is named from the rows that stand then
 // (workflow's versionRefusal reads PlanStepsOf), which hold no row of the name: it gives
 // implementer to a new agent with no key, the agent of step 2. (The run's first step,

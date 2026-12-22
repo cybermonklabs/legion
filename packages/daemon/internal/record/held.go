@@ -367,9 +367,9 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	// A parent that held a phase start because a child of it is still open stands here on its own
 	// phase (awaiting_children), not on its tree's: it reads before design_gate, since its wait is
 	// its open children and not its gate. The children that hold it are the started parents'
-	// judgement (LineFacts.StartedParentWaits), the one the admission pass moves it and brings it
-	// back by; a parent whose last open child has gone since stands with no issue beside it until
-	// the pass takes it back to the step its return takes (workflow's Walk.returnPlace).
+	// judgement (LineFacts.StartedParentWaits); a parent whose last open child has gone since
+	// stands with no issue beside it until the pass takes it back to the step its return takes
+	// (workflow's Walk.returnPlace).
 	case issue.Phase == phase.AwaitingChildren:
 		return HeldAwaitingChildren, openChildren(facts.Facts.StartedParentWaits[issue.Key])
 	case recorded && !facts.Facts.Gates[issue.Tree].Open():

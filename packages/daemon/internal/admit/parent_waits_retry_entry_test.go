@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,14 +13,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore: the task of a restart is
-// kept on the run of the entry it was given for (record.RunEntry.Given, record.Run.GivenFor) and no
-// longer. The implementer's claim fails on entry 3, and the workflow core owes that entry again
-// (worker_lost). The implementer completes the work, then a failing test report raises entry 4
-// with the work needed to address the failure. When a child opens during entry 4, the admission
-// pass holds entry 4's work, not the task from the restart of entry 3. When the child finishes,
-// implementation resumes with entry 4's work.
-func TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore(t *testing.T) {
+// A restart's task belongs to its own entry. The implementer's claim fails on entry 3, and the
+// workflow core owes that entry again (worker_lost). The implementer completes the work, then a
+// failing test report raises entry 4 with the work needed to address the failure. A later start
+// owed to the same worker must keep entry 4's work when a child opens, not reacquire the task of
+// the restart of entry 3.
+func TestOpeningAChildKeepsTheOwedEntryAfterAnEarlierRetry(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := pwAdmission(t, 2)
@@ -55,31 +54,115 @@ func TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore(t *test
 	if fixed.Entry != 4 || fixed.Task == retry.Task {
 		t.Fatalf("the implementer's start after the tester's failure = %+v; want entry 4 on the work of that failure, not the restart's task %q", fixed, retry.Task)
 	}
-	// The turn that took the retry ended with the implementer's completion, which retires the
-	// claim's pending delivery (store's RetireDelivery), and the lane then delivers entry 4.
+	// The retry's turn ended at the implementer's completion. Entry 4 is written but not sent.
 	if _, err := pool.Exec(context.Background(), `delete from pending_task_deliveries where claim_token = $1 and delivery_id = 'outbox:delivered'`,
 		string(token)); err != nil {
-		t.Fatalf("retire the retry's delivery as the end of the turn that took it does: %v", err)
+		t.Fatalf("retire the retry's delivery at the end of its turn: %v", err)
 	}
-	pwDeliver(t, pool, spParent, token, fixed)
 	seedMirrorChild(t, pool, spChild, "todo", spParent)
 
 	spPass(t, pool, admission)
 
-	wait := pwHeld(t, pool, spParent, phase.Implementing, "the admission pass stopped the implementer's implementing phase", spChild+" (todo)")
-	if wait.Task != fixed.Task {
-		t.Fatalf("the held task = %q, want the work entry 4 was raised with, %q, not the task of the retry of entry 3, %q",
-			wait.Task, fixed.Task, retry.Task)
+	if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.ChildrenWait != nil {
+		t.Fatalf("the parent with its child open = phase %s, wait %+v; want its existing implementation start", got.Phase, got.ChildrenWait)
+	}
+	if starts := taskedStarts(t, pool, spParent); len(starts) != 1 || starts[0].Role != claim.RoleImplementer ||
+		starts[0].Entry != 4 || starts[0].Task != fixed.Task {
+		t.Fatalf("starts of %s = %+v, want the one owed start on entry 4's work %q, not the retry's %q", spParent, starts, fixed.Task, retry.Task)
+	}
+	spNoChildStop(t, pool, spParent)
+}
+
+func TestOpeningAChildPreservesTheRetryOnTheCurrentEntry(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		entry    string
+		turnDone bool
+	}{
+		{name: "the retry's turn is working", entry: pwTask(spParent, phase.Implementing)},
+		{name: "the retry's turn ended", entry: pwTask(spParent, phase.Implementing), turnDone: true},
+		{name: "readmission cleared the original entry task"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := pwAdmission(t, 2)
+			spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
+			pwPullRequest(t, pool, spParent, record.PullRequestOpen)
+			role := claim.RoleImplementer
+			token := pwRoleToken(t, spParent, role)
+			seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: role, Claim: token}, 3, row.entry, fixedNow.Add(-time.Hour))
+			pwHoldFailed(t, pool, phase.Implementing)
+			pwApplied(t, pool, admission, "api", "retry", intake.RetryOrEscalate{Issue: spParent, Decision: intake.RetryDecision, Reason: "the runner is back"})
+			retry := pnWorkerStart(t, pool, spParent, role)
+			if retry.Entry != 3 || !retry.ResendEntry || !strings.Contains(retry.Task, "Reason: the runner is back.") {
+				t.Fatalf("the retry = %+v, want a resend of entry 3 with the retry's own reason", retry)
+			}
+			state := supervise.StateWorking
+			if row.turnDone {
+				state = supervise.StateIdle
+			}
+			putWorkerClaim(t, pool, spParent, spParent, role, 1, state, "")
+			pwDeliver(t, pool, spParent, token, retry)
+			if row.turnDone {
+				tag, err := pool.Exec(t.Context(), `delete from pending_task_deliveries where claim_token = $1 and delivery_id = 'outbox:delivered'`, string(token))
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("finish the retry's delivery at turn end: %d rows, %v", tag.RowsAffected(), err)
+				}
+			}
+			before := entryRun(t, pool, spParent, role)
+			if before.Entry.Task != row.entry || !strings.Contains(before.Entry.Given, "Reason: the runner is back.") {
+				t.Fatalf("the retried run = %+v, want original entry task %q and the saved retry reason", before.Entry, row.entry)
+			}
+
+			moveChild(t, pool, admission, "child-opened", spChild, spParent, "backlog", 1)
+
+			if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.ChildrenWait != nil || !holdsSlot(t, pool, spParent) {
+				t.Fatalf("the parent = phase %s, wait %+v, slots %+v; want its existing implementing entry to keep its slot", got.Phase, got.ChildrenWait, slots(t, pool))
+			}
+			if got := entryRun(t, pool, spParent, role); got.Entry.Entry != 3 || got.Entry.Task != row.entry || got.Entry.Given != before.Entry.Given {
+				t.Fatalf("the run after child opening = %+v, want the same entry and retry %+v", got.Entry, before.Entry)
+			}
+			if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 0 {
+				t.Fatalf("worker starts after child opening = %+v, want none", starts)
+			}
+			spNoChildStop(t, pool, spParent)
+		})
+	}
+}
+
+func TestOpeningAChildLeavesALevelResumeOnItsExistingEntry(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := pwAdmission(t, 2)
+	role := claim.RoleImplementer
+	token := pwMidPhase(t, pool, spParent, phase.Implementing, supervise.StateReady, "")
+	pwApplied(t, pool, admission, "supervisor", "ready", intake.ClaimReady{Issue: spParent, Role: role, Launch: 1})
+	resume := pnWorkerStart(t, pool, spParent, role)
+	if !resume.ResumeTask || !resume.ResendEntry || resume.Entry != 3 || !strings.Contains(resume.Task, "Resume the existing phase work.") {
+		t.Fatalf("the catch-up's start = %+v, want a level resume fenced to entry 3", resume)
+	}
+	pwDeliver(t, pool, spParent, token, resume)
+	if _, err := pool.Exec(t.Context(), `update claims set state = $2 where token = $1`, string(token), string(supervise.StateWorking)); err != nil {
+		t.Fatalf("record the implementer's claim working on the resume: %v", err)
 	}
 
-	pnChildMerged(t, pool, spChild, spParent, 51)
-	spPass(t, pool, admission)
+	moveChild(t, pool, admission, "child-opened", spChild, spParent, "backlog", 1)
 
-	if back := issue(t, pool, spParent); back.Phase != phase.Implementing || back.ChildrenWait != nil {
-		t.Fatalf("the parent after its child is done = phase %s, held start %+v; want implementing, the start it held", back.Phase, back.ChildrenWait)
+	if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.ChildrenWait != nil {
+		t.Fatalf("the parent = phase %s, wait %+v; want its existing implementation", got.Phase, got.ChildrenWait)
 	}
-	work := fixed.Task + " " + pnMergedChildren(spParent, pnMerged(spChild, 51)) + "."
-	if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != claim.RoleImplementer || starts[0].task != work {
-		t.Fatalf("starts of %s = %+v, want one implementer start on entry 4's work %q", spParent, starts, work)
+	if run := entryRun(t, pool, spParent, role); run.Entry.Entry != 3 || run.Entry.Task != pwTask(spParent, phase.Implementing) {
+		t.Fatalf("the implementer's run = %+v, want the original entry 3 and its work, not a replacement", run.Entry)
 	}
+	var deliveryEntry int64
+	var work string
+	if err := pool.QueryRow(t.Context(), `select entry, task from pending_task_deliveries where claim_token = $1 and delivery_id = 'outbox:delivered'`,
+		string(token)).Scan(&deliveryEntry, &work); err != nil || deliveryEntry != 0 || work != resume.Task {
+		t.Fatalf("the resume delivery = entry %d, task %q (%v); want the same entry-zero delivery", deliveryEntry, work, err)
+	}
+	if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 0 {
+		t.Fatalf("worker starts after child opening = %+v, want none", starts)
+	}
+	spNoChildStop(t, pool, spParent)
 }

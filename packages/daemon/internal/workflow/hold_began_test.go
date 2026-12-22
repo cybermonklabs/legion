@@ -13,10 +13,10 @@ import (
 )
 
 // Every move of an issue into held from a phase that is not held dates its hold at the engine's
-// clock (record.Hold.Since). That includes the owner's stop of a running task (stopTask) and a
-// parent held before its retro for its children (holdBeforeRetro). A new hold records its own
-// start time. Stopping the task of an issue with a stored failed-claim hold (heldByFailure)
-// keeps the existing hold's start time.
+// clock (record.Hold.Since). That includes the owner's stop of a running task (stopTask). A wait
+// before the default task's retro dates its saved start (ChildrenWait.Since). A new hold records
+// its own start time. Stopping the task of an issue with a stored failed-claim hold
+// (heldByFailure) keeps the existing hold's start time.
 func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 	t.Parallel()
 	// later is a moment after stepClock, the clock of the engines below, where a case reads two.
@@ -62,14 +62,18 @@ func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 		heldSince(t, pool, root.Key, record.HoldTaskStopped, stepClock, "after its owner's stop")
 	})
 
-	t.Run("a parent held before its retro for its children", func(t *testing.T) {
+	t.Run("a default task waits before its retro for an open child", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
-		seedAt(t, pool, stepChild(t, pool, heldParentChild, phase.Implementing, nil), phase.Implementing)
 		reviewingWithoutAcceptance(t, pool, engine, root.Key)
+		useDefaultPlanSource(t, pool, root.Key, root.Generation)
+		stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 		approvesReviewOf(t, pool, engine, root.Key)
-		heldSince(t, pool, root.Key, record.HoldForChildren, stepClock, "after its reviewer's approval")
+		wait := assertTerminalChildrenWait(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, heldParentChild)
+		if !wait.Since.Equal(stepClock) {
+			t.Fatalf("%s after the reviewer's approval has a retro wait begun at %s, want %s", root.Key, wait.Since, stepClock)
+		}
 	})
 
 	t.Run("a later hold reads its own beginning, not an ended hold's", func(t *testing.T) {
