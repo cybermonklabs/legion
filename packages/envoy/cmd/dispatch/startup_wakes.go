@@ -78,6 +78,7 @@ func (startup *startupState) configureWakes() {
 	}
 	if goingRunEvents := appCtx.APIDeps().GoingRunEvents; goingRunEvents != nil {
 		listenerHub.Handle(goingrun.EventsChannel, goingRunEvents.Notify)
+		listenerHub.Handle(goingrun.RunsChannel, goingRunEvents.NotifyRunChanged)
 		listenerHub.OnConnected(goingRunEvents.Wake)
 	}
 	var windowRefreshWake <-chan struct{}

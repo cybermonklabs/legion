@@ -394,6 +394,8 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//:.github/workflows/ci.yaml",
     "//packages/envoy/cmd/github-native-cost",
     "//packages/envoy/githubrate:all_files",
+    # TestTheRecordNamesItsChosenModel reads the committed measurement as data.
+    "//packages/envoy/going:decision_models.json",
     "//packages/envoy/infra/gcp:dispatch.go",
     "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",
     # merge_bot_runtime_control_anchors_test.go reads merge_bot_tell.go of
@@ -446,8 +448,10 @@ go_test(
     # the browser suite's signed-IAP server.
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/agentloop",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
+        "//packages/envoy/going/agentwire",
         "//packages/envoy/hosttool",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

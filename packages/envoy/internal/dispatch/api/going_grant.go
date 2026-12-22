@@ -115,17 +115,27 @@ func errRunNeedsPersonCredential() *apiError {
 // Recheck the grant when the agent calls Dispatch, not just when a person creates
 // the run. The stored grant contains no credential that can outlive revocation.
 func (s *server) goingGrantCaller(ctx context.Context, run string, budgetEnds time.Time) (resolvedCaller, error) {
+	return s.goingGrantCallerOn(ctx, s.deps.Store.Pool, run, budgetEnds, false)
+}
+
+// A storing call holds the grant and token rows until its proposal commits.
+// Ordinary calls use the same resolver without row locks.
+func (s *server) goingGrantCallerOn(ctx context.Context, q queryer, run string, budgetEnds time.Time, hold bool) (resolvedCaller, error) {
+	lock := ""
+	if hold {
+		lock = " for share"
+	}
 	var grant goingGrant
-	if err := s.deps.Store.Pool.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select kind, login, generation, expires_at, token_id::text
 		from going_run_grants
 		where run_id = $1::uuid
-	`, run).Scan(&grant.kind, &grant.login, &grant.generation, &grant.expires, &grant.token); err != nil {
+	`+lock, run).Scan(&grant.kind, &grant.login, &grant.generation, &grant.expires, &grant.token); err != nil {
 		return resolvedCaller{}, fmt.Errorf("read the run's grant: %w", err)
 	}
 	switch grant.kind {
 	case goingGrantSignIn:
-		if err := s.goingSignInStands(ctx, grant); err != nil {
+		if err := s.goingSignInStands(ctx, grant, hold); err != nil {
 			return resolvedCaller{}, err
 		}
 	case goingGrantIAP:
@@ -136,7 +146,7 @@ func (s *server) goingGrantCaller(ctx context.Context, run string, budgetEnds ti
 			return resolvedCaller{}, err
 		}
 	case goingGrantToken:
-		return s.goingTokenCaller(ctx, grant, run)
+		return s.goingTokenCaller(ctx, q, grant, run, lock)
 	case goingGrantHeader:
 	default:
 		return resolvedCaller{}, fmt.Errorf("the run's grant is of kind %q, which this server does not read", grant.kind)
@@ -150,12 +160,30 @@ func (s *server) goingGrantCaller(ctx context.Context, run string, budgetEnds ti
 // the generation of the person's sign-ins is still the grant's, the cookie's expiry is ahead, and
 // the membership check passes (goingMembershipStands). A deployment that no longer names its
 // people by a session cookie checks no cookie, so the sign-in has ended there.
-func (s *server) goingSignInStands(ctx context.Context, grant goingGrant) error {
+func (s *server) goingSignInStands(ctx context.Context, grant goingGrant, hold bool) error {
 	people, cookies := s.deps.Identity.(identity.CookieIdentity)
 	if !cookies || people.Sessions == nil || grant.generation == nil || grant.expires == nil {
 		return goingGrantEnded{Reason: goingGrantSessionEnded}
 	}
-	generation, found, err := people.Sessions.CurrentSessionGeneration(ctx, grant.login)
+	if err := goingSignInCurrent(ctx, people.Sessions, grant); err != nil {
+		return err
+	}
+	if people.Membership == nil {
+		return nil
+	}
+	if err := s.goingMembershipStands(ctx, grant.login); err != nil {
+		return err
+	}
+	if hold {
+		// Membership may block. Neither the earlier generation read nor the
+		// locked grant row proves that the cookie is still live now.
+		return goingSignInCurrent(ctx, people.Sessions, grant)
+	}
+	return nil
+}
+
+func goingSignInCurrent(ctx context.Context, sessions auth.SessionStore, grant goingGrant) error {
+	generation, found, err := sessions.CurrentSessionGeneration(ctx, grant.login)
 	if err != nil {
 		return fmt.Errorf("read the generation of the person's sign-ins: %w", err)
 	}
@@ -165,7 +193,7 @@ func (s *server) goingSignInStands(ctx context.Context, grant goingGrant) error 
 	if !time.Now().Before(*grant.expires) {
 		return goingGrantEnded{Reason: goingGrantSignInExpired}
 	}
-	return s.goingMembershipStands(ctx, grant.login)
+	return nil
 }
 
 // goingMembershipStands checks that login may still use Dispatch, with the check the deployment's
@@ -192,18 +220,18 @@ func (s *server) goingMembershipStands(ctx context.Context, login string) error 
 // each change of the run is the person's own, as every route records a person, and its history
 // names the token and the command bar; a route the token's scopes do not open refuses the call as
 // it refuses the token's own request.
-func (s *server) goingTokenCaller(ctx context.Context, grant goingGrant, run string) (resolvedCaller, error) {
+func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGrant, run, lock string) (resolvedCaller, error) {
 	if grant.token == nil {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
 	var owner, name string
 	var scopes []string
 	var revokedAt *time.Time
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select owner, name, scopes, revoked_at
 		from agent_tokens
 		where id = $1::uuid
-	`, *grant.token).Scan(&owner, &name, &scopes, &revokedAt)
+	`+lock, *grant.token).Scan(&owner, &name, &scopes, &revokedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The grant goes with its token's row, so this is a row deleted since the grant was read.
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}

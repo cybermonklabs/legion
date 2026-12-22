@@ -237,6 +237,10 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if err != nil {
 		return bootConfig{}, err
 	}
+	boot.Decision, err = resolveDecisionModel(env)
+	if err != nil {
+		return bootConfig{}, err
+	}
 	boot.Writing, err = resolveWritingSettings(env, boot.TestHooksEnabled)
 	if err != nil {
 		return bootConfig{}, err
