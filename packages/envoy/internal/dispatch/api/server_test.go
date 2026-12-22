@@ -256,6 +256,13 @@ type testServerOptions struct {
 	// identity resolves a cookie caller; nil is headerIdentity, which names the person the
 	// X-Dispatch-User header names.
 	identity identity.Identity
+	// identityCache is the server's identity cache (DepsInput.IdentityCache); nil is the one
+	// NewDeps builds on clock. A test that moves a personal token's row with SQL, or needs each
+	// request to read its token again, passes one on a fake it moves past the entry
+	// (identity.IdentityCacheTTL), as the time the move stands for would.
+	identityCache *identity.Cache
+	// identityCacheOff turns the server's identity cache off (DepsInput.IdentityCacheOff).
+	identityCacheOff bool
 	// envoyURL points the Envoy listener client at a fake listener; empty leaves the client
 	// unconfigured, which is every test that never asks whether a session is live.
 	envoyURL string
@@ -318,14 +325,15 @@ type testServerOptions struct {
 	// a timer, or sets the moment a route judges against or a row is dated at, passes a
 	// clocktest.Fake.
 	clock clock.Clock
+	// credentialCheck replaces the sockets' one-second check of their caller
+	// (Deps.CredentialCheck).
+	credentialCheck time.Duration
 	// pageWaits is the clock the Attributor's own reads wait on between a GitHub page's tries
 	// (delivery.Attributor.WithPageWaits): nil keeps the real clock NewAttributor gives it, and a
 	// test whose GitHub answers a page 502 on purpose passes a clocktest.Fake it moves.
 	pageWaits interface {
 		Sleep(ctx context.Context, d time.Duration) error
 	}
-	// streamHeartbeat replaces the sockets' fifteen-second heartbeat.
-	streamHeartbeat time.Duration
 	// takeoverWindow replaces the listener take-over window (Deps.ListenerTakeoverWindow); zero is
 	// testTakeoverWindow. A test proving the window itself passes its own, listenerTakeoverWindow
 	// for the production twelve seconds.
@@ -679,6 +687,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps, err := NewDeps(DepsInput{
 		Store:                    database,
 		Identity:                 people,
+		IdentityCache:            options.identityCache,
+		IdentityCacheOff:         options.identityCacheOff,
 		AgentTokens:              sharedAgentTokens(t, "agent-token"),
 		CIStamps:                 options.ciStamps,
 		NewIssueLabel:            options.newIssueLabel,
@@ -697,7 +707,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		GitHubTokenKeys:          testSigningKey,
 		GitHubOAuth:              options.githubOAuth,
 		TestHooksEnabled:         options.testHooks,
-		StreamHeartbeat:          options.streamHeartbeat,
+		CredentialCheck:          options.credentialCheck,
 		EnvoyURL:                 options.envoyURL,
 		EnvoyTimeout:             options.envoyTimeout,
 		// Dispatch presents an identity of its own to the listener, as a deployment does: without
@@ -913,8 +923,8 @@ func waitBackgroundOf(t testing.TB, served *server) {
 // may retry its record on that lifetime, which nothing here cancels.
 func directServer(deps Deps) *server {
 	served := &server{deps: deps, lifetime: context.Background()}
-	// The one broker-token check of both sockets' heartbeats, as register sets it.
-	served.brokerTokenHeartbeat = served.brokerTokenStillLive
+	// The one broker-token check of both sockets' checks, as register sets it.
+	served.brokerTokenCheck = served.brokerTokenStillLive
 	return served
 }
 
@@ -2713,9 +2723,10 @@ func newCookieServer(t *testing.T) (http.Handler, *peoplestore.PgSessionStore, *
 	return handler, sessions, cookie, request
 }
 
-// newCookieServerOn is newCookieServer on database, with heartbeat as the API's StreamHeartbeat
-// (zero leaves it unset), also returning the server's document service.
-func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Duration) (http.Handler, *peoplestore.PgSessionStore, *http.Cookie, cookieRequest, *docs.Service) {
+// newCookieServerOn is newCookieServer on database, with check as the API's CredentialCheck, how
+// often its sockets resolve their caller again (zero leaves it unset), also returning the server's
+// document service.
+func newCookieServerOn(t *testing.T, database *store.Store, check time.Duration) (http.Handler, *peoplestore.PgSessionStore, *http.Cookie, cookieRequest, *docs.Service) {
 	t.Helper()
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	cookieIdentity := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
@@ -2726,7 +2737,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
-		Docs: documentService, Events: broker, StreamHeartbeat: heartbeat,
+		Docs: documentService, Events: broker, CredentialCheck: check,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
