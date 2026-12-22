@@ -132,3 +132,17 @@ func TestAnExternalMergeTakesItsOwnGateWithoutRepairingStaleEvidence(t *testing.
 		}
 	}
 }
+
+func TestOrdinaryNeedsDoNotOweExtraAttestations(t *testing.T) {
+	t.Parallel()
+	s := auxiliaryGateState()
+	next, effects := Step(s, NewSettle(200))
+	if starts := auxiliaryOwes(effects, "t"); len(starts) != 0 {
+		t.Fatalf("t needs a, b and c but names none in attests; got extra starts %+v", starts)
+	}
+	for _, gate := range []string{"m", "n"} {
+		if got := taskIn(t, next, gate); WaitsAtMergeGate(got) {
+			t.Fatalf("%s still waits for a step that never attests its input: %+v", gate, got)
+		}
+	}
+}
