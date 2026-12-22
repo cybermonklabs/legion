@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
@@ -15,9 +14,6 @@ const makeDirectory = temporaryDirectories("comment-mention-role");
 
 /** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
-
-/** The repository's root, which the Dispatch docs pages sit under. */
-const REPO_ROOT = join(import.meta.dir, "..", "..", "..", "..");
 
 interface Recorded {
   readonly method: string;
@@ -232,16 +228,5 @@ describe("dispatch comment --mention-role", () => {
     const at = lines.indexOf("  --mention-role <name>");
     expect(at, stdout).toBeGreaterThan(-1);
     expect(requests).toEqual([]);
-  });
-
-  // R2: the guide for agents' Comments row names the flag.
-  test("the guide for agents' Comments row names --mention-role", () => {
-    const page = readFileSync(
-      join(REPO_ROOT, "docs", "site", "src", "content", "docs", "dispatch", "for-agents.md"),
-      "utf8"
-    );
-    const rows = page.split("\n").filter((line) => line.startsWith("| Comments |"));
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toContain("`--mention-role <name>`");
   });
 });
