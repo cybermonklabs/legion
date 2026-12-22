@@ -4735,7 +4735,10 @@ type HandoffRecordedEventPayload struct {
 // HandoffWaitsFor is the body's `waits_for` member where it is a non-empty list of texts, in the
 // body's order, and nil where the body is no JSON object or its `waits_for` is missing, null, an
 // empty list or anything but a list of texts. The member's name is matched exactly, as the
-// handoff's readers (agent-infra's issue-stages-fill.py) read it.
+// handoff's readers (agent-infra's issue-stages-fill.py) read it. The body is stored as text, which
+// holds an escaped U+0000 (`\u0000`) as written, but the event is jsonb, which holds no U+0000, so
+// each U+0000 a text decodes to rides the event as U+FFFD (text.StorableReplacement): the handoff
+// still waits, and its write never fails on the event.
 func HandoffWaitsFor(body string) []string {
 	var object map[string]json.RawMessage
 	if json.Unmarshal([]byte(body), &object) != nil {
@@ -4747,11 +4750,11 @@ func HandoffWaitsFor(body string) []string {
 	}
 	waits := make([]string, 0, len(members))
 	for _, member := range members {
-		text, ok := member.(string)
+		wait, ok := member.(string)
 		if !ok {
 			return nil
 		}
-		waits = append(waits, text)
+		waits = append(waits, text.StorableReplacement(wait))
 	}
 	return waits
 }

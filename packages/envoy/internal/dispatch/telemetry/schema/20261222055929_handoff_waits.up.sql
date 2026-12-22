@@ -1,7 +1,9 @@
 -- A hand-off's waits inside its stage visit (INFRA-979 plan row 45): a worker's hand-off whose body
 -- names what it waits for (`waits_for`), which Dispatch now carries on handoff.recorded, is a wait
 -- inside the visit it joins, not the visit's end, as agent-infra's issue-stages-fill.py reads it
--- (its attach_handoff and waits_of). REFERENCE.md says what each column holds.
+-- (its attach_handoff and waits_of). The stage visits also take two more of the fill's rules: a
+-- step run and its overlapping launch are one visit, and a Stage ended comment with no exit code
+-- ends its launch. REFERENCE.md says what each column holds.
 --
 -- Every statement can run again over what it made: ALTER ... IF NOT EXISTS, a MODIFY COLUMN to the
 -- type it already has, CREATE OR REPLACE VIEW. The views keep the grants 20261222030000_issue_timeline
@@ -28,8 +30,9 @@ ALTER TABLE events.issue_timeline_rows
         wait_at Array(DateTime64(3, 'UTC')), waits_for Array(Array(String))));
 
 -- Each stage visit of each issue, as 20261222030000_issue_timeline's view of this name gives it,
--- with one change: a hand-off that names what it waits for (events.issue_facts' waits_for) is a
--- wait inside the visit it joins or makes, never its end. So:
+-- with three changes, each the rule of agent-infra's issue-stages-fill.py. First, a hand-off that
+-- names what it waits for (events.issue_facts' waits_for) is a wait inside the visit it joins or
+-- makes, never its end. So:
 --   - a visit ends at the last of its own end and the hand-offs that joined it naming no wait, and
 --     stays open while neither has come; handoff_id, handoff_phase and handoff_at are the newest
 --     such hand-off's, and handoff_ids holds every hand-off that joined it;
@@ -42,6 +45,16 @@ ALTER TABLE events.issue_timeline_rows
 --     it waits for, as the fill's columns of these names do;
 --   - a visit with no start takes its place among the issue's visits at its end, else at its first
 --     wait.
+-- Second, a Legion step run and a `Stage started` launch of the same stage and session whose
+-- times overlap are one visit (the fill's merge_steps): each step run, in start order, takes the
+-- first such launch, in start order, that no earlier step run took. The visit has the step run's
+-- start, the later of the two ends (the step run's at a tie), the launch's name, exit code and
+-- comments, the launch's model where it names one, its -r<n> where it has one, else the step
+-- run's attempt, and the step run's result and return. Where the fill compares a launch's end with
+-- its hand-offs counted, this compares the launch's own end.
+-- Third, `Stage ended: <launch>, exit ` with no code is a Stage ended comment (the fill's ENDED,
+-- `exit ?(\S*)`), whose exit code is NULL; and a launch's later Stage ended comments, before its
+-- next start, are records of its visit, which a return's Record line can name (later_ends).
 -- The rest of the rule, and why the view is written as it is, is as 20261222030000_issue_timeline
 -- says above its view of this name.
 CREATE OR REPLACE VIEW events.stage_visits
@@ -49,6 +62,7 @@ DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     now64(3, 'UTC') AS as_of,
     toDateTime64(0, 3, 'UTC') AS no_time,
+    toDateTime64('2200-01-01 00:00:00', 3, 'UTC') AS no_end,
     'Tuple(at DateTime64(3, \'UTC\'), id String, kind String, stage String, launch String, session String, model String, exit String, ret_number UInt16, ret_row String, record_comment String, record_handoff String, ret_reason String)' AS comment_row,
     'Tuple(at DateTime64(3, \'UTC\'), id String, phase String, stage String, session String, waits Array(String))' AS handoff_row,
     'Tuple(id String, stage String, started_at Nullable(DateTime64(3, \'UTC\')), ended_at Nullable(DateTime64(3, \'UTC\')), session String, model String, attempt Nullable(UInt8), result String, returned_to Nullable(Int64))' AS step_row,
@@ -170,17 +184,45 @@ FROM (
                 SELECT project, issue_key, issue_type, issue_done, claims, comment_list, handoffs, launches, prompts, records,
                     arrayFilter(c -> c.kind = 'start', comment_list) AS starts,
                     arrayMap(s -> arrayFirst(e -> e.kind = 'end' AND e.launch = s.launch AND e.at >= s.at, comment_list), starts) AS start_ends,
+                    -- A launch's records: its Stage started comment, the Stage ended comment that ends it, and
+                    -- each later Stage ended of the launch before the launch's next start, which a return's
+                    -- Record line can name (the fill's later_ends).
+                    arrayMap(s -> arrayFirst(y -> y.kind = 'start' AND y.launch = s.launch AND y.at > s.at, comment_list), starts) AS next_starts,
+                    arrayMap((s, e, n) -> arrayFilter(c -> c != '', arrayConcat([s.id, e.id],
+                            arrayMap(x -> x.id, arrayFilter(x -> e.id != '' AND x.kind = 'end' AND x.launch = s.launch AND x.id != e.id
+                                AND x.at >= e.at AND (n.id = '' OR x.at < n.at), comment_list)))),
+                        starts, start_ends, next_starts) AS start_ids,
+                    arrayMap((s, e, ids) -> CAST((concat('comment/', s.id), s.stage, 'stage_started', s.at,
+                            if(e.id = '', NULL, toNullable(e.at)), if(e.id = '', '', 'stage_ended'),
+                            s.session, s.model, toUInt8OrNull(extract(s.launch, '-r([0-9]+)$')), s.launch, toInt32OrNull(e.exit),
+                            ids, '', '', NULL),
+                        start_row),
+                        starts, start_ends, start_ids) AS launch_rows,
+                    arraySort(x -> (x.started_at, x.vid), arrayMap(s -> CAST((concat('step/', s.id), s.stage, 'step', s.started_at, s.ended_at,
+                            if(s.ended_at IS NULL, '', 'step'), s.session, s.model, s.attempt, '', NULL, [], s.id, s.result, s.returned_to),
+                        start_row),
+                        steps)) AS step_rows,
+                    -- A launch and a step run of the same stage and session whose times overlap are one visit,
+                    -- as the fill's merge_steps makes them: each step run, in start order, takes the first
+                    -- such launch, in start order, that no earlier step run took (0 for none).
+                    arrayFold((taken, x) -> arrayPushBack(taken, toUInt64(arrayFirstIndex((l, n) -> l.stage = x.stage AND l.session = x.session
+                            AND l.started_at <= ifNull(x.own_end, no_end) AND x.started_at <= ifNull(l.own_end, no_end) AND NOT has(taken, n),
+                            launch_rows, arrayEnumerate(launch_rows)))),
+                        step_rows, CAST([] AS Array(UInt64))) AS step_launches,
                     arraySort(x -> (x.started_at, x.vid), arrayConcat(
-                        arrayMap((s, e) -> CAST((concat('comment/', s.id), s.stage, 'stage_started', s.at,
-                                if(e.id = '', NULL, toNullable(e.at)), if(e.id = '', '', 'stage_ended'),
-                                s.session, s.model, toUInt8OrNull(extract(s.launch, '-r([0-9]+)$')), s.launch, toInt32OrNull(e.exit),
-                                arrayFilter(c -> c != '', [s.id, e.id]), '', '', NULL),
-                            start_row),
-                            starts, start_ends),
-                        arrayMap(s -> CAST((concat('step/', s.id), s.stage, 'step', s.started_at, s.ended_at, if(s.ended_at IS NULL, '', 'step'),
-                                s.session, s.model, s.attempt, '', NULL, [], s.id, s.result, s.returned_to),
-                            start_row),
-                            steps),
+                        -- A step run with its launch: the step run's start, the later of the two ends (the step's
+                        -- at a tie), and the launch's name, exit code and records; the launch's model where it
+                        -- names one, and its -r<n> where it has one, else the step run's attempt.
+                        arrayMap((x, k) -> if(k = 0, x, CAST((x.vid, x.stage, x.start_record, x.started_at,
+                                multiIf(x.own_end IS NULL, launch_rows[k].own_end, launch_rows[k].own_end IS NULL, x.own_end,
+                                    greatest(assumeNotNull(x.own_end), assumeNotNull(launch_rows[k].own_end))),
+                                multiIf(x.own_end IS NULL, launch_rows[k].own_end_record, launch_rows[k].own_end IS NULL, x.own_end_record,
+                                    assumeNotNull(x.own_end) >= assumeNotNull(launch_rows[k].own_end), x.own_end_record, launch_rows[k].own_end_record),
+                                x.session, if(launch_rows[k].model != '', launch_rows[k].model, x.model), ifNull(launch_rows[k].attempt, x.attempt),
+                                launch_rows[k].slug, launch_rows[k].exit_code, launch_rows[k].comment_ids, x.step_id, x.result, x.returned_to),
+                            start_row)),
+                            step_rows, step_launches),
+                        arrayFilter((l, n) -> NOT has(step_launches, n), launch_rows, arrayEnumerate(launch_rows)),
                         -- A phase's visit starts when the issue first holds a slot in it.
                         arrayMap(p -> CAST((concat('phase/', p.phase, '/', toString(p.started_at)), p.role, 'phase',
                                 if(empty(slots), p.started_at, arrayMin(arrayMap(s -> greatest(s.started_at, p.started_at),
@@ -212,10 +254,10 @@ FROM (
                             groupArrayIf(CAST((issued_at, id,
                                     multiIf(startsWith(head, 'Stage started: '), 'start', startsWith(head, 'Stage ended: '), 'end', 'return'),
                                     extract(head, '^Stage started: (\\S+)'),
-                                    if(startsWith(head, 'Stage ended: '), extract(head, '^Stage ended: (.+), exit \\S+$'),
+                                    if(startsWith(head, 'Stage ended: '), extract(head, '^Stage ended: (\\S+), exit ?\\S*$'),
                                         extract(head, '^Stage started: \\S+ (\\S+)')),
                                     extract(body, '(?m)^Session: (\\S+)'), extract(body, '(?m)^Model: (\\S+)'),
-                                    extract(head, ', exit (\\S+)$'),
+                                    extract(head, ', exit ?(\\S*)$'),
                                     toUInt16OrZero(extract(head, '^Return ([0-9]+):')), trimBoth(extract(head, '^Return [0-9]+:(.*)$')),
                                     extract(body, '(?m)^Record: .*/comment/([0-9a-f-]+)'), extract(body, '(?m)^Record: .*\\(id ([0-9a-f-]+)\\)'),
                                     if(match(head, '^Return [0-9]+:'), trimBoth(arrayStringConcat(arraySlice(splitByString('\n\n', body), 3), '\n\n')), '')),
