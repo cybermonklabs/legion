@@ -280,7 +280,7 @@
       "row2GetMounts": 52,
       "row2GetQueryForms": 53,
       "labelFilterGetMounts": 3,
-      "unchangedReaders": 34
+      "unchangedReaders": 36
     },
     "comparedWithDocuments": {
       "row1": "130 documented + 13 new at 9e78cb99 = 143 mounts; plus three new comment-state arms on a documented route",
@@ -1101,6 +1101,24 @@
       "field": "stored follower session ids",
       "reason": "new list of stored thread followers (f6224b4ff68, #9005); takes only a path comment id",
       "source": "thread_followers.go:256-296"
+    },
+    {
+      "kind": "exact-stored-identifier-read",
+      "method": "GET",
+      "pattern": "/api/v2/projects/{key}/exclusion-roster",
+      "version": 2,
+      "field": "?session",
+      "reason": "new in main's 9eac8bb948 (#11598); W mounts no such route. requestSession reads ?session trimmed and unwarned and compares it with the credential's own session (403 ACTOR_SESSION_MISMATCH), only after the configured-reader check that answers every other caller 403 SERVICE_CALLER_REQUIRED; it reaches no actingPerson, bearerSessionActor or actSessionFromBody, and writes nothing",
+      "source": "route_api_v2_projects_{key}_exclusion-roster+get.go:62-66 at B 222d669e (getProjectExclusionRoster; the configured-reader check before it, :54-61 at B 222d669e)"
+    },
+    {
+      "kind": "exact-stored-identifier-read",
+      "method": "HEAD",
+      "pattern": "/api/v2/projects/{key}/exclusion-roster",
+      "version": 2,
+      "field": "?session",
+      "reason": "new in main's 9eac8bb948 (#11598); W mounts no such route. requestSession reads ?session trimmed and unwarned and compares it with the credential's own session (403 ACTOR_SESSION_MISMATCH), only after the configured-reader check that answers every other caller 403 SERVICE_CALLER_REQUIRED; it reaches no actingPerson, bearerSessionActor or actSessionFromBody, and writes nothing",
+      "source": "route_api_v2_projects_{key}_exclusion-roster+get.go:62-66 at B 222d669e (getProjectExclusionRoster; the configured-reader check before it, :54-61 at B 222d669e)"
     },
     {
       "kind": "exact-stored-identifier-read",
