@@ -424,7 +424,7 @@ func (m *projectMove) release(t *testing.T, name string, atBound []idleRigIssue,
 		m.awaitLine(t, m.clean.pod, api.ReleaseDeletedClean)
 		during(rd)
 	}
-	m.advanceReleaseToBound(t, previous.ID, rd, atBound)
+	m.advanceReleaseToBound(t, name, previous.ID, atBound)
 	ran := testwait.Receive(t, "the end of the "+name+" run of legion project release", done)
 	rd.command, rd.release = ran.command, ran.release
 	t.Logf("the %s release exited %d; stdout %s; stderr %q", name, rd.command.code, rd.command.stdout, rd.command.stderr)
@@ -436,19 +436,22 @@ func (m *projectMove) release(t *testing.T, name string, atBound []idleRigIssue,
 	return rd
 }
 
-// Advance only once every named nonresponder is waiting at the real deadline
-// and received a new ask. Other issue pods must finish on their own before then.
-func (m *projectMove) advanceReleaseToBound(t *testing.T, previous int64, rd *moveRelease, atBound []idleRigIssue) {
+// Advance after the daemon marks the asks delivered and arms only the
+// nonresponders' timers. The other issue pods must finish on their own.
+func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, previous int64, atBound []idleRigIssue) {
 	t.Helper()
 	waiting := make(map[string]idleRigIssue, len(atBound))
 	for _, issue := range atBound {
 		waiting[issue.pod] = issue
 	}
 	var bound time.Time
-	idleRigEventually(t, "the "+rd.name+" release waiting only for its bound", func() bool {
+	idleRigEventually(t, "the "+name+" release waiting only for its bound", func() bool {
 		running, ok := m.rig.releaseNow()
 		if !ok || running.ID == previous {
 			return false
+		}
+		if got := running.BoundAt.Sub(running.StartedAt); got != moveBound {
+			t.Fatalf("release %d records a bound of %s; want %s", running.ID, got, moveBound)
 		}
 		if running.FinishedAt != nil {
 			t.Fatalf("release %d finished before its bound clock advanced", running.ID)
@@ -459,9 +462,9 @@ func (m *projectMove) advanceReleaseToBound(t *testing.T, previous int64, rd *mo
 				continue
 			}
 			if issue, held := waiting[line.Name]; held {
-				key := idleRigKey(issue.key, string(issue.role))
-				asks := m.rig.releaseAsks(issue.key, issue.role)
-				if line.Outcome != api.ReleaseWaiting || len(asks) <= rd.asksBefore[key] {
+				if line.Outcome != api.ReleaseWaiting || m.rig.logged(askPublishedLine, map[string]string{
+					"round": projectReleaseRound(running.ID), "claim": string(m.rig.token(issue)),
+				}) != 1 {
 					return false
 				}
 				seen++
@@ -490,7 +493,9 @@ type moveCommand struct {
 // since the command waits for the release to finish while the test acts on it, and answers what it
 // printed once it ends. It fails nothing itself.
 func (m *projectMove) runRelease(bound time.Duration) <-chan moveCommand {
-	m.boundClock.Set(time.Now())
+	if now := time.Now(); now.After(m.boundClock.Now()) {
+		m.boundClock.Set(now)
+	}
 	args := m.rig.releaseArgs("--bound", bound.String())
 	done := make(chan moveCommand, 1)
 	go func() {

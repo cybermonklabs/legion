@@ -440,13 +440,14 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			m.checkLeft(t, first)
 			m.awaitHeldStart(t, rd)
 			m.awaitHeldMessage(t)
-			// An operator's restart comes minutes after the release, by when each row the release
-			// held is due again (releaseHoldSpacing). This one comes within seconds, so the role
-			// message is made due while the daemon is down, and runs as the boot's outbox starts,
-			// before its claim has come back.
+			// A real operator restarts after the release's retry interval. Give the
+			// boot the same due rows without waiting for that interval.
 			r.stopDaemon()
 			if due := r.dueNow(m.clean.key, record.OutboxKindRoleMessage); due != 1 {
 				t.Fatalf("the outbox holds %d role-message rows for %s as the daemon stopped, want the one the release held", due, m.clean.key)
+			}
+			if due := r.dueNow(m.silent.key, record.OutboxKindSupervise); due != 1 {
+				t.Fatalf("the outbox holds %d supervise rows for %s as the daemon stopped, want the one start held by release", due, m.silent.key)
 			}
 			// The pod no role process started in is gone, so the rig holds its role back no
 			// longer: the boot's start of its claim runs its first role process.
