@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -39,7 +40,7 @@ func TestNamesCheckIsTheCreatorsFence(t *testing.T) {
 		fresh := func(name string) bool {
 			_, suffix, ok := strings.Cut(name, "~")
 			return ok && suffix != "" && !strings.ContainsFunc(suffix, func(r rune) bool {
-				return !('0' <= r && r <= '9' || 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z')
+				return (r < '0' || '9' < r) && (r < 'a' || 'z' < r) && (r < 'A' || 'Z' < r)
 			})
 		}
 		names := append([]string{record.Current}, record.Retired...)
@@ -57,33 +58,35 @@ func TestNamesCheckIsTheCreatorsFence(t *testing.T) {
 	disagreements := map[string][]string{}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			h := newHarness()
-			record := row.record
-			record.Key = key
-			h.store.put(key, record)
-			names := h.names("p1")
-			names.cfg.Prefix = func(string) string { return row.prefix }
-			names.cfg.Fixed = func(logical string) string { return "s-" + logical }
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_, creatorErr := names.read(ctx, key)
-			want := errorClass(creatorErr)
-			if (row.field != "") != (want == "malformed record") {
-				t.Fatalf("the creator's read of %s = %v; the row expects a refusal: %v", row.name, creatorErr, row.field != "")
-			}
-			for name, decide := range map[string]func(*Names, string, Record) error{"Check": check, "control": skipPrefix} {
-				err := decide(names, key, record)
-				var differs []string
-				if got := errorClass(err); got != want {
-					differs = append(differs, "class "+got)
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness()
+				record := row.record
+				record.Key = key
+				h.store.put(key, record)
+				names := h.names("p1")
+				names.cfg.Prefix = func(string) string { return row.prefix }
+				names.cfg.Fixed = func(logical string) string { return "s-" + logical }
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_, creatorErr := names.read(ctx, key)
+				want := errorClass(creatorErr)
+				if (row.field != "") != (want == "malformed record") {
+					t.Fatalf("the creator's read of %s = %v; the row expects a refusal: %v", row.name, creatorErr, row.field != "")
 				}
-				if name == "Check" && err != nil && !strings.Contains(err.Error(), row.field) {
-					differs = append(differs, "no field "+row.field+" in "+err.Error())
+				for name, decide := range map[string]func(*Names, string, Record) error{"Check": check, "control": skipPrefix} {
+					err := decide(names, key, record)
+					var differs []string
+					if got := errorClass(err); got != want {
+						differs = append(differs, "class "+got)
+					}
+					if name == "Check" && err != nil && !strings.Contains(err.Error(), row.field) {
+						differs = append(differs, "no field "+row.field+" in "+err.Error())
+					}
+					if len(differs) > 0 {
+						disagreements[name] = append(disagreements[name], row.name+": "+strings.Join(differs, ", "))
+					}
 				}
-				if len(differs) > 0 {
-					disagreements[name] = append(disagreements[name], row.name+": "+strings.Join(differs, ", "))
-				}
-			}
+			})
 		})
 	}
 	if got := disagreements["Check"]; len(got) > 0 {

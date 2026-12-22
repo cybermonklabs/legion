@@ -35,16 +35,22 @@ const usageText = `usage: envoy-infra roles generation advance --object gs://<bu
     2 usage.
 `
 
+// shownBody is rolegeneration.Body under its stored keys, from and stamp null when unset. show
+// fills it by a conversion from Body, which compiles only while the two hold the same fields.
+type shownBody struct {
+	Generation int64                `json:"generation"`
+	RecoveryID string               `json:"recovery_id"`
+	State      rolegeneration.State `json:"state"`
+	From       *int64               `json:"from"`
+	Stamp      *string              `json:"stamp"`
+}
+
 // shownGeneration is the line show prints: the body's five fields at the top level, and the Cloud
 // Storage generation as a decimal string, since a JSON reader that keeps numbers as doubles would
 // round one above 2^53.
 type shownGeneration struct {
-	Generation       int64                `json:"generation"`
-	RecoveryID       string               `json:"recovery_id"`
-	State            rolegeneration.State `json:"state"`
-	From             *int64               `json:"from"`
-	Stamp            *string              `json:"stamp"`
-	ObjectGeneration string               `json:"object_generation"`
+	shownBody
+	ObjectGeneration string `json:"object_generation"`
 }
 
 // Command runs `envoy-infra roles` with args, the words after "roles", and returns its exit code.
@@ -110,10 +116,6 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if *object == "" {
 		return usage("--object is required; it has no default")
 	}
-	if _, _, err := rolegeneration.ParseURI(*object); err != nil {
-		// ParseURI's error quotes the value; the usage error names only the flag.
-		return usage("--object is not gs://<bucket>/<name> with a bucket and an object name")
-	}
 	var createAt int64
 	createAtGiven := false
 	if sub == "advance" {
@@ -136,6 +138,10 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	target, closeClient, err := rolegeneration.Open(ctx, *object)
+	if errors.Is(err, rolegeneration.ErrInvalidURI) {
+		// Open's error quotes the value; the usage error names only the flag.
+		return usage("--object is not gs://<bucket>/<name> with a bucket and an object name")
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", program, err)
 		return 1
@@ -181,11 +187,7 @@ func show(ctx context.Context, program string, object *rolegeneration.Object, st
 		return 1
 	}
 	line, err := json.Marshal(shownGeneration{
-		Generation:       read.Body.Generation,
-		RecoveryID:       read.Body.RecoveryID,
-		State:            read.Body.State,
-		From:             read.Body.From,
-		Stamp:            read.Body.Stamp,
+		shownBody:        shownBody(read.Body),
 		ObjectGeneration: strconv.FormatInt(read.ObjectGeneration, 10),
 	})
 	if err != nil {

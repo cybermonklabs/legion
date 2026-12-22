@@ -803,7 +803,7 @@ func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHa
 		t.Fatalf("purge the stream: %v", err)
 	}
 	if status, lines = post("d-room", "stored"); status != http.StatusOK || len(lines) != 1 ||
-		!strings.HasPrefix(lines[0], `github published delivery="d-room" `) || !strings.HasSuffix(lines[0], " result=stored resent=false") {
+		!strings.HasPrefix(lines[0], `github published delivery="d-room" `) || !strings.Contains(lines[0], " result=stored resent=false ") {
 		t.Fatalf("after the purge, the redelivery answered %d and logged %v, want 200 and its one github published line, stored", status, lines)
 	}
 	info, err := js.StreamInfo(bus.Stream)
@@ -1414,6 +1414,7 @@ func largePushPayload(t *testing.T, commits int) []byte {
 		"ref":         "refs/heads/main",
 		"before":      fmt.Sprintf("%040x", 0),
 		"after":       fmt.Sprintf("%040x", commits),
+		"forced":      true,
 		"compare":     "https://example-host/acme/widgets/compare",
 		"commits":     list,
 		"head_commit": list[len(list)-1],
@@ -1459,7 +1460,10 @@ func TestGitHubHandlerPublishesAPushOfSeveralMegabytes(t *testing.T) {
 	if payload["commit_count"] != "1000" {
 		t.Fatalf("push payload commit_count = %q, want 1000", payload["commit_count"])
 	}
-	for _, key := range [...]string{"changed_paths", "changed_paths_truncated", "forced"} {
+	if payload["forced"] != "true" {
+		t.Errorf("push payload forced = %q, want true", payload["forced"])
+	}
+	for _, key := range [...]string{"changed_paths", "changed_paths_truncated"} {
 		if value, ok := payload[key]; ok {
 			t.Errorf("push payload carries %q = %q; no daemon reads it", key, value)
 		}
