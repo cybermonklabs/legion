@@ -53,7 +53,7 @@ type Options struct {
 	// Agent is the agent definition of a session that session/new names none for.
 	Agent string
 	// Use the same definition and model table as the driver to refuse inputs that can never fit.
-	Agents     func(name string) ([]byte, error)
+	Agents     func(name string) (body []byte, path string, err error)
 	Deployment agentdef.Deployment
 	SkillDirs  []string
 	Rules      []string

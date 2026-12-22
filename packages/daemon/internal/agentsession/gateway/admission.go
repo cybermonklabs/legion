@@ -43,7 +43,7 @@ func (g *Gateway) promptSize(ctx context.Context, sid uuid.UUID, in event.Input)
 		if g.opts.Agents == nil {
 			return fmt.Errorf("no definition reader for agent %q", spec.Agent)
 		}
-		body, err = g.opts.Agents(spec.Agent)
+		body, _, err = g.opts.Agents(spec.Agent)
 		if err != nil {
 			return err
 		}

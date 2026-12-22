@@ -4,7 +4,7 @@
  		return legionacp.SubmitResult{}, err
  	}
  	c.own(in.DeliveryID)
--	seq, dup, err := c.appendRequest(ctx, sid, actor, event.KindInput, in, opts)
+-	seq, dup, err := c.appendPrompt(ctx, sid, actor, in, opts)
 -	if err != nil {
 -		return legionacp.SubmitResult{}, err
 -	}
@@ -13,7 +13,7 @@
 -		return legionacp.SubmitResult{}, err
 -	}
 -	return legionacp.SubmitResult{Seq: seq, Dup: dup, JoinedTurn: turn}, nil
-+	go func() { _, _, _ = c.appendRequest(context.WithoutCancel(ctx), sid, actor, event.KindInput, in, opts) }()
++	go func() { _, _, _ = c.appendPrompt(context.WithoutCancel(ctx), sid, actor, in, opts) }()
 +	return legionacp.SubmitResult{}, nil
  }
  

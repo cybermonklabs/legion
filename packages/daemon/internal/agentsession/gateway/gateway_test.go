@@ -274,8 +274,8 @@ func TestAnUncheckablePromptStillCommits(t *testing.T) {
 	t.Parallel()
 	r := newRigWith(t, Options{
 		Agent: "default", StdioActor: event.Person(testOwner),
-		Agents: func(string) ([]byte, error) {
-			return []byte("---\nname: default\nmodel: mock/window\nskills: [missing-at-gateway]\n---\nAnswer.\n"), nil
+		Agents: func(string) ([]byte, string, error) {
+			return []byte("---\nname: default\nmodel: mock/window\nskills: [missing-at-gateway]\n---\nAnswer.\n"), "", nil
 		},
 		Deployment: agentdef.Deployment{Providers: map[string]agentdef.Provider{
 			"mock": {Models: map[string]agentdef.ModelEntry{"window": {ContextWindow: 4000}}},
