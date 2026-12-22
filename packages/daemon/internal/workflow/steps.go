@@ -433,7 +433,8 @@ func (e *Engine) endStep(ctx context.Context, tx pgx.Tx, run record.Run, before 
 // where it names none — and the session and the model of one read of the run's claim now, the only
 // write that names either (startStep). It also carries the role profile, set model and answers
 // of the run's own launches (writeCounts). Only the end names the pull request: it can change
-// while the run is open, and Dispatch keeps the first value it receives.
+// while the run is open, and Dispatch keeps the first value it receives. The end of a run whose
+// work role's App the owner's slot holds queues that slot's return (returnOwnerSlot).
 func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end StepEnd, identity func(ended record.Run) record.StepRecord) (bool, error) {
 	endCommit := end.Commit
 	if endCommit == "" {
@@ -445,6 +446,9 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 	}
 	ended, ok, err := e.store.EndRun(ctx, tx, run.Ref, endCommit)
 	if err != nil || !ok {
+		return false, err
+	}
+	if err := e.returnOwnerSlot(ctx, tx, ended); err != nil {
 		return false, err
 	}
 	write := identity(ended)
@@ -473,6 +477,20 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 		return false, err
 	}
 	return true, e.enqueue(ctx, tx, ended.Ref.Issue(), write)
+}
+
+// returnOwnerSlot queues, in the transaction that ends run or holds its task, the return of the
+// live slot of its issue's owner to the App the rule names once that transaction commits
+// (record.OwnerSlot, record.Postgres.OwnerSlotRole), where run is a run whose work role's App that
+// slot holds while it stands open (record.HoldsOwnerSlot): so the implement App leaves the slot at
+// the end of the step that took it, at its withdrawal and at its hold, and not at the runtime's
+// next refresh. Every end of a run is written through endRun or takeHeldTaskMerge, a new
+// generation's among them, and every hold of a task through holdTask.
+func (e *Engine) returnOwnerSlot(ctx context.Context, tx pgx.Tx, run record.Run) error {
+	if !record.HoldsOwnerSlot(run) {
+		return nil
+	}
+	return e.enqueue(ctx, tx, run.Ref.Issue(), record.OwnerSlot{})
 }
 
 // reportEndedStep adds the completion's report to its own ended run. The reference was resolved

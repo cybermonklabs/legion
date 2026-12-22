@@ -533,6 +533,14 @@ type SlotCredentials interface {
 	SlotHoldsCredential(context.Context, Locator, claim.Role) error
 }
 
+// SlotAppRole is the daemon's one rule of the role whose App the live slot of token holds now
+// (record.Postgres.OwnerSlotRole), and owner true, where token is the owner of its issue: the work
+// role of the step that owner works, else its own. owner is false for every other claim, whose slot
+// holds the App of the role it runs as. Each runtime's refresh and launch take an owner's App role
+// from it, and the daemon's own writes into a live slot (SlotCredentials) take theirs from it too,
+// so no writer leaves another App in the slot.
+type SlotAppRole func(ctx context.Context, token claim.Token) (role claim.Role, owner bool, err error)
+
 // AwaitsPodUpdate is a runtime's refusal of a launch into the issue's live pod, which was built
 // without lacks, what runtime.PodLacks found it was made without (the slot of the claim's agent,
 // the role of its step, or both): an error that is ErrAwaitsPodUpdate, and also an AwaitingPodRound

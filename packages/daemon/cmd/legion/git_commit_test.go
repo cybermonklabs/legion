@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 )
 
 // trailerCommit runs `git <args…>` in dir with env and stdin through `legion git --real <git>`,
@@ -511,6 +512,55 @@ func TestGitWrapperTrailerTakesTheSessionDispatchActsAs(t *testing.T) {
 				t.Fatalf("commit = %d: %s", code, stderr)
 			}
 			if got, want := trailerMessage(t, git, repo), "seven\n\n"+strings.Join(tc.lines, "\n")+"\n"; got != want {
+				t.Fatalf("message = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// The role line names the role of the bundle the slot holds where the bundle's root names one a
+// commit may carry (ghconfig.RoleFile under LEGION_GH_OWNERS_DIR, which the daemon rewrites with
+// every write of the slot's bundle), so an issue's owner working an implementer step stamps the
+// implementer though its launch's LEGION_ROLE is the architect. A root with no role file (a pod
+// launched before it existed), an empty one (a bundle naming no role), one naming no role a
+// trailer may carry, and a pane with no LEGION_GH_OWNERS_DIR, whose working directory holds a
+// file of that name, each stamp LEGION_ROLE.
+func TestGitWrapperTrailerTakesTheRoleOfTheSlotsBundle(t *testing.T) {
+	t.Parallel()
+	git := fixturegit.CompiledGit(t)
+	legion := trailerLegion(t)
+	for _, tc := range []struct {
+		name   string
+		file   *string
+		owners bool
+		role   string
+	}{
+		{"a bundle naming the implementer", new("implementer\n"), true, "implementer"},
+		{"a bundle naming a role a deployment defines", new("checker\n"), true, "checker"},
+		{"a root with no role file", nil, true, "architect"},
+		{"an empty role file", new(""), true, "architect"},
+		{"a role file naming no role", new("Bogus\n"), true, "architect"},
+		{"a role file of two lines", new("implementer\nmerger\n"), true, "architect"},
+		{"no LEGION_GH_OWNERS_DIR", new("implementer\n"), false, "architect"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := trailerRepo(t, git)
+			root := t.TempDir()
+			env := []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=role-session", "LEGION_ROLE=architect"}
+			at := repo
+			if tc.owners {
+				env = append(env, "LEGION_GH_OWNERS_DIR="+root)
+				at = root
+			}
+			if tc.file != nil {
+				if err := os.WriteFile(filepath.Join(at, ghconfig.RoleFile), []byte(*tc.file), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if code, stderr := trailerCommit(t, legion, git, repo, trailerEnv(t, trailerPath(git), env...), "", "commit", "--allow-empty", "-m", "seven"); code != 0 {
+				t.Fatalf("commit = %d: %s", code, stderr)
+			}
+			if got, want := trailerMessage(t, git, repo), "seven\n\nOmp-Session: role-session\nLegion-Role: "+tc.role+"\n"; got != want {
 				t.Fatalf("message = %q, want %q", got, want)
 			}
 		})

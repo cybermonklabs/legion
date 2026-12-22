@@ -313,6 +313,34 @@ func TestAWalksMemoKeysADeploymentRoleByTheAppItsCredentialMintsItAs(t *testing.
 	}
 }
 
+// A bundle names the role it was asked for (ghconfig.Bundle.Role, which its root's role file
+// holds), also where the walk serves it another role's build of the same App: the implementer
+// shares the checker's build and the critic the reviewer's, and each names its own role. The
+// one-call form names its role too, and the controller's bundle names the controller.
+func TestABundleNamesTheRoleItWasAskedFor(t *testing.T) {
+	repo := ghrepo.MustParse("sjawhar/legion")
+	source := sourceOf(ownerTokens{}, installedEverywhere("sjawhar/legion"))
+	apps := RoleApps{Deployed: DeploymentApps{"checker": Implement, "critic": Review}}
+	walk := GitHubBundles(source, servesOneOf("sjawhar/legion"), ghrepo.Renames{}, nil, nil, apps, quietBundleLog())()
+	for _, role := range []claim.Role{"checker", claim.RoleImplementer, claim.RoleReviewer, "critic"} {
+		bundle, err := walk.Bundle(context.Background(), "", role, repo)
+		if err != nil {
+			t.Fatalf("the %s's bundle: %v", role, err)
+		}
+		if bundle.Role != role {
+			t.Errorf("the %s's bundle names the role %q, want %q", role, bundle.Role, role)
+		}
+	}
+	one, err := GitHubCredential(source, servesOneOf("sjawhar/legion"), ghrepo.Renames{}, nil, nil, apps, quietBundleLog())(context.Background(), "", claim.RoleArchitect, repo)
+	if err != nil || one.Role != claim.RoleArchitect {
+		t.Errorf("the architect's one-call bundle names the role %q, %v; want %q", one.Role, err, claim.RoleArchitect)
+	}
+	controller, err := ControllerCredential(source, servesOneOf("sjawhar/legion"), ghrepo.Renames{}, nil, nil, quietBundleLog())(context.Background(), "")
+	if err != nil || controller.Role != claim.RoleController {
+		t.Errorf("the controller's bundle names the role %q, %v; want %q", controller.Role, err, claim.RoleController)
+	}
+}
+
 // A walk's memo refuses a role nothing defines (ErrRoleNotDefined) before it asks its credential
 // for anything.
 func TestAWalksMemoRefusesARoleNothingDefinesBeforeItsCredentialIsAsked(t *testing.T) {

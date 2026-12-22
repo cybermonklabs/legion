@@ -500,6 +500,14 @@ type Options struct {
 	// drift evaluation, so it must be cheap and must mint nothing. Required: configure refuses
 	// nil as it refuses a nil GitHubBundles.
 	GitHubDirs func(repo ghrepo.Repository, roles []appauth.AppRole) []string
+	// SlotAppRole is the daemon's rule of the role whose App the slot of an issue's owner, the
+	// architect slot of that issue's pod, holds now (runtime.SlotAppRole): the work role of the
+	// step the owner works, else its own. The refresher (refreshGitHubCredential) and each launch
+	// (writeLaunchCredential, builtSlotBundle) write that role's App into the slot in place of the
+	// role the slot's launch or stored claim names, so the App the daemon wrote for a step
+	// (WriteSlotCredential) stays through the step and a launch mid-step takes it too. Nil keeps
+	// every slot on its own role's App.
+	SlotAppRole runtime.SlotAppRole
 	// PrepushRepositories is the deployment's trusted list (`prepush_repositories`,
 	// config.Config.PrepushRepositories): the repository URLs a push from a pod runs the push step
 	// for. Every launcher role's Secret holds it, rendered one URL a line

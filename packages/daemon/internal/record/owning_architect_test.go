@@ -96,3 +96,35 @@ func architectToken(t *testing.T, issue string) claim.Token {
 	}
 	return token
 }
+
+// The owner's slot holds the work role's App of a run of a step its issue's own architect runs, and
+// of no other run: not the acceptance, not a retro the owner works, not a step another claim or
+// another issue's architect runs, and not a run whose start kept no role. Each row but the first is
+// the first with one thing changed, so the predicate is shown to tell each apart.
+func TestTheOwnersSlotHoldsTheAppOfItsOwnStepsAlone(t *testing.T) {
+	owner := architectToken(t, "LEGION-208")
+	implementer, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(kind, role string, token claim.Token) Run {
+		return Run{Ref: StepRef{task: TaskID{issue: "LEGION-208", generation: 1, id: "a"}, kind: kind, place: 1, starts: 1},
+			Claim: token, Kept: StepRecord{Role: role}}
+	}
+	for _, tc := range []struct {
+		name  string
+		run   Run
+		holds bool
+	}{
+		{"the owner's implementation", run(PlaceStep, "implementer", owner), true},
+		{"the owner's acceptance", run(PlaceStep, "acceptance", owner), false},
+		{"a retro the owner works", run(PlaceRetro, "implementer", owner), false},
+		{"another claim's implementation", run(PlaceStep, "implementer", implementer), false},
+		{"another issue's architect", run(PlaceStep, "implementer", architectToken(t, "LEGION-209")), false},
+		{"a start that kept no role", run(PlaceStep, "", owner), false},
+	} {
+		if got := HoldsOwnerSlot(tc.run); got != tc.holds {
+			t.Errorf("%s: HoldsOwnerSlot = %t, want %t", tc.name, got, tc.holds)
+		}
+	}
+}

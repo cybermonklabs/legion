@@ -2778,7 +2778,9 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 // Without a running holder, a plan slot uses its own role from Store.PlanAgents: its stored
 // claim's role, or before that claim exists its first current step's role. An undefined holder
 // falls back to that own role, then the slot's name, except that the launching claim's own slot
-// must refuse its undefined role. Other plan-read and mint errors refuse the build.
+// must refuse its undefined role. Other plan-read and mint errors refuse the build. The owner's
+// slot takes the App of the role the daemon's rule names (ownerSlotRole), whether it launches or
+// not, so a pod made mid-step holds the App of that step.
 func (r *Runtime) builtSlotBundle(ctx context.Context, memo *appauth.Bundles, l *launch, holders map[slotKey]slotHolder, launching claim.Agent, role claim.Role) (ghconfig.Bundle, error) {
 	slot := slotOf(role)
 	first, planned := l.agentRoles[slot]
@@ -2786,6 +2788,11 @@ func (r *Runtime) builtSlotBundle(ctx context.Context, memo *appauth.Bundles, l 
 		return memo.Bundle(ctx, l.spec.Issue, first, l.spec.Repository)
 	}
 	app := r.slotAppRole(holders, l.name, slot, "")
+	if owned, owner, err := r.ownerSlotRole(ctx, l.spec.Issue, slot); err != nil {
+		return ghconfig.Bundle{}, err
+	} else if owner {
+		app = owned
+	}
 	bundle, err := memo.Bundle(ctx, l.spec.Issue, app, l.spec.Repository)
 	if !errors.Is(err, appauth.ErrRoleNotDefined) {
 		return bundle, err

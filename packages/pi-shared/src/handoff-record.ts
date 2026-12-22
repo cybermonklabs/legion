@@ -147,6 +147,12 @@ const FILE_BACKED: Readonly<Partial<Record<LegionPhase, { word: string; role: Le
   reviewing: { word: "review", role: "reviewer" },
 };
 
+/** The role whose own completion of `phase` ends with its handoff record (`FILE_BACKED`), and
+ * undefined for a phase that ends with none. */
+export function handoffWriter(phase: LegionPhase | undefined): LegionRole | undefined {
+  return phase === undefined ? undefined : FILE_BACKED[phase]?.role;
+}
+
 const execFileAsync = promisify(execFile);
 
 /** PATH's jj, run as `jj -R <workspace> …` from the workspace, so a revset names the same commits

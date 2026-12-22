@@ -39,7 +39,12 @@ func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.No
 }
 
 // prepareOwnerStep verifies the live architect's App before the outbox tells it to work. An
-// earlier launch's check or a withdrawn run cannot authorize delivery.
+// earlier launch's check or a withdrawn run cannot authorize delivery. The role whose App it writes
+// is the one the rule of the owner's slot names (record.Postgres.OwnerSlotRole), and the step is
+// told only while that rule names its own run's role: the work role the run kept, or the owner's
+// own for the acceptance (record.HoldsOwnerSlot). Another open run of the owner that the rule names
+// holds the notice back until that run's end returns the slot (returnOwnerSlot). The write stands
+// only while the run is open and the rule names the same role when it lands.
 func (r *outbox) prepareOwnerStep(ctx context.Context, issue string, step record.NoticeStep, owner supervise.Claim) (bool, error) {
 	if step.Generation == 0 || r.supervisor == nil {
 		return true, nil
@@ -58,10 +63,18 @@ func (r *outbox) prepareOwnerStep(ctx context.Context, issue string, step record
 		if err != nil || !found || run.Mark != record.RunOpen || run.Claim != owner.Token {
 			return err
 		}
-		role = claim.Role(run.Kept.Role)
-		if role == "" || role == "acceptance" {
-			role = claim.RoleArchitect
+		told := claim.RoleArchitect
+		if record.HoldsOwnerSlot(run) {
+			told = claim.Role(run.Kept.Role)
 		}
+		held, isOwner, err := r.records.OwnerSlotRole(ctx, tx, owner.Token)
+		switch {
+		case err != nil:
+			return err
+		case isOwner && held != told:
+			return fmt.Errorf("%w: %s's slot holds the App of another open step, %s, until that step ends", errNoticeWaits, owner.Token, held)
+		}
+		role = told
 		return nil
 	})
 	if err != nil || role == "" {
@@ -71,7 +84,11 @@ func (r *outbox) prepareOwnerStep(ctx context.Context, issue string, step record
 		return false, fmt.Errorf("%w: %s has not started the owner slot", errNoticeWaits, owner.Token)
 	}
 	if err = slot.WriteSlotCredential(ctx, *owner.Locator, role, func(ctx context.Context) (bool, error) {
-		return r.ownerStepRuns(ctx, issue, step)
+		runs, err := r.ownerStepRuns(ctx, issue, step)
+		if err != nil || !runs {
+			return false, err
+		}
+		return r.ownerSlotNames(ctx, owner.Token, role)
 	}); err == nil {
 		err = slot.SlotHoldsCredential(ctx, *owner.Locator, role)
 	}
@@ -88,6 +105,95 @@ func (r *outbox) prepareOwnerStep(ctx context.Context, issue string, step record
 		return false, fmt.Errorf("%w: %s's owner slot changed before delivery", errNoticeWaits, owner.Token)
 	}
 	return r.ownerStepRuns(ctx, issue, step)
+}
+
+// ownerSlotNames says whether the rule of the slot of token (record.Postgres.OwnerSlotRole) names
+// role now: the fence each write into the owner's live slot holds at the moment it lands
+// (runtime.SlotCredentials' stands), so a write that runs late never displaces a newer act's App.
+// A token that is no issue's owner keeps the role it runs as, which names role where they agree.
+func (r *outbox) ownerSlotNames(ctx context.Context, token claim.Token, role claim.Role) (bool, error) {
+	held, owner, err := ownerSlotRole(r.pool, r.records)(ctx, token)
+	if err != nil {
+		return false, err
+	}
+	return !owner || held == role, nil
+}
+
+// ownerSlotRole is the rule of the role whose App the live slot of token holds
+// (record.Postgres.OwnerSlotRole), read in a read-only transaction of its own over pool: what the
+// daemon hands each runtime for its refresh and launch (runtime.SlotAppRole), and what the owner's
+// own writes are fenced by (ownerSlotNames).
+func ownerSlotRole(pool store.TxPool, records record.Store) runtime.SlotAppRole {
+	return func(ctx context.Context, token claim.Token) (claim.Role, bool, error) {
+		var role claim.Role
+		var owner bool
+		err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			role, owner, err = records.OwnerSlotRole(ctx, tx, token)
+			return err
+		})
+		if err != nil {
+			return "", false, fmt.Errorf("read the App role of the slot of %s: %w", token, err)
+		}
+		return role, owner, nil
+	}
+}
+
+// returnOwnerSlot carries an owner-slot row out (record.OwnerSlot): it writes the live slot of the
+// owner of the row's issue (record.OwnerClaim) back to the App the rule names now
+// (record.Postgres.OwnerSlotRole) and checks that the running process reads it, as the owner-step
+// notice's gate writes and checks the slot before it tells a step (prepareOwnerStep). The write
+// stands only while the rule still names that role when it lands (ownerSlotNames), so a row that
+// runs after a newer step took the slot writes that step's App or nothing. A claim that is
+// launching waits for its launch, which takes the rule's App itself and whose locator the next
+// attempt writes to; an owner with no live process, and a runtime that keeps no App per slot, have
+// nothing to return. A write or a check the process has not yet confirmed
+// (runtime.ErrSlotCredentialPending) is retried on the row's backoff (errNoticeWaits).
+func (r *outbox) returnOwnerSlot(ctx context.Context, row record.OutboxRow) error {
+	if r.supervisor == nil {
+		return nil
+	}
+	slot, ok := r.supervisor.deps.Runtime.(runtime.SlotCredentials)
+	if !ok {
+		return nil
+	}
+	var token claim.Token
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, row.Issue)
+		if err != nil || issue == nil {
+			return err
+		}
+		token, err = record.OwnerClaim(*issue)
+		return err
+	}); err != nil || token == "" {
+		return err
+	}
+	role, owner, err := ownerSlotRole(r.pool, r.records)(ctx, token)
+	if err != nil || !owner {
+		return err
+	}
+	view := r.supervisedClaim(token)
+	if view.Claim.Locator == nil {
+		if view.State == supervise.StateLaunching || view.State == supervise.StateLaunchUncertain {
+			return fmt.Errorf("%w: %s's slot is launching", errNoticeWaits, token)
+		}
+		return nil
+	}
+	loc := *view.Claim.Locator
+	err = slot.WriteSlotCredential(ctx, loc, role, func(ctx context.Context) (bool, error) {
+		return r.ownerSlotNames(ctx, token, role)
+	})
+	if err == nil {
+		err = slot.SlotHoldsCredential(ctx, loc, role)
+	}
+	switch {
+	case errors.Is(err, runtime.ErrAwaitsPodUpdate) && role == claim.RoleArchitect:
+		// A launcher that cannot check a live credential could not have acquired an elevated App.
+		return nil
+	case errors.Is(err, runtime.ErrSlotCredentialPending) || errors.Is(err, runtime.ErrAwaitsPodUpdate):
+		return fmt.Errorf("%w: %s's slot does not yet hold its %s App: %w", errNoticeWaits, token, role, err)
+	}
+	return err
 }
 
 // ownerStepTold records on the run step names whom its owner-step reached

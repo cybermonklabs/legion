@@ -288,7 +288,10 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 // type there. A role that neither Legion, the deployment nor that issue's plan defines
 // (appauth.ErrRoleNotDefined) is written nothing and logs nothing, so its lease expires without
 // another mint; a read of the plan that fails is logged, and the slot keeps its last tokens until
-// the next tick.
+// the next tick. The owner's slot, the architect slot of an issue's pod, holds the App of the role
+// the daemon's rule names (ownerSlotRole) rather than the one its launch or claim names, so the App
+// the daemon wrote for a step stays through it; the update lands only while the rule still names
+// that role, so a tick that read the rule before a newer act wrote the slot writes nothing.
 func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, holders map[slotKey]slotHolder, repo ghrepo.Repository, bundles *appauth.Bundles) {
 	key := slotKey{sandbox: pod.Name, slot: slot}
 	r.launchedMu.Lock()
@@ -302,14 +305,36 @@ func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, 
 	if inFlight {
 		return
 	}
+	issue, _ := provisionedIssue(pod.Spec)
+	owned, owner, err := r.ownerSlotRole(ctx, issue, slot)
+	if err != nil {
+		r.log.Warn("sandbox runtime: github credential refresh cannot read the owner's slot role; the slot keeps its tokens until the next tick",
+			"sandbox", pod.Name, "slot", slot, "err", err)
+		return
+	}
 	judge := func(secret *corev1.Secret) claim.Role {
+		if owner {
+			return owned
+		}
 		return r.slotAppRole(holders, pod.Name, slot, secret.Annotations[launchedRoleAnnotation])
 	}
 	commit := func(update func() error) error {
-		return r.refreshUpdate(key, fence, version, update)
+		return r.refreshUpdate(key, fence, version, func() error {
+			if owner {
+				now, _, err := r.ownerSlotRole(ctx, issue, slot)
+				if err != nil {
+					return err
+				}
+				if now != owned {
+					return errSlotRoleMoved
+				}
+			}
+			return update()
+		})
 	}
 	_, role, err := r.writeSlotCredential(ctx, pod, uid, slot, repo, bundles, slotWrite{role: judge, commit: commit})
-	if err != nil && !errors.Is(err, errSecretNotOwned) && !errors.Is(err, errSlotLaunching) && !errors.Is(err, appauth.ErrRoleNotDefined) {
+	if err != nil && !errors.Is(err, errSecretNotOwned) && !errors.Is(err, errSlotLaunching) && !errors.Is(err, errSlotRoleMoved) &&
+		!errors.Is(err, appauth.ErrRoleNotDefined) {
 		r.log.Warn("sandbox runtime: github credential refresh failed", "sandbox", pod.Name, "slot", slot, "role", role, "err", err)
 	}
 }
@@ -317,7 +342,24 @@ func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, 
 var (
 	errSecretNotOwned = errors.New("the slot's Secret is another Sandbox's")
 	errSlotLaunching  = errors.New("a launch into the slot is in flight or overtook the refresh")
+	errSlotRoleMoved  = errors.New("the rule of the owner's slot named another role before the refresh landed")
 )
+
+// ownerSlotRole is the role whose App the slot of issue's pod holds by the daemon's rule
+// (Options.SlotAppRole), and true, where slot is the architect's, whose claim is that issue's owner;
+// false for every other slot, and for every slot where no rule is set, whose App is that of the role
+// its launch or stored claim names. The App is still read for the role it answers, on the issue
+// whose plan can define it (appauth.RoleApps.Of).
+func (r *Runtime) ownerSlotRole(ctx context.Context, issue string, slot claim.Agent) (claim.Role, bool, error) {
+	if r.ownerApp == nil || issue == "" || slot != claim.Agent(claim.RoleArchitect) {
+		return "", false, nil
+	}
+	token, err := claim.NewToken(r.project, issue, claim.RoleArchitect)
+	if err != nil {
+		return "", false, nil
+	}
+	return r.ownerApp(ctx, token)
+}
 
 // namesApp is whether role acts as an App for a claim of issue (appauth.RoleApps.Of over the
 // runtime's roleApps, the reader the daemon's bundle source reads too): each of Legion's roles,
@@ -430,7 +472,10 @@ type slotCredential struct {
 type slotWrite struct {
 	role     func(*corev1.Secret) claim.Role // for a refresh, which chooses on every read
 	launched *slotHolder                     // nil for a refresh
-	commit   func(update func() error) error
+	// app is the role whose App a launch writes where the rule of the owner's slot names one
+	// (ownerSlotRole); "" writes the launched role's.
+	app    claim.Role
+	commit func(update func() error) error
 }
 
 // launchedRoleAnnotation records which role a launch started and its claim generation.
@@ -538,9 +583,12 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		if !ownedBySandbox(secret.OwnerReferences, uid) {
 			return slotCredential{}, role, errSecretNotOwned
 		}
-		if write.launched != nil {
+		switch {
+		case write.launched != nil && write.app != "":
+			role = write.app
+		case write.launched != nil:
 			role = write.launched.role
-		} else {
+		default:
 			role = write.role(secret)
 		}
 		recorded, ok := secret.Data[GitHubDefaultKey]
@@ -645,7 +693,10 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 
 // writeLaunchCredential prepares the credential for a kept pod's start. The caller releases
 // the fence after the start is answered, including on errors. Only a launcher that advertised
-// the wait gets a digest, bounded by the time left before the termination grace.
+// the wait gets a digest, bounded by the time left before the termination grace. The owner's slot
+// is written the App of the role the daemon's rule names (ownerSlotRole), read under the slot's
+// fence, so a relaunch mid-step starts on the App of that step; the launch record keeps the role
+// the launch runs as.
 func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l launch, credentialWait bool, deadline time.Time) (*shimwire.LauncherGitHubCredential, func(), error) {
 	spec, slot := l.spec, l.slot()
 	release, err := r.markSlotLaunch(ctx, slotKey{sandbox: pod.Name, slot: slot})
@@ -657,8 +708,13 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l 
 		return nil, release, fmt.Errorf("write its slot's github credential: pod %s names no Sandbox that owns it", pod.Name)
 	}
 	repo, _ := fetchRepository(pod)
+	app, _, err := r.ownerSlotRole(ctx, spec.Issue, slot)
+	if err != nil {
+		return nil, release, fmt.Errorf("write its slot's github credential: %w", err)
+	}
 	wrote, _, err := r.writeSlotCredential(ctx, pod, owner.UID, slot, repo, r.newGitHubBundles(), slotWrite{
 		launched: &slotHolder{role: spec.Role, generation: spec.Generation},
+		app:      app,
 		commit:   func(update func() error) error { return update() },
 	})
 	if err != nil {

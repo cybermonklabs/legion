@@ -254,6 +254,8 @@ An agent with no key belongs to its task and step.
 An agent that needs a reserved name instead gets a numbered name such as `implementer-2`.
 A key keeps one claim and session when it moves between roles or tasks.
 If the next step uses another backend, or changes roles on Claude Code, Legion starts a fresh session on the same claim and tells the owner. Claude Code keeps the first launch's system prompt when it resumes.
+A step keyed `owner` (`tester:owner`, `implementer:owner` or `reviewer:owner`) is the issue's own architect's: Legion launches no worker for it and tells the architect the step with an `owner-step` notice that names its run (`task`, `kind`, `place`, `starts` and `generation`).
+The architect completes it with `handoff_complete` and `owner_step` set to that run, and Legion judges the completion as the step's role.
 This release refuses every join written with `+`, through the same plan check used by the
 project loader for `default_steps`. The grammar and stored plans retain their join marks.
 A plan can name several tasks and their `needs`. A task starts after the tasks it needs pass their

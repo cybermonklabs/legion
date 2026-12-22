@@ -167,6 +167,38 @@ test("a completion carries its handoff report as the text of one JSON object wit
   ).toBeFalse();
 });
 
+// Entry 20261222042608 (owner-step-completion): the owner's completion of a step its plan keys to
+// it names the run its owner-step notice named, the generation optional as a notice of an older
+// daemon leaves it out, and the run carries no member the notice does not name.
+test("an owner's completion names the run of its owner-step notice as ownerStep", () => {
+  const head = "a".repeat(40);
+  const ownerStep = { task: "a", kind: "step", place: 2, starts: 1, generation: 3 };
+  const completion = {
+    grantId: "grant",
+    summary: "Tested.",
+    verdict: "pass",
+    commit: head,
+    report: JSON.stringify({ head }),
+    ownerStep,
+  };
+  expect(LegionHandoffCompleteRequest.parse(completion)).toEqual(completion);
+  const { generation: _, ...noGeneration } = ownerStep;
+  expect(
+    LegionHandoffCompleteRequest.safeParse({ ...completion, ownerStep: noGeneration }).success
+  ).toBeTrue();
+  for (const run of [
+    { ...ownerStep, task: "" },
+    { ...ownerStep, starts: 0 },
+    { ...ownerStep, place: 1.5 },
+    { ...ownerStep, generation: 0 },
+    { ...ownerStep, entry: 2 },
+  ]) {
+    expect(
+      LegionHandoffCompleteRequest.safeParse({ ...completion, ownerStep: run }).success
+    ).toBeFalse();
+  }
+});
+
 // The review footer goes: the reviewer submits its review through the daemon's route, which
 // posts it as the review App and records whose it is and the head it read.
 test("a review submission names its event, a body for every event but approve, its inline comments and the pull request it is of", () => {

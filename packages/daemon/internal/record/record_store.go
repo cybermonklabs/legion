@@ -1047,6 +1047,9 @@ type Store interface {
 	WaitingRuns(ctx context.Context, tx pgx.Tx, project string) ([]Run, error)
 	// RunOfNotice resolves the wire notice at the issue's current generation.
 	RunOfNotice(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (Run, bool, error)
+	// OwnerSlotRole is the one rule of the role whose App the live slot of token holds now, and
+	// true, where token is its issue's owner (Postgres.OwnerSlotRole).
+	OwnerSlotRole(ctx context.Context, tx pgx.Tx, token claim.Token) (claim.Role, bool, error)
 	// LatestRun is the latest run of place on issue, whatever its mark, and true; false where the
 	// place has none (Postgres.LatestRun).
 	LatestRun(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (Run, bool, error)

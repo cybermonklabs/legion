@@ -1,0 +1,18 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/handoff/complete",
+      "addFieldPaths": [
+        "ownerStep",
+        "ownerStep.generation",
+        "ownerStep.kind",
+        "ownerStep.place",
+        "ownerStep.starts",
+        "ownerStep.task"
+      ]
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

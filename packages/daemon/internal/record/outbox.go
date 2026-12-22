@@ -149,6 +149,9 @@ const (
 	// OutboxKindGatewayClass writes or removes the gateway-class mark and its fencing counter on
 	// one Sandbox pod template (GatewayClass).
 	OutboxKindGatewayClass OutboxKind = "gateway_class"
+	// OutboxKindOwnerSlot writes the live slot of an issue's owner back to the App its rule names
+	// now (OwnerSlot).
+	OutboxKindOwnerSlot OutboxKind = "owner_slot"
 )
 
 // OutboxLane is which executor runs a kind. The outbox runs nine lanes side by side, eight per
@@ -163,7 +166,9 @@ const (
 // waits behind a start pulling an image, and a slow publish never holds a stop back. It carries
 // the deployment's gated-steps publish too, addressed like each state row (LaneState) to the bare
 // project key, so that write runs on a board lane of the project's own, behind none of any
-// issue's rows and holding none of them back. The role-message lane runs the kinds the daemon
+// issue's rows and holding none of them back. It also runs the return of an owner's slot
+// (owner_slot), beside the owner-step notices whose gate writes the same slot, so the return
+// waits behind no start either. The role-message lane runs the kinds the daemon
 // addresses to one role of the issue on that role's own topic: the end of a parent's phase that
 // its open children stopped, which goes to that phase's worker (phase_ended), a hook's words,
 // which go to a phase worker (hook_prompt), a kept prompt to one agent of a task, the review round
@@ -252,7 +257,7 @@ const (
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
-	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
+	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage, OutboxKindOwnerSlot},
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
 	LaneClaim:        {OutboxKindClaimRelease},
 	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
@@ -1158,6 +1163,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindGatewayClass:
 		value := GatewayClass{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindOwnerSlot:
+		value := OwnerSlot{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

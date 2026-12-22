@@ -224,8 +224,14 @@ func (e *Engine) takeHeldTaskMerge(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	}
 	for _, run := range runs {
 		if run.Ref.Generation() == s.issue.Generation && run.Ref.Task() == s.walk.ID {
-			if _, _, err := e.store.EndRun(ctx, tx, run.Ref, pr.HeadSHA); err != nil {
+			ended, ok, err := e.store.EndRun(ctx, tx, run.Ref, pr.HeadSHA)
+			if err != nil {
 				return err
+			}
+			if ok {
+				if err := e.returnOwnerSlot(ctx, tx, ended); err != nil {
+					return err
+				}
 			}
 		}
 	}

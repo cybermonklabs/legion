@@ -68,12 +68,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -367,7 +369,11 @@ func (r *tasksRig) local(issue, dir string) string {
 }
 
 // tasksPod is the fake runtime grown the issue's pod and the working copies its shims make (the
-// rig's header says how).
+// rig's header says how). It keeps the GitHub App each live process's slot holds, as the Sandbox
+// runtime's slot Secret does (runtime.SlotCredentials): a launch's slot holds the App of the role
+// it runs as, a write of the live incarnation's slot that its fence stands for gives it another,
+// and a check passes only for the App the live incarnation's slot holds. Each write and check is
+// logged (slotEvents).
 type tasksPod struct {
 	*fake.Runtime
 	rig *tasksRig
@@ -386,6 +392,14 @@ type tasksPod struct {
 	// refusedResumes is each Resume refused because the pod's disk held no file of the session it
 	// named (Resume), `<claim> <session file>`, in order.
 	refusedResumes []string
+	// slotMu guards slotLive, slotApps and slotEvents; it is never held while a write's fence runs.
+	slotMu sync.Mutex
+	// slotLive is the incarnation of each claim's live process, by claim.
+	slotLive map[claim.Token]string
+	// slotApps is the App each incarnation's slot holds, by incarnation.
+	slotApps map[string]appauth.AppRole
+	// slotEvents is each write and check of a slot's App, in order.
+	slotEvents []slotEvent
 }
 
 // tasksPodLaunch is one launch into the tasks rig's pod.
@@ -393,6 +407,18 @@ type tasksPodLaunch struct {
 	claim  claim.Token
 	method string
 	pod    string
+}
+
+// slotEvent is one write or check of the App a live slot holds (tasksPod.WriteSlotCredential,
+// SlotHoldsCredential): the claim, the App of the role it named, whether the write landed or the
+// check passed, and how many notices the claim's role topic had taken when it was made, so a test
+// orders it against the notices the claim was told.
+type slotEvent struct {
+	op      string
+	claim   claim.Token
+	app     appauth.AppRole
+	ok      bool
+	notices int
 }
 
 // podCopy is a task's working copy in the pod: its directory, and the commit it started at.
@@ -430,7 +456,8 @@ func (p *tasksPod) Resume(ctx context.Context, prev *runtime.Locator, spec runti
 }
 
 // launch answers a process of spec in the pod of its issue's Sandbox, which the issue's first
-// launch creates, provisioning the issue's clone and working copy on the pod's disk.
+// launch creates, provisioning the issue's clone and working copy on the pod's disk. The process's
+// slot holds the App of the role it runs as.
 func (p *tasksPod) launch(method string, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -446,8 +473,15 @@ func (p *tasksPod) launch(method string, spec runtime.SpawnSpec) (runtime.Locato
 		p.ScriptIssuePod(spec.Issue, pod)
 	}
 	p.launches = append(p.launches, tasksPodLaunch{claim: spec.Claim, method: method, pod: pod})
-	return runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: spec.Claim, Incarnation: runtime.SandboxIncarnation(pod, spec.Generation),
-		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: name, PodUID: pod, Container: runtime.IssuePodContainer, Generation: spec.Generation}}, nil
+	loc := runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: spec.Claim, Incarnation: runtime.SandboxIncarnation(pod, spec.Generation),
+		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: name, PodUID: pod, Container: runtime.IssuePodContainer, Generation: spec.Generation}}
+	p.slotMu.Lock()
+	if p.slotLive == nil {
+		p.slotLive, p.slotApps = map[claim.Token]string{}, map[string]appauth.AppRole{}
+	}
+	p.slotLive[spec.Claim], p.slotApps[loc.Incarnation] = loc.Incarnation, slotAppOf(spec.Role)
+	p.slotMu.Unlock()
+	return loc, nil
 }
 
 // provision makes the issue's clone of the repository and the issue's working copy on its own
@@ -472,6 +506,76 @@ func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 	}
 	_, err = p.gitLocked(clone, "worktree", "add", "--quiet", "-B", branch, p.rig.local(spec.Issue, located.Dir), at)
 	return err
+}
+
+// slotAppOf is the App a role of Legion's acts as (appauth.AppRoleFor under a deployment that
+// defines no role); "" for any other role, which no check here names.
+func slotAppOf(role claim.Role) appauth.AppRole {
+	app, _ := appauth.AppRoleFor(role, nil, appauth.Planned{})
+	return app
+}
+
+// WriteSlotCredential gives the slot of loc's live process role's App, as the Sandbox runtime
+// writes its slot's Secret: only while loc is that claim's live incarnation and stands, where
+// given, answers true when the write lands; else it writes nothing and answers that the slot is
+// not ready (runtime.ErrSlotCredentialPending).
+func (p *tasksPod) WriteSlotCredential(ctx context.Context, loc runtime.Locator, role claim.Role, stands func(context.Context) (bool, error)) error {
+	if stands != nil {
+		valid, err := stands(ctx)
+		if err != nil {
+			return err
+		}
+		if !valid {
+			p.slotEvent("write", loc.Claim, role, false)
+			return runtime.ErrSlotCredentialPending
+		}
+	}
+	p.slotMu.Lock()
+	live := p.slotLive[loc.Claim] == loc.Incarnation && loc.Incarnation != ""
+	if live {
+		p.slotApps[loc.Incarnation] = slotAppOf(role)
+	}
+	p.slotMu.Unlock()
+	p.slotEvent("write", loc.Claim, role, live)
+	if !live {
+		return runtime.ErrSlotCredentialPending
+	}
+	return nil
+}
+
+// SlotHoldsCredential passes where the slot of loc's live process holds role's App, and answers
+// that the slot is not ready (runtime.ErrSlotCredentialPending) otherwise.
+func (p *tasksPod) SlotHoldsCredential(_ context.Context, loc runtime.Locator, role claim.Role) error {
+	p.slotMu.Lock()
+	holds := p.slotLive[loc.Claim] == loc.Incarnation && loc.Incarnation != "" && p.slotApps[loc.Incarnation] == slotAppOf(role)
+	p.slotMu.Unlock()
+	p.slotEvent("check", loc.Claim, role, holds)
+	if !holds {
+		return runtime.ErrSlotCredentialPending
+	}
+	return nil
+}
+
+// slotEvent logs one write or check of token's slot, with the count of notices token's role topic
+// has taken at that moment.
+func (p *tasksPod) slotEvent(op string, token claim.Token, role claim.Role, ok bool) {
+	notices := len(p.rig.notices.acceptedOn(notify.RoleTopicPrefix + string(token)))
+	p.slotMu.Lock()
+	defer p.slotMu.Unlock()
+	p.slotEvents = append(p.slotEvents, slotEvent{op: op, claim: token, app: slotAppOf(role), ok: ok, notices: notices})
+}
+
+// slotEventsOf is each write and check of token's slot so far, in order.
+func (p *tasksPod) slotEventsOf(token claim.Token) []slotEvent {
+	p.slotMu.Lock()
+	defer p.slotMu.Unlock()
+	var events []slotEvent
+	for _, event := range p.slotEvents {
+		if event.claim == token {
+			events = append(events, event)
+		}
+	}
+	return events
 }
 
 // AdoptWorkingCopy records the adoption (the embedded fake) and makes the working copy it names

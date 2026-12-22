@@ -114,6 +114,13 @@ type Options struct {
 	// ClaimRole reads the stored role for a pane adopted after a daemon restart.
 	// Required with GitHubBundles.
 	ClaimRole func(ctx context.Context, token claim.Token) (claim.Role, error)
+	// SlotAppRole is the daemon's rule of the role whose App the pane of an issue's owner holds now
+	// (runtime.SlotAppRole): the work role of the step the owner works, else its own. The
+	// refresher (refreshGitHubCredentials) and each launch (mintGitHubCredential) write that role's
+	// App into the owner's gh directory in place of the role the pane runs as, so the App the daemon
+	// wrote for a step (WriteSlotCredential) stays through the step and a launch mid-step takes it
+	// too. Nil keeps every pane on its own role's App.
+	SlotAppRole runtime.SlotAppRole
 	// Launchers are how a pane runs each harness the daemon resolved at boot (Launcher), by backend:
 	// a spec whose backend (runtime.Of) has none is refused. At least one, and only backends the
 	// tmux runtime launches (runtime.Backends).
@@ -240,6 +247,7 @@ type Runtime struct {
 	gh                   string
 	claimRepository      func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
 	claimRole            func(ctx context.Context, token claim.Token) (claim.Role, error)
+	ownerApp             runtime.SlotAppRole
 	launchers            map[runtime.Backend]Launcher
 	markers              []string
 	agents               string
@@ -447,6 +455,7 @@ func New(opts Options) (*Runtime, error) {
 		gh:                      opts.GH,
 		claimRepository:         opts.ClaimRepository,
 		claimRole:               opts.ClaimRole,
+		ownerApp:                opts.SlotAppRole,
 		launchers:               opts.Launchers,
 		markers:                 markers,
 		agents:                  agents,

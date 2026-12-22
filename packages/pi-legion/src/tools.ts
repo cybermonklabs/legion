@@ -680,6 +680,7 @@ function toolSchema(pi: PiApi): unknown {
     plan_reason: phaseOp.plan_reason,
     return_to: phaseOp.return_to,
     failed_tasks: phaseOp.failed_tasks,
+    owner_step: phaseOp.owner_step,
     report: phaseOp.report,
     event: phaseOp.event,
     body: phaseOp.body,
@@ -976,10 +977,11 @@ const OPEN_BLOCKS_UNDER_A_BASIS = {
  * that writes mints its own grant in-process and posts it with the request; nothing is written
  * to the pane. The phase ops run on the executor every harness shares (`executePhaseOp`):
  * `handoff_complete` is refused here only for the root architect's session that carries no plan
- * rating, and finds what it reports in the pane first (`handoffReport`); the daemon takes an
- * architect's completion only at the retro it does as the owner of a task that merges with no
- * implementation step, and refuses every other (ACCEPTANCE_IS_SIGN_OFF where nothing else refuses
- * it first), so it is a phase worker's operation. The operations of `OPERATIONS.controller`
+ * rating and no `owner_step`, and finds what it reports in the pane first (`handoffReport`); the
+ * daemon takes an architect's completion only at the retro it does as the owner of a task that
+ * merges with no implementation step and at a step its plan keys to the owner, and refuses every
+ * other (ACCEPTANCE_IS_SIGN_OFF where nothing else refuses it first), so it is a phase worker's
+ * operation and the owner's at its own steps. The operations of `OPERATIONS.controller`
  * belong to the controller. */
 export function createLegionTool(deps: {
   readonly pi: PiApi;

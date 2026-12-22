@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/testfifo"
@@ -30,11 +31,11 @@ func twoOwnerBundle(acmeToken string) Bundle {
 
 // WriteBundle writes each owner's two gh files under <root>/<owner>, reports the owners whose
 // hosts.yml changed (all of them on the first write, sorted), then only the owner whose token
-// turned, and removes every entry of root that is neither an owner of the bundle nor its pairs
-// file: an owner the App's installations no longer hold, a file of a
+// turned, and removes every entry of root that is neither an owner of the bundle nor its pairs or
+// role file: an owner the App's installations no longer hold, a file of a
 // directory written before bundles, and anything else, such as a file naming a default owner, that
-// is no owner's directory, since nothing under the root but the gh files and the pairs the
-// wrappers route by is the daemon's.
+// is no owner's directory, since nothing under the root but the gh files, the pairs the wrappers
+// route by and the role the bundle was minted for is the daemon's.
 func TestWriteBundleWritesOneDirectoryPerOwnerAndRemovesTheRest(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "gh")
 	if err := os.MkdirAll(root, 0o700); err != nil {
@@ -102,8 +103,8 @@ func TestWriteBundleWritesOneDirectoryPerOwnerAndRemovesTheRest(t *testing.T) {
 	for _, entry := range entries {
 		names = append(names, entry.Name())
 	}
-	if want := []string{"acme", PairsFile}; !slices.Equal(names, want) {
-		t.Fatalf("root holds %q after sjawhar left the bundle, want %q: the owner and the bundle's pairs file", names, want)
+	if want := []string{"acme", PairsFile, RoleFile}; !slices.Equal(names, want) {
+		t.Fatalf("root holds %q after sjawhar left the bundle, want %q: the owner and the bundle's pairs and role files", names, want)
 	}
 }
 
@@ -359,6 +360,66 @@ func TestWriteBundleWritesThePairsTheWrappersRouteBy(t *testing.T) {
 	}
 }
 
+// The role a bundle was minted for is the root's own file (RoleFile), one line: WriteBundle writes
+// it beside the owners' directories, rewrites it when a slot's bundle changes role (an owner's
+// slot taking the implementer's bundle for a step, then the architect's back), writes it empty for
+// a bundle that names none, and keeps it where it prunes every other entry of the root. ReadRole
+// reads back the role, none from an empty file or a root without one — a pod launched before the
+// file existed — and an error for a path that is no regular file.
+func TestWriteBundleWritesTheRoleTheBundleWasMintedFor(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "gh")
+	bundle := twoOwnerBundle("ghs_acme_write")
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleArchitect} {
+		bundle.Role = role
+		if _, err := WriteBundle(root, bundle, paneuser.Modes{}); err != nil {
+			t.Fatalf("WriteBundle of the %s's bundle: %v", role, err)
+		}
+		if written, err := os.ReadFile(filepath.Join(root, RoleFile)); err != nil || string(written) != string(role)+"\n" {
+			t.Fatalf("%s holds %q (%v) after the %s's bundle, want %q", RoleFile, written, err, role, string(role)+"\n")
+		}
+		if got, err := ReadRole(root); err != nil || got != role {
+			t.Fatalf("ReadRole after the %s's bundle = %q, %v, want %q", role, got, err, role)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(root, "stray"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteBundle(root, twoOwnerBundle("ghs_acme_write"), paneuser.Modes{}); err != nil {
+		t.Fatalf("WriteBundle of a bundle naming no role: %v", err)
+	}
+	if written, err := os.ReadFile(filepath.Join(root, RoleFile)); err != nil || len(written) != 0 {
+		t.Fatalf("%s holds %q (%v) for a bundle naming no role, want it empty", RoleFile, written, err)
+	}
+	if got, want := entryNames(t, root), []string{"acme", PairsFile, RoleFile, "sjawhar"}; !slices.Equal(got, want) {
+		t.Fatalf("root holds %q, want %q: the stray file goes and the role file stays", got, want)
+	}
+	if got, err := ReadRole(root); err != nil || got != "" {
+		t.Fatalf("ReadRole over an empty %s = %q, %v, want no role", RoleFile, got, err)
+	}
+	if got, err := ReadRole(filepath.Join(t.TempDir(), "older-pod")); err != nil || got != "" {
+		t.Fatalf("ReadRole of a root with no %s = %q, %v, want no role and no error", RoleFile, got, err)
+	}
+	planted := t.TempDir()
+	if err := os.Mkdir(filepath.Join(planted, RoleFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadRole(planted); err == nil {
+		t.Fatalf("ReadRole of a root whose %s is a directory = %q, want an error", RoleFile, got)
+	}
+}
+
+// A bundle handed to a pod that routes by owner alone is the same slot's bundle, so it names the
+// same role (RoleFile): RoutedByOwner changes the directories and the default, never the role.
+func TestRoutedByOwnerKeepsTheRole(t *testing.T) {
+	bundle := twoOwnerBundle("ghs_acme_write")
+	bundle.Role = claim.RoleImplementer
+	bundle.Pairs = []ghrepo.Rename{ghrepo.MustRename("sjawhar/legion", "acme/legion")}
+	if routed := bundle.RoutedByOwner(ghrepo.MustParse("sjawhar/legion")); routed.Role != claim.RoleImplementer {
+		t.Fatalf("RoutedByOwner names the role %q, want %q", routed.Role, claim.RoleImplementer)
+	}
+}
+
 // ParsePairs reads the file WriteBundle wrote and refuses a line that is no pair, naming the line
 // and its number: a caller routing a request by these pairs must fail rather than route by half of
 // them. Validate refuses a pair naming no repository on a side, which no line could hold.
@@ -465,7 +526,7 @@ func TestWriteBundleCleansARootReachedThroughALink(t *testing.T) {
 			if body, err := os.ReadFile(pairs); err != nil || string(body) != RenderPairs(bundle.Pairs) {
 				t.Fatalf("%s holds %q (%v) after the second WriteBundle, want %q", pairs, body, err, RenderPairs(bundle.Pairs))
 			}
-			if got, want := entryNames(t, root), []string{"acme", PairsFile, "sjawhar"}; !slices.Equal(got, want) {
+			if got, want := entryNames(t, root), []string{"acme", PairsFile, RoleFile, "sjawhar"}; !slices.Equal(got, want) {
 				t.Fatalf("root holds %q, want %q: the stray file goes", got, want)
 			}
 			if got, want := entryNames(t, Dir(root, "acme")), []string{ConfigFile, HostsFile}; !slices.Equal(got, want) {
@@ -591,8 +652,8 @@ func TestWriteBundleRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 }
 
 // WriteBundle is the one function both the tmux daemon and `legion controller start` write a
-// role's gh bundle through, and the pane's own user can write each of the three files it writes:
-// an owner's config.yml and hosts.yml, and the root's pairs file. Whatever the pane left at one
+// role's gh bundle through, and the pane's own user can write each of the four files it writes:
+// an owner's config.yml and hosts.yml, and the root's pairs and role files. Whatever the pane left at one
 // of them, a fifo, a link to /dev/zero or a link to a file outside the root, is replaced by
 // rename, never waited on or followed: WriteBundle answers, never having opened the fifo for
 // writing, the path is then a regular file holding what the bundle renders for it, and the file a
@@ -608,6 +669,7 @@ func TestWriteBundleRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 func TestWriteBundleReplacesAFifoOrALinkAtEachFileItWrites(t *testing.T) {
 	bundle := twoOwnerBundle("ghs_acme_write")
 	bundle.Pairs = []ghrepo.Rename{ghrepo.MustRename("sjawhar/legion", "CyberMonkLabs/legion")}
+	bundle.Role = claim.RoleImplementer
 	files := []struct {
 		name string
 		rel  string
@@ -616,6 +678,7 @@ func TestWriteBundleReplacesAFifoOrALinkAtEachFileItWrites(t *testing.T) {
 		{"acme's config.yml", filepath.Join("acme", ConfigFile), Config},
 		{"acme's hosts.yml", filepath.Join("acme", HostsFile), Hosts("ghs_acme_write")},
 		{"the root's pairs file", PairsFile, RenderPairs(bundle.Pairs)},
+		{"the root's role file", RoleFile, RenderRole(bundle.Role)},
 	}
 	shapes := []struct {
 		name string

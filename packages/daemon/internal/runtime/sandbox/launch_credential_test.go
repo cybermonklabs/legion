@@ -333,3 +333,134 @@ func TestARefreshLeavesTheSlotOfAKeptPodsLaunchOnTheStartsToken(t *testing.T) {
 		})
 	}
 }
+
+// ownerRule stands in for the daemon's rule of the owner's slot (Options.SlotAppRole): for owner it
+// answers each role of next in turn, then now; every other claim is no issue's owner.
+type ownerRule struct {
+	owner claim.Token
+	mu    sync.Mutex
+	now   claim.Role
+	next  []claim.Role
+}
+
+// set makes the rule answer next's roles in turn and now after them.
+func (o *ownerRule) set(now claim.Role, next ...claim.Role) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.now, o.next = now, next
+}
+
+func (o *ownerRule) role(_ context.Context, token claim.Token) (claim.Role, bool, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if token != o.owner {
+		return "", false, nil
+	}
+	if len(o.next) > 0 {
+		role := o.next[0]
+		o.next = o.next[1:]
+		return role, true, nil
+	}
+	return o.now, true, nil
+}
+
+// The owner's slot holds the App the daemon's rule names (Options.SlotAppRole) through a refresh
+// and a relaunch. A refresh after the daemon wrote the implement App for an act keeps it (control:
+// judge's rule in refreshGitHubCredential, without which the launch record's architect takes the
+// review App back); a refresh whose read of the rule came before the return wrote the review App
+// writes nothing (control: the rule's fence in that refresh's commit); a refresh after the return
+// keeps the review App; and a relaunch into the kept pod mid-step starts on the implement App
+// (control: writeLaunchCredential's app).
+func TestTheOwnersSlotKeepsTheAppItsRuleNamesThroughARefreshAndARelaunch(t *testing.T) {
+	t.Parallel()
+	rule := &ownerRule{owner: rootToken, now: claim.RoleArchitect}
+	g := newRig(t, nil, func(g *rig, o *Options) {
+		g.credentialCheck = func(shimwire.LauncherCredentialCheck) bool { return true }
+		o.GitHubBundles = appauth.BundlesOf(namedAppBundle("current"))
+		o.SlotAppRole = rule.role
+	})
+	root := rootSpec(t)
+	loc := g.spawn(root)
+	name := loc.Sandbox.Name
+	const implement, review = "ghs_implement_current", "ghs_review_current"
+	held := func() string { return slotHostsToken(t, g, name, claim.RoleArchitect) }
+	if got := held(); got != review {
+		t.Fatalf("the owner's launch wrote %q, want the review App's %q", got, review)
+	}
+
+	rule.set(claim.RoleImplementer)
+	if err := g.r.WriteSlotCredential(g.ctx, loc, claim.RoleImplementer, nil); err != nil {
+		t.Fatalf("write the implement App for the owner's step: %v", err)
+	}
+	g.r.refreshGitHubCredentials(g.ctx)
+	if got := held(); got != implement {
+		t.Fatalf("a refresh during the owner's step left %q, want the step's implement App %q", got, implement)
+	}
+
+	rule.set(claim.RoleArchitect)
+	if err := g.r.WriteSlotCredential(g.ctx, loc, claim.RoleArchitect, nil); err != nil {
+		t.Fatalf("return the owner's slot to the review App: %v", err)
+	}
+	rule.set(claim.RoleArchitect, claim.RoleImplementer)
+	g.r.refreshGitHubCredentials(g.ctx)
+	if got := held(); got != review {
+		t.Fatalf("a refresh that read the rule before the return left %q, want the return's %q", got, review)
+	}
+	g.r.refreshGitHubCredentials(g.ctx)
+	if got := held(); got != review {
+		t.Fatalf("a refresh after the return left %q, want the review App's %q", got, review)
+	}
+
+	rule.set(claim.RoleImplementer)
+	relaunch := root
+	relaunch.Generation++
+	if again := g.spawn(relaunch); again.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("the relaunch started in pod %s, want the kept pod %s", again.Sandbox.PodUID, loc.Sandbox.PodUID)
+	}
+	if got := held(); got != implement {
+		t.Fatalf("a relaunch during the owner's step left %q, want the step's implement App %q", got, implement)
+	}
+	checkCredentialStart(t, g, name, rootToken, relaunch.Generation, implement)
+}
+
+// The owner's role Secret holds the role its slot's bundle was minted for (GitHubRoleKey), and its
+// gh volume projects it read-only into the bundle's root (ghconfig.RoleFile), which a commit made
+// in the pod reads its Legion-Role trailer from (cmd/legion's gitTrailers). The launch writes the
+// architect; the slot write of the implementer's bundle for the owner's step writes the
+// implementer (control: writeSlotCredential's write of the key, without which the launch's
+// architect stays); and the return writes the architect back.
+func TestTheOwnersRoleFileNamesTheRoleOfTheBundleItsSlotHolds(t *testing.T) {
+	t.Parallel()
+	rule := &ownerRule{owner: rootToken, now: claim.RoleArchitect}
+	g := newRig(t, nil, func(g *rig, o *Options) {
+		g.credentialCheck = func(shimwire.LauncherCredentialCheck) bool { return true }
+		o.GitHubBundles = appauth.BundlesOf(namedAppBundle("current"))
+		o.SlotAppRole = rule.role
+	})
+	loc := g.spawn(rootSpec(t))
+	name := roleSecretName(loc.Sandbox.Name, claim.RoleArchitect)
+	held := func() string {
+		t.Helper()
+		secret := g.secret(name)
+		if secret == nil {
+			t.Fatalf("no Secret %s", name)
+		}
+		return string(secret.Data[GitHubRoleKey])
+	}
+	if got, want := held(), ghconfig.RenderRole(claim.RoleArchitect); got != want {
+		t.Fatalf("the owner's launch wrote the role %q, want %q", got, want)
+	}
+	item := corev1.KeyToPath{Key: GitHubRoleKey, Path: ghconfig.RoleFile}
+	if items := ghItems(t, g.pod(loc.Sandbox.Name), claim.RoleArchitect); !slices.Contains(items, item) {
+		t.Fatalf("the owner's gh volume projects %+v, want %+v among them", items, item)
+	}
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleArchitect} {
+		rule.set(role)
+		if err := g.r.WriteSlotCredential(g.ctx, loc, role, nil); err != nil {
+			t.Fatalf("write the %s's bundle into the owner's slot: %v", role, err)
+		}
+		if got, want := held(), ghconfig.RenderRole(role); got != want {
+			t.Fatalf("the slot write of the %s's bundle left the role %q, want %q", role, got, want)
+		}
+	}
+}

@@ -202,6 +202,8 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		TaskPullRequestsClose{Generation: 3, Numbers: []int{44}, Comment: "Task c was removed from the plan."},
 		TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"},
 		TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b.2"},
+		// The return of the owner's slot carries nothing: its executor reads the rule when it runs.
+		OwnerSlot{},
 		IssueBranch{Generation: 4, From: &BranchFrom{Base: "main", MergedHead: strings.Repeat("a", 40)}},
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 4, Phase: phase.Planning, Task: "Plan the next change.",
 			StartAt: &StartAt{Bookmark: "legion/LEGION-208", Base: "main"}},
@@ -533,7 +535,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
-		OutboxKindCorePoint, OutboxKindGatewayClass}
+		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindOwnerSlot}
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
@@ -702,6 +704,9 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// the owner's notice it may queue is a notice, which the pause holds, and the pause holds
 		// none of its rows.
 		OutboxKindCorePoint: "",
+		// The return of an owner's slot writes the App its rule names into a live slot and starts
+		// no turn, so the pause holds none of its rows.
+		OutboxKindOwnerSlot: "",
 	}
 	for _, lane := range OutboxLanes() {
 		for _, kind := range LaneKinds(lane) {

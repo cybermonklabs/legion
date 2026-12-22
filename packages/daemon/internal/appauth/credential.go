@@ -137,21 +137,23 @@ type bundleKey struct {
 	repo      string
 }
 
-// Bundle builds or reuses the credential for a role and its issue's repository.
+// Bundle builds or reuses the credential for a role and its issue's repository. A reused build
+// may be another role's of the same App, so the bundle answered names role whatever build it is
+// (ghconfig.Bundle.Role).
 func (b *Bundles) Bundle(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 	app, leaseRole, err := b.apps.lease(ctx, issue, role, b.names)
 	if err != nil {
 		return ghconfig.Bundle{}, err
 	}
 	key := bundleKey{app: app, leaseRole: leaseRole, repo: strings.ToLower(repo.String())}
-	if built, held := b.built[key]; held {
-		return built, nil
+	built, held := b.built[key]
+	if !held {
+		if built, err = b.mint(withLeaseRole(ctx, leaseRole), app, issue, role, repo); err != nil {
+			return ghconfig.Bundle{}, err
+		}
+		b.built[key] = built
 	}
-	built, err := b.mint(withLeaseRole(ctx, leaseRole), app, issue, role, repo)
-	if err != nil {
-		return ghconfig.Bundle{}, err
-	}
-	b.built[key] = built
+	built.Role = role
 	return built, nil
 }
 
@@ -470,7 +472,7 @@ func mintBundle(ctx context.Context, tokens Tokens, appRole AppRole, role claim.
 	// of the bundle stays in the file and is refused where a request routes to that missing
 	// directory, which is the one answer that cannot send a request the wrong owner's token
 	// (ghconfig.Bundle.Pairs).
-	bundle := ghconfig.Bundle{Dirs: make(map[string]ghconfig.Rendered, len(layout.dirs)), Pairs: layout.pairs}
+	bundle := ghconfig.Bundle{Dirs: make(map[string]ghconfig.Rendered, len(layout.dirs)), Pairs: layout.pairs, Role: role}
 	how := ""
 	if read {
 		how = "read-only "

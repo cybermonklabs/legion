@@ -2,6 +2,9 @@ package api
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -184,5 +188,104 @@ func TestARetiredKeyedClaimsCompletionAndOwedReadTheStepEntry(t *testing.T) {
 	if idle.ServingGeneration != 1 || idle.ServingEntry != 2 {
 		t.Errorf("the tester claim's reviewer idle/backstop read serves generation %d entry %d, want generation 1 entry 2",
 			idle.ServingGeneration, idle.ServingEntry)
+	}
+}
+
+// ownerTestStep seeds LEGION-208 at testing on a plan whose task a tests on its owner's step
+// (`implementer tester:owner`), as the start of that step leaves it (recordtest.SeedAt): step 2's
+// open run on the issue's own architect claim (record.OwnerClaim), whose start kept the step's
+// role, the tester (record.HoldsOwnerSlot). It answers the harness, the recorder of the facts the
+// route applied, the owner's live claim and that run as the owner-step notice names it
+// (record.StepRef.Notice).
+func ownerTestStep(t *testing.T) (*harness, *factRecorder, liveClaim, record.NoticeStep) {
+	t.Helper()
+	const key = "LEGION-208"
+	h, _, facts := newEntryHarness(t)
+	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenBy: "owner"}
+		task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
+		steps := []record.PlanStep{
+			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation},
+			{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "tester", Type: plan.TypeTesting, AgentKey: "owner"},
+		}
+		return record.NewStore().PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
+	}); err != nil {
+		t.Fatalf("seed the owner's test step of %s: %v", key, err)
+	}
+	seedIssueAt(t, h, key, phase.Testing)
+	seedPullRequest(t, h, key, headSHA)
+	owner := newLiveClaim(t, h, key, claim.RoleArchitect)
+	var run record.Run
+	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var ran bool
+		var err error
+		run, ran, err = record.NewStore().RunOfClaim(ctx, tx, key, 1, owner.token)
+		if err == nil && (!ran || run.Mark != record.RunOpen || run.Ref.Kind() != record.PlaceStep || run.Ref.Position() != 2 ||
+			run.Kept.Role != string(claim.RoleTester) || !record.HoldsOwnerSlot(run)) {
+			t.Fatalf("the owner's run of %s = %+v, found %t; want the open run of task a's step 2", key, run, ran)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("read the owner's run of %s: %v", key, err)
+	}
+	return h, facts, owner, run.Ref.Notice()
+}
+
+// The owner completes the step its plan keys to it by naming the run its owner-step notice named
+// (ownerStep): the completion is judged by the role the run's start kept, the tester's, and its
+// fact is of task a's run of the issue's generation on the owner's claim. The same call again is
+// answered HANDOFF_ALREADY_RECORDED and applies nothing. Before it, a completion that names another
+// start of the step is refused HANDOFF_NO_RUN, one of another generation HANDOFF_STALE_GENERATION,
+// one that names no run HANDOFF_NO_RUN naming ownerStep, and the tester's own claim naming the
+// owner's run HANDOFF_NOT_THE_STEPS_WORKER, each recording nothing and writing no handoff record.
+// The owed route reads the run as the completion route does: the owner owes the testing phase
+// while that run is open, and nothing once its completion ended it.
+func TestTheOwnerCompletesItsStepByNamingItsRun(t *testing.T) {
+	h, facts, owner, run := ownerTestStep(t)
+	complete := func(by liveClaim, step *record.NoticeStep) *httptest.ResponseRecorder {
+		return h.complete(HandoffCompleteRequest{GrantID: by.grant(t), Summary: "tests pass", Verdict: "pass", Commit: headSHA,
+			Report: owner.report("test", 1), OwnerStep: step})
+	}
+	nothingRecorded := func(after string) {
+		t.Helper()
+		if got := recordedCompletions(t, h, claim.RoleArchitect) + recordedCompletions(t, h, claim.RoleTester); got != 0 {
+			t.Fatalf("after %s %d completions are recorded, want none", after, got)
+		}
+		if written := h.handoffs.written; len(written) != 0 {
+			t.Fatalf("after %s the daemon wrote the handoff records %+v, want none", after, written)
+		}
+		assertIssuePhase(t, h, phase.Testing)
+	}
+
+	owner.owes(t, "the testing phase of "+owner.issue)
+	later := run
+	later.Starts++
+	if message := refused(t, complete(owner, &later), http.StatusConflict, "HANDOFF_NO_RUN"); !strings.Contains(message, ownerRunWords(run)) {
+		t.Fatalf("the refusal of another start = %q, want it to name the run the owner works, %s", message, ownerRunWords(run))
+	}
+	nothingRecorded("a completion of another start")
+	another := run
+	another.Generation++
+	refused(t, complete(owner, &another), http.StatusConflict, "HANDOFF_STALE_GENERATION")
+	nothingRecorded("a completion of another generation")
+	if message := refused(t, complete(owner, nil), http.StatusConflict, "HANDOFF_NO_RUN"); !strings.Contains(message, "ownerStep") {
+		t.Fatalf("the refusal of a completion naming no run = %q, want it to say to name the run as ownerStep", message)
+	}
+	nothingRecorded("a completion naming no run")
+	tester := newLiveClaim(t, h, owner.issue, claim.RoleTester)
+	refused(t, complete(tester, &run), http.StatusConflict, "HANDOFF_NOT_THE_STEPS_WORKER")
+	nothingRecorded("the tester's completion naming the owner's run")
+
+	completion(t, complete(owner, &run))
+	fact := lastCompletion(t, facts)
+	if fact.Claim != owner.token || fact.Role != claim.RoleTester || fact.Task != "a" || fact.Generation != 1 || fact.Serving != 1 || fact.Verdict != "pass" {
+		t.Fatalf("the owner's completion applied %+v, want the tester's pass of task a's run of generation 1 on %s", fact, owner.token)
+	}
+	owner.owesNothing(t)
+	applied := len(facts.recorded())
+	refused(t, complete(owner, &run), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+	if got := len(facts.recorded()); got != applied || recordedCompletions(t, h, claim.RoleArchitect) != 1 {
+		t.Fatalf("the replay applied %d facts and left %d completions recorded, want none applied and the one recorded",
+			got-applied, recordedCompletions(t, h, claim.RoleArchitect))
 	}
 }

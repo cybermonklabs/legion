@@ -106,6 +106,10 @@ type HandoffCompleteRequest struct {
 	ReturnTo   *int    `json:"returnTo,omitempty"`
 	// FailedTasks identifies each failed implementation input of an attesting step.
 	FailedTasks []string `json:"failedTasks,omitempty"`
+	// OwnerStep is the run of a step its plan keys to the issue's owner, as the owner-step notice
+	// named it: the owner's completion of that step names it, and only the owner's claim may
+	// (completionPosition.ownerStepServes).
+	OwnerStep *record.NoticeStep `json:"ownerStep,omitempty"`
 	// Ready is read only so that the body of a plugin below contract 86 is read: such a plugin
 	// sends `ready` on every call, and readBody refuses a member no field names. What each value
 	// means is the sentence of the field's row in requests.go's AcceptedByName.
@@ -292,6 +296,20 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusNotFound, "ISSUE_NOT_FOUND", "issue is not recorded")
 		return
 	}
+	// A run of a step keyed to the owner is the owner's to complete, so only the issue's own
+	// architect claim names one, as only that claim is told it.
+	if req.OwnerStep != nil {
+		owner, err := record.OwnerClaim(*issue)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read the owner of a completion's issue", "issue", issue.Key)
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the owner of the issue")
+			return
+		}
+		if refusal := intake.StepWorkerFence(grant.Issue, grant.Role, grant.Claim, owner); refusal != nil {
+			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+			return
+		}
+	}
 	// Only the request field chooses the check route. A check report reads nothing of the claim:
 	// its look id names its look (checkReport).
 	if req.CheckOpenedAt != nil {
@@ -427,8 +445,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// generation. Such a completion, and one from a claim other than the one that works its step
 	// (stepClaim), which the core refuses HANDOFF_NOT_THE_STEPS_WORKER, moves no run: it reads
 	// nothing of GitHub and writes no handoff record (works).
+	//
+	// The owner's completion of a step keyed to it is of the run it names instead
+	// (ownerStepServes), and claimServes is not asked.
 	completing := position.roleEntry(role)
-	serving, entry, notCurrent := position.claimServes(c, role, completing.Entry.Entry)
+	serving, entry, notCurrent, owned := position.ownerStepServes(req.OwnerStep)
+	if !owned {
+		serving, entry, notCurrent = position.claimServes(c, role, completing.Entry.Entry)
+	}
 	at.entry = entry
 	works := serving != 0 && intake.StepWorkerFence(grant.Issue, role, grant.Claim, position.stepClaim) == nil
 	// A completion of a run that is over is refused here, before the fact is applied, so nothing is
@@ -763,6 +787,44 @@ func returnToRefusal(req HandoffCompleteRequest, failsAStep bool, what string) *
 			"%s names returnTo, and only the completion of a step that failed, with the verdict fail, names the step its task returns to: send it again without returnTo; nothing was recorded", what)}
 	}
 	return nil
+}
+
+// ownerStepServes binds the owner's completion of a step keyed to it to the run it names (named),
+// and owned says this rule decided: the owner learns that run from its owner-step notice and holds
+// no delivered task of it, so claimServes knows nothing of it. Only the claim's own run, the one
+// the workflow core judges (record.Store.RunOfClaim), is served, at its own entry and after it
+// ended too, so a replay keys as the completion it repeats. Another generation is served as itself
+// and refused stale; another run, or the owner's work named by no run, serves none, which the core
+// refuses HANDOFF_NO_RUN with no key spent. Generation 0 is the issue's, as RunOfNotice reads it.
+func (p completionPosition) ownerStepServes(named *record.NoticeStep) (serving uint64, entry int64, notCurrent string, owned bool) {
+	issue := p.issue
+	if named == nil {
+		if !p.ownerWork {
+			return 0, 0, "", false
+		}
+		return 0, 0, fmt.Sprintf("this claim's run of %s is the owner's run %s, and a completion of it names that run as ownerStep (owner_step in the tool), as its owner-step notice gave it",
+			issue.Key, ownerRunWords(p.run.Ref.Notice())), true
+	}
+	step := *named
+	if step.Generation == 0 {
+		step.Generation = issue.Generation
+	}
+	switch works := p.run.Ref.Notice(); {
+	case step.Generation != issue.Generation:
+		return step.Generation, 0, "", true
+	case !p.ownerWork:
+		return 0, 0, fmt.Sprintf("this completion names the owner's run %s, and this claim works no run of a step of %s keyed to its owner at generation %d",
+			ownerRunWords(step), issue.Key, issue.Generation), true
+	case works != step:
+		return 0, 0, fmt.Sprintf("this completion names the owner's run %s, and this claim's run of %s is %s",
+			ownerRunWords(step), issue.Key, ownerRunWords(works)), true
+	}
+	return issue.Generation, p.run.Entry.Entry, "", true
+}
+
+// ownerRunWords is a run as the owner names it in owner_step.
+func ownerRunWords(step record.NoticeStep) string {
+	return fmt.Sprintf("{task: %q, kind: %q, place: %d, starts: %d, generation: %d}", step.Task, step.Kind, step.Place, step.Starts, step.Generation)
 }
 
 // claimServes is the run and phase entry a completion from c is of at p's selected task, for the

@@ -753,7 +753,8 @@ type launchGitHubCredential struct {
 // repository, and the launch asks for no owner, which takes the first owner the project serves,
 // sorted, and is the default the tracked pane then records. A tree pane whose claim the daemon
 // records no repository for names none either, and gets the bundle appauth.GitHubCredential
-// builds for a call that names no repository.
+// builds for a call that names no repository. The owner of an issue is minted the App of the role
+// the daemon's rule names (ownerSlotRole), so a launch mid-step starts on the App of that step.
 //
 // It writes nothing: a mint is a network call, made before the launch lock, and the claim's
 // directories are written only after the refusal (writeGitHubCredential).
@@ -766,7 +767,11 @@ func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSp
 	if spec.Role == claim.RoleController {
 		bundle, err = r.controllerCredential(ctx, "")
 	} else {
-		bundle, err = r.newGitHubBundles().Bundle(ctx, spec.Issue, spec.Role, spec.Repository)
+		var app claim.Role
+		if app, _, err = r.ownerSlotRole(ctx, spec.Claim, spec.Role); err != nil {
+			return launchGitHubCredential{}, fmt.Errorf("spawn %s: write the github credential: %w", spec.Claim, err)
+		}
+		bundle, err = r.newGitHubBundles().Bundle(ctx, spec.Issue, app, spec.Repository)
 	}
 	noOwner := spec.Role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner)
 	if err != nil && !noOwner {

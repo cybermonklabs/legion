@@ -87,6 +87,11 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // A pane's bundle is asked for on its claim's issue, whose plan can define the pane's role and
 // then decides its App: the issue the launch recorded, or, for a pane this runtime adopted, the
 // issue key its claim's token names (claim.Token.IssueKey), which is exact.
+//
+// The owner of an issue holds the App of the role the daemon's rule names (ownerSlotRole), not the
+// one its pane runs as, so the App the daemon wrote for a step stays through it. Its write lands
+// only while the rule still names that role under the launch lock, so a tick that read the rule
+// before a newer act wrote the pane's files writes nothing.
 func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 	if r.newGitHubBundles == nil {
 		return
@@ -105,11 +110,16 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		if role == "" {
 			continue
 		}
+		app, owner, err := r.ownerSlotRole(ctx, token, role)
+		if err != nil {
+			refreshFailed(err)
+			continue
+		}
 		var bundle ghconfig.Bundle
 		if role == claim.RoleController {
 			bundle, err = r.controllerCredential(ctx, entry.ghDefault)
 		} else {
-			bundle, err = r.treePaneBundle(ctx, bundles, entry, role)
+			bundle, err = r.treePaneBundle(ctx, bundles, entry, app)
 		}
 		if role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner) {
 			continue
@@ -122,14 +132,21 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			continue
 		}
 		root := runtime.GHConfigDir(r.stateDir, token)
-		changed, err := r.writeWatchedBundle(entry, root, bundle)
+		var stands func() (bool, error)
+		if owner {
+			stands = func() (bool, error) {
+				now, _, err := r.ownerSlotRole(ctx, token, role)
+				return now == app, err
+			}
+		}
+		changed, err := r.writeWatchedBundle(entry, root, bundle, stands)
 		if err != nil {
 			refreshFailed(fmt.Errorf("write the github credential: %w", err))
 			continue
 		}
 		if len(changed) > 0 {
 			written := bundle.Dirs[bundle.Default]
-			r.log.Info("tmux runtime: github credential refreshed", "claim", token, "role", role, "app", written.App,
+			r.log.Info("tmux runtime: github credential refreshed", "claim", token, "role", app, "app", written.App,
 				"expiresAt", written.ExpiresAt, "dirs", changed)
 		}
 	}
@@ -138,8 +155,9 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 // writeWatchedBundle checks the pane under the launch lock and keeps that lock through the
 // refresh write. It does not write if the pane is no longer watched, so a relaunch that
 // already replaced the pane keeps its files. A relaunch that starts after the check waits
-// for the refresh, then writes its own files last.
-func (r *Runtime) writeWatchedBundle(entry trackedProcess, root string, bundle ghconfig.Bundle) ([]string, error) {
+// for the refresh, then writes its own files last. stands, where set, is asked under the lock
+// too, and the write is made only while it answers true.
+func (r *Runtime) writeWatchedBundle(entry trackedProcess, root string, bundle ghconfig.Bundle, stands func() (bool, error)) ([]string, error) {
 	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
 	r.trackedMu.Lock()
@@ -148,7 +166,29 @@ func (r *Runtime) writeWatchedBundle(entry trackedProcess, root string, bundle g
 	if !ok || watched.locator.Claim != entry.locator.Claim {
 		return nil, nil
 	}
+	if stands != nil {
+		if valid, err := stands(); err != nil || !valid {
+			return nil, err
+		}
+	}
 	return r.writeBundle(root, bundle, r.pane.Modes())
+}
+
+// ownerSlotRole is the role whose App the pane of token holds, where role is the role it runs
+// as, and true where the daemon's rule names it (Options.SlotAppRole): the pane of an issue's
+// owner. Every other pane, and every pane where no rule is set, holds role's App, and answers false.
+func (r *Runtime) ownerSlotRole(ctx context.Context, token claim.Token, role claim.Role) (claim.Role, bool, error) {
+	if r.ownerApp == nil || role == claim.RoleController {
+		return role, false, nil
+	}
+	app, owner, err := r.ownerApp(ctx, token)
+	if err != nil {
+		return role, false, fmt.Errorf("the App role of the owner's slot: %w", err)
+	}
+	if !owner {
+		return role, false, nil
+	}
+	return app, true, nil
 }
 
 // paneRole uses the role the pane was launched as. If this runtime only adopted the pane,

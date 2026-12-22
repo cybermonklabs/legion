@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The shared Legion handoff_complete operation takes owner_step, the run an owner-step notice
+  names, and sends it as ownerStep, so the issue's owner completes a step its plan keys to it,
+  with the report and commit that step's role's own completion sends.
+  Claude Code and Codex use the same argument validation and daemon request schema as the Oh My
+  Pi plugin. Calls that omit the field keep their existing request shape.
+time: 2026-12-22T04:42:47Z
+custom:
+  Issue: INFRA-3570

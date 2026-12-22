@@ -244,6 +244,93 @@ func TestOwnerSlotChecksCredentialBeforeDelivery(t *testing.T) {
 	}
 }
 
+// paneRule stands in for the daemon's rule of the owner's slot (Options.SlotAppRole): for owner it
+// answers each role of next in turn, then now; every other claim is no issue's owner.
+type paneRule struct {
+	mu    sync.Mutex
+	owner claim.Token
+	now   claim.Role
+	next  []claim.Role
+}
+
+// set makes the rule answer, for owner, next's roles in turn and now after them.
+func (p *paneRule) set(owner claim.Token, now claim.Role, next ...claim.Role) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.owner, p.now, p.next = owner, now, next
+}
+
+func (p *paneRule) role(_ context.Context, token claim.Token) (claim.Role, bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if token != p.owner {
+		return "", false, nil
+	}
+	if len(p.next) > 0 {
+		role := p.next[0]
+		p.next = p.next[1:]
+		return role, true, nil
+	}
+	return p.now, true, nil
+}
+
+// The owner's pane holds the App the daemon's rule names (Options.SlotAppRole) through a refresh
+// and a launch. A refresh after the daemon wrote the implement App for an act keeps it (control:
+// the rule's role in refreshGitHubCredentials, without which the pane's launch role takes the
+// review App back); a refresh whose read of the rule came before the return wrote the review App
+// writes nothing (control: the rule's fence, stands, it hands writeWatchedBundle); a refresh after
+// the return keeps the review App; and a launch mid-step mints the implement App (control:
+// mintGitHubCredential's ownerSlotRole).
+func TestTheOwnersPaneKeepsTheAppItsRuleNamesThroughARefreshAndALaunch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rule := &paneRule{}
+	f := newFakeServerRuntimeWith(t, staticCredential, slog.New(slog.DiscardHandler), func(o *Options) { o.SlotAppRole = rule.role })
+	spec := f.spec(t, claim.RoleArchitect)
+	owner := spec.Claim
+	rule.set(owner, claim.RoleArchitect)
+	loc, err := f.Spawn(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SlotHoldsCredential(ctx, loc, claim.RoleArchitect); err != nil {
+		t.Fatalf("the owner's launch does not hold the review App: %v", err)
+	}
+
+	rule.set(owner, claim.RoleImplementer)
+	if err := f.WriteSlotCredential(ctx, loc, claim.RoleImplementer, nil); err != nil {
+		t.Fatalf("write the implement App for the owner's step: %v", err)
+	}
+	f.refreshGitHubCredentials(ctx)
+	if err := f.SlotHoldsCredential(ctx, loc, claim.RoleImplementer); err != nil {
+		t.Fatalf("a refresh during the owner's step took its implement App: %v", err)
+	}
+
+	rule.set(owner, claim.RoleArchitect)
+	if err := f.WriteSlotCredential(ctx, loc, claim.RoleArchitect, nil); err != nil {
+		t.Fatalf("return the owner's pane to the review App: %v", err)
+	}
+	rule.set(owner, claim.RoleArchitect, claim.RoleImplementer)
+	f.refreshGitHubCredentials(ctx)
+	if err := f.SlotHoldsCredential(ctx, loc, claim.RoleArchitect); err != nil {
+		t.Fatalf("a refresh that read the rule before the return displaced the review App: %v", err)
+	}
+	f.refreshGitHubCredentials(ctx)
+	if err := f.SlotHoldsCredential(ctx, loc, claim.RoleArchitect); err != nil {
+		t.Fatalf("a refresh after the return took the review App: %v", err)
+	}
+
+	rule.set(owner, claim.RoleImplementer)
+	minted, err := f.mintGitHubCredential(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := ghconfig.TokenFromHosts([]byte(minted.bundle.Dirs[minted.bundle.Default].Hosts))
+	if want := staticOwnerToken(claim.RoleImplementer, minted.bundle.Default); err != nil || token != want {
+		t.Fatalf("a launch during the owner's step minted %q (%v), want the implement App's %q", token, err, want)
+	}
+}
+
 // pairs are the -e pairs of the one new-window the fake server answered, NAME=value.
 func (f *fakeServerRuntime) pairs(t *testing.T) []string {
 	t.Helper()

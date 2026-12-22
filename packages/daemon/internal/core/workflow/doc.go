@@ -138,7 +138,10 @@
 //   - RunningAgents, by Task, and RunningAgentsKnown: the current record's running-step snapshot,
 //     including held steps, with each step's Place on its task's line (its own place, else the
 //     task's), planned Agent, actual ClaimAgent and ChildrenHeld
-//     (record.RunningSteps, record.StartHeldByChildren). Known distinguishes a read that found none
+//     (record.RunningSteps, record.StartHeldByChildren); where the record names no agent of a step
+//     (a step of the key owner, the owner's retro), its ClaimAgent is the claim its place runs on,
+//     as a waiter's is, and none for a parent held for its children before the owner's retro, whose
+//     hold keeps no agent. Known distinguishes a read that found none
 //     from a pure caller that did not supply this snapshot; the latter derives reservations from
 //     Tasks. Each move updates this derived snapshot inside the step; the runner reloads it.
 //   - LastEffect.
@@ -687,10 +690,12 @@
 // row's Record) with Result passed for a move on and a held pass, failed otherwise, ReturnedTo the
 // place a return goes to (0 for a return of the inputs), and Commit row's
 // Commit, or the Head of row's review Decision where T left reviewing on a decision.
-// A step or retro place, not the owner's and not the merge, of a task of a plan waits for its own
-// agent instead of being entered where another task runs under either the same logical agent or the
-// same claim agent, or already waits for one; it never waits for another agent of the issue, and a
-// retro's agent is the implementer, who does one step at a time.
+// A step or retro place, not the owner's acceptance and not the merge, of a task of a plan waits for
+// its own agent instead of being entered where another task runs under either the same logical agent
+// or the same claim agent, or already waits for one; it never waits for another agent of the issue,
+// and a retro's agent is the implementer, who does one step at a time. A step of the key owner names
+// no agent, so its claim agent is its claim, the issue's own architect's: it waits while the owner
+// works a step of another task, that task's acceptance or the owner's retro among them.
 // Its old completion is cleared, T's Wait becomes "agent",
 // await_agent keeps the start and opens its bounded start obligation, and the move's phase-finished
 // notice follows; no entry rises and no task is owed until the agent is free.
@@ -709,9 +714,11 @@
 // row now holds and the move's reason, with its open, and Owed keeps it; the move's phase-finished
 // notice follows; and at its retro, T's RetroHeldTold empties, since a new run of the retro begins. An
 // accepting place is the owner's acceptance: it keeps a run of its role and claim with no entry,
-// not given, touches no row, raises no entry and owes no task; the phase-finished notice of the move
-// hands the architect the acceptance. A merging place takes a merge already made where T's own pull
-// request merged to main (PullState merged, not PullMergedIntoIssueBase), never the pull request
+// not given, touches no row, raises no entry and owes no task; it holds the owner's claim in
+// RunningAgents, and waits for no agent, since a held start goes on only as the task its wait owes;
+// the phase-finished notice of the move hands the architect the acceptance. A merging place takes a
+// merge already made where T's own pull request merged to main (PullState merged, not
+// PullMergedIntoIssueBase), never the pull request
 // PullRequest holds, and CloseHeld is false (the engine's
 // mergeClosesAtMove; where CloseHeld, the merger is owed as at any place, and after the move's
 // phase-finished notice tell_close_holds has the runner tell the owner what holds the close, as the

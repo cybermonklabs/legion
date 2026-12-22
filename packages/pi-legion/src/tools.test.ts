@@ -352,7 +352,7 @@ test("pull_request takes assign_review's number and submit_review's object, each
 test("a root architect's handoff_complete with no plan rating is refused as unavailable before its arguments are read", async () => {
   const root = toolFor(claimSession("architect"));
   const refusal =
-    "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, which carries plan_rating and plan_reason";
+    "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, which carries plan_rating and plan_reason, and for its completion of a step its plan keys to the owner, which carries owner_step";
   for (const parameters of [
     {},
     { summary: "" },
@@ -374,7 +374,7 @@ test("a root architect's handoff_complete with no plan rating is refused as unav
     content: [
       {
         type: "text",
-        text: `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks; ${refusal}`,
+        text: `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks, owner_step; ${refusal}`,
       },
     ],
   });

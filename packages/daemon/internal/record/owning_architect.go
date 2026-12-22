@@ -3,6 +3,8 @@ package record
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -31,6 +33,85 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
 		return "", fmt.Errorf("the owner of %s: %w", issue.Key, err)
 	}
 	return token, nil
+}
+
+// HoldsOwnerSlot says whether run is a run whose work role's App its issue's owner's slot holds
+// while the run stands open (Postgres.OwnerSlotRole): the run of a step other than the acceptance,
+// on the claim of its issue's own architect (OwnerClaim). Its work role is the one its start kept
+// (Run.Kept.Role); a run whose start kept none holds nothing. A retro the owner works pushes nothing,
+// so it holds the owner's own App, as the acceptance does.
+func HoldsOwnerSlot(run Run) bool {
+	if run.Ref.Kind() != PlaceStep || run.Kept.Role == "" || run.Kept.Role == "acceptance" {
+		return false
+	}
+	key, ok := run.Claim.Issue()
+	_, agent, _ := run.Claim.Cut()
+	return ok && agent == claim.Agent(claim.RoleArchitect) && strings.EqualFold(key, run.Ref.Issue())
+}
+
+// OwnerSlotRole is the one rule of the role whose App the live slot of token holds now, and true,
+// where token is the owner of its issue (OwnerClaim): the work role of token's open run at the
+// issue's current generation that holds the owner's slot (HoldsOwnerSlot), where the issue stands
+// unheld and that run's task is neither held nor stopped, the one whose start wrote the latest
+// moment where two are open; else the architect's own. It is "" and false for a token that is no
+// recorded issue's owner, whose slot holds the App of the role it runs as. The owner-step notice's
+// gate, each runtime's refresh and launch (runtime.SlotAppRole) and the return of the owner's slot
+// (OwnerSlot) all read it, so none of them writes another App.
+func (s *Postgres) OwnerSlotRole(ctx context.Context, tx pgx.Tx, token claim.Token) (claim.Role, bool, error) {
+	key, named := token.Issue()
+	if !named {
+		return "", false, nil
+	}
+	issue, err := s.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return "", false, err
+	}
+	if owner, err := OwnerClaim(*issue); err != nil || owner != token {
+		return "", false, nil
+	}
+	if issue.Hold != nil {
+		return claim.RoleArchitect, true, nil
+	}
+	runs, err := s.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return "", false, fmt.Errorf("the role of the slot of %s: %w", token, err)
+	}
+	rows, err := tx.Query(ctx, `select task from plan_tasks where issue = $1 and generation = $2 and state in ($3, $4)`,
+		issue.Key, int64(issue.Generation), string(TaskHeld), string(TaskStopped))
+	if err != nil {
+		return "", false, fmt.Errorf("the role of the slot of %s: read its issue's held tasks: %w", token, err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return "", false, fmt.Errorf("the role of the slot of %s: read its issue's held tasks: %w", token, err)
+	}
+	var working *Run
+	for i, run := range runs {
+		if run.Ref.Generation() != issue.Generation || run.Claim != token || !HoldsOwnerSlot(run) || slices.Contains(held, run.Ref.Place().Task) {
+			continue
+		}
+		if working == nil || startedLater(run, *working) {
+			working = &runs[i]
+		}
+	}
+	if working == nil {
+		return claim.RoleArchitect, true, nil
+	}
+	return claim.Role(working.Kept.Role), true, nil
+}
+
+// startedLater says whether a's start wrote a later moment than b's, a start that wrote none
+// coming after every one that wrote one, and of two equal moments the later count of starts.
+func startedLater(a, b Run) bool {
+	switch {
+	case a.StartedAt.Equal(b.StartedAt):
+		return a.Ref.Starts() > b.Ref.Starts()
+	case a.StartedAt.IsZero():
+		return true
+	case b.StartedAt.IsZero():
+		return false
+	}
+	return a.StartedAt.After(b.StartedAt)
 }
 
 // NoticeStartsAtParent is whether the owner walk for a notice of kind, about role's claim, starts

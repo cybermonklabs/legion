@@ -120,8 +120,9 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	}
 	// The controller works no phase of its own and does no retro, so it owes no phase's work and
 	// no look of a check, and no architect above it is named: nothing is read for it. An architect
-	// works no phase of its own either, but it owes the retro its owner does (owedBy), which only
-	// the record holds: a daemon that reads no record answers it nothing rather than failing.
+	// works no phase of its own either, but it owes the retro its owner does and the steps its
+	// issue's plan keys to it (owedBy), which only the record holds: a daemon that reads no record
+	// answers it nothing rather than failing.
 	architect := c.Role == claim.RoleArchitect
 	if (!isPhaseWorker(c.Role) && !architect) || (architect && s.pool == nil) {
 		s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
@@ -218,6 +219,11 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // turn is a copy taken later still; the record is what the workflow writes in the very transaction
 // that takes a completion or moves a phase. The claim says only which kind of work its turn is on,
 // and which run and entry it is on, each read exactly as the completion route reads it.
+//
+// The owner's work at a step its plan keys to it (completionPosition.ownerWork) holds no served
+// task: the completion route takes its completion by the run it names (ownerStepServes). So the
+// owner owes that step while the run is open, is the run of the place its task stands at, and no
+// merge forward holds the step's role, and nothing once the run ends.
 //
 // The claim decides one thing first: whether its turn is on a look of a production check. A claim
 // serving a look the record holds open — the check open, its look open, the look the claim serves
@@ -321,6 +327,14 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 	}
 	at := position.phase
 	role := position.stepRole(c.Role)
+	if position.ownerWork {
+		run := position.run
+		if position.lingers || run.Mark != record.RunOpen || position.completion != at || run.Ref.Place().TaskPlace() != position.at ||
+			record.MergeForwardHolds(position.pullRequest, *issue, position.runs, at, role) {
+			return nothing
+		}
+		return OwedResponse{Owes: true, Work: fmt.Sprintf("the %s phase of %s", at, issue.Key), Architect: owner}
+	}
 	if role == claim.RoleArchitect {
 		return nothing
 	}

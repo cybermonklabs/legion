@@ -389,8 +389,10 @@ func returnPlace(t Task, returnTo int64) int64 {
 // a new entry of its role, given, its row's last completion cleared, an older entry's task still
 // owed there withdrawn, its task owed with the report it follows and the move's reason, and the
 // owner told of the step the move ended (ended). The owner's acceptance raises no entry and is owed
-// no task: its run is kept, and the phase-finished notice of the move hands the architect the
-// acceptance. A sign-off is of one visit: the entry into the acceptance clears the completion of
+// no task: its run is kept, it holds the owner's claim as a running step holds its agent, and the
+// phase-finished notice of the move hands the architect the acceptance. It enters at once: a held
+// start goes on as the task its wait owes (agentAvailable), and the acceptance owes none.
+// A sign-off is of one visit: the entry into the acceptance clears the completion of
 // each row of that place and role, a sign-off of an earlier visit, whether or not the move holds
 // the start, so no settle reads it as this visit's (SignedOff). It clears every row of that key, as
 // rejoinedRow's round does, so it reads no order of the rows.
@@ -426,6 +428,7 @@ func (st *stepping) enterFresh(t Task, movedBack bool, carried Handoff, reason s
 	claim := claimOf(st.s, t, t.At)
 	if step.Phase == Accepting {
 		st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim})
+		st.rememberRunningAgent(t, step, claim)
 		st.tellEnded(ended)
 		return
 	}
@@ -494,12 +497,13 @@ const EffectAwaitAgent EffectKind = "await_agent"
 
 // agentBusyUnder says whether the step of t at its place waits for the agent identity rather than
 // starts (the engine's waitForAgent): a claim of it works the step of another task, running there
-// with no wait, or another task already waits for it. A task with no plan rows, a merge and a step
-// its owner works reserve no agent (stepAgentsAt). It reads the one step at the task's place: no
+// with no wait, or another task already waits for it. A task with no plan rows and a merge reserve no
+// agent; a step of the key owner reserves the owner's claim (agentOfStep), so it waits while the
+// owner works a step of another task. It reads the one step at the task's place: no
 // plan the daemon registers runs two steps together (plan.Refusals refuses every join), and the
 // pull request that turns joins back on gives this read the join's steps first.
 func agentBusyUnder(s State, t Task, step LineStep, claim string, identity agentIdentity) bool {
-	if t.ID == "" || claim == "" || step.Phase == Merging || step.Owner {
+	if t.ID == "" || claim == "" || step.Phase == Merging {
 		return false
 	}
 	if agentRunning(s, t.ID, identity) {

@@ -1,6 +1,7 @@
 kind: Changed
 body: |-
   Steps that share a plan key keep the same agent claim across roles. Legion resumes the session when the backend can use the new role's prompt. Otherwise, it starts a new session on the same claim and tells the owner.
+  The issue's owner completes a step its plan keys to it (tester:owner, implementer:owner, reviewer:owner) through handoff/complete with ownerStep, the run its owner-step notice names, and Legion judges the completion as the role the run's start kept (daemon API entry 20261222042608). Legion refuses ownerStep from any other claim, a run of another generation, and another run or the owner's step completed without it, and answers the same completion sent again as already recorded. The owed route tells the owner it owes that step while the step's run is open.
 time: 2026-12-21T10:02:13Z
 custom:
   Issue: INFRA-3570

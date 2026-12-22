@@ -2350,6 +2350,8 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindIssueRelease:    false,
 		// The gateway-class row writes a Sandbox pod template, not a role message.
 		record.OutboxKindGatewayClass: false,
+		// The return of an owner's slot writes the slot's App, not a role message.
+		record.OutboxKindOwnerSlot: false,
 		// Task cleanup closes pull requests or removes a working copy without a role message.
 		record.OutboxKindTaskPullRequestsClose: false,
 		record.OutboxKindTaskCopyRemove:        false,

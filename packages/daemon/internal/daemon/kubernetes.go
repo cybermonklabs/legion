@@ -743,6 +743,9 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 			opts.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
 				return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
 			}
+			// The owner's slot holds the App of the step it works (record.Postgres.OwnerSlotRole) at
+			// each refresh and launch.
+			opts.SlotAppRole = ownerSlotRole(st.Pool(), record.NewStore())
 		}
 		rt, err := sandbox.New(ctx, rc, opts)
 		if err != nil {

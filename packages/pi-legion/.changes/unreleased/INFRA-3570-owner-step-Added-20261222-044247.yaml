@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  handoff_complete takes owner_step, the run an owner-step notice names (task, kind, place,
+  starts and generation), and sends it as ownerStep under daemon API entry 20261222042608, so
+  the issue's owner completes a step its plan keys to it, with the report and commit that step's
+  role's own completion sends (an implementer's held to its pushed `@-`). A root architect's
+  handoff_complete that names owner_step goes to the daemon. Completions that omit the field keep
+  their existing request shape.
+time: 2026-12-22T04:42:47Z
+custom:
+  Issue: INFRA-3570

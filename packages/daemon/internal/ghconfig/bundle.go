@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
@@ -42,10 +43,16 @@ import (
 // file and refused by the wrapper that reads it (ghroute.DirFor), naming the pair:
 // no lease of this bundle reaches that repository, and answering the `from` owner's token
 // instead would be a push that cannot land.
+//
+// Role is the role the bundle was minted for (appauth's Bundles.Bundle), which WriteBundle writes
+// into the root as RoleFile. It is the role the slot's App acts for, which for an issue's owner is
+// the work role of the step it works (runtime.SlotAppRole) and not the role its launch names, so a
+// commit's Legion-Role trailer is read from it (cmd/legion's gitTrailers, the jj overlay).
 type Bundle struct {
 	Default string
 	Dirs    map[string]Rendered
 	Pairs   []ghrepo.Rename
+	Role    claim.Role
 }
 
 // ownerLogin is a lowercased GitHub login, ghrepo's ownerName lowercased: a letter or digit and
@@ -148,14 +155,47 @@ func ReadPairs(root string) ([]ghrepo.Rename, error) {
 	return ParsePairs(data)
 }
 
-// PrepushRepositoriesFile is a pod's gh bundle's second file of its own in the root, beside
-// PairsFile: the deployment's trusted list (`prepush_repositories` in `legion.yaml`), the
+// RoleFile is the bundle's own file in its root that names the role the bundle was minted for
+// (Bundle.Role), one line ending in a newline, and empty for a bundle that names none. The
+// daemon rewrites it with every write of the slot's bundle, so it follows the slot's App where
+// LEGION_ROLE, fixed at the launch, does not. In a pod it is a read-only projection of the
+// role's Secret (sandbox's GitHubRoleKey); a pod launched before the file existed holds none.
+// Its name holds a dot, which no GitHub login does, so it can never collide with an owner's
+// directory.
+const RoleFile = "role.txt"
+
+// RenderRole is role as RoleFile holds it, and "" for none.
+func RenderRole(role claim.Role) string {
+	if role == "" {
+		return ""
+	}
+	return string(role) + "\n"
+}
+
+// ReadRole is the role the bundle at root names in RoleFile, as RenderRole wrote it, unchecked:
+// the caller holds it to the rule of the value it stands for. A root with no such file names
+// none, as an empty file does, and a file that cannot be read is an error. It is read as
+// ReadPairs reads its file, following the link a pod's Secret volume makes of a file at its top,
+// waiting on no pipe and refusing anything that is no regular file (readRegularFollowing).
+func ReadRole(root string) (claim.Role, error) {
+	data, err := readRegularFollowing(filepath.Join(root, RoleFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return claim.Role(strings.TrimSuffix(string(data), "\n")), nil
+}
+
+// PrepushRepositoriesFile is a pod's gh bundle's third file of its own in the root, beside
+// PairsFile and RoleFile: the deployment's trusted list (`prepush_repositories` in `legion.yaml`), the
 // repository URLs a push from the pod runs the push step for, one URL a line, in configured order
 // and each ending in a newline, and empty for a deployment that trusts none. The pod projects it
 // read-only from the role's Secret (sandbox's PrepushRepositoriesKey), so no role can change it.
-// A pane's bundle holds none (WriteBundle writes PairsFile alone), since no push step runs in a
-// pane. Its name holds a dot, which no GitHub login does, so it can never collide with an owner's
-// directory.
+// A pane's bundle holds none (WriteBundle writes PairsFile and RoleFile alone), since no push step
+// runs in a pane. Its name holds a dot, which no GitHub login does, so it can never collide with an
+// owner's directory.
 const PrepushRepositoriesFile = "prepush-repositories.txt"
 
 // RenderPrepushRepositories is urls as PrepushRepositoriesFile holds them, and "" for none. No
@@ -228,7 +268,8 @@ func RouteDir(pairs []ghrepo.Rename, owner, name string) (dir string, pair ghrep
 // movedGhDirs). A zero recorded keeps b's Default: a controller's is the owner it asked for. b is
 // not changed.
 func (b Bundle) RoutedByOwner(recorded ghrepo.Repository) Bundle {
-	routed := Bundle{Default: b.Default, Dirs: maps.Clone(b.Dirs), Pairs: b.Pairs}
+	routed := b
+	routed.Dirs = maps.Clone(b.Dirs)
 	for _, pair := range b.Pairs {
 		from := strings.ToLower(pair.From.Owner())
 		if lease, held := b.Dirs[strings.ToLower(pair.To.Owner())]; held {
@@ -279,14 +320,15 @@ func (b Bundle) Validate() error {
 }
 
 // WriteBundle brings root to bundle: root made 0700, each owner's directory as Write brings one,
-// the bundle's pairs written into the root as PairsFile, and both levels cleaned of what the
-// bundle does not hold. An entry of the root that is neither an owner of the bundle nor that file
+// the bundle's pairs and role written into the root as PairsFile and RoleFile, and both levels
+// cleaned of what the bundle does not hold. An entry of the root that is neither an owner of the
+// bundle nor one of those files
 // goes — an owner no longer served, the two files of a directory written before bundles, which
 // held one role's files at its top, and anything else — and so does every subdirectory of an
 // owner's directory, the `<owner>/<repo>` directories a run of before INFRA-2543 cut a token per
 // repository into, so none of them is left holding a stale token; the owner's own hosts.yml and
 // config.yml stay. root is the bundle's alone, and it records nothing of the bundle but the gh
-// files and those pairs: the pane's own user can write it, so a reader of the bundle's default or
+// files, those pairs and that role: the pane's own user can write it, so a reader of the bundle's default or
 // write owner reads the daemon's own record instead. It returns the directories whose hosts.yml
 // changed, sorted, and writes nothing for a bundle Validate refuses.
 //
@@ -322,6 +364,9 @@ func WriteBundle(root string, bundle Bundle, modes paneuser.Modes) (changed []st
 	if _, err := replaceFile(filepath.Join(root, PairsFile), RenderPairs(bundle.Pairs), modes); err != nil {
 		return nil, fmt.Errorf("write the gh bundle's %s: %w", PairsFile, err)
 	}
+	if _, err := replaceFile(filepath.Join(root, RoleFile), RenderRole(bundle.Role), modes); err != nil {
+		return nil, fmt.Errorf("write the gh bundle's %s: %w", RoleFile, err)
+	}
 	resolved, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return nil, fmt.Errorf("resolve the gh bundle's root %s: %w", root, err)
@@ -331,7 +376,7 @@ func WriteBundle(root string, bundle Bundle, modes paneuser.Modes) (changed []st
 		return nil, err
 	}
 	for _, entry := range entries {
-		if entry.Name() == PairsFile && !entry.IsDir() {
+		if (entry.Name() == PairsFile || entry.Name() == RoleFile) && !entry.IsDir() {
 			continue
 		}
 		if _, owned := bundle.Dirs[entry.Name()]; !owned || !entry.IsDir() {

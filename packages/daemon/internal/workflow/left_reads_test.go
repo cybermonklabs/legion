@@ -128,6 +128,9 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	// The write reads the issue's own Sandbox and its current class, or finishes if it is gone
 	// (runtime/sandbox/gateway_class.go:612-645,706-745).
 	record.OutboxKindGatewayClass: keptByLeave,
+	// The return of the owner's slot reads the owner's rule when it runs, which a left issue's
+	// owner answers with its own App, and writes nothing where no slot of it runs.
+	record.OutboxKindOwnerSlot: keptByLeave,
 	// Each of the rest is still owed after the leave, or ends at its own run on a fence or a bound.
 	record.OutboxKindSupervise:             keptByLeave,
 	record.OutboxKindIssueSuspend:          keptByLeave,
@@ -242,6 +245,7 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 		record.TaskPullRequestsClose{Generation: waitGeneration, Numbers: []int{waitChildNumber}, Comment: "Merged in #42."},
 		record.TaskCopyRemove{Task: "gone", Branch: branch + ".gone"},
 		record.GatewayClass{Issue: waitRoot},
+		record.OwnerSlot{},
 		record.CheckWakeDue{Look: 1, OpenedAt: now, WakeAt: now, Reason: "the wake the checking agent named"},
 		record.CheckLook{Look: 1, OpenedAt: now},
 		record.CheckBound{OpenedAt: now},

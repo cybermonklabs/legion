@@ -12,6 +12,7 @@ import (
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -60,7 +61,8 @@ import (
 // none, and taskID the stored identity of the completing task, "" of an issue with no plan rows:
 // the pull request is read by them (handoffPosition). workerRole is the role of that run, "" where
 // the claim runs none (stepRole), and plan the issue's stored plan at its generation, nil where it
-// has none.
+// has none. ownerWork says that run is the owner's work at a step its plan keys to the owner
+// (record.HoldsOwnerSlot), whose completion and workerRole are of the role its start kept.
 // base is the required non-default branch of the task's pull request (StoredPlan.BaseOf).
 // Tasks with no joined inputs retain their existing stacked-branch behavior.
 // refused is each start of a plan's task the engine refused that the core still owes
@@ -81,6 +83,7 @@ type completionPosition struct {
 	branch          string
 	base            string
 	workerRole      claim.Role
+	ownerWork       bool
 	pass            int
 	at              record.TaskPlace
 	steps           []record.PlanStep
@@ -382,6 +385,14 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 		// The phase of the run the completing claim runs or last ran, read in this snapshot
 		// beside where its task stands: the phase its completion is of (selectCompletion).
 		pos.completion, pos.ran = run.Phase()
+		// The owner's run stores the role that works its place, the architect (record.PlaceRole),
+		// which keeps a worker from launching there; its work is of the role its start kept, the
+		// one whose App the owner's slot holds (record.HoldsOwnerSlot), and is judged as that role.
+		if record.HoldsOwnerSlot(run) {
+			role := claim.Role(run.Kept.Role)
+			pos.workerRole, pos.ownerWork = role, true
+			pos.completion, pos.ran = pods.RunPhase(run.Ref.Kind(), role)
+		}
 	}
 	if pos.retro, err = s.records.NewestRetroAfterClose(ctx, tx, key); err != nil {
 		return completionPosition{}, err

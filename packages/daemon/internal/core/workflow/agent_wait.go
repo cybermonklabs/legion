@@ -8,7 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// An agent has both its plan name and its actual claim's agent name. Either can reserve it.
+// An agent has both its plan name and its actual claim's agent name. Either can reserve it. A step of
+// the key owner names no agent, so its claim, the issue's own architect's, is the agent it reserves.
 type agentIdentity struct {
 	planned string
 	claim   string
@@ -61,8 +62,10 @@ func agentRunning(s State, except string, identity agentIdentity) bool {
 			place = lastImplementation(task)
 			step, ok = stepAt(task, place)
 		}
+		// A parent held before the owner's retro holds no claim, as its hold keeps none
+		// (rememberHeldRetroAgent): the owner works no step of it until the hold ends.
 		if !ok || task.ID == except || (task.State != TaskRunning && task.State != TaskHeld && task.State != TaskHeldForChildren) ||
-			task.Wait != "" || task.AgentHeldByChildren || step.Owner || step.Phase == Merging {
+			task.Wait != "" || task.AgentHeldByChildren || task.State == TaskHeldForChildren && task.OwnersRetro || step.Phase == Merging {
 			continue
 		}
 		if agentsMatch(identity, agentOfStep(step, claimOf(s, task, place))) {
@@ -88,7 +91,7 @@ func (st *stepping) forgetRunningAgent(task string) {
 // (startIdentity), so a run stored under an agent-named claim keeps that name in the snapshot the
 // step leaves, as the record's own next read gives it.
 func (st *stepping) rememberRunningAgent(t Task, step LineStep, claim string) {
-	if !st.s.RunningAgentsKnown || t.ID == "" || claim == "" || step.Owner || step.Phase == Merging {
+	if !st.s.RunningAgentsKnown || t.ID == "" || claim == "" || step.Phase == Merging {
 		return
 	}
 	a := startIdentity(st.s, t, step, claim)

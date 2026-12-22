@@ -30,7 +30,7 @@ import {
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
 } from "./daemon-client";
-import { type HandoffReporter, type StepCopy, stepCopy } from "./handoff-record";
+import { type HandoffReporter, handoffWriter, type StepCopy, stepCopy } from "./handoff-record";
 
 /** The claim a session registered, as the phase ops need it, and as the claim boot
  * (`legion-claim-core`) records it: its own id, the daemon's answer for tree, issue and role (one
@@ -244,6 +244,17 @@ function returnTo(op: "handoff_complete" | "request_backward_move") {
   return z.number({ error }).int({ error }).min(1, { error });
 }
 
+/** The refusal of an `owner_step` that is not a run as an owner-step notice names it. */
+const OWNER_STEP_REFUSAL =
+  "handoff_complete's owner_step is the run your owner-step notice names: its task, kind, place, starts and generation, as the notice gives them";
+
+/** A whole-number member of `owner_step`, `least` or more. */
+const ownerStepNumber = (least: number) =>
+  z
+    .number({ error: OWNER_STEP_REFUSAL })
+    .int({ error: OWNER_STEP_REFUSAL })
+    .min(least, { error: OWNER_STEP_REFUSAL });
+
 /** The refusal of a `task` on `request_backward_move` that is no task id: not a string, or blank. */
 const BACKWARD_TASK_REFUSAL =
   "request_backward_move's task must be the non-blank id of a task of the issue's plan";
@@ -325,6 +336,20 @@ export const PhaseOpArguments = z.discriminatedUnion(
         .refine((tasks) => new Set(tasks).size === tasks.length, {
           error: "failed_tasks must name distinct implementation inputs",
         })
+        .optional(),
+      // The run of a step the plan keys to the owner, as its owner-step notice names it, sent as
+      // the daemon's ownerStep under the same member names.
+      owner_step: z
+        .strictObject(
+          {
+            task: requiredString("handoff_complete", "owner_step's task"),
+            kind: requiredString("handoff_complete", "owner_step's kind"),
+            place: ownerStepNumber(0),
+            starts: ownerStepNumber(1),
+            generation: ownerStepNumber(1).optional(),
+          },
+          { error: OWNER_STEP_REFUSAL }
+        )
         .optional(),
     })
       // A rating of the plan carries its reason, and the daemon takes neither alone
@@ -610,7 +635,7 @@ export function legionToolDescription(host: {
   return (
     "Perform the workflow operation the Legion daemon assigned this role. The daemon advances phases; this tool cannot spawn workers. " +
     (host.before ?? "") +
-    "handoff_complete (phase workers alone: the daemon refuses an architect's completion, with ACCEPTANCE_IS_SIGN_OFF where nothing else refuses it first, since an architect accepts with sign_off, the architect's own operation, and no architect runs on Claude Code; " +
+    "handoff_complete (phase workers, and the owner at a step its plan keys to it: the daemon refuses an architect's other completion, with ACCEPTANCE_IS_SIGN_OFF where nothing else refuses it first, since an architect accepts with sign_off, the architect's own operation, and no architect runs on Claude Code; " +
     "the daemon accepts a completion only from the role working the current step of its task, " +
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close or beside the merge, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
@@ -626,6 +651,10 @@ export function legionToolDescription(host: {
     "(FAILED_TASKS_REQUIRED). Legion returns those of them whose own pull request has not merged to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
     "When the work you attest reads several inputs, name the unmerged input whose work can carry the fix. " +
     "Work whose own pull request merged is on main, and no return takes it back: a failure that names only such inputs is refused (FAILED_INPUTS_ON_MAIN), unspent; pass the step instead, a reviewer after approving the pull request, and tell the architect what fails on main. " +
+    "The issue's owner, its own architect, does each step its plan keys to the owner (`tester:owner`, `implementer:owner`, `reviewer:owner`) and completes it with `owner_step`, " +
+    "the run its owner-step notice named (`task`, `kind`, `place`, `starts` and `generation`, as the notice gives them); the daemon judges that completion as the step's role, and this call sends the report and commit that role's own completion sends. " +
+    "It refuses `owner_step` from any other claim (HANDOFF_NOT_THE_STEPS_WORKER), a run of another generation (HANDOFF_STALE_GENERATION), and another run, or that step's completion without it (HANDOFF_NO_RUN), " +
+    "each recording nothing, and answers the same completion sent again HANDOFF_ALREADY_RECORDED. " +
     "A planning, implementing, testing or reviewing phase completes with `report`, its handoff report: the text of one JSON object of at most " +
     `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give. ` +
     "The daemon writes it as the phase's handoff record on the Dispatch issue, naming your session as the step's, and hands it to the next step. " +
@@ -817,11 +846,12 @@ function claimStep(runtime: PhaseOpRuntime, record: LegionIssue): StepCopy {
 }
 
 /** What a root architect's `handoff_complete` is refused with, unless it carries `plan_rating`
- * and `plan_reason`: the report of the retro it does as the owner of a task that merges with no
- * step of the type implementation, which the daemon takes as that retro's completion and judges
- * (its every other completion of an architect is ACCEPTANCE_IS_SIGN_OFF there). */
+ * and `plan_reason`, the report of the retro it does as the owner of a task that merges with no
+ * step of the type implementation, which the daemon takes as that retro's completion and judges,
+ * or `owner_step`, its completion of a step its plan keys to the owner (its every other
+ * completion of an architect is ACCEPTANCE_IS_SIGN_OFF there). */
 const ROOT_COMPLETION_REFUSAL =
-  "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, which carries plan_rating and plan_reason";
+  "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, which carries plan_rating and plan_reason, and for its completion of a step its plan keys to the owner, which carries owner_step";
 
 /** The three words `read_build` answers under `daemonContractNote`, where `daemonContract` is
  * null: the daemon answered the health route and stated no contract, which a daemon older than
@@ -885,8 +915,9 @@ export async function readBuild(runtime: {
  * contract for `read_build`, and `{}` for `ready_for_update`, or `{ note }` when its branch-head
  * lookup failed. A refusal throws before any write, minting nothing and posting nothing: each
  * problem `PhaseOpArguments` finds, joined by `; `, a field the operation does not take named
- * first, then a root architect's completion that carries no plan_rating and plan_reason (one that
- * carries both is the report of the retro it does as an owner, which goes on to the daemon),
+ * first, then a root architect's completion that carries no plan_rating and plan_reason and no
+ * owner_step (one that carries both is the report of the retro it does as an owner, and one with
+ * owner_step its completion of a step keyed to the owner, each of which goes on to the daemon),
  * then each problem with the operation's own fields, a lone plan rating or reason, a report that
  * is no JSON object or is too long, an invalid verdict, a phase call's pending, wake_at or
  * look_id without check_opened_at, a named report's return_to or handoff report, the issue a
@@ -925,7 +956,8 @@ export async function executePhaseOp(
       input.plan_rating !== undefined &&
       "plan_reason" in input &&
       input.plan_reason !== undefined
-    );
+    ) &&
+    !("owner_step" in input && input.owner_step !== undefined);
   if (rootCompletion) {
     throw new Error(
       [...unknownFields.map((issue) => issue.message), ROOT_COMPLETION_REFUSAL].join("; ")
@@ -1361,9 +1393,16 @@ async function completeHandoff(
       ...rating,
     });
   }
+  // The owner works a step its plan keys to it as that step's role, whose phase the daemon's
+  // record names for the owner's claim (`completionPhase`), so its commit is that role's own
+  // completion's: the report's head, and the implementer's held to its pushed `@-`.
+  const role =
+    args.owner_step === undefined
+      ? claim.role
+      : (handoffWriter(record.completionPhase) ?? claim.role);
   const report = await runtime.handoffReport(
     record.tasks === undefined ? record : { ...record, step: claimStep(runtime, record) },
-    claim.role,
+    role,
     args.report
   );
   return daemon.handoffComplete({
@@ -1374,5 +1413,6 @@ async function completeHandoff(
     ...rating,
     ...(args.return_to === undefined ? {} : { returnTo: args.return_to }),
     ...(args.failed_tasks === undefined ? {} : { failedTasks: args.failed_tasks }),
+    ...(args.owner_step === undefined ? {} : { ownerStep: args.owner_step }),
   });
 }

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -307,6 +308,73 @@ func (r *tasksRig) requireOwnerEnd(ref toldOwnerRun, head string) {
 	}
 }
 
+// ownerNoticeIndex is the place of the first owner-step notice of run among the notices the
+// owner's role topic took, which is how many notices that topic had taken before it.
+func (r *tasksRig) ownerNoticeIndex(run toldOwnerRun) int {
+	r.t.Helper()
+	for i, sent := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(r.token(claim.RoleArchitect))) {
+		var notice ownerRunNotice
+		if err := json.Unmarshal([]byte(sent.Payload), &notice); err != nil {
+			r.t.Fatalf("decode the owner's notice: %v", err)
+		}
+		if notice.Kind == record.OwnerStepNotice && notice.Run == run {
+			return i
+		}
+	}
+	r.t.Fatalf("the owner's topic took no owner-step notice of %+v", run)
+	return -1
+}
+
+// requireSlotCheckedBefore fails unless, of the writes and checks of the owner's slot made before
+// its topic took the notice at told (ownerNoticeIndex), the last was a check that passed for app
+// and the last write that landed gave the slot app.
+func (r *tasksRig) requireSlotCheckedBefore(told int, app appauth.AppRole, what string) {
+	r.t.Helper()
+	var last, wrote slotEvent
+	for _, event := range r.pod.slotEventsOf(r.token(claim.RoleArchitect)) {
+		if event.notices > told {
+			break
+		}
+		last = event
+		if event.op == "write" && event.ok {
+			wrote = event
+		}
+	}
+	if last.op != "check" || !last.ok || last.app != app || wrote.app != app {
+		r.t.Fatalf("before %s the owner's slot was last %+v after the write %+v, want a passed check of the %s App after its write",
+			what, last, wrote, app)
+	}
+}
+
+// waitSlotWrittenAndChecked waits until, of the writes and checks of the owner's slot after its
+// first after, a write that landed gave the slot app and a check then passed for app, and answers
+// that check.
+func (r *tasksRig) waitSlotWrittenAndChecked(after int, app appauth.AppRole, what string) slotEvent {
+	r.t.Helper()
+	var checked slotEvent
+	testwait.WithinPolling(r.t, stepRecordsWait, testwait.Poll, what, func() bool {
+		wrote := false
+		for _, event := range r.pod.slotEventsOf(r.token(claim.RoleArchitect))[after:] {
+			switch {
+			case event.op == "write" && event.ok:
+				wrote = event.app == app
+			case event.op == "check" && event.ok && event.app == app && wrote:
+				checked = event
+				return true
+			}
+		}
+		return false
+	})
+	return checked
+}
+
+// The owner's implementation runs on the implement App and its acceptance on the review App: the
+// owner's slot was written and checked at the implement App before the implementation's notice
+// (control: delete prepareOwnerStep's SlotHoldsCredential call, and the last act on the slot before
+// that notice is a write), and once the owner completes it the slot is written back to the review
+// App and checked there while the independent tester works, before the acceptance's notice
+// (control: delete workflow's returnOwnerSlot call in endRun, and the slot keeps the implement App
+// until the acceptance's own gate, which comes only after the tester's pass).
 func TestOwnerImplementationUsesItsAppAndCompletesItsRetro(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
@@ -324,14 +392,20 @@ func TestOwnerImplementationUsesItsAppAndCompletesItsRetro(t *testing.T) {
 	}, http.StatusCreated, nil)
 
 	owner.ownTurn()
+	r.requireSlotCheckedBefore(r.ownerNoticeIndex(start.Run), appauth.Implement, "the owner's implementation notice")
+	completed := len(r.pod.slotEventsOf(owner.token))
 	r.completeOwnerOK(start.Run, api.HandoffCompleteRequest{Summary: "implemented A", Commit: head, Report: r.report(owner.session, "implement")})
 	owner.endTurn()
+	returned := r.waitSlotWrittenAndChecked(completed, appauth.Review, "the owner's slot written back to the review App after its implementation")
 	tester, step := r.nextStep("the independent test of the owner's implementation")
 	if tester.token == owner.token {
 		t.Fatal("the owner was given its own implementation to attest")
 	}
 	r.test(tester, step)
-	r.ownerRunAt(phase.Accepting, 1)
+	accept := r.ownerRunAt(phase.Accepting, 1)
+	if told := r.ownerNoticeIndex(accept.Run); returned.notices > told {
+		t.Fatalf("the owner's slot was checked at the review App after %d notices, want it before the acceptance's notice, its %dth", returned.notices, told+1)
+	}
 	r.signOff(r.key)
 
 	retroOwner, retro := r.nextStep("the owner's implementation retro")
@@ -406,6 +480,10 @@ func TestAnAnswerReachesTheOwnerDoingTheStep(t *testing.T) {
 	})
 }
 
+// The owner implements task a and then reviews task b: the owner's slot was checked at the implement
+// App before a's implementation was told, and at the review App before b's review was told (control:
+// delete prepareOwnerStep's SlotHoldsCredential call, and the last act on the slot before each notice
+// is a write).
 func TestOwnerSlotChangesFromImplementToReviewAcrossTasks(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
@@ -420,6 +498,7 @@ func TestOwnerSlotChangesFromImplementToReviewAcrossTasks(t *testing.T) {
 	if implementation.Task != "a" || implementation.Place != 1 {
 		t.Fatalf("the owner started %+v, want a's implementation", implementation)
 	}
+	r.requireSlotCheckedBefore(r.ownerNoticeIndex(implementation), appauth.Implement, "a's implementation notice")
 	implementer, work := r.nextStep("b's independent implementation")
 	if work.task != "b" || implementer.token == owner.token {
 		t.Fatalf("b's start reached %s for task %s, want b on a worker other than its owner", implementer.token, work.task)
@@ -439,6 +518,7 @@ func TestOwnerSlotChangesFromImplementToReviewAcrossTasks(t *testing.T) {
 	if got := r.worker(claim.RoleArchitect).session; review.Task != "b" || review.Place != 2 || got != ownerSession {
 		t.Fatalf("review %+v went to session %s, want b's review in the original owner session %s", review, got, ownerSession)
 	}
+	r.requireSlotCheckedBefore(r.ownerNoticeIndex(review), appauth.Review, "b's review notice")
 	owner.ownTurn()
 	r.completeOwnerOK(review, api.HandoffCompleteRequest{Summary: "reviewed B", Verdict: "approve", Commit: r.lasts["b"],
 		Report: r.report(owner.session, "review")})

@@ -60,6 +60,7 @@ go_library(
         "outbox_messages.go",
         "outbox_notice_kinds.go",
         "outbox_notices.go",
+        "outbox_owner_slot.go",
         "outbox_pull_requests.go",
         "outbox_role_messages.go",
         "outbox_supervise.go",

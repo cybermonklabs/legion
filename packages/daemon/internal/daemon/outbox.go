@@ -1553,6 +1553,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.removeWorkspace(ctx, row, value)
 	case record.TaskCopyRemove:
 		return r.removeTaskCopy(ctx, row, value)
+	case record.OwnerSlot:
+		return r.returnOwnerSlot(ctx, row)
 	case record.RoleMessage:
 		return r.roleMessage(ctx, row, value)
 	case record.GatedStepsPublish:

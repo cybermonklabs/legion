@@ -1234,14 +1234,27 @@ func waitingOwner(issue record.Issue, tasks []Walk) int {
 // rows whatever the plan's count of tasks, and sets that state on s's walk, which putScope's
 // derivation reads: every hold of a step is written on its task row, so the issue's hold is derived
 // from its tasks. A held task takes the new reason and keeps whether its hold's origin is unknown
-// (Walk.HoldOriginUnknown), on its row and on the walk. A run with no plan rows has no task row to
-// hold.
+// (Walk.HoldOriginUnknown), on its row and on the walk. The hold of a task whose open run holds the
+// owner's slot queues that slot's return (returnOwnerSlot). A run with no plan rows has no task row
+// to hold.
 func (e *Engine) holdTask(ctx context.Context, tx pgx.Tx, s *TaskScope, reason record.HoldReason) error {
 	if !s.walk.Stored {
 		return nil
 	}
 	if err := e.store.HoldTask(ctx, tx, s.taskID, reason); err != nil {
 		return err
+	}
+	runs, err := e.store.OpenRuns(ctx, tx, []string{s.issue.Key})
+	if err != nil {
+		return err
+	}
+	for _, run := range runs {
+		if run.Ref.Task() == s.taskID && record.HoldsOwnerSlot(run) {
+			if err := e.returnOwnerSlot(ctx, tx, run); err != nil {
+				return err
+			}
+			break
+		}
 	}
 	s.walk.State, s.walk.HoldReason = record.TaskHeld, reason
 	return nil

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `LegionHandoffCompleteRequest` takes optional `ownerStep`, `{task, kind, place, starts,
+  generation}`, the run an owner-step notice names (daemon API entry 20261222042608), with
+  `generation` optional, and refuses any other member of it.
+time: 2026-12-22T04:42:47Z
+custom:
+  Issue: INFRA-3570

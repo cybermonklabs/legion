@@ -151,8 +151,12 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	s.RunningAgentsKnown = true
 	for _, step := range running {
-		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent),
-			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)})
+		occupant, err := occupantOf(*issue, lines, s.Tasks, step)
+		if err != nil {
+			return workflow.State{}, err
+		}
+		occupant.ChildrenHeld = record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)
+		s.RunningAgents = append(s.RunningAgents, occupant)
 	}
 	if s.Rows, err = c.rows(ctx, tx, *issue, lines); err != nil {
 		return workflow.State{}, err
@@ -285,6 +289,27 @@ func occupantPlace(lines []line, step record.RunningStep) int64 {
 		place = step.At
 	}
 	return l.place(place)
+}
+
+// occupantOf is step, a running step of the issue, as the core reads its occupant: its place
+// (occupantPlace) and its two agent names, where the record names no agent of the step (a step of
+// the key owner and the owner's retro, record.PlaceAgent) the claim agent being the claim its place
+// runs on (claimAt), as a waiter's is (agentWaiters): the core reads the owner busy by that claim. A
+// parent held for its children before the owner's retro holds none, as the core's own hold keeps
+// none (core/workflow's rememberHeldRetroAgent).
+func occupantOf(issue record.Issue, lines []line, tasks []workflow.Task, step record.RunningStep) (workflow.AgentOccupant, error) {
+	o := workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent), ClaimAgent: string(step.RunsAsAgent)}
+	if o.ClaimAgent != "" {
+		return o, nil
+	}
+	l, ok := lineOfRun(lines, step.Task)
+	ti := slices.IndexFunc(tasks, func(t workflow.Task) bool { return t.ID == l.task.Task })
+	if !ok || ti < 0 || tasks[ti].State == workflow.TaskHeldForChildren || o.Place < 1 || o.Place > int64(len(tasks[ti].Line)) {
+		return o, nil
+	}
+	claimed, err := claimAt(issue, l, tasks[ti].Line[o.Place-1])
+	o.ClaimAgent = claimed
+	return o, err
 }
 
 // reportTask is the task r is of, as the core scopes a report: the task it names; else the task of

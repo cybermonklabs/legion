@@ -140,7 +140,9 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	if err := e.reviveArchitect(ctx, tx, s.issue, s.workPhase()); err != nil {
 		return err
 	}
-	if role == claim.RoleArchitect {
+	// The acceptance raises no entry and the core owes it none; any other step of the key owner is
+	// started as a worker's step is, at the entry the core owes it (startOne).
+	if role == claim.RoleArchitect && !ownersWork(s) {
 		if err := e.startStandingStep(ctx, tx, s, pull); err != nil {
 			return err
 		}
@@ -193,11 +195,39 @@ func (e *Engine) startOne(ctx context.Context, tx pgx.Tx, s TaskScope, role clai
 	if err != nil {
 		return err
 	}
+	if role == claim.RoleArchitect {
+		return e.startOwnersWork(ctx, tx, s, begun, entry, sent, pull)
+	}
 	marks.roundNamed, marks.readmission = true, begun.Readmission
 	if marks.readmission == nil && begun.StepWaitFrom == phase.Admitted {
 		marks.readmission = s.issue.Readmitted()
 	}
 	return e.started(ctx, tx, s, role, sent, entry, marks)
+}
+
+// ownersWork says whether s's task stands at a step of the key owner other than the acceptance.
+func ownersWork(s TaskScope) bool {
+	step, ok := standingStep(s)
+	return ok && step.at != phase.Accepting && s.walk.endingRole(step.at) == claim.RoleArchitect
+}
+
+// startOwnersWork opens the run of the owner's step s's task stands at with the entry the
+// architect's raise wrote (enter) and tells the owner; no worker starts, since the owner's own
+// claim works the step (record.PlaceRole).
+func (e *Engine) startOwnersWork(ctx context.Context, tx pgx.Tx, s TaskScope, begun record.WaitedStart, entry int64, sent string, pull taskPull) error {
+	step, ok := standingStep(s)
+	if !ok {
+		return fmt.Errorf("start the owner's step on %s: task %q stands at no step", s.issue.Key, s.walk.Task)
+	}
+	agent, err := e.startAgent(ctx, tx, s, step.at)
+	if err != nil {
+		return err
+	}
+	given := record.RunEntry{Entry: entry, Task: sent, Given: sent, GivenPull: pull.snapshot(), From: begun.StepWaitFrom, MovedBack: begun.StartMovedBack}
+	if err := e.startStep(ctx, tx, &s, step, agent, given, pull); err != nil {
+		return err
+	}
+	return e.tellOwnersAcceptance(ctx, tx, s, pull, func(at Standing) string { return startTaskOf(begun, s.issue, at) })
 }
 
 // waitForJoin queues the join of the needs of s's task, the task_branch row of the attempt its step

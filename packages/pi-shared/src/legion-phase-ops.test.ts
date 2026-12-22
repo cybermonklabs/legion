@@ -321,6 +321,129 @@ test("a tester's step completion beside an open check of its role sends its repo
   });
 });
 
+/** The run an owner-step notice names, as the owner passes it to `owner_step`. */
+const OWNER_STEP = { task: "a", kind: "step", place: 2, starts: 1, generation: 5 } as const;
+
+// The owner of a root, its own architect, completes a step its plan keys to it by naming the run
+// its owner-step notice named: the tool sends that run as ownerStep under the same member names,
+// and a completion that names none sends none, the request shape a daemon before the
+// owner-step-completion entry reads. The faults: a tool that drops owner_step, and the root
+// architect's refusal taking the owner's completion as unavailable.
+test("the owner's completion names its run as ownerStep, and a completion that names none sends none", async () => {
+  const owner = { ...implementer, role: "architect" };
+  const named = runtime(owner, stateAtPhase("testing"), {
+    completionPhases: { [owner.claimToken]: "testing" },
+  });
+  await executePhaseOp(named.ops, {
+    op: "handoff_complete",
+    summary: "tests pass",
+    verdict: "pass",
+    owner_step: OWNER_STEP,
+  });
+  expect(named.routes.at(-1)).toBe("/legion/v1/handoff/complete");
+  expect(named.posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "tests pass",
+    verdict: "pass",
+    ...REPORT,
+    ownerStep: OWNER_STEP,
+  });
+  const tester = { ...implementer, role: "tester" };
+  const unnamed = runtime(tester, stateAtPhase("testing"), {
+    completionPhases: { [tester.claimToken]: "testing" },
+  });
+  await executePhaseOp(unnamed.ops, {
+    op: "handoff_complete",
+    summary: "tests pass",
+    verdict: "pass",
+  });
+  expect(unnamed.posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "tests pass",
+    verdict: "pass",
+    ...REPORT,
+  });
+  // A run that is not one as a notice names it is refused before any request.
+  for (const ownerStep of [
+    { ...OWNER_STEP, starts: 0 },
+    { ...OWNER_STEP, task: " " },
+    { ...OWNER_STEP, other: 1 },
+  ]) {
+    const refused = runtime(owner, stateAtPhase("testing"));
+    await expect(
+      executePhaseOp(refused.ops, {
+        op: "handoff_complete",
+        summary: "tests pass",
+        verdict: "pass",
+        owner_step: ownerStep,
+      })
+    ).rejects.toThrow("owner_step");
+    expect(refused.routes).toEqual([]);
+  }
+});
+
+// The owner's completion of its step works out its commit as the step's own role does, read from
+// the phase the daemon names for the owner's claim: an owner testing sends its report's head and
+// reads no workspace, and an owner implementing whose `@-` its branch at origin does not carry is
+// refused naming the push, before any grant. The fault: the tool working the commit out as the
+// architect's, the `@-` its workspace stands on, which reads jj for the test and lets the unpushed
+// implementation through.
+test("the owner's completion of its step sends the commit that step's own role sends", async () => {
+  const owner = { ...implementer, role: "architect" };
+  const env = {
+    LEGION_WORKSPACE: "/state/workspaces/acme/widgets/legion-208",
+    LEGION_ISSUE: "LEGION-208",
+  };
+  const head = "b".repeat(40);
+  const report = JSON.stringify({ head, note: "The tests cover the empty case." });
+  const pane = (ops: PhaseOpRuntime, jj: JjRunner): PhaseOpRuntime => ({
+    ...ops,
+    env,
+    handoffReport: (issue, role, given) =>
+      findHandoffReport({
+        ...issue,
+        role,
+        env,
+        ...(given === undefined ? {} : { report: given }),
+        jj,
+      }),
+  });
+
+  const tested = runtime(owner, stateAtPhase("testing"), {
+    completionPhases: { [owner.claimToken]: "testing" },
+  });
+  await executePhaseOp(
+    pane(tested.ops, async (args) => {
+      throw new Error(`the owner's test runs no jj: ${args.join(" ")}`);
+    }),
+    { op: "handoff_complete", summary: "Tested.", verdict: "pass", report, owner_step: OWNER_STEP }
+  );
+  expect(tested.posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Tested.",
+    verdict: "pass",
+    commit: head,
+    report,
+    ownerStep: OWNER_STEP,
+  });
+
+  const implemented = runtime(owner, stateAtPhase("implementing"), {
+    completionPhases: { [owner.claimToken]: "implementing" },
+  });
+  const unpushed: JjRunner = async (args) => (args.includes("@-") ? head : "");
+  await expect(
+    executePhaseOp(pane(implemented.ops, unpushed), {
+      op: "handoff_complete",
+      summary: "Implemented.",
+      report,
+      owner_step: { ...OWNER_STEP, place: 1 },
+    })
+  ).rejects.toThrow(
+    `the commit this workspace stands on, ${head}, is not on legion/LEGION-208@origin`
+  );
+  expect(implemented.routes).toEqual(["/legion/v1/issues/LEGION-208/record"]);
+});
+
 test("the phase ops' fields, as a host declares them, are every field of every op, each optional, from the host's Zod", () => {
   const declared = z.toJSONSchema(z.object({ op: z.enum(PHASE_OPS), ...phaseOpParameters(z) }));
   expect(declared).toMatchObject({
@@ -337,6 +460,16 @@ test("the phase ops' fields, as a host declares them, are every field of every o
       plan_reason: { type: "string" },
       return_to: { type: "integer", minimum: 1 },
       failed_tasks: { type: "array", items: { type: "string" }, minItems: 1 },
+      owner_step: {
+        type: "object",
+        properties: {
+          task: { type: "string" },
+          kind: { type: "string" },
+          place: { type: "integer", minimum: 0 },
+          starts: { type: "integer", minimum: 1 },
+          generation: { type: "integer", minimum: 1 },
+        },
+      },
       to: { enum: [...LEGION_PHASE_BACKWARD_TARGETS] },
       reason: { type: "string" },
       task: { type: "string" },
@@ -1442,7 +1575,7 @@ test("a record carrying keys no schema names at three depths is read, and read_r
 test("a root architect's handoff_complete with no plan rating is refused as unavailable before its own fields are checked, after any field it never takes", async () => {
   const root = runtime({ ...implementer, role: "architect" });
   const refusal =
-    "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, which carries plan_rating and plan_reason";
+    "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, which carries plan_rating and plan_reason, and for its completion of a step its plan keys to the owner, which carries owner_step";
   for (const input of [
     { op: "handoff_complete" },
     { op: "handoff_complete", summary: "x" },
@@ -1454,7 +1587,7 @@ test("a root architect's handoff_complete with no plan rating is refused as unav
   }
   await expect(executePhaseOp(root.ops, { op: "handoff_complete", phase: "plan" })).rejects.toThrow(
     new Error(
-      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks; ${refusal}`
+      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks, owner_step; ${refusal}`
     )
   );
   expect(root.routes).toEqual([]);
@@ -1514,7 +1647,7 @@ test("a field an op does not take is refused naming the fields the op takes", as
     ],
     [
       { op: "handoff_complete", summary: "x", phase: "plan", other: 1 },
-      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks',
+      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks, owner_step',
     ],
   ] as const;
   for (const [input, message] of refusals) {

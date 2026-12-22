@@ -3560,6 +3560,19 @@ export const LegionHandoffCompleteRequest = z
       .min(1)
       .refine((tasks) => new Set(tasks).size === tasks.length)
       .optional(),
+    /** The run of a step the issue's plan keys to its owner, as the owner-step notice names it
+     * (entry 20261222042608 (owner-step-completion)), which the owner's completion of that step
+     * names; the daemon refuses it from any other claim (`HANDOFF_NOT_THE_STEPS_WORKER`). A
+     * generation left out is the issue's own. */
+    ownerStep: z
+      .strictObject({
+        task: nonEmptyString,
+        kind: nonEmptyString,
+        place: z.number().int().nonnegative(),
+        starts: z.number().int().positive(),
+        generation: z.number().int().positive().optional(),
+      })
+      .optional(),
   })
   .refine(
     (request) => legionPlanRatingLoneField(request.planRating, request.planReason) === undefined,
