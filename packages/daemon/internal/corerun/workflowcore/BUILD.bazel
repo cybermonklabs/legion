@@ -79,6 +79,7 @@ go_test(
         "round_effect_test.go",
         "rows_test.go",
         "runner_contract_test.go",
+        "s5_merge_red_test.go",
         "save_paths_test.go",
         "scope_test.go",
         "settle_fixpoint_test.go",
