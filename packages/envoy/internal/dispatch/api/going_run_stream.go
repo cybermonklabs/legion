@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -151,9 +150,9 @@ func goingContextFrom(input *goingContextInput) (*goingrun.Context, error) {
 		return nil, errorf(apicode.InvalidProject, "%s", projectKeyProblem("context.project", chip.Project))
 	case chip.Issue != "" && !text.IsIssueKey(chip.Issue):
 		return nil, errorf(apicode.GoingInput, "context.issue must be an issue key or empty")
-	case itemblocks.Units16(chip.Path) > 2000:
+	case text.Units16(chip.Path) > 2000:
 		return nil, errorf(apicode.GoingInput, "context.path is longer than 2000 characters")
-	case itemblocks.Units16(chip.Block) > 200:
+	case text.Units16(chip.Block) > 200:
 		return nil, errorf(apicode.GoingInput, "context.block is longer than 200 characters")
 	}
 	return &chip, nil
@@ -178,7 +177,7 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.GoingInput, "words is required: what the run is to do")
 		return
 	}
-	if length := itemblocks.Units16(words); length > contracts.GoingWordsMax {
+	if length := text.Units16(words); length > contracts.GoingWordsMax {
 		capExceeded(w, r, "words", length, contracts.GoingWordsMax)
 		return
 	}

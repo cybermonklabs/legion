@@ -180,17 +180,28 @@ func (w *workflowRuntime) tickIdle(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			// The release of a pod no claim owns runs first, and outside the gate the idle
-			// release reads (workflowRuntime.listenerLive). That gate exists because an idle
-			// release suspends live claims, and such a claim comes back for a role or an agent
-			// message only while the Envoy listener reports those messages. This release
-			// suspends no claim and leaves none waiting for a message, and the two starts that
-			// build its pod again — an operator's retry and a start the daemon queues — read no
-			// listener, so nothing of that reasoning reaches it.
-			w.releaseUnownedPods(ctx)
-			w.releaseIdlePods(ctx)
+			w.idlePass(ctx)
 		}
 	}
+}
+
+// idlePass is one tick of both rules (tickIdle). While the project release holds every pod it
+// decides none: that release stops and deletes every pod of the project itself, and an idle release
+// started beside it would read workspaces and stop roles the project release has taken over. The
+// store refuses such a release as well (store.ReleaseIdleIssue), for a pass that read the mark just
+// before the release set it.
+func (w *workflowRuntime) idlePass(ctx context.Context) {
+	if w.releaseMark.held() {
+		return
+	}
+	// The release of a pod no claim owns runs first, and outside the gate the idle release reads
+	// (workflowRuntime.listenerLive). That gate exists because an idle release suspends live
+	// claims, and such a claim comes back for a role or an agent message only while the Envoy
+	// listener reports those messages. This release suspends no claim and leaves none waiting for
+	// a message, and the two starts that build its pod again — an operator's retry and a start the
+	// daemon queues — read no listener, so nothing of that reasoning reaches it.
+	w.releaseUnownedPods(ctx)
+	w.releaseIdlePods(ctx)
 }
 
 // releaseIdlePods decides each pod of the project in turn. One issue's failure is logged and the
@@ -505,14 +516,12 @@ func (w *workflowRuntime) recordHoldAndTell(ctx context.Context, issue string, h
 	})
 }
 
-// heldSuspensions is each claim of view whose suspension holds (pods.IdleClaim.SuspensionHolds), as
-// `<role> (<state>)`: those the operator suspended, and those the project's controller suspended.
 func heldSuspensions(view pods.IdleView) (byOperator, byController []string) {
 	for _, c := range view.Claims {
 		if !c.SuspensionHolds() {
 			continue
 		}
-		held := fmt.Sprintf("%s (%s)", c.Role, c.State)
+		held := roundClaimName(c.Role, c.Token) + " (" + string(c.State) + ")"
 		if c.SuspendedBy == supervise.SuspendedByController {
 			byController = append(byController, held)
 		} else {
@@ -525,8 +534,8 @@ func heldSuspensions(view pods.IdleView) (byOperator, byController []string) {
 // unownedPodWaiters is each start of waiting, the starts that wait for issue's pod
 // (pods.IdleView.WaitingStarts), with what the pod lacks of it, for the words of a notice
 // (podMadeList). The lack is the walk's one rule (startPodLack), read of pod, the pod the runtime
-// says the issue's Sandbox holds: its slot, its role or the task branch it runs on, as the runtime
-// reads them, each start judged by the role of its step (the zero podPlanRoles: the release reads
+// says the issue's Sandbox holds: its slot or its role, as the runtime reads them, each start
+// judged by the role of its step (the zero podPlanRoles: the release reads
 // no plan), so a start in a slot of another name than its role is marked as judged without asking
 // the plan of its role (podWaiter.unasked), and the notice does not say the deployment defined that
 // role. Where the runtime reads nothing of a start, since it cannot say which pod the Sandbox
@@ -535,8 +544,8 @@ func heldSuspensions(view pods.IdleView) (byOperator, byController []string) {
 func unownedPodWaiters(rt any, issue, pod string, waiting []pods.PodWaitingStart) []podWaiter {
 	waiters := make([]podWaiter, 0, len(waiting))
 	for _, start := range waiting {
-		lack := startPodLack(rt, issue, pod, start.Slot, start.Role, start.Branch, podPlanRoles{})
-		waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, branch: start.Branch, lack: lack, unasked: runtime.OtherSlot(start.Slot, start.Role)})
+		lack := startPodLack(rt, issue, pod, start.Slot, start.Role, podPlanRoles{})
+		waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, lack: lack, unasked: runtime.OtherSlot(start.Slot, start.Role)})
 	}
 	return waiters
 }

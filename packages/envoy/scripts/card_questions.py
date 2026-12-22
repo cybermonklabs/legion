@@ -1,8 +1,8 @@
-"""The measuring half of card-questions.sh: read, load-sql, verify, ask, grade-file and score.
+"""The measuring half of card-questions.sh: read, load-plan, plan-sql, verify, ask, grade-file and score.
 
-card-questions.sh starts and stops the servers; this module reads production, writes the corpus's
-SQL, asks the questions and grades the answers (packages/envoy/scripts/README.md, "Measuring the
-card on a fixed set of questions")."""
+card-questions.sh starts and stops the servers; this module reads production, writes the plan that
+loads the corpus, asks the questions and grades the answers (packages/envoy/scripts/README.md,
+"Measuring the card on a fixed set of questions")."""
 
 import argparse
 import datetime
@@ -299,7 +299,7 @@ def read_items(reader, wanted, slugs):
     return items, missing
 
 
-# --- load-sql: the corpus as SQL for a migrated local database ----------------------------------
+# --- load-plan: the corpus as the steps that load it into a migrated local database -------------
 
 
 def lit(value):
@@ -316,14 +316,18 @@ def jsonb(value):
     return "null" if value is None else lit(json.dumps(value)) + "::jsonb"
 
 
-def load_sql(args):
+def load_plan(args):
+    """The plan that loads the corpus in one transaction: one JSON object a line, a statement
+    ({"sql": ...}) or a document version ({"version": ...}). `envoy-dispatch load-card-corpus`
+    writes it where the database has the version accessor, each version through it; plan-sql
+    turns it into SQL for a database that has none."""
     items = jsonl(os.path.join(args.corpus, "items.jsonl"))
     by_kind = {}
     for item in items:
         by_kind.setdefault(item["kind"], {})[item["id"]] = item
     issues = by_kind.get("issue", {})
     documents = by_kind.get("document", {})
-    out = ["begin;"]
+    out = []
     for key, item in sorted(by_kind.get("project", {}).items()):
         read = item["read"]
         # The project list answers no default assignee, which the card never reads; the column
@@ -374,8 +378,8 @@ def load_sql(args):
                       lit(read.get("name") or read.get("slug")), lit(read.get("kind") or "doc"), lit(bool(read.get("primary"))),
                       jsonb(read.get("created_by") or {"kind": "user", "id": "card-questions"}), lit(read.get("created_at")),
                       lit(read.get("ref_key")), lit(read.get("role"))))
-        out.append("insert into artifact_versions (artifact_id, number, markdown, created_at) values (%s, %d, %s, %s::timestamptz);"
-                   % (lit(ident), version, lit(markdown), lit(item["read_at"])))
+        out.append({"version": {"artifact_id": ident, "number": version, "markdown": markdown.replace("\x00", ""),
+                                "created_at": item["read_at"]}})
         # The blocks the hits name are production's, with production's ids: each block's text is
         # the markdown between its from and to, and the version is marked indexed so the server
         # cuts no blocks of its own over them.
@@ -452,6 +456,22 @@ def load_sql(args):
         for queue in ("reference_excerpt_owed", "doc_compaction_owed"):
             out.append("delete from %s where artifact_id = any(%s);" % (queue, ids))
     out += stated
+    for step in out:
+        sys.stdout.write(json.dumps(step if isinstance(step, dict) else {"sql": step}) + "\n")
+
+
+def plan_sql(args):
+    """The plan as one SQL transaction, for a database an older build migrated, which has no version
+    accessor (no artifact_version_text) and stores every version whole: each version step is a whole
+    row, as such a build's own writers store one."""
+    out = ["begin;"]
+    for step in jsonl(args.plan):
+        if "sql" in step:
+            out.append(step["sql"])
+            continue
+        version = step["version"]
+        out.append("insert into artifact_versions (artifact_id, number, markdown, created_at) values (%s, %d, %s, %s::timestamptz);"
+                   % (lit(version["artifact_id"]), version["number"], lit(version["markdown"]), lit(version["created_at"])))
     out.append("commit;")
     sys.stdout.write("\n".join(out) + "\n")
 
@@ -912,8 +932,10 @@ def main():
     reading.add_argument("--meaning-project", default="")
     reading.add_argument("--reads", type=int, default=3)
     reading.add_argument("--out", default=None)
-    loading = commands.add_parser("load-sql")
+    loading = commands.add_parser("load-plan")
     loading.add_argument("--corpus", required=True)
+    planning = commands.add_parser("plan-sql")
+    planning.add_argument("--plan", required=True)
     verifying = commands.add_parser("verify")
     verifying.add_argument("--corpus", required=True)
     verifying.add_argument("--base")
@@ -950,8 +972,8 @@ def main():
     # A harness that fails measures nothing: any failure is UNKNOWN (exit 2), never a bar missed
     # (exit 1), which only ask's bar check exits with.
     try:
-        {"read": read_corpus, "load-sql": load_sql, "verify": verify, "check-seeds": check_seeds, "ask": ask,
-         "grade-file": grade_file, "score": score}[args.command](args)
+        {"read": read_corpus, "load-plan": load_plan, "plan-sql": plan_sql, "verify": verify, "check-seeds": check_seeds,
+         "ask": ask, "grade-file": grade_file, "score": score}[args.command](args)
     except Exception as failed:  # pylint: disable=broad-exception-caught
         unknown("%s failed: %r" % (args.command, failed))
 

@@ -25,7 +25,7 @@ func TestOwedStartFailureIsVisibleDuringItsRealRetry(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	st, err := store.Open(ctx, testpg.Clone(t, "legion_start_failure"))
+	st, err := testpg.OpenStore(ctx, testpg.Clone(t, "legion_start_failure"))
 	if err != nil {
 		t.Fatal(err)
 	}

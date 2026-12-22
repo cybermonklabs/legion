@@ -207,7 +207,7 @@ func (s *server) goingMembershipStands(ctx context.Context, login string) error 
 	if !cookies || people.Membership == nil {
 		return nil
 	}
-	err := people.Membership.Confirm(ctx, login)
+	_, err := people.Membership.Confirm(ctx, login)
 	if errors.Is(err, identity.ErrNoIdentity) {
 		return goingGrantEnded{Reason: goingGrantMembershipEnded}
 	}

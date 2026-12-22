@@ -12,8 +12,8 @@ import (
 
 // StatusOptions names the ordinary status plan to read as the person.
 type StatusOptions struct {
-	Issue, Status                                  string
-	IncludeChildren, UnlinkChildren, IncludeParent bool
+	Issue, Status                   string
+	IncludeChildren, UnlinkChildren bool
 }
 
 // StatusStep is one ordinary status plan step. An empty Status identifies an
@@ -25,12 +25,12 @@ func statusOptionsOf(args map[string]any) StatusOptions {
 	status, _ := args["status"].(string)
 	return StatusOptions{
 		Issue: issue, Status: status, IncludeChildren: args["include_children"] == true,
-		UnlinkChildren: args["unlink_children"] == true, IncludeParent: args["include_parent"] == true,
+		UnlinkChildren: args["unlink_children"] == true,
 	}
 }
 
 func (opts StatusOptions) active() bool {
-	return opts.IncludeChildren || opts.UnlinkChildren || opts.IncludeParent
+	return opts.IncludeChildren || opts.UnlinkChildren
 }
 
 // The range of output rows an input change became. A create has one row.

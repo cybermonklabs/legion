@@ -159,6 +159,30 @@ func TestFailedStatusWritesRecordTheirCause(t *testing.T) {
 			}
 			wantNoGrantID(t, h, call.grant)
 		})
+		// Dispatch took the write and kept the issue as it stands (dispatch.StatusKept): the write
+		// never lands, so the route answers what Dispatch kept, under the line of a write that did
+		// not land, and not as one that may have landed.
+		t.Run(row.name+" whose write Dispatch keeps", func(t *testing.T) {
+			h, handlers, statuses := statusHarness(t)
+			statuses.keeps = "done"
+			call := row.call(t, h, handlers, statuses)
+			cause := refused(t, call.answer, http.StatusConflict, "ISSUE_CHANGED")
+			kept := fmt.Sprintf("Dispatch kept %s done at sequence %d and wrote no %s", call.issue, call.sequence, call.status)
+			if want := kept + ", so nothing was written. Read " + call.issue + " again"; !strings.HasPrefix(cause, want) {
+				t.Fatalf("the kept write's answer says %q, want it to start %q", cause, want)
+			}
+			line := oneStatusLine(t, h, statusNotWrittenLine)
+			call.wantNamedBy(t, line)
+			if line["code"] != "ISSUE_CHANGED" || line["error"] != kept {
+				t.Errorf("the line of the kept write has code %q and error %q, want ISSUE_CHANGED and %q", line["code"], line["error"], kept)
+			}
+			for _, other := range []string{statusWrittenLine, statusWriteUnsettled} {
+				if lines := statusLines(t, h, other); len(lines) != 0 {
+					t.Errorf("the log holds %d lines %q for a write Dispatch kept, want none: %v", len(lines), other, lines)
+				}
+			}
+			wantNoGrantID(t, h, call.grant)
+		})
 	}
 }
 
@@ -267,7 +291,7 @@ func refusingStatusWrites(t *testing.T) func(*statusRecorder) dispatch.Client {
 	t.Helper()
 	address := testport.Refused(t)
 	return func(fake *statusRecorder) dispatch.Client {
-		return refusedStatusWrites{statusRecorder: fake, client: dispatch.New("http://"+address, nil)}
+		return refusedStatusWrites{statusRecorder: fake, client: dispatch.New("http://"+address, DaemonAPIVersion(), nil)}
 	}
 }
 
