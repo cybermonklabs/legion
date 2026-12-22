@@ -1260,7 +1260,7 @@ A step's window closes only once the background work it started has committed (`
 - the outbox's publish record of each event the step wrote, which sets `published_at` and writes its `delivered_to` tuples (`outbox/publisher.go:968`, `:1054-1075`): no such event unpublished and due, within the quiesce's 20 s;
 
 - each term-statistics refresh a related-item check of the step started (`api/related_terms.go:433-450`): its project holds a `search_term_totals` row, or the process logged the refresh's failure (`:440`), within `SearchTermStatsInterval`, 10 minutes (`:46`).
-  A refresh starts where the project held no totals row as the step began and a `related_checks` row of that project, committed in the step's window, records a reason that reaches the refresh's start (`:720-728`); `blank_text`, `project_unresolved` and `too_many_blocks` return before it, and a check recording `search_failed`, `timeout` or `cancelled`, which can come before or after it, fails the step by name (`famMiscRelatedCheckStarts`, `famMiscTermStatsOwed`);
+  A refresh starts where the project held no totals row as the step began, one the step created among them, and a `related_checks` row of that project, committed in the step's window, records a reason that reaches the refresh's start (`:720-728`); `blank_text`, `project_unresolved` and `too_many_blocks` return before it, and a check recording `search_failed`, `timeout` or `cancelled`, which can come before or after it, fails the step by name (`famMiscRelatedCheckStarts`, `famMiscTermStatsOwed`);
 
 - the coverage fold of the step's coverage deltas (`embedqueue/counts.go:117-121`): no `search_coverage_deltas` row left, within one fold period, its jitter and one fold's timeout, 21 s (`:43-45`);
 
