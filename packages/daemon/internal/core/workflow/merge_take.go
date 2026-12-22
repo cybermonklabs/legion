@@ -133,16 +133,16 @@ func mergeRecheck(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 // take is left to move the issue, since each selected task that merged took its merge early, and
 // the last unfinished one was cancelled. Where the issue has no own state, every task of its plan
 // is finished (lastToFinish of no task: a task at its merge, or any other unfinished one, holds
-// it), and a task took its merge on this generation (TakenMerge), the issue enters verifying:
-// enter_verifying names the last such task in plan order, the task the verifying stands over, with
-// no take, merger, check or taken merge of its own. Where CloseHeld holds that move, merge_waiting
-// says so, and nothing more. Anything else decides nothing. No state changes: the runner writes the
-// issue's own state, which the next load reads.
+// it), and a task took its merge at its merge place on this generation (tookMergeAtMergePlace), the
+// issue enters verifying: enter_verifying names the last such task in plan order, the task the
+// verifying stands over, with no take, merger, check or taken merge of its own. Where CloseHeld
+// holds that move, merge_waiting says so, and nothing more. Anything else decides nothing. No state
+// changes: the runner writes the issue's own state, which the next load reads.
 func issueFinal(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	over := ""
 	for _, t := range s.Tasks {
-		if isDone(t) && t.TakenMerge.Repo != "" && t.TakenMerge.Number > 0 {
+		if tookMergeAtMergePlace(t) {
 			over = t.ID
 		}
 	}
@@ -154,6 +154,17 @@ func issueFinal(s State, at core.Time) (State, []Effect) {
 		st.emit(Effect{Kind: EffectEnterVerifying, Step: StepRecord{Task: over}})
 	}
 	return st.s, st.effects
+}
+
+// tookMergeAtMergePlace says whether t took its merge at its merge place: t stands done at a merge
+// step of its line, where only the end of that step finishes a task (the take of its merge,
+// takeMerge, or its merger's completion), and holds the merge as TakenMerge. TakenMerge alone is
+// t's witness that its work is on main, which a hold ended on main (applyOnMain) or an early own
+// merge (earlyOwnMerge) keeps wherever t stands, a line with no merge step among them, so it never
+// says by itself that t's merge step ran.
+func tookMergeAtMergePlace(t Task) bool {
+	step, ok := stepAt(t, t.At)
+	return isDone(t) && ok && step.Phase == Merging && takenOwnMerge(t)
 }
 
 // mergeEntry is Step at the engine's handed merge entry (merge_entry): right after its own move wrote

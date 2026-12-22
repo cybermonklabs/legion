@@ -886,9 +886,10 @@
 //     it; where nothing is taken, the engine starts the merger.
 //   - merge_recheck that names no task (p.Task ""), the issue-final decision the engine asks where
 //     no task stands at its merge (s5-plan.md:74,103): where OwnState is "", every task is finished
-//     (lastToFinish of no task) and a task done holds a TakenMerge, enter_verifying names the last
-//     such task in plan order, or, where CloseHeld holds the move, merge_waiting. Nothing else
-//     follows, and no state changes.
+//     (lastToFinish of no task) and a task stands done at a merge step of its line holding a
+//     TakenMerge (tookMergeAtMergePlace; a witness alone, kept where a task stood elsewhere, is no
+//     take), enter_verifying names the last such task in plan order, or, where CloseHeld holds the
+//     move, merge_waiting. Nothing else follows, and no state changes.
 //
 // A Settle at time t settles the issue's own objects, in this order:
 //

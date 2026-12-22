@@ -647,7 +647,8 @@ const EffectTakeMerge EffectKind = "take_merge"
 
 // EffectEnterVerifying has the runner enter the issue into verifying with no take, where no task
 // stands at its merge and the issue-final decision moves it (issueFinal): Step.Task names the task
-// whose taken merge the verifying stands over; no other field is set.
+// that took its merge at its merge place (tookMergeAtMergePlace), whose taken merge the verifying
+// stands over; no other field is set.
 const EffectEnterVerifying EffectKind = "enter_verifying"
 
 // EffectMergeWaiting is the issue-final decision held where no task stands at its merge: a link or
