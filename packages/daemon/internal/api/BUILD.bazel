@@ -570,6 +570,7 @@ go_test(
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stateevent",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/supervise",
