@@ -474,11 +474,6 @@ theorem AddsOwes.mergeAttested {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : 
   ok_unfold [Workflow.mergeAttested]
   repeat' adds_step
 
-theorem AddsOwes.passAttested {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : AddsP a (passAttested x ti) := by
-  show AddsP a _
-  ok_unfold [Workflow.passAttested]
-  repeat' adds_step
-
 theorem AddsOwes.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64} {step : LineStep} (h : AddsOwes a x) :
     AddsOwes a (clearRejoinedRound x t place step) := by
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
@@ -500,23 +495,6 @@ theorem endingOf_not_stopped (s : State) (t : Task) (stands : Phase) (row : Row)
   dsimp only [Id.run, Id.run_pure, Id.run_bind, pure, bind]
   repeat' split
   all_goals (intro hc; exact absurd hc (by simp only [ResultStopped, ResultPassed, ResultFailed]; decide))
-
-theorem AddsOwes.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
-    (hw : w.result ≠ ResultStopped) (h : AddsOwes a x) : AddsOwes a (moveOn x ti c n w) := by
-  have hw' : ({ w with result := ResultPassed } : StepRecord).result ≠ ResultStopped := by
-    show ResultPassed ≠ ResultStopped
-    decide
-  ok_unfold [Workflow.moveOn]
-  repeat' adds_step
-
-/-- One attestation pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
-theorem AddsOwes.settlePass {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settlePass x) := by
-  ok_unfold [Workflow.settlePass]
-  repeat' adds_step
-
-/-- The attestation settle of a `Settle`, its pass repeated, emits no run-end effect and owes a task only by an owe. -/
-theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleAttestations x) :=
-  SettleRepeat.settle_inv (AddsOwes a) (fun _ hx => AddsOwes.settlePass hx) x h
 
 /-- The release pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
 theorem AddsOwes.releaseHeldRetro {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (releaseHeldRetro x) := by
@@ -588,25 +566,71 @@ theorem AddsOwes.leftFrom {a x : Stepping} {t : Task} {d : Int64} (h : AddsOwes 
   split
   · exact AddsOwes.mootOwed (by decide) h
   · exact h
+theorem AddsOwes.returnInput {a p : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
+    {ii : Nat} (h : AddsOwes a p) : AddsOwes a (returnInput p id place why c ii) := by
+  rw [C5Reach.returnInput_indexed_eq]
+  dsimp only
+  have hq := AddsOwes.leftFrom (t := p.s.tasks.getD ii default) (d := place) h
+  generalize Workflow.leftFrom p (p.s.tasks.getD ii default) place = q at hq ⊢
+  have hlen : a.effects.length ≤ q.effects.length := by
+    obtain ⟨l, el, -, -⟩ := hq
+    rw [el, List.length_append]
+    exact Nat.le_add_right _ _
+  exact AddsOwes.markAgentWait (AddsOwes.oweFailedFrom (AddsOwes.enter (AddsOwes.mk hq rfl rfl)) hlen)
+
+theorem AddsOwes.retryPullRequestAttester {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
+    AddsP a (retryPullRequestAttester x ti) := by
+  show AddsP a _
+  ok_unfold [Workflow.retryPullRequestAttester]
+  repeat' first | adds_step | apply AddsOwes.readForward
+
+theorem AddsOwes.passAttested {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : AddsP a (passAttested x ti) := by
+  show AddsP a _
+  ok_unfold [Workflow.passAttested]
+  repeat' adds_step
+
+
 
 /-- The settle's return of a task: the withdrawal of the place it leaves, its entry, the failure written into its owe,
 the search for its start. -/
 theorem AddsOwes.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : AddsOwes a p) :
     AddsOwes a (returnMoved p id why) := by
-  unfold Workflow.returnMoved
-  dsimp only
-  have hq := AddsOwes.leftFrom (t := p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
-    (d := lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) h
-  generalize Workflow.leftFrom p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
-    (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) = q at hq ⊢
-  have hlen : a.effects.length ≤ q.effects.length := by
-    obtain ⟨l, el, -, -⟩ := hq
-    rw [el, List.length_append]
-    exact Nat.le_add_right _ _
-  have h1 : AddsOwes a
-      { q with s.tasks := putTask q.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) } :=
-    AddsOwes.mk hq rfl rfl
-  exact AddsOwes.markAgentWait (AddsOwes.oweFailedFrom (AddsOwes.enter h1) hlen)
+  rw [← returnInput_moved]
+  exact AddsOwes.returnInput h
+
+theorem AddsOwes.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (hw : w.result ≠ ResultStopped) (h : AddsOwes a x) : AddsOwes a (moveOn x ti c n w) := by
+  have hw' : ({ w with result := ResultPassed } : StepRecord).result ≠ ResultStopped := by
+    show ResultPassed ≠ ResultStopped
+    decide
+  ok_unfold [Workflow.moveOn]
+  repeat' adds_step
+
+/-- One attestation pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
+theorem AddsOwes.settlePass {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settlePass x) := by
+  ok_unfold [Workflow.settlePass]
+  repeat' adds_step
+
+/-- The attestation settle of a `Settle`, its pass repeated, emits no run-end effect and owes a task only by an owe. -/
+theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleAttestations x) :=
+  SettleRepeat.settle_inv (AddsOwes a) (fun _ hx => AddsOwes.settlePass hx) x h
+
+theorem AddsOwes.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (hw : w.result ≠ ResultStopped) (h : AddsOwes a x) : AddsOwes a (moveOn x ti c n w) := by
+  have hw' : ({ w with result := ResultPassed } : StepRecord).result ≠ ResultStopped := by
+    show ResultPassed ≠ ResultStopped
+    decide
+  ok_unfold [Workflow.moveOn]
+  repeat' adds_step
+
+/-- One attestation pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
+theorem AddsOwes.settlePass {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settlePass x) := by
+  ok_unfold [Workflow.settlePass]
+  repeat' adds_step
+
+/-- The attestation settle of a `Settle`, its pass repeated, emits no run-end effect and owes a task only by an owe. -/
+theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleAttestations x) :=
+  SettleRepeat.settle_inv (AddsOwes a) (fun _ hx => AddsOwes.settlePass hx) x h
 
 /-- The return pass of a `Settle` emits no run-end effect and owes a task only by an owe; its rejoin owes none. -/
 theorem AddsOwes.returnLacking {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (returnLacking x) := by

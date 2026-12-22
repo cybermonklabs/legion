@@ -188,6 +188,9 @@ theorem backward_others (s : State) (t : Core.Time) (b : Backward) (hN : (s.task
   · rfl
   · rename_i ti target hj
     exact (applyBackward_tasks s t ti target b hN (S6Judge.backwardJudge_applied hj).index).2 j (hne ti target hj)
+  · unfold tellMergeReturn
+    dsimp only
+    split <;> rfl
 
 /-- A task that waits for its agent already is the task its wait for the agent writes. -/
 theorem with_wait_agent {t : Task} (h : t.wait = WaitAgent) : { t with wait := WaitAgent } = t := by
@@ -713,6 +716,9 @@ theorem return_counted_once : ReturnCountedOnce step := by
       · subst hij
         exact Or.inr ⟨he, hA.1, applyBackward_ends s e.«at» ti target e.backward hne⟩
       · exact Or.inl (congrArg Task.pass (hA.2 j hij))
+    · unfold tellMergeReturn
+      dsimp only
+      split <;> exact Or.inl rfl
   · by_cases hen : entersOrHolds (retryJudge s e.«at» e.retry) = true
     · obtain ⟨ho, hout⟩ := retry_entry_writes s e he hN hen
       by_cases hij : retryScope s e.retry = j

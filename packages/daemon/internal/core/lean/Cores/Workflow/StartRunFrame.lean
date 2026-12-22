@@ -480,11 +480,6 @@ theorem Rf.mergeAttested {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (me
   ok_unfold [Workflow.mergeAttested]
   repeat' rf_step
 
-theorem Rf.passAttested {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (passAttested st ti).2 := by
-  show RfP X G _
-  ok_unfold [Workflow.passAttested]
-  repeat' rf_step
-
 theorem Rf.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step : LineStep} (h : Rf X G st) :
     Rf X G (clearRejoinedRound st t place step) := by
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
@@ -514,20 +509,31 @@ theorem Rf.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : 
   ok_unfold [Workflow.enter]
   repeat' rf_step
 
+theorem Rf.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff} {ii : Nat}
+    (h : Rf X G st) : Rf X G (returnInput st id place why c ii) := by
+  ok_unfold [Workflow.returnInput]
+  repeat' rf_step
+
 /-- A lost worker's point (`keepLost`) writes the lost workers alone. -/
 theorem Rf.keepLost {st : Stepping} {l : Option LostWorker} (h : Rf X G st) : Rf X G (keepLost st l) := by
   obtain ⟨lw, hk⟩ := S6Judge.keepLost_eq st l
   rw [hk]
   exact h
 
+theorem Rf.retryPullRequestAttester {st : Stepping} {ti : Nat} (h : Rf X G st) :
+    Rf X G (retryPullRequestAttester st ti).2 := by
+  show RfP X G _
+  ok_unfold [Workflow.retryPullRequestAttester]
+  repeat' first | rf_step | apply Rf.readForward
+
+theorem Rf.passAttested {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (passAttested st ti).2 := by
+  show RfP X G _
+  ok_unfold [Workflow.passAttested]
+  repeat' rf_step
+
 theorem Rf.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Rf X G st) :
     Rf X G (moveOn st ti c n w) := by
   ok_unfold [Workflow.moveOn]
-  repeat' rf_step
-
-theorem Rf.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
-    (h : Rf X G st) : Rf X G (returnInput st id place why c) := by
-  ok_unfold [Workflow.returnInput]
   repeat' rf_step
 
 theorem Rf.returnInputs {st : Stepping} {ids : List String} {base : FailedInput} {c : Handoff}
@@ -564,10 +570,14 @@ theorem Rf.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff
   ok_unfold [Workflow.applyOnMain]
   repeat' rf_step
 
-theorem Rf.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
-    {n : Notice} {w : StepRecord} (h : Rf X G st) : Rf X G (settleRound st ti row before at' c n w) := by
-  ok_unfold [Workflow.settleRound]
+theorem Rf.applyRound {st : Stepping} {ti : Nat} {row : Row} {before r : Round} {c : Handoff}
+    {n : Notice} {w : StepRecord} (h : Rf X G st) : Rf X G (applyRound st ti row before r c n w) := by
+  ok_unfold [Workflow.applyRound]
   repeat' rf_step
+
+theorem Rf.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
+    {n : Notice} {w : StepRecord} (h : Rf X G st) : Rf X G (settleRound st ti row before at' c n w) :=
+  Rf.applyRound h
 
 theorem Rf.settlePass {st : Stepping} (h : Rf X G st) : Rf X G (settlePass st) := by
   ok_unfold [Workflow.settlePass]
@@ -576,6 +586,11 @@ theorem Rf.settlePass {st : Stepping} (h : Rf X G st) : Rf X G (settlePass st) :
 /-- The settle of the attestations, its pass repeated until a pass changes nothing, opens no run, as each pass. -/
 theorem Rf.settleAttestations {st : Stepping} (h : Rf X G st) : Rf X G (settleAttestations st) :=
   SettleRepeat.settle_inv (Rf X G) (fun _ hx => Rf.settlePass hx) st h
+
+theorem Rf.settleReportedPullRequestReview {st : Stepping} {ti : Nat} (h : Rf X G st) :
+    Rf X G (settleReportedPullRequestReview st ti) := by
+  ok_unfold [Workflow.settleReportedPullRequestReview]
+  repeat' rf_step
 
 /-- The run end keeps only runs of its input: the runs it finds over leave `OpenRuns` (`RunsEnded`). -/
 theorem Rf.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Rf X G st) : Rf X G (endOverRuns st p) := by
@@ -694,6 +709,7 @@ theorem pullRequestEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEv
   all_goals first
     | (refine runsKept_of ?_
        first
+         | ((with_reducible apply Rf.settleReportedPullRequestReview); exact h0)
          | ((with_reducible apply Rf.applyOnMain); exact h0)
          | ((with_reducible apply Rf.endHold); exact h0)
          | ((with_reducible apply Rf.moveOn); exact h0)
@@ -767,6 +783,9 @@ theorem backward_runsKept (s : State) (t : Core.Time) (b : Backward) : RunsKept 
     unfold applyBackward
     dsimp only
     refine rf_ite (Rf.moveBack ?_) (rf_emit (Rf.moveBack ?_)) <;> split <;> first | exact rf_emit h0 | exact h0
+  · unfold tellMergeReturn
+    dsimp only
+    split <;> exact runsKept_of (rf_emit (rf_emit h0))
 
 theorem restartOut_runsKept (s : State) (t : Core.Time) (j : Restart) : RunsKept s (restartOut s t j) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t

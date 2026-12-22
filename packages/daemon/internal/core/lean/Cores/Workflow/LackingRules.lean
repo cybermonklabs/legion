@@ -26,11 +26,9 @@ otherwise as before.
   implementation step, its count of returns raised, entered with its start owed or held; rejoins each task
   `rejoinsUnread` names (`RejoinedBy`); and leaves every other task as it was. `returnLacking_returns` is the
   statement over a pass (`ReturnsLacking`), which the copy's meets.
-- `gate_shut_on_lacking`: the merge's gate never opens on a read that lacks an input for a task whose own pull request
-  did not merge to main: where it opens, the task's own head's read found every input (`gate_opens_on_own_head_read`).
-  A task that merges and waits there is returned by `returnLacking_spec`; it reaches the gate again only at the head of
-  a new pass, whose read is new. A task whose own pull request merged to main stands as merged at its gate (LEGION's
-  decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104 and v105; `MergedGate.lean`).
+- `gate_shut_on_lacking`: off main, ordinary work needs an ancestry read that found every input. An existing pull
+  request needs a nonempty current head equal to its passed head. Work on main still stands as merged at its gate
+  (`MergedGate.lean`).
 - `merged_outside_stands`: a passed task whose own pull request merged and whose own head's read lacks an input is not
   returned by the settle, is not made done by its finish, and holds no task (`inputsDone_holds_no_dependent`: every
   task that needs it reads its inputs as if it were done, and the gate's other tasks clause reads it as done).
@@ -176,31 +174,82 @@ theorem finishAttested_keeps_read (st : Stepping) :
     rw [hy]
     exact this
 
-/-- The settle's finish makes no task done whose own head's read lacks an input. -/
+/-- A newly done ordinary task has a successful own-head read in the finish's output. -/
+theorem finishAttested_reads_ordinary (st : Stepping) (j : Nat)
+    (hd : ((finishAttested st).s.tasks.getD j default).state = TaskDone)
+    (hp : (st.s.tasks.getD j default).state ≠ TaskDone)
+    (hpr : (st.s.tasks.getD j default).pullRequestWork = false) :
+    ReadFound (finishAttested st).s ((finishAttested st).s.tasks.getD j default) := by
+  exact FinishedOnOwnHead.read (finishAttested_reads_own_head st j hd hp)
+    ((finishAttested_pullRequestWork st j).trans hpr)
+
+/-- The settle's finish makes no ordinary task done whose own head's read lacks an input. -/
 theorem finishAttested_not_lacking (st : Stepping) (j : Nat)
     (hp : (st.s.tasks.getD j default).state ≠ TaskDone)
+    (hpr : (st.s.tasks.getD j default).pullRequestWork = false)
     (hl : readLacksInput st.s (st.s.tasks.getD j default) = true) :
     ((finishAttested st).s.tasks.getD j default).state ≠ TaskDone := by
   intro hd
-  have hR := finishAttested_reads_own_head st j hd hp
   obtain ⟨he, hv, hf⟩ := finishAttested_keeps_read st
   obtain ⟨f1, f2, f3, f4⟩ := hf j
+  have hR := finishAttested_reads_ordinary st j hd hp hpr
   have hR' := ReadFound.congr hv he f1 f2 f3 f4 hR
   rw [readFound_not_lacking hR'] at hl
   exact absurd hl (by decide)
 
 /-! ## The merge's gate -/
 
-/-- The merge's gate never opens on a read that lacks an input for a task whose own pull request did not merge to
-main: where the copy's `mergeAttested` lets such a task at `ti` through, its own head's read, as the gate reads it after
-the finish, lacks none. A task whose own pull request merged to main stands as merged at its gate whatever its read
-says (LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104 and v105). -/
+/-- An open gate off main needs a read that lacks no input for ordinary work, or a nonempty current head equal
+to the passed head for existing pull-request work. -/
 theorem gate_shut_on_lacking (st : Stepping) (ti : Nat) (h : (mergeAttested st ti).1 = true)
     (hm : onMain ((finishAttested st).s.tasks.getD ti default) = false) :
-    readLacksInput (finishAttested st).s ((finishAttested st).s.tasks.getD ti default) = false := by
-  rcases gate_opens_on_own_head_read st ti h with h' | h'
-  · rw [hm] at h'; exact absurd h' (by decide)
-  · exact readFound_not_lacking h'
+    let T := (finishAttested st).s.tasks.getD ti default
+    if T.pullRequestWork then T.pullHead ≠ "" ∧ T.passedHead = T.pullHead
+    else readLacksInput (finishAttested st).s T = false := by
+  have hg := ((gate_iff st ti).1 h).2
+  dsimp only at hg ⊢
+  by_cases hpr : ((finishAttested st).s.tasks.getD ti default).pullRequestWork = true
+  · simpa [hm, hpr, PullRequestHeadCurrent] using hg
+  · have hc : AttestationComplete (finishAttested st).s ((finishAttested st).s.tasks.getD ti default) := by
+      simpa [hm, hpr] using hg
+    simpa [hpr] using readFound_not_lacking (readFound_of_complete hc)
+
+private def lackingMergeCase (prWork : Bool) (pullState : String) : Stepping :=
+  let impl : LineStep := { default with phase := Implementing, role := Implementer, implements := true }
+  let a : Task := { default with id := "a", line := [impl], «at» := 1, state := TaskDone, passedHead := "a1" }
+  let m : Task :=
+    { default with
+      id := "m", «at» := 1, state := TaskRunning, wait := WaitAttestation,
+      line := [impl, { default with phase := Merging, role := Merger }], needs := ["a"],
+      joinedHead := "h2", joinedInputs := [{ key := "head:m", head := "h2" }],
+      readComparedKnown := true, readCompared := [{ key := "a", head := "a1" }],
+      pullState, pullHead := "h2", passedHead := "h2", pullRequestWork := prWork }
+  { s := { default with attests := true, tasks := [a, m] }, effects := [], «at» := 100 }
+
+/-- `m`'s ancestry read lacks `a@a1`. Off main, the ordinary gate shuts and the existing pull request at its own
+passed head gets through. -/
+theorem gate_lacking_existing_pull_request :
+    let ordinary := lackingMergeCase false PullRequestOpen
+    let existing := lackingMergeCase true PullRequestOpen
+    let postOrdinary := (finishAttested ordinary).s
+    let postExisting := (finishAttested existing).s
+    readLacksInput postOrdinary (postOrdinary.tasks.getD 1 default) = true ∧
+    readLacksInput postExisting (postExisting.tasks.getD 1 default) = true ∧
+    onMain (postExisting.tasks.getD 1 default) = false ∧
+    (mergeAttested ordinary 1).1 = false ∧ (mergeAttested existing 1).1 = true := by
+  decide +kernel
+
+private def lackingMergedCase (prWork : Bool) : Stepping :=
+  let st := lackingMergeCase prWork PullRequestMerged
+  { st with s.tasks := st.s.tasks.set 1 { st.s.tasks.getD 1 default with state := TaskPassed, wait := "" } }
+
+/-- A merged pull-request task finishes despite a lacking ancestry read; ordinary work with that read stays passed. -/
+theorem merged_lacking_existing_pull_request :
+    readLacksInput (lackingMergedCase false).s ((lackingMergedCase false).s.tasks.getD 1 default) = true ∧
+    readLacksInput (lackingMergedCase true).s ((lackingMergedCase true).s.tasks.getD 1 default) = true ∧
+    ((finishAttested (lackingMergedCase false)).s.tasks.getD 1 default).state = TaskPassed ∧
+    ((finishAttested (lackingMergedCase true)).s.tasks.getD 1 default).state = TaskDone := by
+  decide +kernel
 
 /-! ## The settle's last pass -/
 
@@ -239,13 +288,20 @@ theorem implements_of_returnsLacking {s : State} {t : Task} (h : returnsLacking 
     simp [hl, hi] at h
   · rfl
 
+/-- The settle's last pass rejoins only integration tasks. -/
+theorem ownsWork_of_rejoinsUnread {s : State} {t : Task} (h : rejoinsUnread s t = true) : ownsWork t = false := by
+  cases hw : ownsWork t
+  · rfl
+  · unfold rejoinsUnread at h
+    simp [hw] at h
+
 /-- Each task the settle's last pass rejoins implements nothing. -/
 theorem not_implements_of_rejoinsUnread {s : State} {t : Task} (h : rejoinsUnread s t = true) :
     implements t = false := by
   cases hi : implements t
   · rfl
-  · unfold rejoinsUnread at h
-    simp [hi] at h
+  · have hw := ownsWork_of_rejoinsUnread h
+    simp [ownsWork, hi] at hw
 
 /-- `Y` is `X` returned by the settle's last pass: at its last implementation step, its count of returns raised, on
 its line (`Returned`), entered there with its passed head (`InputEntered`), its start owed or held. -/
@@ -258,16 +314,16 @@ JoinAttempt raised (`Rejoined`); else as it was. -/
 def RejoinedBy (X Y : Task) : Prop :=
   ((stepAt X (firstAttesting X)).2 = true → Y = Rejoined X) ∧ ((stepAt X (firstAttesting X)).2 = false → Y = X)
 
-/-- The rejoin of the task at `n`, which implements nothing, where no task verifies (`aTaskVerifies`): only index `n`
-written (`RejoinedBy`), no start removed. -/
+/-- The rejoin of the integration task at `n`, where no task verifies: only index `n` is written (`RejoinedBy`),
+and no start is removed. -/
 theorem rejoinAttester_spec (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
-    (hi : implements (x.s.tasks.getD n default) = false) (hv : aTaskVerifies x.s.tasks = false) :
+    (hown : ownsWork (x.s.tasks.getD n default) = false) (hv : aTaskVerifies x.s.tasks = false) :
     (rejoinAttester x n).s.tasks.length = x.s.tasks.length ∧
     (∀ j, j ≠ n → (rejoinAttester x n).s.tasks.getD j default = x.s.tasks.getD j default) ∧
     RejoinedBy (x.s.tasks.getD n default) ((rejoinAttester x n).s.tasks.getD n default) ∧
     ∀ i, Rows.starts i x ≤ Rows.starts i (rejoinAttester x n) := by
   by_cases hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true
-  · rw [rejoin_full x n hi hok]
+  · rw [rejoin_full x n hown hok]
     refine ⟨by simp [rejoinedFrom, hv], fun j hj => ?_, ⟨fun _ => ?_, fun h => absurd hok (by rw [h]; decide)⟩,
       fun i => ?_⟩
     · simp [rejoinedFrom, hv, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hj)]
@@ -420,11 +476,10 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
           lastImplementation (lackingTask x (st.s.tasks.getD n default)) != 0) = false := by
         rw [hr', Bool.false_and]
       by_cases hq : (rejoinsUnread st.s (X n) && !(X n).line.isEmpty) = true
-      · -- the pass rejoins the task at `n` when its current line is nonempty
-        have hu : rejoinsUnread st.s (X n) = true := by
+      · have hu : rejoinsUnread st.s (X n) = true := by
           simp only [Bool.and_eq_true] at hq
           exact hq.1
-        have hi : implements (X n) = false := not_implements_of_rejoinsUnread hu
+        have hown : ownsWork (X n) = false := ownsWork_of_rejoinsUnread hu
         have hq' : (rejoinsUnread st.s (st.s.tasks.getD n default) &&
             !(lackingTask x (st.s.tasks.getD n default)).line.isEmpty) = true := by
           rw [hlt]
@@ -452,7 +507,7 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
                 decide
           · left
             exact (hall j hj).2.2 hc
-        obtain ⟨hlen', hothers, hrej, hge⟩ := rejoinAttester_spec x n (by omega) (by rw [hxn]; exact hi) hvx
+        obtain ⟨hlen', hothers, hrej, hge⟩ := rejoinAttester_spec x n (by omega) (by rw [hxn]; exact hown) hvx
         rw [hxn] at hrej
         generalize rejoinAttester x n = y at hlen' hothers hrej hge ⊢
         have hcy := contract_congr hcx hlen' fun j hj => by
@@ -565,20 +620,34 @@ theorem returnLacking_holds : HeldRecorded returnLacking := by
     (lastImplementation_spec _ (hc.2.2 _ (getD_mem hj))).2 (implements_of_returnsLacking hr)
   exact (hall j hj).1 hr h0
 
-/-- The same companion over a rejoin `rj` (the copy's `rejoinAttester`, or a planted one): while a task verifies, a
-task that implements nothing and has an attesting step to go back to, passed or waiting for its attestation, stays
-where it stands and records the verifying it waits for (`verifyingHeld`). -/
+/-- While a task verifies, an integration task with an attesting step to go back to stays where it stands and
+records the verifying it waits for (`verifyingHeld`). -/
 def RejoinRecordsHold (rj : Stepping → Nat → Stepping) : Prop :=
-  ∀ x n, n < x.s.tasks.length → aTaskVerifies x.s.tasks = true → implements (x.s.tasks.getD n default) = false →
+  ∀ x n, n < x.s.tasks.length → aTaskVerifies x.s.tasks = true → ownsWork (x.s.tasks.getD n default) = false →
     (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true →
     (rj x n).s.tasks.getD n default = verifyingHeld (x.s.tasks.getD n default)
 
 /-- The copy's rejoin holds such a task while a task verifies, its wait recorded. -/
 theorem rejoinAttester_records : RejoinRecordsHold rejoinAttester := by
-  intro x n hn hv hi hok
+  intro x n hn hv hown hok
   show (rejoinAttester x n).s.tasks.getD n default = _
-  rw [rejoin_verifying x n hi hok hv]
+  rw [rejoin_verifying x n hown hok hv]
   exact waitVerifying_getD_self x n hn
+
+private def rejoinVerifyingCase (prWork : Bool) : Stepping :=
+  let r : Task :=
+    { default with
+      id := "r", «at» := 1, state := TaskRunning, wait := WaitAttestation,
+      line := [{ default with phase := Reviewing, role := Reviewer, attests := true }],
+      pullState := PullRequestOpen, pullHead := "h2", pullRequestWork := prWork }
+  let m : Task := { default with id := "m", state := TaskVerifying }
+  { s := { default with attests := true, tasks := [r, m] }, effects := [], «at» := 100 }
+
+/-- The rejoin records the verifying hold only for the integration task. -/
+theorem rejoin_attester_verifying_ownership :
+    ((rejoinAttester (rejoinVerifyingCase false) 0).s.tasks.getD 0 default).wait = WaitVerifying ∧
+    ((rejoinAttester (rejoinVerifyingCase true) 0).s.tasks.getD 0 default).wait = WaitAttestation := by
+  decide +kernel
 
 /-! ## A task whose own pull request merged -/
 

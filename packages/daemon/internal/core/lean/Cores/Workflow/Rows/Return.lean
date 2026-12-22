@@ -5,9 +5,11 @@ import Cores.Workflow.Rows.Frame
 
 `returnWork` (`step.go`), past its return of attested inputs, puts the task at the place
 `returnPlace` answers, its count of returns raised, enters that place and ends the failed run.
-`returnWork_eq` writes that part as `tailOf`, and `tailOf_spec` says what it leaves: the task at its
-index keeps its place, count of returns and line as written, and the last effect is the run's
-`end_step`.
+A failed attesting step of an existing pull request (`Task.pullRequestWork`) does not return: it moves
+on with its run ended failed (`moveOn`, `workflow/step.go`). `returnWork_eq` selects between the two,
+and `returnWork_eq_ordinary` writes the return as `tailOf` where the forward move does not apply.
+`tailOf_spec` says what the return leaves: the task at its index keeps its place, count of returns and
+line as written, and the last effect is the run's `end_step`.
 
 `returnTarget_spec` reads the return rule: an attesting step returns to the last preceding
 implementation step, an ordinary step to the first, and both use 0 when no such step stands.
@@ -225,9 +227,25 @@ theorem leftFrom_tasks (st : Stepping) (T : Task) (P : Int64) : (leftFrom st T P
   · exact mootOwed_tasks _ _ _
   · rfl
 
-/-- `returnWork` past a return of inputs that does not apply, with a place to return to. -/
+/-- If there is no input return, a failed own-PR attester moves forward; ordinary work returns to its target. -/
 theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord)
+    (hret : returnAttested st ti c = (false, st))
+    (hne : returnPlace (st.s.tasks.getD ti default) rt ≠ 0) :
+    returnWork st ti rt c reason ended worked =
+      let T := st.s.tasks.getD ti default
+      if failureForwards T then moveOn st ti c ended { worked with result := ResultFailed }
+      else
+        let P := returnPlace T rt
+        tailOf (leftFrom st T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
+          { worked with result := ResultFailed, returnedTo := P } := by
+  have hne' : (returnPlace (st.s.tasks.getD ti default) rt == 0) = false := by simpa using hne
+  unfold returnWork tailOf
+  simp only [Id.run_bind, hret, hne', id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
+
+theorem returnWork_ordinary_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String)
+    (ended : Notice) (worked : StepRecord)
+    (hforward : failureForwards (st.s.tasks.getD ti default) = false)
     (hret : returnAttested st ti c = (false, st))
     (hne : returnPlace (st.s.tasks.getD ti default) rt ≠ 0) :
     returnWork st ti rt c reason ended worked =
@@ -235,9 +253,8 @@ theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (rea
       let P := returnPlace T rt
       tailOf (leftFrom st T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
         { worked with result := ResultFailed, returnedTo := P } := by
-  have hne' : (returnPlace (st.s.tasks.getD ti default) rt == 0) = false := by simpa using hne
-  unfold returnWork tailOf
-  simp only [Id.run_bind, hret, hne', id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
+  rw [returnWork_eq st ti rt c reason ended worked hret hne]
+  simp only [hforward, Bool.false_eq_true, ↓reduceIte]
 
 theorem ids_put {a : List Task} {k : Nat} {u : Task} (h : (a.getD k default).id = u.id) :
     (putTask a k u).map (·.id) = a.map (·.id) := by

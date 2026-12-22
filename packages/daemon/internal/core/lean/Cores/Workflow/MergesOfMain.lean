@@ -86,14 +86,14 @@ theorem waitsAtMergeGate_wait {t : Task} (h : waitsAtMergeGate t = true) : t.wai
   simp only [Bool.and_eq_true, beq_iff_eq] at h
   exact ⟨h.1.1.1.1, h.1.1.1.2⟩
 
-/-- The steps run again: on a plan that attests, in a tree that does not linger, a task whose work is not on main,
-passed or waiting at its merge's gate, the read of whose joined head stands, and whose pull request a commit that is no
-merge of main moved off that head, is returned by the settle's last pass where it implements and rejoined where it
-implements nothing. -/
+/-- A stale join returns ordinary implementation work or rejoins an integration task.
+Existing pull requests do neither; their own attestations are checked separately. -/
 theorem moved_returns (s : State) (t : Task) (ha : s.attests = true) (hl : s.lingers = false) (hm : onMain t = false)
     (hw : t.state = TaskPassed ∨ t.state = TaskRunning ∧ waitsAtMergeGate t = true)
     (hr : readStands s t = true) (hmv : movedFrom t t.joinedHead = true) :
-    (implements t = true → returnsLacking s t = true) ∧ (implements t = false → rejoinsUnread s t = true) := by
+    (t.pullRequestWork = false → implements t = true → returnsLacking s t = true) ∧
+      (ownsWork t = false → rejoinsUnread s t = true) ∧
+      (t.pullRequestWork = true → returnsLacking s t = false ∧ rejoinsUnread s t = false) := by
   have hg : (t.state == TaskPassed || waitsAtMergeGate t) = true := by
     rcases hw with hw | ⟨-, h2⟩
     · simp [hw]
@@ -107,11 +107,12 @@ theorem moved_returns (s : State) (t : Task) (ha : s.attests = true) (hl : s.lin
     · simp [hw]
     · obtain ⟨h3, h4⟩ := waitsAtMergeGate_wait h2
       simp [h1, h3, h4]
-  refine ⟨fun hi => ?_, fun hi => ?_⟩
+  refine ⟨fun hpr hi => ?_, fun hown => ?_, fun hpr => ?_⟩
   · unfold returnsLacking
-    simp [ha, hl, hm, hst, hi, hp]
+    simp [ha, hl, hpr, hm, hst, hi, hp]
   · unfold rejoinsUnread
-    simp [ha, hl, hm, hst, hi, hp]
+    simp [ha, hl, hm, hst, hown, hp]
+  · simp [returnsLacking, rejoinsUnread, ownsWork, hpr]
 
 /-! ## At the gate: a passed task whose pull request moved after its pass -/
 

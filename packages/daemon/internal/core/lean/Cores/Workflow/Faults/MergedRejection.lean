@@ -154,10 +154,11 @@ theorem controls :
 /-- Row 8 and site 4: today's rejection returns merged work. -/
 theorem refutes_rejection : ¬ RejectionRule rejectedOld := by
   intro h
-  obtain ⟨h1, hall, hi, -⟩ := facts
+  obtain ⟨h1, hall, -, -⟩ := facts
   obtain ⟨-, h2⟩ := h _ _ _ h1
   rcases h2 with h2 | h2
-  · rw [hi] at h2; exact Bool.noConfusion h2
+  · -- `c` owns no work: it implements nothing and its work is no existing pull request.
+    exact absurd h2 (by decide +kernel)
   · exact h2 hall
 
 theorem refutes_site4 : ¬ RejectionRule rejectedOld := by

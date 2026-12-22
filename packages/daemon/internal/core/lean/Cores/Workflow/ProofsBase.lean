@@ -67,6 +67,18 @@ abbrev late (s : State) (r : Report) : Bool := current s r && lateReviewReport s
 
 end Case
 
+theorem failureForwards_of_integration {t : Task} (h : ownsWork t = false) :
+    failureForwards t = false := by
+  have hp : t.pullRequestWork = false :=
+    (Bool.or_eq_false_iff.mp (show (t.pullRequestWork || implements t) = false from h)).1
+  simp only [failureForwards, hp, Bool.false_and]
+
+/-- The guard selects the entire forward move, including the failing result of the old run. -/
+theorem returnWork_forward {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
+    {n : Notice} {w : StepRecord} (h : failureForwards (st.s.tasks.getD ti default) = true) :
+    returnWork st ti rt c reason n w = moveOn st ti c n { w with result := ResultFailed } := by
+  simp only [returnWork, h, ↓reduceIte, Id.run_pure, Id.run_bind]
+
 /-- Whether `applied` holds `key`, and the first entry that does: the runner's read of whether a report spent its key
 (`Spent`, `corerun/workflowcore/workflowcore.go:206-210` at 0d2156a2). No rule of `report` reads `applied` since rule 1
 went (INFRA-6532 (a)), and Go's `appliedOf` went with it; the theorems read it to say which reports spend their key. -/
@@ -766,7 +778,7 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | lateReview {st : Stepping} (ti : Nat) (entry : Int64) (c : Handoff) (row : Row) : Reach s t r st →
       Reach s t r (tellLateReview st ti entry c row)
   | pullRequest {st : Stepping} (T : Task) (row : Row) (pr : PullRequest) : Reach s t r st →
-      Reach s t r (tellPullRequestAtAnotherHead st T row pr)
+      Reach s t r (tellPullRequestAtAnotherHead st T row pr r.gitHubUnread)
   | ite {a b : Stepping} {p : Prop} [Decidable p] : Reach s t r a → Reach s t r b → Reach s t r (if p then a else b)
 
 /-- The output of a taken report: some stepping rule 17 reaches, after the attestations settle. -/

@@ -15,13 +15,14 @@ set_option linter.unusedSimpArgs false
 
 /-! ## A round's rejection -/
 
-/-- What `rejectedAttestation` writes: only evidence; nothing where it returns no work; and, where `t`'s own pull
-request has not merged to main (LEGION 2026-12-17 22:52Z: no rejection returns a task whose own pull request merged to
-main), no evidence and a return for a task that implements or a step that attests nothing. -/
+/-- What `rejectedAttestation` writes: only evidence, and nothing where it returns no work. Where `t`'s own pull request
+has not merged to main (LEGION 2026-12-17 22:52Z), it writes no evidence and returns, for an ordinary task that
+implements, and for a step that attests nothing. A task that owns its work always returns; an existing pull request
+may write its own failure at its current head first (`workflow/review.go`). -/
 theorem rejectedAttestation_shape (st : Stepping) (t : Task) (row : Row) :
     EvidenceOnly st (rejectedAttestation st t row).2 ∧
     ((rejectedAttestation st t row).1 = false → (rejectedAttestation st t row).2 = st) ∧
-    (onMain t = false → (implements t = true ∨ attestedInputs st.s t t.«at» = []) →
+    (onMain t = false → (implements t = true ∧ t.pullRequestWork = false ∨ attestedInputs st.s t t.«at» = []) →
       rejectedAttestation st t row = (true, st)) := by
   unfold rejectedAttestation
   simp only [Id.run_pure, Id.run_bind]
@@ -29,19 +30,28 @@ theorem rejectedAttestation_shape (st : Stepping) (t : Task) (row : Row) :
   · rename_i hm
     exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun h => absurd hm (by simp [h])⟩
   split
-  · exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ _ => rfl⟩
+  · -- The task owns its work: it returns, writing at most an existing pull request's own failure.
+    split
+    · rename_i current
+      have hno : ¬ (implements t = true ∧ t.pullRequestWork = false ∨ attestedInputs st.s t t.«at» = []) := by
+        rintro (⟨-, hpr⟩ | hnil)
+        · simp [hpr] at current
+        · simp [hnil] at current
+      repeat' split
+      all_goals exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ h => absurd h hno⟩
+    · exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ _ => rfl⟩
   rename_i hi
   split
   · exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ _ => rfl⟩
   rename_i hn
-  have hcontra : ¬ (implements t = true ∨ attestedInputs st.s t t.«at» = []) := by
-    rintro (h | h)
-    · exact hi h
+  have hcontra : ¬ (implements t = true ∧ t.pullRequestWork = false ∨ attestedInputs st.s t t.«at» = []) := by
+    rintro (⟨h, hpr⟩ | h)
+    · exact hi (by simp [ownsWork, h, hpr])
     · exact hn (by simp only [h, List.length_nil, beq_self_eq_true])
   split
   · refine bind_forIn_opt (c := (false, st)) (init := (none, ()))
       (Q := fun d => EvidenceOnly st d.2 ∧ (d.1 = false → d.2 = st) ∧
-        (onMain t = false → (implements t = true ∨ attestedInputs st.s t t.«at» = []) →
+        (onMain t = false → (implements t = true ∧ t.pullRequestWork = false ∨ attestedInputs st.s t t.«at» = []) →
           d = (true, st))) _ _ _ (Or.inl rfl) ?_ ?_
     · intro id b hb
       repeat' split
@@ -114,29 +124,36 @@ theorem openRound_owed (st : Stepping) (ti : Nat) (w : StepRecord) : (openRound 
 
 /-! ## A return of failed inputs -/
 
+/-- A task that owns no work (`ownsWork`: no existing pull request is its work and it implements nothing) implements
+nothing. -/
+theorem implements_eq_false_of_ownsWork {t : Task} (h : ownsWork t = false) : implements t = false := by
+  simp only [ownsWork, Bool.or_eq_false_iff] at h
+  exact h.2
+
 /--
 What `returnAttested` answers. The three readings `Proofs.lean` needs of its answer: it returns
-nothing on a plan that does not attest, on an implementing task, or where the step attests no input;
-it returns on an attesting plan's non-implementing task that attests inputs wherever some input failed,
-whatever state each failed input is in (LEGION's decision of 2026-12-16 16:46Z: no failure of inputs
-falls to `returnPlace`, so the task never runs again at the same failing head); and where no input
-failed it returns nothing and leaves the step as it was, so the failure falls to `returnPlace`
-(LEGION's decision of 2026-12-16 11:25Z).
+nothing on a plan that does not attest, on a task that owns its work (`ownsWork`: an existing pull
+request or an implementation), or where the step attests no input; it returns on an attesting plan's
+integration task (one that owns no work) that attests inputs wherever some input failed, whatever
+state each failed input is in (LEGION's decision of 2026-12-16 16:46Z: no failure of inputs falls to
+`returnPlace`, so the task never runs again at the same failing head); and where no input failed it
+returns nothing and leaves the step as it was, so the failure falls to `returnPlace` (LEGION's
+decision of 2026-12-16 11:25Z).
 -/
 theorem returnAttested_answers (st : Stepping) (ti : Nat) (c : Handoff) :
     let T := st.s.tasks.getD ti default
     let failed := failedInputs st.s T T.«at»
       (entryRun st.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1.entry
-    ((st.s.attests = false ∨ implements T = true ∨ attestedInputs st.s T T.«at» = []) →
+    ((st.s.attests = false ∨ ownsWork T = true ∨ attestedInputs st.s T T.«at» = []) →
       returnAttested st ti c = (false, st)) ∧
-    (st.s.attests = true → implements T = false → attestedInputs st.s T T.«at» ≠ [] → failed ≠ [] →
+    (st.s.attests = true → ownsWork T = false → attestedInputs st.s T T.«at» ≠ [] → failed ≠ [] →
       (returnAttested st ti c).1 = true) ∧
-    (st.s.attests = true → implements T = false → attestedInputs st.s T T.«at» ≠ [] → failed = [] →
+    (st.s.attests = true → ownsWork T = false → attestedInputs st.s T T.«at» ≠ [] → failed = [] →
       returnAttested st ti c = (false, st)) := by
   unfold returnAttested
   simp only [Id.run_pure, Id.run_bind]
   refine ⟨fun h => ?_, fun ha hi hne hfn => ?_, fun ha hi hne hf => ?_⟩
-  · have hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
+  · have hg : (!st.s.attests || ownsWork (st.s.tasks.getD ti default) ||
         (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = true := by
       rcases h with h | h | h
       · simp only [h, Bool.not_false, Bool.true_or]
@@ -145,7 +162,7 @@ theorem returnAttested_answers (st : Stepping) (ti : Nat) (c : Handoff) :
     simp only [hg, ↓reduceIte]
     rfl
   all_goals
-    have hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
+    have hg : (!st.s.attests || ownsWork (st.s.tasks.getD ti default) ||
         (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = false := by
       have hl : ((attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) =
           false := by

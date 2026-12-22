@@ -47,6 +47,15 @@ ends with no handoff record, `handoffOf`), phase-finished names the phase step, 
 step's words (`words_held.go:25-28`, `missingWords`); at an implementing step each is as doc.go says.
 `covers_custom_step` shows each on the copy.
 
+A task whose work is an existing pull request (`Task.pullRequestWork`, INFRA-3570) is read by one more case, before
+the held implementation's, which never reads such a task (`workflow/held.go:15-30`, `workflow/review.go:386-408`):
+GitHub's decision can arrive after the reviewer's report, so the task's own event decides a review reported at its
+current head on the row of its own step (`ReportedReview`). The round settles with that row and its report, then the
+attestations settle (`reviewSettled`); else PullRequest becomes p's and nothing more changes
+(`existingReviewOutcome`). `MovesOnOwnRow` states this branch beside the ordinary one, and `covers_review_settled`
+checks it on the fixture of `TestPullRequestWorkReviewDecisionAfterReport`, with the same states as ordinary work as
+its control.
+
 `PullRequestEventRule stepFn` states this rule over a step function, at every state and every pull request event,
 with the whole output of each case, the state and every effect (`PullRequestRules.outcome`).
 `pull_request_event_rule` proves that the copy's `step` meets it, and `rule_determines` proves that two step
@@ -142,15 +151,11 @@ def moved (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) (T : Tas
     (phaseFinished s T row) (rowRun s T row)
   (st.s, st.effects)
 
-/-- `words_held.go`: the words of notice (pull-request-missing) for T's held completion and the pull request `pr`.
-Where T stands in implementing, they are the implementer's words for row's Commit (`pullRequestAtAnotherHeadWords`). At
-a custom step (Main's replacement for legion #11578, `held.go:120-128`), they are the step's words
-(`stepPullRequestAtAnotherHeadWords`, `words_held.go:25-28`): they name T, row's Role, Claim and Commit, and `pr`. -/
+/-- A webhook notice asks the owner to check the live head; it does not offer a carry (`workflow/held.go:73-74`). -/
 def missingWords (s : State) (T : Task) (row : Row) (pr : PullRequest) : String :=
-  if CaseRules.phaseOf T = Implementing then pullRequestAtAnotherHeadWords s.issue row.commit pr s.implementer
-  else
-    s!"Task {T.id} stays at its {row.role} step: {row.claim} completed at {row.commit}, but the daemon records its pull request #{pr.number} on {pr.repo} open at {pr.head}. " ++
-      s!"The task moves on when that pull request reaches {row.commit}."
+  let builtIn := CaseRules.phaseOf T == Implementing
+  let worker := if builtIn && s.implementer != "" then s.implementer else CaseRules.stepClaim s T T.«at»
+  pullRequestAtAnotherHeadWords s.issue T.id row pr (if worker == "" then row.claim else worker) builtIn false
 
 /-- doc.go:673, "notice (pull-request-missing) to Owner": a notice of Kind pull-request-missing to Owner, at T's Task
 and Place, with the words of `words_held.go` for row and p's pull request (`missingWords`); it takes the id
@@ -205,10 +210,56 @@ def onMainApplied (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) 
     (mainHead T p.pullRequest)
   (st.s, st.effects)
 
+/-- `workflow/review.go:388-400` (INFRA-3570): an existing pull request's review is reported and its round decides it.
+The tree does not linger and is in the workflow, T stands at reviewing and waits for nothing, and row, the row of T's
+own step, completed at a named Commit that is T's PassedHead, the pull request's head its work stands at; the round
+`r` approves or rejects. -/
+def ReportedReview (s : State) (T : Task) (row : Row) (r : Round) : Prop :=
+  s.lingers = false ∧ s.outOfWorkflow = false ∧ standing T = Reviewing ∧ T.wait = "" ∧
+    row.completed ≠ 0 ∧ row.commit ≠ "" ∧ row.commit = T.passedHead ∧
+    (r.outcome = .roundApproved ∨ r.outcome = .roundRejected)
+
+instance (s : State) (T : Task) (row : Row) (r : Round) : Decidable (ReportedReview s T row r) := by
+  unfold ReportedReview; infer_instance
+
+/-- The review round of T on the row of its own step at the event `p` at time `t`: the copy's `reviewRound`
+(doc.go:708-713) where PullRequest is p's. -/
+def eventRound (s : State) (t : Core.Time) (p : PullRequestEvent) (T : Task) : Round :=
+  reviewRound (recorded s p) T (stepRow s T) t
+
+/-- `workflow/review.go:401-407`: the round `r` settles T's review from `st`. The round's answer to the reviewer's
+completion (`applyRound`, `r` the round both before and now) acts on row: it carries row's report under its phase's
+word (`handoffOfRow`), tells Owner phase-finished and ends row's run (`endingOf` at reviewing, of the run of row's role
+at T's place with the highest Entry, `entryRun`). Where T left its place, MovedAt is the stepping's time. Then the
+attestations settle (`settleAttestations`). -/
+def reviewSettles (st : Stepping) (ti : Nat) (T : Task) (row : Row) (r : Round) : Stepping := Id.run do
+  let (entry, _) := entryRun st.s.runs T.id T.«at» row.role
+  let (ended, worked) := endingOf st.s T Reviewing row entry
+  let mut next := applyRound st ti row r r (handoffOfRow Reviewing row) ended worked
+  if (next.s.tasks.getD ti default).«at» != T.«at» then
+    next := { next with s.movedAt := next.«at» }
+  return settleAttestations next
+
+/-- T's reported review settled, from the state where PullRequest is p's at the event's time `t`, on the row of T's own
+step, as the event's whole output: the state and every effect. -/
+def reviewSettled (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) (T : Task) : State × List Effect :=
+  let st := reviewSettles { s := recorded s p, effects := [], «at» := t } ti T (stepRow s T) (eventRound s t p T)
+  (st.s, st.effects)
+
+/-- Go's `pullRequestEvent` for a task whose work is an existing pull request (`Task.pullRequestWork`,
+`workflow/held.go:15-30`, INFRA-3570): GitHub's decision can arrive after the reviewer's report, so the event decides
+a reported review (`ReportedReview`, `reviewSettled`); anything else records the pull request and changes nothing
+more. -/
+def existingReviewOutcome (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) : State × List Effect :=
+  if ReportedReview s (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default))
+      (eventRound s t p (s.tasks.getD ti default)) then
+    reviewSettled s t p ti (s.tasks.getD ti default)
+  else (recorded s p, [])
+
 /-- The whole output doc.go:768-788 gives a pull request event `p` at time `t` in the state `s`: row, the row of T's own
-step (`stepRow`), and its cases of a pull request that can change no more. T is not judged (`Judged`) where its steps
-passed, or where it stands does not take row's Verdict as an implementation's completion; then its event records the
-pull request and changes nothing more. -/
+step (`stepRow`), and its cases of a pull request that can change no more. A task whose steps passed is not judged
+(`Judged`), so its event records the pull request and changes nothing more. A task whose work is an existing pull
+request is read by `existingReviewOutcome` alone (INFRA-3570); every case after it is the ordinary task's. -/
 def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List Effect :=
   -- "changes nothing where p is not Own"
   if ¬ Own s p then (s, [])
@@ -218,7 +269,9 @@ def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List E
     | some ti =>
       let T := s.tasks.getD ti default
       let row := stepRow s T
-      if Judged T row then
+      -- INFRA-3570: an existing pull request's event can decide its reported review.
+      if T.pullRequestWork then existingReviewOutcome s t p ti
+      else if Judged T row then
         -- LEGION 2026-12-18 16:29Z and 17:48Z: a pull request closed, or merged at another head, ends the hold; 20:12Z:
         -- as work on main where T's work is on main.
         if SettledAt p.pullRequest row.commit then
@@ -365,10 +418,7 @@ theorem handoffOf_held {T : Task} (hs : CaseRules.phaseOf T = Implementing ∨ C
 theorem heldHeadWords_eq (s : State) (T : Task) (row : Row) (pr : PullRequest) :
     heldHeadWords s T row pr = missingWords s T row pr := by
   unfold heldHeadWords missingWords
-  rw [CaseRules.standing_rule]
-  by_cases h : CaseRules.phaseOf T = Implementing
-  · rw [if_pos (beq_iff_eq.mpr h), if_pos h]
-  · rw [if_neg (fun h' => h (beq_iff_eq.mp h')), if_neg h] <;> rfl
+  rw [CaseRules.standing_rule, CaseRules.claimOf_rule]
 
 theorem letsMove_iff (pr : PullRequest) : LetsMove pr ↔ letsImplementationMove pr = true := by
   unfold LetsMove letsImplementationMove
@@ -396,6 +446,82 @@ theorem settled_iff (pr : PullRequest) (commit : String) :
 theorem default_commit : (default : Row).commit = "" := rfl
 theorem default_record : (default : Row).record = "" := rfl
 
+/-- The copy's `settleReportedPullRequestReview` from `st`, with its three tests as it writes them.
+`settleReported_copy` shows it is the copy's; `reportedSteps_eq` reads it as `ReportedReview` and `reviewSettles`. -/
+def reportedSteps (st : Stepping) (ti : Nat) (T : Task) (row : Row) (r : Round) : Stepping :=
+  if st.s.lingers || st.s.outOfWorkflow || standing T != Reviewing || T.wait != "" then st
+  else if row.completed == 0 || row.commit == "" || row.commit != T.passedHead then st
+  else if r.outcome != .roundApproved && r.outcome != .roundRejected then st
+  else reviewSettles st ti T row r
+
+theorem settleReported_copy (st : Stepping) (ti : Nat) :
+    settleReportedPullRequestReview st ti =
+      reportedSteps st ti (st.s.tasks.getD ti default) (stepRow st.s (st.s.tasks.getD ti default))
+        (reviewRound st.s (st.s.tasks.getD ti default) (stepRow st.s (st.s.tasks.getD ti default)) st.«at») :=
+  rfl
+
+/-- The copy's three tests are `ReportedReview`. -/
+theorem reportedSteps_eq (st : Stepping) (ti : Nat) (T : Task) (row : Row) (r : Round) :
+    reportedSteps st ti T row r = if ReportedReview st.s T row r then reviewSettles st ti T row r else st := by
+  unfold reportedSteps
+  by_cases c1 : (st.s.lingers || st.s.outOfWorkflow || standing T != Reviewing || T.wait != "") = true
+  · have hR : ¬ ReportedReview st.s T row r := by
+      rintro ⟨hl, ho, hp, hw, -⟩
+      simp [hl, ho, hp, hw] at c1
+    rw [if_pos c1, if_neg hR]
+  rw [if_neg c1]
+  by_cases c2 : (row.completed == 0 || row.commit == "" || row.commit != T.passedHead) = true
+  · have hR : ¬ ReportedReview st.s T row r := by
+      rintro ⟨-, -, -, -, hc, hn, hh, -⟩
+      simp only [Bool.or_eq_true, beq_iff_eq, bne_iff_ne, ne_eq] at c2
+      rcases c2 with (h | h) | h
+      · exact hc h
+      · exact hn h
+      · exact h hh
+    rw [if_pos c2, if_neg hR]
+  rw [if_neg c2]
+  by_cases c3 : (r.outcome != .roundApproved && r.outcome != .roundRejected) = true
+  · have hR : ¬ ReportedReview st.s T row r := by
+      rintro ⟨-, -, -, -, -, -, -, hd⟩
+      simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at c3
+      rcases hd with h | h
+      · exact c3.1 h
+      · exact c3.2 h
+    rw [if_pos c3, if_neg hR]
+  have hR : ReportedReview st.s T row r := by
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · cases h : st.s.lingers
+      · rfl
+      · exact absurd (by simp [h]) c1
+    · cases h : st.s.outOfWorkflow
+      · rfl
+      · exact absurd (by simp [h]) c1
+    · exact Classical.byContradiction fun h => c1 (by simp [h])
+    · exact Classical.byContradiction fun h => c1 (by simp [h])
+    · exact fun h => c2 (by simp [h])
+    · exact fun h => c2 (by simp [h])
+    · exact Classical.byContradiction fun h => c2 (by simp [h])
+    · refine Classical.byContradiction fun h => c3 ?_
+      rw [not_or] at h
+      simp [h.1, h.2]
+  rw [if_neg c3, if_pos hR]
+
+/-- The copy's answer to the own event of a task whose work is an existing pull request, from the state where
+PullRequest is p's, is `existingReviewOutcome`. -/
+theorem prEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) :
+    ((settleReportedPullRequestReview { s := recorded s p, effects := [], «at» := t } ti).s,
+      (settleReportedPullRequestReview { s := recorded s p, effects := [], «at» := t } ti).effects) =
+      existingReviewOutcome s t p ti := by
+  have h := (settleReported_copy { s := recorded s p, effects := [], «at» := t } ti).trans
+    (reportedSteps_eq _ ti _ _ _)
+  unfold existingReviewOutcome reviewSettled
+  by_cases hR : ReportedReview s (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default))
+      (eventRound s t p (s.tasks.getD ti default))
+  · rw [if_pos hR]
+    exact congrArg (fun x : Stepping => (x.s, x.effects)) (h.trans (if_pos hR))
+  · rw [if_neg hR]
+    exact congrArg (fun x : Stepping => (x.s, x.effects)) (h.trans (if_neg hR))
+
 /-- The copy's `pullRequestEvent` gives the rule's whole output. -/
 theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
     pullRequestEvent s t p = outcome s t p := by
@@ -416,11 +542,17 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
     cases hn : s.tasks.findIdx? (·.id == p.task) with
     | none => rfl
     | some ti =>
-      simp only []
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      -- INFRA-3570: an existing pull request's own event is read by `existingReviewOutcome`.
+      by_cases hW : (s.tasks.getD ti default).pullRequestWork = true
+      · simp only [hW, eq_self_iff_true, ↓reduceIte]
+        exact prEvent_eq s t p ti
+      have hW' : (s.tasks.getD ti default).pullRequestWork = false := Bool.eq_false_iff.mpr hW
+      simp only [hW', Bool.false_eq_true, ↓reduceIte]
       generalize s.tasks.getD ti default = T
       by_cases hP : stepsPassed T = true
       · have hJ : ∀ row, ¬ Judged T row := fun _ h => by rw [h.2.1] at hP; exact absurd hP (by decide)
-        simp only [hP, Bool.or_true, ↓reduceIte, hJ]
+        simp only [hP, eq_self_iff_true, ↓reduceIte, hJ]
         rfl
       have hP' : stepsPassed T = false := by simpa using hP
       simp only [hP', Bool.or_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
@@ -605,30 +737,36 @@ theorem pull_request_event_rule : PullRequestEventRule step := by
 open PullRequestRules in
 /-- A pull request event moves a task only on a completed row of the task's own current step, over a step function
 `stepFn`. At every state `s` and every pull request event `e`, an output whose tasks differ from `s`'s acts on T, the
-task `e` names, on `stepRow s T`, the row of T's step where it stands: T is judged (where it stands takes that row's
-Verdict as an implementation's completion, implementing or a custom step that implements with row's Verdict pass, and
-that row holds a completion, a Commit or a Record), that row completed (Completed above 0) under the loader's contract
-`Progress.CompletionsCompleted` (a fact of the state, since a judged row is a kept one, `stepRow_kept`), and the output
-is one of the rule's moves on that row: at the pull request's head equal to the row's Commit, T's move (`moved`); where
-the pull request is settled against that Commit (`SettledAt`), the hold's end as work on main (`onMainApplied`) or as
-the completion's refusal (`refused`). -/
+task `e` names, on `stepRow s T`, the row of T's step where it stands. Where T's work is not an existing pull request: T
+is judged (that row holds an implementation completion, a Commit or a Record, and T's steps did not pass), that row
+completed (Completed above 0) under the loader's contract `Progress.CompletionsCompleted` (a fact of the state, since a
+judged row is a kept one, `stepRow_kept`), and the output is one of the rule's moves on that row: at the pull request's
+head equal to the row's Commit, T's move (`moved`); where the pull request is settled against that Commit
+(`SettledAt`), the hold's end as work on main (`onMainApplied`) or as the completion's refusal (`refused`). Where T's
+work is an existing pull request (INFRA-3570): T's review is reported on that row, completed, and the event's round
+decides it (`ReportedReview`), and the output is that review settled (`reviewSettled`). -/
 def MovesOnOwnRow (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventPullRequest → (stepFn s e).1.tasks ≠ s.tasks →
     ∃ ti, namedTask s e.pullRequest = some ti ∧
-      Judged (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default)) ∧
-      (Progress.CompletionsCompleted s → (stepRow s (s.tasks.getD ti default)).completed ≠ 0) ∧
-      ((stepRow s (s.tasks.getD ti default)).commit = e.pullRequest.pullRequest.head ∧
-          stepFn s e = moved s e.«at» e.pullRequest ti (s.tasks.getD ti default)
-            (stepRow s (s.tasks.getD ti default)) ∨
-        SettledAt e.pullRequest.pullRequest (stepRow s (s.tasks.getD ti default)).commit ∧
-          (stepFn s e = onMainApplied s e.«at» e.pullRequest ti (s.tasks.getD ti default)
+      ((s.tasks.getD ti default).pullRequestWork = false ∧
+        Judged (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default)) ∧
+        (Progress.CompletionsCompleted s → (stepRow s (s.tasks.getD ti default)).completed ≠ 0) ∧
+        ((stepRow s (s.tasks.getD ti default)).commit = e.pullRequest.pullRequest.head ∧
+            stepFn s e = moved s e.«at» e.pullRequest ti (s.tasks.getD ti default)
               (stepRow s (s.tasks.getD ti default)) ∨
-            stepFn s e = refused s e.«at» e.pullRequest ti (s.tasks.getD ti default)
-              (stepRow s (s.tasks.getD ti default))))
+          SettledAt e.pullRequest.pullRequest (stepRow s (s.tasks.getD ti default)).commit ∧
+            (stepFn s e = onMainApplied s e.«at» e.pullRequest ti (s.tasks.getD ti default)
+                (stepRow s (s.tasks.getD ti default)) ∨
+              stepFn s e = refused s e.«at» e.pullRequest ti (s.tasks.getD ti default)
+                (stepRow s (s.tasks.getD ti default)))) ∨
+      (s.tasks.getD ti default).pullRequestWork = true ∧
+        ReportedReview s (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default))
+          (eventRound s e.«at» e.pullRequest (s.tasks.getD ti default)) ∧
+        stepFn s e = reviewSettled s e.«at» e.pullRequest ti (s.tasks.getD ti default))
 
 open PullRequestRules in
 /-- The copy's `step` meets LEGION's rule: a pull request event moves a task only on a completed row of the task's own
-current step. -/
+current step, and an existing pull request's event only on its reported review. -/
 theorem pull_request_moves_on_own_row : MovesOnOwnRow step := by
   intro s e hk
   rw [pull_request_event_rule s e hk]
@@ -644,6 +782,20 @@ theorem pull_request_moves_on_own_row : MovesOnOwnRow step := by
     refine fun hm => ⟨ti, rfl, ?_⟩
     revert hm
     dsimp only
+    -- INFRA-3570: an existing pull request moves only on its reported review.
+    by_cases hW : (s.tasks.getD ti default).pullRequestWork = true
+    · rw [if_pos hW]
+      unfold existingReviewOutcome
+      by_cases hR : ReportedReview s (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default))
+          (eventRound s t p (s.tasks.getD ti default))
+      · rw [if_pos hR]
+        exact fun _ => Or.inr ⟨hW, hR, rfl⟩
+      · rw [if_neg hR]
+        intro hm; exact (hm rfl).elim
+    rw [if_neg hW]
+    intro hm
+    refine Or.inl ⟨Bool.eq_false_iff.mpr hW, ?_⟩
+    revert hm
     generalize s.tasks.getD ti default = T
     by_cases hJ : Judged T (stepRow s T)
     · rw [ite_eq_left hJ]
@@ -892,8 +1044,8 @@ theorem covers_custom_step :
           (customEvent true VerdictPass "h7" true).pullRequest.pullRequest]) ∧
     missingWords (customAt true VerdictPass) (customTask true VerdictPass) (customRow true VerdictPass)
         (customEvent true VerdictPass "h7" true).pullRequest.pullRequest ≠
-      pullRequestAtAnotherHeadWords "L-7" "h9" (customEvent true VerdictPass "h7" true).pullRequest.pullRequest
-        (customAt true VerdictPass).implementer ∧
+      pullRequestAtAnotherHeadWords "L-7" "a" (customRow true VerdictPass)
+        (customEvent true VerdictPass "h7" true).pullRequest.pullRequest (customAt true VerdictPass).implementer true false ∧
     ¬ Judged (customTask true VerdictFail) (customRow true VerdictFail) ∧
     step (customAt true VerdictFail) (customEvent true VerdictFail "h9" false) =
       (recorded (customAt true VerdictFail) (customEvent true VerdictFail "h9" false).pullRequest, []) ∧
@@ -902,8 +1054,110 @@ theorem covers_custom_step :
       (recorded (customAt false VerdictPass) (customEvent false VerdictPass "h9" false).pullRequest, []) := by
   decide +kernel
 
+/-! ### An existing pull request's reported review (INFRA-3570)
+
+The fixture of `TestPullRequestWorkReviewDecisionAfterReport` (`workflow/pull_request_work_table_test.go:66-88`): task
+`m`'s work is its own pull request, `o/r#12`, open at `m1`; its line is a review that attests, the owner's acceptance
+and its merge. The reviewer reports at `m1` before GitHub's decision, so the review waits; the decision then reaches the
+row, and the pull request's event decides the review. -/
+
+namespace ReviewWork
+
+def reviewStep : LineStep :=
+  { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "v", attests := true, type := TypeReview }
+
+def acceptStep : LineStep := { (default : LineStep) with phase := Accepting, role := Architect, owner := true }
+
+def mergeStep : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "merger" }
+
+/-- Task `m`'s own pull request, `o/r#12`, open at `m1`, GitHub's merge state of it clean. -/
+def ownPull : PullRequest :=
+  { (default : PullRequest) with
+    state := PullRequestOpen, head := "m1", repo := "o/r", number := 12, task := "m", mergeState := MergeStateClean }
+
+/-- GitHub's decision `state` at `m1`. -/
+def decisionOf (state : String) : ReviewDecision :=
+  { (default : ReviewDecision) with state, head := "m1", body := "review body" }
+
+/-- Task `m` at its review (place 1), passed at `m1`, its work its own pull request. -/
+def task : Task :=
+  { (default : Task) with
+    id := "m", pullRequestWork := true, «at» := 1, state := TaskRunning, passedHead := "m1",
+    pullState := PullRequestOpen, pullHead := "m1", pullRepo := "o/r", pullNumber := 12,
+    line := [reviewStep, acceptStep, mergeStep] }
+
+/-- The reviewer's run of place 1, entry 1. -/
+def run : Run :=
+  { (default : Run) with task := "m", place := 1, role := Reviewer, claim := "v", entry := 1, given := true }
+
+/-- The reviewer's row of place 1, with no decision yet. -/
+def row : Row := { (default : Row) with task := "m", place := 1, role := Reviewer, decision := decisionOf "" }
+
+def start : State :=
+  { (default : State) with
+    issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect", attests := true, movedAt := 100,
+    pullRequest := ownPull, tasks := [task], runs := [run], rows := [row] }
+
+/-- The reviewer's report at `m1`, its handoff record `rec-rev`. -/
+def report : Report :=
+  { (default : Report) with
+    key := "review", claim := "v", role := Reviewer, task := "m", generation := 3, serving := 3, entry := 1,
+    commit := "m1", summary := "review", body := "{\"review\":1}", record := "rec-rev", version := 1,
+    session := "s-rev" }
+
+/-- The state the report leaves. -/
+def reported : State := (step start (NewReport 200 report)).1
+
+/-- That state with GitHub's decision `state` at `m1` on its first row, the reviewer's. -/
+def decided (state : String) : State :=
+  { reported with rows := reported.rows.set 0 { reported.rows.getD 0 default with decision := decisionOf state } }
+
+/-- Task `m`'s own pull request's event, as the record holds the pull request after the report. -/
+def event : Event := NewPullRequest 201 { task := "m", pullRequest := reported.pullRequest, tells := false }
+
+/-- The ordinary control: the same state with `m`'s work not its pull request. -/
+def ordinary (state : String) : State :=
+  { (decided state) with tasks := (decided state).tasks.map fun u => { u with pullRequestWork := false } }
+
+/-- The event on `s` takes the existing pull request's case: `m`'s review is reported and the event's round decides
+it; `m` moves to the owner's acceptance (place 2) with `m`'s own `verdict` at `m1` as its one evidence, and no join is
+asked. -/
+def Settles (s : State) (verdict : String) : Prop :=
+  ReportedReview s (s.tasks.getD 0 default) (stepRow s (s.tasks.getD 0 default))
+      (eventRound s 201 event.pullRequest (s.tasks.getD 0 default)) ∧
+    (step s event).1.tasks.map (·.«at») = [2] ∧
+    (step s event).1.evidence.map (fun a => (a.task, a.attester, a.verdict, a.sourceHead)) =
+      [("m", "m", verdict, "m1")] ∧
+    ((step s event).2.all fun f => f.kind != EffectJoin) = true
+
+instance (s : State) (verdict : String) : Decidable (Settles s verdict) := by unfold Settles; infer_instance
+
+end ReviewWork
+
+/-- The reviewer's report at `m1`, before GitHub's decision, leaves task `m` at its review. Once the decision is on the
+row, the pull request's event settles the review: approval and rejection each move `m` to the owner's acceptance, with
+its own pass or fail at `m1` (`ReviewWork.Settles`). The ordinary control, the same states with `m`'s work not its pull
+request, records the pull request and moves nothing. -/
+theorem covers_review_settled :
+    ReviewWork.reported.tasks.map (·.«at») = [1] ∧
+    ReviewWork.Settles (ReviewWork.decided DecisionApproved) VerdictPass ∧
+    ReviewWork.Settles (ReviewWork.decided DecisionChangesRequested) VerdictFail ∧
+    step (ReviewWork.ordinary DecisionApproved) ReviewWork.event =
+      (recorded (ReviewWork.ordinary DecisionApproved) ReviewWork.event.pullRequest, []) ∧
+    step (ReviewWork.ordinary DecisionChangesRequested) ReviewWork.event =
+      (recorded (ReviewWork.ordinary DecisionChangesRequested) ReviewWork.event.pullRequest, []) := by
+  decide +kernel
+
 end PullRequestRules
 
+/-- info: 'Workflow.PullRequestRules.covers_review_settled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms PullRequestRules.covers_review_settled
+/-- info: 'Workflow.PullRequestRules.settleReported_copy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms PullRequestRules.settleReported_copy
+/-- info: 'Workflow.PullRequestRules.reportedSteps_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms PullRequestRules.reportedSteps_eq
+/-- info: 'Workflow.PullRequestRules.prEvent_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms PullRequestRules.prEvent_eq
 /-- info: 'Workflow.pull_request_event_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms pull_request_event_rule
 /-- info: 'Workflow.rule_determines' depends on axioms: [propext, Classical.choice, Quot.sound] -/

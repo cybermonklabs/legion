@@ -24,7 +24,7 @@ open Workflow
 
 /-- `Workflow.settle_soFar`'s statement, read over any settle: a kept task stays kept unless the settle emits. -/
 def SettleKeepsKept (settle : Stepping → Stepping) : Prop :=
-  ∀ (i : Nat) (st : Stepping), Workflow.Kept (st.s.tasks.getD i default) st.s →
+  ∀ (i : Nat) (st : Stepping), SettleAttest.AcceptanceNoAttest st.s → Workflow.Kept (st.s.tasks.getD i default) st.s →
     Workflow.SoFar i st (settle st)
 
 /-- The plant: the copy's settle, then mark task 1 passed with no wait, without emitting an effect. -/
@@ -52,7 +52,7 @@ def heldWait : Stepping :=
 verifying no task holds. -/
 theorem refutes : ¬ SettleKeepsKept losesWitness := by
   intro h
-  obtain ⟨m, hm, hk⟩ := h 0 heldWait (by decide)
+  obtain ⟨m, hm, hk⟩ := h 0 heldWait (by decide +kernel) (by decide)
   have he : (losesWitness heldWait).effects = [] := by decide +kernel
   have hm0 : m = [] := by
     rw [he] at hm

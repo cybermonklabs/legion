@@ -13,10 +13,12 @@ every task of the state, with no filter.
 **7a.** Over every step (and every step of every run), a task the step makes done is made done only
 
 1. on a plan that attests, where it does not merge: through the settle of the attestations, with a pass from every
-   attester that reads it, at the task's passed head and read at a head of the attester's, as the gate reads it. This
-   is `DoneOnlyThroughAttestation` (`DoneOnlyStep.lean`), proved there of the copy's `step`
-   (`done_only_through_attestation`), and cited here; `Faults/DoneOnStalePass.lean` plants a settle that makes a task
-   done on a pass at another head, which the statement without the head admits, and is refuted;
+   attester that reads it, at the task's passed head and read at a head of the attester's, as the gate reads it; where
+   its work is an existing pull request, on main, or at its pull request's nonempty current head with a current pass of
+   each of its own attesting steps (`DoneOnly.OwnDone`, Go's gate). This is `DoneOnlyThroughAttestation`
+   (`DoneOnlyStep.lean`), proved there of the copy's `step` (`done_only_through_attestation`), and cited here;
+   `Faults/DoneOnStalePass.lean` plants a settle that makes a task done on a pass at another head, which the statement
+   without the head admits, and is refuted;
 2. where it merges: once its work is on main (`MergingDoneOnMain`). Done here is `isDone`, verifying or done: the
    merge's take makes a task verifying (`takeMerge`), the move past a merging task's line makes it done (`moveOn`,
    through `doneState`). "On main" is the copy's one predicate, `onMain` (the task's own pull request merged to main,
@@ -104,11 +106,13 @@ done only past its last step. -/
 def UnattestedDonePastLast (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), (s.tasks.map (·.id)).Nodup → PastLastAt s (stepFn s e)
 
-/-- 7a(1) at one step: `DoneOnlyThroughAttestation`'s statement at the input `s` and the output `out`, every attester's
-pass at the task's passed head in `out` (`DoneOnly.AttestedByAll`). -/
+/-- 7a(1) at one step: `DoneOnlyThroughAttestation`'s statement at the input `s` and the output `out`: for ordinary
+work, every attester's pass at the task's passed head in `out` (`DoneOnly.AttestedByAll`); for work that is an existing
+pull request, `DoneOnly.OwnDone` in `out`. -/
 def AttestedAt (s : State) (out : State × List Effect) : Prop :=
   s.attests = true → ∀ T ∈ out.1.tasks, T.state = TaskDone → merges T = false →
-    (∀ U ∈ s.tasks, U.id = T.id → U.state ≠ TaskDone) → DoneOnly.AttestedByAll out.1 T.id
+    (∀ U ∈ s.tasks, U.id = T.id → U.state ≠ TaskDone) →
+      if T.pullRequestWork then DoneOnly.OwnDone out.1 T else DoneOnly.AttestedByAll out.1 T.id
 
 /-- 7a, all three parts, over every event. -/
 def DoneOnlyAsR7 (stepFn : State → Event → State × List Effect) : Prop :=
@@ -155,12 +159,13 @@ def PlanCarriedOut (G1 : (State → Event → State × List Effect) → Prop)
 
 /-! ## 8a's kept-tasks half, over the copy
 
-`step_doneOut` (`DoneOnlyStep.lean`) is the frame: every event's output is a stepping that keeps the shape (id, needs
-and line) of every task, in order, from every state with distinct task ids. -/
+`step_doneOut` (`DoneOnlyStep.lean`) is the frame: every event's output is a stepping that keeps the shape (id, needs,
+line and whether its work is an existing pull request) of every task, in order, from every state with distinct task
+ids. -/
 
 theorem idsLines_of_shapes {a b : List Task} (h : a.map DoneOnly.shape = b.map DoneOnly.shape) :
     a.map (fun t => (t.id, t.line)) = b.map (fun t => (t.id, t.line)) := by
-  have := congrArg (List.map fun p : String × List String × List LineStep => (p.1, p.2.2)) h
+  have := congrArg (List.map fun p : String × List String × List LineStep × Bool => (p.1, p.2.2.1)) h
   simpa [List.map_map, Function.comp_def, DoneOnly.shape] using this
 
 /-- No event of the copy's `step` removes a task or changes a task's id or line. -/

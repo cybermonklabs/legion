@@ -23,8 +23,8 @@ not returned (`readLacksInput` needs a read that stands), and its read never ask
   returned by the settle's last pass to its last implementation step, its count of returns raised, entered there with
   its start owed or held (`ReturnsIn`). `Unread` requires that no task verifies; otherwise the pass holds the task
   waiting for that verifying.
-- `attester_unread_rejoins` (08:05Z): over every such stepping, a task in `UnreadAttesterCase` (passed, implementing
-  nothing, its first attesting place on its line) is rejoined: back at its first attesting place, running, waiting for
+- `attester_unread_rejoins` (08:05Z): over every such stepping, a task in `UnreadAttesterCase` (passed integration
+  task, its first attesting place on its line) is rejoined: back at its first attesting place, running, waiting for
   the join of its next attempt, its Pass and JoinAttempt raised (`RejoinsIn`); `rejoinAttester` asks that join.
 - `gate_attester_unread_rejoins` (main's merged #9982 at 22fa0ba1, `workflow/attestation.go:774` and `:800-804`; its
   test `TestATaskThatMergesWithNoImplementationAndNoStoredRunJoinsAgain`): so is such a task waiting for attestation at
@@ -74,16 +74,14 @@ merge's gate (running, its wait `attestation`). -/
 def UnreadGateCase (s : State) (t : Task) : Prop :=
   Unread s t ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true ∧ implements t = true
 
-/-- LEGION's second case of 2026-12-17 08:05Z: `t` is `Unread`, passed, implements nothing, and its first attesting
-place is on its line (the place `rejoinAttester` sends it back to). -/
+/-- A passed integration task is `Unread` and has its first attesting place on its line. -/
 def UnreadAttesterCase (s : State) (t : Task) : Prop :=
-  Unread s t ∧ t.state = TaskPassed ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true
+  Unread s t ∧ t.state = TaskPassed ∧ ownsWork t = false ∧ (stepAt t (firstAttesting t)).2 = true
 
-/-- Main's case at 22fa0ba1 (`workflow/attestation.go:774`, `:800-804`): `t` is `Unread`, implements nothing, merges,
-waits for attestation at the merge's gate (running, its wait `attestation`), and its first attesting place is on its
-line. -/
+/-- An integration task is `Unread`, merges, waits for attestation at the merge's gate, and has its first attesting
+place on its line. -/
 def UnreadGateAttesterCase (s : State) (t : Task) : Prop :=
-  Unread s t ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true ∧ implements t = false ∧
+  Unread s t ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true ∧ ownsWork t = false ∧
     (stepAt t (firstAttesting t)).2 = true
 
 instance (s : State) (t : Task) : Decidable (Unread s t) := by unfold Unread; infer_instance
@@ -132,20 +130,20 @@ theorem returnsLacking_of_unreadGateCase {s : State} {t : Task} (h : UnreadGateC
 /-- The copy's pass rejoins each task of the attester's case. -/
 theorem rejoinsUnread_of_unreadAttesterCase {s : State} {t : Task} (h : UnreadAttesterCase s t) :
     rejoinsUnread s t = true := by
-  obtain ⟨hU, hp, hi, -⟩ := h
+  obtain ⟨hU, hp, hown, -⟩ := h
   have hu := unreadable_of_unread hU
   obtain ⟨ha, hl, -, -, -, -, hm, hv⟩ := hU
   unfold rejoinsUnread
-  simp [ha, hl, hp, hi, hu, hm, hv]
+  simp [ha, hl, hp, hown, hu, hm, hv]
 
 /-- The copy's pass rejoins each task of the gate attester's case. -/
 theorem rejoinsUnread_of_unreadGateAttesterCase {s : State} {t : Task} (h : UnreadGateAttesterCase s t) :
     rejoinsUnread s t = true := by
-  obtain ⟨hU, hr, hw, hmg, hi, -⟩ := h
+  obtain ⟨hU, hr, hw, hmg, hown, -⟩ := h
   have hu := unreadable_of_unread hU
   obtain ⟨ha, hl, -, -, -, -, hm, hv⟩ := hU
   unfold rejoinsUnread
-  simp [ha, hl, hr, hw, hmg, hi, hu, hm, hv]
+  simp [ha, hl, hr, hw, hmg, hown, hu, hm, hv]
 
 /-- The copy's settle returns each passed task that implements and that it cannot read (06:33Z). -/
 theorem unread_returns : ReturnsIn UnreadCase returnLacking := fun st hc j hj hu =>
@@ -155,15 +153,61 @@ theorem unread_returns : ReturnsIn UnreadCase returnLacking := fun st hc j hj hu
 theorem gate_unread_returns : ReturnsIn UnreadGateCase returnLacking := fun st hc j hj hu =>
   ((returnLacking_spec st hc).2.1 j hj).1 (returnsLacking_of_unreadGateCase hu) hu.1.calm
 
-/-- The copy's settle rejoins each passed task that implements nothing and that it cannot read (08:05Z). -/
+/-- The copy's settle rejoins each passed integration task that it cannot read. -/
 theorem attester_unread_rejoins : RejoinsIn UnreadAttesterCase returnLacking := fun st hc j hj hu =>
   (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadAttesterCase hu) hu.1.calm).1 hu.2.2.2
 
-/-- The copy's settle rejoins each task that implements nothing, waits at its merge's gate, and that it cannot read
-(main's merged #9982 at 22fa0ba1, `workflow/attestation.go:774`, `:800-804`). -/
+/-- The copy's settle rejoins each integration task that waits at its merge's gate and that it cannot read. -/
 theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLacking := fun st hc j hj hu =>
   (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu) hu.1.calm).1
     hu.2.2.2.2.2
+
+private def unreadReview (prWork gate : Bool) : Task :=
+  let review : LineStep := { default with phase := Reviewing, role := Reviewer, claim := "reviewer", attests := true }
+  let merge : LineStep := { default with phase := Merging, role := Merger, claim := "merger" }
+  { default with
+    id := "r", line := if gate then [review, merge] else [review], «at» := if gate then 2 else 1,
+    state := if gate then TaskRunning else TaskPassed, wait := if gate then WaitAttestation else "",
+    pullState := PullRequestOpen, pullHead := "h2", passedHead := "h2", pullRequestWork := prWork }
+
+private def unreadReviewCase (prWork gate : Bool) : Stepping :=
+  { s := { default with attests := true, tasks := [unreadReview prWork gate] }, effects := [], «at» := 100 }
+
+private def mergedUnreadCase (prWork : Bool) : Stepping :=
+  { (unreadReviewCase prWork false) with
+    s.tasks := [{ unreadReview prWork false with pullState := PullRequestMerged }] }
+
+/-- An unread task already on main stays passed for ordinary work and finishes for existing pull-request work. -/
+theorem merged_unread_existing_pull_request :
+    ownHeadCovered ((mergedUnreadCase false).s.tasks.getD 0 default) = false ∧
+    ownHeadCovered ((mergedUnreadCase true).s.tasks.getD 0 default) = false ∧
+    ((finishAttested (mergedUnreadCase false)).s.tasks.getD 0 default).state = TaskPassed ∧
+    ((finishAttested (mergedUnreadCase true)).s.tasks.getD 0 default).state = TaskDone := by
+  decide +kernel
+
+/-- With no run in the current generation, a passed integration task rejoins. An existing pull request retries its
+missing own review without requesting a join. -/
+theorem unread_review_retries_existing_pull_request :
+    UnreadAttesterCase (unreadReviewCase false false).s (unreadReview false false) ∧
+    ((returnLacking (unreadReviewCase false false)).s.tasks.getD 0 default).wait = WaitJoin ∧
+    Unread (unreadReviewCase true false).s (unreadReview true false) ∧
+    ¬ UnreadAttesterCase (unreadReviewCase true false).s (unreadReview true false) ∧
+    (returnLacking (unreadReviewCase true false)).s.tasks.getD 0 default = unreadReview true false ∧
+    ((settlePass (unreadReviewCase true false)).s.tasks.getD 0 default).state = TaskRunning ∧
+    ((settlePass (unreadReviewCase true false)).s.tasks.getD 0 default).«at» = 1 ∧
+    (settlePass (unreadReviewCase true false)).effects.any (fun f => f.kind == EffectOweTask) = true ∧
+    (settlePass (unreadReviewCase true false)).effects.any (fun f => f.kind == EffectJoin) = false := by
+  decide +kernel
+
+/-- The lacking pass rejoins the unread integration task at its merge gate, not the existing pull-request task. -/
+theorem unread_gate_does_not_rejoin_existing_pull_request :
+    UnreadGateAttesterCase (unreadReviewCase false true).s (unreadReview false true) ∧
+    ((returnLacking (unreadReviewCase false true)).s.tasks.getD 0 default).wait = WaitJoin ∧
+    Unread (unreadReviewCase true true).s (unreadReview true true) ∧
+    ¬ UnreadGateAttesterCase (unreadReviewCase true true).s (unreadReview true true) ∧
+    (returnLacking (unreadReviewCase true true)).s.tasks.getD 0 default = unreadReview true true ∧
+    (returnLacking (unreadReviewCase true true)).effects = [] := by
+  decide +kernel
 
 /-! ## Every other case is as it was -/
 

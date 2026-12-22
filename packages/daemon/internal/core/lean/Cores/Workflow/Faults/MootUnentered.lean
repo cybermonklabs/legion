@@ -167,7 +167,8 @@ theorem old_accepts_fabricated : MergeBaseCause auditState auditEvent auditOwed 
 /-- The auditor's report enters only its own task `b`: not task `a` at its merge place. -/
 theorem not_entered (s : State) (ha : s.attests = false) (hb : (Case.task s auditEvent.report).id ≠ "a")
     (place : Int64 := 1) : ¬ C5Frames.EnteredByEvent s auditEvent "a" place := by
-  rintro (⟨-, -, ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
+  rintro (⟨-, -, ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ |
+    ⟨hk, -⟩ | ⟨hk, -⟩ | h)
   · exact hb h.symm
   · rw [ha] at h; contradiction
   · rw [ha] at h; contradiction
@@ -177,6 +178,11 @@ theorem not_entered (s : State) (ha : s.attests = false) (hb : (Case.task s audi
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
+  · exact absurd hk (by decide)
+  · rcases h with ⟨-, h, -⟩ | ⟨⟨hk, -⟩, -⟩
+    · rw [ha] at h
+      contradiction
+    · exact absurd hk (by decide)
 
 /-- A step moot of `auditOwed`'s entry that the mutant appends is no `MootOK`: the event enters no task `a`. -/
 theorem fabricated_not_ok (st : State) (effs : List Effect) (f : Effect) (hs : st.owed = [auditOwed])

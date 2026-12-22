@@ -89,11 +89,13 @@ theorem refutes : ¬ ValidReportAdvances waitsOnDone := by
     decide +kernel
   have hkept := entry_keeps hE (by rw [LeavesFor_tasks, hF, hk]; dsimp only; decide +kernel)
   rw [hk] at hkept
+  have hflag := entry_keeps_pullRequestWork hE (by rw [LeavesFor_tasks, hF, hk]; dsimp only; decide +kernel)
+  rw [hk] at hflag
   have hpt : pre.s.tasks = s1.tasks := by rw [hpre, hnil.1, hs']
   have hN : (pre.s.tasks.map (·.id)).Nodup := by rw [hids]; decide +kernel
   obtain ⟨hp, hline, hwait⟩ := hkept
-  have himpA : implements (pre.s.tasks.getD 0 default) = true := by
-    unfold implements; rw [hpt, hline]; decide +kernel
+  have himpA : (implements (pre.s.tasks.getD 0 default) && !(pre.s.tasks.getD 0 default).pullRequestWork) = true := by
+    unfold implements; rw [hpt, hline, hflag]; decide +kernel
   have hwA : (pre.s.tasks.getD 0 default).wait ≠ WaitAttestation := by
     rw [hpt]
     rcases hwait with hw | hw <;> rw [hw] <;> decide +kernel

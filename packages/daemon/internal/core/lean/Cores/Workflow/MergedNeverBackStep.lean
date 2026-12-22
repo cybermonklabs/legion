@@ -163,6 +163,9 @@ theorem mout_backward (s : State) (t : Core.Time) (b : Backward) (hN : (s.tasks.
       | exact hM.index
       | (rw [emit_eq]; exact hM.notOnMain)
       | exact hM.notOnMain
+  · unfold tellMergeReturn
+    dsimp only
+    split <;> exact mout_keeps (t := t) (KeepsMerged.emit (KeepsMerged.emit hk))
 
 /-- A lost worker's point (`keepLost`) writes the lost workers alone. -/
 theorem KeepsMerged.keepLost {a x : Stepping} {l : Option LostWorker} (h : KeepsMerged a x) :

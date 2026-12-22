@@ -14,7 +14,10 @@ function of the copy keeps it (`KeepsPast.f` for each function `f`, through its 
 - a move on (`moveOn`) makes its task done only past its line (`doneState`, `Step.lean:290`), and moves it one place on
   only where it does not stand past its line, so a done task it moves was done where the reference says so;
 - a return of the step's own task (`returnWork`) writes it at an earlier place, keeping its state: it takes `hst`,
-  that the task, where done, is done in the reference or the plan attests.
+  that the task, where done, is done in the reference or the plan attests; an existing pull request's failed attester
+  moves on instead (`failureForwards`);
+- an existing pull request's retry of its own attester (`retryPullRequestAttester`) writes its task's wait, or runs
+  it again at the attester's place, and makes no task done.
 
 The statement over every step is `DoneKeptStep.lean`.
 -/
@@ -586,7 +589,7 @@ theorem KeepsPast.endOverRuns {a x : Stepping} {starting : Option StartPlace} (h
   repeat' kp_step
 
 theorem KeepsPast.tellPullRequestAtAnotherHead {a x : Stepping} {t : Task} {row : Row} {pr : PullRequest}
-    (h : KeepsPast a x) : KeepsPast a (tellPullRequestAtAnotherHead x t row pr) := by
+    {unread : Bool} (h : KeepsPast a x) : KeepsPast a (tellPullRequestAtAnotherHead x t row pr unread) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' kp_step
 
@@ -697,13 +700,51 @@ theorem KeepsPast.passGate {a x : Stepping} {j : Nat} {ls : Bool} {t : Task} {ch
     · exact KeepsPast.put h rfl rfl (TaskPast.congr ht rfl rfl rfl)
     · exact h
 
+/-- The return of the task at `ii` to `place` (`returnInput` at that index, `SettleFrame.returnInputAt_eq`): written
+running there, then entered. -/
+theorem KeepsPast.returnInput {a x : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
+    {ii : Nat} (h : KeepsPast a x) (hii : ii < x.s.tasks.length) :
+    KeepsPast a (returnInput x id place why c ii) := by
+  rw [SettleFrame.returnInputAt_eq]
+  dsimp only
+  exact KeepsPast.markAgentWait (KeepsPast.oweFailedFrom (KeepsPast.enter
+    (KeepsPast.put (KeepsPast.leftFrom h) rfl rfl (TaskPast.notDone (h.task ii) rfl (by dsimp only; decide)))
+    (EnterPast.notDone (KeepsPast.fresh_at h hii) rfl (by dsimp only; decide))))
+
+/-- An existing pull request's retry of its first own attester without a current pass (`retryPullRequestAttester`):
+its task waits for its attestation, then waits for a verifying or runs again at that place; no task is made done. -/
+set_option backward.split false in
+theorem KeepsPast.retryPullRequestAttester {a x : Stepping} {ti : Nat} (h : KeepsPast a x) :
+    KeepsPastP a (retryPullRequestAttester x ti) := by
+  show KeepsPast a (Workflow.retryPullRequestAttester x ti).2
+  by_cases hti : ti < x.s.tasks.length
+  · have hW : KeepsPast a (waitAttestation x ti) := KeepsPast.waitAttestation h
+    have hWl : ti < (waitAttestation x ti).s.tasks.length := by rw [hW.2.2.1, ← h.2.2.1]; exact hti
+    unfold Workflow.retryPullRequestAttester
+    dsimp only [Id.run, pure, bind]
+    repeat' split
+    all_goals first
+      | exact h
+      | exact KeepsPast.waitVerifying h
+      | exact KeepsPast.waitVerifying hW
+      | exact KeepsPast.returnInput h hti
+      | exact KeepsPast.returnInput hW hWl
+  · rw [retry_out (by omega)]
+    exact h
+
+/-- `passAttested`: an existing pull request's retry of its own attester before its merge's gate
+(`SettleFrame.passAttested_retry`), or the record of the pass, which keeps the task's shape, state and place, then the
+gate. -/
 theorem KeepsPast.passAttested {a x : Stepping} {ti : Nat} (h : KeepsPast a x) :
     KeepsPastP a (passAttested x ti) := by
   show KeepsPast a (Workflow.passAttested x ti).2
-  rw [SettleFrame.passAttested_eq, SettleFrame.recordThen_eq]
-  exact KeepsPast.passGate h
-    (TaskPast.congr (h.task ti) (passRecorded_shape x ti) (SettleFrame.passRecorded_state x ti)
-      (C5Reach.passRecorded_at x ti))
+  by_cases hr : (SettleFrame.passRetryAt x ti).1 = true
+  · rw [SettleFrame.passAttested_retry hr, SettleFrame.passRetryAt_taken hr]
+    exact KeepsPast.retryPullRequestAttester h
+  · rw [SettleFrame.passAttested_noRetry (Bool.of_not_eq_true hr)]
+    exact KeepsPast.passGate h
+      (TaskPast.congr (h.task ti) (passRecorded_shape x ti) (SettleFrame.passRecorded_state x ti)
+        (C5Reach.passRecorded_at x ti))
 
 /-- A move on: past the task's line, it writes the task's done state (`doneState`) there, past its last step; else
 it moves the task one place on, which is not past its line. -/
@@ -771,7 +812,7 @@ theorem KeepsPast.returnLacking {a x : Stepping} (h : KeepsPast a x) : KeepsPast
 theorem KeepsPast.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsPast a x) :
     KeepsPastP a (returnAttested x ti c) := by
   show KeepsPast a (Workflow.returnAttested x ti c).2
-  by_cases hg : (!x.s.attests || implements (x.s.tasks.getD ti default) ||
+  by_cases hg : (!x.s.attests || ownsWork (x.s.tasks.getD ti default) ||
       (attestedInputs x.s (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).length == 0) = true
   · unfold Workflow.returnAttested
     simp only [Id.run_pure, hg, ↓reduceIte]

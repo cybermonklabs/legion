@@ -445,11 +445,6 @@ theorem Lw.mergeAttested {st : Stepping} {ti : Nat} (h : Lw W st) : Lw W (mergeA
   ok_unfold [Workflow.mergeAttested]
   repeat' lw_step
 
-theorem Lw.passAttested {st : Stepping} {ti : Nat} (h : Lw W st) : Lw W (passAttested st ti).2 := by
-  show LwP W _
-  ok_unfold [Workflow.passAttested]
-  repeat' lw_step
-
 theorem Lw.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step : LineStep} (h : Lw W st) :
     Lw W (clearRejoinedRound st t place step) := by
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
@@ -483,14 +478,25 @@ theorem Lw.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : 
   ok_unfold [Workflow.enter]
   repeat' lw_step
 
+theorem Lw.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff} {ii : Nat}
+    (h : Lw W st) : Lw W (returnInput st id place why c ii) := by
+  ok_unfold [Workflow.returnInput]
+  repeat' lw_step
+
+theorem Lw.retryPullRequestAttester {st : Stepping} {ti : Nat} (h : Lw W st) :
+    Lw W (retryPullRequestAttester st ti).2 := by
+  show LwP W _
+  ok_unfold [Workflow.retryPullRequestAttester]
+  repeat' lw_step
+
+theorem Lw.passAttested {st : Stepping} {ti : Nat} (h : Lw W st) : Lw W (passAttested st ti).2 := by
+  show LwP W _
+  ok_unfold [Workflow.passAttested]
+  repeat' lw_step
+
 theorem Lw.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Lw W st) :
     Lw W (moveOn st ti c n w) := by
   ok_unfold [Workflow.moveOn]
-  repeat' lw_step
-
-theorem Lw.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
-    (h : Lw W st) : Lw W (returnInput st id place why c) := by
-  ok_unfold [Workflow.returnInput]
   repeat' lw_step
 
 theorem Lw.returnInputs {st : Stepping} {ids : List String} {base : FailedInput} {c : Handoff}
@@ -526,10 +532,14 @@ theorem Lw.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff
   ok_unfold [Workflow.applyOnMain]
   repeat' lw_step
 
-theorem Lw.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
-    {n : Notice} {w : StepRecord} (h : Lw W st) : Lw W (settleRound st ti row before at' c n w) := by
-  ok_unfold [Workflow.settleRound]
+theorem Lw.applyRound {st : Stepping} {ti : Nat} {row : Row} {before r : Round} {c : Handoff}
+    {n : Notice} {w : StepRecord} (h : Lw W st) : Lw W (applyRound st ti row before r c n w) := by
+  ok_unfold [Workflow.applyRound]
   repeat' lw_step
+
+theorem Lw.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
+    {n : Notice} {w : StepRecord} (h : Lw W st) : Lw W (settleRound st ti row before at' c n w) :=
+  Lw.applyRound h
 
 theorem Lw.settlePass {st : Stepping} (h : Lw W st) : Lw W (settlePass st) := by
   ok_unfold [Workflow.settlePass]
@@ -538,6 +548,11 @@ theorem Lw.settlePass {st : Stepping} (h : Lw W st) : Lw W (settlePass st) := by
 /-- The settle of the attestations, its pass repeated until a pass changes nothing, writes no point, as each pass. -/
 theorem Lw.settleAttestations {st : Stepping} (h : Lw W st) : Lw W (settleAttestations st) :=
   SettleRepeat.settle_inv (Lw W) (fun _ hx => Lw.settlePass hx) st h
+
+theorem Lw.settleReportedPullRequestReview {st : Stepping} {ti : Nat} (h : Lw W st) :
+    Lw W (settleReportedPullRequestReview st ti) := by
+  ok_unfold [Workflow.settleReportedPullRequestReview]
+  repeat' lw_step
 
 /-- The run end writes the open runs, the owed starts and the effects alone (`RunsEnded`). -/
 theorem Lw.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Lw W st) : Lw W (endOverRuns st p) := by
@@ -660,6 +675,7 @@ theorem pullRequestEvent_lwKept (s : State) (t : Core.Time) (p : PullRequestEven
   all_goals first
     | (refine lwKept_of ?_
        first
+         | ((with_reducible apply Lw.settleReportedPullRequestReview); exact h0)
          | ((with_reducible apply Lw.applyOnMain); exact h0)
          | ((with_reducible apply Lw.endHold); exact h0)
          | ((with_reducible apply Lw.moveOn); exact h0)
@@ -727,6 +743,9 @@ theorem backward_lwKept (s : State) (t : Core.Time) (b : Backward) : LwKept s (b
     unfold applyBackward
     dsimp only
     refine lw_ite ?_ (lw_emit ?_) <;> refine Lw.moveBack ?_ <;> split <;> first | exact lw_emit h0 | exact h0
+  · unfold tellMergeReturn
+    dsimp only
+    split <;> exact lwKept_of (lw_emit (lw_emit h0))
 
 /-- A retry's decision carries no point of a lost worker: it is no re-owe with a point and no stop. -/
 theorem retryJudge_no_point (s : State) (t : Core.Time) (r : Retry) :

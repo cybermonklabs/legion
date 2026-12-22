@@ -133,6 +133,12 @@ theorem eventKeeps_backward : EventKeeps step EventBackward := by
   | applied ti target =>
     intro hid
     exact (applyBackward_keeps h (S6Judge.backwardJudge_applied hj)).invAt hid
+  | mergeReturn ti =>
+    intro hid
+    unfold tellMergeReturn at hid ⊢
+    dsimp only at hid ⊢
+    split at hid ⊢ <;>
+      exact (ProgressEntry.emit_keeps (ProgressEntry.emit_keeps (ProgressEntry.Keeps.start h) _) _).invAt hid
 
 /-! ## The retry and the lost worker -/
 

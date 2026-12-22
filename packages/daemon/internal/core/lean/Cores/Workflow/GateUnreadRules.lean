@@ -15,7 +15,7 @@ and runs the task's step again, whose run lets the gate's read be asked. The dec
 that implements nothing is rejoined.
 
 - `gate_attester_unread_rejoins`: over every stepping whose tasks keep the rows' contract, a task in
-  `UnreadGateAttesterCase` (`Unread`, running and waiting for attestation, merging, implementing nothing, its first
+  `UnreadGateAttesterCase` (`Unread`, running and waiting for attestation, merging, owning no work, its first
   attesting place on its line) is rejoined by the settle's last pass: back at its first attesting place, running,
   waiting for the join of its next attempt, its Pass and JoinAttempt raised (`RejoinsIn`).
   `gate_attester_unread_joins`: so it runs and waits for its join, the next move M5 of the progress guarantee.
@@ -37,10 +37,10 @@ set_option linter.unusedSimpArgs false
 
 /-! ## The case and its statement -/
 
-/-- LEGION's case of 2026-12-18 08:34Z: `t` is `Unread`, runs and waits for attestation at its merge's gate, merges,
-implements nothing, and its first attesting place is on its line (the place `rejoinAttester` sends it back to). -/
+/-- An integration task is `Unread`, runs and waits for attestation at its merge's gate, and has its first
+attesting place on its line. -/
 def UnreadGateAttesterCase (s : State) (t : Task) : Prop :=
-  Unread s t ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true ∧ implements t = false ∧
+  Unread s t ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true ∧ ownsWork t = false ∧
     (stepAt t (firstAttesting t)).2 = true
 
 instance (s : State) (t : Task) : Decidable (UnreadGateAttesterCase s t) := by
@@ -49,14 +49,13 @@ instance (s : State) (t : Task) : Decidable (UnreadGateAttesterCase s t) := by
 /-- The copy's pass rejoins each task of the decided case. -/
 theorem rejoinsUnread_of_unreadGateAttesterCase {s : State} {t : Task} (h : UnreadGateAttesterCase s t) :
     rejoinsUnread s t = true := by
-  obtain ⟨hU, hr, hw, hmg, hi, -⟩ := h
+  obtain ⟨hU, hr, hw, hmg, hown, -⟩ := h
   have hu := unreadable_of_unread hU
   obtain ⟨ha, hl, -, -, -, -, hm, hv⟩ := hU
   unfold rejoinsUnread
-  simp [ha, hl, hr, hw, hmg, hi, hu, hm, hv]
+  simp [ha, hl, hr, hw, hmg, hown, hu, hm, hv]
 
-/-- **The rule.** The copy's settle rejoins each task that merges, implements nothing, waits for attestation at its
-merge's gate, and that it cannot read (2026-12-18 08:34Z). -/
+/-- The copy's settle rejoins each integration task that waits at its merge's gate and that it cannot read. -/
 theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLacking := fun st hc j hj hu =>
   (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu) hu.1.calm).1
     hu.2.2.2.2.2

@@ -11,8 +11,11 @@ request alone decides that a task's work is on main, and a linked rejection of m
 changes a task whose own pull request merged to main except to close it (22:52Z).
 
 - `RejectionRule` states the first part over any rejection function: it returns work only for a task whose own pull
-  request did not merge to main and, for a task that implements nothing, only while some input it attests is not on
-  main by its own pull request. `rejectedAttestation_rule` proves it of the copy.
+  request did not merge to main and, for a task that owns no work (`ownsWork`: no existing pull request is its work and
+  none of its steps implements, Go's `workflow/attest.go:184-186`), only while some input it attests is not on main by
+  its own pull request. `rejectedAttestation_rule` proves it of the copy. A task whose work is an existing pull request
+  owns its work as a task that implements does (INFRA-3570): its rejection returns, recording its own fail at the
+  current head (`rejection_pull_request_work`, with the integration task as its control).
 - `TellRule` states the tell over any tell function: where `rejectionTell` names a case, a told record of its kind
   stands afterwards, so the reviewer was told, now or before. `tellRejection_rule` proves it of the copy.
 
@@ -24,11 +27,11 @@ namespace Workflow.MergedRejectionRules
 
 open Workflow AttestRules
 
-/-- A rejection returns work only for a task whose own pull request did not merge to main, and, for a task that
-implements nothing, only while some input it attests is not on main by its own pull request. -/
+/-- A rejection applies only away from main. If the task attests its inputs rather than its own
+work, at least one input is not on main. -/
 def RejectionRule (rej : Stepping → Task → Row → Bool × Stepping) : Prop :=
   ∀ st t row, (rej st t row).1 = true →
-    onMain t = false ∧ (implements t = true ∨ ¬ AllOnMain st.s (attestedInputs st.s t t.«at»))
+    onMain t = false ∧ (ownsWork t = true ∨ ¬ AllOnMain st.s (attestedInputs st.s t t.«at»))
 
 /-- Where `rejectionTell` names a case, a told record of its kind stands after the tell. -/
 def TellRule (tell : Stepping → Task → Row → Nat → Stepping) : Prop :=
@@ -79,7 +82,7 @@ theorem rejectedAttestation_rule : RejectionRule rejectedAttestation := by
     refine bind_forIn_opt (c := (false, st)) (init := (none, ()))
       (Q := fun d : Bool × Stepping => d.1 = true →
         onMain t = false ∧
-          (implements t = true ∨ ¬ AllOnMain st.s (attestedInputs st.s t t.«at»))) _ _ _ (Or.inl rfl) ?_ ?_
+          (ownsWork t = true ∨ ¬ AllOnMain st.s (attestedInputs st.s t t.«at»))) _ _ _ (Or.inl rfl) ?_ ?_
     · intro id b hb
       repeat' split
       all_goals simp only [ForInStep.run]
@@ -105,6 +108,55 @@ theorem rejectedAttestation_rule : RejectionRule rejectedAttestation := by
        have hon := hall.2 _ (headD_mem_of_length hlen)
        rw [taskOf_id_of_onMain hon]
        exact (onMainFailure_iff _ _).mpr ⟨by simp, by simpa using hon⟩)
+
+namespace PrWork
+
+/-- A review step that attests, of the type review. -/
+def reviewStep : LineStep :=
+  { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "v", attests := true, type := TypeReview }
+
+/-- Task `m` at its review (place 1), passed at `h2`, its own pull request open at `h2`; its work that pull request
+where `work`, else an integration task with no needs. -/
+def task (work : Bool) : Task :=
+  { (default : Task) with
+    id := "m", line := [reviewStep], «at» := 1, state := TaskRunning, passedHead := "h2",
+    pullState := PullRequestOpen, pullHead := "h2", pullRequestWork := work }
+
+/-- A request for changes at `h2`. -/
+def decision : ReviewDecision := { (default : ReviewDecision) with state := DecisionChangesRequested, head := "h2" }
+
+/-- `m`'s reviewer row of place 1, completed at `h2` with the handoff record `rec`, holding that request. -/
+def row : Row :=
+  { (default : Row) with
+    task := "m", place := 1, role := Reviewer, claim := "v", commit := "h2", record := "rec", completed := 200,
+    decision := decision }
+
+/-- `m`'s reviewer run of place 1, entry 1. -/
+def run : Run :=
+  { (default : Run) with task := "m", place := 1, role := Reviewer, claim := "v", entry := 1, given := true }
+
+/-- The plan attests; `m` is its one task. -/
+def stepping (work : Bool) : Stepping :=
+  { s := { (default : State) with attests := true, tasks := [task work], runs := [run], rows := [row] }, effects := [],
+    «at» := 300 }
+
+end PrWork
+
+/-- A request for changes at `h2` of an existing pull request's review (INFRA-3570): its task owns its work and
+implements nothing, the rejection returns, and it records the task's own fail at `h2`, attested by the task itself at
+place 1 under the review's entry and handoff record. The control, the same task as an integration task with no needs,
+attests no input: the rejection returns and records no evidence. -/
+theorem rejection_pull_request_work :
+    ownsWork (PrWork.task true) = true ∧ implements (PrWork.task true) = false ∧
+      (rejectedAttestation (PrWork.stepping true) (PrWork.task true) PrWork.row).2.s.evidence.map
+          (fun a => (a.task, a.attester, a.position, a.entry, a.sourceHead, a.readHead, a.verdict, a.report)) =
+        [("m", "m", 1, 1, "h2", "h2", VerdictFail, "rec")] ∧
+      (rejectedAttestation (PrWork.stepping false) (PrWork.task false) PrWork.row).1 = true ∧
+      (rejectedAttestation (PrWork.stepping false) (PrWork.task false) PrWork.row).2.s.evidence = [] ∧
+      onMain (PrWork.task true) = false := by
+  have h : (rejectedAttestation (PrWork.stepping true) (PrWork.task true) PrWork.row).1 = true := by decide +kernel
+  exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    (rejectedAttestation_rule _ _ _ h).1⟩
 
 theorem told_emit (X : Stepping) (f : Effect) : (emit X f).2.s.told = X.s.told := by rw [emit_eq]
 
@@ -133,5 +185,9 @@ theorem tellRejection_rule : TellRule tellRejection := by
 #guard_msgs in #print axioms rejectedAttestation_rule
 /-- info: 'Workflow.MergedRejectionRules.tellRejection_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms tellRejection_rule
+/--
+info: 'Workflow.MergedRejectionRules.rejection_pull_request_work' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms rejection_pull_request_work
 
 end Workflow.MergedRejectionRules

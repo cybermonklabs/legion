@@ -1511,7 +1511,8 @@ macro "start_pass" : tactic => `(tactic| (
         exact hXw _ _ x hx))
 
 theorem Ok.tellPullRequestAtAnotherHead {s : State} {e : Event} {A : List Applied} {st : Stepping} {t : Task}
-    {row : Row} {pr : PullRequest} (h : Ok s e A st) : Ok s e A (tellPullRequestAtAnotherHead st t row pr) := by
+    {row : Row} {pr : PullRequest} {unread : Bool} (h : Ok s e A st) :
+    Ok s e A (tellPullRequestAtAnotherHead st t row pr unread) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' ok_step
 
@@ -1601,13 +1602,20 @@ theorem Ok.rejectedAttestation {st : Stepping} {t : Task} {row : Row} (h : Ok s 
   ok_unfold [Workflow.rejectedAttestation]
   repeat' ok_step
 
+theorem Ok.finishRead {st : Stepping} {s' : State} {t : Task} (h : Ok s e A st) :
+    Ok s e A (Workflow.finishRead st s' t) := by
+  unfold Workflow.finishRead
+  split
+  · exact h
+  · exact Ok.queueAttestationRead h
+
 theorem Ok.finishPass {st : Stepping} (h : Ok s e A st) : Ok s e A (finishPass st) := by
   ok_unfold [Workflow.finishPass]
   repeat' ok_step
   all_goals first
-    | exact (Ok.queueAttestationRead (by assumption)).lines
+    | exact (Ok.finishRead (by assumption)).lines
     | exact C5Frames.linked_of_fields
-        (C5Frames.linked_getD (Ok.queueAttestationRead (by assumption)).lines _) rfl rfl
+        (C5Frames.linked_getD (Ok.finishRead (by assumption)).lines _) rfl rfl
 
 theorem Ok.finishRounds {st : Stepping} : ∀ {n : Nat}, Ok s e A st → Ok s e A (finishRounds n st)
   | 0, h => h
@@ -1818,28 +1826,35 @@ theorem gate_entered {st : Stepping} {ti : Nat} {x : Task}
   rw [key.1, key.2]
   exact hev
 
-set_option maxHeartbeats 1000000 in
-theorem Ok.passAttested {st : Stepping} {ti : Nat} (h : Ok s e A st)
-    (hev : MergeEntered s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1)) :
-    Ok s e A (passAttested st ti).2 := by
-  have hM : ∀ (X : Task) (j : Nat), X.id = (st.s.tasks.getD ti default).id →
-      X.line = (st.s.tasks.getD ti default).line → X.pullState = (st.s.tasks.getD ti default).pullState →
-      X.pullMergedIntoIssueBase = (st.s.tasks.getD ti default).pullMergedIntoIssueBase →
-      Ok s e A (Workflow.mergeAttested { st with s.tasks := putTask st.s.tasks ti X } j).2 := fun X j hid hl hps hpm =>
-    Ok.mergeAttested (ok_update h (C5Frames.lines_putTask h.lines
-      (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) hid hl hps hpm)))
-  show OkP s e A _
-  ok_unfold [Workflow.passAttested]
-  repeat' ok_step
-  all_goals first
-    | (refine gate_entered hev ?_ ?_ <;>
-        (first | rfl | (dsimp only; done) | (dsimp only; (repeat' split) <;> first | rfl | simp_all) | ((repeat' split) <;> first | rfl | simp_all)))
-    | (refine (hM _ _ ?_ ?_ ?_ ?_).lines <;>
-        (first | rfl | (dsimp only; done) | (dsimp only; (repeat' split) <;> first | rfl | simp_all) | ((repeat' split) <;> first | rfl | simp_all)))
-    | exact C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl
-    | (refine C5Frames.linked_of_fields (C5Frames.linked_getD ?_ _) rfl rfl
-       refine (hM _ _ ?_ ?_ ?_ ?_).lines <;>
-        (first | rfl | (dsimp only; done) | (dsimp only; (repeat' split) <;> first | rfl | simp_all) | ((repeat' split) <;> first | rfl | simp_all)))
+theorem Ok.passAttested_noRetry {st : Stepping} {ti : Nat} (h : Ok s e A st)
+    (hev : MergeEntered s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1))
+    (hr : (SettleFrame.passRetryAt st ti).1 = false) : Ok s e A (passAttested st ti).2 := by
+  let t := (SettleFrame.passRecorded st ti).1
+  have ht : t.id = (st.s.tasks.getD ti default).id ∧ t.«at» = (st.s.tasks.getD ti default).«at» ∧
+      t.line = (st.s.tasks.getD ti default).line ∧ t.pullState = (st.s.tasks.getD ti default).pullState ∧
+      t.pullMergedIntoIssueBase = (st.s.tasks.getD ti default).pullMergedIntoIssueBase ∧
+      t.pullRequestWork = (st.s.tasks.getD ti default).pullRequestWork ∧
+      t.pullHead = (st.s.tasks.getD ti default).pullHead := by
+    unfold t SettleFrame.passRecorded
+    dsimp only
+    split
+    · split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  have ht' := C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti)
+    ht.1 ht.2.2.1 ht.2.2.2.1 ht.2.2.2.2.1 ht.2.2.2.2.2.1 ht.2.2.2.2.2.2
+  have hM : Ok s e A (Workflow.mergeAttested { st with s.tasks := putTask st.s.tasks ti t } ti).2 :=
+    Ok.mergeAttested (ok_update h (C5Frames.lines_putTask h.lines ht'))
+  rw [SettleFrame.passAttested_noRetry hr, SettleFrame.passGate_eq]
+  split
+  · split
+    · exact Ok.waitAttestation hM (gate_entered hev ht.1 ht.2.1)
+    · split
+      · exact ok_update hM (C5Frames.lines_putTask hM.lines
+          (C5Frames.linked_of_fields (C5Frames.linked_getD hM.lines ti) rfl rfl))
+      · exact hM
+  · split
+    · exact ok_update h (C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields ht' rfl rfl))
+    · exact h
 
 theorem mem_put {α : Type} [Inhabited α] {l : List α} {v x : α} {cmp : α → α → Ordering}
     (h : x ∈ put l v cmp) : x ∈ l ∨ x = v := by
@@ -2175,7 +2190,7 @@ theorem Ok.waitVerifying {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e A
 /-- The settle pass's rejoin of a task that implements nothing, at an event that runs that pass with attestation on
 (`hev`, `ha`, `hl`): its join answers for the task's withdrawn owed work. -/
 theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st)
-    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) (ha : s.attests = true)
+    (hev : C5Frames.RunsAttestationSettle s e) (ha : s.attests = true)
     (hl : s.lingers = false) : Ok s e A (rejoinAttester st ti c) := by
   unfold Workflow.rejoinAttester
   simp only [Id.run_pure, Id.run_bind, id_pure, id_run, clearRejoinedRound_eq]
@@ -2184,21 +2199,23 @@ theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st
   · rename_i hg
     split
     · exact Ok.waitVerifying h
-    have hg' : implements (st.s.tasks.getD ti default) = false ∧
+    have hg' : ownsWork (st.s.tasks.getD ti default) = false ∧
         (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true := by
       revert hg
-      cases implements (st.s.tasks.getD ti default) <;>
+      cases ownsWork (st.s.tasks.getD ti default) <;>
         cases (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 <;> simp
     have hj : C5Frames.JoinedByEvent s e (st.s.tasks.getD ti default).id := by
       refine ⟨hev, ha, hl, ?_⟩
-      rcases C5Frames.linked_getD h.lines ti with ⟨hnil, -⟩ | ⟨original, ho, hid, hline, -, -⟩
+      rcases C5Frames.linked_getD h.lines ti with ⟨hnil, -⟩ | ⟨original, ho, hid, hline, -, -, hp, -⟩
       · exfalso
         have h2 := hg'.2
         generalize st.s.tasks.getD ti default = T at hnil h2
         unfold stepAt firstAttesting at h2
         simp [hnil] at h2
       · refine ⟨original, ho, hid, ?_, ?_⟩
-        · unfold implements; rw [hline]; exact hg'.1
+        · unfold ownsWork implements
+          rw [hp, hline]
+          exact hg'.1
         · unfold stepAt firstAttesting; rw [hline]; exact hg'.2
     refine ok_of_block (m := fun o => o.task == (st.s.tasks.getD ti default).id) (by_ := Core.EntrySuperseded)
       (tail := [?j]) h ?hi ?ho ?ha ?heff ?howed ?hp ?hk ?hw ?hlines
@@ -2492,35 +2509,6 @@ theorem index_lt {l : List Task} {i : Nat} {id : String} (hti : taskIndex l id =
   have := (C5Frames.taskIndex_found (l := l) (id := id) (by rw [hti])).1
   rwa [hti] at this
 
-theorem Ok.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ok s e A st)
-    (hmv : MovesOn s e st ti) : Ok s e A (moveOn st ti c n w) := by
-  have hev : MergeEntered s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1) :=
-    fun hd => (hmv hd).2
-  have hF := (SettleFrame.passAttested_frame st ti).1
-  ok_unfold [Workflow.moveOn]
-  repeat' ok_step2
-  all_goals first
-    | exact hev
-    | exact (Ok.passAttested h hev).lines
-    | exact C5Frames.linked_of_fields (C5Frames.linked_getD (Ok.passAttested h hev).lines _) rfl rfl
-    | (unfold MergeEntered
-       intro hd
-       obtain ⟨hti, hE⟩ := hmv hd
-       dsimp only
-       rw [SettleFrame.getD_id hF.1.2.2.1, C5Reach.passAttested_at st ti (index_lt hti)]
-       exact hE)
-    | (refine ⟨_, int64_add_one_ne _, ?_⟩
-       obtain ⟨hti, hE⟩ := hmv (by assumption)
-       try dsimp only
-       rw [SettleFrame.getD_id hF.1.2.2.1, C5Reach.passAttested_at st ti (index_lt hti)]
-       exact hE)
-    | (unfold StandsIn
-       intro hd
-       obtain ⟨hti, -⟩ := hmv hd
-       try dsimp only
-       try simp only [C5Reach.mootOwed_tasks]
-       exact ⟨ti, stands_put (index_kept hF.1.2.2.1 hti) rfl⟩)
-
 /-- The task at the index an id finds is found by its own id, at that index. -/
 theorem taskIndex_self {l : List Task} {id : String} (hl : (taskIndex l id).1 < l.length) :
     taskIndex l (l.getD (taskIndex l id).1 default).id = ((taskIndex l id).1, true) := by
@@ -2574,6 +2562,161 @@ theorem Ok.markAgentWait {q : Stepping} {from_ : Nat} {id : String} {why : Faile
     · exact Ok.setAgentWaitFailure hb
     · exact hb
   · exact hb
+
+theorem Ok.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
+    {ti : Nat} (h : Ok s e A st)
+    (hpos : C5Frames.DistinctTasks s → taskIndex st.s.tasks (st.s.tasks.getD ti default).id = (ti, true))
+    (hent : MergeEntered s e (st.s.tasks.getD ti default).id place) :
+    Ok s e A (returnInput st id place why c ti) := by
+  rw [SettleFrame.returnInputAt_eq]
+  dsimp only
+  repeat' ok_step2
+  all_goals first
+    | exact hent
+    | exact fun hn hd => ⟨place, hn, hent hd⟩
+    | exact ⟨place, by assumption, hent (by assumption)⟩
+    | (unfold StandsIn
+       intro hd
+       try dsimp only
+       try simp only [C5Reach.leftFrom_tasks]
+       exact ⟨ti, stands_put' (hpos hd) rfl⟩)
+    | exact h.lines
+    | exact C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl
+
+theorem Ok.retryPullRequestAttester {st : Stepping} {ti : Nat} (h : Ok s e A st)
+    (hpos : C5Frames.DistinctTasks s → taskIndex st.s.tasks (st.s.tasks.getD ti default).id = (ti, true))
+    (hn : (st.s.tasks.getD ti default).state ≠ TaskPassed →
+      MergeEntered s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1))
+    (hr : ownAttesterRetryPlace st.s (st.s.tasks.getD ti default) ≠ 0 →
+      MergeEntered s e (st.s.tasks.getD ti default).id (ownAttesterRetryPlace st.s (st.s.tasks.getD ti default))) :
+    Ok s e A (retryPullRequestAttester st ti).2 := by
+  have hw := fun hp => Ok.waitAttestation h (hn hp)
+  have hwidx : ∀ hd : C5Frames.DistinctTasks s,
+      (Workflow.waitAttestation st ti).s.tasks.map (·.id) = st.s.tasks.map (·.id) := fun hd =>
+    (waitAttestation_shape st ti (index_lt (hpos hd))).2.2.2.1
+  have hwt : C5Frames.DistinctTasks s →
+      taskIndex (Workflow.waitAttestation st ti).s.tasks ((Workflow.waitAttestation st ti).s.tasks.getD ti default).id = (ti, true) :=
+    fun hd => index_kept (hwidx hd) (hpos hd)
+  have hwr : ownAttesterRetryPlace st.s (st.s.tasks.getD ti default) ≠ 0 →
+      MergeEntered s e ((Workflow.waitAttestation st ti).s.tasks.getD ti default).id
+        (ownAttesterRetryPlace st.s (st.s.tasks.getD ti default)) := by
+    intro hp hd
+    rw [SettleFrame.getD_id (hwidx hd)]
+    exact hr hp hd
+  rw [SettleFrame.retryPullRequestAttester_eq]
+  dsimp only
+  split
+  · exact h
+  · rename_i hplace
+    have hne : ownAttesterRetryPlace st.s (st.s.tasks.getD ti default) ≠ 0 := by
+      simpa only [beq_iff_eq] using hplace
+    by_cases hp : ((st.s.tasks.getD ti default).state == TaskPassed) = true
+    · have hb : SettleFrame.ownRetryBase st ti = st := by
+        unfold SettleFrame.ownRetryBase
+        exact if_pos hp
+      unfold SettleFrame.ownRetryForward
+      rw [hb]
+      split
+      · exact Ok.readForward h
+      · split
+        · exact Ok.waitVerifying h
+        · exact Ok.returnInput h hpos (hr hne)
+    · have hnp : (st.s.tasks.getD ti default).state ≠ TaskPassed := by
+        simpa only [beq_iff_eq] using hp
+      have hb : SettleFrame.ownRetryBase st ti = Workflow.waitAttestation st ti := by
+        unfold SettleFrame.ownRetryBase
+        exact if_neg hp
+      unfold SettleFrame.ownRetryForward
+      rw [hb]
+      split
+      · exact Ok.readForward (hw hnp)
+      · split
+        · exact Ok.waitVerifying (hw hnp)
+        · exact Ok.returnInput (hw hnp) hwt (hwr hne)
+
+theorem retry_entered {st : Stepping} {ti : Nat} (h : Ok s e A st)
+    (hev : C5Frames.RunsAttestationSettle s e) (ha : st.s.attests = true)
+    (hpr : (st.s.tasks.getD ti default).pullRequestWork = true)
+    (hp : ownAttesterRetryPlace st.s (st.s.tasks.getD ti default) ≠ 0) :
+    C5Frames.EnteredByEvent s e (st.s.tasks.getD ti default).id (ownAttesterRetryPlace st.s (st.s.tasks.getD ti default)) := by
+  refine C5Frames.entered_existing (Or.inl ⟨hev, ?_⟩)
+  refine ⟨h.settings.1.symm.trans ha, hp, ?_⟩
+  rcases C5Frames.linked_getD h.lines ti with ⟨hnil, -⟩ | ⟨original, ho, hid, hline, hs, hb, hwork, hh⟩
+  · have hz : firstMissingOwnAttestation st.s (st.s.tasks.getD ti default) = 0 := by
+      unfold firstMissingOwnAttestation
+      rw [hnil]
+      rfl
+    exact (hp (by unfold ownAttesterRetryPlace; split <;> first | rfl | exact hz)).elim
+  · refine ⟨original, ho, hid, hwork.trans hpr, st.s.evidence, (st.s.tasks.getD ti default).passedHead,
+      (st.s.tasks.getD ti default).passedHeadOnMain, ?_⟩
+    simp only [ownAttesterRetryPlace, onMain, onMainByOwnPullRequest, hs, hb, hh, hline, hid,
+      firstMissingOwnAttestation, isStepPlace, stepAt, attestationCurrent, beq_self_eq_true, Bool.true_or]
+
+theorem Ok.passAttested {st : Stepping} {ti : Nat} (h : Ok s e A st) (hmv : MovesOn s e st ti)
+    (he : C5Frames.DistinctTasks s → (st.s.tasks.getD ti default).pullRequestWork = true →
+      C5Frames.RunsAttestationSettle s e) : Ok s e A (passAttested st ti).2 := by
+  have hn : MergeEntered s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1) :=
+    fun hd => (hmv hd).2
+  by_cases hr : (SettleFrame.passRetryAt st ti).1 = true
+  · rw [SettleFrame.passAttested_retry hr, SettleFrame.passRetryAt_taken hr]
+    have hg : st.s.attests = true ∧ (st.s.tasks.getD ti default).pullRequestWork = true := by
+      unfold SettleFrame.passRetryAt SettleFrame.passRetry at hr
+      split at hr
+      · rename_i hgate
+        split at hr
+        · rename_i hpr
+          simp only [Bool.and_eq_true] at hgate
+          exact ⟨hgate.1.1.1,
+            (SettleFrame.passRecorded_pullRequestWork st ti).symm.trans hpr⟩
+        · cases hr
+      · cases hr
+    exact Ok.retryPullRequestAttester h (fun hd => (hmv hd).1) (fun _ => hn)
+      (fun hp hd => retry_entered h (he hd hg.2) hg.1 hg.2 hp)
+  · exact Ok.passAttested_noRetry h hn (Bool.of_not_eq_true hr)
+
+theorem Ok.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ok s e A st)
+    (hmv : MovesOn s e st ti)
+    (he : C5Frames.DistinctTasks s → (st.s.tasks.getD ti default).pullRequestWork = true →
+      C5Frames.RunsAttestationSettle s e) : Ok s e A (moveOn st ti c n w) := by
+  have hev : MergeEntered s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1) :=
+    fun hd => (hmv hd).2
+  have hpass := Ok.passAttested h hmv he
+  by_cases hheld : (Workflow.passAttested st ti).1 = true
+  · simp only [Workflow.moveOn, ↓pairMatch, Id.run_bind, Id.run_pure, hheld, ↓reduceIte]
+    split
+    · exact ok_emit' hpass rfl
+    · exact hpass
+  have hnot := Bool.of_not_eq_true hheld
+  have hF (hp : (Workflow.passAttested st ti).1 = false) :=
+    (SettleFrame.passAttested_frame st ti (SettleFrame.passRetryAt_false_of_pass hp)).1
+  ok_unfold [Workflow.moveOn, hnot, Bool.false_eq_true, ↓reduceIte]
+  repeat' (first | exact hpass | ok_step2)
+  all_goals first
+    | exact hev
+    | exact hpass.lines
+    | exact C5Frames.linked_of_fields (C5Frames.linked_getD hpass.lines _) rfl rfl
+    | (unfold MergeEntered
+       intro hd
+       obtain ⟨hti, hE⟩ := hmv hd
+       dsimp only
+       have hp : (Workflow.passAttested st ti).1 = false := hnot
+       rw [SettleFrame.getD_id (hF hp).1.2.2.1, C5Reach.passAttested_at st ti (index_lt hti)
+         (SettleFrame.passRetryAt_false_of_pass hp)]
+       exact hE)
+    | (refine ⟨_, int64_add_one_ne _, ?_⟩
+       obtain ⟨hti, hE⟩ := hmv (by assumption)
+       try dsimp only
+       have hp : (Workflow.passAttested st ti).1 = false := hnot
+       rw [SettleFrame.getD_id (hF hp).1.2.2.1, C5Reach.passAttested_at st ti (index_lt hti)
+         (SettleFrame.passRetryAt_false_of_pass hp)]
+       exact hE)
+    | (unfold StandsIn
+       intro hd
+       obtain ⟨hti, -⟩ := hmv hd
+       try dsimp only
+       try simp only [C5Reach.mootOwed_tasks]
+       have hp : (Workflow.passAttested st ti).1 = false := hnot
+       exact ⟨ti, stands_put (index_kept (hF hp).1.2.2.1 hti) rfl⟩)
 
 /-- One failed input's return, its guard known: the input enters at its last implementation. -/
 theorem Ok.returnInputStep {p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
@@ -2669,7 +2812,7 @@ theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventS
         exact hcond.2
       exact Ok.returnMoved hp h0 fun _ => ⟨Or.inr he, hat⟩
     · split
-      · exact Ok.rejoinAttester hp (Or.inr he) hat hal
+      · exact Ok.rejoinAttester hp (Or.inr (Or.inl he)) hat hal
       · split
         · exact Ok.readForward hp
         · exact hp
@@ -2678,7 +2821,7 @@ theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A
     (hin : InputsReturn s e st)
     (hent : MergeEntered s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1)) :
     Ok s e A (returnAttested st ti c).2 := by
-  by_cases hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
+  by_cases hg : (!st.s.attests || ownsWork (st.s.tasks.getD ti default) ||
       (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = true
   · unfold Workflow.returnAttested
     simp only [Id.run_bind, Id.run_pure, hg, ↓reduceIte]
@@ -2709,7 +2852,8 @@ theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A
 /-- The task at `ti` of `st` returns, by the event, to the place a fail returns it to (`returnPlace`); the event
 would also move it on from its place (where an attester's failed inputs return, it waits there for its attestation). -/
 def ReturnsTo (s : State) (e : Event) (st : Stepping) (ti : Nat) (rt : Int64) : Prop :=
-  C5Frames.DistinctTasks s → (e.kind = EventReport ∧ Taken s e.report ∧ st.s.attests = s.attests) ∧
+  C5Frames.DistinctTasks s → ((e.kind = EventReport ∧ Taken s e.report ∧ st.s.attests = s.attests) ∨
+    (C5Frames.ReportedOwnReview s e ∧ ownsWork (st.s.tasks.getD ti default) = true)) ∧
     taskIndex st.s.tasks (st.s.tasks.getD ti default).id = (ti, true) ∧
     C5Frames.EnteredByEvent s e (st.s.tasks.getD ti default).id (returnPlace (st.s.tasks.getD ti default) rt) ∧
     C5Frames.EnteredByEvent s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1)
@@ -2728,17 +2872,21 @@ theorem returnAttested_false {st : Stepping} {ti : Nat} {c : Handoff}
 theorem Ok.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : Ok s e A st) (hrt : ReturnsTo s e st ti rt) :
     Ok s e A (returnWork st ti rt c reason n w) := by
-  have hin : InputsReturn s e st := fun hd => (hrt hd).1
   have hent : MergeEntered s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1) :=
     fun hd => (hrt hd).2.2.2
+  have hmove : MovesOn s e st ti := fun hd => ⟨(hrt hd).2.1, (hrt hd).2.2.2⟩
+  have hforward : Ok s e A (Workflow.moveOn st ti c n { w with result := ResultFailed }) :=
+    Ok.moveOn h hmove fun hd _ =>
+      ((hrt hd).1).elim (fun hp => Or.inl ⟨hp.1, hp.2.1⟩) (fun hp => Or.inr (Or.inr hp.1))
   have hq := @returnAttested_false st ti c
   cases hra : (Workflow.returnAttested st ti c).1
   · have hq' := hq hra
     ok_unfold [Workflow.returnWork]
     try simp only [hra, hq', Bool.false_eq_true, ↓reduceIte]
-    repeat' ok_step2
+    repeat' (first | exact hforward | ok_step2)
     all_goals first
       | exact h.lines
+      | exact hmove
       | exact C5Frames.linked_of_fields (C5Frames.linked_getD h.lines _) rfl rfl
       | (unfold MergeEntered
          intro hd
@@ -2753,13 +2901,20 @@ theorem Ok.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
          try simp only [C5Reach.leftFrom_tasks]
          exact ⟨ti, stands_put' hti rfl⟩)
       | (exfalso; simp_all)
-  · ok_unfold [Workflow.returnWork]
+  · have hin : InputsReturn s e st := fun hd =>
+      ((hrt hd).1).elim id fun hp => by
+        have hf := (returnAttested_answers st ti c).1 (Or.inr (Or.inl hp.2))
+        rw [hf] at hra
+        cases hra
+    ok_unfold [Workflow.returnWork]
     try simp only [hra, ↓reduceIte, eq_self_iff_true, ite_true]
-    repeat' ok_step2
+    repeat' (first | exact hforward | ok_step2)
     all_goals first
       | exact (Ok.returnAttested h hin hent).lines
       | exact hin
       | exact hent
+      | exact (fun hd _ => ((hrt hd).1).elim (fun hp => Or.inl ⟨hp.1, hp.2.1⟩)
+          (fun hp => Or.inr (Or.inr hp.1)))
 
 /-- The task at `ti` of `st` settles its review round by the event: it moves on, or returns where it
 returns to by default. -/
@@ -2769,12 +2924,20 @@ def SettlesAt (s : State) (e : Event) (st : Stepping) (ti : Nat) : Prop :=
     C5Frames.EnteredByEvent s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1) ∧
     C5Frames.EnteredByEvent s e (st.s.tasks.getD ti default).id (returnPlace (st.s.tasks.getD ti default) 0)
 
+theorem Ok.applyRound {st : Stepping} {ti : Nat} {row : Row} {before r : Round} {c : Handoff}
+    {n : Notice} {w : StepRecord} (h : Ok s e A st)
+    (hret : Ok s e A (Workflow.returnWork (Workflow.rejectedAttestation st (st.s.tasks.getD ti default) row).2
+      ti 0 c r.body n w))
+    (hmove : Ok s e A (Workflow.moveOn (Workflow.approveAttestation st (st.s.tasks.getD ti default) row).2 ti c n w)) :
+    Ok s e A (applyRound st ti row before r c n w) := by
+  ok_unfold [Workflow.applyRound]
+  repeat' (first | exact hret | exact hmove | ok_step2)
+
 theorem Ok.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
     {n : Notice} {w : StepRecord} (h : Ok s e A st) (hset : SettlesAt s e st ti) :
     Ok s e A (settleRound st ti row before at' c n w) := by
   have hrej := (rejectedAttestation_shape st (st.s.tasks.getD ti default) row).1
   have happ := (approveAttestation_shape st (st.s.tasks.getD ti default) row).1
-  ok_unfold [Workflow.settleRound]
   have htk : (Workflow.rejectedAttestation st (st.s.tasks.getD ti default) row).2.s.tasks = st.s.tasks := by
     rw [hrej.2]
   have hret : ReturnsTo s e (Workflow.rejectedAttestation st (st.s.tasks.getD ti default) row).2 ti 0 := by
@@ -2783,15 +2946,14 @@ theorem Ok.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {
     have hat : (Workflow.rejectedAttestation st (st.s.tasks.getD ti default) row).2.s.attests = st.s.attests := by
       rw [hrej.2]
     rw [htk]
-    exact ⟨⟨hr.1, hr.2.1, hat.trans hr.2.2⟩, hti, hrt, hmo⟩
-  repeat' ok_step2
-  all_goals first
-    | exact hret
-    | (unfold MovesOn
-       intro hd
-       obtain ⟨-, hti, hmo, -⟩ := hset hd
-       rw [happ.2]
-       exact ⟨hti, hmo⟩)
+    exact ⟨Or.inl ⟨hr.1, hr.2.1, hat.trans hr.2.2⟩, hti, hrt, hmo⟩
+  have hmove : MovesOn s e (Workflow.approveAttestation st (st.s.tasks.getD ti default) row).2 ti := by
+    intro hd
+    obtain ⟨-, hti, hmo, -⟩ := hset hd
+    rw [happ.2]
+    exact ⟨hti, hmo⟩
+  exact Ok.applyRound h (Ok.returnWork (Ok.rejectedAttestation h) hret)
+    (Ok.moveOn (Ok.approveAttestation h) hmove fun hd _ => Or.inl ⟨(hset hd).1.1, (hset hd).1.2.1⟩)
 
 /-- Each task the settle can move on is, by the event, to enter the place after its own: the tasks that
 run and wait for their attestation, on a plan that attests and does not linger. -/
@@ -2800,9 +2962,29 @@ def SettleOK (s : State) (e : Event) (st : Stepping) : Prop :=
     (st.s.attests = true → st.s.lingers = false → ∀ T ∈ st.s.tasks, T.state = TaskRunning →
       T.wait = WaitAttestation → C5Frames.EnteredByEvent s e T.id (T.«at» + 1))
 
+private def CheckedPending (snapshot : List Task) (n : Nat) (x : Stepping) : Prop :=
+  ∀ j, n ≤ j → (snapshot.getD j default).state ≠ TaskDone → (x.s.tasks.getD j default).state = TaskDone →
+    (x.s.tasks.getD j default).pullRequestWork = true →
+    ownAttesterRetryPlace x.s (x.s.tasks.getD j default) = 0
+
+private theorem CheckedPending.skip {snapshot : List Task} {n : Nat} {x : Stepping}
+    (h : CheckedPending snapshot n x) : CheckedPending snapshot (n + 1) x :=
+  fun j hj => h j (by omega)
+
+private theorem CheckedPending.advance {snapshot : List Task} {n : Nat} {x y : Stepping}
+    (h : CheckedPending snapshot n x) (hf : SettleFrame.Frame n x y) (hc : C5Reach.OwnCheckedOther n x y) :
+    CheckedPending snapshot (n + 1) y := by
+  intro j hj hbefore hafter hpr
+  have hn : j ≠ n := by omega
+  by_cases hd : (x.s.tasks.getD j default).state = TaskDone
+  · have htask := (hf.2 j hn).of_ne (by rw [hd]; decide)
+    rw [(hf.2 j hn).retryPlace hc.1.1]
+    exact h j (by omega) hbefore hd (by rw [← htask]; exact hpr)
+  · exact hc.2 j hn hd hafter hpr
+
 set_option maxHeartbeats 1000000 in
 theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
-    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) :
+    (hev : C5Frames.RunsAttestationSettle s e) :
     Ok s e A (settlePass st) := by
   unfold Workflow.settlePass
   dsimp only [Id.run, pure, bind]
@@ -2821,11 +3003,12 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
     · exact Or.inl h
     · exact Or.inr (Or.inl ⟨hp, h⟩)
   refine (SettleFrame.forIn_pos (P := fun n x => Ok s e A x ∧ (C5Frames.DistinctTasks s →
-    SettleFrame.Inv st (Workflow.finishAttested st).s.tasks n x)) _ _ _ ⟨Ok.finishAttested h, fun _ => h0⟩ ?_).1
+    SettleFrame.Inv st (Workflow.finishAttested st).s.tasks n x ∧ CheckedPending (Workflow.finishAttested st).s.tasks n x))
+    _ _ _ ⟨Ok.finishAttested h, fun _ => ⟨h0, fun _ _ hne hd _ => (hne hd).elim⟩⟩ ?_).1
   intro n hn x ⟨hx, hxi⟩
   by_cases hd : C5Frames.DistinctTasks s
   · obtain ⟨hN, hwait⟩ := hset hd
-    have hxi' := hxi hd
+    obtain ⟨hxi', hchecked⟩ := hxi hd
     have hids : (Workflow.finishAttested st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := hW.1.2.2.1
     have hxl : n < x.s.tasks.length := by
       rw [SettleFrame.length_of_ids hxi'.1.2.2.1, ← SettleFrame.length_of_ids hids]; exact hn
@@ -2837,42 +3020,84 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
     try dsimp only
     rw [hti]
     try dsimp only
-    split
-    · exact ⟨_, rfl, Ok.rejoinAttester hx hev hsa hsl,
-        fun _ => SettleFrame.rejoin_step hxi' (fun _ _ _ _ => hW.2 n)⟩
-    split
-    · exact ⟨_, rfl, hx, fun _ => hxi'.skip⟩
-    rename_i hB
-    obtain ⟨hr, hw⟩ := SettleFrame.guard_bools hB
-    have hS := hW.2
-    have hT : (Workflow.finishAttested st).s.tasks.getD n default = st.s.tasks.getD n default := by
-      rcases hS n with h0 | ⟨-, h0⟩
-      · exact h0
-      · rw [h0] at hw; simp [WaitAttestation] at hw
-    have hxn : x.s.tasks.getD n default = (Workflow.finishAttested st).s.tasks.getD n default :=
-      (hxi'.2 n (Nat.le_refl n)).of_ne (by rw [hr]; exact SettleFrame.running_ne_passed)
-    have hmv : MovesOn s e x n := by
-      intro _
-      rw [hxn]
-      refine ⟨by rw [← hxn]; exact SettleFrame.taskIndex_nodup hxN hxl, ?_⟩
-      rw [hT] at hr hw ⊢
-      exact hwait hg'.1 hg'.2 _ (by simp [List.getD_eq_getElem?_getD, hstl]) hr hw
+    let S := (Workflow.finishAttested st).s.tasks
+    have haX : x.s.attests = true := hx.settings.1.trans hsa
+    have hRetry (hpr : (S.getD n default).pullRequestWork = true) (hp : (S.getD n default).state = TaskPassed) :
+        Ok s e A (Workflow.retryPullRequestAttester x n).2 ∧
+        SettleFrame.Inv st S (n + 1) (Workflow.retryPullRequestAttester x n).2 ∧
+        CheckedPending S (n + 1) (Workflow.retryPullRequestAttester x n).2 := by
+      have hrF := SettleFrame.frame_retryPullRequestAttester x n hxl hxN
+      obtain ⟨hrctx, hrother⟩ := C5Reach.retryContext_retry_other x n hxl hxN
+      refine ⟨?_, SettleFrame.retry_step hxi' hW.2 hxl hxN hpr hp,
+        hchecked.advance hrF (C5Reach.OwnCheckedOther.ofEq hrctx hrother)⟩
+      by_cases hz : ownAttesterRetryPlace x.s (x.s.tasks.getD n default) = 0
+      · rw [SettleFrame.retryPullRequestAttester_eq]
+        simp only [hz, beq_self_eq_true, ↓reduceIte]
+        exact hx
+      · have hh : x.s.tasks.getD n default = S.getD n default := by
+          rcases hxi'.2 n (Nat.le_refl n) with he | ⟨-, he⟩
+          · exact he
+          · have hDone : (x.s.tasks.getD n default).state = TaskDone := by rw [he]
+            have hFlag : (x.s.tasks.getD n default).pullRequestWork = true := by rw [he]; exact hpr
+            exact (hz (hchecked n (Nat.le_refl n) (by rw [hp]; decide) hDone hFlag)).elim
+        have hFlag : (x.s.tasks.getD n default).pullRequestWork = true := by rw [hh]; exact hpr
+        exact Ok.retryPullRequestAttester hx (fun _ => SettleFrame.taskIndex_nodup hxN hxl)
+          (fun hn => (hn (by rw [hh]; exact hp)).elim)
+          (fun hnonzero _ => retry_entered hx hev haX hFlag hnonzero)
+    have hJoin (carried : Bool) :
+        Ok s e A (Workflow.rejoinAttester x n carried) ∧
+        SettleFrame.Inv st S (n + 1) (Workflow.rejoinAttester x n carried) ∧
+        CheckedPending S (n + 1) (Workflow.rejoinAttester x n carried) := by
+      obtain ⟨hF, -⟩ := SettleFrame.rejoin_frame x n carried
+      obtain ⟨hctx, ht⟩ := C5Reach.retryContext_rejoin_other x n carried
+      exact ⟨Ok.rejoinAttester hx hev hsa hsl, SettleFrame.rejoin_step hxi' hW.2,
+        hchecked.advance hF (C5Reach.OwnCheckedOther.ofEq hctx ht)⟩
+    have hMove (c : Handoff) (ended : Notice) (w : StepRecord)
+        (hwt : w.task = (S.getD n default).id)
+        (hr : (S.getD n default).state = TaskRunning) (hw : (S.getD n default).wait = WaitAttestation) :
+        Ok s e A (Workflow.moveOn x n c ended w) ∧
+        SettleFrame.Inv st S (n + 1) (Workflow.moveOn x n c ended w) ∧
+        CheckedPending S (n + 1) (Workflow.moveOn x n c ended w) := by
+      have hT : S.getD n default = st.s.tasks.getD n default := by
+        rcases hW.2 n with h0 | ⟨-, h0⟩
+        · exact h0
+        · rw [show S.getD n default = _ from h0] at hw
+          exact (by simp [WaitAttestation] at hw)
+      have hxn : x.s.tasks.getD n default = S.getD n default :=
+        (hxi'.2 n (Nat.le_refl n)).of_ne (by rw [hr]; exact SettleFrame.running_ne_passed)
+      have hmv : MovesOn s e x n := by
+        intro _
+        rw [hxn]
+        refine ⟨by rw [← hxn]; exact SettleFrame.taskIndex_nodup hxN hxl, ?_⟩
+        rw [hT] at hr hw ⊢
+        exact hwait hg'.1 hg'.2 _ (by simp [List.getD_eq_getElem?_getD, hstl]) hr hw
+      have hcheck := C5Reach.ownCheckedOther_moveOn x n haX hxl hxN c ended w
+      refine ⟨Ok.moveOn hx hmv (fun _ _ => hev), ?_⟩
+      cases hR : (SettleFrame.passRetryAt x n).1
+      · exact ⟨SettleFrame.move_step hxi' hW.2 hxl hxN hR hr hw c ended w hwt,
+          hchecked.advance (SettleFrame.moveOn_frame x n c ended w hxl hxN hR).1 hcheck⟩
+      · exact ⟨SettleFrame.move_step_retry hxi' hW.2 hxl hxN hR hr hw c ended w,
+          hchecked.advance (SettleFrame.moveOn_retry_frame hxl hxN hR) hcheck⟩
     repeat' split
-    all_goals refine ⟨_, rfl, ?_, fun _ => ?_⟩
+    all_goals refine ⟨_, rfl, ?_⟩
     all_goals first
-      | exact hx
-      | exact Ok.rejoinAttester hx hev hsa hsl
-      | exact Ok.moveOn hx hmv
-      | exact hxi'.skip
-      | exact SettleFrame.rejoin_step hxi' (fun _ _ _ _ => hS n)
-      | exact SettleFrame.move_step hxi' hS hxl hxN hr hw _ _ _ (SettleFrame.endingOf_task _ _ _ _ _)
+      | exact ⟨hx, fun _ => ⟨hxi'.skip, hchecked.skip⟩⟩
+      | (obtain ⟨ho, hi, hc⟩ := hJoin _; exact ⟨ho, fun _ => ⟨hi, hc⟩⟩)
+      | (obtain ⟨ho, hi, hc⟩ := hRetry (by assumption) (beq_iff_eq.mp (by assumption))
+         exact ⟨ho, fun _ => ⟨hi, hc⟩⟩)
+      | (have hr : (S.getD n default).state = TaskRunning ∧ (S.getD n default).wait = WaitAttestation :=
+           SettleFrame.guard_bools (by assumption)
+         obtain ⟨ho, hi, hc⟩ := hMove _ _ _ (SettleFrame.endingOf_task _ _ _ _ _) hr.1 hr.2
+         exact ⟨ho, fun _ => ⟨hi, hc⟩⟩)
   · try dsimp only
     repeat' split
     all_goals refine ⟨_, rfl, ?_, fun hd' => absurd hd' hd⟩
     all_goals first
       | exact hx
       | exact Ok.rejoinAttester hx hev hsa hsl
-      | exact Ok.moveOn hx (fun hd' => absurd hd' hd)
+      | exact Ok.moveOn hx (fun hd' => absurd hd' hd) (fun _ _ => hev)
+      | exact Ok.retryPullRequestAttester hx (fun hd' => absurd hd' hd)
+          (fun _ hd' => absurd hd' hd) (fun _ hd' => absurd hd' hd)
 
 /-- A pass of the settle keeps `SettleOK`: each task it leaves running and waiting for its attestation is one its
 input held so (`SettleWaits.waits_pass`), so a later pass moves on only a task the settle's input could. -/
@@ -2900,7 +3125,7 @@ theorem SettleOK.pass {st : Stepping} (h : SettleOK s e st) : SettleOK s e (sett
 
 /-- The settle, its pass repeated until a pass changes nothing, keeps `Ok`: each pass does. -/
 theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
-    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) :
+    (hev : C5Frames.RunsAttestationSettle s e) :
     Ok s e A (settleAttestations st) :=
   (SettleRepeat.settle_inv (fun x => Ok s e A x ∧ SettleOK s e x)
     (fun x hx => ⟨Ok.settlePass hx.1 hx.2 hev, SettleOK.pass hx.2⟩) st ⟨h, hset⟩).1
@@ -3069,13 +3294,13 @@ theorem ReachAt.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he :
   induction h with
   | pre hp => exact Pre.ok hT he hp
   | moveOn c n w hp =>
-    refine Ok.moveOn (Pre.ok hT he hp) (fun hd => ?_)
+    refine Ok.moveOn (Pre.ok hT he hp) (fun hd => ?_) (fun _ _ => Or.inl ⟨he, hT⟩)
     obtain ⟨hti, h1, h2, -⟩ := pre_src hT hp hd
     exact ⟨hti, Or.inl ⟨he, hT, Or.inl ⟨h1, Or.inl (by rw [h2])⟩⟩⟩
   | returnWork c reason n w hp =>
     refine Ok.returnWork (Pre.ok hT he hp) fun hd => ?_
     obtain ⟨hti, h1, h2, h3⟩ := pre_src hT hp hd
-    refine ⟨⟨he, hT, hp.kept.2.1⟩, hti, Or.inl ⟨he, hT, Or.inl ⟨h1, ?_⟩⟩,
+    refine ⟨Or.inl ⟨he, hT, hp.kept.2.1⟩, hti, Or.inl ⟨he, hT, Or.inl ⟨h1, ?_⟩⟩,
       Or.inl ⟨he, hT, Or.inl ⟨h1, Or.inl (by rw [h2])⟩⟩⟩
     unfold returnPlace
     dsimp only
@@ -3162,6 +3387,162 @@ theorem movesOn_pull (he : e.kind = EventPullRequest) (hown : s.ownsPullRequest 
   rw [hid]
   exact Prod.ext rfl hf
 
+/-- A reported own review applies its round before the attestation settle. Its rejection cannot
+return another task's inputs: this task owns its work. -/
+theorem Ok.applyReportedOwnReview {st : Stepping} {row : Row} {before r : Round} {c : Handoff}
+    {n : Notice} {w : StepRecord} (h : Ok s e A st) (hT : st.s.tasks = s.tasks)
+    (he : C5Frames.ReportedOwnReview s e) :
+    Ok s e A (Workflow.applyRound st (taskIndex s.tasks e.pullRequest.task).1 row before r c n w) := by
+  let i := (taskIndex s.tasks e.pullRequest.task).1
+  have hmv := movesOn_pull he.1 he.2.1 he.2.2.1 st hT
+  have hr := (rejectedAttestation_shape st (st.s.tasks.getD i default) row).1
+  have ha := (approveAttestation_shape st (st.s.tasks.getD i default) row).1
+  have hret : ReturnsTo s e (Workflow.rejectedAttestation st (st.s.tasks.getD i default) row).2 i 0 := by
+    intro hd
+    have hm := hmv hd
+    rw [hT] at hm
+    rw [hr.2, hT]
+    refine ⟨Or.inr ⟨he, ?_⟩, hm.1, C5Frames.entered_existing (Or.inr ⟨he, Or.inl ⟨rfl, rfl⟩⟩), hm.2⟩
+    simp only [i, ownsWork, he.2.2.2.1, Bool.true_or]
+  have hnext : MovesOn s e (Workflow.approveAttestation st (st.s.tasks.getD i default) row).2 i := by
+    intro hd
+    rw [ha.2]
+    exact hmv hd
+  exact Ok.applyRound h (Ok.returnWork (Ok.rejectedAttestation h) hret)
+    (Ok.moveOn (Ok.approveAttestation h) hnext fun _ _ => Or.inr (Or.inr he))
+
+/-- The review can add an attestation wait only at its own place. Other waits stay at the
+places they had in the input. Both kinds of places are already candidates for this event. -/
+theorem settleOK_applyReportedOwnReview {st : Stepping} {row : Row} {before r : Round} {c : Handoff}
+    {n : Notice} {w : StepRecord} (h : Ok s e A st) (hT : st.s.tasks = s.tasks)
+    (he : C5Frames.ReportedOwnReview s e) :
+    SettleOK s e (applyRound st (taskIndex s.tasks e.pullRequest.task).1 row before r c n w) := by
+  intro hd
+  let key := e.pullRequest.task
+  let i := (taskIndex s.tasks key).1
+  let post := applyRound st i row before r c n w
+  have hf : (taskIndex s.tasks key).2 = true := he.2.2.1
+  obtain ⟨hi, _, hid⟩ := C5Frames.taskIndex_found hf
+  have hi' : i < st.s.tasks.length := by rw [hT]; exact hi
+  have hN : (st.s.tasks.map (·.id)).Nodup := by rw [hT]; exact hd
+  -- `Waits` reads only the input tasks and the selected row's task. Give its report-shaped
+  -- source the same task ID, including the empty ID of an unplanned task.
+  let src : State := { s with runs := [{ (default : Run) with claim := "review-source", task := key }] }
+  let cause : Report := { (default : Report) with claim := "review-source" }
+  have hscope : scopeTask src cause = key := by
+    unfold scopeTask
+    dsimp only [src, cause, Id.run, pure, bind]
+    split
+    · rename_i hs
+      simp only [Bool.and_eq_true] at hs
+      obtain ⟨hl, hzero⟩ := hs
+      have hi0 : i = 0 := by
+        have hl1 : s.tasks.length = 1 := beq_iff_eq.mp hl
+        change i < s.tasks.length at hi
+        omega
+      change (s.tasks.getD i default).id = key at hid
+      rw [hi0] at hid
+      exact (beq_iff_eq.mp hzero).symm.trans hid
+    · have hempty : (default : Report).task = "" := rfl
+      simp only [hempty, List.forIn_cons, ↓reduceIte, pure, bind] <;> rfl
+  have hsrc : Case.task src cause = s.tasks.getD i default := by
+    change src.tasks.getD (taskIndex src.tasks (scopeTask src cause)).1 default = _
+    rw [hscope]
+  have hW0 : C5Reach.Waits src cause st.s.tasks := by
+    intro T hm hs hw
+    rw [hT] at hm
+    exact Or.inl ⟨T, hm, rfl, rfl, hs, hw⟩
+  have hS0 : C5Reach.SrcAt src cause st i := by
+    intro _
+    rw [hT, hsrc]
+    exact ⟨rfl, rfl⟩
+  have hW : C5Reach.Waits src cause post.s.tasks := C5Reach.waits_applyRound hW0 hS0
+  have hiD := C5Reach.ids_applyRound st i row before r c n w hN hi'
+  have hok : Ok s e A post := h.applyReportedOwnReview hT he
+  refine ⟨?_, fun hatt hnot T hm hr hw => ?_⟩
+  · change (C5Reach.ids post.s.tasks).Nodup
+    rw [show C5Reach.ids post.s.tasks = _ from hiD]
+    exact hN
+  · rcases hW T hm hr hw with ⟨u, hu, hui, hup, hur, huw⟩ | ⟨hTId, hTAt⟩
+    · exact C5Frames.entered_existing (Or.inr ⟨he, Or.inr ⟨hok.settings.1.symm.trans hatt,
+        hok.settings.2.symm.trans hnot, u, hu, hui, hur, Or.inl huw, by rw [hup]⟩⟩)
+    · rw [hsrc] at hTId hTAt
+      rw [hTId, hTAt]
+      have hm := (movesOn_pull he.1 he.2.1 hf st hT hd).2
+      rw [hT] at hm
+      exact hm
+
+private theorem reportedOwnReview_steps (st : Stepping) (i : Nat) :
+    let t := st.s.tasks.getD i default
+    let row := stepRow st.s t
+    let r := reviewRound st.s t row st.«at»
+    settleReportedPullRequestReview st i =
+      if st.s.lingers || st.s.outOfWorkflow || standing t != Reviewing || t.wait != "" then st
+      else if row.completed == 0 || row.commit == "" || row.commit != t.passedHead then st
+      else if r.outcome != .roundApproved && r.outcome != .roundRejected then st
+      else
+        let entry := (entryRun st.s.runs t.id t.«at» row.role).1
+        let ending := endingOf st.s t Reviewing row entry
+        let after := applyRound st i row r r (handoffOfRow Reviewing row) ending.1 ending.2
+        settleAttestations
+          (if (after.s.tasks.getD i default).«at» != t.«at» then { after with s.movedAt := after.«at» } else after) := by
+  ok_unfold [Workflow.settleReportedPullRequestReview, Id.run_pure, Id.run_bind, id_pure, id_run]
+
+set_option maxHeartbeats 1000000 in
+theorem good_reportedOwnReview (he : e.kind = EventPullRequest) (ho : s.ownsPullRequest e.pullRequest.pullRequest = true)
+    (hf : (taskIndex s.tasks e.pullRequest.task).2 = true)
+    (hp : (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default).pullRequestWork = true) :
+    Good s e (settleReportedPullRequestReview
+      { s := { s with pullRequest := e.pullRequest.pullRequest }, effects := [], «at» := e.«at» }
+      (taskIndex s.tasks e.pullRequest.task).1).effects := by
+  let st : Stepping := { s := { s with pullRequest := e.pullRequest.pullRequest }, effects := [], «at» := e.«at» }
+  let i := (taskIndex s.tasks e.pullRequest.task).1
+  let t := s.tasks.getD i default
+  let row := stepRow st.s t
+  let round := reviewRound st.s t row e.«at»
+  have h0 : Ok s e s.applied st := ok_initPull e.«at» he ho
+  change Good s e (settleReportedPullRequestReview st i).effects
+  rw [reportedOwnReview_steps]
+  dsimp only
+  by_cases h1 : (st.s.lingers || st.s.outOfWorkflow || standing t != Reviewing || t.wait != "") = true
+  · rw [ite_eq_left h1]
+    exact h0.good
+  rw [ite_eq_right h1]
+  by_cases h2 : (row.completed == 0 || row.commit == "" || row.commit != t.passedHead) = true
+  · rw [ite_eq_left h2]
+    exact h0.good
+  rw [ite_eq_right h2]
+  by_cases h3 : (round.outcome != .roundApproved && round.outcome != .roundRejected) = true
+  · rw [ite_eq_left h3]
+    exact h0.good
+  rw [ite_eq_right h3]
+  have h1' := Bool.of_not_eq_true h1
+  have h2' := Bool.of_not_eq_true h2
+  have h3' := Bool.of_not_eq_true h3
+  have hs : C5Frames.ReportedOwnReview s e := by
+    simp only [Bool.or_eq_false_iff, bne_eq_false_iff_eq] at h1' h2'
+    simp only [Bool.and_eq_false_iff, bne_eq_false_iff_eq] at h3'
+    exact ⟨he, ho, hf, hp, h1'.1.1.1, h1'.1.1.2, h1'.1.2, h1'.2,
+      (fun h => Bool.false_ne_true (h2'.1.1.symm.trans (beq_iff_eq.mpr h))),
+      (fun h => Bool.false_ne_true (h2'.1.2.symm.trans (beq_iff_eq.mpr h))), h2'.2, h3'⟩
+  let ending := endingOf st.s t Reviewing row (entryRun st.s.runs t.id t.«at» row.role).1
+  let after := applyRound st i row round round (handoffOfRow Reviewing row) ending.1 ending.2
+  have hOK : Ok s e s.applied after := h0.applyReportedOwnReview rfl hs
+  have hS : SettleOK s e after := settleOK_applyReportedOwnReview h0 rfl hs
+  have eh : C5Frames.RunsAttestationSettle s e := Or.inr (Or.inr hs)
+  let next : Stepping :=
+    if (after.s.tasks.getD i default).«at» != t.«at» then { after with s.movedAt := after.«at» } else after
+  have hNext : Ok s e s.applied next := by
+    unfold next
+    split
+    · exact ok_update hOK hOK.lines
+    · exact hOK
+  have hNextS : SettleOK s e next := by
+    unfold next
+    split <;> exact hS
+  change Good s e (settleAttestations next).effects
+  exact (Ok.settleAttestations hNext hNextS eh).good
+
 /-- The held task at `ti` of `st` enters its place again, by the event (a merge's end of its hold): an entry of the
 event. -/
 def EndsHold (s : State) (e : Event) (st : Stepping) (ti : Nat) : Prop :=
@@ -3209,42 +3590,54 @@ theorem endsHold_pull (he : e.kind = EventPullRequest) (hown : s.ownsPullRequest
 /-- The end of a hold as work on main (`applyOnMain`, LEGION 2026-12-18 20:12Z): a move on, then the moved task's
 passed head written. -/
 theorem Ok.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
-    {head : String} (h : Ok s e A st) (hmv : MovesOn s e st ti) : Ok s e A (applyOnMain st at' ti c n w head) := by
+    {head : String} (h : Ok s e A st) (hmv : MovesOn s e st ti)
+    (hpr : (st.s.tasks.getD ti default).pullRequestWork = false) : Ok s e A (applyOnMain st at' ti c n w head) := by
   have h0 : Ok s e A { st with s.movedAt := at' } := ok_update h h.lines
-  have hm : Ok s e A (Workflow.moveOn { st with s.movedAt := at' } ti c n w) := Ok.moveOn h0 hmv
+  have hm : Ok s e A (Workflow.moveOn { st with s.movedAt := at' } ti c n w) :=
+    Ok.moveOn h0 hmv fun _ hp => Bool.noConfusion (hpr.symm.trans hp)
   unfold Workflow.applyOnMain
   exact ok_update hm
     (C5Frames.lines_putTask hm.lines (C5Frames.linked_of_fields (C5Frames.linked_getD hm.lines ti) rfl rfl))
 
 set_option maxHeartbeats 1000000 in
-theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest) :
-    Good s e (pullRequestEvent s t e.pullRequest).2 := by
-  have found_of_guard
-      (h : ¬ ((!((taskIndex s.tasks e.pullRequest.task).2) ||
-        stepsPassed (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default)) = true)) :
-      (taskIndex s.tasks e.pullRequest.task).2 = true := by
-    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Decidable.not_not] at h
-    simpa only [Bool.not_eq_false] using h.1
-  unfold pullRequestEvent
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
-    Id.run_bind, id_pure, id_run]
-  repeat' split
-  all_goals (try dsimp only)
-  all_goals first
-    | (with_reducible exact good_nil)
-    | (with_reducible show Good _ _ (moveOn _ _ _ _ _).effects
-       exact (Ok.moveOn (ok_update (ok_initPull t he (by simp_all)) (C5Frames.lines_refl s))
-        (movesOn_pull he (by simp_all) (found_of_guard (by assumption)) _ rfl)).good)
-    | (with_reducible show Good _ _ (applyOnMain _ _ _ _ _ _ _).effects
-       exact (Ok.applyOnMain (ok_initPull t he (by simp_all))
-        (movesOn_pull he (by simp_all) (found_of_guard (by assumption)) _ rfl)).good)
-    | (with_reducible show Good _ _ (endHold _ _ _ _).effects
-       exact (Ok.endHold (ok_initPull t he (by simp_all))
-        (endsHold_pull he (by simp_all) (found_of_guard (by assumption)) (settled_states (by assumption)) _ rfl)).good)
-    | (with_reducible show Good _ _ (tellPullRequestAtAnotherHead _ _ _ _).effects
-       exact (Ok.tellPullRequestAtAnotherHead (ok_initPull t he (by simp_all))).good)
-    | exact good_nil
-    | exact (ok_initPull t he (by simp_all)).good
+theorem good_pullRequestEvent (he : e.kind = EventPullRequest) :
+    Good s e (pullRequestEvent s e.«at» e.pullRequest).2 := by
+  by_cases ho : s.ownsPullRequest e.pullRequest.pullRequest = true
+  · rcases hi : taskIndex s.tasks e.pullRequest.task with ⟨ti, found⟩
+    cases found
+    · simp only [pullRequestEvent, ho, hi, Bool.not_true, Bool.not_false, Bool.false_eq_true,
+        ↓reduceIte, ↓pairMatch, Id.run_bind, Id.run_pure]
+      exact good_nil
+    · have hf : (taskIndex s.tasks e.pullRequest.task).2 = true := by rw [hi]
+      by_cases hp : (s.tasks.getD ti default).pullRequestWork = true
+      · have h := good_reportedOwnReview he ho hf (by simpa only [hi] using hp)
+        simpa only [pullRequestEvent, ho, hi, hp, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+          ↓pairMatch, Id.run_bind, Id.run_pure] using h
+      · have hp' := Bool.of_not_eq_true hp
+        let B : Stepping := { s := { s with pullRequest := e.pullRequest.pullRequest }, effects := [], «at» := e.«at» }
+        let M : Stepping := { B with s.movedAt := e.«at» }
+        have hInit : Ok s e s.applied B := ok_initPull e.«at» he ho
+        have hAt : Ok s e s.applied M := ok_update hInit hInit.lines
+        have hmove : MovesOn s e B ti := by simpa only [hi] using movesOn_pull he ho hf B rfl
+        have hmoveAt : MovesOn s e M ti := by simpa only [hi] using movesOn_pull he ho hf M rfl
+        simp (config := { zeta := false, zetaHave := false }) only [pullRequestEvent, ho, hi, hp',
+          ↓zetaData, ↓pairMatch, ite_app, ite_app2, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+          Id.run_pure, Id.run_bind, id_pure, id_run]
+        repeat' (first
+          | with_reducible exact good_nil
+          | (with_reducible show Good _ _ (moveOn _ _ _ _ _).effects
+             exact (Ok.moveOn hAt hmoveAt (fun _ hflag => Bool.noConfusion (hp'.symm.trans hflag))).good)
+          | (with_reducible show Good _ _ (applyOnMain _ _ _ _ _ _ _).effects
+             exact (Ok.applyOnMain hInit hmove hp').good)
+          | (with_reducible show Good _ _ (endHold _ _ _ _).effects
+             exact (Ok.endHold hInit
+              (by simpa only [hi] using endsHold_pull he ho hf (settled_states (by assumption)) B rfl)).good)
+          | (with_reducible show Good _ _ (tellPullRequestAtAnotherHead _ _ _ _ _).effects
+             exact (Ok.tellPullRequestAtAnotherHead hInit).good)
+          | (split <;> dsimp only))
+  · have ho' := Bool.of_not_eq_true ho
+    simp only [pullRequestEvent, ho', Bool.not_false, ↓reduceIte, Id.run_pure]
+    exact good_nil
 
 /-! ## The held starts' events -/
 
@@ -3847,8 +4240,10 @@ theorem Ok.joinCarried {st : Stepping} (h : Ok s e A st) : Ok s e A (joinCarried
   dsimp only
   split
   · exact hb
-  · exact ok_emit' (ok_update hb (C5Frames.lines_putTask hb.lines
-      (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines ti) rfl rfl))) (by rfl)
+  · split
+    · exact hb
+    · exact ok_emit' (ok_update hb (C5Frames.lines_putTask hb.lines
+        (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines ti) rfl rfl))) (by rfl)
 
 /-- The end of the waits for a verifying, where no task verifies: each writes one task's wait, and no obligation opens,
 closes or is withdrawn. -/
@@ -3901,7 +4296,7 @@ end, the held tasks are released, the joins made again, and the tasks whose own 
 (`doc.go`, "A Settle at time t"). -/
 theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (settle s t).2 := by
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t (by rw [he]; decide)
-  have h1 := Ok.settleAttestations (Ok.releaseVerifying h0) (settleOK_released he) (Or.inr he)
+  have h1 := Ok.settleAttestations (Ok.releaseVerifying h0) (settleOK_released he) (Or.inr (Or.inl he))
   have h2 := Ok.endOverRuns (starting := none) h1 (Or.inl he)
   have h3 := Ok.releaseHeldRetro h2 he fun hd => by
     rw [endOverRuns_tasks]
@@ -4117,6 +4512,9 @@ theorem good_backward {t : Core.Time} (he : e.kind = EventBackward) : Good s e (
       | (split
          · exact hent _ (by rw [emit_eq])
          · exact hent _ rfl)
+  · unfold tellMergeReturn
+    dsimp only
+    split <;> exact (ok_emit' (ok_emit' h0 rfl) rfl).good
 
 /-- A retry's effects: its refusal, nothing, the start held again as a hand-off of a busy agent's start holds it, the
 step's current entry owed or re-sent, or the step entered as a move enters it. -/
@@ -4137,7 +4535,7 @@ theorem good_retry {t : Core.Time} (he : e.kind = EventRetry) : Good s e (retry 
       ?_ ?_ (keeps_forgetRunningAgent _ _)).good
     · intro _
       exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
-        ⟨he, _, getD_mem_of_lt hr.index, rfl, rfl, hr.running, Or.inl hr.waits⟩)))))
+        (Or.inl ⟨he, _, getD_mem_of_lt hr.index, rfl, rfl, hr.running, Or.inl hr.waits⟩))))))
     · exact C5Frames.role_named (C5Frames.linked_getD (C5Frames.lines_refl s) ti) _
   | reowe o lost =>
     rw [S6Judge.restartOut_reowe_eq]
@@ -4149,7 +4547,7 @@ theorem good_retry {t : Core.Time} (he : e.kind = EventRetry) : Good s e (retry 
     refine (Ok.enter h0 (C5Frames.linked_getD (C5Frames.lines_refl s) ti) ?_ ?_).good
     · intro hd
       exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
-        ⟨he, _, getD_mem_of_lt hr.index, rfl, rfl, hr.running, Or.inr (hr.wait hd)⟩)))))
+        (Or.inl ⟨he, _, getD_mem_of_lt hr.index, rfl, rfl, hr.running, Or.inr (hr.wait hd)⟩))))))
     · intro hd
       exact ⟨ti, C5Frames.taskIndex_nodup hd hr.index, rfl⟩
   | stopped o lost limit =>

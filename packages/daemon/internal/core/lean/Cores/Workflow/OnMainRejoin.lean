@@ -49,10 +49,10 @@ def KeepsMergedWork (T T' : Task) : Prop :=
 instance (T T' : Task) : Decidable (KeepsMergedWork T T') := by unfold KeepsMergedWork; infer_instance
 
 /-- The rule over a settle of the attestations `pass` (LEGION 2026-12-18 20:16Z): from every stepping with distinct task
-ids, on a plan that attests and a tree that does not linger, each task on main that the stale-join rejoin takes
-(`RejoinsIdle`), its first attesting place on its line, is rejoined, its merged work kept, where no task of the stepping
-its own pass of the settle begins with verifies (`aTaskVerifies`: while a task verifies, nothing re-attests, LEGION's
-rule; `SettleAttest.AttestRule` holds it waiting for that verifying instead). -/
+ids, on a plan that attests and a tree that does not linger, each integration task on main (`ownsWork = false`) that
+the stale-join rejoin takes (`RejoinsIdle`), its first attesting place on its line, is rejoined, its merged work kept,
+where no task of the stepping its own pass of the settle begins with verifies (`aTaskVerifies`).
+`SettleAttest.AttestRule` holds it waiting for that verifying instead. -/
 def RejoinsOnMain (pass : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
     ∀ j < st.s.tasks.length, onMain (st.s.tasks.getD j default) = true →
@@ -70,9 +70,9 @@ theorem rejoins_on_main : RejoinsOnMain settlePass := by
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- The rule over a settle of the attestations `pass` (LEGION 2026-12-19 02:28:59Z): from every stepping with distinct
-task ids, on a plan that attests and a tree that does not linger, each task on main that waits for its attestation at a
-step whose work stands and that the waiting rejoin takes (`RejoinsWaiting`: it implements nothing, and its work failed
-or requested changes or its join is stale), its first attesting place on its line, is rejoined, its merged work kept,
+task ids, on a plan that attests and a tree that does not linger, each integration task on main that waits for its
+attestation at a step whose work stands and that the waiting rejoin takes (`RejoinsWaiting`), its first attesting
+place on its line, is rejoined, its merged work kept,
 where no task of the stepping its own pass begins with verifies (`aTaskVerifies`). -/
 def RejoinsWaitingOnMain (pass : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
@@ -90,6 +90,40 @@ theorem rejoins_waiting_on_main : RejoinsWaitingOnMain settlePass := by
   obtain ⟨m, -, hA⟩ := settle_rule st hN ha hl
   rw [(((hA j hj).2.1 (Rejoins.waiting hR) hok).1 hv).1]
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private def onMainCase (prWork waiting : Bool) : Stepping :=
+  let a : Task :=
+    { default with
+      id := "a", state := TaskDone, passedHead := "a1",
+      line := [{ default with phase := Implementing, role := Implementer, implements := true }] }
+  let r : Task :=
+    { default with
+      id := "r", needs := ["a"], «at» := 1, joinedHead := "old",
+      line := [{ default with phase := Reviewing, role := Reviewer, attests := true }],
+      state := if waiting then TaskRunning else TaskPassed, wait := if waiting then WaitAttestation else "",
+      pullState := PullRequestMerged, pullHead := "h2", passedHead := "h2", pullRequestWork := prWork }
+  let s : State :=
+    { default with
+      attests := true, tasks := [a, r],
+      rows := [{ default with task := "r", place := 1, role := Reviewer, completed := 1 }] }
+  { s, effects := [], «at» := 100 }
+
+/-- An idle, stale integration task on main rejoins. The existing pull-request task on main finishes without a join. -/
+theorem on_main_idle_existing_pull_request :
+    RejoinsIdle (onMainCase false false).s ((onMainCase false false).s.tasks.getD 1 default) ∧
+    ((settlePass (onMainCase false false)).s.tasks.getD 1 default).wait = WaitJoin ∧
+    ¬ RejoinsIdle (onMainCase true false).s ((onMainCase true false).s.tasks.getD 1 default) ∧
+    ((settlePass (onMainCase true false)).s.tasks.getD 1 default).state = TaskDone ∧
+    (settlePass (onMainCase true false)).effects.any (fun f => f.kind == EffectJoin && f.join.task == "r") = false := by
+  decide +kernel
+
+/-- A waiting integration task with a kept completion rejoins even on main. Its pull-request counterpart does not. -/
+theorem on_main_waiting_existing_pull_request :
+    RejoinsWaiting (onMainCase false true).s ((onMainCase false true).s.tasks.getD 1 default) ∧
+    ((settlePass (onMainCase false true)).s.tasks.getD 1 default).wait = WaitJoin ∧
+    ¬ RejoinsWaiting (onMainCase true true).s ((onMainCase true true).s.tasks.getD 1 default) ∧
+    (settlePass (onMainCase true true)).effects.any (fun f => f.kind == EffectJoin && f.join.task == "r") = false := by
+  decide +kernel
 
 /-- info: 'Workflow.OnMainRejoin.rejoins_on_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rejoins_on_main

@@ -33,7 +33,10 @@ open Workflow Workflow.SignOffJoined
 /-- `passAttested` with `record` in place of its record, as `SettleFrame.passAttested_eq` splits it: the record, then
 the copy's gate. -/
 def passAttestedWith (record : Stepping → Nat → Task × Bool) (st : Stepping) (ti : Nat) : Bool × Stepping :=
-  SettleFrame.passGate st ti (SettleFrame.lastStepOf (st.s.tasks.getD ti default)) (record st ti).1 (record st ti).2
+  let ls := SettleFrame.lastStepOf (st.s.tasks.getD ti default)
+  let (t, changed) := record st ti
+  let retry := SettleFrame.passRetry st ti ls t
+  if retry.1 then retry else SettleFrame.passGate st ti ls t changed
 
 /-- `moveOn` with `pass` in place of `passAttested`: `moveOnWith passAttested` is `moveOn`, and a plant changes only
 the pass. -/
@@ -188,8 +191,10 @@ theorem plant_acceptance_alone :
 none. -/
 theorem refutes : ¬ SignOffMoves passNoCommit moveNoCommit := by
   intro h
-  have h1 := (h plannerLine 1 default default default (by decide +kernel) (by decide +kernel) planner_signs_off
-    (by decide +kernel)).1
+  have hr := h plannerLine 1 default default default (by decide +kernel) (by decide +kernel) planner_signs_off
+  have hp : (plannerLine.s.tasks.getD 1 default).pullRequestWork = false := by decide +kernel
+  simp only [hp, Bool.false_eq_true, ↓reduceIte] at hr
+  have h1 := (hr (by decide +kernel)).1
   rw [plant_planner_line.1] at h1
   exact absurd h1 (by decide +kernel)
 
@@ -197,8 +202,10 @@ theorem refutes : ¬ SignOffMoves passNoCommit moveNoCommit := by
 none. -/
 theorem refutes_alone : ¬ SignOffMoves passNoStepBefore moveNoStepBefore := by
   intro h
-  have h1 := (h acceptanceAlone 1 default default default (by decide +kernel) (by decide +kernel) alone_signs_off
-    (by decide +kernel)).1
+  have hr := h acceptanceAlone 1 default default default (by decide +kernel) (by decide +kernel) alone_signs_off
+  have hp : (acceptanceAlone.s.tasks.getD 1 default).pullRequestWork = false := by decide +kernel
+  simp only [hp, Bool.false_eq_true, ↓reduceIte] at hr
+  have h1 := (hr (by decide +kernel)).1
   rw [plant_acceptance_alone.1] at h1
   exact absurd h1 (by decide +kernel)
 

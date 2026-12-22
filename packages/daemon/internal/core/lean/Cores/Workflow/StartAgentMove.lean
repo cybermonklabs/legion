@@ -498,46 +498,6 @@ theorem passRecorded_like (st : Stepping) (ti : Nat) :
   · split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- What `passAttested` leaves. Held at the merge's gate: the invariant whole. Let through: the invariant but for the
-passed task, and the tasks alike to the input's but at its index, where its id stands. -/
-theorem passAttested_keeps (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
-    ((passAttested st ti).1 = true → AgentInv (passAttested st ti).2.s) ∧
-    ((passAttested st ti).1 = false → AgentInvBut (passAttested st ti).2.s (st.s.tasks.getD ti default).id ∧
-      AlikeAt st.s.tasks (passAttested st ti).2.s.tasks ti) := by
-  rw [SettleFrame.passAttested_eq, SettleFrame.recordThen_eq]
-  have hlike := passRecorded_like st ti
-  generalize SettleFrame.passRecorded st ti = p at hlike ⊢
-  obtain ⟨t, ch⟩ := p
-  dsimp only at hlike ⊢
-  have hP : AlikeAll st.s.tasks (putTask st.s.tasks ti t) := alikeAll_set _ _ (by exact hlike.alike)
-  have hW := SettleFrame.whole_mergeAttested { st with s.tasks := putTask st.s.tasks ti t } ti
-  have hF := mergeAttested_fixed { st with s.tasks := putTask st.s.tasks ti t } ti
-  have hBut := h.but (st.s.tasks.getD ti default).id
-  rw [SettleFrame.passGate_eq]
-  generalize mergeAttested { st with s.tasks := putTask st.s.tasks ti t } ti = M at hW hF ⊢
-  have hM : AlikeAll st.s.tasks M.2.s.tasks := hP.trans (alikeAll_whole hW)
-  have hMo : ∀ o ∈ M.2.s.owed, o ∈ st.s.owed := fun o ho => by rw [hF.2.2.2] at ho; exact ho
-  have hMinv : AgentInv M.2.s := keeps_alikeAll (X := st.s) hF.1 hF.2.1 hF.2.2.1 hMo hM h
-  split
-  · split
-    · exact ⟨fun _ => waitAttestation_keeps M.2 ti (by rw [hM.1]; exact hti) hMinv, fun hf => absurd hf (by simp)⟩
-    · split
-      · refine ⟨fun hf => absurd hf (by simp), fun _ => ?_⟩
-        have hA : AlikeAt st.s.tasks
-            (putTask M.2.s.tasks ti { M.2.s.tasks.getD ti default with wait := "" }) ti :=
-          (hM.at ti).trans (alikeAt_set _ _ (by rfl))
-        exact ⟨calmBut_keeps_but' (calmBut_of_alikeAt (X := st.s) hF.1 hF.2.1 hF.2.2.1 hMo hA) hBut, hA⟩
-      · exact ⟨fun hf => absurd hf (by simp),
-          fun _ => ⟨calmBut_keeps_but' (calmBut_of_alikeAt (X := st.s) hF.1 hF.2.1 hF.2.2.1 hMo (hM.at ti)) hBut,
-            hM.at ti⟩⟩
-  · split
-    · refine ⟨fun hf => absurd hf (by simp), fun _ => ?_⟩
-      have hA : AlikeAt st.s.tasks (putTask st.s.tasks ti { t with wait := "" }) ti :=
-        alikeAt_set _ _ (by exact hlike.1)
-      exact ⟨calmBut_keeps_but' (calmBut_of_alikeAt (X := st.s) (by rfl) (by rfl) (by rfl) (fun _ ho => ho) hA) hBut,
-        hA⟩
-    · exact ⟨fun hf => absurd hf (by simp), fun _ => ⟨hBut, (AlikeAll.refl _).at ti⟩⟩
-
 /-! ## A task ended or entered -/
 
 /-- A task ended at index `ti`, its occupant forgotten, keeps the invariant. -/
@@ -582,82 +542,35 @@ theorem move_entry_inv (B : Stepping) (ti : Nat) (T' : Task) (hti : ti < B.s.tas
 
 end StartAgentMove
 
-/-- A move on keeps the invariant: the pass recorded, the task held at the merge's gate (its wait for the attestation
-keeps the invariant), ended, or entered at its next place. -/
-theorem moveOn_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
-    (hti : ti < st.s.tasks.length) (h : AgentInv st.s) : AgentInv (moveOn st ti carried ended worked).s := by
-  have hP := passAttested_keeps st ti hti h
-  unfold moveOn
-  dsimp only [Id.run, pure, bind]
-  generalize passAttested st ti = p at hP ⊢
-  obtain ⟨held, st1⟩ := p
-  cases held
-  · obtain ⟨hB, hA⟩ := hP.2 rfl
-    try dsimp only at hB hA
-    simp only [Bool.false_eq_true, ↓reduceIte]
-    have hl1 : ti < st1.s.tasks.length := by rw [hA.1]; exact hti
-    have hid1 : (st1.s.tasks.getD ti default).id = (st.s.tasks.getD ti default).id := hA.2.1 ti
-    rw [← hid1] at hB
-    generalize hT : st1.s.tasks.getD ti default = T at hB ⊢
-    have hB2 : AgentInvBut (mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted).s T.id :=
-      calm_keeps_but' (StartAgentMove.mootOwed_calm _ _ _) hB
-    have hMt := C5Reach.mootOwed_tasks st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted
-    generalize mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted = st2 at hB2 hMt ⊢
-    have hl2 : ti < st2.s.tasks.length := by rw [hMt]; exact hl1
-    have hT2 : st2.s.tasks.getD ti default = T := by rw [hMt, hT]
-    split
-    · exact keeps_emit _ ((fixed_tellEnded _ _).keeps
-        (finish_keeps st2 ti { T with state := doneState st2.s T } hl2 (by rw [hT2]) hB2 (doneState_ne_running _ _)))
-    · exact keeps_emit _ (move_entry_inv st2 ti { T with «at» := T.«at» + 1 } hl2 (by rw [hT2]) hB2 false carried ""
-        ended)
-  · simp only [↓reduceIte]
-    split
-    · exact keeps_emit _ (hP.1 rfl)
-    · exact hP.1 rfl
-
 /-! ## The returns -/
 
 namespace StartAgentMove
 
-/-- The input `id` as `returnInput` writes it: at `place`, running, its wait left, its count of returns raised. -/
-def returnedTask (st : Stepping) (id : String) (place : Int64) : Task :=
-  { st.s.tasks.getD (taskIndex st.s.tasks id).1 default with
-    «at» := place, state := TaskRunning, wait := "",
-    pass := (st.s.tasks.getD (taskIndex st.s.tasks id).1 default).pass + 1 }
-
-/-- `returnInput`'s entry of the returned input, moved back. -/
-def returnEntered (st : Stepping) (id : String) (place : Int64) (carried : Handoff) : Stepping :=
-  enter { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks id).1 (returnedTask st id place) }
-    (returnedTask st id place) true carried "" default
-
-theorem returnInput_unfold (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
-    returnInput st id place why carried =
-      let q := leftFrom st (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) place
-      markAgentWait { returnEntered q id place carried with
-        effects := oweFailedFrom (returnEntered q id place carried).effects q.effects.length id why }
-        q.effects.length id why := by
-  unfold returnInput returnEntered returnedTask
-  simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep, C5Reach.leftFrom_tasks]
+theorem returnInput_indexed_keeps (st : Stepping) (id : String) (place : Int64) (why : FailedInput)
+    (carried : Handoff) (ti : Nat) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
+    AgentInv (returnInput st id place why carried ti).s := by
+  rw [SettleFrame.returnInputAt_eq]
+  dsimp only
+  let t := st.s.tasks.getD ti default
+  let T := { t with «at» := place, state := TaskRunning, wait := "", pass := t.pass + 1 }
+  have hq := calm_keeps (leftFrom_calm st t place) h
+  have hqt := C5Reach.leftFrom_tasks st t place
+  generalize leftFrom st t place = q at hq hqt ⊢
+  have hEk := move_entry_inv q ti T (by rw [hqt]; exact hti) (by rw [hqt]) (hq.but _) true carried "" default
+  obtain ⟨_, he⟩ := markAgentWait_eq
+    { enter { q with s.tasks := putTask q.s.tasks ti T } T true carried "" default with
+      effects := oweFailedFrom (enter { q with s.tasks := putTask q.s.tasks ti T } T true carried "" default).effects
+        q.effects.length id why } q.effects.length id why
+  rw [he]
+  exact hEk
 
 end StartAgentMove
 
 /-- A return of the input `id` to `place` keeps the invariant: a move's entry, then only the held starts change. -/
 theorem returnInput_keeps (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff)
     (hlt : (taskIndex st.s.tasks id).1 < st.s.tasks.length) (h : AgentInv st.s) :
-    AgentInv (returnInput st id place why carried).s := by
-  rw [returnInput_unfold]
-  dsimp only
-  have hq := calm_keeps (StartAgentMove.leftFrom_calm st (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) place) h
-  have hqt := C5Reach.leftFrom_tasks st (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) place
-  generalize leftFrom st (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) place = q at hq hqt ⊢
-  have hlt' : (taskIndex q.s.tasks id).1 < q.s.tasks.length := by rw [hqt]; exact hlt
-  have hEk : AgentInv (returnEntered q id place carried).s :=
-    move_entry_inv q _ (returnedTask q id place) hlt' (by rfl) (hq.but _) true carried "" default
-  obtain ⟨ws, hws⟩ := markAgentWait_eq { returnEntered q id place carried with
-    effects := oweFailedFrom (returnEntered q id place carried).effects q.effects.length id why }
-    q.effects.length id why
-  rw [hws]
-  exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) hEk
+    AgentInv (returnInput st id place why carried).s :=
+  returnInput_indexed_keeps st id place why carried _ hlt h
 
 theorem default_not_revocable : revocable (default : Task) = false := by
   decide
@@ -742,14 +655,105 @@ theorem waitVerifying_calm (x : Stepping) (ti : Nat) : Calm x.s (waitVerifying x
     · exact absurd hw (by show WaitVerifying ≠ ""; decide)
     · exact Or.inr ⟨o, ho, h4, h5, h6⟩
 
+theorem retryPullRequestAttester_keeps (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
+    AgentInv (retryPullRequestAttester st ti).2.s := by
+  have hw := waitAttestation_keeps st ti hti h
+  have hl : ti < (waitAttestation st ti).s.tasks.length := by
+    rw [SettleFrame.length_of_ids (waitAttestation_shape st ti hti).2.2.2.1]
+    exact hti
+  unfold retryPullRequestAttester
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals first
+    | exact h
+    | exact calm_keeps (waitVerifying_calm st ti) h
+    | exact calm_keeps (waitVerifying_calm (waitAttestation st ti) ti) hw
+    | exact returnInput_indexed_keeps st _ _ _ _ ti hti h
+    | exact returnInput_indexed_keeps (waitAttestation st ti) _ _ _ _ ti hl hw
+
+/-- What `passAttested` leaves. Held at the merge's gate: the invariant whole. Let through: the invariant but for the
+passed task, and the tasks alike to the input's but at its index, where its id stands. -/
+theorem passAttested_keeps (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
+    ((passAttested st ti).1 = true → AgentInv (passAttested st ti).2.s) ∧
+    ((passAttested st ti).1 = false → AgentInvBut (passAttested st ti).2.s (st.s.tasks.getD ti default).id ∧
+      AlikeAt st.s.tasks (passAttested st ti).2.s.tasks ti) := by
+  by_cases hr : (SettleFrame.passRetryAt st ti).1 = true
+  · rw [SettleFrame.passAttested_retry hr]
+    refine ⟨fun _ => ?_, fun hf => Bool.noConfusion (hr.symm.trans hf)⟩
+    rw [SettleFrame.passRetryAt_taken hr]
+    exact retryPullRequestAttester_keeps st ti hti h
+  rw [SettleFrame.passAttested_noRetry (Bool.of_not_eq_true hr)]
+  have hlike := passRecorded_like st ti
+  generalize SettleFrame.passRecorded st ti = p at hlike ⊢
+  obtain ⟨t, ch⟩ := p
+  dsimp only at hlike ⊢
+  have hP : AlikeAll st.s.tasks (putTask st.s.tasks ti t) := alikeAll_set _ _ (by exact hlike.alike)
+  have hW := SettleFrame.whole_mergeAttested { st with s.tasks := putTask st.s.tasks ti t } ti
+  have hF := mergeAttested_fixed { st with s.tasks := putTask st.s.tasks ti t } ti
+  have hBut := h.but (st.s.tasks.getD ti default).id
+  rw [SettleFrame.passGate_eq]
+  generalize mergeAttested { st with s.tasks := putTask st.s.tasks ti t } ti = M at hW hF ⊢
+  have hM : AlikeAll st.s.tasks M.2.s.tasks := hP.trans (alikeAll_whole hW)
+  have hMo : ∀ o ∈ M.2.s.owed, o ∈ st.s.owed := fun o ho => by rw [hF.2.2.2] at ho; exact ho
+  have hMinv : AgentInv M.2.s := keeps_alikeAll (X := st.s) hF.1 hF.2.1 hF.2.2.1 hMo hM h
+  have hHold := waitAttestation_keeps M.2 ti (by rw [hM.1]; exact hti) hMinv
+  have hClear : AlikeAt st.s.tasks
+      (putTask M.2.s.tasks ti { M.2.s.tasks.getD ti default with wait := "" }) ti :=
+    (hM.at ti).trans (alikeAt_set _ _ (by rfl))
+  have hClear0 : AlikeAt st.s.tasks (putTask st.s.tasks ti { t with wait := "" }) ti :=
+    alikeAt_set _ _ (by exact hlike.1)
+  repeat' split
+  all_goals first
+    | exact ⟨fun _ => hHold, fun hf => absurd hf (by simp)⟩
+    | exact ⟨fun hf => absurd hf (by simp), fun _ =>
+        ⟨calmBut_keeps_but' (calmBut_of_alikeAt (X := st.s) hF.1 hF.2.1 hF.2.2.1 hMo hClear) hBut, hClear⟩⟩
+    | exact ⟨fun hf => absurd hf (by simp), fun _ =>
+        ⟨calmBut_keeps_but' (calmBut_of_alikeAt (X := st.s) hF.1 hF.2.1 hF.2.2.1 hMo (hM.at ti)) hBut, hM.at ti⟩⟩
+    | exact ⟨fun hf => absurd hf (by simp), fun _ =>
+        ⟨calmBut_keeps_but' (calmBut_of_alikeAt (X := st.s) rfl rfl rfl (fun _ ho => ho) hClear0) hBut, hClear0⟩⟩
+    | exact ⟨fun hf => absurd hf (by simp), fun _ => ⟨hBut, (AlikeAll.refl _).at ti⟩⟩
+
 end StartAgentMove
+
+/-- A move on keeps the invariant: the pass recorded, the task held at the merge's gate (its wait for the attestation
+keeps the invariant), ended, or entered at its next place. -/
+theorem moveOn_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
+    (hti : ti < st.s.tasks.length) (h : AgentInv st.s) : AgentInv (moveOn st ti carried ended worked).s := by
+  have hP := passAttested_keeps st ti hti h
+  unfold moveOn
+  dsimp only [Id.run, pure, bind]
+  generalize passAttested st ti = p at hP ⊢
+  obtain ⟨held, st1⟩ := p
+  cases held
+  · obtain ⟨hB, hA⟩ := hP.2 rfl
+    try dsimp only at hB hA
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    have hl1 : ti < st1.s.tasks.length := by rw [hA.1]; exact hti
+    have hid1 : (st1.s.tasks.getD ti default).id = (st.s.tasks.getD ti default).id := hA.2.1 ti
+    rw [← hid1] at hB
+    generalize hT : st1.s.tasks.getD ti default = T at hB ⊢
+    have hB2 : AgentInvBut (mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted).s T.id :=
+      calm_keeps_but' (StartAgentMove.mootOwed_calm _ _ _) hB
+    have hMt := C5Reach.mootOwed_tasks st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted
+    generalize mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted = st2 at hB2 hMt ⊢
+    have hl2 : ti < st2.s.tasks.length := by rw [hMt]; exact hl1
+    have hT2 : st2.s.tasks.getD ti default = T := by rw [hMt, hT]
+    split
+    · exact keeps_emit _ ((fixed_tellEnded _ _).keeps
+        (finish_keeps st2 ti { T with state := doneState st2.s T } hl2 (by rw [hT2]) hB2 (doneState_ne_running _ _)))
+    · exact keeps_emit _ (move_entry_inv st2 ti { T with «at» := T.«at» + 1 } hl2 (by rw [hT2]) hB2 false carried ""
+        ended)
+  · simp only [↓reduceIte]
+    split
+    · exact keeps_emit _ (hP.1 rfl)
+    · exact hP.1 rfl
 
 /-- A return of the failed inputs keeps the invariant: the task waits for its attestation, the inputs are told, and
 each failed input that is revocable returns. -/
 theorem returnAttested_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (hti : ti < st.s.tasks.length)
     (h : AgentInv st.s) : AgentInv (returnAttested st ti carried).2.s := by
   have hA := returnAttested_answers st ti carried
-  by_cases hg : st.s.attests = false ∨ implements (st.s.tasks.getD ti default) = true ∨
+  by_cases hg : st.s.attests = false ∨ ownsWork (st.s.tasks.getD ti default) = true ∨
       attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» = []
   · rw [hA.1 hg]; exact h
   simp only [not_or, Bool.not_eq_false, Bool.not_eq_true] at hg
@@ -791,17 +795,21 @@ theorem returnWork_keeps (st : Stepping) (ti : Nat) (returnTo : Int64) (carried 
   · have hP : P = st := hF rfl
     subst hP
     simp only [Bool.false_eq_true, ↓reduceIte]
-    split
-    · exact h
-    · refine keeps_emit _ (move_entry_inv _ ti _ ?_ ?_ ?_ true carried reason ended)
-      · rw [C5Reach.leftFrom_tasks]; exact hti
-      · rw [C5Reach.leftFrom_tasks]
-        try rfl
-      · exact (calm_keeps (StartAgentMove.leftFrom_calm _ _ _) h).but _
+    repeat' split
+    all_goals first
+      | exact h
+      | exact moveOn_keeps st ti carried ended { worked with result := ResultFailed } hti h
+      | (refine keeps_emit _ (move_entry_inv _ ti _ ?_ ?_ ?_ true carried reason ended)
+         · rw [C5Reach.leftFrom_tasks]; exact hti
+         · rw [C5Reach.leftFrom_tasks]
+           try rfl
+         · exact (calm_keeps (StartAgentMove.leftFrom_calm _ _ _) h).but _)
   · simp only [↓reduceIte]
-    split
-    · exact keeps_emit _ hR
-    · exact hR
+    repeat' split
+    all_goals first
+      | exact moveOn_keeps st ti carried ended { worked with result := ResultFailed } hti h
+      | exact keeps_emit _ hR
+      | exact hR
 
 /-- A merge's end of a hold keeps the invariant: the task entered again at its place (`endHold`). -/
 theorem endHold_keeps (st : Stepping) (ti : Nat) (reason : String) (worked : StepRecord)
@@ -854,9 +862,9 @@ set_option backward.split false in
 set_option maxHeartbeats 4000000 in
 /-- The review round keeps the invariant: a rejection returns the work, an approval moves on, and the rest writes
 only rows, decisions of linked pull requests and effects. -/
-theorem settleRound_keeps (st : Stepping) (ti : Nat) (row : Row) (before : Round) (at' : Core.Time)
+theorem applyRound_keeps (st : Stepping) (ti : Nat) (row : Row) (before r : Round)
     (carried : Handoff) (ended : Notice) (worked : StepRecord) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
-    AgentInv (settleRound st ti row before at' carried ended worked).s := by
+    AgentInv (applyRound st ti row before r carried ended worked).s := by
   have hrej := fixed_evidence (rejectedAttestation_shape st (st.s.tasks.getD ti default) row).1
   have happ := fixed_evidence (approveAttestation_shape st (st.s.tasks.getD ti default) row).1
   have hrejK := hrej.keeps h
@@ -869,7 +877,7 @@ theorem settleRound_keeps (st : Stepping) (ti : Nat) (row : Row) (before : Round
     intro X w hf
     obtain ⟨last, he⟩ := openRound_state X ti w
     exact Fixed.keeps (by rw [he]; exact hf) h
-  unfold settleRound stuckRound
+  unfold applyRound stuckRound
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals first
@@ -880,6 +888,11 @@ theorem settleRound_keeps (st : Stepping) (ti : Nat) (row : Row) (before : Round
     | exact hO _ _ (fixed_tellStuckMergeState _ _ _ _)
     | exact hO _ _ (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩)
     | exact h
+
+theorem settleRound_keeps (st : Stepping) (ti : Nat) (row : Row) (before : Round) (at' : Core.Time)
+    (carried : Handoff) (ended : Notice) (worked : StepRecord) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
+    AgentInv (settleRound st ti row before at' carried ended worked).s :=
+  applyRound_keeps st ti row before _ carried ended worked hti h
 
 /-! ## The axioms check -/
 

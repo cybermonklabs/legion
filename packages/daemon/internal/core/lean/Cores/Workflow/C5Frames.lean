@@ -29,19 +29,19 @@ def RunEntryNamesRun (s : State) : Prop :=
   ∀ r₁ ∈ s.openRuns, ∀ r₂ ∈ s.openRuns, 0 < r₁.entry → r₁.task = r₂.task → r₁.role = r₂.role →
     r₁.entry = r₂.entry → r₁ = r₂
 
-/-- A task's identity, line and own pull request (`pullState`, `pullMergedIntoIssueBase`, which no step writes) come
-from the input, unless it is the empty task a lookup that finds nothing answers (`List.getD _ _ default`): empty line,
-empty id. The own pull request is what the move into a merge reads (`takesMergeAtMove s t`). -/
+/-- A task's identity, line, and own pull-request identity, head and merge status come from the input.
+A lookup that finds nothing instead returns the empty task. -/
 def Linked (s : State) (t : Task) : Prop :=
   t.line = [] ∧ t.id = "" ∨ ∃ original ∈ s.tasks, original.id = t.id ∧ original.line = t.line ∧
-    original.pullState = t.pullState ∧ original.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase
+    original.pullState = t.pullState ∧ original.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase ∧
+    original.pullRequestWork = t.pullRequestWork ∧ original.pullHead = t.pullHead
 
 def LinesFrom (s : State) (tasks : List Task) : Prop :=
   ∀ t ∈ tasks, Linked s t
 
 theorem lines_refl (s : State) : LinesFrom s s.tasks := by
   intro t ht
-  exact Or.inr ⟨t, ht, rfl, rfl, rfl, rfl⟩
+  exact Or.inr ⟨t, ht, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem linked_getD {s : State} {tasks : List Task} (h : LinesFrom s tasks) (i : Nat) :
     Linked s (tasks.getD i default) := by
@@ -60,10 +60,12 @@ theorem lines_putTask {s : State} {tasks : List Task} {i : Nat} {t : Task}
 
 theorem linked_of_fields {s : State} {t u : Task} (h : Linked s t)
     (hid : u.id = t.id) (hline : u.line = t.line) (hps : u.pullState = t.pullState := by rfl)
-    (hpm : u.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase := by rfl) : Linked s u := by
-  rcases h with ⟨h, h'⟩ | ⟨original, hm, hi, hl, hp1, hp2⟩
+    (hpm : u.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase := by rfl)
+    (hpr : u.pullRequestWork = t.pullRequestWork := by rfl) (hh : u.pullHead = t.pullHead := by rfl) : Linked s u := by
+  rcases h with ⟨h, h'⟩ | ⟨original, hm, hi, hl, hp1, hp2, hp3, hp4⟩
   · exact Or.inl ⟨hline.trans h, hid.trans h'⟩
-  · exact Or.inr ⟨original, hm, hi.trans hid.symm, hl.trans hline.symm, hp1.trans hps.symm, hp2.trans hpm.symm⟩
+  · exact Or.inr ⟨original, hm, hi.trans hid.symm, hl.trans hline.symm, hp1.trans hps.symm, hp2.trans hpm.symm,
+      hp3.trans hpr.symm, hp4.trans hh.symm⟩
 
 theorem linked_forIn {α : Type} {s : State} (xs : List α) (t : Task) (f : α → Task → Task)
     (h : Linked s t) (hf : ∀ a t, Linked s t → Linked s (f a t)) :
@@ -90,7 +92,7 @@ theorem linked_merging_pull {s : State} {t : Task} {place : Int64} (h : Linked s
     ∃ original ∈ s.tasks, original.id = t.id ∧
       (stepAt original place).1.phase = Merging ∧ (stepAt original place).1.role = (stepAt t place).1.role ∧
       original.pullState = t.pullState ∧ original.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase := by
-  rcases h with ⟨hl, -⟩ | ⟨original, ho, hi, hl, hp1, hp2⟩
+  rcases h with ⟨hl, -⟩ | ⟨original, ho, hi, hl, hp1, hp2, -, -⟩
   · unfold stepAt at hm
     split at hm <;> simp only [hl, List.getD_nil] at hm <;> exact absurd hm (by decide)
   · have hs : stepAt original place = stepAt t place := by simp only [stepAt, hl]
@@ -216,6 +218,36 @@ there. -/
 def RetryEntry (s : State) (task : String) (place : Int64) : Prop :=
   ∃ t ∈ s.tasks, t.id = task ∧ t.«at» = place ∧ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = "")
 
+/-- A matching pull-request fact supplies a deciding review on a completed, current-head row. -/
+def ReportedOwnReview (s : State) (e : Event) : Prop :=
+  let p := e.pullRequest
+  let found := taskIndex s.tasks p.task
+  let t := s.tasks.getD found.1 default
+  let reviewed := { s with pullRequest := p.pullRequest }
+  let row := stepRow reviewed t
+  let r := reviewRound reviewed t row e.«at»
+  e.kind = EventPullRequest ∧ s.ownsPullRequest p.pullRequest = true ∧ found.2 = true ∧
+    t.pullRequestWork = true ∧ s.lingers = false ∧ s.outOfWorkflow = false ∧ standing t = Reviewing ∧
+    t.wait = "" ∧ row.completed ≠ 0 ∧ row.commit ≠ "" ∧ row.commit = t.passedHead ∧
+    (r.outcome = .roundApproved ∨ r.outcome = .roundRejected)
+
+def RunsAttestationSettle (s : State) (e : Event) : Prop :=
+  e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨ ReportedOwnReview s e
+
+/-- The retry chooses its place on the task's own pull request. The pass reads the evidence and the
+task's recorded pass at that point, which need not equal the evidence and pass at event entry. -/
+def OwnAttesterRetryEntry (s : State) (task : String) (place : Int64) : Prop :=
+  s.attests = true ∧ place ≠ 0 ∧
+  ∃ t ∈ s.tasks, t.id = task ∧ t.pullRequestWork = true ∧
+    ∃ evidence passedHead passedHeadOnMain,
+      ownAttesterRetryPlace { s with evidence } { t with passedHead, passedHeadOnMain } = place
+
+def ExistingPullRequestEntry (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
+  let source := s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default
+  RunsAttestationSettle s e ∧ OwnAttesterRetryEntry s task place ∨
+    ReportedOwnReview s e ∧
+      (task = source.id ∧ place = returnPlace source 0 ∨ WaitingAttestationPlaceCandidate s task place)
+
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
 event's move of the task it reaches, or a merge's entry of it again at its place; a held start started; the start an
@@ -233,18 +265,19 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
     e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place ∨
       InputReturnEntry s task place) ∨
     e.kind = EventBackward ∧ BackwardEntry s task place ∨
-    e.kind = EventRetry ∧ RetryEntry s task place
+    e.kind = EventRetry ∧ RetryEntry s task place ∨
+    ExistingPullRequestEntry s e task place
 
-/-- The event runs the settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
-only `settleAttestations` calls): a taken report or a `Settle`, where the plan attests and does not linger, of a task
-that implements nothing, at its first attesting step. It reads none of the pass's guards (ready inputs, a current
-join, rejected work), so it is exact only together with the settle statement `SettlePassesAt` (`SettlePasses.lean`)
-at a `Settle` of a state whose task ids are distinct, where it fixes the whole answer, and at a taken report the
-report statement `ValidReportAdvancesRule`, which states a taken report's cases (no theorem fixes a taken report's
-answer whole, as `AccWf.SettleForgedCauses.settle_fixed` does for a `Settle`). -/
+theorem entered_existing {s : State} {e : Event} {task : String} {place : Int64}
+    (h : ExistingPullRequestEntry s e task place) : EnteredByEvent s e task place :=
+  Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))))
+
+/-- An attestation settle can rejoin an integration task at its first attesting step, including the settle
+after a deciding report on an existing pull request. This candidate does not read the per-task settle guards
+such as input readiness, a current join, or rejected work. -/
 def JoinedByEvent (s : State) (e : Event) (task : String) : Prop :=
-  (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) ∧ s.attests = true ∧ s.lingers = false ∧
-    ∃ t ∈ s.tasks, t.id = task ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true
+  RunsAttestationSettle s e ∧ s.attests = true ∧ s.lingers = false ∧
+    ∃ t ∈ s.tasks, t.id = task ∧ ownsWork t = false ∧ (stepAt t (firstAttesting t)).2 = true
 
 /-! ## The task of an id -/
 

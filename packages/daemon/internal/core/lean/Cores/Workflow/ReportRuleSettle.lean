@@ -41,7 +41,8 @@ def SettleMovesTo (st A : Stepping) : Prop :=
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                     (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
          (holdable (st.s.tasks.getD j default) = true ∧
-          A.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
+          A.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying }) ∨
+         SettleFrame.Retried st m j (A.s.tasks.getD j default)) ∧
     (st.s.attests = true → st.s.lingers = false →
       (∀ j, j < st.s.tasks.length → AttestRule st j (A.s.tasks.getD j default) m) ∧
       SettleChain st A)
@@ -185,10 +186,34 @@ theorem NormalReturnOutcomeWith.mono (hS : ∀ st o, S st o → S' st o) (h : No
   obtain ⟨pre, h1, h2⟩ := h
   exact ⟨pre, hS _ _ h1, h2⟩
 
+theorem FailedOutcomeWith.mono (hS : ∀ st o, S st o → S' st o) (h : FailedOutcomeWith S s t r out) :
+    FailedOutcomeWith S' s t r out := by
+  refine ⟨fun ha => ?_, fun ha => ?_⟩
+  · have hplain := h.1 ha
+    cases hF : failureForwards (Case.task s r)
+    · simpa only [hF, Bool.false_eq_true, ↓reduceIte] using hplain
+    · simp only [hF, ↓reduceIte] at hplain ⊢
+      exact hS _ _ hplain
+  · have hatt := h.2 ha
+    by_cases hF : FailsForwardAttest s t r
+    · simp only [hF, ↓reduceIte] at hatt ⊢
+      exact hS _ _ hatt
+    · simp only [hF, ↓reduceIte] at hatt ⊢
+      exact hatt.imp (LateReviewOutcomeWith.mono hS) (Or.imp (NormalReturnOutcomeWith.mono hS)
+        (Or.imp (Or.imp (ReturnsInputsWith.mono hS) (HoldsInputsWith.mono hS)) (StaysToldAttestWith.mono hS)))
+
 theorem HeldAnyOutcomeWith.mono (hS : ∀ st o, S st o → S' st o) (h : HeldAnyOutcomeWith S s t r out) :
     HeldAnyOutcomeWith S' s t r out := by
   obtain ⟨pre, h1, h2⟩ := h
   exact ⟨pre, hS _ _ h1, h2⟩
+
+theorem GateResultWith.mono {B : Stepping} {P P' : Prop} (hS : ∀ st o, S st o → S' st o)
+    (hP : P → P') (h : GateResultWith S B s t r out P) : GateResultWith S' B s t r out P' := by
+  cases hR : (SettleFrame.passRetryAt B (Case.index s r)).1
+  · simp only [GateResultWith, hR, Bool.false_eq_true, ↓reduceIte] at h ⊢
+    exact hP h
+  · simp only [GateResultWith, hR, ↓reduceIte] at h ⊢
+    exact hS _ _ h
 
 /-- The statement only grows when its settle does: the settle stands in it only as what an outcome's stepping settles
 to. -/
@@ -200,24 +225,24 @@ theorem ValidReportAdvancesRuleWithOn.mono (hS : ∀ st o, S st o → S' st o)
     c24, c25, c26, c27, c28, c29, c30, c31, c32, c33, c34, c35, c36, c37, c38⟩ := h
   have ex : ∀ {P : Stepping → Prop}, (∃ pre, S pre out ∧ P pre) → ∃ pre, S' pre out ∧ P pre :=
     fun ⟨pre, h1, h2⟩ => ⟨pre, hS _ _ h1, h2⟩
-  refine ⟨c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, fun h1 h2 => ?_, fun h1 h2 => ?_, fun h1 h2 => ?_,
+  refine ⟨c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, fun h1 h2 => ?_,
+    fun h1 h2 => (c14 h1 h2).mono hS, fun h1 h2 => ?_,
     fun h1 h2 => ?_, fun h1 h2 h3 => (c17 h1 h2 h3).mono ex, fun h1 h2 h3 => (c18 h1 h2 h3).mono ex,
     fun h1 h2 => ?_, fun h1 h2 => (c20 h1 h2).mono hS, fun h1 h2 => ?_,
-    fun h1 h2 h3 h4 h5 h6 => (c22 h1 h2 h3 h4 h5 h6).mono hS, c23,
+    fun h1 h2 h3 h4 h5 h6 => (c22 h1 h2 h3 h4 h5 h6).mono hS (GateHoldOutcomeWith.mono hS), c23,
     fun h1 h2 h3 h4 h5 => (c24 h1 h2 h3 h4 h5).mono hS, fun h1 h2 h3 => ex (c25 h1 h2 h3),
     fun h1 h2 h3 => ex (c26 h1 h2 h3), fun h1 h2 h3 h4 => (c27 h1 h2 h3 h4).mono hS,
     fun h1 h2 h3 h4 => (c28 h1 h2 h3 h4).mono hS, fun h1 h2 h3 h4 h5 => (c29 h1 h2 h3 h4 h5).mono hS,
     fun h1 h2 h3 h4 => (c30 h1 h2 h3 h4).mono hS, fun h1 h2 h3 h4 h5 => (c31 h1 h2 h3 h4 h5).mono hS,
     fun h1 h2 h3 h4 h5 h6 h7 => ⟨fun hv => ((c32 h1 h2 h3 h4 h5 h6 h7).1 hv).mono hS,
       fun hv => ((c32 h1 h2 h3 h4 h5 h6 h7).2 hv).mono hS⟩,
-    fun h1 h2 h3 h4 h5 => (c33 h1 h2 h3 h4 h5).mono hS, fun h1 h2 h3 h4 h5 => (c34 h1 h2 h3 h4 h5).mono hS,
+    fun h1 h2 h3 h4 h5 => (c33 h1 h2 h3 h4 h5).mono hS,
+    fun h1 h2 h3 h4 h5 => (c34 h1 h2 h3 h4 h5).mono hS (HeldAnyOutcomeWith.mono hS),
     fun h1 h2 h3 h4 => (c35 h1 h2 h3 h4).mono hS, fun h1 h2 h3 h4 => (c36 h1 h2 h3 h4).mono hS, fun h1 h2 => ?_,
     c38⟩
   · exact (c13 h1 h2).mono fun h => h.imp (LateReviewOutcomeWith.mono hS)
-      (Or.imp (AttestAdvancesWith.mono hS) (Or.imp (HeldAnyOutcomeWith.mono hS) (StaysAttestWith.mono hS)))
-  · exact (c14 h1 h2).mono fun h => h.imp (LateReviewOutcomeWith.mono hS)
-      (Or.imp (NormalReturnOutcomeWith.mono hS)
-        (Or.imp (Or.imp (ReturnsInputsWith.mono hS) (HoldsInputsWith.mono hS)) (StaysToldAttestWith.mono hS)))
+      (Or.imp (AttestAdvancesWith.mono hS)
+        (Or.imp (GateResultWith.mono hS (HeldAnyOutcomeWith.mono hS)) (StaysAttestWith.mono hS)))
   · exact (c15 h1 h2).mono fun h => h.imp (LateReviewOutcomeWith.mono hS) (StaysAttestWith.mono hS)
   · exact (c16 h1 h2).mono fun h => h.imp (LateReviewOutcomeWith.mono hS) (StaysAttestWith.mono hS)
   · exact (c19 h1 h2).mono fun h => h.imp (LateReviewOutcomeWith.mono hS) (StuckAttestWith.mono hS)

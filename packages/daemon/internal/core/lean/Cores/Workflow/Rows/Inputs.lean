@@ -184,9 +184,9 @@ theorem returnInput_spec (st : Stepping) (id : String) (place : Int64) (why : Fa
       InputEntered X (out.s.tasks.getD k default) := by
   intro out X
   have heq := returnInput_eq st id place why carried
-  rw [hkk] at heq
   let X1 : Task := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 }
-  have hout : out = inputTail (leftFrom st X place) id X1 why carried := heq
+  have hout : out = inputTail (leftFrom st X place) id X1 why carried := by
+    simpa only [out, X, X1, hkk] using heq
   have hLt : (leftFrom st X place).s.tasks = st.s.tasks := leftFrom_tasks st X place
   have hLs : ∀ i, count (isStart i) (leftFrom st X place) = count (isStart i) st := fun i =>
     count_leftFrom _ (moot_not_start i) st X place

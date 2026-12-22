@@ -61,7 +61,8 @@ theorem control :
 /-- `revoke_tells_off_main` refuses the plant. -/
 theorem refutes : ¬ TellsOffMain oldReturnAttested := by
   intro h
-  obtain ⟨ha, himp, hin, hf, hc, ho⟩ := control
+  obtain ⟨ha, -, hin, hf, hc, ho⟩ := control
+  have himp : ownsWork (revokeCase.s.tasks.getD 3 default) = false := by decide +kernel
   have hv : aTaskVerifies revokeCase.s.tasks = false := by decide +kernel
   have he : (oldReturnAttested revokeCase 3 default).2 = (returnAttested revokeCase 3 default).2 :=
     (h revokeCase 3 default ha himp hin hf hv).trans (revoke_tells_off_main revokeCase 3 default ha himp hin hf hv).symm

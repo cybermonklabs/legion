@@ -203,11 +203,11 @@ theorem visitInputs_rej {a b : List Task} (h : RejoinLe a b) :
     obtain ⟨v, ok'⟩ := q
     dsimp only at hok hv ⊢
     subst hok
-    have himp : implements u = implements v := by rcases hv with rfl | rfl | rfl <;> rfl
+    have hwork : ownsWork u = ownsWork v := by rcases hv with rfl | rfl | rfl <;> rfl
     have hn : u.needs = v.needs := by rcases hv with rfl | rfl | rfl <;> rfl
     have hfun : (fun acc need => visitInputs b fuel need acc) = (fun acc need => visitInputs a fuel need acc) := by
       funext acc need; exact ih need acc
-    simp only [himp, hn, hfun]
+    simp only [hwork, hn, hfun]
 
 theorem implementationInputs_rej {a b : List Task} (h : RejoinLe a b) (t : Task) :
     implementationInputs b t = implementationInputs a t := by
@@ -447,9 +447,10 @@ theorem attestationNamed_rej {a b : List Task} (h : RejoinLe a b) (e : Attestati
   obtain ⟨hfound, hv⟩ := h.taskOf e.attester
   have hv' : (taskOf b e.attester).1.id = (taskOf a e.attester).1.id ∧
       (taskOf b e.attester).1.needs = (taskOf a e.attester).1.needs ∧
-      (taskOf b e.attester).1.line = (taskOf a e.attester).1.line := by
-    rcases hv with he | he | he <;> rw [he] <;> exact ⟨rfl, rfl, rfl⟩
-  apply attestationNamed_congr e hfound hv'.1 hv'.2.2
+      (taskOf b e.attester).1.line = (taskOf a e.attester).1.line ∧
+      (taskOf b e.attester).1.pullRequestWork = (taskOf a e.attester).1.pullRequestWork := by
+    rcases hv with he | he | he <;> rw [he] <;> exact ⟨rfl, rfl, rfl, rfl⟩
+  apply attestationNamed_congr e hfound hv'.1 hv'.2.2.1 hv'.2.2.2
   rw [implementationInputs_rej h, implementationInputs_congr_needs hv'.2.1]
 
 theorem containsAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task) :
@@ -653,7 +654,7 @@ theorem attestedPass_rej {sa sb : State} (h : Rej sa sb) (required : List String
       intro u v acc huv
       try dsimp only
       have hl : u.line = v.line := by rcases huv with rfl | rfl | rfl <;> rfl
-      have hi : implements u = implements v := by rcases huv with rfl | rfl | rfl <;> rfl
+      have hi : ownsWork u = ownsWork v := by rcases huv with rfl | rfl | rfl <;> rfl
       have hid : u.id = v.id := by rcases huv with rfl | rfl | rfl <;> rfl
       have hcov : attesterCovered sb u = attesterCovered sb v := by rcases huv with rfl | rfl | rfl <;> rfl
       have himpl : implementationInputs sb.tasks u = implementationInputs sa.tasks v := by
@@ -671,7 +672,7 @@ theorem attestedPass_rej {sa sb : State} (h : Rej sa sb) (required : List String
         · simp only [h1, ↓reduceIte]
           exact Or.inl trivial
         · simp only [h1, Bool.false_eq_true, ↓reduceIte]
-          by_cases h2 : (!implements v) = true
+          by_cases h2 : (!ownsWork v) = true
           · simp only [h2, ↓reduceIte]
             by_cases h3 : (!(implementationInputs sa.tasks v).any fun id => acc.fst.contains id) = true
             · simp only [h3, ↓reduceIte]

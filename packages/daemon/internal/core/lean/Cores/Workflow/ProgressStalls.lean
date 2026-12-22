@@ -432,6 +432,76 @@ theorem pullMoved_stalls :
     (by decide +kernel) (by decide +kernel) (fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)),
     hc, by decide +kernel, ⟨movedTask, by decide +kernel⟩⟩
 
+/-! ## A read of an existing pull request's own pass -/
+
+private def forwardTask : Task :=
+  { (default : Task) with id := "r", state := TaskPassed, «at» := 1,
+    line := [{ (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "r", attests := true }],
+    pullRequestWork := true, pullState := PullRequestOpen, pullHead := "m2", passedHead := "m1" }
+
+private def forwardInput : State :=
+  { (default : State) with attests := true, runningAgentsKnown := true, tasks := [forwardTask],
+    evidence := [{ (default : Attestation) with task := "r", attester := "r", position := 1,
+      sourceHead := "m1", readHead := "m1", verdict := VerdictPass }] }
+
+private def forwardClose : State := closeFact step forwardInput 300 [] []
+
+private def exactOwnRead (e : Effect) : Bool :=
+  e.kind == EffectReadForward && e.forward == { task := "r", «from» := "m1", to := "m2" }
+
+/-- This close asks for the pair the task's own pass needs. The flag-false control does not
+ask it; a negative answer takes the restart instead (`Step.lean:655-658`, `Attest.lean:898-907`). -/
+private theorem ownForward_controls :
+    (step forwardInput (NewSettle 300)).2.any exactOwnRead = true ∧
+    forwardClose.tasks = [forwardTask] ∧
+    (step { forwardInput with tasks := [{ forwardTask with pullRequestWork := false }] }
+      (NewSettle 300)).2.any exactOwnRead = false ∧
+    (let denied := { forwardInput with tasks := [{ forwardTask with
+          forward := { «from» := "m1", to := "m2", carries := false } }] }
+     let out := step denied (NewSettle 300)
+     out.2.any exactOwnRead = false ∧ (out.1.tasks.getD 0 default).state = TaskRunning) ∧
+    (step forwardClose (NewSettle 0)).2.any exactOwnRead = true ∧
+    OwnForwardRead forwardClose forwardTask := by
+  decide +kernel
+
+/-- The old progress model sees neither the real read nor a stall that would exclude this close. -/
+private theorem ownForward_old_model :
+    Inv forwardInput ∧ Inv (step forwardInput (NewSettle 300)).1 ∧ Inv forwardClose ∧
+    CloseOK step 300 [] [] forwardInput ∧ Kept forwardClose ∧ Close.Excluded forwardClose ∧
+    ¬ Progressing (fun _ => True) forwardClose := by
+  refine ⟨by inv_dec (fun _ => 0), by inv_dec (fun _ => 0), by inv_dec (fun _ => 0),
+    ?_, by decide +kernel, ?_, ?_⟩
+  · exact ⟨by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
+  · constructor
+    · decide +kernel
+    · decide +kernel
+    · decide +kernel
+    · rintro ⟨t, u, _, ht, hu, hne, -⟩
+      rw [ownForward_controls.2.1] at hu
+      have htm := ht.1
+      rw [ownForward_controls.2.1] at htm
+      exact hne ((List.mem_singleton.mp hu).trans (List.mem_singleton.mp htm).symm |> congrArg Task.id)
+    · rintro ⟨t, ht, _, _, hr, -⟩
+      have htm := ht.1
+      rw [ownForward_controls.2.1] at htm
+      rw [List.mem_singleton.mp htm] at hr
+      exact absurd hr (by decide +kernel)
+    · decide +kernel
+    · decide +kernel
+    · decide +kernel
+    · decide +kernel
+    · intro _ _ u hu _
+      rw [ownForward_controls.2.1] at hu
+      rw [List.mem_singleton.mp hu]
+      decide +kernel
+    · decide +kernel
+    · decide +kernel
+    · decide +kernel
+  · intro h
+    have hm : forwardTask ∈ forwardClose.tasks := by decide +kernel
+    have hmove := h (by decide +kernel) forwardTask ⟨hm, by decide +kernel⟩
+    exact no_move_all (by decide +kernel) forwardTask hmove hm
+
 /-! ## An approval behind the head (row: Pull request moved after the pass; review approved behind the head) -/
 
 /-- Task `d` implements and is done. -/

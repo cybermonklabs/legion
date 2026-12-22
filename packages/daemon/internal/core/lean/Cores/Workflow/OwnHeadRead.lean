@@ -19,11 +19,14 @@ the key then names the older head; the copy's writer of a report's read, `keepAt
 `ReadFound s T` is the rule: a read of `T`'s own current head stands, and it found every input `T`'s attesters need.
 `finishAttested_reads_own_head` states it over every stepping, for `finishAttested`, the settle's finish and the only
 maker of done tasks that do not merge in any step (`done_only_through_attestation`, DoneOnlyStep.lean):
-every task it makes done reads `ReadFound` in its output. `gate_opens_on_own_head_read` states it for the merge's gate,
-which attests the task that merges, but for a task whose own pull request merged to main, which stands as merged at its
-gate (LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104 and v105). `Faults/MergedHeadProves.lean`
-plants the copy before the fix, which takes a merged pull request for the read, and `Witnesses/OwnHeadRead.lean` holds
-#9982's table on the copy's step.
+every ordinary task it makes done reads `ReadFound` in its output. Work that is an existing pull request
+(`Task.pullRequestWork`) reads no ancestry: the finish makes it done on main, or where its pull request's nonempty head
+is its passed head and each of its own attesting steps holds a current pass there (`OwnFinished`, Go's gate,
+`workflow/attest.go:1218-1227`). `gate_opens_on_own_head_read` states it for the merge's gate, which attests the task
+that merges, but for a task whose own pull request merged to main, which stands as merged at its gate (LEGION's decision
+of 2026-12-17 04:13Z, the spec's R7 and R24 at v104 and v105), and for an existing pull request at its current head.
+`Faults/MergedHeadProves.lean` plants the copy before the fix, which takes a merged pull request for the read, and
+`Witnesses/OwnHeadRead.lean` holds #9982's table on the copy's step.
 -/
 
 namespace Workflow
@@ -56,11 +59,37 @@ def ReadFound (s : State) (T : Task) : Prop :=
       (taskOf s.tasks a.task).1.passedHead = a.sourceHead → attestationNamed s.tasks a = true →
       T.joinedHead = a.readHead ∨ headOf T.joinedInputs (attestationKey a) = a.readHead
 
+/-- How the finish makes done work that is an existing pull request (`SettleAttest.FinishCovered`): its work is on main,
+or its pull request's nonempty head is its passed head (`SettleAttest.PullRequestHeadCurrent`) and each of its own
+attesting steps holds a current pass there (`attesterCovered`, which reads such a task's own passes alone;
+`DoneOnly.ownAttested_of_covered` reads them out of the evidence). -/
+def OwnFinished (s : State) (T : Task) : Prop :=
+  onMain T = true ∨ PullRequestHeadCurrent T ∧ attesterCovered s T = true
+
+/-- What a task the finish makes done holds in its output: ordinary work, `ReadFound`; work that is an existing pull
+request, `OwnFinished`. -/
+def FinishedOnOwnHead (s : State) (T : Task) : Prop :=
+  if T.pullRequestWork then OwnFinished s T else ReadFound s T
+
 /-- The statement over a finish `finish` (the copy's `finishAttested`, or a planted one): from every stepping, every
-task the finish holds done that its input did not hold done reads `ReadFound` in the finish's output. -/
+task the finish holds done that its input did not hold done reads `FinishedOnOwnHead` in the finish's output:
+`ReadFound` where its work is ordinary. -/
 def FinishesOnOwnHeadRead (finish : Stepping → Stepping) : Prop :=
   ∀ (st : Stepping) (j : Nat), ((finish st).s.tasks.getD j default).state = TaskDone →
-    (st.s.tasks.getD j default).state ≠ TaskDone → ReadFound (finish st).s ((finish st).s.tasks.getD j default)
+    (st.s.tasks.getD j default).state ≠ TaskDone →
+      FinishedOnOwnHead (finish st).s ((finish st).s.tasks.getD j default)
+
+theorem FinishedOnOwnHead.read {s : State} {T : Task} (h : FinishedOnOwnHead s T) (hf : T.pullRequestWork = false) :
+    ReadFound s T := by
+  unfold FinishedOnOwnHead at h
+  rw [hf] at h
+  exact h
+
+theorem FinishedOnOwnHead.own {s : State} {T : Task} (h : FinishedOnOwnHead s T) (hf : T.pullRequestWork = true) :
+    OwnFinished s T := by
+  unfold FinishedOnOwnHead at h
+  rw [hf] at h
+  exact h
 
 /-! ## What the gate's parts say -/
 
@@ -214,7 +243,7 @@ theorem visitReads_view {a b : List Task} (h : a.map view = b.map view) («to» 
 theorem reads_view {a b : List Task} (h : a.map view = b.map view) («from» «to» : String) :
     reads a «from» «to» = reads b «from» «to» := by
   have hneeds : a.map (fun u => u.needs.length) = b.map (fun u => u.needs.length) := by
-    have := congrArg (List.map (fun v : String × List String × List LineStep × String × String × Bool =>
+    have := congrArg (List.map (fun v : JoinView =>
       v.2.1.length)) h
     simpa [List.map_map, Function.comp_def, view] using this
   unfold reads
@@ -247,12 +276,111 @@ theorem finished_fields (s : State) (T : Task) :
   unfold finished
   split <;> exact ⟨rfl, rfl, rfl, rfl⟩
 
+/-- The finish writes only the state and the wait of each task (`SettleAttest.finished`, round by round): every other
+field of the task at `j`, its id, record, heads and whether its work is an existing pull request, is the input's. -/
+theorem finishAttested_task (st : Stepping) (j : Nat) :
+    ∃ a w, (finishAttested st).s.tasks.getD j default = { st.s.tasks.getD j default with state := a, wait := w } := by
+  unfold finishAttested
+  refine finishRounds_inv (fun x => ∀ j, ∃ a w,
+      x.s.tasks.getD j default = { st.s.tasks.getD j default with state := a, wait := w }) ?_ _ st
+    (fun j => ⟨(st.s.tasks.getD j default).state, (st.s.tasks.getD j default).wait, rfl⟩) j
+  intro x hx j
+  obtain ⟨ht, -⟩ := SettleAttest.finishPass_tasks x
+  obtain ⟨a, w, haw⟩ := hx j
+  rw [ht]
+  by_cases hj : j < x.s.tasks.length
+  · rw [getD_map_task _ _ hj]
+    unfold finished
+    split
+    · exact ⟨TaskDone, "", by rw [haw]⟩
+    · exact ⟨a, w, haw⟩
+  · have h1 : (x.s.tasks.map (finished x.s)).getD j default = default := by
+      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by simp only [List.length_map]; omega)]
+      rfl
+    have h2 : x.s.tasks.getD j default = default := by
+      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega)]
+      rfl
+    rw [h1]
+    exact ⟨a, w, h2 ▸ haw⟩
+
+theorem finishAttested_pullRequestWork (st : Stepping) (j : Nat) :
+    ((finishAttested st).s.tasks.getD j default).pullRequestWork = (st.s.tasks.getD j default).pullRequestWork := by
+  obtain ⟨a, w, h⟩ := finishAttested_task st j
+  rw [h]
+
+theorem finishAttested_onMain (st : Stepping) (j : Nat) :
+    onMain ((finishAttested st).s.tasks.getD j default) = onMain (st.s.tasks.getD j default) := by
+  obtain ⟨a, w, h⟩ := finishAttested_task st j
+  rw [h]
+  try rfl
+
+/-- A current pass reads the evidence and the task view, including the forward history for an own pass. -/
+theorem attestationCurrent_view {s s' : State} {u v : Task} (he : s.evidence = s'.evidence) (hv : view u = view v)
+    (attester : String) (p : Int64) : attestationCurrent s u attester p = attestationCurrent s' v attester p := by
+  obtain ⟨hid, -, -, hph, -, hsp⟩ := view_eq hv
+  obtain ⟨hhead, hf, hhist⟩ := view_forward hv
+  have hown := view_pullRequestWork hv
+  unfold attestationCurrent attestationSourceCurrent
+  rw [he, hid, hph, hsp, hown]
+  generalize evidenceOf s'.evidence v.id attester p = ev
+  rcases ev with ⟨a, ok⟩
+  dsimp only
+  split
+  · rfl
+  · split
+    · unfold forwardFor
+      rw [hf, hhead, hhist]
+      split
+      · split <;> simp only [carriedTo, hf, hhead]
+      · simp only [carriedTo, hf, hhead]
+    · rfl
+
+/-- The gate's check of a task's attesters (`attesterCovered`) reads the plan's attests, the evidence and the tasks'
+views. -/
+theorem attesterCovered_view {s s' : State} (ha : s.attests = s'.attests) (hv : s.tasks.map view = s'.tasks.map view)
+    (he : s.evidence = s'.evidence) (T : Task) : attesterCovered s T = attesterCovered s' T := by
+  have hA : ∀ p, attestedInputs s T p = attestedInputs s' T p := fun p => by
+    unfold attestedInputs
+    rw [ha, implementationInputs_view hv]
+  have hC : ∀ (id : String) (p : Int64), attestationCurrent s (taskOf s.tasks id).1 T.id p =
+      attestationCurrent s' (taskOf s'.tasks id).1 T.id p := fun id p =>
+    attestationCurrent_view he (taskOf_view hv id).2 T.id p
+  ok_unfold [Workflow.attesterCovered, hA, hC]
+
+/-- `FinishedOnOwnHead` reads the tasks' views, the evidence, the plan's attests, and of the task its id, needs, record,
+whether its work is an existing pull request, its work on main, its pull request's head and the gate's check of its
+attesters. -/
+theorem FinishedOnOwnHead.congr {a b : State} {T U : Task} (hv : a.tasks.map view = b.tasks.map view)
+    (he : a.evidence = b.evidence) (hid : T.id = U.id) (hn : T.needs = U.needs) (hj : T.joinedHead = U.joinedHead)
+    (hi : T.joinedInputs = U.joinedInputs) (hf : T.pullRequestWork = U.pullRequestWork) (hm : onMain T = onMain U)
+    (hp : PullRequestHeadCurrent T ↔ PullRequestHeadCurrent U) (hc : attesterCovered a T = attesterCovered b U)
+    (h : FinishedOnOwnHead a T) : FinishedOnOwnHead b U := by
+  unfold FinishedOnOwnHead at h ⊢
+  rw [← hf]
+  by_cases hpr : T.pullRequestWork = true
+  · rw [if_pos hpr] at h ⊢
+    unfold OwnFinished at h ⊢
+    rw [← hm, ← hc]
+    exact h.imp id (fun h' => ⟨hp.1 h'.1, h'.2⟩)
+  · rw [if_neg hpr] at h ⊢
+    exact ReadFound.congr hv he hid hn hj hi h
+
+/-- The finish's gate (`FinishCovered`) gives `FinishedOnOwnHead`. -/
+theorem finishedOnOwnHead_of_covered {s : State} {T : Task} (h : FinishCovered s T) : FinishedOnOwnHead s T := by
+  unfold FinishCovered at h
+  unfold FinishedOnOwnHead
+  by_cases hf : T.pullRequestWork = true
+  · rw [if_pos hf] at h ⊢
+    exact h
+  · rw [if_neg hf] at h ⊢
+    exact readFound_of_complete h
+
 /-! ## The finish and the merge's gate -/
 
-/-- Every task `x` holds done that `st` does not reads `ReadFound` in `x`. -/
+/-- Every task `x` holds done that `st` does not reads `FinishedOnOwnHead` in `x`. -/
 def FinishInv (st x : Stepping) : Prop :=
   ∀ j, (x.s.tasks.getD j default).state = TaskDone → (st.s.tasks.getD j default).state ≠ TaskDone →
-    ReadFound x.s (x.s.tasks.getD j default)
+    FinishedOnOwnHead x.s (x.s.tasks.getD j default)
 
 theorem finishInv_finishPass (st x : Stepping) (hx : FinishInv st x) : FinishInv st (finishPass x) := by
   intro j hd hn
@@ -260,39 +388,51 @@ theorem finishInv_finishPass (st x : Stepping) (hx : FinishInv st x) : FinishInv
   have hev : (finishPass x).s.evidence = x.s.evidence := by
     have := congrArg State.evidence (keeps3_finishPass x)
     simpa using this
+  have hat : (finishPass x).s.attests = x.s.attests := by
+    have := congrArg State.attests (keeps3_finishPass x)
+    simpa using this
   have hview : (finishPass x).s.tasks.map view = x.s.tasks.map view := by rw [ht, map_view_finished]
   by_cases hj : j < x.s.tasks.length
-  · rw [ht, getD_map_task _ _ hj] at hd
-    have hT : ReadFound x.s (x.s.tasks.getD j default) := by
-      unfold finished at hd
-      split at hd
-      · rename_i hc
-        exact readFound_of_complete hc.2
-      · exact hx j hd hn
-    obtain ⟨f1, f2, f3, f4⟩ := finished_fields x.s (x.s.tasks.getD j default)
-    rw [ht, getD_map_task _ _ hj]
-    exact ReadFound.congr hview.symm hev.symm f1.symm f2.symm f3.symm f4.symm hT
+  · rw [ht, getD_map_task _ _ hj] at hd ⊢
+    have hcov : attesterCovered x.s (x.s.tasks.getD j default) =
+        attesterCovered (finishPass x).s (x.s.tasks.getD j default) :=
+      attesterCovered_view hat.symm hview.symm hev.symm _
+    unfold finished at hd ⊢
+    split at hd
+    · rename_i hc
+      rw [if_pos hc]
+      exact FinishedOnOwnHead.congr hview.symm hev.symm rfl rfl rfl rfl rfl rfl Iff.rfl (hcov.trans rfl)
+        (finishedOnOwnHead_of_covered hc.2)
+    · rename_i hc
+      rw [if_neg hc]
+      exact FinishedOnOwnHead.congr hview.symm hev.symm rfl rfl rfl rfl rfl rfl Iff.rfl hcov (hx j hd hn)
   · have hlen : (finishPass x).s.tasks.length = x.s.tasks.length := by rw [ht, List.length_map]
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega)] at hd
     exact absurd hd (by decide)
 
-/-- The copy's finish, the settle's (doc.go lines 651-652) and the merge's gate's: from every stepping, each task it
-makes done has a read of its own current head standing, which found every input its attesters need. A pass's carried
-inputs and a pull request merged at the head finish no task. -/
+/-- The copy's finish, the settle's (doc.go lines 651-652) and the merge's gate's: from every stepping, each ordinary
+task it makes done has a read of its own current head standing, which found every input its attesters need; each task
+whose work is an existing pull request is on main, or at its pull request's nonempty head with its own attesters'
+current passes. A pass's carried inputs and a pull request merged at the head finish no ordinary task. -/
 theorem finishAttested_reads_own_head : FinishesOnOwnHeadRead finishAttested := by
   intro st j hd hn
   unfold finishAttested at hd ⊢
   exact finishRounds_inv (FinishInv st) (finishInv_finishPass st) _ st (fun j hd hn => absurd hd hn) j hd hn
 
-/-- The merge's gate (doc.go lines 562-569), which attests the task that merges: where the copy's `mergeAttested` lets
-the task at `ti` through, that task, as the gate reads it after the finish, has a read of its own current head
-standing, which found every input its attesters need, or its own pull request merged to main: it stands as merged at
-its gate (LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104 and v105), the one case in which a
-merged pull request lets a task through the gate. -/
+/-- An opened gate speaks either for work already on main, the current head of an existing pull
+request, or a successful ancestry read of ordinary work. -/
 theorem gate_opens_on_own_head_read (st : Stepping) (ti : Nat) (h : (mergeAttested st ti).1 = true) :
-    onMain ((finishAttested st).s.tasks.getD ti default) = true ∨
-      ReadFound (finishAttested st).s ((finishAttested st).s.tasks.getD ti default) :=
-  ((gate_iff st ti).1 h).2.imp id readFound_of_complete
+    let F := (finishAttested st).s
+    let T := F.tasks.getD ti default
+    onMain T = true ∨ (T.pullRequestWork = true ∧ PullRequestHeadCurrent T) ∨ ReadFound F T := by
+  let F := (finishAttested st).s
+  let T := F.tasks.getD ti default
+  have hgate : GateOpen F T := (gate_iff st ti).1 h
+  rcases hgate.2 with hm | hc
+  · exact Or.inl hm
+  · by_cases hp : T.pullRequestWork = true
+    · exact Or.inr (Or.inl ⟨hp, by simpa only [hp, ↓reduceIte] using hc⟩)
+    · exact Or.inr (Or.inr (readFound_of_complete (by simpa only [hp, ↓reduceIte] using hc)))
 
 /-- #9982's third case as the finish's input: the read of `head-c` found `a`. -/
 def holdingCase : Stepping :=
@@ -308,6 +448,29 @@ theorem finishAttested_reads_own_head_coverage :
     ((finishAttested holdingCase).s.tasks.getD 1 default).state = TaskDone ∧
     (holdingCase.s.tasks.getD 1 default).state = TaskPassed ∧
     ((finishAttested unreadCase).s.tasks.getD 1 default).state = TaskPassed := by
+  decide +kernel
+
+/-- An existing pull request open at `h2`, passed at `h2`, whose one step attests nothing: it has no own attester to
+miss. -/
+def prOpenTask : Task :=
+  { (default : Task) with
+    id := "pr", line := [{ (default : LineStep) with phase := Testing, role := Tester }], «at» := 1,
+    state := TaskPassed, pullRequestWork := true, pullState := PullRequestOpen, pullHead := "h2", passedHead := "h2" }
+
+def prOpenCase : Stepping :=
+  { s := { (default : State) with attests := true, tasks := [prOpenTask] }, effects := [], «at» := 0 }
+
+/-- The same task as ordinary work. -/
+def ordinaryOpenCase : Stepping :=
+  { s := { (default : State) with attests := true, tasks := [{ prOpenTask with pullRequestWork := false }] },
+    effects := [], «at» := 0 }
+
+/-- The existing pull request branch's case: the finish makes `prOpenCase`'s task done at its pull request's head,
+with no read asked; the control: the same task as ordinary work stays passed, no read of its head standing. -/
+theorem finishAttested_reads_own_head_pr_case :
+    ((finishAttested prOpenCase).s.tasks.getD 0 default).state = TaskDone ∧
+    (prOpenCase.s.tasks.getD 0 default).state = TaskPassed ∧ (finishAttested prOpenCase).effects = [] ∧
+    ((finishAttested ordinaryOpenCase).s.tasks.getD 0 default).state = TaskPassed := by
   decide +kernel
 
 /-- info: 'Workflow.OwnHeadRead.readFound_of_complete' depends on axioms: [propext, Classical.choice, Quot.sound] -/

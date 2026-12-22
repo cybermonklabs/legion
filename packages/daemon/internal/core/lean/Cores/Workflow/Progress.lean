@@ -140,10 +140,10 @@ def HeldBlocked (s : State) : Prop :=
 
 /-! ## M6: what an attesting task waits for in another task -/
 
-/-- The inputs an attester `u` reads at some attesting place: its own id where it implements, else the implementation
-inputs of its needs (`attestedPass`, `Attest.lean:597-599`). -/
+/-- The inputs an attester `u` reads: its own id where it owns work, else the implementation inputs of its needs
+(`attestedPass`, Go's `workflow/attest.go:1481-1484`). -/
 def attesterInputs (s : State) (u : Task) : List String :=
-  if implements u then [u.id] else implementationInputs s.tasks u
+  if ownsWork u then [u.id] else implementationInputs s.tasks u
 
 /-- The ids `taskAttested s a` reads (`growAttested`, `Attest.lean:589-618`): `a` itself, and every input of an
 attester that is covered and reads an id it reads. -/
@@ -226,6 +226,16 @@ def MergeQueued (_s : State) (t : Task) : Prop :=
 instance (s : State) (t : Task) : Decidable (MergeQueued s t) := by unfold MergeQueued; infer_instance
 
 /-! ## The next move -/
+
+/-- The settle actually asks the forward read for this existing pull request's first missing own
+attestation. Both the original source and the current pull head match the emitted effect
+(`Step.lean:655-658`, `Attest.lean:898-907`). -/
+def OwnForwardRead (s : State) (t : Task) : Prop :=
+  t.pullRequestWork = true ∧
+    ∃ f ∈ (step s (NewSettle 0)).2, f.kind = EffectReadForward ∧ f.forward.task = t.id ∧
+      f.forward.to = t.pullHead ∧ ownAttesterForward s t (ownAttesterRetryPlace s t) = some f.forward.«from»
+
+instance (s : State) (t : Task) : Decidable (OwnForwardRead s t) := by unfold OwnForwardRead; infer_instance
 
 /-- The next move of a task (M1-M9). `reaches n` is the hypothesis that the notice `n` reaches its recipient. -/
 inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
@@ -431,12 +441,12 @@ def IdleCarried (s : State) (t : Task) : Prop :=
       onMainByOwnPullRequest t = true ∧ s.closeHeld = true)) ∨
     t.«at» = 0
 
-/-- What each task carries: a state the core writes, a wait it writes, a running task at a step, a passed task or a wait
-for attestation only on a plan that attests (`doneState`, `waitAttestation` is reached through `passAttested` and
-`returnAttested` only where `attests` holds), and the history of an idle task (`IdleCarried`) and of a task waiting
-for its agent (a held start, M2). A task the verifying guard holds (`holdable`, `waitVerifying`) waits for the verifying,
-running or passed, and carries what it carried before the hold: the plan attests, and a running one merges if it
-implements, as it did while it waited for its attestation, which the end of the hold gives back (`releasedTask`). -/
+/-- What each task carries: its state and wait, its running step, and the open or held start
+that can move it. Own work can wait for attestation only at the merge gate, which includes
+existing pull requests (`workflow/engine_transition.go:168-170`, `workflow/attest.go:840-854`).
+An own-attester retry either clears that wait or holds it for a verifier (`attest.go:865-883`,
+`988-1000`); an input return never gives an own-work attester this wait (`attest.go:953-965`).
+The verifying guard remembers that wait and releases the running task back to it (`attest.go:1323-1349`). -/
 def Carried (s : State) (t : Task) : Prop :=
   (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone) ∧
     (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation) ∨
@@ -444,7 +454,7 @@ def Carried (s : State) (t : Task) : Prop :=
     (t.state = TaskRunning → (stepAt t t.«at»).2 = true ∨ t.«at» = 0 ∧ t.wait = "") ∧
     (t.state = TaskPassed ∨ t.wait = WaitAttestation ∨ t.wait = WaitVerifying → s.attests = true) ∧
     (t.state = TaskPassed → Int64.ofNat t.line.length < t.«at» + 1 ∧ 0 < t.line.length) ∧
-    (t.wait = WaitAttestation ∨ t.state = TaskRunning ∧ t.wait = WaitVerifying → implements t = true →
+    (t.wait = WaitAttestation ∨ t.state = TaskRunning ∧ t.wait = WaitVerifying → ownsWork t = true →
       merges t = true) ∧
     (Idle t → phaseAt t = Merging → t.pullState = PullRequestMerged →
       t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true) ∧

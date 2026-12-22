@@ -99,7 +99,8 @@ theorem fires :
 
 /-- CLOSED: `RevokeMeetsWait` refuses the revoke with the old wait. -/
 theorem refutes : ¬ RevokeMeetsWait returnOld := fun h => by
-  obtain ⟨hC, hti, ha, himp, hin, hf, hw⟩ := base_facts
+  obtain ⟨hC, hti, ha, -, hin, hf, hw⟩ := base_facts
+  have himp : ownsWork (base.s.tasks.getD 2 default) = false := by decide +kernel
   exact (h base 2 default hC hti ha himp hin hf hw).1 fires.2.2
 
 /-- The control: the copy's `returnAttested` meets the statement over every stepping. -/

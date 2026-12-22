@@ -37,8 +37,8 @@ open Workflow Workflow.SettleAttest
 
 /-! ## The rule over a pass -/
 
-/-- LEGION's ruling of 2026-12-19 11:30:16Z over a pass `p`: where the tasks' ids are distinct, on a plan that attests
-and a tree that does not linger, each task waiting for attestation before its first join whose join is ready
+/-- Over a pass `p`: where the tasks' ids are distinct, on a plan that attests and a tree that does not linger,
+each integration task (`ownsWork = false`) waiting for attestation before its first join whose join is ready
 (`RejoinsUnjoined`), its first attesting place on its line, is rejoined by `p` (back at that place, running, waiting for
 its join at the next attempt, its Pass raised) and its join is asked, where no task of the stepping its step begins with
 (`settleAt st j`) verifies; where one does, nothing re-attests (LEGION's rule, `aTaskVerifies`), and `p` holds it for
@@ -98,7 +98,8 @@ at `a1`. -/
 def xWaiting (joined : String) : Task :=
   { (default : Task) with
     id := "x", line := [reviewStep, acceptStep], «at» := 1, state := TaskRunning, wait := WaitAttestation,
-    needs := ["a"], joinedHead := joined, joinAttempt := 1, pullState := PullRequestOpen, pullHead := "a1" }
+    needs := ["a"], joinedHead := joined, joinAttempt := 1, pullState := PullRequestOpen, pullHead := "a1",
+    pullRequestWork := false }
 
 /-- `x`'s reviewer's row: the maintainer's request for changes at `a1`, a person's, and no completion. -/
 def xRow : Row :=
@@ -127,6 +128,17 @@ def fjState (a : Task) (joined : String) : State :=
 
 /-- The settle's input after `a`'s pass again. -/
 def fjCase : Stepping := { s := fjState aPassed "", effects := [], «at» := 300 }
+
+/-- The same first-join fixture, but `x` owns the existing pull request. -/
+private def fjPullRequest : Stepping :=
+  { fjCase with s.tasks := [aPassed, { xWaiting "" with pullRequestWork := true }] }
+
+/-- With its own pull request, `x` does not take the integration task's first-join rejoin. -/
+theorem fj_pull_request_does_not_rejoin :
+    ¬ RejoinsUnjoined fjPullRequest.s (fjPullRequest.s.tasks.getD 1 default) ∧
+    (settlePass fjPullRequest).s.tasks.getD 1 default = fjPullRequest.s.tasks.getD 1 default ∧
+    (settlePass fjPullRequest).effects.any (fun f => f.kind == EffectJoin && f.join.task == "x") = false := by
+  decide +kernel
 
 /-- Control: `x` with a joined head. -/
 def joinedCase : Stepping := { fjCase with s := fjState aPassed "x0" }

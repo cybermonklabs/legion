@@ -208,17 +208,17 @@ theorem merged_gate_asks_no_read : AsksNoMergedRead mergeAttested := by
   intro st ti h
   rw [mergeAttested_reads]
   dsimp only
-  rw [if_pos h]
+  simp [h]
 
 /-! ## Row 12: nobody is told that merged work failed -/
 
 /-- Main's rule over a revoke `ret` (`workflow/attestation.go:427-436` at 22fa0ba1, `returnable`): where a failure of
-the task at `ti`, which implements nothing, names failed inputs and no task verifies, the revoke is: the task waits for
+an integration task, names failed inputs and no task verifies, the revoke is: the task waits for
 attestation (`waitAttestation`), the tasks that need a failed input whose work is not on main are told its failed head
 (`failedTells` over those inputs), and each failed input returns in turn (`returnInputTrace`). An input whose work is on
 main is told to nobody. While a task verifies the inputs are held, not returned (`returnAttested_held_trace`). -/
 def TellsOffMain (ret : Stepping → Nat → Handoff → Bool × Stepping) : Prop :=
-  ∀ st ti c, st.s.attests = true → implements (st.s.tasks.getD ti default) = false →
+  ∀ st ti c, st.s.attests = true → ownsWork (st.s.tasks.getD ti default) = false →
     attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [] →
     failedFor st ti ≠ [] → aTaskVerifies st.s.tasks = false →
     let t := st.s.tasks.getD ti default
@@ -247,6 +247,12 @@ theorem revoke_tells_name_off_main (st : Stepping) (ti : Nat) (c : Handoff)
           (evidenceOf st.s.evidence id (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»).1.readHead
           (evidenceOf st.s.evidence id (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»).1.sourceHead
           f.tell.task := by
+  by_cases hown : ownsWork (st.s.tasks.getD ti default) = true
+  · have he : returnAttested st ti c = (false, st) := by
+      simp [returnAttested, hown, Id.run_pure]
+    rw [he]
+    exact ⟨[], [], [], by simp, by simp, by simp⟩
+  have himp := Bool.of_not_eq_true hown
   obtain ⟨moots, tells, rest, he, hm, -, ht⟩ := input_tells_prefix st ti c hi ha himp hin hf
   refine ⟨moots, tells, rest, he, hm, fun f hfm => ?_⟩
   obtain ⟨hk, id, hid, hw⟩ := ht f hfm

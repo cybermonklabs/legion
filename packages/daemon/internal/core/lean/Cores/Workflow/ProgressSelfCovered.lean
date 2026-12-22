@@ -142,14 +142,14 @@ theorem view_set {l : List Task} {i : Nat} {t : Task} (h : selfView t = selfView
     rw [h, this]
   · rfl
 
-/-- What a task that implements attests at a place: itself, at an attesting step place not before its last
-implementation, on a plan that attests (`Attest.lean:118-125`). -/
+/-- An implementing task attests itself at an attesting place. Only ordinary work has the last
+implementation cutoff (`attestedInputs`, Go's `workflow/attest.go:403-413`). -/
 theorem attested_impl {s : State} {u : Task} {p : Int64} (himp : implements u = true) :
     attestedInputs s u p = (if !s.attests then [] else if !(stepAt u p).2 || !(stepAt u p).1.attests then []
-      else if p < lastImplementation u then [] else [u.id]) := by
+      else if !u.pullRequestWork && decide (p < lastImplementation u) then [] else [u.id]) := by
   unfold attestedInputs
   rcases stepAt u p with ⟨step, ok⟩
-  simp [himp]
+  simp [himp, ownsWork]
 
 theorem mem_attested_impl {s : State} {u : Task} {p : Int64} {id : String} (himp : implements u = true)
     (h : id ∈ attestedInputs s u p) : id = u.id := by

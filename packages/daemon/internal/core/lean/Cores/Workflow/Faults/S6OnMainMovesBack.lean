@@ -32,6 +32,9 @@ def backward (s : State) (at_ : Core.Time) (b : Backward) : State × List Effect
   | .applied ti target =>
     let st := applyBackward { s, effects := [], «at» := at_ } ti target b
     (st.s, st.effects)
+  | .mergeReturn ti =>
+    let st := tellMergeReturn { s, effects := [], «at» := at_ } (s.tasks.getD ti default) b.reason
+    (st.s, st.effects)
 
 /-- The copy, but a move back reads no task's work on main. -/
 def step (s : State) (e : Event) : State × List Effect :=
@@ -65,6 +68,9 @@ def backwardOwnPullOnly (s : State) (at_ : Core.Time) (b : Backward) : State × 
   | .refused r => refuse { s, effects := [], «at» := at_ } r.status r.code r.words r.unspent
   | .applied ti target =>
     let st := applyBackward { s, effects := [], «at» := at_ } ti target b
+    (st.s, st.effects)
+  | .mergeReturn ti =>
+    let st := tellMergeReturn { s, effects := [], «at» := at_ } (s.tasks.getD ti default) b.reason
     (st.s, st.effects)
 
 /-- The copy, but a move back reads "on main" by the own pull request alone. -/

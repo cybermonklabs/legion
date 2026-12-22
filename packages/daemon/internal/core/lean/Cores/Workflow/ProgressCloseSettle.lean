@@ -232,9 +232,8 @@ theorem input_not_merges {s : State} (hI : Inv s) {t u : Task} (ht : t ∈ s.tas
     · obtain ⟨-, w, hw, hn⟩ := implementationInputs_rank hrank ht _ h
       exact hM.2 w hw u hu hmu hn
 
-/-- The id of an implementation input names a task of the state that implements. -/
 theorem implInput_task {s : State} (hI : Inv s) {t : Task} {id : String} (h : id ∈ implementationInputs s.tasks t) :
-    ∃ u ∈ s.tasks, u.id = id ∧ implements u = true :=
+    ∃ u ∈ s.tasks, u.id = id ∧ ownsWork u = true :=
   (Rows.implementationInputs_spec s.tasks t (nodup_of_inv hI)).2 id h
 
 theorem phase_merging_merges {t : Task} (h : phaseAt t = Merging) : merges t = true := by
@@ -378,22 +377,19 @@ theorem attestedInputs_sub {s : State} {t : Task} {p : Int64} {id : String} (h :
     id ∈ attesterInputs s t := by
   unfold attestedInputs at h
   unfold attesterInputs
-  by_cases ha : s.attests = true
-  · by_cases hok : (stepAt t p).2 = true ∧ (stepAt t p).1.attests = true
-    · by_cases hi : implements t = true
-      · simp only [ha, hok.1, hok.2, hi, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte] at h ⊢
+  split at h
+  · simp at h
+  · split at h
+    · simp at h
+    · split at h
+      · rename_i hwork
+        rw [if_pos hwork]
         split at h
         · simp at h
         · exact h
-      · simp only [ha, hok.1, hok.2, hi, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte] at h ⊢
+      · rename_i hwork
+        rw [if_neg hwork]
         exact h
-    · exfalso
-      have : ((stepAt t p).2 = false ∨ (stepAt t p).1.attests = false) := by
-        by_cases h1 : (stepAt t p).2 = true
-        · exact Or.inr (by simpa using fun h2 => hok ⟨h1, h2⟩)
-        · exact Or.inl (by simpa using h1)
-      rcases this with h1 | h1 <;> simp [ha, h1] at h
-  · simp [ha] at h
 
 /-- A failed check whose input passed at a recorded head is stale evidence, or a verdict other than a pass at the
 input's current head: where every pass records a read head (`PassReadHead`), a current pass fails no check
@@ -595,12 +591,13 @@ theorem lastImplementation_view {x y : Task} (h : SameView x y) : lastImplementa
 theorem attestedInputs_view (s : State) {x y : Task} (h : SameView x y) (p : Int64) :
     attestedInputs s y p = attestedInputs s x p := by
   unfold attestedInputs
-  rw [stepAt_view h, implements_of_view h, lastImplementation_view h, h.1, implementationInputs_view _ h]
+  rw [stepAt_view h, ownsWork_of_view h, pullRequestWork_of_view h, lastImplementation_view h,
+    h.1, implementationInputs_view _ h]
 
 theorem attesterInputs_view (s : State) {x y : Task} (h : SameView x y) :
     attesterInputs s y = attesterInputs s x := by
   unfold attesterInputs
-  rw [implements_of_view h, h.1, implementationInputs_view _ h]
+  rw [ownsWork_of_view h, h.1, implementationInputs_view _ h]
 
 theorem attestedInputs_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (ha : b.attests = a.attests) (t : Task)
     (p : Int64) : attestedInputs b t p = attestedInputs a t p := by
@@ -818,7 +815,7 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
       rw [hZj] at hrule
       have hns : ¬ WorkUnstood S v := fun h => hX.workNotStanding ⟨v, hv.1, hv.2.1, hrun, hwt, hready, h⟩
       have hws : SettleAttest.WaitsSettled Z.s v :=
-        ⟨hrun, hwt, hreadyZ, stepAt_of_waiting hI hv.1 hrun hwt, workStands_of (hF.stepRow hv.1 hv.2.2) hns⟩
+        ⟨hrun, hwt, Or.inr hreadyZ, stepAt_of_waiting hI hv.1 hrun hwt, workStands_of (hF.stepRow hv.1 hv.2.2) hns⟩
       have hfaV : (stepAt v (firstAttesting v)).2 = true :=
         firstAttesting_ok v (line_pos_of_attesting hI hv.1 hv.2.2) (hI.1.1.2.2 v hv.1)
       -- the waiting rejoin takes an attester on main too (`Step.lean:500`): at the fixpoint it does not stand here,
@@ -929,7 +926,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     have hJCZ' : joinedCurrent Z.s.tasks t = joinedCurrent S.tasks t := joinedCurrent_congr (joinZ hRd)
     have hns : ¬ WorkUnstood S t := fun hns => hX.workNotStanding ⟨t, ht, hF0, hrun, hwt, hRd, hns⟩
     have hws : SettleAttest.WaitsSettled Z.s t :=
-      ⟨hrun, hwt, hRdZ, stepAt_of_waiting hI ht hrun hwt, workStands_of hrowZ hns⟩
+      ⟨hrun, hwt, Or.inr hRdZ, stepAt_of_waiting hI ht hrun hwt, workStands_of hrowZ hns⟩
     have hnr : ¬ (implements t = false ∧ (SettleAttest.WorkRejected Z.s t ∨ SettleAttest.WorkUnreported Z.s t ∨
         joinedCurrent Z.s.tasks t = false)) := fun ⟨h1, h3⟩ => rW ⟨h1, hws, h3⟩
     refine ⟨hws, hws, hnr, fun hph hon => Classical.byContradiction fun hno => hX.approvalNotAtHead

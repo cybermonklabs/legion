@@ -63,13 +63,14 @@ def EnteredAs (st : Stepping) (t : Task) (c : Handoff) (reason : String) (ended 
 
 /-! ## The statement -/
 
-/-- What `ReturnRule` leaves free of the start, of its open and of the order of what the return adds. `added` is
-what the return adds to the effects. The last clause is the exact list: the withdrawal of the place the task leaves
-(`LeftAs`), the entry (`EnteredAs`), then the `end_step`, up to its id. -/
+/-- What `ReturnRule` leaves free of the start, of its open and of the order of what the return adds, for a failed
+step that returns the work (`ReturnsWork`). `added` is what the return adds to the effects. The last clause is the exact
+list: the withdrawal of the place the task leaves (`LeftAs`), the entry (`EnteredAs`), then the `end_step`, up to its
+id. -/
 def ReturnExact (rw : ReturnFn) : Prop :=
   ∀ (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (ended : Notice) (worked : StepRecord),
     ti < st.s.tasks.length → (taskIndex st.s.tasks (st.s.tasks.getD ti default).id).1 = ti →
-    implements (st.s.tasks.getD ti default) = true →
+    (implements (st.s.tasks.getD ti default) = true ∧ failureForwards (st.s.tasks.getD ti default) = false) →
     (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
     (st.s.tasks.getD ti default).line.length < 2 ^ 62 → ImplementsAtSteps (st.s.tasks.getD ti default) →
     Working (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» →
@@ -95,7 +96,7 @@ def ReturnWhole (rw : ReturnFn) : Prop := ReturnRule rw ∧ ReturnExact rw
 def ReturnExactR3 (rw : ReturnFn) : Prop :=
   ∀ (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (ended : Notice) (worked : StepRecord),
     ti < st.s.tasks.length → (taskIndex st.s.tasks (st.s.tasks.getD ti default).id).1 = ti →
-    implements (st.s.tasks.getD ti default) = true →
+    (implements (st.s.tasks.getD ti default) = true ∧ failureForwards (st.s.tasks.getD ti default) = false) →
     (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
     (st.s.tasks.getD ti default).line.length < 2 ^ 62 → ImplementsAtSteps (st.s.tasks.getD ti default) →
     Working (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» →
@@ -118,7 +119,7 @@ by an open of its episode. -/
 def ReturnExactR2 (rw : ReturnFn) : Prop :=
   ∀ (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (ended : Notice) (worked : StepRecord),
     ti < st.s.tasks.length → (taskIndex st.s.tasks (st.s.tasks.getD ti default).id).1 = ti →
-    implements (st.s.tasks.getD ti default) = true →
+    (implements (st.s.tasks.getD ti default) = true ∧ failureForwards (st.s.tasks.getD ti default) = false) →
     (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
     (st.s.tasks.getD ti default).line.length < 2 ^ 62 → ImplementsAtSteps (st.s.tasks.getD ti default) →
     Working (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» →
@@ -392,8 +393,9 @@ theorem return_exact : ReturnExact returnWork := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
   simp only []
   generalize hTdef : st.s.tasks.getD ti default = T at himp hok hN hsteps hw hwrt hfirst
+  obtain ⟨himp, hforward⟩ := himp
   obtain ⟨hspec, hne⟩ := returnPlace_spec T rt hok hN
-  have heq := returnWork_eq st ti rt c reason ended worked
+  have heq := returnWork_ordinary_eq st ti rt c reason ended worked (by rw [hTdef]; exact hforward)
     (returnAttested_implements c (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hne)
   rw [hTdef] at heq
   let P := returnPlace T rt

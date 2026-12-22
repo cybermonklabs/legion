@@ -3,9 +3,8 @@ import Cores.Workflow.Rows.Inputs
 /-!
 # The inputs a task reads
 
-`implementationInputs` (`Attest.lean`) walks a task's needs to the tasks that implement. For a state whose
-task ids are distinct, `implementationInputs_spec` says that its answer names distinct tasks of the
-state, each of which implements.
+`implementationInputs` (`Attest.lean`) walks a task's needs to tasks that own their work. For distinct task IDs,
+`implementationInputs_spec` says its answer names distinct tasks of the state, each of which owns its work.
 -/
 
 namespace Workflow.Rows
@@ -14,9 +13,9 @@ open Workflow
 
 set_option linter.unusedSimpArgs false
 
-/-- Every id `found` names is of a task that implements. -/
+/-- Every id `found` names is of a task that owns work. -/
 def FoundOK (tasks : List Task) (acc : List String × List String) : Prop :=
-  ∀ x ∈ acc.2, implements (taskOf tasks x).1 = true
+  ∀ x ∈ acc.2, ownsWork (taskOf tasks x).1 = true
 
 theorem visitInputs_ok (tasks : List Task) : ∀ (fuel : Nat) (id : String) (acc : List String × List String),
     FoundOK tasks acc → FoundOK tasks (visitInputs tasks fuel id acc)
@@ -64,7 +63,7 @@ theorem taskOf_getD {l : List Task} (hnd : (l.map (·.id)).Nodup) {u : Task} (hu
 /-- What `implementationInputs` answers, read as the rule. -/
 theorem implementationInputs_spec (tasks : List Task) (t : Task) (hnd : (tasks.map (·.id)).Nodup) :
     (implementationInputs tasks t).Nodup ∧
-    ∀ x ∈ implementationInputs tasks t, ∃ u ∈ tasks, u.id = x ∧ implements u = true := by
+    ∀ x ∈ implementationInputs tasks t, ∃ u ∈ tasks, u.id = x ∧ ownsWork u = true := by
   unfold implementationInputs
   simp only [Id.run_bind]
   generalize hacc : (forIn t.needs (([], []) : List String × List String) fun need r =>
@@ -102,5 +101,21 @@ theorem implementationInputs_spec (tasks : List Task) (t : Task) (hnd : (tasks.m
   have := hok u.id (List.contains_iff_mem.mp hc |> fun h => by simpa using hc)
   rw [taskOf_getD hnd hut] at this
   exact this
+
+private def reviewDependency (pr impl : Bool) : Task :=
+  let line : List LineStep :=
+    if impl then [{ (default : LineStep) with phase := Implementing, role := Implementer, implements := true }]
+    else [{ (default : LineStep) with phase := Reviewing, role := Reviewer },
+      { (default : LineStep) with phase := Accepting, role := Architect }]
+  { (default : Task) with id := "a", pullRequestWork := pr, line }
+
+/-- A direct dependency supplies the work of an existing pull request or an implementation, but not an
+ordinary task that owns neither. -/
+theorem implementationInputs_existing_pull_request :
+    let reader : Task := { (default : Task) with id := "b", needs := ["a"] }
+    implementationInputs [reviewDependency true false, reader] reader = ["a"] ∧
+    implementationInputs [reviewDependency false false, reader] reader = [] ∧
+    implementationInputs [reviewDependency false true, reader] reader = ["a"] := by
+  decide +kernel
 
 end Workflow.Rows

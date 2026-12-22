@@ -118,8 +118,9 @@ theorem passHead_other (rows : List Row) (t : Task) {step : LineStep} (row : Row
 /-- Where a pass records a head (`passAttested`'s first part): on a plan that attests, at a step place the task does not
 wait for its attestation at, its last implementation step or its last step. -/
 def Records (s : State) (t : Task) : Bool :=
-  s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation &&
-    (t.«at» == lastImplementation t || (isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)))
+  s.attests && !t.pullRequestWork && isStepPlace t t.«at» && t.wait != WaitAttestation &&
+    ((!t.pullRequestWork && t.«at» == lastImplementation t) ||
+      (isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)))
 
 /-- `passAttested`'s one write of a passed head, read with the new head: the passed head a pass records is `passHead`'s
 of the task's step and its row, where it records one and the step is the task's last implementation step or the task
@@ -128,11 +129,11 @@ theorem pass_records_passHead (x : Stepping) (j : Nat) :
     let T := x.s.tasks.getD j default
     let step := (stepAt T T.«at»).1
     (SettleFrame.passRecorded x j).1.passedHead =
-      if Records x.s T = true ∧ (T.«at» == lastImplementation T || !implements T) = true then
+      if Records x.s T = true ∧ ((!T.pullRequestWork && T.«at» == lastImplementation T) || !implements T) = true then
         passHead x.s.rows T step (rowAt x.s.rows T.id T.«at» step.role)
       else T.passedHead := by
   intro T step
-  unfold SettleFrame.passRecorded
+  unfold SettleFrame.passRecorded Records
   dsimp only
   split
   · rename_i hc
@@ -162,25 +163,30 @@ theorem signOffHead_ne (x : Stepping) (j : Nat) (hJ : (x.s.tasks.getD j default)
     intro he
     exact h (by rw [he]; rfl)
 
-/-- The sign-off's record: `signOffHead`, written as the task's passed and its joined head. -/
+/-- Ordinary sign-off records the accepted head. Existing pull request work keeps its record. -/
 theorem signOff_records (x : Stepping) (j : Nat) (hT : SignsOff x.s (x.s.tasks.getD j default)) :
-    (SettleFrame.passRecorded x j).1.passedHead = signOffHead x j ∧
+    let T := x.s.tasks.getD j default
+    if T.pullRequestWork then SettleFrame.passRecorded x j = (T, T.wait != "")
+    else (SettleFrame.passRecorded x j).1.passedHead = signOffHead x j ∧
       (SettleFrame.passRecorded x j).1.joinedHead = signOffHead x j ∧
       (SettleFrame.passRecorded x j).2 = true := by
   obtain ⟨ha, hs, hl, hp, hi, -, hw⟩ := hT
   unfold SettleFrame.passRecorded signOffHead
   generalize x.s.tasks.getD j default = T at ha hs hl hp hi hw ⊢
   dsimp only
-  have hc : (x.s.attests && isStepPlace T T.«at» && T.wait != WaitAttestation &&
-      (T.«at» == lastImplementation T || (isStepPlace T T.«at» && !isStepPlace T (T.«at» + 1)))) = true := by
-    simp [ha, hs, hl, hw, WaitAttestation]
-  rw [if_pos hc]
-  have hi' : (T.«at» == lastImplementation T || !implements T) = true := by simp [hi]
-  have hh : passHead x.s.rows T (stepAt T T.«at»).1 (rowAt x.s.rows T.id T.«at» (stepAt T T.«at»).1.role) =
-      if acceptedHead x.s.rows T == "" then T.joinedHead else acceptedHead x.s.rows T := by
-    simp [passHead, namedHead, hp, hi]
-  rw [if_pos hi', hh]
-  exact ⟨rfl, rfl, rfl⟩
+  cases hpr : T.pullRequestWork
+  · simp only [hpr, Bool.not_false, Bool.and_true, Bool.true_and, Bool.false_eq_true, ↓reduceIte]
+    have hc : (x.s.attests && isStepPlace T T.«at» && T.wait != WaitAttestation &&
+        (T.«at» == lastImplementation T || (isStepPlace T T.«at» && !isStepPlace T (T.«at» + 1)))) = true := by
+      simp [ha, hs, hl, hw, WaitAttestation]
+    rw [if_pos hc]
+    have hi' : (T.«at» == lastImplementation T || !implements T) = true := by simp [hi]
+    have hh : passHead x.s.rows T (stepAt T T.«at»).1 (rowAt x.s.rows T.id T.«at» (stepAt T T.«at»).1.role) =
+        if acceptedHead x.s.rows T == "" then T.joinedHead else acceptedHead x.s.rows T := by
+      simp [passHead, namedHead, hp, hi]
+    rw [if_pos hi', hh]
+    exact ⟨rfl, rfl, rfl⟩
+  · simp [hpr]
 
 /-! ## The sign-off moves the task -/
 
@@ -222,12 +228,17 @@ theorem passGate_head (x : Stepping) (j : Nat) (ls : Bool) (t : Task) (hj : j < 
 
 /-- The pass of the sign-off leaves `signOffHead` as the task's passed head. -/
 theorem signOff_pass_head (x : Stepping) (j : Nat) (hj : j < x.s.tasks.length)
+    (hpr : (x.s.tasks.getD j default).pullRequestWork = false)
     (hT : SignsOff x.s (x.s.tasks.getD j default)) :
     ((passAttested x j).2.s.tasks.getD j default).passedHead = signOffHead x j := by
-  obtain ⟨h1, -, h3⟩ := signOff_records x j hT
+  have hrec := signOff_records x j hT
+  simp only [hpr, Bool.false_eq_true, ↓reduceIte] at hrec
+  obtain ⟨h1, -, h3⟩ := hrec
+  have hn : (SettleFrame.passRetryAt x j).1 = false := by
+    simp [SettleFrame.passRetryAt, SettleFrame.passRetry, SettleFrame.passRecorded_pullRequestWork, hpr]
   have hp : (SettleFrame.passRecorded x j).1.state ≠ TaskPassed := by
     rw [SettleFrame.passRecorded_state, hT.2.2.2.2.2.1]; decide
-  rw [SettleFrame.passAttested_eq, SettleFrame.recordThen_eq, h3, passGate_head x j _ _ hj hp, h1]
+  rw [SettleFrame.passAttested_noRetry hn, h3, passGate_head x j _ _ hj hp, h1]
 
 /-- What the owner's sign-off of the task at index `j` of `x` does, by the pass `pass` and the move `move`: the pass
 leaves as the task's passed head `signOffHead`, the head its step names else its joined head, which is not empty; then
@@ -245,27 +256,62 @@ def SignOffMovedAt (pass : Stepping → Nat → Bool × Stepping)
       (pass x j).1 = false ∧
         SettleAttest.MovesFrom (pass x j).2.s (pass x j).2 j c n w (move x j c n w).s (move x j c n w).effects)
 
+def PullRequestSignOffAt (pass : Stepping → Nat → Bool × Stepping)
+    (move : Stepping → Nat → Handoff → Notice → StepRecord → Stepping) (x : Stepping) (j : Nat)
+    (c : Handoff) (n : Notice) (w : StepRecord) : Prop :=
+  let T := x.s.tasks.getD j default
+  SettleFrame.passRecorded x j = (T, T.wait != "") ∧
+    (if (SettleFrame.passRetryAt x j).1 then
+      pass x j = retryPullRequestAttester x j ∧
+        move x j c n w =
+          if T.wait == WaitAttestation then (retryPullRequestAttester x j).2
+          else
+            (emit (retryPullRequestAttester x j).2
+              { (default : Effect) with kind := EffectEndStep, step := workedEnd w }).2
+    else pass x j = SettleFrame.passGate x j (SettleFrame.lastStepOf T) T (T.wait != ""))
+
 /-- LEGION's rule over a pass and a move: every owner's sign-off of a task that implements nothing, its joined head known
 (the loader's contract), moves it with `signOffHead` as its passed head. -/
 def SignOffMoves (pass : Stepping → Nat → Bool × Stepping)
     (move : Stepping → Nat → Handoff → Notice → StepRecord → Stepping) : Prop :=
   ∀ (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord), j < x.s.tasks.length →
     (x.s.tasks.map (·.id)).Nodup → SignsOff x.s (x.s.tasks.getD j default) →
-    (x.s.tasks.getD j default).joinedHead ≠ "" → SignOffMovedAt pass move x j c n w
+    let T := x.s.tasks.getD j default
+    if T.pullRequestWork then PullRequestSignOffAt pass move x j c n w
+    else T.joinedHead ≠ "" → SignOffMovedAt pass move x j c n w
 
 /-- The copy meets the rule: a sign-off of a task that implements nothing always moves it, with the head its step names,
 else its joined head, as its passed head, never empty. -/
 theorem sign_off_moves : SignOffMoves passAttested moveOn := by
-  intro x j c n w hj hN hT hJ
-  have hH := signOff_pass_head x j hj hT
-  refine ⟨hH, hH ▸ signOffHead_ne x j hJ, ?_⟩
-  cases hb : (passAttested x j).1
-  · exact Or.inr ⟨rfl, SettleAttest.moveOn_moves x j c n w rfl hj hN hb⟩
-  · refine Or.inl ⟨rfl, passAttested_held_wait hj hb, ?_⟩
-    have hw : ((x.s.tasks.getD j default).wait == WaitAttestation) = false := by
-      rw [hT.2.2.2.2.2.2]; decide
-    rw [moveOn_held hb, hw]
-    rfl
+  intro x j c n w hj hN hT
+  dsimp only
+  by_cases hpr : (x.s.tasks.getD j default).pullRequestWork = true
+  · rw [if_pos hpr]
+    unfold PullRequestSignOffAt
+    dsimp only
+    have hrec := signOff_records x j hT
+    simp only [hpr, ↓reduceIte] at hrec
+    refine ⟨hrec, ?_⟩
+    cases h : (SettleFrame.passRetryAt x j).1
+    · simp only [h, Bool.false_eq_true, ↓reduceIte]
+      rw [SettleFrame.passAttested_noRetry h, hrec]
+    · simp only [h, ↓reduceIte]
+      exact ⟨(SettleFrame.passAttested_retry h).trans (SettleFrame.passRetryAt_taken h),
+        SettleFrame.moveOn_retry_eq h⟩
+  · rw [if_neg hpr]
+    intro hJ
+    have hflag := Bool.of_not_eq_true hpr
+    have hH := signOff_pass_head x j hj hflag hT
+    have hn : (SettleFrame.passRetryAt x j).1 = false := by
+      simp [SettleFrame.passRetryAt, SettleFrame.passRetry, SettleFrame.passRecorded_pullRequestWork, hflag]
+    refine ⟨hH, hH ▸ signOffHead_ne x j hJ, ?_⟩
+    cases hb : (passAttested x j).1
+    · exact Or.inr ⟨rfl, SettleAttest.moveOn_moves x j c n w rfl hj hN hb⟩
+    · refine Or.inl ⟨rfl, passAttested_held_wait hj hn hb, ?_⟩
+      have hw : ((x.s.tasks.getD j default).wait == WaitAttestation) = false := by
+        rw [hT.2.2.2.2.2.2]; decide
+      rw [moveOn_held hb, hw]
+      rfl
 
 /-! ## A task that implements keeps the record before the rule -/
 
@@ -275,9 +321,9 @@ def passRecordedWith (headOf : List Row → Task → LineStep → Row → String
     Id.run do
   let mut t := st.s.tasks.getD ti default
   let lastStep := isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
-  let implemented := t.«at» == lastImplementation t
+  let implemented := !t.pullRequestWork && t.«at» == lastImplementation t
   let mut changed := t.wait != ""
-  if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
+  if st.s.attests && !t.pullRequestWork && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
     let head := headOf st.s.rows t step row

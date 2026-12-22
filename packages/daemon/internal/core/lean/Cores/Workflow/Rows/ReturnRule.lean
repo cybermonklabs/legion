@@ -3,7 +3,8 @@ import Cores.Workflow.Rows.InputsOf
 /-!
 # R7's return, whole: every failed step of a task that implements returns as R7 says
 
-`ReturnRule` states the return of a failed step of a task that implements, a fix or not:
+`ReturnRule` states the return of a failed step of a task that implements, a fix or not, where the step returns the
+work (`ReturnsWork`): a failed attesting step of an existing pull request moves on instead (`Rows.returnWork_eq`):
 
 - the work goes to the step the report names; otherwise to the last preceding implementation for
   an attesting step or the first for an ordinary step; if none precedes it, to the failed step itself;
@@ -41,11 +42,23 @@ abbrev ReturnFn := Stepping → Nat → Int64 → Handoff → String → Notice 
 def Working (T : Task) (p : Int64) : Prop :=
   (stepAt T p).1.phase ≠ Accepting ∧ (stepAt T p).1.phase ≠ Retro ∧ (stepAt T p).1.phase ≠ Merging
 
-/-- R7, whole, for a failed step of a task that implements. -/
+/-- A failed step of `T` at its place returns `T`'s work: `T` implements, and the step is not an attesting step of an
+existing pull request, whose failure moves on with its run ended failed (`Rows.returnWork_eq`, `workflow/step.go`). -/
+def ReturnsWork (T : Task) : Bool :=
+  implements T && !(T.pullRequestWork && (stepAt T T.«at»).2 && (stepAt T T.«at»).1.attests)
+
+/-- What `ReturnsWork` grants: the task implements, and `returnWork`'s forward move does not apply. -/
+theorem returnsWork_parts {T : Task} (h : ReturnsWork T = true) :
+    implements T = true ∧ (T.pullRequestWork && (stepAt T T.«at»).2 && (stepAt T T.«at»).1.attests) = false := by
+  revert h
+  unfold ReturnsWork
+  cases implements T <;> cases (T.pullRequestWork && (stepAt T T.«at»).2 && (stepAt T T.«at»).1.attests) <;> simp
+
+/-- R7, whole, for a failed step of a task that implements, where that step returns the work (`ReturnsWork`). -/
 def ReturnRule (rw : ReturnFn) : Prop :=
   ∀ (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (ended : Notice) (worked : StepRecord),
     ti < st.s.tasks.length → (taskIndex st.s.tasks (st.s.tasks.getD ti default).id).1 = ti →
-    implements (st.s.tasks.getD ti default) = true →
+    (implements (st.s.tasks.getD ti default) = true ∧ failureForwards (st.s.tasks.getD ti default) = false) →
     (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
     (st.s.tasks.getD ti default).line.length < 2 ^ 62 → ImplementsAtSteps (st.s.tasks.getD ti default) →
     Working (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» →
@@ -192,10 +205,11 @@ theorem told_enter (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Hand
 
 /-! ## The theorem -/
 
+/-- A task that implements owns its work (`ownsWork`), so `returnAttested` returns no input of it. -/
 theorem returnAttested_implements {st : Stepping} {ti : Nat} (c : Handoff)
     (h : implements (st.s.tasks.getD ti default) = true) : returnAttested st ti c = (false, st) := by
   unfold returnAttested
-  simp only [id_pure, id_run, h, Bool.or_true, Bool.true_or, ↓reduceIte]
+  simp only [id_pure, id_run, ownsWork, h, Bool.or_true, Bool.true_or, ↓reduceIte]
 
 /-- `returnPlace` read as the rule, for a task that stands at a step place. -/
 theorem returnPlace_spec (t : Task) (rt : Int64) (hok : (stepAt t t.«at»).2 = true) (hN : t.line.length < 2 ^ 62) :
@@ -270,8 +284,9 @@ theorem return_rule : ReturnRule returnWork := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
   simp only []
   generalize hTdef : st.s.tasks.getD ti default = T at himp hok hN hsteps hw hwrt hfirst
+  obtain ⟨himp, hforward⟩ := himp
   obtain ⟨hspec, hne⟩ := returnPlace_spec T rt hok hN
-  have heq := returnWork_eq st ti rt c reason ended worked
+  have heq := returnWork_ordinary_eq st ti rt c reason ended worked (by rw [hTdef]; exact hforward)
     (returnAttested_implements c (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hne)
   rw [hTdef] at heq
   let P := returnPlace T rt

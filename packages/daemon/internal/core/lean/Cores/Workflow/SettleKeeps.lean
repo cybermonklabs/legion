@@ -369,6 +369,13 @@ theorem Kept.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n 
   kept_unfold [Workflow.holdsStart]
   repeat' kept_step
 
+theorem Kept.finishRead {st : Stepping} {s' : State} {t : Task} (h : Kept a st) :
+    Kept a (finishRead st s' t) := by
+  unfold Workflow.finishRead
+  split
+  · exact h
+  · exact Kept.queueAttestationRead h
+
 theorem Kept.finishPass {st : Stepping} (h : Kept a st) : Kept a (finishPass st) := by
   kept_unfold [Workflow.finishPass]
   repeat' kept_step
@@ -389,10 +396,6 @@ theorem Kept.mergeAttested {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (
   kept_unfold [Workflow.mergeAttested]
   repeat' kept_step
 
-theorem Kept.passAttested {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (passAttested st ti).2 := by
-  show KeptP a _
-  kept_unfold [Workflow.passAttested]
-  repeat' kept_step
 
 theorem Kept.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step : LineStep} (h : Kept a st) :
     Kept a (clearRejoinedRound st t place step) := by
@@ -428,6 +431,27 @@ theorem Kept.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason 
   kept_unfold [Workflow.enter]
   repeat' kept_step
 
+theorem Kept.setAgentWaitFailure {st : Stepping} {episode : Core.EffectID}
+    {failed : FailedInput} (h : Kept a st) : Kept a (setAgentWaitFailure st episode failed) := by
+  obtain ⟨_, hr⟩ := setAgentWaitFailure_eq st episode failed
+  rw [hr]; exact h
+
+theorem Kept.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
+    {i : Nat} (h : Kept a st) : Kept a (returnInput st id place why c i) := by
+  kept_unfold [Workflow.returnInput]
+  repeat' kept_step
+
+theorem Kept.retryPullRequestAttester {st : Stepping} {ti : Nat} (h : Kept a st) :
+    Kept a (retryPullRequestAttester st ti).2 := by
+  show KeptP a _
+  kept_unfold [Workflow.retryPullRequestAttester]
+  repeat' first | kept_step | apply Kept.readForward
+
+theorem Kept.passAttested {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (passAttested st ti).2 := by
+  show KeptP a _
+  kept_unfold [Workflow.passAttested]
+  repeat' kept_step
+
 theorem Kept.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Kept a st) :
     Kept a (moveOn st ti c n w) := by
   kept_unfold [Workflow.moveOn]
@@ -446,11 +470,10 @@ theorem Kept.releaseHeldRetro {st : Stepping} (h : Kept a st) : Kept a (releaseH
 
 /-! ## The join of the carried joins -/
 
-/-- doc.go: a running task whose Wait is join, JoinUnqueued and not AgentHeldByChildren, at a place of its line, so
-its step at At has a Role, Place and Phase. -/
+/-- A carried join restarts only for ordinary running work waiting at its planned join. -/
 def JoinsAgain (t : Task) : Prop :=
   t.state = TaskRunning ∧ t.wait = WaitJoin ∧ t.joinUnqueued = true ∧ t.agentHeldByChildren = false ∧
-    (stepAt t t.«at»).2 = true
+    (stepAt t t.«at»).2 = true ∧ t.pullRequestWork = false
 
 instance (t : Task) : Decidable (JoinsAgain t) := by unfold JoinsAgain; infer_instance
 
@@ -495,13 +518,13 @@ theorem numbered_append : ∀ (last : Core.EffectID) (es : List Effect) (e : Eff
     obtain ⟨h1, h2⟩ := numbered_append (last + 1) es e
     exact ⟨by simp [numbered, lastOf, h1], by simp [lastOf, h2]⟩
 
-theorem joinsAgain_bool (t : Task) :
-    (!(stepAt t t.«at»).2 || t.state != TaskRunning || t.wait != WaitJoin || !t.joinUnqueued ||
-      t.agentHeldByChildren) = !decide (JoinsAgain t) := by
+theorem carriedJoin_guard (t : Task) :
+    (t.pullRequestWork || !(stepAt t t.«at»).2 || t.state != TaskRunning || t.wait != WaitJoin ||
+      !t.joinUnqueued || t.agentHeldByChildren) = !decide (JoinsAgain t) := by
   unfold JoinsAgain
   by_cases h1 : (stepAt t t.«at»).2 = true <;> by_cases h2 : t.state = TaskRunning <;>
     by_cases h3 : t.wait = WaitJoin <;> by_cases h4 : t.joinUnqueued = true <;>
-    by_cases h5 : t.agentHeldByChildren = true <;> simp_all
+    by_cases h5 : t.agentHeldByChildren = true <;> by_cases h6 : t.pullRequestWork = true <;> simp_all
 
 theorem take_set_step (l : List Task) (k : Nat) (hk : k < l.length) (x : Task) :
     ((l.take k).map joinedTask ++ l.drop k).set k x = (l.take k).map joinedTask ++ x :: l.drop (k + 1) := by
@@ -574,12 +597,19 @@ theorem joinedAgain_joinCarried (C : Stepping) : JoinedAgain C (joinCarried C) :
       intro k b hk hb
       subst hb
       refine ⟨joinsSoFar C (k + 1), ?_, rfl⟩
-      rw [joinsSoFar_getD C k hk, joinsAgain_bool, ← joinsSoFar_step C k hk]
+      rw [joinsSoFar_getD C k hk, ← joinsSoFar_step C k hk]
       by_cases hj : JoinsAgain C.s.tasks[k]
-      · simp only [hj, decide_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-        rfl
-      · simp only [hj, decide_false, Bool.not_false, ↓reduceIte]
-        rfl
+      · simp only [hj, ↓reduceIte]
+        obtain ⟨hs, hw, hu, hc, hp, hpr⟩ := hj
+        simp [hpr, hp, hs, hw, hu, hc] <;> rfl
+      · by_cases hpr : (C.s.tasks[k]).pullRequestWork = true
+        · simp only [hj, ↓reduceIte, hpr] <;> rfl
+        · have hg : (!(stepAt C.s.tasks[k] C.s.tasks[k].«at»).2 || C.s.tasks[k].state != TaskRunning ||
+              C.s.tasks[k].wait != WaitJoin || !C.s.tasks[k].joinUnqueued || C.s.tasks[k].agentHeldByChildren) = true := by
+            have h := carriedJoin_guard C.s.tasks[k]
+            simp only [Bool.of_not_eq_true hpr, Bool.false_or, hj, decide_false, Bool.not_false] at h
+            exact h
+          simp only [hpr, hg, hj, Bool.false_eq_true, ↓reduceIte] <;> rfl
     rw [hF]
     simp only [joinsSoFar, List.take_length, List.drop_length, List.append_nil, h]
     rfl

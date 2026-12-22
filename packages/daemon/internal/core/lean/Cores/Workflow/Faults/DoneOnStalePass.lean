@@ -94,11 +94,12 @@ abbrev PassesAtAttesterHead (s : State) (id : String) : Prop :=
     ∃ e ∈ s.evidence, e.task = id ∧ e.attester = X.id ∧ e.position = Int64.ofNat (k + 1) ∧ e.verdict = VerdictPass ∧
       e.sourceHead = X.passedHead ∧ e.readHead ≠ ""
 
-/-- `DoneOnlyThroughAttestation`'s statement at one input `s` and output `out`, with a reading `R` of the passes in
-place of `AttestedByAll`. -/
+/-- `DoneOnlyThroughAttestation`'s statement at one input `s` and output `out`, with a reading `R` of the passes of
+ordinary work in place of `AttestedByAll`; work that is an existing pull request reads `OwnDone`, as there. -/
 abbrev DoneThroughAt (R : State → String → Prop) (s : State) (out : State × List Effect) : Prop :=
   s.attests = true → ∀ T ∈ out.1.tasks, T.state = TaskDone → merges T = false →
-    (∀ U ∈ s.tasks, U.id = T.id → U.state ≠ TaskDone) → R out.1 T.id
+    (∀ U ∈ s.tasks, U.id = T.id → U.state ≠ TaskDone) →
+      if T.pullRequestWork then OwnDone out.1 T else R out.1 T.id
 
 /-- `DoneOnlyThroughAttestation` with a reading `R` of the passes in place of `AttestedByAll`:
 `DoneThrough PassesByAll` is 7a(1) at #10082's head d7cf9976. -/
@@ -148,7 +149,12 @@ theorem meets_no_head : DoneThrough PassesByAll marksDone := by
     rw [plant_at] at hT ⊢
     exact planted_no_head ha T hT hd hm hU
   · rw [plant_elsewhere hp] at hT ⊢
-    exact passesByAll_of (done_only_through_attestation s e hN ha T hT hd hm hU)
+    have hA := done_only_through_attestation s e hN ha T hT hd hm hU
+    by_cases hf : T.pullRequestWork = true
+    · rw [if_pos hf] at hA ⊢
+      exact hA
+    · rw [if_neg hf] at hA ⊢
+      exact passesByAll_of hA
 
 /-- The control on the reading: one that compares the pass with the attester's own passed head accepts the plant at its
 settle, since `t` passed at `a1`. -/
@@ -162,8 +168,10 @@ in the output and not in the input, does not merge, and `t`'s only pass of it is
 theorem refuted : ¬ DoneOnlyThroughAttestation marksDone := by
   intro h
   obtain ⟨hN, ha, -, hmem, hid, hd, hm, hU, hmemT, hk, hp, hin, -, -, hph, hev⟩ := fires
+  have hpr : (marked.1.tasks.getD 0 default).pullRequestWork = false := by decide +kernel
   have hA := h stale settleEvent hN ha (marked.1.tasks.getD 0 default) (by rw [plant_at]; exact hmem) hd hm
     (by rw [hid]; exact hU)
+  simp only [hpr, Bool.false_eq_true, ↓reduceIte] at hA
   rw [plant_at, hid] at hA
   obtain ⟨e, he, h1, -, -, -, h5, -⟩ := hA (marked.1.tasks.getD 1 default) hmemT 0 hk hp hin
   rw [hph] at h5
@@ -200,7 +208,9 @@ theorem control_here :
     AttestedByAll (step current settleEvent).1 "a" := by
   obtain ⟨hN, ha, hne, hmem, hid, hd, hm, hU, h0, ht, hin⟩ := current_facts
   refine ⟨plant_elsewhere fun h => hne h.1, h0, hd, hm, ht, hin, ?_⟩
+  have hpr : ((step current settleEvent).1.tasks.getD 0 default).pullRequestWork = false := by decide +kernel
   have hA := done_only_through_attestation current settleEvent hN ha _ hmem hd hm (by rw [hid]; exact hU)
+  simp only [hpr, Bool.false_eq_true, ↓reduceIte] at hA
   rwa [hid] at hA
 
 /-- info: 'Workflow.Faults.DoneOnStalePass.copy_keeps_passed' depends on axioms: [propext, Classical.choice, Quot.sound] -/

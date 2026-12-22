@@ -59,16 +59,15 @@ theorem KeepsPast.same {a x y : Stepping} (h : KeepsPast a x) (ht : y.s.tasks = 
     (hat : y.s.attests = x.s.attests) : KeepsPast a y :=
   ⟨h.1, hat.trans h.2.1, by rw [ht]; exact h.2.2.1, fun i => by rw [ht]; exact h.task i⟩
 
-/-- A reviewer's round of the task at `ti`, which stands in the list: the writers of evidence keep the tasks, then the
-move, the return, or a word to the owner. -/
-theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time}
+/-- A reviewer's round `rr` of the task at `ti` (`applyRound`), which stands in the list: the writers of evidence keep
+the tasks, then the move, the return, or a word to the owner. -/
+theorem KeepsPast.applyRound {a x : Stepping} {ti : Nat} {row : Row} {before rr : Round}
     {c : Handoff} {n : Notice} {w : StepRecord} (h : KeepsPast a x) (hti : ti < x.s.tasks.length)
     (hst : (x.s.tasks.getD ti default).state = TaskDone →
       (a.s.tasks.getD ti default).state = TaskDone ∨ a.s.attests = true) :
-    KeepsPast a (settleRound x ti row before at' c n w) := by
-  unfold Workflow.settleRound
+    KeepsPast a (applyRound x ti row before rr c n w) := by
+  unfold Workflow.applyRound
   dsimp only
-  generalize hrr : reviewRound x.s (x.s.tasks.getD ti default) row at' = rr
   obtain ⟨⟨-, heR⟩, -⟩ := rejectedAttestation_shape x (x.s.tasks.getD ti default) row
   obtain ⟨⟨-, heA⟩, -⟩ := approveAttestation_shape x (x.s.tasks.getD ti default) row
   have htR : (rejectedAttestation x (x.s.tasks.getD ti default) row).2.s.tasks = x.s.tasks := by rw [heR]
@@ -100,6 +99,29 @@ theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before : 
         | exact KeepsPast.openRound (KeepsPast.stuckRound h)
         | exact KeepsPast.openRound h
         | kp_step
+
+/-- A reviewer's completion settles its round (`settleRound`, `applyRound` of the round `reviewRound` reads). -/
+theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time}
+    {c : Handoff} {n : Notice} {w : StepRecord} (h : KeepsPast a x) (hti : ti < x.s.tasks.length)
+    (hst : (x.s.tasks.getD ti default).state = TaskDone →
+      (a.s.tasks.getD ti default).state = TaskDone ∨ a.s.attests = true) :
+    KeepsPast a (settleRound x ti row before at' c n w) := by
+  unfold Workflow.settleRound
+  exact KeepsPast.applyRound h hti hst
+
+/-- An existing pull request's event settles the completed review of its current head
+(`settleReportedPullRequestReview`): the round (`applyRound`), the move's time, then the settle of the attestations. -/
+theorem KeepsPast.settleReportedPullRequestReview {a x : Stepping} {ti : Nat} (h : KeepsPast a x)
+    (hti : ti < x.s.tasks.length)
+    (hst : (x.s.tasks.getD ti default).state = TaskDone →
+      (a.s.tasks.getD ti default).state = TaskDone ∨ a.s.attests = true) :
+    KeepsPast a (settleReportedPullRequestReview x ti) := by
+  ok_unfold [Workflow.settleReportedPullRequestReview]
+  repeat' split
+  all_goals first
+    | exact h
+    | exact KeepsPast.settleAttestations (KeepsPast.applyRound h hti hst)
+    | exact KeepsPast.settleAttestations (KeepsPast.mk (KeepsPast.applyRound h hti hst) rfl rfl)
 
 /-- A lost worker's point (`keepLost`) writes the lost workers alone. -/
 theorem KeepsPast.keepLost {a x : Stepping} {l : Option LostWorker} (h : KeepsPast a x) :
@@ -215,6 +237,8 @@ theorem pastOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
   all_goals first
     | exact pastOut_same hN []
     | exact ⟨_, rfl, ha⟩
+    | exact pastOut_keeps (KeepsPast.settleReportedPullRequestReview ha
+        (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1 (fun hd => Or.inl hd))
     | (refine pastOut_keeps (X := _) ?_
        repeat' kp_step
        all_goals exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1)
@@ -285,6 +309,9 @@ theorem pastOut_backward (s : State) (t : Core.Time) (b : Backward) (hN : (s.tas
       | exact hM.index
       | (rw [emit_eq]; exact hnd)
       | exact hnd
+  · unfold tellMergeReturn
+    dsimp only
+    split <;> exact pastOut_keeps (KeepsPast.emit (KeepsPast.emit hk))
 
 /-- What a retry's or a lost worker's decision does makes no task done: a start held again sets only its task's
 wait, a start held for the children writes its task awaiting them, a step entered enters a running task as a move's
