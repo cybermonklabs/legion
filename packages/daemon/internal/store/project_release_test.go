@@ -95,6 +95,7 @@ func faultedStore(t *testing.T, st *Store) (*Store, *testdb.CommitFault) {
 	if err != nil {
 		t.Fatalf("open the store through the fault proxy: %v", err)
 	}
+	faulted.Pool().UseProject(testProject)
 	t.Cleanup(faulted.Close)
 	return faulted, fault
 }

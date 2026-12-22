@@ -1117,9 +1117,9 @@ filegroup(
     testonly = True,
     srcs = [
         _RUN_IDENTITY_DATA,
-        ":e2e_data",
         "e2e/run-browser-shard.sh",
         "e2e/tools/module-timing-preload.cjs",
+        ":e2e_data",
         "//:dispatch_browser_runtime_inputs",
         "//.github/scripts:dispatch-browser-samples.sh",
         "//.github/scripts:dispatch-browser-shard-by-name.sh",
@@ -1609,18 +1609,26 @@ _VISUAL_IMAGE = "//bazel/images:ci_playwright_v1_64_1_noble"
 # script starts it by the tag LEGION_TEST_PLAYWRIGHT_IMAGE names (requires-docker,
 # bazel/sh/defs.bzl), so a change to the image, the baselines or any declared file reruns the
 # comparison, and nothing else does. The baselines are inputs too: a pass is against these bytes.
+# Keep the command literal: web/scripts/census/bazel-steps.ts reads it from this file.
 bun_script_test(
     name = "e2e_visual",
     timeout = "moderate",
     before = _HOST_BROWSER_BEFORE,
-    command = [_RUN_IDENTITY] + _BUILT + [
+    command = [
+        "../../.github/scripts/dispatch-browser-run-identity.sh",
+        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "--web-dist",
+        "$(rlocationpath :web_dist)",
+        "--binaries",
+        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--",
         "e2e/visual-sandbox.sh",
     ],
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
         "e2e/visual.e2e.ts",
-        ":e2e_harness_data",
         "e2e/visual-sandbox.sh",
+        ":e2e_harness_data",
     ] + glob(["e2e/__screenshots__/**"]),
     directory = "packages/dispatch",
     env = {
