@@ -565,9 +565,7 @@ type wtobFxRefused struct {
 func (f wtobFxRefused) build() identifierWToBCase {
 	wTables := map[string][]r4TableRow{}
 	for table := range f.bTables {
-		if table != "artifact_deletions" {
-			wTables[table] = []r4TableRow{}
-		}
+		wTables[table] = []r4TableRow{}
 	}
 	maps.Copy(wTables, f.wTables)
 	wCalls := map[string][]map[string]any{}
@@ -655,6 +653,14 @@ func wtobFxTestWB11b(t *testing.T) {
 	expect := func(name string, pass bool, f wtobFxRefused) {
 		t.Helper()
 		wtobFxExpect(t, name, pass, wtobFxEffects(compareWToB, f.build(), wtobWB11bAnswer))
+	}
+	// named expects the list to fail c with an error that starts with want, each error named by its
+	// entry as identifierWToBRulesFor names it.
+	named := func(name, want string, c identifierWToBCase) {
+		t.Helper()
+		if _, errs := identifierWToBRulesFor(c); !slices.ContainsFunc(errs, func(e string) bool { return strings.HasPrefix(e, want) }) {
+			t.Errorf("%s: the list must fail naming %q: %v", name, want, errs)
+		}
 	}
 	expect("rename/every effect of the write", true, rename)
 	wtobFxExpect(t, "rename/the same rules in B-to-H", false, wtobFxEffects(compareBToH, rename.build(), wtobWB11bAnswer))
@@ -755,105 +761,24 @@ func wtobFxTestWB11b(t *testing.T) {
 	expect("rename/a shared token whose body names no session actor: a gap", false, actorCase(credSharedAgent, "sess-a", `{"name":"New"}`,
 		map[string]any{"kind": "session", "id": "sess-a"}))
 
-	t.Run("person-token-restore", func(t *testing.T) {
-		token := identifierWindowToken{ID: "tok-1", Owner: "ada@example.test", Name: "idref-person", Scopes: []string{"person"}}
-		person := map[string]any{"kind": "user", "id": "ada@example.test", "proven": true, "act": map[string]any{"scopes": []any{"person"}, "token_id": "tok-1", "token_name": "idref-person"}}
-		mark := wtobFxRow("artifact_id=doc-1", "changed",
-			map[string]any{"artifact_id": "doc-1", "deleted_at": wtobFxLWin.Start.Format(time.RFC3339Nano), "deleted_by": person, "delete_count": wtobFxNum(1)},
-			map[string]any{"artifact_id": "doc-1", "deleted_at": nil, "deleted_by": nil, "delete_count": wtobFxNum(1)})
-		restore := func(actor map[string]any) wtobFxRefused {
+	t.Run("restore", func(t *testing.T) {
+		// B refuses every restore 409 RESTORE_NOT_AVAILABLE and writes nothing (restoreArtifact,
+		// api/artifact_removal.go:39-66 at da72fb0f).
+		restore := func(status int, body string, bTables map[string][]r4TableRow) wtobFxRefused {
 			return wtobFxRefused{
 				method: http.MethodPost, pattern: "/api/v1/artifacts/{id}/restores", path: "/api/v1/artifacts/doc-1/restores", credential: credPersonalPerson,
 				wAnswer: wtobFxAnswer(http.MethodPost, http.StatusNotFound, `{"code":"NOT_FOUND","error":"no route for POST /api/v1/artifacts/doc-1/restores","hint":"GET /api/v1 lists every route"}`+"\n", nil, nil, nil),
-				bAnswer: wtobFxAnswer(http.MethodPost, http.StatusOK, `{"id":"doc-1"}`+"\n", http.Header{"Content-Type": {"application/json"}}, nil, nil),
-				bTables: map[string][]r4TableRow{
-					"events": {wtobFxRow("id=7", "added", nil, map[string]any{"id": wtobFxNum(7), "artifact_id": "doc-1", "project_key": "P", "seq": wtobFxNum(5),
-						"type": "artifact.restored", "actor": actor, "published_destinations": []any{}})},
-					"artifacts":          {wtobFxRow("id=doc-1", "changed", map[string]any{"id": "doc-1", "last_seq": wtobFxNum(4)}, map[string]any{"id": "doc-1", "last_seq": wtobFxNum(5)})},
-					"artifact_deletions": {mark},
-				},
-				xmins: map[string]map[string]map[string]string{"events": {"id=7": {"after": "800"}}, "artifacts": {"id=doc-1": {"after": "800"}},
-					"artifact_deletions": {"artifact_id=doc-1": {"after": "800"}}},
-				tokens: []identifierWindowToken{token},
+				bAnswer: wtobFxAnswer(http.MethodPost, status, body, http.Header{"Content-Type": {"application/json"}}, nil, nil),
+				bTables: bTables,
 			}
 		}
-		wtobFxExpect(t, "the person behind a personal token, its deletion mark cleared", true, wtobFxEffects(compareWToB, restore(person).build(), wtobWB11bAnswer))
-		notified := func(dests ...any) wtobFxRefused {
-			f := restore(person)
-			f.bTables = wtobFxClonedTables(f.bTables)
-			after := maps.Clone(wtobFxImage(f.bTables["events"][0], "after"))
-			after["notify"], after["published_destinations"] = true, dests
-			f.bTables["events"] = []r4TableRow{wtobFxRow("id=7", "added", nil, after)}
-			return f
-		}
-		const restoredTopic = "notifications.dispatch.document.P.plan.artifact.restored"
-		wtobFxExpect(t, "a person's notifying event on its owner topic alone", true, wtobFxEffects(compareWToB, notified(restoredTopic).build(), wtobWB11bAnswer))
-		wtobFxExpect(t, "a person's notifying event with a Notify route: a gap", false, wtobFxEffects(compareWToB,
-			notified(restoredTopic, contracts.LegacyAgentSubject("sess-z")).build(), wtobWB11bAnswer))
-		cookie := restore(map[string]any{"kind": "user", "id": "ada@example.test", "proven": true})
-		cookie.credential = credPersonCookie
-		wtobFxExpect(t, "a person cookie's restore: no entry", false, wtobFxEffects(compareWToB, cookie.build(), wtobWB11bAnswer))
-		wtobFxExpect(t, "a session actor where the token proves no session", false, wtobFxEffects(compareWToB, restore(map[string]any{"kind": "session", "id": "sess-a"}).build(), wtobWB11bAnswer))
-		kept := restore(person)
-		kept.bTables = wtobFxClonedTables(kept.bTables)
-		kept.bTables["artifact_deletions"] = []r4TableRow{wtobFxRow("artifact_id=doc-1", "changed", mark.Columns["before"].(map[string]any),
-			map[string]any{"artifact_id": "doc-1", "deleted_at": nil, "deleted_by": nil, "delete_count": wtobFxNum(2)})}
-		wtobFxExpect(t, "a restore that changes the delete count", false, wtobFxEffects(compareWToB, kept.build(), wtobWB11bAnswer))
-
-		pendingImage := func(doc string) map[string]any {
-			return map[string]any{"artifact_id": doc, "last_actor": map[string]any{"kind": "session", "id": "sess-c"}, "last_person": nil,
-				"marked_at": wtobFxLWin.Start.Format(time.RFC3339Nano), "tried_at": nil}
-		}
-		// pending is the person's restore whose B window holds rows as its doc_settlements_pending
-		// changes, each of the write's transaction where it has an after image.
-		pending := func(rows ...r4TableRow) wtobFxRefused {
-			f := restore(person)
-			f.bTables = wtobFxClonedTables(f.bTables)
-			f.bTables["doc_settlements_pending"] = rows
-			f.xmins = maps.Clone(f.xmins)
-			f.xmins["doc_settlements_pending"] = map[string]map[string]string{}
-			for _, row := range rows {
-				f.xmins["doc_settlements_pending"][row.Key] = map[string]string{"after": "800"}
-			}
-			return f
-		}
-		settled := wtobFxRow("artifact_id=doc-1", "deleted", pendingImage("doc-1"), nil)
-		expect := func(name string, pass bool, f wtobFxRefused) {
-			t.Helper()
-			wtobFxExpect(t, name, pass, wtobFxEffects(compareWToB, f.build(), wtobWB11bAnswer))
-		}
-		expect("the restored document's pending row, settled", true, pending(settled))
-		expect("a deleted pending row of another document", false, pending(wtobFxRow("artifact_id=doc-2", "deleted", pendingImage("doc-2"), nil)))
-		expect("an added pending row of the restored document", false, pending(wtobFxRow("artifact_id=doc-1", "added", nil, pendingImage("doc-1"))))
-		expect("the settled row beside another document's added pending row", false, pending(settled, wtobFxRow("artifact_id=doc-2", "added", nil, pendingImage("doc-2"))))
-		marked := pendingImage("doc-1")
-		marked["marked_at"] = wtobFxRWin.Start.Add(time.Second).Format(time.RFC3339Nano)
-		expect("the restored document's pending row marked again and kept", false, pending(wtobFxRow("artifact_id=doc-1", "changed", pendingImage("doc-1"), marked)))
-		refused := pending(settled)
-		refused.bAnswer = wtobFxAnswer(http.MethodPost, http.StatusBadRequest, `{"code":"ACTOR_KIND","error":"bearer callers require actor.kind session"}`+"\n",
-			http.Header{"Content-Type": {"application/json"}}, nil, nil)
-		refused.bTables = map[string][]r4TableRow{"doc_settlements_pending": {settled}}
-		expect("the settled row on a restore B refused", false, refused)
-
-		queried := func(query, recorded string) wtobFxRefused {
-			act := map[string]any{"scopes": []any{"person"}, "token_id": "tok-1", "token_name": "idref-person"}
-			if recorded != "" {
-				act["session"] = recorded
-			}
-			f := restore(map[string]any{"kind": "user", "id": "ada@example.test", "proven": true, "act": act})
-			f.query = query
-			return f
-		}
-		expect("the session parameter's session", true, queried("session=sess-a", "sess-a"))
-		expect("a leading lone CR in the session parameter, recorded trimmed", true, queried("session=%0Dsess-a", "sess-a"))
-		expect("a trailing lone CR in the session parameter, recorded trimmed", true, queried("session=sess-a%0D", "sess-a"))
-		expect("an interior lone CR in the session parameter, recorded as sent", true, queried("session=sess%0Da", "sess\ra"))
-		expect("a session parameter that is a lone CR alone, recorded as no session", true, queried("session=%0D", ""))
-		expect("a leading lone CR in the session parameter, recorded as sent", false, queried("session=%0Dsess-a", "\rsess-a"))
-		expect("a trailing lone CR in the session parameter, recorded as sent", false, queried("session=sess-a%0D", "sess-a\r"))
-		expect("a session parameter that is a lone CR alone, recorded as a session", false, queried("session=%0D", "\r"))
-		expect("a session other than the parameter's", false, queried("session=sess-a", "sess-b"))
-		expect("a session where the request names none", false, queried("", "sess-a"))
+		refusal := `{"code":"RESTORE_NOT_AVAILABLE","error":"artifact doc (Doc) is not restored: this Dispatch does not restore documents yet"}` + "\n"
+		expect("restore/B's refusal, which writes nothing", true, restore(http.StatusConflict, refusal, nil))
+		named("restore/a B 2xx", "compat rule WB-11b: B answers the restore 200", restore(http.StatusOK, `{"id":"doc-1"}`+"\n", nil).build())
+		restored := wtobFxRow("id=7", "added", nil, map[string]any{"id": wtobFxNum(7), "artifact_id": "doc-1", "project_key": "P", "seq": wtobFxNum(5),
+			"type": "artifact.restored", "actor": map[string]any{"kind": "user", "id": "ada@example.test"}, "published_destinations": []any{}})
+		named("restore/B's refusal beside an artifact.restored event", "compat rule WB-11b: B appended an event for a write it refused",
+			restore(http.StatusConflict, refusal, map[string][]r4TableRow{"events": {restored}}).build())
 	})
 
 	t.Run("own-removal", func(t *testing.T) {
@@ -969,146 +894,46 @@ func wtobFxTestWB11b(t *testing.T) {
 	})
 
 	t.Run("document-delete", func(t *testing.T) {
-		const docTopic = "notifications.dispatch.document.P.plan.artifact.removed"
-		actor := map[string]any{"kind": "session", "id": "sess-a"}
-		del := wtobFxRefused{
-			method: http.MethodDelete, pattern: "/api/v1/artifacts/{id}", path: "/api/v1/artifacts/doc-1", credential: credSharedAgent,
-			body:    `{"actor":{"kind":"session","id":"sess-a"}}`,
-			wAnswer: wtobFxScopeRefusal(),
-			bAnswer: wtobFxAnswer(http.MethodDelete, http.StatusNoContent, "", nil, nil, nil),
-			bTables: map[string][]r4TableRow{
-				"events": {wtobFxRow("id=7", "added", nil, map[string]any{"id": wtobFxNum(7), "artifact_id": "doc-1", "project_key": "P", "seq": wtobFxNum(5),
-					"type": "artifact.removed", "actor": actor, "published_destinations": []any{docTopic}})},
-				"artifacts": {wtobFxRow("id=doc-1", "changed", map[string]any{"id": "doc-1", "last_seq": wtobFxNum(4)}, map[string]any{"id": "doc-1", "last_seq": wtobFxNum(5)})},
-				"artifact_deletions": {wtobFxRow("artifact_id=doc-1", "added", nil, map[string]any{"artifact_id": "doc-1",
-					"deleted_at": wtobFxRWin.Start.Add(time.Second).Format(time.RFC3339Nano), "deleted_by": actor, "delete_count": wtobFxNum(1)})},
-				"question_document_revisions": {wtobFxRow("q1", "added", nil, map[string]any{"artifact_id": "doc-1", "weight": wtobFxNum(1)})},
-			},
-			xmins: map[string]map[string]map[string]string{"events": {"id=7": {"after": "900"}}, "artifacts": {"id=doc-1": {"after": "800"}},
-				"artifact_deletions": {"artifact_id=doc-1": {"after": "800"}}, "question_document_revisions": {"q1": {"after": "800"}}},
-			bCalls: map[string][]map[string]any{
-				"nats":     {wtobFxOutboxNote(1, 7, docTopic, docTopic, `{"id":7,"type":"artifact.removed"}`)},
-				"listener": {wtobFxInterestCall(docTopic)},
-			},
-			bProbes: map[string]int64{"nats_stream_head": 1, "listener_requests": 1},
+		// Both builds declare the person scope on the route and remove only an untouched document,
+		// whole (removeArtifact, api/artifact_removal.go:157-162 at da72fb0f): from each case's
+		// inputs both builds give one answer and one set of rows, so no entry applies.
+		const path = "/api/v1/artifacts/doc-1"
+		deletion := func(credential identifierCredentialKind, body string, answer identifierObservedAnswer, rows map[string][]r4TableRow) identifierWToBCase {
+			w, b := answer, answer
+			w.RequestEffects, w.Window = wtobFxDelta(wtobFxLWin, wtobFxClonedTables(rows), nil, nil), wtobFxLWin
+			b.RequestEffects, b.Window = wtobFxDelta(wtobFxRWin, wtobFxClonedTables(rows), nil, nil), wtobFxRWin
+			w.Sent = &identifierSentRequest{Method: http.MethodDelete, Pattern: "/api/v1/artifacts/{id}", Path: path}
+			return identifierWToBCase{Mode: compareWToB, W: w, B: b,
+				Request: identifierWToBRequest{Method: http.MethodDelete, Pattern: "/api/v1/artifacts/{id}", Path: path, Credential: credential, Body: []byte(body)}}
 		}
-		wtobFxExpect(t, "an unkeyed delete's effects", true, wtobFxEffects(compareWToB, del.build(), wtobWB11bAnswer))
-		ownRemovalValue := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{7}}
-		for _, version := range []string{"v1", "v2"} {
-			f := del
-			f.pattern, f.path = "/api/"+version+"/artifacts/{id}", "/api/"+version+"/artifacts/doc-1"
-			keyed := f.keyed(wtobFxStoredHeadersOf(version == "v1", []any{wtobFxVaryMerged}, map[string]any{wtobFxStoredRecipients: []any{`{"known":true,"items":[],"event_ids":[7]}`}}))
-			c := keyed.build()
-			c.Shape = wtobShapeRefusedWrite
-			var rules identifierWToBRules
-			if err := wtobWB11bAnswer(&c, &rules); err != nil {
-				t.Fatalf("%s: a keyed delete's effects: %v", version, err)
-			}
-			var tables []string
-			for _, take := range rules.TakeOuts {
-				tables = append(tables, take.Table)
-			}
-			keyPath := slices.ContainsFunc(rules.Paths, func(p identifierWToBPathRule) bool { return strings.Contains(p.At, "request_keys") })
-			if slices.Contains(tables, "request_keys") || keyPath || !slices.Contains(tables, "events") || !slices.Contains(tables, "artifact_deletions") || len(rules.Answer) > 0 {
-				t.Errorf("%s: a keyed delete must leave its request_keys row and its answer to the strict comparison and keep its other effects; take-outs %v, request_keys path rule %v, answer rules %d",
-					version, tables, keyPath, len(rules.Answer))
-			}
-			if pattern, _ := wtobContractPattern(&c, ownRemovalValue, wtobCensus10Patterns); pattern == "own removal" {
-				t.Errorf("%s: a document delete's snapshot is no own removal", version)
-			}
-			wtobFxExpect(t, version+": a keyed delete whose kept 204 holds the own-removal value: no header rule, its stored row stays a difference", false,
-				wtobFxEffects(compareWToB, keyed.build(), wtobWB11bAnswer))
-		}
-
-		const issue = "K-1"
-		issueTopic := contracts.LegacyDispatchIssueSubject(issue, "artifact.removed")
-		snapshotOf := func(issueKey string) map[string]identifierSnapshotTable {
-			return wtobTestSnapshot(t, map[string][]map[string]any{"artifacts": {{"id": "doc-1", "issue_key": issueKey}}})
-		}
-		// onIssue is the delete of doc-1, a document of issue K-1, by the session the body names as
-		// bodyID, which B records as recorded, with the document payloadDoc in its event's payload.
-		onIssue := func(bodyID, recorded, payloadDoc string) wtobFxRefused {
-			actor := map[string]any{"kind": "session", "id": recorded}
-			pair := "issue_key=" + issue + ",session_id=" + recorded
-			return wtobFxRefused{
-				method: http.MethodDelete, pattern: "/api/v1/artifacts/{id}", path: "/api/v1/artifacts/doc-1", credential: credSharedAgent,
-				body:    `{"actor":{"kind":"session","id":` + strconv.Quote(bodyID) + `}}`,
-				wAnswer: wtobFxScopeRefusal(),
-				bAnswer: wtobFxAnswer(http.MethodDelete, http.StatusNoContent, "", nil, nil, nil),
-				bTables: map[string][]r4TableRow{
-					"events": {wtobFxRow("id=7", "added", nil, map[string]any{"id": wtobFxNum(7), "issue_key": issue, "artifact_id": nil, "seq": wtobFxNum(3),
-						"type": "artifact.removed", "actor": actor, "payload": map[string]any{"artifact": map[string]any{"id": payloadDoc, "issue_key": issue}},
-						"published_destinations": []any{issueTopic}})},
-					"issues":         {wtobFxRow("key="+issue, "changed", map[string]any{"key": issue, "last_seq": wtobFxNum(2)}, map[string]any{"key": issue, "last_seq": wtobFxNum(3)})},
-					"issue_sessions": {wtobFxRow(pair, "added", nil, map[string]any{"issue_key": issue, "session_id": recorded})},
-					"artifact_deletions": {wtobFxRow("artifact_id=doc-1", "added", nil, map[string]any{"artifact_id": "doc-1",
-						"deleted_at": wtobFxRWin.Start.Add(time.Second).Format(time.RFC3339Nano), "deleted_by": actor, "delete_count": wtobFxNum(1)})},
-					"question_document_revisions": {wtobFxRow("q-new", "added", nil, map[string]any{"artifact_id": "doc-1", "weight": wtobFxNum(1), "xid": "800"})},
-				},
-				xmins: map[string]map[string]map[string]string{"events": {"id=7": {"after": "900"}}, "issues": {"key=" + issue: {"after": "800"}},
-					"issue_sessions": {pair: {"after": "800"}}, "artifact_deletions": {"artifact_id=doc-1": {"after": "800"}}, "question_document_revisions": {"q-new": {"after": "800"}}},
-				bCalls: map[string][]map[string]any{
-					"nats":     {wtobFxOutboxNote(1, 7, issueTopic, issueTopic, `{"id":7,"type":"artifact.removed"}`)},
-					"listener": {wtobFxInterestCall(issueTopic)},
-				},
-				bProbes: map[string]int64{"nats_stream_head": 1, "listener_requests": 1},
-				after:   snapshotOf(issue),
-			}
-		}
-		expect := func(name string, pass bool, f wtobFxRefused) {
+		same := func(name string, c identifierWToBCase) {
 			t.Helper()
-			wtobFxExpect(t, name, pass, wtobFxEffects(compareWToB, f.build(), wtobWB11bAnswer))
-		}
-		expect("an issue's document: its event names the issue alone and carries the document", true, onIssue("sess-a", "sess-a", "doc-1"))
-		expect("a leading lone CR in the body's session, recorded as sent", true, onIssue("\rsess-a", "\rsess-a", "doc-1"))
-		expect("a trailing lone CR in the body's session, recorded as sent", true, onIssue("sess-a\r", "sess-a\r", "doc-1"))
-		expect("a leading lone CR in the body's session, recorded trimmed", false, onIssue("\rsess-a", "sess-a", "doc-1"))
-		expect("a trailing lone CR in the body's session, recorded trimmed", false, onIssue("sess-a\r", "sess-a", "doc-1"))
-		expect("an issue event that carries another document", false, onIssue("sess-a", "sess-a", "doc-2"))
-		otherIssue := onIssue("sess-a", "sess-a", "doc-1")
-		otherIssue.after = snapshotOf("K-2")
-		expect("an event of an issue other than the document's", false, otherIssue)
-		unread := onIssue("sess-a", "sess-a", "doc-1")
-		unread.after = nil
-		expect("an issue event where B's snapshot holds no row of the document", false, unread)
-
-		revision := func(weight int64, xid string) map[string]any {
-			return map[string]any{"artifact_id": "doc-1", "weight": wtobFxNum(weight), "xid": xid}
-		}
-		// folded is the issue document's delete whose transaction, 800, folds the deleted revision
-		// rows into one row of weight, beside the rows of the document the closing snapshot keeps.
-		folded := func(weight int64, deleted []map[string]any, kept ...map[string]any) wtobFxRefused {
-			f := onIssue("sess-a", "sess-a", "doc-1")
-			f.bTables = wtobFxClonedTables(f.bTables)
-			inserted := revision(weight, "800")
-			rows := []r4TableRow{wtobFxRow("q-new", "added", nil, inserted)}
-			for i, image := range deleted {
-				rows = append(rows, wtobFxRow(fmt.Sprintf("q-old-%d", i), "deleted", image, nil))
+			rules, errs := wtobFxRules(c, wtobWB11bAnswer, wtobWB14cAnswer)
+			if len(errs) > 0 || len(rules.Answer)+len(rules.Paths)+len(rules.TakeOuts) > 0 {
+				t.Errorf("%s: no entry applies, got rules %+v and errors %v", name, rules, errs)
 			}
-			f.bTables["question_document_revisions"] = rows
-			f.after = wtobTestSnapshot(t, map[string][]map[string]any{
-				"artifacts":                   {{"id": "doc-1", "issue_key": issue}},
-				"question_document_revisions": append([]map[string]any{inserted}, kept...),
-			})
-			return f
+			if res := wtobTestCompare(c.W, c.B, rules, compareWToB); !res.Equal {
+				t.Errorf("%s: the two answers must compare equal: %v", name, res.Differences)
+			}
+			wtobFxExpect(t, name+": its rows", true, wtobFxEffects(compareWToB, c, wtobWB11bAnswer, wtobWB14cAnswer))
 		}
-		expect("the fold of the document's one revision row", true, folded(2, []map[string]any{revision(1, "700")}))
-		expect("the fold of the document's two oldest revision rows beside a newer one", true,
-			folded(4, []map[string]any{revision(1, "700"), revision(2, "710")}, revision(5, "720")))
-		expect("a newer revision row folded while an older one stays", false, folded(3, []map[string]any{revision(2, "720")}, revision(1, "700")))
-		expect("a folded weight other than 1 plus the deleted rows'", false, folded(3, []map[string]any{revision(1, "700")}))
-		seventeen := make([]map[string]any, 17)
-		for i := range seventeen {
-			seventeen[i] = revision(1, strconv.Itoa(700+i))
+		person := map[string]any{"kind": "user", "id": "ada@example.test"}
+		removed := map[string][]r4TableRow{
+			"artifacts":         {wtobFxRow("id=doc-1", "deleted", map[string]any{"id": "doc-1", "issue_key": "K-1", "name": "Plan"}, nil)},
+			"artifact_versions": {wtobFxRow("artifact_id=doc-1,number=1", "deleted", map[string]any{"artifact_id": "doc-1", "number": wtobFxNum(1), "markdown": ""}, nil)},
+			"events": {wtobFxRow("id=7", "added", nil, map[string]any{"id": wtobFxNum(7), "issue_key": "K-1", "artifact_id": nil, "type": "artifact.removed", "actor": person,
+				"payload": map[string]any{"artifact": map[string]any{"id": "doc-1", "issue_key": "K-1"}}})},
 		}
-		expect("a fold of 17 revision rows", false, folded(18, seventeen))
-		unkept := folded(2, []map[string]any{revision(1, "700")})
-		unkept.after = snapshotOf(issue)
-		expect("a fold whose kept rows B's closing snapshot does not hold", false, unkept)
-		otherDocument := folded(1, nil)
-		otherDocument.bTables["question_document_revisions"] = append(otherDocument.bTables["question_document_revisions"],
-			wtobFxRow("q-other", "deleted", map[string]any{"artifact_id": "doc-2", "weight": wtobFxNum(1), "xid": "700"}, nil))
-		expect("a deleted revision row of another document", false, otherDocument)
+		same("a person's delete of an untouched document: 204 on both, its row and cascades gone on both",
+			deletion(credPersonalPerson, "", wtobFxAnswer(http.MethodDelete, http.StatusNoContent, "", nil, nil, nil), removed))
+		touched := `{"code":"ARTIFACT_NOT_UNTOUCHED","error":"artifact plan (Plan) is not untouched: it holds writing; a document is removed only while it holds nothing"}` + "\n"
+		same("a person's delete of a touched document: 409 ARTIFACT_NOT_UNTOUCHED on both",
+			deletion(credPersonalPerson, "", wtobFxAnswer(http.MethodDelete, http.StatusConflict, touched, http.Header{"Content-Type": {"application/json"}}, nil, nil), nil))
+		session := `{"actor":{"kind":"session","id":"sess-a"}}`
+		same("a session's delete: 403 OAUTH_SCOPE_REQUIRED at the gate on both", deletion(credSharedAgent, session, wtobFxScopeRefusal(), nil))
+		accepted := deletion(credSharedAgent, session, wtobFxScopeRefusal(), nil)
+		accepted.B = wtobFxAnswer(http.MethodDelete, http.StatusNoContent, "", nil, wtobFxDelta(wtobFxRWin, wtobFxClonedTables(removed), nil, nil), nil)
+		named("a B 204 to the delete of a caller without the person scope", "compat rule WB-11b: B answers 204 to the delete of a caller without the person scope", accepted)
 	})
 
 	t.Run("accepted-suggestion-on-an-issue-s-primary-document", func(t *testing.T) {
@@ -1512,187 +1337,40 @@ func wtobFxTestWB13(t *testing.T) {
 }
 
 func wtobFxTestWB14c(t *testing.T) {
-	const doc, wDoc = "0195d1a0-3242-7000-8000-0000000000d1", "0195d1a0-3242-7000-8000-0000000000e1"
-	actor := map[string]any{"kind": "session", "id": "sess-a"}
-	removed := wtobFxRow("id=7", "added", nil, map[string]any{"id": wtobFxNum(7), "artifact_id": doc, "type": "artifact.removed", "actor": actor})
-	wRows := map[string][]r4TableRow{
-		"artifacts":   {wtobFxRow("id="+wDoc, "deleted", map[string]any{"id": wDoc, "name": "Plan", "ref_key": "plan-ref"}, nil)},
-		"doc_updates": {wtobFxRow("artifact_id="+wDoc+",version=1", "deleted", map[string]any{"artifact_id": wDoc, "version": wtobFxNum(1)}, nil)},
-		"graph_nodes": {wtobFxRow("kind=artifact,id=plan-ref", "changed", map[string]any{"kind": "artifact", "id": "plan-ref", "state": "live"}, map[string]any{"kind": "artifact", "id": "plan-ref", "state": "gone"})},
-		"graph_tuples": {wtobFxRow("seq=4", "added", nil, map[string]any{"seq": wtobFxNum(4), "from_kind": "artifact", "from_id": "plan-ref", "kind": "state",
-			"to_kind": "value", "to_id": "gone", "source_event": wtobFxNum(7)})},
-		"search_coverage_counts":      {wtobFxRow("kind=document_version", "changed", map[string]any{"kind": "document_version", "items": wtobFxNum(5)}, map[string]any{"kind": "document_version", "items": wtobFxNum(4)})},
-		"artifact_versions":           {wtobFxRow("artifact_id="+wDoc+",number=1", "deleted", map[string]any{"artifact_id": wDoc, "number": wtobFxNum(1), "renderer_version": wtobFxNum(9)}, nil)},
-		"events":                      {removed},
-		"question_document_revisions": {},
+	const doc = "doc-1"
+	person := map[string]any{"kind": "user", "id": "ada@example.test"}
+	removed := map[string][]r4TableRow{
+		"artifacts":         {wtobFxRow("id="+doc, "deleted", map[string]any{"id": doc, "name": "Plan", "ref_key": "plan-ref"}, nil)},
+		"artifact_versions": {wtobFxRow("artifact_id="+doc+",number=1", "deleted", map[string]any{"artifact_id": doc, "number": wtobFxNum(1)}, nil)},
+		"events":            {wtobFxRow("id=7", "added", nil, map[string]any{"id": wtobFxNum(7), "artifact_id": doc, "type": "artifact.removed", "actor": person})},
 	}
-	mark := func(count int64, at time.Time, by any) r4TableRow {
-		return wtobFxRow("artifact_id="+doc, "added", nil, map[string]any{"artifact_id": doc, "deleted_at": at.Format(time.RFC3339Nano), "deleted_by": by, "delete_count": wtobFxNum(count)})
-	}
-	build := func(wExtra map[string][]r4TableRow, marks []r4TableRow, bExtra map[string][]r4TableRow) identifierWToBCase {
-		w := wtobFxClonedTables(wRows)
-		maps.Copy(w, wExtra)
-		b := map[string][]r4TableRow{"events": {removed}, "artifact_deletions": marks,
-			"question_document_revisions": {wtobFxRow("q1", "added", nil, map[string]any{"artifact_id": doc, "weight": wtobFxNum(1)})}}
-		for table := range w {
-			if _, ok := b[table]; !ok {
-				b[table] = []r4TableRow{}
-			}
-		}
-		maps.Copy(b, bExtra)
-		for table := range b {
-			if _, ok := w[table]; !ok && table != "artifact_deletions" {
+	// removal is a person's delete of an untouched document both builds accept, whose B window holds
+	// W's rows and extra beside them.
+	removal := func(extra map[string][]r4TableRow) identifierWToBCase {
+		w, b := wtobFxClonedTables(removed), wtobFxClonedTables(removed)
+		for table, rows := range extra {
+			b[table] = append(b[table], rows...)
+			if _, ok := w[table]; !ok {
 				w[table] = []r4TableRow{}
 			}
 		}
 		return identifierWToBCase{Mode: compareWToB,
 			W: wtobFxAnswer(http.MethodDelete, http.StatusNoContent, "", nil, wtobFxDelta(wtobFxLWin, w, nil, nil),
-				&identifierSentRequest{Method: http.MethodDelete, Pattern: "/api/v1/artifacts/{id}", Path: "/api/v1/artifacts/" + wDoc}),
+				&identifierSentRequest{Method: http.MethodDelete, Pattern: "/api/v1/artifacts/{id}", Path: "/api/v1/artifacts/" + doc}),
 			B:       wtobFxAnswer(http.MethodDelete, http.StatusNoContent, "", nil, wtobFxDelta(wtobFxRWin, b, nil, nil), nil),
-			Request: identifierWToBRequest{Method: http.MethodDelete, Pattern: "/api/v1/artifacts/{id}", Path: "/api/v1/artifacts/" + doc}}
+			Request: identifierWToBRequest{Method: http.MethodDelete, Pattern: "/api/v1/artifacts/{id}", Path: "/api/v1/artifacts/" + doc, Credential: credPersonalPerson}}
 	}
-	inWindow := wtobFxRWin.Start.Add(time.Second)
-	good := build(nil, []r4TableRow{mark(1, inWindow, actor)}, nil)
-	wtobFxExpect(t, "W's removed rows, B's mark and its revision row", true, wtobFxEffects(compareWToB, good, wtobWB14cAnswer))
-	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, good, wtobWB14cAnswer))
-	wtobFxExpect(t, "a W-only row in an unnamed table", false, wtobFxEffects(compareWToB,
-		build(map[string][]r4TableRow{"comments": {wtobFxRow("id=c1", "deleted", map[string]any{"id": "c1", "artifact_id": wDoc}, nil)}}, []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
-	wtobFxExpect(t, "a W row naming the document outside its table's owner column", false, wtobFxEffects(compareWToB,
-		build(map[string][]r4TableRow{"search_items": {wtobFxRow("kind=comment,id=c1", "deleted", map[string]any{"kind": "comment", "id": "c1", "node_id": wDoc}, nil)}}, []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
-	wtobFxExpect(t, "a graph node addressed by the document's id rather than its ref_key", false, wtobFxEffects(compareWToB,
-		build(map[string][]r4TableRow{"graph_nodes": {wtobFxRow("kind=artifact,id="+wDoc, "changed", map[string]any{"kind": "artifact", "id": wDoc, "state": "live"}, map[string]any{"kind": "artifact", "id": wDoc, "state": "gone"})}},
-			[]r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
-	queue := func(artifact string) map[string][]r4TableRow {
-		return map[string][]r4TableRow{"search_term_queue": {wtobFxRow("id=9", "deleted", map[string]any{"id": wtobFxNum(9), "kind": "comment", "artifact_id": artifact}, nil)}}
+	wtobFxExpect(t, "B's removal of the rows W's removes", true, wtobFxEffects(compareWToB, removal(nil), wtobWB14cAnswer))
+	if rules, errs := wtobFxRules(removal(nil), wtobWB14cAnswer); len(errs) > 0 || len(rules.Answer)+len(rules.Paths)+len(rules.TakeOuts) > 0 {
+		t.Errorf("a removal both builds make takes nothing out: rules %+v, errors %v", rules, errs)
 	}
-	wtobFxExpect(t, "a deleted search_term_queue row of the document, of another kind", true, wtobFxEffects(compareWToB, build(queue(wDoc), []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
-	wtobFxExpect(t, "a deleted search_term_queue row of another document", false, wtobFxEffects(compareWToB, build(queue("other"), []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
-	second := mark(1, inWindow, actor)
-	second.Key = "artifact_id=other"
-	second.Columns["after"].(map[string]any)["artifact_id"] = "other"
-	wtobFxExpect(t, "two marks", false, wtobFxEffects(compareWToB, build(nil, []r4TableRow{mark(1, inWindow, actor), second}, nil), wtobWB14cAnswer))
-	owed := func(rows ...r4TableRow) map[string][]r4TableRow {
-		return map[string][]r4TableRow{"refs_grammar_owed": rows}
-	}
-	owedRow := func(op, kind, id string) r4TableRow {
-		image := map[string]any{"kind": kind, "id": id, "enqueued_at": wtobFxLWin.Start.Format(time.RFC3339Nano)}
-		if op == "added" {
-			return wtobFxRow("kind="+kind+",id="+id, op, nil, image)
-		}
-		return wtobFxRow("kind="+kind+",id="+id, op, image, nil)
-	}
-	wtobFxExpect(t, "the document's one owed scope W's delete forgets", true, wtobFxEffects(compareWToB,
-		build(owed(owedRow("deleted", "scope", wDoc)), []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
-	wtobFxExpect(t, "a deleted owed row of kind artifact", false, wtobFxEffects(compareWToB,
-		build(owed(owedRow("deleted", "artifact", wDoc)), []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
-	wtobFxExpect(t, "a deleted owed scope of another document", false, wtobFxEffects(compareWToB,
-		build(owed(owedRow("deleted", "scope", doc)), []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
-	wtobFxExpect(t, "an added owed scope of the document", false, wtobFxEffects(compareWToB,
-		build(owed(owedRow("added", "scope", wDoc)), []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
-	wtobFxExpect(t, "a second deleted owed scope row", false, wtobFxEffects(compareWToB,
-		build(owed(owedRow("deleted", "scope", wDoc), wtobFxRow("kind=scope,id="+wDoc+",2", "deleted", map[string]any{"kind": "scope", "id": wDoc}, nil)),
-			[]r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
-	wtobFxExpect(t, "a B-only row in an unnamed table", false, wtobFxEffects(compareWToB,
-		build(nil, []r4TableRow{mark(1, inWindow, actor)}, map[string][]r4TableRow{"doc_settlements_pending": {wtobFxRow("artifact_id="+doc, "added", nil, map[string]any{"artifact_id": doc})}}), wtobWB14cAnswer))
-	wtobFxExpect(t, "a mark's deleted_by other than the delete's actor", false, wtobFxEffects(compareWToB, build(nil, []r4TableRow{mark(1, inWindow, map[string]any{"kind": "session", "id": "sess-b"})}, nil), wtobWB14cAnswer))
-	wtobFxExpect(t, "a mark's deleted_at outside the window", false, wtobFxEffects(compareWToB, build(nil, []r4TableRow{mark(1, wtobFxLWin.Start, actor)}, nil), wtobWB14cAnswer))
-	wtobFxExpect(t, "a first mark whose count is not 1", false, wtobFxEffects(compareWToB, build(nil, []r4TableRow{mark(2, inWindow, actor)}, nil), wtobWB14cAnswer))
-	keptVersions := build(map[string][]r4TableRow{"artifact_versions": {wtobFxRow("artifact_id="+wDoc+",number=1", "changed",
-		map[string]any{"artifact_id": wDoc, "number": wtobFxNum(1), "renderer_version": wtobFxNum(9)}, map[string]any{"artifact_id": wDoc, "number": wtobFxNum(1), "renderer_version": wtobFxNum(10)})}},
-		[]r4TableRow{mark(1, inWindow, actor)}, nil)
-	wtobFxExpect(t, "a W version row the delete changed rather than removed", false, wtobFxEffects(compareWToB, keptVersions, wtobWB14cAnswer))
-	wtobFxExpect(t, "a W row of B's document rather than of the one W deleted", false, wtobFxEffects(compareWToB,
-		build(map[string][]r4TableRow{"doc_updates": {wtobFxRow("artifact_id="+doc+",version=1", "deleted", map[string]any{"artifact_id": doc, "version": wtobFxNum(1)}, nil)}},
-			[]r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
-	unsent := build(nil, []r4TableRow{mark(1, inWindow, actor)}, nil)
-	unsent.W.Sent = nil
-	wtobFxExpect(t, "W's removed rows where W's answer records no request", false, wtobFxEffects(compareWToB, unsent, wtobWB14cAnswer))
-	versionRevision := func(key, op, artifact string, weight int64) r4TableRow {
-		image := map[string]any{"artifact_id": artifact, "number": wtobFxNum(1), "weight": wtobFxNum(weight), "xid": "900"}
-		if op == "deleted" {
-			return wtobFxRow(key, op, image, nil)
-		}
-		return wtobFxRow(key, op, nil, image)
-	}
-	versionFold := func(rows ...r4TableRow) map[string][]r4TableRow {
-		return map[string][]r4TableRow{"question_version_revisions": rows}
-	}
-	wtobFxExpect(t, "W's version revisions of its document, one added and one deleted", true, wtobFxEffects(compareWToB,
-		build(versionFold(versionRevision("qv-old", "deleted", wDoc, 1), versionRevision("qv-new", "added", wDoc, 2)), []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
-	wtobFxExpect(t, "an added version revision of another document", false, wtobFxEffects(compareWToB,
-		build(versionFold(versionRevision("qv-old", "deleted", wDoc, 1), versionRevision("qv-new", "added", "other", 2)), []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
-	wtobFxExpect(t, "a version revision of the document W changed rather than added or deleted", false, wtobFxEffects(compareWToB,
-		build(versionFold(wtobFxRow("qv-old", "changed", map[string]any{"artifact_id": wDoc, "number": wtobFxNum(1), "weight": wtobFxNum(1)},
-			map[string]any{"artifact_id": wDoc, "number": wtobFxNum(1), "weight": wtobFxNum(2)})), []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
-	revisionTakenOut := func(c identifierWToBCase) bool {
-		t.Helper()
-		rules, errs := wtobFxRules(c, wtobWB14cAnswer)
-		if len(errs) > 0 {
-			t.Fatalf("WB-14c failed: %v", errs)
-		}
-		return slices.ContainsFunc(rules.TakeOuts, func(o identifierWToBTakeOut) bool { return o.Side == 1 && o.Table == "question_document_revisions" })
-	}
-	wFold := map[string][]r4TableRow{"question_document_revisions": {wtobFxRow("q-w", "added", nil, map[string]any{"artifact_id": wDoc, "weight": wtobFxNum(2)})}}
-	if !revisionTakenOut(good) {
-		t.Error("B's revision row must be taken out where W's window added no revision row of its document")
-	}
-	if revisionTakenOut(build(wFold, []r4TableRow{mark(1, inWindow, actor)}, nil)) {
-		t.Error("B's revision row must be compared with W's where W's window added a revision row of its document")
-	}
-	otherFold := map[string][]r4TableRow{"question_document_revisions": {wtobFxRow("q-w", "added", nil, map[string]any{"artifact_id": "other", "weight": wtobFxNum(2)})}}
-	if !revisionTakenOut(build(otherFold, []r4TableRow{mark(1, inWindow, actor)}, nil)) {
-		t.Error("a W revision row of another document must leave B's revision row taken out")
-	}
-	wtobFxExpect(t, "W's added revision row beside B's that differs from it", false, wtobFxEffects(compareWToB,
-		build(wFold, []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
-	wtobFxExpect(t, "a W revision row of another document", false, wtobFxEffects(compareWToB,
-		build(otherFold, []r4TableRow{mark(1, inWindow, actor)}, nil), wtobWB14cAnswer))
-	const issue = "K-1"
-	issueEvent := func(key, carried, kind string) r4TableRow {
-		return wtobFxRow("id=7", "added", nil, map[string]any{"id": wtobFxNum(7), "issue_key": key, "artifact_id": nil, "type": kind, "actor": actor,
-			"payload": map[string]any{"artifact": map[string]any{"id": carried, "issue_key": issue}}})
-	}
-	onIssue := func(event r4TableRow, by any, closing bool) identifierWToBCase {
-		events := map[string][]r4TableRow{"events": {event}}
-		c := build(events, []r4TableRow{mark(1, inWindow, by)}, events)
-		if closing {
-			c.RightAfter = wtobTestSnapshot(t, map[string][]map[string]any{"artifacts": {{"id": doc, "issue_key": issue}}})
-		}
-		return c
-	}
-	wtobFxExpect(t, "an issue's document's mark naming the actor of the issue event that carries the document", true, wtobFxEffects(compareWToB,
-		onIssue(issueEvent(issue, doc, "artifact.removed"), actor, true), wtobWB14cAnswer))
-	wtobFxExpect(t, "an issue's document's mark beside an issue event that carries another document", false, wtobFxEffects(compareWToB,
-		onIssue(issueEvent(issue, "other", "artifact.removed"), actor, true), wtobWB14cAnswer))
-	wtobFxExpect(t, "an issue's document's mark beside an event of another issue", false, wtobFxEffects(compareWToB,
-		onIssue(issueEvent("K-2", doc, "artifact.removed"), actor, true), wtobWB14cAnswer))
-	wtobFxExpect(t, "an issue's document's mark beside an issue event of another type", false, wtobFxEffects(compareWToB,
-		onIssue(issueEvent(issue, doc, "artifact.renamed"), actor, true), wtobWB14cAnswer))
-	wtobFxExpect(t, "an issue's document's mark with no closing artifacts row of the document", false, wtobFxEffects(compareWToB,
-		onIssue(issueEvent(issue, doc, "artifact.removed"), actor, false), wtobWB14cAnswer))
-	wtobFxExpect(t, "an issue's document's mark naming an actor other than its event's", false, wtobFxEffects(compareWToB,
-		onIssue(issueEvent(issue, doc, "artifact.removed"), map[string]any{"kind": "session", "id": "sess-b"}, true), wtobWB14cAnswer))
-	// A B at afce0e52 removes the document as W does and writes no mark (a1356b078d), as the pairing
-	// census's r01-other-1 shard recorded refusal-build's r01-delete-api-v{1,2}-artifacts-id-actor-id:
-	// nothing is taken out, and the two sides' deleted rows compare row for row.
-	removal := func(bDeleted map[string][]r4TableRow) identifierWToBCase {
-		b := wtobFxClonedTables(wRows)
-		b["question_document_revisions"] = []r4TableRow{}
-		maps.Copy(b, bDeleted)
-		c := build(nil, nil, b)
-		delete(c.B.RequestEffects.Tables, "artifact_deletions")
-		return c
-	}
-	wtobFxExpect(t, "B's removal of the same rows, with no mark", true, wtobFxEffects(compareWToB, removal(nil), wtobWB14cAnswer))
-	if rules, errs := wtobFxRules(removal(nil), wtobWB14cAnswer); len(errs) > 0 || len(rules.TakeOuts) > 0 {
-		t.Errorf("a delete with no mark must take nothing out: take-outs %+v errors %v", rules.TakeOuts, errs)
-	}
-	kept := build(nil, nil, map[string][]r4TableRow{"question_document_revisions": {}})
-	delete(kept.B.RequestEffects.Tables, "artifact_deletions")
-	wtobFxExpect(t, "a take-out with no mark: W's removed rows beside a B that removed none", false, wtobFxEffects(compareWToB, kept, wtobWB14cAnswer))
-	wtobFxExpect(t, "a deleted row that differs", false, wtobFxEffects(compareWToB, removal(map[string][]r4TableRow{
-		"doc_updates": {wtobFxRow("artifact_id="+wDoc+",version=1", "deleted", map[string]any{"artifact_id": wDoc, "version": wtobFxNum(2)}, nil)},
-	}), wtobWB14cAnswer))
+	mark := wtobFxRow("artifact_id="+doc, "added", nil, map[string]any{"artifact_id": doc,
+		"deleted_at": wtobFxRWin.Start.Add(time.Second).Format(time.RFC3339Nano), "deleted_by": person, "delete_count": wtobFxNum(1)})
+	wtobV3ExpectNamed(t, "a deletion mark", "WB-14c: B's window changed artifact_deletions row artifact_id="+doc,
+		wtobFxEffects(compareWToB, removal(map[string][]r4TableRow{"artifact_deletions": {mark}}), wtobWB14cAnswer))
+	restored := wtobFxRow("id=8", "added", nil, map[string]any{"id": wtobFxNum(8), "artifact_id": doc, "type": "artifact.restored", "actor": person})
+	wtobV3ExpectNamed(t, "an artifact.restored event", "WB-14c: B appended artifact.restored event id=8",
+		wtobFxEffects(compareWToB, removal(map[string][]r4TableRow{"events": {restored}}), wtobWB14cAnswer))
 }
 
 func wtobFxTestWB15(t *testing.T) {
