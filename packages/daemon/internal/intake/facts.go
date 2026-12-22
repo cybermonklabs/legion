@@ -2275,13 +2275,17 @@ func (f RestartPhase) namedIssue() (string, bool) { return f.Issue, true }
 // "" for none named: a sign-off that names none is of the one task at accepting, refused
 // TASK_REQUIRED where two or more stand there, and one that names a task not at accepting is
 // refused TASK_NOT_AT_PHASE (workflow's actScope); of a run with no plan rows it is the issue's
-// sign-off as before, and one that names a task is refused TASK_NOT_AT_PHASE (TaskOfNoPlan).
+// sign-off as before, and one that names a task is refused TASK_NOT_AT_PHASE (TaskOfNoPlan). Place
+// is the place of the acceptance step it signs off, from 1, 0 for none named (the route refuses
+// one below 1): the workflow refuses a place other than the acceptance its task stands at
+// (PlaceStale), and no place where that task has more than one acceptance (PlaceRequired).
 type SignOff struct {
 	Issue      string
 	By         claim.Token
 	Generation uint64
 	Entry      record.StepEntry
 	Task       string
+	Place      int
 }
 
 func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }
@@ -2609,7 +2613,34 @@ func (f SignOff) StaleGeneration(now uint64) *Refusal {
 func (f SignOff) ReadEntry() record.StepEntry { return f.Entry }
 
 func (f SignOff) StaleEntry(now record.StepEntry) *Refusal {
-	return staleEntry("SIGNOFF_STALE_ENTRY", "the sign-off", f.Issue, f.Entry, now, "Read the evidence of the run that stands before you sign it off. This sign-off changed nothing.")
+	return staleEntry("SIGNOFF_STALE_ENTRY", "the sign-off", f.Issue, f.Entry, now, signOffStaleThen)
+}
+
+// signOffStaleThen is what a sign-off refused for the run or the acceptance it was asked of tells
+// the architect to do.
+const signOffStaleThen = "Read the evidence of the run that stands before you sign it off. This sign-off changed nothing."
+
+// PlaceStale is the refusal of f, which names Place, where its task, task, stands at the
+// acceptance at place stands instead (workflow's signOffPlaceRefusal).
+func (f SignOff) PlaceStale(task string, stands int) *Refusal {
+	return &Refusal{Status: 409, Code: "SIGNOFF_STALE_ENTRY", Message: fmt.Sprintf(
+		"the sign-off names step %d of task %s of %s, and %s stands at the step at place %d of that task now. %s",
+		f.Place, task, f.Issue, f.Issue, stands, signOffStaleThen)}
+}
+
+// PlaceRequired is the refusal of f, which names no place, where its task, task, has an owner's
+// acceptance at each of places and stands at the one at stands (workflow's signOffPlaceRefusal).
+// Its words send the architect to the evidence of the acceptance that stands, since a sign-off of
+// an earlier acceptance, sent again by an earlier plugin's restart retry, is refused the same way.
+func (f SignOff) PlaceRequired(task string, places []int, stands int) *Refusal {
+	steps := make([]string, len(places))
+	for i, place := range places {
+		steps[i] = fmt.Sprint(place)
+	}
+	return &Refusal{Status: 400, Code: "PLACE_REQUIRED", Message: fmt.Sprintf(
+		"task %s of %s has more than one acceptance:owner step (steps %s) and stands at step %d now: name the step you sign off with place, "+
+			"and sign off step %d only once you have read the evidence of the run that stands. This sign-off changed nothing.",
+		task, f.Issue, strings.Join(steps, ", "), stands, stands)}
 }
 
 // Request is the architect's move from accepting alone (Requester claim.RoleArchitect), judged here
