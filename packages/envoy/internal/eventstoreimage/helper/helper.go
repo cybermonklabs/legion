@@ -26,7 +26,8 @@ const (
 
 // StartArgs is what Helper.Start runs. A store (KindStore) is NATSImage with the configuration
 // NATSConfig and ClickHouseImage with the server configuration ServerConfig and the users
-// configuration UsersConfig, each image "" for the command's own. A reader (KindReader) is
+// configuration UsersConfig, each image "" for the command's own, its ClickHouse capped at
+// ClickHouseMemory bytes, 0 for the command's 1 GiB. A reader (KindReader) is
 // ReaderImage ("" for the command's own) with the configuration file at the host path
 // ReaderConfig and the environment Env, on the network of the store whose id is Store, or on the
 // host's network where Store is "". A Postgres (KindPostgres) is the tag PostgresImage names, ""
@@ -35,11 +36,12 @@ const (
 type StartArgs struct {
 	Kind string
 
-	NATSImage       string
-	NATSConfig      string
-	ClickHouseImage string
-	ServerConfig    string
-	UsersConfig     string
+	NATSImage        string
+	NATSConfig       string
+	ClickHouseImage  string
+	ServerConfig     string
+	UsersConfig      string
+	ClickHouseMemory int64
 
 	Store        string
 	ReaderImage  string
