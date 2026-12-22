@@ -98,24 +98,27 @@ func annotations(p Policy) (policyAnnotations, error) {
 			continue
 		}
 		for cap := range caps(c.Body) {
-			if judge && !cap.noSession {
-				if cap.text != judgeText {
-					return invalid("judgeSeconds", "must match the bare lifetime cap")
-				}
-				foundJudge = true
-			} else {
+			if cap.noSession {
 				if cap.text != grantText {
-					return invalid("maxGrant", "must match the lifetime cap")
+					return invalid("maxGrant", "must match the non-session lifetime cap")
 				}
 				foundGrant = true
+				continue
 			}
+			if !judge {
+				return invalid("maxGrant", "requires a lifetime cap that excludes session grants")
+			}
+			if foundJudge || cap.text != judgeText {
+				return invalid("judgeSeconds", "requires exactly one bare lifetime cap matching the annotation")
+			}
+			foundJudge = true
 		}
 	}
 	if judge && !foundJudge {
 		return invalid("judgeSeconds", "requires a bare top-level lifetime cap")
 	}
 	if grantText != "" && !foundGrant {
-		return invalid("maxGrant", "requires a top-level lifetime cap")
+		return invalid("maxGrant", "requires a top-level lifetime cap that excludes session grants")
 	}
 	return result, nil
 }

@@ -91,7 +91,7 @@ func TestPrincipalPartsDropsTargetButNotPrincipal(t *testing.T) {
 
 func TestSnapshotOwnsRowsAndBounds(t *testing.T) {
 	rows := appRows(
-		permit("specific-cap", `@maxGrant("60s") permit(principal, action == Action::"use", resource == Profile::"github.a.read") when {context.decision == "automatic" && context.lifetime <= duration("60s")};`),
+		permit("specific-cap", `@maxGrant("60s") permit(principal, action == Action::"use", resource == Profile::"github.a.read") when {context.decision == "automatic" && (!context.session && context.lifetime <= duration("60s"))};`),
 		permit("inherited-judge", `@judgeSeconds("90") @maxGrant("60s") permit(principal, action == Action::"use", resource in Credential::"github.a") when { context.decision == "judge" && context.lifetime <= duration("90s") && (!context.session && context.lifetime <= duration("60s")) };`),
 	)
 	s, err := NewSnapshot(12, rows)
