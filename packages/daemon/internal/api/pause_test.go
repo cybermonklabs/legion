@@ -422,7 +422,7 @@ func TestPauseRoutes(t *testing.T) {
 	})
 
 	t.Run("a pause while a project release runs answers PROJECT_RELEASING and is taken once it finished", func(t *testing.T) {
-		h := newPauseHarness(t, pauseCapable())
+		h := newPauseHarness(t)
 		grant := h.controllerSession()
 		implementer, _ := h.launch("LEGION-208", claim.RoleImplementer)
 		h.ready(implementer, "ses_implementer", 1)
