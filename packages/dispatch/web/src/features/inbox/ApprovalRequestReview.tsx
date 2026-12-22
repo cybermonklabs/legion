@@ -92,6 +92,7 @@ interface RequestDocument {
  * Each requested document's approval state and read failure. Reads use the document page's
  * own key (`artifactQueryOptions`), which the column's lead document shares. `enabled` holds
  * these reads until the column has read the lead document.
+ * An issue projection, when supplied, is authoritative even for missing documents.
  *
  * A request's first document alone does not say whether the request still waits on the reader:
  * a request of a spec and its Verification document, whose spec was approved before the request
@@ -100,7 +101,7 @@ interface RequestDocument {
 export function useRequestDocuments(
   approval: AskApproval | undefined,
   enabled: boolean,
-  artifacts?: readonly Artifact[] | null
+  artifacts?: readonly Artifact[]
 ): readonly RequestDocument[] {
   const documents = approvalDocuments(approval);
   const reads = useQueries({
@@ -110,10 +111,9 @@ export function useRequestDocuments(
     })),
   });
   return documents.map((document, index): RequestDocument => {
-    const read = reads[index];
-    const artifact = artifacts?.find(({ id }) => id === document.artifact_id);
-    if (artifact === undefined && read?.isError) return { document, state: "failed" };
-    const available = artifact ?? read?.data;
+    const read = artifacts === undefined ? reads[index] : undefined;
+    if (read?.isError) return { document, state: "failed" };
+    const available = artifacts?.find(({ id }) => id === document.artifact_id) ?? read?.data;
     if (available === undefined) return { document, state: "pending" };
     const approval = available.approval;
     return {
@@ -278,11 +278,13 @@ export function useApprovalCardState(
   const artifact =
     id === undefined
       ? undefined
-      : (issue?.artifacts?.find((document) => document.id === id) ?? lead.data);
+      : issue === undefined
+        ? lead.data
+        : issue.artifacts?.find((document) => document.id === id);
   const documents = useRequestDocuments(
     approval,
     issue === undefined && artifact !== undefined,
-    issue?.artifacts
+    issue === undefined ? undefined : (issue.artifacts ?? [])
   );
   return {
     approvalAwaits: !requestDocumentsApproved(documents),
