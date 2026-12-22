@@ -200,7 +200,7 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 			t.Fatalf("route %q has no handler", key)
 		}
 		switch route.Auth {
-		case authPublic, authAny, authBearer:
+		case authPublic, authAny, authBearer, authSignIn:
 		default:
 			t.Fatalf("route %q has auth %q", key, route.Auth)
 		}
@@ -579,6 +579,13 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectRefused(t, route, "anonymous")
 				expectRefused(t, route, "cookie")
 				expectAdmitted(t, route, "bearer")
+			case authSignIn:
+				expectRefused(t, route, "anonymous")
+				expectAdmitted(t, route, "cookie")
+				expectScopeRefusal(t, route, "bearer")
+				expectScopeRefusal(t, route, personOnly)
+				expectScopeRefusal(t, route, personal)
+				expectScopeRefusal(t, route, withP0)
 			}
 		})
 	}
