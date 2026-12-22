@@ -1060,11 +1060,13 @@ private theorem settleTaskCIWithoutFix_frame (x : Stepping) (i : Nat) (t : Task)
     Frame i x (settleTaskCIWithoutFix resumeCIPass x i t head failed) := by
   unfold settleTaskCIWithoutFix
   dsimp only [Id.run, pure, bind]
-  split
-  · split
+  by_cases hEmpty : failed.isEmpty = true
+  · rw [if_pos hEmpty]
+    split
     · exact resumeCIPass_frame _ _ _ hi hn
     · exact Frame.refl _ _
-  · split
+  · rw [if_neg hEmpty]
+    split
     · exact (foldl_same _ (fun _ _ => same_ciOwner _ _ _ _ _) _ _).whole.frame _
     · split
       · exact (same_tellCIStepFailures _ _ _ _ _ _).whole.frame _
@@ -1206,6 +1208,7 @@ private theorem moveOnCI_frame (x : Stepping) (i : Nat) (c : Handoff) (n : Notic
       exact h.trans (settleTaskCI_frame _ _ (by rw [h.1.length]; exact hi)
         (by rw [h.1.2.2.1]; exact hn))
     · simp only [hp, Bool.false_eq_true, ↓reduceIte] at hy
+      contradiction
 
 theorem end_frame_worked {j : Nat} {st X : Stepping} (h : Frame j st X) (w : StepRecord) :
     let W := if (w.result == "") = true then { w with result := ResultPassed } else w

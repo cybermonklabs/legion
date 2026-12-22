@@ -43,7 +43,6 @@ theorem meets_r3_of (f : Stepping → Task → List Effect → List Effect)
   have h' := returnExact_r3 return_exact st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
   cases hd : deferCITransition st ti (returnPlace (st.s.tasks.getD ti default) rt) c worked <;>
     simp only [withAdded, hd] at h' ⊢
-  case some => rfl
   generalize returnWork st ti rt c reason ended worked = out at h' ⊢
   generalize st.s.tasks.getD ti default = T at h' hN ⊢
   obtain ⟨hs, hwr, ⟨m, hm⟩, ho⟩ := h'
