@@ -2920,7 +2920,9 @@ theorem task_pass (st : Stepping) (k : Nat) (T : Task) (hT : st.s.tasks.getD k d
 /-- L4, the settle: what it leaves of the task at `k`, where a wait of it for its attestation is held by a failure
 recorded as defects of work on main (`hmark`): `T` itself; `T` gone on as after a pass; or the rejoin of `T`, or of `T`
 gone on, a task that implements nothing, for a join no longer current against the settle's input tasks. Each pass keeps
-`TaskRel` (`task_pass`). -/
+`TaskRel` (`task_pass`). The last disjunct is weaker than the one-pass form (the rejoin of `T` itself, for a join stale on
+the finish's tasks) for proof convenience only: that form is believed to hold under the repeated pass too, unproved, and
+this one suffices for `MergedFailureStandsStep.out_task`. -/
 theorem task_settleAttestations (st : Stepping) (k : Nat) (hN : C5Frames.DistinctTasks st.s)
     (hk : k < st.s.tasks.length) (hlen : ∀ u ∈ st.s.tasks, u.line.length < 2 ^ 62)
     (hmark : (st.s.tasks.getD k default).wait = WaitAttestation →
