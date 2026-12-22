@@ -2703,7 +2703,9 @@ theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventS
       exact Ok.returnMoved hp h0 fun _ => ⟨Or.inr he, hat⟩
     · split
       · exact Ok.rejoinAttester hp (Or.inr (Or.inl he)) hat hal
-      · exact hp
+      · split
+        · exact readForward_of hp (fun _ hf => ok_emit' hp (by rw [hf]; decide)) _ _
+        · exact hp
 
 theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A st)
     (hin : InputsReturn s e st)
