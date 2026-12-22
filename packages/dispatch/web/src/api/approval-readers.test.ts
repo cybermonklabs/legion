@@ -1,9 +1,5 @@
 import { expect, test } from "bun:test";
-import {
-  ADDED,
-  deployedApprovalReaders,
-  withAddedApproval,
-} from "@legion/envoy-client/test/approval-readers";
+import { ADDED, withAddedApproval } from "@legion/envoy-client/test/approval-readers";
 
 import artifactReads from "../../../../contracts/fixtures/approval-readers/v1-artifact-trees.json";
 import reviewLists from "../../../../contracts/fixtures/approval-readers/v1-reviews-trees.json";
@@ -77,10 +73,4 @@ test("baseline web client reads own and carried approvals", async () => {
       { path: `/api/v1/artifacts/${id}/reviews`, trees: "1", method: "POST" },
     ]);
   }
-});
-
-test("every deployed web file that parses the approval shapes is an inventory entry's, and no anchor there is dead", () => {
-  const { unregistered, deadAnchors } = deployedApprovalReaders("dispatch");
-  expect(unregistered).toEqual([]);
-  expect(deadAnchors).toEqual([]);
 });

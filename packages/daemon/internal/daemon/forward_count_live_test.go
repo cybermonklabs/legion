@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -232,7 +233,7 @@ func (l *forwardCountLive) collect() {
 	// collect reads the days against the start of the day after the window.
 	now := time.Now().AddDate(0, 0, 2).UTC().Format("2006-01-02") + "T00:00:00Z"
 	program := filepath.Join(l.root, "packages", "pi-legion", "scripts", "forward-count", "forward-count.ts")
-	command := exec.Command("bun", program, "collect",
+	command := exec.CommandContext(testwait.Context(t), "bun", program, "collect",
 		"--dispatch-url", l.dispatch.base, "--token-file", dispatchToken,
 		"--github-api-url", l.standIn.url, "--github-token-file", githubToken,
 		"--projects", strings.Join([]string{forwardCountACME, forwardCountDECOY, forwardCountCLEAR}, ","),
