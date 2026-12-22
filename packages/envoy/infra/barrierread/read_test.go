@@ -516,10 +516,19 @@ func TestTheFloorRule(t *testing.T) {
 			s.rel.compares[short+"...main"] = Ahead
 			s.rel.compares[short+"..."+authRevision] = Ahead
 		}, &Refusal{Rule: RuleFloorNotFullCommit, Commits: []string{short}}},
+		{"tag-as-floor", func(s *stack) {
+			s.in.AuthFloor = renderTag
+			s.rel.compares[renderTag+"...main"] = Ahead
+			s.rel.compares[renderTag+"..."+authRevision] = Ahead
+		}, &Refusal{Rule: RuleFloorNotFullCommit, Commits: []string{renderTag}}},
 		{"floor-off-main", func(s *stack) { s.rel.compares[floor+"...main"] = Diverged },
 			&Refusal{Rule: RuleFloorOffMain, Commits: []string{floor}, Compared: Diverged}},
 		{"main-as-revision", func(s *stack) { s.rel.revisions[authImage] = []string{"main", "main"} },
 			&Refusal{Rule: RuleRevisionNotFullCommit, Pods: []string{firstAuthPod}, Object: authImage, Commits: []string{"main"}}},
+		{"tag-as-revision", func(s *stack) {
+			s.rel.revisions[authImage] = []string{renderTag, renderTag}
+			s.rel.compares[floor+"..."+renderTag] = Ahead
+		}, &Refusal{Rule: RuleRevisionNotFullCommit, Pods: []string{firstAuthPod}, Object: authImage, Commits: []string{renderTag}}},
 		{"empty-revision", func(s *stack) { s.rel.revisions[authImage] = []string{"", ""} },
 			&Refusal{Rule: RuleImageNamesNoRevision, Pods: []string{firstAuthPod}, Object: authImage}},
 		{"missing-revision", func(s *stack) { s.rel.revisions[authImage] = nil },
