@@ -516,6 +516,12 @@ means no measurement for that installation and resource, not zero use or zero re
 Scraping sends no GitHub requests and does not change the periodic reading above. It does not
 measure the short-lived `legion gh` child or a separate proxy's upstream calls.
 
+The daemon and Dispatch count a refusal from rate-limit evidence in a GitHub
+reply, not from the pacing decision that controls when to retry. A permission
+denial that only mentions rate limits does not count. If the body cannot be
+inspected, `github_quota_inspection_gap` records the response time, status,
+resource and known installation. Independently valid headers still count.
+
 When `legion gh` can open the worker's log pipe, it logs usable direct GitHub
 budgets as `legion_gh_quota_response` and confirmed refusals as `github_quota_refusal`.
 No log pipe means no receipt, not no traffic. A `legion_gh_quota_gap` with

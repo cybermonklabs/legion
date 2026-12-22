@@ -25,6 +25,9 @@ func ObserveGraphQLQuotaResponse(installation string, response *http.Response, a
 		return
 	}
 	answer := quotaResponseHeaders(installation, "/graphql", response, at)
+	if answer.Resource == "unknown" {
+		answer.Resource = GraphQL
+	}
 	compressed, supported := quotaBodyEncoding(response.Header)
 	if response.Body == nil || response.Body == http.NoBody || !supported {
 		observe(answer, false)
@@ -37,9 +40,6 @@ func ObserveGraphQLQuotaResponse(installation string, response *http.Response, a
 	}, func(result quotaBodyResult) {
 		if result.inspected && result.kind != NoLimit {
 			answer.Kind, answer.RequestID = result.kind, requestID
-			if answer.Resource == "unknown" {
-				answer.Resource = GraphQL
-			}
 		}
 		observe(answer, result.inspected)
 	})
@@ -263,19 +263,5 @@ func readGraphQLQuotaError(dec *jsontext.Decoder) (LimitKind, bool) {
 	}
 	// For a receipt, require GitHub's statement, not a mention of a secondary rate limit
 	// in a permission error (which may, for example, quote a repository name).
-	return classifyGraphQLError(errorType, isGraphQLSecondaryRefusal(message)), true
-}
-
-func isGraphQLSecondaryRefusal(message string) bool {
-	for _, prefix := range [...]string{
-		"You have exceeded a " + secondaryRateLimitPhrase,
-		"You have exceeded a " + secondaryRateLimitHyphen,
-		"You have triggered an " + abuseDetectionPhrase,
-	} {
-		if len(message) >= len(prefix) && strings.EqualFold(message[:len(prefix)], prefix) &&
-			(len(message) == len(prefix) || strings.ContainsRune(" .,:;!?\t\r\n", rune(message[len(prefix)]))) {
-			return true
-		}
-	}
-	return false
+	return classifyGraphQLError(errorType, isSecondaryRefusalMessage(message)), true
 }

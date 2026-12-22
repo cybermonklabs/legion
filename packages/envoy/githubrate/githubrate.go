@@ -336,7 +336,7 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 	if err != nil {
 		// A closed receipt stream sent nothing, so there is no call to count.
 		if counted && !span.free && !errors.Is(err, errReceiptStreamClosed) {
-			t.counter.count(request, nil, took, span, true, NoLimit, digestBearer(request.Header))
+			t.counter.count(request, nil, took, span, true, digestBearer(request.Header))
 		}
 		return response, err
 	}
@@ -354,13 +354,12 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 		}
 		digest = span.quotaDigest
 	}
-	var kind LimitKind
 	if refusal && digest.present {
 		// The hold uses the registration before the body peek; count resolves it again.
-		kind = t.counter.noteSecondary(digest.sum, response, span.quota != nil)
+		t.counter.noteSecondary(digest.sum, response)
 	}
-	if counted && (paid || (span.quota != nil && kind != NoLimit)) {
-		t.counter.count(request, response, took, span, paid, kind, digest)
+	if counted && (paid || span.quota != nil && refusal) {
+		t.counter.count(request, response, took, span, paid, digest)
 	}
 	return response, nil
 }
@@ -425,19 +424,15 @@ func (c *Counter) captureQuotaArrival(span *callSpan, request *http.Request) {
 // read.
 const limitPeek = 64 << 10
 
-// noteSecondary preserves the legacy hold while returning its upstream classification for quota
-// telemetry. Telemetry can record a refusal with no known installation without creating a hold.
-func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response, observe bool) LimitKind {
+func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response) {
 	c.mu.Lock()
 	held, registered := c.tokens[hash]
 	at := c.now()
 	c.mu.Unlock()
-	live := registered && held.credential == "" && at.Sub(held.at) <= tokenLife
-	if !live && !observe {
-		return NoLimit
+	if !registered || held.credential != "" || at.Sub(held.at) > tokenLife {
+		return
 	}
-	kind := classifyRefusal(response)
-	if live && kind == SecondaryLimit {
+	if classifyRefusal(response) == SecondaryLimit {
 		until := at.Add(LimitWait(response.Header, at))
 		c.mu.Lock()
 		if until.After(c.secondary[held.installation]) {
@@ -445,14 +440,14 @@ func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response,
 		}
 		c.mu.Unlock()
 	}
-	return kind
 }
 
 // peekBody uses the answer already buffered by a transport when available. Otherwise it
 // reads the first limitPeek bytes and puts them and any read error back for the caller.
 func peekBody(response *http.Response) []byte {
-	if body, ok := response.Body.(interface{ Bytes() []byte }); ok {
-		return body.Bytes()
+	if body, ok := response.Body.(quotaBodySnapshotter); ok {
+		head, _ := body.QuotaBodySnapshot()
+		return head
 	}
 	if response.Body == nil {
 		return nil
@@ -464,15 +459,24 @@ func peekBody(response *http.Response) []byte {
 		// received and their price beside that same error.
 		rest = peekReadError{err}
 	}
-	response.Body = struct {
-		io.Reader
-		io.Closer
-	}{io.MultiReader(bytes.NewReader(head), rest), response.Body}
+	response.Body = &peekedRefusalBody{
+		Reader: io.MultiReader(bytes.NewReader(head), rest), Closer: response.Body,
+		head: head, complete: err == nil && len(head) < limitPeek,
+	}
 	if err != nil {
 		return nil
 	}
 	return head
 }
+
+type peekedRefusalBody struct {
+	io.Reader
+	io.Closer
+	head     []byte
+	complete bool
+}
+
+func (b *peekedRefusalBody) QuotaBodySnapshot() ([]byte, bool) { return b.head, b.complete }
 
 type peekReadError struct{ err error }
 
@@ -489,7 +493,7 @@ func (c *Counter) SecondaryUntil(installation string) time.Time {
 	return c.secondary[installation]
 }
 
-func (c *Counter) count(request *http.Request, response *http.Response, took time.Duration, span *callSpan, paid bool, kind LimitKind, digest bearerDigest) {
+func (c *Counter) count(request *http.Request, response *http.Response, took time.Duration, span *callSpan, paid bool, digest bearerDigest) {
 	ctx := request.Context()
 	call := Call{Installation: None, Resource: None, Caller: CallerOf(ctx), StatusClass: StatusError, Duration: took}
 	var headers http.Header
@@ -535,7 +539,7 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 		}
 	}
 	if observe {
-		span.quota.observeCounterRefusal(request, response, source, kind, span.quotaAt)
+		span.quota.observeCounterRefusal(request, response, source, span.quotaAt)
 	}
 }
 

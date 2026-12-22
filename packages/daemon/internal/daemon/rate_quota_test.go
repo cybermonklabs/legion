@@ -51,6 +51,9 @@ func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 			counterHeaders(w, "core", 1200, reset)
 			w.WriteHeader(http.StatusForbidden)
 			fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
+		case "/graphql":
+			counterHeaders(w, "graphql", 5000, reset)
+			fmt.Fprint(w, `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}`)
 		case "/repos/acme/widgets/actions/workflows":
 			select {
 			case <-allowSecondary:
@@ -135,6 +138,16 @@ func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 		t.Errorf("ordinary permission 403 was reported as a quota refusal:\n%s", text)
 	}
 
+	queryClient := githubrest.Client{Token: lease.Token, API: githubrest.GraphQLEndpoint(github.url)}
+	var refused *githubrest.Answer
+	if err := queryClient.GraphQL(d.ctx, "query { viewer { login } }", nil, nil); !errors.As(err, &refused) || !refused.RateLimited {
+		t.Fatalf("typed GraphQL refusal = %v, want the client to report a rate limit", err)
+	}
+	text = scrapeDaemonQuota(t, d, address)
+	if at := quotaMetric(t, text, "last_refusal_timestamp_seconds", `installation="77"`, `resource="graphql"`, `source="response"`, `class="primary"`); at < float64(github.start.Unix()) || at > float64(time.Now().Unix()) {
+		t.Errorf("GraphQL refusal time = %v, want a timestamp from this boot", at)
+	}
+
 	close(allowSecondary)
 	testwait.Eventually(t, "the rate reader to handle installation 77's secondary refusal", func() bool {
 		for _, line := range rateLines(t, logs.String()) {
@@ -151,8 +164,8 @@ func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 	if at := quotaMetric(t, text, "last_refusal_timestamp_seconds", `installation="77"`, `resource="core"`, `source="response"`, `class="secondary"`); at < float64(github.start.Unix()) || at > float64(time.Now().Unix()) {
 		t.Errorf("secondary refusal time = %v, want a timestamp from this boot", at)
 	}
-	if got := strings.Count(text, "github_api_rate_limit_last_refusal_timestamp_seconds{"); got != 1 {
-		t.Errorf("got %d quota refusal series, want only the upstream secondary 403:\n%s", got, text)
+	if got := strings.Count(text, "github_api_rate_limit_last_refusal_timestamp_seconds{"); got != 2 {
+		t.Errorf("got %d quota refusal series, want the typed GraphQL refusal and the upstream secondary 403:\n%s", got, text)
 	}
 
 	d.stop()

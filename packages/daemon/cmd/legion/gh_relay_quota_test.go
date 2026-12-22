@@ -289,6 +289,7 @@ func TestLegionGhQuotaStreamsHTTPRefusalsWithoutReadingAhead(t *testing.T) {
 		status, remaining int
 	}{
 		{"permission", `Resource not accessible by integration"}`, "", http.StatusForbidden, 14},
+		{"permission quoting a repository name", `Resource not accessible by integration for repository 'secondary rate limit'."}`, "", http.StatusForbidden, 14},
 		{"secondary", `You have exceeded a secondary rate limit."}`, "secondary", http.StatusForbidden, 14},
 		{"secondary wins over exhausted primary", `You have exceeded a secondary rate limit."}`, "secondary", http.StatusTooManyRequests, 0},
 	} {

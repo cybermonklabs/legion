@@ -69,6 +69,29 @@ func limitFromHeaders(status int, header http.Header) LimitKind {
 	}
 }
 
+// quotaLimitFromHeaders ignores malformed and conflicting fields. Legacy pacing
+// is deliberately more conservative and can hold on less evidence.
+func quotaLimitFromHeaders(status int, header http.Header) LimitKind {
+	if remaining := header.Values("X-RateLimit-Remaining"); len(remaining) == 1 && remaining[0] == "0" {
+		return PrimaryLimit
+	}
+	if status == http.StatusTooManyRequests {
+		return SecondaryLimit
+	}
+	if values := header.Values("Retry-After"); len(values) == 1 {
+		retry := strings.TrimSpace(values[0])
+		if len(retry) != 0 && retry[0] >= '0' && retry[0] <= '9' {
+			if _, ok := parseLimitSeconds(retry); ok {
+				return SecondaryLimit
+			}
+		}
+		if _, err := http.ParseTime(retry); err == nil {
+			return SecondaryLimit
+		}
+	}
+	return NoLimit
+}
+
 func limitWithRefusalWording(status int, kind LimitKind, body []byte) LimitKind {
 	if isRefusalStatus(status) && (NamesSecondaryLimit(body) || kind == NoLimit && containsFold(body, rateLimitPhrase)) {
 		return SecondaryLimit
@@ -94,6 +117,24 @@ func (kind LimitKind) RefusalClass() string {
 func NamesSecondaryLimit(body []byte) bool {
 	return containsFold(body, secondaryRateLimitPhrase) || containsFold(body, secondaryRateLimitHyphen) ||
 		containsFold(body, abuseDetectionPhrase)
+}
+
+func isSecondaryRefusalMessage(message string) bool {
+	for _, prefix := range [...]string{
+		"You have exceeded a " + secondaryRateLimitPhrase,
+		"You have exceeded a " + secondaryRateLimitHyphen,
+		"You have triggered an " + abuseDetectionPhrase,
+	} {
+		if hasRefusalPrefix(message, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasRefusalPrefix(message, prefix string) bool {
+	return len(message) >= len(prefix) && strings.EqualFold(message[:len(prefix)], prefix) &&
+		(len(message) == len(prefix) || strings.ContainsRune(" .,:;!?\t\r\n", rune(message[len(prefix)])))
 }
 
 // LimitWait reads GitHub's Retry-After, then X-RateLimit-Reset if no requests remain.

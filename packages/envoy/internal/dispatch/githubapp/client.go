@@ -1195,19 +1195,14 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		}
 	}
 	target := c.base + "/graphql"
-	ctx, retainAnswer, observeQuota := c.rate.GraphQLReceiptWithQuota(ctx)
+	ctx, retainAnswer := c.rate.GraphQLReceiptWithQuota(ctx)
 	body, status, header, err := c.send(ctx, installation, target, c.bearer(as), payload, limit)
+	retainAnswer(body, err == nil)
 	pace := err == nil && c.limits != nil
 	var evidence graphQLLimitEvidence
-	if observeQuota || pace {
-		evidence = readGraphQLLimitEvidence(body, pace && status/100 == 2)
+	if pace {
+		evidence = readGraphQLLimitEvidence(body, status/100 == 2)
 	}
-	refusal := githubrate.NoLimit
-	if observeQuota {
-		// Pacing headers alone do not show that the current query was refused.
-		refusal = evidence.kind
-	}
-	retainAnswer(body, refusal)
 	if err != nil {
 		return body, status, header, err
 	}
