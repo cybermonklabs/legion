@@ -131,8 +131,9 @@ func linkedPackages(ctx context.Context, dir string) ([]string, error) {
 // boundaryLines is the transaction-boundary guard over the module at dir. It reads
 // linkedPackages first, and on its own, then loads exactly those patterns and compares the two. It
 // returns the guard's result lines, or an error that starts with UNKNOWN when that list is empty
-// or the load falls short of it. It returns that error before it walks any call. The list and the
-// load each end within a span of testwait's (testwait.Context).
+// or the load falls short of it. It returns that error before it walks any call. The list ends
+// within testwait's span (testwait.Context), and the load within loadSpan, after which the test
+// fails.
 func boundaryLines(t *testing.T, dir string) ([]string, error) {
 	expected, err := linkedPackages(testwait.Context(t), dir)
 	if err != nil {
@@ -141,15 +142,20 @@ func boundaryLines(t *testing.T, dir string) ([]string, error) {
 	if len(expected) == 0 {
 		return nil, errors.New("UNKNOWN: go list named no package of the module")
 	}
+	// loadSpan bounds the load: it type-checks the whole of ./cmd/legion, past 300 s on 2 busy CPUs
+	// (the textcheck_go_list_test target in BUILD.bazel, which takes a long timeout for it), longer
+	// than testwait.DefaultSpan. Its context stops the load's go list; the type-check reads no
+	// context, so the wait for Load is bounded by the same span itself.
+	loadSpan := testwait.Span(15 * time.Minute)
 	cfg := &packages.Config{
-		// The load runs its go list under this context. It type-checks the whole of ./cmd/legion,
-		// past 300 s on 2 busy CPUs (the textcheck_go_list_test target in BUILD.bazel, which takes
-		// a long timeout for it): longer than testwait.DefaultSpan.
-		Context: testwait.Context(t, testwait.Span(15*time.Minute)),
+		Context: testwait.Context(t, loadSpan),
 		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
 		Dir:     dir,
 	}
-	loaded, err := packages.Load(cfg, expected...)
+	var loaded []*packages.Package
+	testwait.Returns(t, "go/packages to load and type-check the daemon's linked packages", func() {
+		loaded, err = packages.Load(cfg, expected...)
+	}, loadSpan)
 	errored := 0
 	for _, pkg := range loaded {
 		if len(pkg.Errors) > 0 {
