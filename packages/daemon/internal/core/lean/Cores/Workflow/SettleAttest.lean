@@ -1508,6 +1508,62 @@ def MovedOn (st : Stepping) (k : Nat) (outT : Task) (outEffs : List Effect) : Pr
 or waiting before its first join) or moves on. A task goes back only where no task of the stepping its step began with
 verifies (`aTaskVerifies`, `rejoinAttester`); where one does, it stays as it was, a passed one waiting for that
 verifying (`verifyingHeld`), or made done by a later read of the gate. -/
+/-- The handoff and ending the numbered settle pass uses for the task. -/
+def moveInputs (st X : Stepping) (k : Nat) : Handoff × Notice × StepRecord :=
+  let T := st.s.tasks.getD k default
+  let step := (stepAt T T.«at»).1
+  let row := stepRow st.s T
+  let ending := endingOf X.s T step.phase row (entryRun X.s.runs T.id T.«at» step.role).1
+  (rowHandoff step.phase row, ending.1, ending.2)
+
+/-- The actual exceptional move of this pass: a repair continuation, or a primary move with no named ending.
+The repair branch wins before reading the ordinary merge gate. -/
+def specialMoveOf (st X : Stepping) (k : Nat) : Option Stepping :=
+  let (c, n, w) := moveInputs st X k
+  let W := if w.result == "" then { w with result := ResultPassed } else w
+  match deferCITransition X k 0 c W with
+  | some y => some y
+  | none =>
+    if w.role == "" && !(passAttested X k).1 then some (moveOnPrimary X k c n W) else none
+
+theorem specialMoveOf_some {st X : Stepping} {k : Nat} {out : Stepping}
+    (ha : X.s.attests = true) (ho : specialMoveOf st X k = some out) :
+    let (c, n, w) := moveInputs st X k
+    moveOn X k c n w = out := by
+  generalize hInputs : moveInputs st X k = inputs
+  obtain ⟨c, n, w⟩ := inputs
+  let W := if w.result == "" then { w with result := ResultPassed } else w
+  rw [SettleFrame.moveOn_cases]
+  change (match moveOnCI X k c n W with | some y => y | none => moveOnPrimary X k c n W) = out
+  have hCI : moveOnCI X k c n W = deferCITransition X k 0 c W := by
+    unfold moveOnCI
+    cases deferCITransition X k 0 c W <;> simp [parksCIPass, ha]
+  rw [hCI]
+  simp only [specialMoveOf, hInputs, Prod.fst, Prod.snd] at ho
+  change (match deferCITransition X k 0 c W with
+    | some y => some y
+    | none => if w.role == "" && !(passAttested X k).1 then some (moveOnPrimary X k c n W) else none) =
+    some out at ho
+  cases hd : deferCITransition X k 0 c W with
+  | some y =>
+    simp only [hd, Option.some.injEq] at ho
+    exact ho
+  | none =>
+    simp only [hd] at ho
+    split at ho
+    · exact Option.some.inj ho
+    · contradiction
+
+def SpecialAt (st : Stepping) (k : Nat) (x : Stepping) : Prop :=
+  ∃ y, specialMoveOf st (settleAt st k) k = some y ∧
+    DoneOrSame (y.s.tasks.getD k default) (x.s.tasks.getD k default) ∧ y.effects <+: x.effects
+
+theorem SpecialAt.frame {st a b : Stepping} {k : Nat} (h : SpecialAt st k a)
+    (ht : DoneOrSame (a.s.tasks.getD k default) (b.s.tasks.getD k default))
+    (he : a.effects <+: b.effects) : SpecialAt st k b := by
+  obtain ⟨y, hy, ht', he'⟩ := h
+  exact ⟨y, hy, ht'.trans ht, he'.trans he⟩
+
 def Good (st : Stepping) (k : Nat) (x : Stepping) : Prop :=
   (Rejoins st.s (st.s.tasks.getD k default) →
     (stepAt (st.s.tasks.getD k default) (firstAttesting (st.s.tasks.getD k default))).2 = true →
@@ -1517,11 +1573,13 @@ def Good (st : Stepping) (k : Nat) (x : Stepping) : Prop :=
     (aTaskVerifies (settleAt st k).s.tasks = true →
       DoneOrSame (verifyingHeld (st.s.tasks.getD k default)) (x.s.tasks.getD k default))) ∧
   (MovesOn st.s (st.s.tasks.getD k default) →
-    ((¬ GateRead (st.s.tasks.getD k default) ∨ GateOpensAt (settleAt st k) k) →
-      (∃ l, x.effects = st.effects ++ l ∧ EndsStep st.s (st.s.tasks.getD k default) l) ∧
-      MovedOn st k (x.s.tasks.getD k default) x.effects) ∧
-    (GateRead (st.s.tasks.getD k default) → ¬ GateOpensAt (settleAt st k) k →
-      (x.s.tasks.getD k default).wait = WaitAttestation ∧ (x.s.tasks.getD k default).state ≠ TaskPassed))
+    SpecialAt st k x ∨
+      (specialMoveOf st (settleAt st k) k = none ∧
+       ((¬ GateRead (st.s.tasks.getD k default) ∨ GateOpensAt (settleAt st k) k) →
+        (∃ l, x.effects = st.effects ++ l ∧ EndsStep st.s (st.s.tasks.getD k default) l) ∧
+        MovedOn st k (x.s.tasks.getD k default) x.effects) ∧
+       (GateRead (st.s.tasks.getD k default) → ¬ GateOpensAt (settleAt st k) k →
+        (x.s.tasks.getD k default).wait = WaitAttestation ∧ (x.s.tasks.getD k default).state ≠ TaskPassed)))
 
 theorem running_ne_passed' : TaskRunning ≠ TaskPassed := by decide
 
@@ -1535,19 +1593,21 @@ theorem Good.frame {st x y : Stepping} {k n : Nat} (h : Good st k x) (hF : Frame
     Good st k y := by
   obtain ⟨⟨-, -, -, l', hl'⟩, hd⟩ := hF
   have hdk := hd k hkn
-  refine ⟨fun c1 c2 => ⟨fun c3 => ?_, fun c3 => ((h.1 c1 c2).2 c3).trans hdk⟩,
-    fun c => ⟨fun g => ?_, fun g1 g2 => ?_⟩⟩
+  refine ⟨fun c1 c2 => ⟨fun c3 => ?_, fun c3 => ((h.1 c1 c2).2 c3).trans hdk⟩, fun c => ?_⟩
   · obtain ⟨hx, l, hl, hj⟩ := (h.1 c1 c2).1 c3
     refine ⟨?_, l ++ l', by rw [hl', hl, List.append_assoc], ?_⟩
     · rw [← hx]; exact (hdk.of_ne (by rw [hx]; exact running_ne_passed')).symm ▸ rfl
     · obtain ⟨f, hf, hfj⟩ := hj
       exact ⟨f, List.mem_append_left _ hf, hfj⟩
-  · obtain ⟨⟨l, hl, f, hf, hfj⟩, hm⟩ := (h.2 c).1 g
-    exact ⟨⟨l ++ l', by rw [hl', hl, List.append_assoc], f, List.mem_append_left _ hf, hfj⟩,
-      hm.frame hdk ⟨l', hl'⟩⟩
-  · obtain ⟨hw, hs⟩ := (h.2 c).2 g1 g2
-    have hy := hdk.of_ne hs
-    exact ⟨by rw [hy]; exact hw, by rw [hy]; exact hs⟩
+  · rcases h.2 c with h | ⟨hs, hMove, hHold⟩
+    · exact Or.inl (h.frame hdk ⟨l', hl'⟩)
+    · refine Or.inr ⟨hs, fun g => ?_, fun g1 g2 => ?_⟩
+      · obtain ⟨⟨l, hl, f, hf, hfj⟩, hm⟩ := hMove g
+        exact ⟨⟨l ++ l', by rw [hl', hl, List.append_assoc], f, List.mem_append_left _ hf, hfj⟩,
+          hm.frame hdk ⟨l', hl'⟩⟩
+      · obtain ⟨hw, hs⟩ := hHold g1 g2
+        have hy := hdk.of_ne hs
+        exact ⟨by rw [hy]; exact hw, by rw [hy]; exact hs⟩
 
 theorem rejoin_exact (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
     (hi : implements (x.s.tasks.getD n default) = false)
@@ -1794,12 +1854,15 @@ def MovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let step := (stepAt T T.«at»).1
   let ending := endingOf X.s T step.phase (stepRow st.s T) (entryRun X.s.runs T.id T.«at» step.role).1
   let B := passedFrom X k
-  ((¬ GateRead T ∨ GateOpensAt X k) →
-    AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧ Y.«at» = X.«at» ∧
-      MovesFrom st.s B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 Y.s Y.effects) ∧
-  (GateRead T → ¬ GateOpensAt X k →
-    (∃ M, AttestFrame X M ∧ Y = waitAttestation M k) ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
-      (Y.s.tasks.getD k default).state ≠ TaskPassed ∧ HeldMove X k Y)
+  match specialMoveOf st X k with
+  | some out => Y = out
+  | none =>
+    ((¬ GateRead T ∨ GateOpensAt X k) →
+      AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧ Y.«at» = X.«at» ∧
+        MovesFrom st.s B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 Y.s Y.effects) ∧
+    (GateRead T → ¬ GateOpensAt X k →
+      (∃ M, AttestFrame X M ∧ Y = waitAttestation M k) ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
+        (Y.s.tasks.getD k default).state ≠ TaskPassed ∧ HeldMove X k Y)
 
 /-- One task's pass of doc.go's "To settle the attestations", at index `k` of the input `st`, from stepping `X`
 to `Y`. A task that goes back by `Rejoins` rejoins (`rejoinedFrom`), carried for `RejoinsUnjoined`, or stays if
