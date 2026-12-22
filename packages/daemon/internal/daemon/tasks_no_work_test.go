@@ -47,18 +47,17 @@ func TestRegisteredAcceptanceOnlyPlanFinishesWithoutAPullRequest(t *testing.T) {
 	}) {
 		t.Errorf("%s's step starts are %v, want its acceptance alone: no retro and no merge", r.key, starts)
 	}
-	var pulls, told int
-	if err := r.st.Pool().QueryRow(context.Background(), `select
-		(select count(*) from pull_requests where issue = $1),
-		(select count(*) from outbox where issue = $1 and kind = $2 and payload::text like '%no pull request merged%')`,
-		r.key, string(record.OutboxKindNotice)).Scan(&pulls, &told); err != nil {
+	var pulls int
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from pull_requests where issue = $1`, r.key).Scan(&pulls); err != nil {
 		t.Fatal(err)
 	}
 	if pulls != 0 {
 		t.Errorf("%s's record holds %d pull requests, want none", r.key, pulls)
 	}
-	if told != 1 {
-		t.Errorf("%s's outbox holds %d close-waits notices saying no pull request merged, want one", r.key, told)
+	// The outbox drops a notice once it is delivered; outbox_written keeps each row written.
+	waits := noticesIn(t, r.st.Pool(), "outbox_written", r.key, "close-waits")
+	if len(waits) != 1 || !strings.Contains(waits[0].Reason, "no pull request merged") {
+		t.Errorf("%s's close-waits notices are %+v, want one saying that no pull request merged", r.key, waits)
 	}
 	if r.checkOpened() {
 		t.Errorf("%s has a production check, want none: it made no merge", r.key)
@@ -111,13 +110,14 @@ func TestATaskThatNeedsANoWorkTaskStartsAfterItsPassAndJoinsNothing(t *testing.T
 // its tree whose own pull request merges into main. The child's merge closes the child on its
 // checks, and the parent's sign-off then finishes the parent with no pull request of its own: it
 // waits in verifying while anything beneath it is open, starts no merger, and closes on its checks.
+// The project runs no production check, so the child's close reads the checks of its goal alone
+// (the first test of this file holds the parent's close with a production check on).
 // The fault it catches on the release before is the refusal of the parent's plan at register_plan;
-// past it, a parent that merges with nothing to merge, or whose close waits for ever for a
-// production check or a pull request it never made.
+// past it, a parent that merges with nothing to merge, or whose close waits for ever for a pull
+// request it never made.
 func TestAChildsMergeIntoAnAcceptanceOnlyParentClosesTheChildAndTheParentFinishesWithNoPullRequest(t *testing.T) {
 	t.Parallel()
-	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1,
-		config.Project{ProductionCheck: claim.RoleTester})
+	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 	parent := r.key
 	r.givePlan("acceptance:owner")
 	r.openGate(phase.Accepting)
