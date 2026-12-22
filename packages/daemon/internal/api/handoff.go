@@ -626,7 +626,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	githubUnread := false
 	if works {
 		if branchReview && !noWorkReview {
-			if c.ReviewLaunchGeneration != issue.Generation || c.ReviewLaunchHead == "" || c.ReviewLaunchHead != req.Commit {
+			if c.ReviewLaunchGeneration != c.Generation || c.ReviewLaunchHead == "" || c.ReviewLaunchHead != req.Commit {
 				s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_OLD_HEAD", "Send the commit named in your current review task. Nothing was recorded.")
 				return
 			}
