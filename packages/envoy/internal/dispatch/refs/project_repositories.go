@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -130,10 +129,6 @@ var ProjectRepositoriesBegin = strings.Join([]string{
 	store.StatementTimeoutSetting(ProjectRepositoriesBound),
 }, "; ")
 
-// projectRepositoriesBoundSetting is what the read sends before its statement, in one batch: its
-// statement_timeout, local to the transaction it reads in.
-const projectRepositoriesBoundSetting = `select set_config('statement_timeout', $1, true)`
-
 // ProjectRepositories is every repository an issue of project resolves to, read through q by the
 // rule IssueRepository reads one issue by, and every repository of a pull request of those
 // issues, attributed to one or linked from one: each in lower case and once, sorted byte by byte,
@@ -147,7 +142,8 @@ const projectRepositoriesBoundSetting = `select set_config('statement_timeout', 
 // filled says whether the fill of issue_resolved has recorded itself done (api's
 // issueResolvedFilled): then every issue's row there holds its walk's answer, which the read
 // takes (projectRepositoriesStoredQuery), as the listing does; until then it walks each issue's
-// chain (projectRepositoriesWalkQuery). Either reads under its bound (ProjectRepositoriesBound).
+// chain (projectRepositoriesWalkQuery). q is a transaction begun by ProjectRepositoriesBegin,
+// whose bound (ProjectRepositoriesBound) the read runs under from its parse on, as its route reads.
 func ProjectRepositories(ctx context.Context, q batchSender, project string, filled bool) ([]string, error) {
 	statement := projectRepositoriesWalkQuery
 	if filled {
@@ -156,28 +152,23 @@ func ProjectRepositories(ctx context.Context, q batchSender, project string, fil
 	ctx, cancel := context.WithTimeout(ctx, projectRepositoriesDeadline)
 	defer cancel()
 	batch := &pgx.Batch{}
-	batch.Queue(projectRepositoriesBoundSetting, strconv.FormatInt(ProjectRepositoriesBound.Milliseconds(), 10))
 	batch.Queue(statement, project)
 	results := q.SendBatch(ctx, batch)
 	repositories := []string{}
-	_, err := results.Exec()
+	rows, err := results.Query()
 	if err == nil {
-		var rows pgx.Rows
-		rows, err = results.Query()
-		if err == nil {
-			var key string
-			var resolved *string
-			var tooDeep bool
-			_, err = pgx.ForEachRow(rows, []any{&key, &resolved, &tooDeep}, func() error {
-				if tooDeep {
-					return errIssueRepoTooDeep(key)
-				}
-				if resolved != nil {
-					repositories = append(repositories, *resolved)
-				}
-				return nil
-			})
-		}
+		var key string
+		var resolved *string
+		var tooDeep bool
+		_, err = pgx.ForEachRow(rows, []any{&key, &resolved, &tooDeep}, func() error {
+			if tooDeep {
+				return errIssueRepoTooDeep(key)
+			}
+			if resolved != nil {
+				repositories = append(repositories, *resolved)
+			}
+			return nil
+		})
 	}
 	if closed := results.Close(); err == nil {
 		err = closed

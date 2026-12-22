@@ -192,12 +192,12 @@ func (s *sentBatches) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.Batch
 }
 
 // readProjectRepositoriesAsTheRoute is refs.ProjectRepositories of project in filled's form, read
-// in a read-only repeatable-read transaction as its route reads it, with the statements it sent:
-// its bound's setting, then its statement.
+// in the transaction its route reads in, begun by refs.ProjectRepositoriesBegin, with the one
+// statement it sent.
 func readProjectRepositoriesAsTheRoute(t *testing.T, database *store.Store, project string, filled bool) ([]string, []explaintest.Statement, error) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: refs.ProjectRepositoriesBegin})
 	if err != nil {
 		t.Fatalf("begin the read of %s's repositories: %v", project, err)
 	}
@@ -276,10 +276,10 @@ func TestTheProjectRepositoriesReadStaysWithinItsBoundColdOnTheCorpus(t *testing
 	defer connection.Release()
 	for _, project := range append(slices.Clone(readCorpusProjects), readCorpusEmptyProjects...) {
 		_, sent, err := readProjectRepositoriesAsTheRoute(t, corpus.database, project, true)
-		if err != nil || len(sent) != 2 {
-			t.Fatalf("read %s's repositories: %v, sending %d statements; want its bound's setting and its statement", project, err, len(sent))
+		if err != nil || len(sent) != 1 {
+			t.Fatalf("read %s's repositories: %v, sending %d statements; want its statement alone", project, err, len(sent))
 		}
-		statement := sent[1]
+		statement := sent[0]
 		types, literals := statementLiterals(t, connection, statement.SQL, statement.Args)
 		plans := []struct {
 			name string

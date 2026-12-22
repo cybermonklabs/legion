@@ -4,6 +4,15 @@ body: |-
   `statement_timeout` in its transaction's `BEGIN`. Its read of the project's row ran before any
   bound, so a table lock on `projects` held it for as long as the lock was held; it now ends at the
   read's bound and the route answers 500.
+
+  A bounded read no longer waits, unbounded, for a table lock on a connection that has not run it
+  before. pgx prepares such a statement in a round trip of its own before the one that runs it, and
+  PostgreSQL's parse there waits for the lock of each table the statement names; the read's
+  `statement_timeout`, sent in the same batch, was not yet in force then. The block index's scope
+  read, the display tree read of the requests, and the embedding queue's due-time read and its read
+  of the batch to claim now each run in a read-only transaction whose `BEGIN` carries the bound, so a
+  held table ends them at their bound. The display tree read keeps its one batch at an as-of cut,
+  where the bound already ran first; at the present it costs two more round trips a statement.
 time: 2026-12-22T18:00:00Z
 custom:
   Issue: LINUX-2878

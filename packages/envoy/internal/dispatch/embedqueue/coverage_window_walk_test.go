@@ -72,7 +72,9 @@ func (w *changeWatch) Begin(ctx context.Context) (pgx.Tx, error) {
 	return watchedTx{Tx: tx, watch: w}, nil
 }
 
-func (w *changeWatch) send(ctx context.Context, to batcher, batch *pgx.Batch) pgx.BatchResults {
+func (w *changeWatch) send(ctx context.Context, to interface {
+	SendBatch(context.Context, *pgx.Batch) pgx.BatchResults
+}, batch *pgx.Batch) pgx.BatchResults {
 	changing := false
 	for _, query := range batch.QueuedQueries {
 		changing = w.changing(query.Arguments) || changing

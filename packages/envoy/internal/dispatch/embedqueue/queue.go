@@ -353,15 +353,15 @@ func unclaimed(e string) string {
 		`.id and c.content_hash = ` + e + `.content_hash and c.claimed_until > now())`
 }
 
-// dueRead is the bound of nextPendingDue, its own implicit transaction (runWithin): statementBound
-// as its statement_timeout, which ends it on the server before the client's statementDeadline. The
-// read walks embeddings_pending from the pending head (pendingHeadBound). From the index's head,
-// where a draining queue leaves the entries of the rows it embedded until a vacuum removes them, it
-// read 10,579 pages on the recipe's fixture with the shared buffers emptied and the files dropped
-// from the page cache (8.2 s at 0.687 ms a page) to answer one row; from the pending head, 18
-// (22 ms). A read the bound ends costs the scan loop no row: the pass returns its floor, as for a
-// failed read, and the pass then reads again.
-var dueRead = boundOf(statementBound, statementDeadline)
+// dueRead is the bound of nextPendingDue, a read-only transaction of its own (readWithin):
+// statementBound as its statement_timeout, which ends it on the server before the client's
+// statementDeadline. The read walks embeddings_pending from the pending head (pendingHeadBound).
+// From the index's head, where a draining queue leaves the entries of the rows it embedded until a
+// vacuum removes them, it read 10,579 pages on the recipe's fixture with the shared buffers emptied
+// and the files dropped from the page cache (8.2 s at 0.687 ms a page) to answer one row; from the
+// pending head, 18 (22 ms). A read the bound ends costs the scan loop no row: the pass returns its
+// floor, as for a failed read, and the pass then reads again.
+var dueRead = readBoundOf(statementBound, statementDeadline)
 
 // scanPass is the scan loop's pass: it drains what is eligible now (scan), then returns when the
 // earliest row still pending or issue still owed falls due (nextPendingDue), and the zero time
@@ -376,7 +376,7 @@ func scanPass(ctx context.Context, deps Deps) time.Time {
 	scan(ctx, deps)
 	floor := deps.clock().Now().Add(retryInterval)
 	var due *time.Time
-	if err := runWithin(ctx, deps.Store.Pool, dueRead, func(results pgx.BatchResults) error {
+	if err := readWithin(ctx, deps.Store.Pool, dueRead, func(results pgx.BatchResults) error {
 		return results.QueryRow().Scan(&due)
 	}, nextPendingDue); err != nil {
 		switch {
@@ -1027,16 +1027,16 @@ type claimEnd struct {
 // fill: every due row comes before it.
 var claimFarEnd = time.Date(9999, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// claimBoundRead is the bound of the batch's read (claimBound), its whole implicit transaction:
-// statementBound as its statement_timeout, which ends it on the server before the client's
-// statementDeadline. The read walks embeddings_pending from the pending head (pendingHeadBound),
-// past the entries of the rows claims hold and those of the rows the queue embedded since the head
-// last moved. From the index's head, where those entries stay until a vacuum removes them, it read
-// 10,586 pages on the recipe's fixture with the shared buffers emptied and the files dropped from
-// the page cache (8.2 to 8.4 s at 0.687 ms a page), and the bound ended it; from the pending head,
-// 29 (36 ms). A read the bound ends claims nothing that pass, and the pages it read stay in memory
-// for the next pass's read.
-var claimBoundRead = boundOf(statementBound, statementDeadline)
+// claimBoundRead is the bound of the batch's read (claimBound), a read-only transaction of its own
+// (readWithin): statementBound as its statement_timeout, which ends it on the server before the
+// client's statementDeadline. The read walks embeddings_pending from the pending head
+// (pendingHeadBound), past the entries of the rows claims hold and those of the rows the queue
+// embedded since the head last moved. From the index's head, where those entries stay until a
+// vacuum removes them, it read 10,586 pages on the recipe's fixture with the shared buffers
+// emptied and the files dropped from the page cache (8.2 to 8.4 s at 0.687 ms a page), and the
+// bound ended it; from the pending head, 29 (36 ms). A read the bound ends claims nothing that
+// pass, and the pages it read stay in memory for the next pass's read.
+var claimBoundRead = readBoundOf(statementBound, statementDeadline)
 
 // claimBound reads the batch of limit due rows (claimBoundStatement) under claimBoundRead and
 // answers how many of its rows each source holds, where the pending rows' claim starts (its first
@@ -1054,7 +1054,7 @@ func claimBound(ctx context.Context, deps Deps, limit int) (claimEnd, error) {
 	var rows, owedRows int
 	var fromAt *time.Time
 	var fromKind, fromID *string
-	err := runWithin(ctx, deps.Store.Pool, claimBoundRead, func(results pgx.BatchResults) error {
+	err := readWithin(ctx, deps.Store.Pool, claimBoundRead, func(results pgx.BatchResults) error {
 		err := results.QueryRow().Scan(&owed, &at, &kind, &id, &rows, &owedRows, &fromAt, &fromKind, &fromID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
