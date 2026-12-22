@@ -82,8 +82,22 @@ func TestAnInlineWorkingCopyWithAFullStopIsReplacedWhole(t *testing.T) {
 	)
 	moved := ghrepo.MustParse("zeta/tools")
 	kept := earlierOpening + branch + old + resume
-	if got, want := engine.WorkingCopyAtSend(kept, "LEGION-208", moved), earlierOpening+branch+now+resume; got != want {
-		t.Fatalf("task sent to zeta/tools = %q, want the whole old directory replaced: %q", got, want)
+	for _, tc := range []struct{ name, kept, want string }{
+		{"a directory holding a full stop and a space", kept, earlierOpening + branch + now + resume},
+		{"a key followed by more of its path is no end",
+			earlierOpening + branch + "/srv/legion-208.old/acme/widgets/legion-208." + resume, earlierOpening + branch + now + resume},
+		{"a line break after the directory",
+			earlierOpening + branch + old + "\nResume the existing phase work.", earlierOpening + branch + now + "\nResume the existing phase work."},
+		{"a line that names the branch alone",
+			earlierOpening + "Working copy: branch legion/LEGION-208." + resume, earlierOpening + branch + now + resume},
+		{"a key with no slash before it is no end",
+			earlierOpening + branch + "/srv/state/xlegion-208." + resume, earlierOpening + branch + "/srv/state/xlegion-208." + resume},
+		{"another issue's longer key is no end",
+			earlierOpening + branch + "/srv/state/legion-2080." + resume, earlierOpening + branch + "/srv/state/legion-2080." + resume},
+	} {
+		if got := engine.WorkingCopyAtSend(tc.kept, "LEGION-208", moved); got != tc.want {
+			t.Errorf("%s: task sent to zeta/tools = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 
 	ambiguous := kept + " Read /tmp/legion-208. Keep the rest of the task."
