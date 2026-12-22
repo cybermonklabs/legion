@@ -266,12 +266,14 @@ class Filter:
 
 
 def events(document: dict) -> dict:
-    """The workflow's `on:` as a mapping; YAML 1.1 reads a bare `on` key as True."""
+    """The workflow's `on:` as a mapping; YAML 1.1 reads a bare `on` key as True. An item of an
+    `on:` list that is not a string, such as a mapping, names no event: GitHub's syntax takes event
+    names alone in that list, and a mapping is no key of the result."""
     triggers = document.get("on", document.get(True))
     if isinstance(triggers, str):
         return {triggers: None}
     if isinstance(triggers, list):
-        return {name: None for name in triggers}
+        return {name: None for name in triggers if isinstance(name, str)}
     return triggers if isinstance(triggers, dict) else {}
 
 

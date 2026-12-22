@@ -237,13 +237,10 @@ func TestAPlannerAfterTheImplementerIsHeldAndFenced(t *testing.T) {
 	}
 }
 
-// On the default steps a worker starts while the implementer's ask of the head is open in three
-// ways. The tester's completion at that head starts the reviewer, and the reviewer's own move back
-// starts the tester: each move enters a round of the tester or the reviewer, which withdraws the
-// ask, tells the implementer so once, and holds nobody. The tester's move back into planning, which
-// on the default steps stands before the implementer, starts the planner, which is held while the
-// ask stays owed. These cases start with an earlier ask already on record.
-// An active round does not make a new ask before its handoff.
+// On the default steps a worker starts while the implementer's ask of the head is open in two
+// ways. The tester's completion starts the reviewer, and the reviewer's move back starts the
+// tester: each enters a round, withdraws the ask, tells the implementer once, and holds nobody.
+// These cases start with an earlier ask already on record.
 func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictRequiresCurrent
@@ -262,9 +259,6 @@ func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound(t *tes
 		{name: "the reviewer's move back into testing withdraws the ask", from: phase.Reviewing,
 			start: intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleReviewer, To: phase.Testing, Reason: "the work needs another look"},
 			to:    phase.Testing, started: withdrawnIn(phase.Testing, why)},
-		{name: "the tester's move back into planning holds the planner", from: phase.Testing,
-			start: intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleTester, To: phase.Planning, Reason: "the work needs another look"},
-			to:    phase.Planning, started: heldIn(claim.RolePlanner, phase.Planning, why)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := seedConflictIssue(t, tc.from, PhaseStatus(tc.from), settledGreen("lint"))

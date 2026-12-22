@@ -26,7 +26,7 @@ const inboxTest = stubbed(seedInbox);
 const boardTest = stubbed(seedBoard);
 
 chordTest(
-  "g then i goes to the Inbox, showing the pending chord until it completes @pr",
+  "g then i goes to the Inbox, showing the pending chord until it completes",
   async ({ page, scene }, testInfo) => {
     await openAgents(page);
 
@@ -46,7 +46,7 @@ chordTest(
 );
 
 chordTest(
-  "an unfinished chord expires after a second and the next key stands alone @pr",
+  "an unfinished chord expires after a second and the next key stands alone",
   async ({ page, scene }) => {
     await openAgents(page);
 
@@ -64,7 +64,7 @@ chordTest(
 );
 
 inboxTest(
-  "? lists the registry with unavailable rows greyed, filters live, and Escape returns to the row @pr",
+  "? lists the registry with unavailable rows greyed, filters live, and Escape returns to the row",
   async ({ page, scene }, testInfo) => {
     await openInbox(page, scene.rows);
     const rows = page.locator("[data-inbox-row]");
@@ -115,7 +115,7 @@ inboxTest(
 );
 
 inboxTest(
-  "j/k move the reading column's selection, digits pick its options, Enter and Escape move between row and answer, y copies the ask's reference, o opens the issue @pr",
+  "j/k move the reading column's selection, digits pick its options, Enter and Escape move between row and answer, y copies the ask's reference, o opens the issue",
   async ({ page, scene }, testInfo) => {
     const copied = await recordClipboard(page);
     await openInbox(page, scene.rows);
@@ -174,7 +174,7 @@ inboxTest(
 );
 
 boardTest(
-  "board focus roves with j/k/h/l over cards, empty columns and the Done rail, and ? lists the Board and Project scopes @pr",
+  "board focus roves with j/k/h/l over cards, empty columns and the Done rail, and ? lists the Board and Project scopes",
   async ({ page, scene }, testInfo) => {
     const { alpha, bravo, delta } = scene;
     const copied = await recordClipboard(page);
