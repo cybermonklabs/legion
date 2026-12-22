@@ -67,6 +67,13 @@ import (
 // listener's grant denied included, which the store's answer would make a 403 the client never
 // retries - registration_repair_failed, 503 with Retry-After: 1 (registrationRepairRefusal), the
 // cause logged apart.
+//
+// A filter repair that holds over a row missing while the session is not gone (errFilterHeld,
+// holdForMissingRow) is no failure: the consumer keeps its filter and the session stays held until
+// a registration stores the row, which only a registration the rule takes does, so a 503 would
+// answer every retry of this one alike, and the relay withholds the private project's frames
+// whatever the filter (privateWithholds). The record then keeps its topics, since a missing row
+// writes none (writeFollowedTopics).
 func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, sessionID string, logger *logging.Logger) func(http.ResponseWriter) {
 	if _, err := hold.releaseRefusedRoles(ctx, d.registry); err != nil {
 		logger.Warn("listener could not release a role claim of a private project the session's token does not name from a registration it refused; the registration is answered 503",
@@ -97,10 +104,14 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 		logger.Warn("listener removed the stored topics of a private project the session's token does not name from a session whose registration it refused",
 			slog.String("session_id", sessionID), slog.Any("topics", removed))
 	}
+	held := false
 	if err := d.consumers.refollowStrict(ctx, d, sessionID); err != nil {
-		return unavailable("set the consumer filter", err)
+		if !errors.Is(err, errFilterHeld) {
+			return unavailable("set the consumer filter", err)
+		}
+		held = true
 	}
-	if err := writeFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused")); err != nil {
+	if err := writeFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused")); err != nil && !(held && errors.Is(err, errInterestRowMissing)) {
 		return unavailable("write the known-session record's topics", err)
 	}
 	return nil
