@@ -138,12 +138,11 @@ func TestADuePointOfAHeldIssueWaitsAndIsNoFailure(t *testing.T) {
 	t.Parallel()
 	t.Run("the issue is held for its plan's tasks that no task needs", func(t *testing.T) {
 		t.Parallel()
-		pool := isolatedOutboxPool(t)
+		st, deploy := legacyWaitsDeploy(t)
+		pool := st.Pool()
 		const key = "LEGION-208"
 		seedWaitingPlan(t, pool, record.NewStore(), key, true)
-		if _, err := pool.Exec(t.Context(), migrationSQL(t, legacyAgentWaitsMigration)); err != nil {
-			t.Fatalf("migrate: %v", err)
-		}
+		applyMigrationsByHand(t, st, deploy)
 		queued := duePoints(t, pool, key)
 		if queued == 0 {
 			t.Fatalf("the migration queued no core point of %s: the case's own premise", key)
@@ -162,12 +161,11 @@ func TestADuePointOfAHeldIssueWaitsAndIsNoFailure(t *testing.T) {
 	})
 	t.Run("a plan of one task that no task needs is not held", func(t *testing.T) {
 		t.Parallel()
-		pool := isolatedOutboxPool(t)
+		st, deploy := legacyWaitsDeploy(t)
+		pool := st.Pool()
 		const key = "LEGION-209"
 		seedWaitingPlan(t, pool, record.NewStore(), key, false)
-		if _, err := pool.Exec(t.Context(), migrationSQL(t, legacyAgentWaitsMigration)); err != nil {
-			t.Fatalf("migrate: %v", err)
-		}
+		applyMigrationsByHand(t, st, deploy)
 		if duePoints(t, pool, key) == 0 {
 			t.Fatalf("the migration queued no core point of %s: the case's own premise", key)
 		}
