@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 func seedStackedArchitects(t *testing.T, pool *pgxpool.Pool, root, child string) {
@@ -621,16 +620,18 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				apply("child-merged", childMerge)
 				notice := assertStackedMergeNotice(t, pool, issue)
 				assertStackedNoticeNames(t, notice, childMerge)
-				if name != "done_before_child_merge" && !strings.Contains(notice.Reason, endChildWords) {
-					t.Fatalf("merge notice = %q, want the child ending clause %q", notice.Reason, endChildWords)
+				if name != "done_before_child_merge" && (!strings.Contains(notice.Reason, "It is the merge of "+child) || strings.Contains(notice.Reason, endChildWords)) {
+					t.Fatalf("merge notice = %q, want it to name the merge as %s's own and ask for no status write", notice.Reason, child)
 				}
 				return notice
 			}
 			carrier := intake.PullRequestMerged{Repo: repo, Number: 42, HeadSHA: "head", MergeSHA: "merge-42", Base: "main", MergedAt: childAt.Add(2 * time.Minute)}
+			// A person closes the child, which its merge stood in verifying, before a read proves
+			// its carrier: the close reads the recorded merges' path (checkPathsAtClose).
 			closeChild := func() {
 				t.Helper()
 				apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
-					Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root})
+					Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", PersonActor: "a-person"})
 				closed := storedIssue(t, pool, child)
 				if closed.Phase != phase.Done {
 					t.Fatalf("child phase after close = %s, want done", closed.Phase)
@@ -680,22 +681,8 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				assertStackedWait(t, pool, child, "", time.Time{})
 				noCheck("after a merge of a child already done and of its base")
 				return
-			case "kept_base_merged_too_early":
-				got := mergeChild().Reason
-				for _, want := range []string{"will not reach the default branch `main` through the recorded merge of `" + base + "`",
-					"production check waits for a later merge of `" + base + "`", endChildWords} {
-					if !strings.Contains(got, want) {
-						t.Fatalf("merge notice = %q, want it to contain %q", got, want)
-					}
-				}
-			case "base_merged_in_the_same_second", "base_merge_with_no_time":
-				got := mergeChild().Reason
-				for _, want := range []string{"Legion cannot tell whether its recorded merge came before or after this merge",
-					"production check waits for a later merge of `" + base + "`", endChildWords} {
-					if !strings.Contains(got, want) {
-						t.Errorf("merge notice = %q, want it to contain %q", got, want)
-					}
-				}
+			case "kept_base_merged_too_early", "base_merged_in_the_same_second", "base_merge_with_no_time":
+				mergeChild()
 			case unnamedCarrierFirst:
 				seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 41, Branch: base, Base: "main", HeadSHA: "head",
 					State: record.PullRequestMerged, MergeSHA: "merge-41", MergedAt: childAt.Add(-time.Minute)})
@@ -875,61 +862,24 @@ func mergedIntoTheRootsBranch(t *testing.T) (*pgxpool.Pool, func(id string, fact
 	return pool, apply
 }
 
-// A stacked child that its architect ended with done, which a person later sets to todo, is not
-// read as merged in its new run. Its merge into another issue's branch wrote no merge snapshot
-// (merged), and the clear its re-entry makes saved none of that merge (record's clearPullRequests):
-// it kept only the clock. So its merge history shows another row and no merge, and a next change
-// of it, were the request for new work to open one, starts at no branch (nextChangeStartAt) and
-// its branch row starts from no merge (record.IssueBranchOf), never from the other issue's branch.
+// A stacked child's merge into another issue's branch is its merge (ownMergeTakes): it writes the
+// child's merge snapshot (merged), so after a person closes the child, its merge history answers
+// that merge (record.MergeHistoryAnswered, the snapshot's #43 at merge-43), and a later todo on it
+// reads merged work, not a run that merged nothing.
 //
-// That history is PARTIAL, no positive evidence of a merge, so a todo on the closed child waits for
-// its merge read unless a person confirmed that its work never merged (RouteRequest). The fixture
-// gives that confirmation before the todo (record.Store.ConfirmNeverMerged), as a person's backlog
-// of the closed child does, so this test proves the never-merged rerun path (ReenterChild).
-func TestAStackedChildRunAgainIsNotReadAsMerged(t *testing.T) {
+// The fault it catches is a child's stacked merge that writes no snapshot, under which the closed
+// child's history is PARTIAL and a todo on it would rerun work that merged.
+func TestAStackedChildsMergeIsItsMergeInItsHistory(t *testing.T) {
 	t.Parallel()
 	const root, child = "ACME-0", "ACME-1"
 	pool, apply := mergedIntoTheRootsBranch(t)
 	if result := apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed",
-		Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root}); result.Refusal != nil {
-		t.Fatalf("the architect's done was refused: %+v", result.Refusal)
+		Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", PersonActor: "a-person"}); result.Refusal != nil {
+		t.Fatalf("the person's done was refused: %+v", result.Refusal)
 	}
 	closed := storedIssue(t, pool, child)
-	if closed.Phase != phase.Done {
-		t.Fatalf("%s phase after its architect's done = %s, want done", child, closed.Phase)
-	}
-	// The admission stub does not record the Dispatch observation.
-	closed.Status, closed.DispatchStatus, closed.LastDispatchSeq = record.DoneStatus, record.DoneStatus, 2
-	seedIssue(t, pool, closed)
-	// The root's tree runs, so the person's todo takes the child into a new run of it (ReenterChild).
-	approved := 1
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		if err := record.NewStore().PutSlot(t.Context(), tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)}); err != nil {
-			return err
-		}
-		project, err := claim.ProjectToken("ACME")
-		if err != nil {
-			return err
-		}
-		_, err = record.NewStore().OpenTreeLifecycle(t.Context(), tx, project, root, treelifecycle.AuthorityWorkflow)
-		return err
-	})
-	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-0", LatestVersion: 1, ApprovedVersion: &approved})
-	// A person's confirmation that the child's work never merged lets the todo below take today's
-	// rerun rather than wait for its merge read.
-	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().ConfirmNeverMerged(t.Context(), tx, child) })
-
-	if result := apply("person-todo", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
-		Title: "child", Parent: root, Rank: "B"}); result.Refusal != nil {
-		t.Fatalf("the person's todo was refused: %+v", result.Refusal)
-	}
-	rerun := storedIssue(t, pool, child)
-	if rerun.Generation != closed.Generation+1 || rerun.Phase != phase.Admitted {
-		t.Fatalf("%s after the person's todo = generation %d in %s, want generation %d in admitted", child, rerun.Generation, rerun.Phase,
-			closed.Generation+1)
-	}
-	if rerun.Merge.Merged() {
-		t.Errorf("%s's merge snapshot in its new run = %+v, want none: its only merge went into another issue's branch", child, rerun.Merge)
+	if closed.Phase != phase.Done || closed.Merge.Number != 43 || closed.Merge.SHA != "merge-43" {
+		t.Fatalf("%s after the person's done = %s with merge %+v, want done on #43 at merge-43", child, closed.Phase, closed.Merge)
 	}
 	var history record.MergeHistoryRow
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -937,21 +887,8 @@ func TestAStackedChildRunAgainIsNotReadAsMerged(t *testing.T) {
 		history, err = record.NewStore().MergeHistoryOf(t.Context(), tx, child)
 		return err
 	})
-	if history.Class != record.MergeHistoryPartial || history.Evidence.Merge.Merged() {
-		t.Errorf("%s's merge history = %s with known merge %+v, want PARTIAL with none: the clock of #43 and no merge", child, history.Class,
-			history.Evidence.Merge)
-	}
-	if _, err := pool.Exec(t.Context(), `update issues set next_change = generation, next_changes = 1 where key = $1`, child); err != nil {
-		t.Fatalf("open %s's next change: %v", child, err)
-	}
-	change := storedIssue(t, pool, child)
-	// A run that merged nothing in the issue's own repository has nothing to move the working copy
-	// past, so its next change's starts carry no start at the branch and wait for no head.
-	if at := nextChangeStartAt(change); at != nil {
-		t.Errorf("the start of %s's next change = %+v, want no start at the branch: its run merged nothing in its own repository", child, at)
-	}
-	if from := record.IssueBranchOf(change).From; from != nil {
-		t.Errorf("the branch row of %s's next change starts from %+v, want no merge to start from", child, from)
+	if history.Class != record.MergeHistoryAnswered || history.Evidence.Merge.Number != 43 || history.Evidence.Merge.SHA != "merge-43" {
+		t.Errorf("%s's merge history = %s with known merge %+v, want ANSWERED with #43 at merge-43", child, history.Class, history.Evidence.Merge)
 	}
 }
 
@@ -991,8 +928,7 @@ func TestCloseRootReadsAStackedMergeAsNoMerge(t *testing.T) {
 }
 
 // A pull request opened from the branch of a child whose last pull request merged into another
-// issue's branch is recorded: that merge is no merge of the child, so the child waits to close on
-// none (pullRequestOpened), and the new pull request's merge is the child's.
+// issue's branch is recorded, and it is the child's pull request from then on (pullRequestOpened).
 func TestAPullRequestOpenedAfterAStackedMergeIsRecorded(t *testing.T) {
 	t.Parallel()
 	const child = "ACME-1"
@@ -1006,14 +942,12 @@ func TestAPullRequestOpenedAfterAStackedMergeIsRecorded(t *testing.T) {
 
 // A rerun child whose earlier run merged into main keeps that merge on its row (record.Issue.Merge)
 // and the earlier run's check open on it, and its new run's pull request merges into another
-// issue's branch (record.PullRequest.MergedIntoIssueBase), which writes no snapshot and moves the
-// child nowhere. That pull request is no merge of the child, so the close of the run that left
-// never reads it as the merge snapshot (mergeOf), which names the earlier run's merge and so the
-// earlier check: it reads the stacked merge's own check path (checkPathsAtClose). Where the base
-// has not merged yet, the earlier check closes as not run because the new run's merge opens no
-// check now, and not as a run that left with no merge. Where the base merged into main before the
-// close, the earlier check stays open for the carrier's check to replace, which closes it as not
-// run naming the carrier's merge commit, then opens on the carrier.
+// issue's branch (record.PullRequest.MergedIntoIssueBase). That merge is the new run's own
+// (ownMergeTakes): it writes the snapshot of merge-43 and stands the child in verifying, where no
+// check opens until a read proves its carrier. The earlier run's check, on merge-41, closes once as
+// not run, and never as the check of a run that left with no merge. A person then closes the child:
+// where the base has not merged, no check opens; where the base merged into main before the close,
+// the close opens the check on that carrier by the recorded merges' path (checkPathsAtClose).
 func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, base = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0"
@@ -1066,47 +1000,38 @@ func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 			seedAt(t, pool, issue, phase.Merging)
 			seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 42, Branch: base, Base: "main", HeadSHA: "head-42", State: record.PullRequestOpen})
 			seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: base, HeadSHA: "head", State: record.PullRequestOpen})
+			mark := logged.Len()
 			apply("child-merged", intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: base, MergedAt: childAt})
 			if got := recordedPR(t, pool, child); got.State != record.PullRequestMerged || !got.MergedIntoIssueBase {
 				t.Fatalf("%s's pull request after its merge into %s = %+v, want merged into another issue's branch", child, base, got)
 			}
-			if got := storedIssue(t, pool, child).Merge; got.SHA != "merge-41" {
-				t.Fatalf("%s's merge snapshot after its new run's merge into %s = %+v, want the earlier run's merge-41", child, base, got)
+			if got := storedIssue(t, pool, child); got.Phase != phase.Verifying || got.Merge.SHA != "merge-43" {
+				t.Fatalf("%s after its new run's merge into %s = %s with merge %+v, want verifying on merge-43", child, base, got.Phase, got.Merge)
 			}
 			if tc.carrierMerged {
 				apply("base-merged", intake.PullRequestMerged{Repo: repo, Number: 42, HeadSHA: "head-42", MergeSHA: "merge-42", Base: "main",
 					MergedAt: childAt.Add(2 * time.Minute)})
 			}
-			mark := logged.Len()
 			apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
-				Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root})
+				Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", PersonActor: "a-person"})
 			if got := storedIssue(t, pool, child).Phase; got != phase.Done {
 				t.Fatalf("%s phase after its close = %s, want done", child, got)
 			}
 
 			journal := logged.String()[mark:]
 			if strings.Contains(journal, "production check of a run that left with no merge closes as not run") {
-				t.Fatalf("the journal of the close =\n%s\nwant no close of the earlier check as a run that left with no merge: "+
-					"the new run's merge into %s was read as the earlier run's merge", journal, base)
+				t.Fatalf("the journal from the new run's merge =\n%s\nwant no close of the earlier check as a run that left with no merge", journal)
 			}
 			closes := checkCloseLines(journal, child)
 			if len(closes) != 1 || !strings.Contains(closes[0], "mergeCommit=merge-41") || !strings.Contains(closes[0], "outcome=not_run") {
-				t.Fatalf("the journal of the close =\n%s\nwant one close of the earlier check on merge-41 as not run", journal)
+				t.Fatalf("the journal from the new run's merge =\n%s\nwant one close of the earlier check on merge-41 as not run", journal)
 			}
 			check := productionCheck(t, pool, child)
 			if !tc.carrierMerged {
-				if !strings.Contains(journal, `msg="workflow: production check closes as not run because the new run's merge opens no check now" issue=`+child) ||
-					strings.Contains(closes[0], "replacedBy=") {
-					t.Fatalf("the journal of the close =\n%s\nwant the earlier check closed because the new run's merge opens no check now, "+
-						"naming no merge that replaced it", journal)
-				}
 				if check == nil || check.Open() || check.Outcome != record.CheckNotRun || check.MergeSHA != "merge-41" {
 					t.Fatalf("production check after the close = %+v, want the earlier check on merge-41 closed as not run", check)
 				}
 				return
-			}
-			if !strings.Contains(closes[0], "replacedBy=merge-42") {
-				t.Fatalf("the earlier check's close = %q, want it replaced by the carrier's merge-42", closes[0])
 			}
 			if check == nil || !check.Open() || check.Number != 42 || check.MergeSHA != "merge-42" {
 				t.Fatalf("production check after the close = %+v, want open on the carrier #42 at merge-42", check)

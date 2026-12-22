@@ -1624,10 +1624,13 @@ func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stack
 	if takes && issue.Phase != phase.Done {
 		reason := fmt.Sprintf("Pull request #%d merged into `%s`. It is the merge of %s: it ends its task, and the close of %s waits for a merge into the default branch `%s` that contains its merge commit %s, and for its checks.",
 			pr.Number, pr.Base, issue.Key, issue.Key, issue.DefaultBranch, pr.MergeSHA)
-		if join {
+		switch {
+		case join:
 			reason += stackedJoinClause(issue.DefaultBranch, pr)
-		}
-		if checksProduction {
+			if checksProduction {
+				reason += strandedCheckWords
+			}
+		case checksProduction:
 			reason += " Its production check opens on that merge."
 		}
 		return reason + fmt.Sprintf(" Write no status on %s: its checks close it, or a person does.", issue.Key)

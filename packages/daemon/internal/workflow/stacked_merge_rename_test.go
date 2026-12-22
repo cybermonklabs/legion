@@ -80,18 +80,20 @@ func stackedBaseAcrossRepositoryRename(t *testing.T, name string) {
 	assertRecorded("before the child's merge", record.PullRequestOpen)
 
 	apply("child-merged", childMerge)
-	if got := storedIssue(t, pool, child); got.Phase != phase.Merging || got.Status != "retro" {
-		t.Fatalf("%s phase/status after its merge into %s = %s/%s, want merging/retro", child, shared, got.Phase, got.Status)
+	if got := storedIssue(t, pool, child); got.Phase != phase.Verifying || got.Status != "testing" {
+		t.Fatalf("%s phase/status after its merge into %s = %s/%s, want verifying/testing: the merge is the child's", child, shared, got.Phase, got.Status)
 	}
-	if got := storedIssue(t, pool, child).Merge; got.Merged() {
-		t.Fatalf("%s merge snapshot after its merge into %s = %+v, want none", child, shared, got)
+	if got := storedIssue(t, pool, child).Merge; got.Number != childMerge.Number || got.SHA != childMerge.MergeSHA {
+		t.Fatalf("%s merge snapshot after its merge into %s = %+v, want #%d at %s", child, shared, got, childMerge.Number, childMerge.MergeSHA)
 	}
 	if got := recordedPR(t, pool, child); got.State != record.PullRequestMerged || got.Base != shared || !got.MergedIntoIssueBase {
 		t.Fatalf("%s's pull request after its merge = %+v, want merged into %s, another issue's branch", child, got, shared)
 	}
 	assertStackedMergeNotice(t, pool, issue)
-	if writes := statusWrites(t, pool, child); len(writes) != 0 {
-		t.Fatalf("Dispatch status writes for %s = %+v, want none", child, writes)
+	for _, write := range statusWrites(t, pool, child) {
+		if write.Status == record.DoneStatus {
+			t.Fatalf("Dispatch status writes for %s = %+v, want no done", child, statusWrites(t, pool, child))
+		}
 	}
 	if check := productionCheck(t, pool, child); check != nil {
 		t.Fatalf("production check after %s's merge = %+v, want none", child, check)
@@ -116,7 +118,7 @@ func stackedBaseAcrossRepositoryRename(t *testing.T, name string) {
 		t.Fatalf("production check before %s's close = %+v, want none", child, check)
 	}
 	apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: oldName, Seq: 2, Type: "issue.closed", Status: record.DoneStatus,
-		Title: issue.Title, Parent: root, Rank: issue.Rank, ActorSession: "session-" + root})
+		Title: issue.Title, Parent: root, Rank: issue.Rank, PersonActor: "a-person"})
 	if got := storedIssue(t, pool, child).Phase; got != phase.Done {
 		t.Fatalf("%s phase after its close = %s, want done", child, got)
 	}
