@@ -491,15 +491,22 @@ func (r *goalLive) checkStage(tasks []goalLiveTask, clean bool, pull int) {
 		if current != "verifying" || hasSlot {
 			return fmt.Errorf("%s is %q, has slot = %t; want verifying without one", r.key, current, hasSlot)
 		}
-		told, err := r.records.TreeTold(ctx, tx, r.key)
+		news, err := record.TreeNewsFacts(ctx, r.records, tx, nil, r.key)
 		if err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(told, func(row record.DesignTold) bool {
-			return row.Issue == r.key && row.Audience == record.AudienceArchitect &&
-				row.Versions[record.DesignStepSpec] == 1 && !row.OpeningOwed
+		var credit record.DesignStep
+		for key, approval := range news.Approvals {
+			if approval.Issue == r.key && approval.Artifact == r.spec && approval.Step == record.DesignStepSpec && approval.Version == 1 {
+				credit = key
+				break
+			}
+		}
+		if credit == "" || !slices.ContainsFunc(news.Told, func(row record.DesignTold) bool {
+			version, known := row.Took(credit)
+			return row.Issue == r.key && row.Audience == record.AudienceArchitect && known && version == 1 && !row.OpeningOwed
 		}) {
-			return fmt.Errorf("the staged architect of %s has no baseline of spec v1 without an owed opening", r.key)
+			return fmt.Errorf("the staged architect of %s has no baseline of spec v1 without an owed opening (approval credit %q; known rows %+v)", r.key, credit, news.Told)
 		}
 		for _, p := range []struct {
 			key, id        string
