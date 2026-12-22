@@ -241,8 +241,8 @@ func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 			switch status {
 			case "FAILED", "FLAKY", "TIMEOUT":
 				file.Targets = append(file.Targets, FailedTarget{Label: label, Status: status, Exit: testSignals[label]})
-				delete(testSignals, label)
 			}
+			delete(testSignals, label)
 		}
 		// A signal can stop a test before Bazel writes its summary.
 		for label, exit := range testSignals {

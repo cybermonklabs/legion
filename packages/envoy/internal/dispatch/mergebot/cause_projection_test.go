@@ -127,6 +127,22 @@ func TestFailedTargetsFromBEPBuildFailure(t *testing.T) {
 	}
 }
 
+func TestFailedTargetsFromBEPDoesNotKeepASignalForAPassedTest(t *testing.T) {
+	t.Parallel()
+	const attempts = `{"id":{"testResult":{"label":"//:retried_test","attempt":1}},"testResult":{"status":"FAILED","executionInfo":{"exitCode":137}}}
+{"id":{"testResult":{"label":"//:retried_test","attempt":2}},"testResult":{"status":"PASSED","executionInfo":{"exitCode":0}}}
+{"id":{"testSummary":{"label":"//:retried_test"}},"testSummary":{"overallStatus":"PASSED"}}
+{"id":{"testSummary":{"label":"//:other_failed_test"}},"testSummary":{"overallStatus":"FAILED"}}
+{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}
+`
+	testStart := strings.Replace(bazelBuildFailureStart, `"build"`, `"test"`, 1)
+	file, err := FailedTargetsFromBEP(strings.NewReader(testStart + attempts))
+	want := []FailedTarget{{Label: "//:other_failed_test", Status: "FAILED"}}
+	if err != nil || file == nil || !reflect.DeepEqual(file.Targets, want) {
+		t.Fatalf("failed-target file = %+v, error = %v; want only %+v, without the passed test or its signal", file, err, want)
+	}
+}
+
 func TestBazelBuildFailureDetailsPreserveUnknownCauses(t *testing.T) {
 	t.Parallel()
 	const killed = `{"id":{"targetCompleted":{"label":"//:uses_bad","configuration":{"id":"other"}}},"completed":{"failureDetail":{"message":"compiler killed","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":137}}}}
