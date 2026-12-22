@@ -41,6 +41,7 @@ func TestComposedWorkflowsLive(t *testing.T) {
 		"readers":            composedReaders,
 		"unplanned-takeover": composedUnplannedTakeover,
 		"handover":           composedHandover,
+		"subset":             composedSubset,
 	}
 	seen := map[string]bool{}
 	for _, name := range strings.Split(cases, ",") {

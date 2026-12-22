@@ -1,0 +1,26 @@
+diff --git a/packages/daemon/internal/api/handoff.go b/packages/daemon/internal/api/handoff.go
+--- a/packages/daemon/internal/api/handoff.go
++++ b/packages/daemon/internal/api/handoff.go
+@@ -284,7 +284,22 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
+ 	if err != nil {
+ 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
+ 		return
+ 	}
++	if req.CheckOpenedAt == nil && position.ran && position.completion == position.phase && position.at.Kind == record.PlaceStep &&
++		position.run.Ref.Place().TaskPlace() != position.at {
++		if step, found := record.StepOfPlace(position.steps, position.at); found {
++			role := claim.Role(step.Role)
++			worker, err := position.stepWorker(s.project, role)
++			if err == nil && worker != "" && worker != grant.Claim {
++				grant.Claim, grant.Role = worker, role
++				position, err = s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim, nil, &c, false)
++				if err != nil {
++					s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
++					return
++				}
++			}
++		}
++	}
+ 	issue := position.issue
+ 	at = completedAtOf(position)
+ 	if issue == nil {

@@ -9,6 +9,7 @@ Run this proof in CI or a build Job, not in an issue pod:
 bash scripts/e2e/composed-workflows.sh --cases readers --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --cases unplanned-takeover --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --cases handover --evidence-dir DIR
+bash scripts/e2e/composed-workflows.sh --cases subset --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --control remove-issue --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --control drop-client-issue --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh \
@@ -30,7 +31,7 @@ Repository operations use `githubtest.GitRepository` and real Git.
 The public-admission fixture boots the full daemon without seeded issue, claim or progress rows.
 
 The stable case names are `readers,index,identity,needs,unplanned-takeover,handover,subset,upgrade,views,child-wait-defaults,disposition`.
-`readers`, `unplanned-takeover` and `handover` are available.
+`readers`, `unplanned-takeover`, `handover` and `subset` are available.
 A requested unknown, unavailable, duplicate, skipped, unmatched or incomplete case fails rather than reporting a partial pass.
 Each available case is one `TestComposedWorkflowsLive` subtest.
 When the command selects several cases, each gets its own broker and evidence subdirectory.
@@ -96,6 +97,37 @@ The daemon keeps a temporary management row while the live workflow has open ste
 `handover-complete.json` names the rows and records their operation, generation, receipt and step IDs.
 `producer-manifest.json` records the handover harness hash.
 
+## Claiming a ready subset
+
+`subset` uses real Dispatch and the daemon on the upgraded stores.
+A person moves a running root under the claiming tree in Dispatch.
+The source keeps its own architect, plan and work.
+
+- Two source tasks share an implementer.
+  The claim holds one task's Dispatch write while the implementer finishes the other task's first step.
+  A new source plan version makes the source scheduler reconsider the waiting task while the claim is pending.
+  The original scheduler cannot start it.
+
+- Dispatch commits the reservation before the daemon receives its answer.
+  The restarted daemon replays the write and settles one receipt.
+  The claimed task runs once on the claim's agents, using its original block, branch and generation.
+  A repeat of the operation creates no new run.
+
+- The claiming architect cannot select the source's next plan version.
+  The source architect can select it while other source work continues.
+  An earlier worker's completion cannot advance the claimed task's current step.
+  The implementation author cannot record a pass.
+  Dispatch shows the actual worker sessions and their head, and the independent checker's attestation.
+  The source remains open after the claimed task passes.
+
+- The claiming tree's approval cannot start an unapproved source task.
+  That task starts on the claim's agent after its own approval.
+  A claim outside the composition does not reserve or start work.
+
+`subset-complete.json` records the operations, original task identities, executor claims, step runs, heads and verdicts.
+Its dependent-result row is not exercised because it requires qualified cross-issue needs.
+`producer-manifest.json` records the subset harness hash.
+
 ## Reader and writer capture
 
 
@@ -147,6 +179,7 @@ Commit source and patch changes before measuring a control: it does not copy wor
 `remove-issue` and `drop-client-issue` require the named reader assertion to fail.
 `exclusive-ownership`, `plan-before-start`, `silent-holder` and `live-manager` select the takeover case and require its named [assertion](control-patches.md#take-in-assertions) to fail.
 `fresh-adoption`, `management-fence`, `skip-acknowledgement` and `forget-skipped` select `handover` and require their named [assertions](control-patches.md#handover-assertions) to fail.
+`issue-wide`, `both-schedulers`, `stale-completion`, `parent-approval` and `access-bypass` select `subset` and require their named [assertions](control-patches.md#subset-assertions) to fail.
 Neither a build failure nor a fixture failure satisfies a control.
 The control installs the copy's dependencies with `bun install --frozen-lockfile`.
 A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).

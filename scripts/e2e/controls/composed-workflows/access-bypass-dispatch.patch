@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/api/issue_take_in_subset.go b/packages/envoy/internal/dispatch/api/issue_take_in_subset.go
+--- a/packages/envoy/internal/dispatch/api/issue_take_in_subset.go
++++ b/packages/envoy/internal/dispatch/api/issue_take_in_subset.go
+@@ -222,8 +222,5 @@ func checkSubsetClaim(ctx context.Context, q queryer, key string, source subsetCla
+ 	if err := q.QueryRow(ctx, subsetCompositionSQL, key, tree, source.project).Scan(&sameComposition); err != nil {
+ 		return fmt.Errorf("compare the compositions of %s and %s: %w", key, tree, err)
+ 	}
+-	if !sameComposition {
+-		return errorf(apicode.TakeInNotPermitted, "%s is outside the composition of Legion tree %s", key, tree)
+-	}
+ 	return nil
+ }

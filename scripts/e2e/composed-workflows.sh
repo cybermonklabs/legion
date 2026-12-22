@@ -14,7 +14,7 @@ forms=
 control=
 evidence=${COMPOSED_WORKFLOWS_EVIDENCE_DIR:-}
 usage() {
-  echo "usage: $0 [--cases readers,unplanned-takeover,handover] [--control NAME] [--evidence-dir DIR]" >&2
+  echo "usage: $0 [--cases readers,unplanned-takeover,handover,subset] [--control NAME] [--evidence-dir DIR]" >&2
   echo "       $0 --capture-writer HASH --forms ordinary-child,held-parent --evidence-dir DIR" >&2
   exit 2
 }
@@ -48,8 +48,8 @@ else
   IFS=, read -r -a selected_cases <<<"$cases"
   for item in "${selected_cases[@]}"; do
     case "$item" in
-      readers|unplanned-takeover|handover) ;;
-      index|identity|needs|subset|upgrade|views|child-wait-defaults|disposition)
+      readers|unplanned-takeover|handover|subset) ;;
+      index|identity|needs|upgrade|views|child-wait-defaults|disposition)
         refuse_input "case $item is not available" ;;
       *) refuse_input "unknown case $item" ;;
     esac
@@ -109,6 +109,23 @@ if [[ -n "$control" ]]; then
     forget-skipped)
       control_case=handover; assertion="handover fresh architect: the taken issue's next architect start resumed the old session"
       sources=(packages/daemon/internal/workflow/take_over.go) ;;
+    issue-wide)
+      control_case=subset; assertion='subset scope: the source manager or its other worker lost control'
+      sources=(packages/daemon/internal/workflow/task_claim.go) ;;
+    both-schedulers)
+      control_case=subset; assertion='subset single execution: b ran on more than one agent or twice'
+      patch_names+=(both-schedulers-delivery)
+      sources=(packages/daemon/internal/core/workflow/acquire.go packages/daemon/internal/record/task_claims.go) ;;
+    stale-completion)
+      control_case=subset; assertion='subset completion: a completion without the current task claim was accepted'
+      sources=(packages/daemon/internal/api/handoff.go) ;;
+    parent-approval)
+      control_case=subset; assertion="subset approval: a pending-approval source task started on the parent's approval"
+      sources=(packages/daemon/internal/record/store_design_gates.go) ;;
+    access-bypass)
+      control_case=subset; assertion='subset access: an unauthorized contributor started the task'
+      patch_names+=(access-bypass-dispatch)
+      sources=(packages/daemon/internal/core/workflow/acquire.go packages/envoy/internal/dispatch/api/issue_take_in_subset.go) ;;
     *) refuse_input "unknown control $control" ;;
   esac
   [[ -z "$cases_given" || "$cases" == "$control_case" ]] ||
@@ -167,8 +184,9 @@ if [[ "$declared_cases" == *,readers,* ]]; then
 fi
 takeover_sha=
 handover_sha=
+subset_sha=
 previous_migrator_sha=
-if [[ "$declared_cases" == *,unplanned-takeover,* || "$declared_cases" == *,handover,* ]]; then
+if [[ "$declared_cases" == *,unplanned-takeover,* || "$declared_cases" == *,handover,* || "$declared_cases" == *,subset,* ]]; then
   migrator=packages/daemon/cmd/composed-previous-migrator
   mkdir "$scratch/previous/$migrator"
   cat >"$scratch/previous/$migrator/main.go" <<'GO'
@@ -208,6 +226,9 @@ fi
 if [[ "$declared_cases" == *,handover,* ]]; then
   handover_sha=$(sha256sum "$root/packages/daemon/internal/daemon/composed_workflows_handover_test.go" | awk '{print $1}')
 fi
+if [[ "$declared_cases" == *,subset,* ]]; then
+  subset_sha=$(sha256sum "$root/packages/daemon/internal/daemon/composed_workflows_subset_test.go" | awk '{print $1}')
+fi
 harness_revision=${LEGION_E2E_COMPOSED_HARNESS_REVISION:-}
 if [[ -z "$harness_revision" ]]; then harness_revision=$(git -C "$root" rev-parse HEAD); fi
 harness_file=packages/daemon/internal/daemon/composed_workflows_capture_test.go
@@ -216,7 +237,7 @@ jq -n --arg producer "$pinned" --arg harness "$harness_revision" \
   --arg harness_file "$harness_file" --arg harness_sha "$harness_sha" \
   --arg reader_overlay "$reader_overlay" --arg reader_overlay_sha "$reader_overlay_sha" \
   --arg takeover_sha "$takeover_sha" --arg previous_migrator_sha "$previous_migrator_sha" \
-  --arg handover_sha "$handover_sha" \
+  --arg handover_sha "$handover_sha" --arg subset_sha "$subset_sha" \
   --arg cases "$cases" --arg forms "$forms" --arg writer "$writer" \
   '{production_source:(if $writer == "" then $harness else $producer end), previous_source:$producer,
     harness_revision:$harness, harness_file:$harness_file, harness_file_sha256:$harness_sha,
@@ -232,6 +253,7 @@ jq -n --arg producer "$pinned" --arg harness "$harness_revision" \
       previous_daemon_store:"store.Migrate of previous_source packages/daemon/internal/store"
     } end),
     handover_harness_sha256:(if $handover_sha == "" then null else $handover_sha end),
+    subset_harness_sha256:(if $subset_sha == "" then null else $subset_sha end),
     cases:(if $writer == "" then $cases else "" end), forms:$forms, capture_writer:$writer,
     command:(if $writer == "" then "bash scripts/e2e/composed-workflows.sh --cases " + $cases + " --evidence-dir DIR"
       else "bash scripts/e2e/composed-workflows.sh --capture-writer " + $writer + " --forms " + $forms + " --evidence-dir DIR" end),

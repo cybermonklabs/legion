@@ -1,0 +1,19 @@
+diff --git a/packages/daemon/internal/record/task_claims.go b/packages/daemon/internal/record/task_claims.go
+--- a/packages/daemon/internal/record/task_claims.go
++++ b/packages/daemon/internal/record/task_claims.go
+@@ -136,12 +136,12 @@ const taskClaimAllowsStartSQL = `not exists (
+ 	select 1 from plan_tasks t
+ 	join task_claims c on c.issue = t.issue and c.generation = t.generation and t.block_id = any(c.block_ids)
+ 	left join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = r.place
+-	where t.issue = r.issue and t.generation = r.generation and t.task = r.task and c.state in ('pending', 'taken')
+-	and (c.state = 'pending' or (r.kind = 'step' and coalesce(s.agent_key, '') <> 'owner' and (
++	where t.issue = r.issue and t.generation = r.generation and t.task = r.task and c.state = 'taken'
++	and r.kind = 'step' and coalesce(s.agent_key, '') <> 'owner' and (
+ 		not starts_with(coalesce(s.agent_key, ''), '` + claimAgentPrefix + `' || c.operation::text || '/')
+ 		or coalesce(s.agent, '') = ''
+ 		or r.claim <> 'legion-' || lower(split_part(r.issue, '-', 1)) || '-' || lower(r.issue) || '-' || s.agent
+-	))))`
++	))`
+ 
+ // The slash is outside the plan key grammar, but survives the SessionAgent key: encoding.
+ func ClaimAgentKey(operation, block string, step PlanStep) string {

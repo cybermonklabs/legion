@@ -1,0 +1,36 @@
+diff --git a/packages/daemon/internal/record/store_design_gates.go b/packages/daemon/internal/record/store_design_gates.go
+--- a/packages/daemon/internal/record/store_design_gates.go
++++ b/packages/daemon/internal/record/store_design_gates.go
+@@ -84,6 +84,10 @@ func scanGate(row scanner) (DesignGate, error) {
+ 	return basisAsWritten(gate), nil
+ }
+ 
++const subsetGateOwnerSQL = `coalesce((select tree from task_claims
++	where issue = %s and state = 'taken' and cardinality(block_ids) <> 0
++	order by operation limit 1), %s)`
++
+ // GatesOf is every gate issue holds, by step. An issue with no gate gives an empty map.
+ //
+ // A row of a step that is not one of DesignSteps is left out here, and in Gates and
+@@ -92,7 +96,8 @@ func scanGate(row scanner) (DesignGate, error) {
+ // again or publishes it to Dispatch (GateDocuments). Nothing of this release deletes such a row
+ // either, but for the clear of a re-admitted tree's whole generation (clearGates).
+ func (s *Postgres) GatesOf(ctx context.Context, tx pgx.Tx, issue string) (map[DesignStep]DesignGate, error) {
+-	rows, err := tx.Query(ctx, `select `+gateColumns+` from design_gates where issue = $1 order by step`, issue)
++	rows, err := tx.Query(ctx, `select `+gateColumns+` from design_gates where issue = `+
++		fmt.Sprintf(subsetGateOwnerSQL, "$1", "$1")+` order by step`, issue)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("read design gates for %s: %w", issue, err)
+ 	}
+@@ -122,7 +127,10 @@ func (s *Postgres) Gates(ctx context.Context, tx pgx.Tx, issues []string) (map[strin
+ 	if len(issues) == 0 {
+ 		return gates, nil
+ 	}
+-	rows, err := tx.Query(ctx, `select `+gateColumns+` from design_gates where issue = any($1) order by issue, step`, issues)
++	columns := strings.Replace(gateColumns, "issue,", "requested.key,", 1)
++	rows, err := tx.Query(ctx, `select `+columns+` from unnest($1::text[]) as requested(key)
++		join design_gates on issue = `+fmt.Sprintf(subsetGateOwnerSQL, "requested.key", "requested.key")+`
++		order by requested.key, step`, issues)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("read the design gates of %d issues: %w", len(issues), err)
+ 	}

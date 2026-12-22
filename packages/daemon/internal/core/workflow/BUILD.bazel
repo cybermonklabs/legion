@@ -102,6 +102,20 @@ go_test(
 )
 
 go_control_test(
+    name = "control_composed_workflows_access_bypass",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":workflow",
+    patch = "//scripts:e2e/controls/composed-workflows/access-bypass.patch",
+)
+
+go_control_test(
+    name = "control_composed_workflows_both_schedulers",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":workflow",
+    patch = "//scripts:e2e/controls/composed-workflows/both-schedulers.patch",
+)
+
+go_control_test(
     name = "control_composed_workflows_live_manager",
     driver = "//scripts:e2e/composed-workflows.sh",
     library = ":workflow",

@@ -41,10 +41,12 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 | | `unknown-off` | `//packages/envoy/cmd/dispatch:control_issue_create_receiver_unknown_off` |
 | [`composed-workflows.sh`](composed-workflows.md) | `drop-client-issue` | `//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue` |
 | | `remove-issue` | `//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue` |
-| | `exclusive-ownership`, `plan-before-start`, `management-fence` (ownership read) | `//packages/daemon/internal/record:control_composed_workflows_*` |
-| | `silent-holder`, `live-manager`, `skip-acknowledgement` | `//packages/daemon/internal/core/workflow:control_composed_workflows_*` |
+| | `stale-completion` | `//packages/daemon/internal/api:control_composed_workflows_stale_completion` |
+| | `exclusive-ownership`, `plan-before-start`, `management-fence` (ownership read), `parent-approval`, `both-schedulers` (delivery) | `//packages/daemon/internal/record:control_composed_workflows_*` |
+| | `silent-holder`, `live-manager`, `skip-acknowledgement`, `both-schedulers`, `access-bypass` (daemon) | `//packages/daemon/internal/core/workflow:control_composed_workflows_*` |
 | | `fresh-adoption` | `//packages/daemon/internal/admit:control_composed_workflows_fresh_adoption` |
-| | `forget-skipped`, `management-fence` (claim end) | `//packages/daemon/internal/workflow:control_composed_workflows_*` |
+| | `forget-skipped`, `management-fence` (claim end), `issue-wide` | `//packages/daemon/internal/workflow:control_composed_workflows_*` |
+| | `access-bypass` (Dispatch) | `//packages/envoy/internal/dispatch/api:control_composed_workflows_access_bypass_dispatch` |
 | [`live-conversation.ts`](live-conversation.md) | `send-order-case1`, `send-order-case3` | `//scripts:control_live_conversation_send_order_*` |
 
 Two patches under those directories have no control test, each for the reason `excluded` gives: `hook-prompt-two-builds-legacy.patch` applies only to the archived base tree, and `daemon-go-job-planted.patch` only adds two test files, so only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files.
@@ -75,3 +77,17 @@ The driver applies both `management-fence` patches in the same run.
 | `management-fence` | Read the environment tree as the managing tree and keep the old architect's claim alive. | `handover management fence: the old manager's late register_plan was not refused` |
 | `skip-acknowledgement` | Treat the live architect as having acknowledged without checking its terms. | `handover acknowledgement: a live manager without acknowledgement did not prevent reservation` |
 | `forget-skipped` | Suspend the old architect without forgetting its session. Let the environment join and the next architect start proceed without a cleared session. | `handover fresh architect: the taken issue's next architect start resumed the old session` |
+
+## Subset assertions
+
+Run each control with `bash scripts/e2e/composed-workflows.sh --control NAME --evidence-dir DIR`.
+The driver applies both `both-schedulers` patches because the source's scheduler and its delivery each check the pending claim.
+The driver applies both `access-bypass` patches in the same run because the daemon and Dispatch each check composition.
+
+| Control | Mutation | Assertion text that must appear |
+| --- | --- | --- |
+| `issue-wide` | Give the claiming tree management of the whole source when the claim settles. | `subset scope: the source manager or its other worker lost control` |
+| `both-schedulers` | Let the source scheduler start a task while another tree's claim is pending. | `subset single execution: b ran on more than one agent or twice` |
+| `stale-completion` | Treat a previous step's worker as the current executor when it reports completion. | `subset completion: a completion without the current task claim was accepted` |
+| `parent-approval` | Use the claiming tree's approval to start the claimed work. | `subset approval: a pending-approval source task started on the parent's approval` |
+| `access-bypass` | Allow a subset claim across independent compositions. | `subset access: an unauthorized contributor started the task` |

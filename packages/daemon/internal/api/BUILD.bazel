@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
@@ -213,6 +214,13 @@ go_library(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+go_control_test(
+    name = "control_composed_workflows_stale_completion",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/composed-workflows/stale-completion.patch",
 )
 
 # The census of the codes the plan routes answer (plan_route_codes_test.go): it type-checks this

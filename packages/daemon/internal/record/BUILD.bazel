@@ -162,6 +162,13 @@ go_library(
 )
 
 go_control_test(
+    name = "control_composed_workflows_both_schedulers_delivery",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":record",
+    patch = "//scripts:e2e/controls/composed-workflows/both-schedulers-delivery.patch",
+)
+
+go_control_test(
     name = "control_composed_workflows_exclusive_ownership",
     driver = "//scripts:e2e/composed-workflows.sh",
     library = ":record",

@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/core/workflow/acquire.go b/packages/daemon/internal/core/workflow/acquire.go
+--- a/packages/daemon/internal/core/workflow/acquire.go
++++ b/packages/daemon/internal/core/workflow/acquire.go
+@@ -192,8 +192,6 @@ func Claim(r ClaimRequest) ClaimDecision {
+ 		return ClaimDecision{Outcome: ClaimTaken}
+ 	case r.Pending != "":
+ 		return ClaimDecision{Outcome: ClaimPending, Holder: "the take-in of " + r.Issue + " into the tree of " + r.Pending}
+-	case len(r.TreeChain) == 0 || len(r.IssueChain) == 0 || r.TreeChain[len(r.TreeChain)-1] != r.IssueChain[len(r.IssueChain)-1]:
+-		return ClaimDecision{Outcome: ClaimOutside, Holder: r.Issue + " is outside the composition of the tree of " + r.Tree}
+ 	}
+ 	for _, t := range r.Tasks {
+ 		switch {

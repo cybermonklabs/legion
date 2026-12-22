@@ -1,0 +1,10 @@
+diff --git a/packages/daemon/internal/core/workflow/acquire.go b/packages/daemon/internal/core/workflow/acquire.go
+--- a/packages/daemon/internal/core/workflow/acquire.go
++++ b/packages/daemon/internal/core/workflow/acquire.go
+@@ -215,5 +215,5 @@ func Claim(r ClaimRequest) ClaimDecision {
+ // ClaimedMayStart says whether the source's own start of a ready task may run: a task a claim waits
+ // for Dispatch to reserve does not, so the source's start and the claim's start are never both made.
+ func ClaimedMayStart(pending bool) bool {
+-	return !pending
++	return true
+ }
