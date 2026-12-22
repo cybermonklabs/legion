@@ -60,7 +60,7 @@
 -- There is no down file. This directory keeps none, so the way back is the two transactions that end
 -- this header, its last paragraph (migrations.WayBack), run with every project's daemon on that
 -- database stopped, before the earlier image is pinned, in its place among the ways back of the
--- rollback ("The ways back a rollback runs" in docs/kubernetes.md). Block A runs once for each
+-- rollback ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md). Block A runs once for each
 -- project, with <PROJECT> its key, in any order. Block B runs once, after block A ran for every
 -- project, only in a rollback to a release that does not hold 20261201223437: a release that holds
 -- it reads every column and value that block B drops. No release that holds this migration and not

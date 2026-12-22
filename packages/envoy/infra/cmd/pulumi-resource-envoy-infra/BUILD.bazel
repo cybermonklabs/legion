@@ -17,3 +17,19 @@ go_binary(
     embed = [":pulumi-resource-envoy-infra_lib"],
     visibility = ["//visibility:public"],
 )
+
+# The plugin the live tests of //packages/envoy/infra/host:host_pulumilive_test run: that test's
+# data holds this binary, and pulumitest.Plugin finds it by its runfile path, so the test builds no
+# plugin with the host go. It is stamped version 0.0.1, as pulumitest's own build of the plugin
+# outside Bazel is, and serves provider.go's default download URL. Its file is named
+# pulumi-resource-envoy-infra, the name Pulumi looks for in a plugin directory, in a directory
+# that holds nothing else.
+# keep
+go_binary(
+    name = "pulumi-resource-envoy-infra-live",
+    testonly = True,
+    out = "live/pulumi-resource-envoy-infra",
+    embed = [":pulumi-resource-envoy-infra_lib"],
+    visibility = ["//packages/envoy/infra/host:__pkg__"],
+    x_defs = {"main.version": "0.0.1"},
+)

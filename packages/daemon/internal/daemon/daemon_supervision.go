@@ -43,6 +43,10 @@ type supervision struct {
 	supervisor *supervisor
 	tokens     *api.BootTokens
 	claims     []supervise.Claim
+	// releaseStopped is the claims the boot read that a project release stopped and whose
+	// sessions do not hold their roles yet (readReleaseStoppedClaims), which attach gives the
+	// workflow and the outbox. Nil, in a supervision a test builds by hand, holds no claim.
+	releaseStopped *releaseStoppedClaims
 	// alerts is the daemon's one writer of fleet alert lines. Boot loads it before the worker
 	// stream listens. The worker stream and the reach keeper will open their lines through it.
 	alerts *fleetalert.Writer
@@ -313,11 +317,12 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 // supervisor holds for its catch-up and its resume.
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
 	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
-	// The boot builds a machine for every claim of the project, retired ones too, so an operator's
-	// retry of a retired claim, and an outbox start of a retired role, find its machine after a
-	// restart. It reads them in one statement through claims_project (store.EveryClaimOfProject),
-	// whatever the project's size.
-	claims, err := st.EveryClaimOfProject(boot, p.project)
+	// Retired claims are loaded on demand when a caller needs their machines.
+	claims, err := st.LiveClaims(boot, p.project)
+	if err != nil {
+		return nil, err
+	}
+	releaseStopped, err := readReleaseStoppedClaims(boot, st, p.project, claims, log)
 	if err != nil {
 		return nil, err
 	}
@@ -342,7 +347,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup := newSupervisor(supervising, st, p.project, cfg.Project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
 	sup.claimCall = p.claimCall
-	sup.worksCurrentRun = p.worksCurrentRun
 	listener, err := stream.Listen(draining, p.stream,
 		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes})
 	if err != nil {
@@ -362,7 +366,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		// A daemon with no workflow has no records to read, so it keeps no repository cache.
 		cached = func() []ghrepo.Repository { return nil }
 	}
-	rt, err := p.newRuntime(supervising, listener, dial, apps, claimApps, p.repository, st, cached)
+	rt, err := p.newRuntime(supervising, listener, dial, apps, claimApps, p.repository, st, cached, p.release.held)
 	if err != nil {
 		cancel()
 		endDrain()
@@ -377,50 +381,40 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	specs := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole)
 	specs.roleForLaunch = func(c supervise.Claim) planRoleReader { return planRoleForLaunch(st, c) }
 	sup.deps = supervise.Deps{
-		Runtime:                   rt,
-		Conns:                     listener,
-		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
-		Specs:                     specs,
-		Identity:                  adoptIdentity(p.identity, p.repository),
-		IssueInTurn:               sup.claimInTurn,
-		TakeAdoption:              sup.takeAdoption,
-		ReleaseAdoption:           sup.releaseAdoption,
-		RoleCommits:               roleCommits(cfg.Deployment(), planRole),
-		ReviewHead:                p.reviewHead,
-		FirstMessageKeepEnds:      p.firstMessageKeepEnds,
-		IssueBackgroundWork:       sup.claimBackgroundWork,
-		AdoptionBackgroundLimit:   cfg.WorkerBackground,
-		AdoptionBackgroundStalled: p.adoptionBackgroundStalled,
-		Secrets:                   p.secretsEnroller,
-		Registrar:                 p.secretsRegistrar,
-		StepStands:                p.stepStands,
-		RecordStartFailure:        p.recordStartFailure,
-		WaitHolds:                 p.waitHolds,
-		WaitTaskCurrent:           p.waitTaskCurrent,
-		LookHolds:                 p.lookHolds,
-		RetroWakeHolds:            p.retroWakeHolds,
-		RetroAfterCloseHolds:      p.retroAfterCloseHolds,
-		PhaseRole:                 p.phaseRole,
-		RootHears:                 p.rootHears,
-		RootTask:                  p.rootTask,
-		DesignNews:                p.designNews,
-		TaskText:                  p.taskText,
-		WorkingCopy:               p.workingCopy,
-		TreeClosable:              p.treeClosable,
-		ClaimActivity:             st.ClaimActivity,
-		TaskConfirmed:             p.taskConfirmed,
-		LaunchStarted:             p.launchStarted,
-		SessionLost:               p.sessionLost,
-		SessionStoreFault:         p.sessionStoreFault,
-		StartAtRefused:            p.startAtRefused,
-		BranchStarted:             p.branchStarted,
-		MarkBranchStarted:         p.markBranchStarted,
-		ProviderErrorRunReached:   p.providerErrorRunReached,
-		SessionGone:               cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log),
-		RoleHolder:                roleHolderLookup(cfg.EnvoyURL, p.listener),
-		Clock:                     p.clock,
-		Log:                       log,
-		ClaimWriteRefused:         p.claimWriteRefused,
+		Runtime:                 rt,
+		Conns:                   listener,
+		Store:                   pruning(gateLaunch(tokens.Recording(st), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
+		Specs:                   specs,
+		RoleCommits:             roleCommits(cfg.Deployment(), planRole),
+		ReviewHead:              p.reviewHead,
+		FirstMessageKeepEnds:    p.firstMessageKeepEnds,
+		Secrets:                 p.secretsEnroller,
+		Registrar:               p.secretsRegistrar,
+		StepStands:              p.stepStands,
+		RecordStartFailure:      p.recordStartFailure,
+		WaitHolds:               p.waitHolds,
+		WaitTaskCurrent:         p.waitTaskCurrent,
+		LookHolds:               p.lookHolds,
+		RetroWakeHolds:          p.retroWakeHolds,
+		RetroAfterCloseHolds:    p.retroAfterCloseHolds,
+		PhaseRole:               p.phaseRole,
+		RootHears:               p.rootHears,
+		RootTask:                p.rootTask,
+		DesignNews:              p.designNews,
+		TaskText:                p.taskText,
+		WorkingCopy:             p.workingCopy,
+		TreeClosable:            p.treeClosable,
+		ClaimActivity:           st.ClaimActivity,
+		TaskConfirmed:           p.taskConfirmed,
+		LaunchStarted:           p.launchStarted,
+		SessionLost:             p.sessionLost,
+		SessionStoreFault:       p.sessionStoreFault,
+		ProviderErrorRunReached: p.providerErrorRunReached,
+		SessionGone:             cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log),
+		RoleHolder:              roleHolderLookup(cfg.EnvoyURL, p.listener),
+		Clock:                   p.clock,
+		Log:                     log,
+		ClaimWriteRefused:       p.claimWriteRefused,
 		// A timer that fires and a prompt's send each apply their decision on a goroutine of
 		// their own, beside the machine's feeding goroutine, so each takes a hold mark of its own,
 		// and every claim write of a decision counts in the supervise class.
@@ -452,13 +446,14 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			Burst:    cfg.WorkerWakeBurst,
 		},
 		RefreshGate:        refreshGate,
-		PodStarts:          podStarts(cfg, p.clock, p.podLoadSettle),
+		PodStarts:          podStarts(cfg, p.podStartClock, p.podLoadSettle),
 		PluginContract:     api.DaemonAPIVersion(),
 		PluginRelaunchable: p.pluginRelaunchable,
 		NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
 			return noPluginInstall(ctx, cfg, backends, c)
 		},
-		PaneDataDirs: paneDataDirs(rt, cfg),
+		ProjectReleaseHolds: p.release.held,
+		PaneDataDirs:        paneDataDirs(rt, cfg),
 	}
 	if pauses != nil {
 		sup.deps.Paused, sup.deps.PauseStopped, sup.deps.WakeLetOut, sup.deps.WakeQueued =
@@ -472,6 +467,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervisionOf.stream, supervisionOf.tokens, supervisionOf.reportStore, supervisionOf.pauses = listener, tokens, st, pauses
 	supervisionOf.alerts = alerts
 	supervisionOf.refreshGate = refreshGate
+	supervisionOf.releaseStopped = releaseStopped
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
 	supervisionOf.backends, supervisionOf.planRole = backends, planRole
@@ -481,6 +477,10 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// before it.
 	sup.deps.StallBackstopped = supervisionOf.stallBackstopped
 	supervisionOf.holdReviewDeliveries(sup)
+	// A release whose record did not commit clears the mark, and every task the machines held
+	// back while it stood is sent then rather than at each claim's next event. Set here, at boot,
+	// before anything can set the mark.
+	p.release.unmarked = sup.sendHeldTasks
 	return supervisionOf, nil
 }
 
@@ -529,6 +529,7 @@ const (
 	holdRecordedSessionsCall     = "hold recorded sessions"
 	askLivePauseStopsCall        = "ask live pause stops"
 	expeditePauseStopsCall       = "expedite pause stops"
+	readControllerClaimCall      = "read controller claim"
 	readControllerRecordCall     = "read controller record"
 	mintControllerCall           = "mint controller"
 	readSessionConflictsCall     = "read session conflicts"

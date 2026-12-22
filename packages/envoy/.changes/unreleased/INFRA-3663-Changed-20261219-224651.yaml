@@ -1,0 +1,5 @@
+kind: Changed
+body: The session listener (the one whose NATS user holds the session consumers' calls) creates its build's durable `keep-to-max-age-g<stream generation>` over every `ENVOY_NOTIFICATIONS` subject except GitHub CI copies, before it writes the stream, and at a start deletes the lower generations' durables it covers. With `ENVOY_NOTIFICATIONS_RETENTION=interest` it then switches the stream to interest retention, once every subject the stream carries lies inside a retention durable's filter, so a GitHub CI copy leaves once every consumer that covers it acknowledges it and every other message stays up to 72 hours as before. A listener without that durable leaves an interest stream of a lower generation as it is. The default stays limits retention. `gcp:ClusteredNatsHub` takes the setting as `notificationsRetention` (`limits` or `interest`) and refuses any other value before anything registers.
+time: 2026-12-19T22:46:51Z
+custom:
+  Issue: INFRA-3663

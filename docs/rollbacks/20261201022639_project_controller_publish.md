@@ -10,5 +10,5 @@ Dispatch takes a clear only from the project's own daemon and from a person, and
 A personal token, which does not prove a session, must also send its session actor in the body: `"actor":{"kind":"session","id":"<session-id>"}`.
 Confirm that `GET` on the same route returns `session: null` before starting the earlier daemon.
 That daemon cannot maintain the binding and ignores the new outbox kind.
-Run the migration's way back, in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), to discard pending publications with every publisher stopped before restoring an older kind check.
+Run the migration's way back, in its place among [the ways back of the rollback](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), to discard pending publications with every publisher stopped before restoring an older kind check.
 A broker-enabled daemon that supports publication queues the current controller at boot, even if no row was pending.

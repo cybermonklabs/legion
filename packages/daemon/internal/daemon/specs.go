@@ -463,7 +463,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the experiment variants of %s: %w", c.Token, err)
 		}
-		spec.Variants, spec.Prompt.VariantInstructionsPaths = arms.Variants, arms.Instructions
+		spec.Variants, spec.Prompt.VariantInstructions = arms.Variants, arms.Instructions
 	}
 	// The claim's own identity is the six variables its commits carry (GitIdentity.Env), and a
 	// failed mint of it fails the launch. Every role's — Legion's six and each role the deployment

@@ -22,7 +22,7 @@ generation, which carries the plan and no run (`EngineWrite.readmit`, `Witnesses
 
 - `refutes : ¬ FactKeepsProgress stepWith`: from `before`, which keeps `Inv` and `Kept` (no evidence, `kept_empty`),
   the fact leaves `c` open with no next move (`stuck`): passed, no run, so no read can be asked (`unreadable`,
-  `Attest.lean:816-817`), nothing it waits for.
+  `Attest.lean:832-833`), nothing it waits for.
 - `control`: the copy's `step` on the same fact returns `c` to its implementation step, its start owed (M1).
 -/
 
@@ -54,7 +54,7 @@ def lackingPass (st : Stepping) : Stepping := Id.run do
 /-- `settle` (`Step.lean:1013-1016`) with its last pass `pass`. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
+  let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations (releaseVerifying st)) none)))
   (st.s, st.effects)
 
 /-- `step` (`Step.lean:1024-1035`) over `settlePass pass`. -/

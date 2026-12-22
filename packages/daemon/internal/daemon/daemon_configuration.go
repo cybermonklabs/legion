@@ -44,6 +44,11 @@ type overrides struct {
 	runtime runtimeFactory
 	// clock is the machines' time; nil is the wall clock.
 	clock supervise.Clock
+	// podStartClock is the clock of the pod start gate (podStarts); nil is the machines' clock. A
+	// test whose machine clock fires no timer (the idle rig's stillClock) gives the gate the wall
+	// clock, so the roles of one pod start one session load at a time and each next start comes a
+	// settle after the registration before it, as in a deployment, rather than never.
+	podStartClock supervise.Clock
 	// noWakeJitter, when true, builds the wake limiter with no jitter (wakepace.New with nil), so
 	// every paced release falls an exact interval after the one before it and
 	// wakepace.Limiter.Pace counts each turn as one interval; false, in production, keeps the
@@ -237,12 +242,12 @@ type overrides struct {
 	// that default, which a kubernetes-runtime test without a real cluster has no other way to
 	// drive, since such a test configures no runtime.kubernetes.plugins and links no plugin pair.
 	pluginRelaunchable *bool
-	// checkLaunch stands in for the store's own CheckLaunch (supervise.Store), wrapping the real
-	// store so every launch's recheck refuses first when this does, then asks the real store
-	// (launchGatedStore, internal/daemon/launchgate.go): a test's way to refuse a relaunch the way
+	// checkLaunch stands in for the store's own CheckLaunch (supervise.Store): every launch's
+	// recheck asks it after the project release's mark and before the real store
+	// (launchGatedStore, internal/daemon/launchgate.go), a test's way to refuse a relaunch the way
 	// a reserved tree cleanup or a transient store error would, without a lifecycle this pod has
-	// none of to reserve. nil, in production, is nothing: every launch reaches the real store's
-	// own check.
+	// none of to reserve. nil, in production, adds nothing: a launch the mark lets through reaches
+	// the real store's own check.
 	checkLaunch func(context.Context, supervise.Claim) error
 	// holdOutbox answers whether the workflow's outbox leaves row unrun for now (outbox.hold):
 	// the listed row is deferred before claim without acquiring a lease, and is checked again
@@ -298,6 +303,10 @@ type overrides struct {
 	// through (pause_rig_test.go). A daemon with no workflow hands nothing. nil, in production, is
 	// nothing.
 	supervising func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
+	// bootSupervisor exposes the boot's supervisor to tests, including without a workflow.
+	bootSupervisor func(*supervisor)
+	// keepRetiredMachines disables eviction for parity tests.
+	keepRetiredMachines bool
 	// streamWaitBegan runs, naming the claim, once an agent's request has queued its mark on the
 	// worker stream and begins to wait for the claim's machine to handle what the stream read
 	// before it (supervision.awaitStreamWithin); nil, in production, is nothing. It is the seam a
@@ -365,13 +374,10 @@ type overrides struct {
 
 // plan is what the daemon resolved from its configuration before touching anything.
 type plan struct {
-	// identity is the role's App bot identity on an issue, whose plan can define the role, for
-	// the owner whose installation holds the repository it works, from the workflow's token
-	// source (workflowRuntime.identity, which maps the record's repository to the one GitHub
-	// serves); nil without one.
-	identity func(ctx context.Context, issue string, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
-	// identityAs is identity for a launch that resolved the App its role acts as already
-	// (workflowRuntime.identityAs, specs.identity); nil without a workflow.
+	// identityAs is the bot identity of the App a launch resolved its role to act as, for the owner
+	// whose installation holds the repository it works, from the workflow's token source
+	// (workflowRuntime.identityAs, which maps the record's repository to the one GitHub serves,
+	// specs.identity); nil without a workflow.
 	identityAs func(ctx context.Context, app appauth.AppRole, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
 	// knownIdentity is the bot identity of an App that the workflow's token source already holds,
 	// read with no mint (workflowRuntime.knownIdentity); nil without a workflow.
@@ -380,9 +386,8 @@ type plan struct {
 	// (workflowRuntime.issueRepository: its record's, or, for an issue the workflow does not
 	// record, the one Dispatch resolves it to, read at the first launch and kept while the issue
 	// holds its workspace); nil without a workflow. It is the narrow half of the read below, for
-	// the two consumers that want the repository and its branch alone: the runtime factory, whose
-	// tmux runtime reads a pane's repository through it (claimRepository), and a claim's adopted
-	// identity (adoptIdentity).
+	// the consumer that wants the repository and its branch alone: the runtime factory, whose tmux
+	// runtime reads a pane's repository through it (claimRepository).
 	repository func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
 	// launchRepository is what one read of an issue's record tells a launch of its claims
 	// (workflowRuntime.issueLaunchRepository, which prepares a recorded issue's repository the
@@ -470,7 +475,7 @@ type plan struct {
 	// each runtime's bundle source (appauth.GitHubBundles, in tmuxRuntime and sandboxRuntime), the
 	// Kubernetes runtime's pods' Apps (sandbox.Options.RoleApps, which its drift check reads), a
 	// launch's addressing (appOwners, over sandbox.PodAppRoles) and role identities
-	// (specs.deployed), and the workflow's git identity (workflowRuntime.roleApps).
+	// (specs.deployed).
 	deploymentApps appauth.DeploymentApps
 	// stepStands, lookHolds, retroWakeHolds, retroAfterCloseHolds, rootHears, rootTask, designNews,
 	// taskText, workingCopy and treeClosable are the workflow's answers to the supervisor's
@@ -489,11 +494,6 @@ type plan struct {
 	taskText             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	workingCopy          func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	treeClosable         func(ctx context.Context, c supervise.Claim) (bool, error)
-	// worksCurrentRun is the workflow's answer to whether a claim still works its issue's current
-	// run, which decides whether its background work holds another claim's adoption of the
-	// issue's working copy (supervisor.worksCurrentRun); nil without a workflow, where every claim's
-	// background work holds.
-	worksCurrentRun func(ctx context.Context, c supervise.Claim) (bool, error)
 	// phaseRole is the workflow's answer to which role works an issue's current phase, which the
 	// pod start gate puts first among the starts no request raised (supervise.Deps.PhaseRole); nil
 	// without a workflow, where no role is the phase worker.
@@ -536,15 +536,6 @@ type plan struct {
 	// workflow, where neither is reported to anyone.
 	sessionLost       func(c supervise.Claim, cause supervise.SessionLoss, detail string)
 	sessionStoreFault func(c supervise.Claim, detail string)
-	// startAtRefused tells the owning architect that the shim refused to start a next change's
-	// working copy at its branch, and answers whether that notice is durable; nil without a
-	// workflow, where nobody is told.
-	startAtRefused func(ctx context.Context, c supervise.Claim, d supervise.Delivery, reason string) error
-	// branchStarted and markBranchStarted read and raise the issue's mark that its generation's
-	// start of the working copy at its branch ran, around a next change's task's send; nil without
-	// a workflow, where every start a task owes is made.
-	branchStarted     func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
-	markBranchStarted func(ctx context.Context, c supervise.Claim, d supervise.Delivery) error
 	// providerErrorRunReached tells of a claim whose turns keep ending in a provider error, to the
 	// roles its own doc comment names; nil without a workflow, where nobody is told.
 	providerErrorRunReached func(c supervise.Claim, reason string)
@@ -623,6 +614,7 @@ type plan struct {
 	// kubernetes, whose probe reports it, and for a replaced runtime.
 	modelFallback func(ctx context.Context) string
 	clock         supervise.Clock
+	podStartClock supervise.Clock
 	orphanSweep   time.Duration
 	// bootCall is the bound a test gave each dependency call of the boot's claim steps and the
 	// restore of the held catch-ups (overrides.bootCall); zero is their production bound,
@@ -666,9 +658,11 @@ type plan struct {
 	strandedReportContext func(context.Context) context.Context
 	// beforeServingLatched is overrides.beforeServingLatched; nil runs nothing.
 	beforeServingLatched func(ctx context.Context)
-	// checkLaunch is overrides.checkLaunch; nil wraps the store with nothing, so every launch
-	// reaches the real store's own CheckLaunch.
-	checkLaunch func(context.Context, supervise.Claim) error
+	checkLaunch          func(context.Context, supervise.Claim) error
+	// release is the daemon-wide mark of a project release (projectRelease): the launch check,
+	// the runtime, the machines, the periodic work, the outbox and the operator's routes all read
+	// it. One per process, never nil: a daemon starts with the mark clear.
+	release *projectRelease
 	// enqueue writes outbox rows of an issue, all of them in one transaction, the workflow's own
 	// enqueue (workflowRuntime.enqueueOutbox); nil in a deployment with no workflow, which has no
 	// outbox to write to and no Dispatch issue to write on. run fills it beside repository, before
@@ -680,8 +674,6 @@ type plan struct {
 	// rows only that project's daemon runs, and each caller says so rather than report a row it
 	// did not write.
 	enqueue func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
-	// enqueueOnce also marks an event in processed_events, for adoption notices across restarts.
-	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
 	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead, afterSignOffStatusWrite,
 	// beforeOutboxStatusWrite, dropConsumedEvent and failOutboxFinish are the overrides of those
 	// names; nil holds, runs, tells, drops and fails nothing.
@@ -776,6 +768,10 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if clock == nil {
 		clock = supervise.RealClock{}
 	}
+	podStartClock := o.podStartClock
+	if podStartClock == nil {
+		podStartClock = clock
+	}
 	totalsClock := o.totalsClock
 	if totalsClock == nil {
 		totalsClock = clock
@@ -806,12 +802,13 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(), deploymentApps: deploymentApps(cfg.Roles),
 		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
-		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
+		tools: reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
 		bootCall: o.bootCall, bootCallBegan: o.bootCallBegan,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		strandedReportContext: o.strandedReportContext,
 		beforeServingLatched:  o.beforeServingLatched,
 		pluginRelaunchable:    pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
+		release:    &projectRelease{},
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
 		outboxLaneCount:         o.outboxLaneCount,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,

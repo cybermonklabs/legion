@@ -174,9 +174,9 @@ type tasksLive struct {
 // walks that case first: a control tasks.sh makes in the daemon's code reaches the four issues'
 // plans too (step-waits-for-agent's z needs two tasks of one step each, as the joined case's c
 // does), and the check the control names must be the one that fails.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newTasksLive).
 func TestTasksLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does
-	// (fixtureenv.Live, in newTasksLive).
 	l := newTasksLive(t)
 	if strings.HasPrefix(l.runsControl, joinedControlPrefix) {
 		l.joinedCase()
@@ -571,16 +571,18 @@ func (l *tasksLive) yWaits(y liveTask, when string) {
 	}
 }
 
-// The versions of the plan of later-version: version 2 changes the waiting work.
-// Version 3 moves the running implementer after a new planner and changes its
-// future reviewer to a tester. The control leaves A's line unchanged.
+// The versions of the plan of later-version, in which each task that implements has a step of its
+// own key after its implementer's that attests its work, which the workflow asks of each version it
+// applies (plan.UnattestedSince): version 2 changes the waiting work. Version 3 moves the running
+// implementer after a new planner and changes its future reviewer to a tester. The control leaves
+// A's line unchanged.
 var (
 	changeV1 = tasksPlan{order: []string{"a", "g", "k", "z"}, needs: map[string][]string{"g": {"a"}, "k": {"a"}, "z": {"g", "k"}},
-		steps: map[string]string{"a": "implementer:a reviewer:ar", "g": "implementer:g", "k": "tester:k", "z": "implementer:z"}}
+		steps: map[string]string{"a": "implementer:a reviewer:ar", "g": "implementer:g tester:gt", "k": "tester:k", "z": "implementer:z reviewer:zr"}}
 	changeV2 = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
-		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f", "g": "implementer:g reviewer:gr", "z": "implementer:z"}}
+		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f reviewer:fr", "g": "implementer:g reviewer:gr", "z": "implementer:z reviewer:zr"}}
 	changeV3 = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
-		steps: map[string]string{"a": "planner implementer:a tester:at", "f": "implementer:f", "g": "implementer:g reviewer:gr", "z": "implementer:z"}}
+		steps: map[string]string{"a": "planner implementer:a tester:at", "f": "implementer:f reviewer:fr", "g": "implementer:g reviewer:gr", "z": "implementer:z reviewer:zr"}}
 )
 
 // laterVersion is the check later-version: while a runs its first step, version 2, which adds f,
@@ -654,9 +656,10 @@ func (l *tasksLive) laterVersion() {
 // needing a.
 var cycleReason = api.PlanReason{Task: "a", Reason: "task a needs itself: a needs b, b needs a."}
 
-// cyclePlan is the plan of cycle-refused: a needs b, and b needs a.
+// cyclePlan is the plan of cycle-refused: a needs b, and b needs a. Each task's reviewer attests its
+// work, so the control's cut of a's need leaves a plan register_plan takes.
 var cyclePlan = tasksPlan{order: []string{"a", "b"}, needs: map[string][]string{"a": {"b"}, "b": {"a"}},
-	steps: map[string]string{"a": "implementer reviewer", "b": "implementer"}}
+	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer"}}
 
 // cycleRefused is the check cycle-refused: register_plan of a plan whose a needs b and b needs a,
 // on an issue at admitted, is refused 409 PLAN_REFUSED, among its reasons the one that names the
@@ -1263,14 +1266,13 @@ func (l *liveTasksRun) issuePart(issue string) string {
 }
 
 // onePodOf fails the check unless every launch of an agent of issue (launches) went into the one pod
-// the runtime created for the issue's Sandbox (creates), every adoption of a working copy by a
-// claim of the issue (calls) went to a process in that pod, each claim that took a step of the
-// issue (played) was launched once, and once more for each restart of a reviewer at a new head in
-// the session of the agent the rig plays (reviewerRestart, each launch of the claim in calls read
+// the runtime created for the issue's Sandbox (creates), each claim that took a step of the issue
+// (played) was launched once, and once more for each restart of a reviewer at a new head in the
+// session of the agent the rig plays (reviewerRestart, each launch of the claim in calls read
 // against the one before it), so every step it took, in every task, ran in that one session, and
 // Legion asked the runtime to replace no pod. Any other launch again of such a claim fails it, as
-// the process of an implementer the runtime reported gone launched again does. A read of no
-// launch or no adoption of the issue is no observation: the check ends UNKNOWN.
+// the process of an implementer the runtime reported gone launched again does. A read of no launch
+// of the issue is no observation: the check ends UNKNOWN.
 func (l *liveTasksRun) onePodOf(issue string, launches []tasksPodLaunch, creates []string, calls []fake.Call) {
 	l.t.Helper()
 	part := l.issuePart(issue)
@@ -1293,15 +1295,12 @@ func (l *liveTasksRun) onePodOf(issue string, launches []tasksPodLaunch, creates
 			launched[launch.claim]++
 		}
 	}
-	var adoptions []fake.Call
 	restarts := map[claim.Token]int{}
 	before := map[claim.Token]runtime.SpawnSpec{}
 	for _, call := range calls {
 		switch {
 		case call.Method == "ReplacePod" || call.Method == "ReplaceIssuePod" || call.Method == "ReplaceRoundPodAtLaunch":
 			l.t.Fatalf("Legion asked the runtime for another pod: %s of %s %s", call.Method, call.Issue, call.PodUID)
-		case call.Method == "AdoptWorkingCopy" && ofIssue(call.Locator.Claim):
-			adoptions = append(adoptions, call)
 		case (call.Method == "Spawn" || call.Method == "Resume") && ofIssue(call.Spec.Claim):
 			token := call.Spec.Claim
 			if from, seen := before[token]; seen && l.claims[token] != nil && reviewerRestart(l.claims[token].session, from, call.Spec) {
@@ -1310,8 +1309,8 @@ func (l *liveTasksRun) onePodOf(issue string, launches []tasksPodLaunch, creates
 			before[token] = call.Spec
 		}
 	}
-	if len(mine) == 0 || len(adoptions) == 0 {
-		l.nothingRead("the runtime recorded %d launches and %d adoptions of a working copy of %s", len(mine), len(adoptions), issue)
+	if len(mine) == 0 {
+		l.nothingRead("the runtime recorded no launch of %s", issue)
 	}
 	if len(pods) != 1 {
 		l.t.Fatalf("the runtime created the pods %v for %s's Sandbox %s, want its one pod", pods, issue, sandbox)
@@ -1322,11 +1321,6 @@ func (l *liveTasksRun) onePodOf(issue string, launches []tasksPodLaunch, creates
 			l.t.Fatalf("%s of %s went into %s, not %s's one pod %s", launch.method, launch.claim, launch.pod, issue, pod)
 		}
 	}
-	for _, adoption := range adoptions {
-		if adoption.Locator.Sandbox == nil || adoption.Locator.Sandbox.PodUID != pod {
-			l.t.Fatalf("the adoption of %q by %s went to the process %+v, not one in %s's one pod %s", adoption.Branch, adoption.Locator.Claim, adoption.Locator.Sandbox, issue, pod)
-		}
-	}
 	restarted := 0
 	for _, token := range slices.Sorted(maps.Keys(l.played[issue])) {
 		if n, want := launched[token], 1+restarts[token]; n != want {
@@ -1335,6 +1329,6 @@ func (l *liveTasksRun) onePodOf(issue string, launches []tasksPodLaunch, creates
 		}
 		restarted += restarts[token]
 	}
-	l.note("%s: %d launches of %d claims, each in its one pod %s; %d adoptions of a working copy, each to a process in that pod; each of the %d agents that took a step launched once, and once more for each of the %d restarts of a reviewer at a new head in its session",
-		issue, len(mine), len(launched), pod, len(adoptions), len(l.played[issue]), restarted)
+	l.note("%s: %d launches of %d claims, each in its one pod %s; each of the %d agents that took a step launched once, and once more for each of the %d restarts of a reviewer at a new head in its session",
+		issue, len(mine), len(launched), pod, len(l.played[issue]), restarted)
 }

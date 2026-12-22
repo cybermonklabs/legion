@@ -25,6 +25,52 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
+type slowReadingConn struct {
+	*fake.Conn
+	fixture *originFixture
+}
+
+func (c *slowReadingConn) WorkspaceWork(ctx context.Context, _ string, timeout time.Duration, heads []string) (runtime.WorkspaceWork, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	timer := time.NewTimer(100 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return runtime.WorkspaceWork{}, ctx.Err()
+	case <-timer.C:
+	}
+	head, changed, commits, err := c.fixture.readWork(heads)
+	return runtime.WorkspaceWork{Head: head, Changed: changed, Commits: commits, Count: len(commits)}, err
+}
+
+func TestRoundReadBudgetReachesTheRoleShim(t *testing.T) {
+	t.Parallel()
+	for _, dirty := range []bool{false, true} {
+		t.Run(map[bool]string{false: "clean", true: "dirty"}[dirty], func(t *testing.T) {
+			f := newOriginFixture(t)
+			if dirty {
+				if err := os.WriteFile(filepath.Join(f.ws, "seed.txt"), []byte("uncommitted edit\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			g := newRig(t, nil)
+			loc := g.spawn(workerSpec(t))
+			recordClaims(t, g, loc)
+			g.r.slowCommandTimeout = 10 * time.Millisecond
+			g.conns.Register(workerToken, &slowReadingConn{Conn: fake.NewConn(), fixture: f})
+			ctx := runtime.WithWorkspaceReadBudget(g.ctx, 10*time.Second)
+			work, err := g.r.WorkspaceWork(ctx, testTree, workerToken, nil)
+			if err != nil {
+				t.Fatalf("the slow workspace read failed: %v", err)
+			}
+			if work.HoldsWork() != dirty {
+				t.Fatalf("the read returned %+v for dirty=%t", work, dirty)
+			}
+		})
+	}
+}
+
 // The workspace read in a pod counts as work each commit the pod clone's own view of origin does
 // not hold, and that view is the clone's last fetch. A role that keeps a commit with
 // `git push origin <commit>:refs/tags/preserve/<issue>/<name>` writes no ref in the clone, so until
@@ -242,7 +288,7 @@ func newDepthFetchFixture(t *testing.T, tc depthFetchCase) *originFixture {
 func (f *originFixture) readAllWork() (string, bool, []string, error) {
 	return workspace.ReadAllWork(func(args ...string) (string, error) {
 		return workspace.RunCommand(context.Background(), procgroup.NoReaper, time.Minute, time.Now(), f.env, f.ws, nil, args)
-	}, "jj", f.ws, nil)
+	}, "jj", f.ws, f.t.TempDir(), nil)
 }
 
 // The read through a pod's launcher, where no role process runs (PodWorkspaceWork), is weighed
@@ -520,7 +566,7 @@ func (f *originFixture) commit(message string) string {
 func (f *originFixture) readWork(heads []string) (string, bool, []string, error) {
 	return workspace.ReadWork(func(args ...string) (string, error) {
 		return workspace.RunCommand(context.Background(), procgroup.NoReaper, time.Minute, time.Now(), f.env, f.ws, nil, args)
-	}, "jj", f.ws, heads)
+	}, "jj", f.ws, f.t.TempDir(), heads)
 }
 
 // read is readWork answered as a shim answers it (shimwire.AnswerWorkspaceWork): the first

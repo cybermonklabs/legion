@@ -66,15 +66,28 @@ theorem rejoinAttester_mergerOwed (st : Stepping) (ti : Nat) :
   dsimp only [Id.run, pure, bind]
   split
   · rfl
+  split
+  -- while a task verifies the rejoin is the wait for that verifying, which writes one task's wait
+  · rcases waitVerifying_cases st ti with e | ⟨-, e⟩ <;> rw [e] <;> try rfl
   · simp only [emit_eq, mootOwed_eq, clearRejoinedRound_eq]
 
-/-- A rejoin leaves no task waiting for its attestation where none did: the task it rejoins waits for its join. -/
+/-- A rejoin leaves no task waiting for its attestation where none did: the task it rejoins waits for its join, and the
+task it holds while a task verifies waits for that verifying. -/
 theorem rejoinAttester_no_wait (st : Stepping) (ti : Nat) (h : ∀ u ∈ st.s.tasks, u.wait ≠ WaitAttestation) :
     ∀ u ∈ (rejoinAttester st ti).s.tasks, u.wait ≠ WaitAttestation := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
   · exact h
+  split
+  · intro u hu
+    rcases waitVerifying_cases st ti with e | ⟨-, e⟩ <;> rw [e] at hu
+    · exact h u hu
+    · simp only [putTask] at hu
+      rcases List.mem_or_eq_of_mem_set hu with hu | rfl
+      · exact h u hu
+      · show WaitVerifying ≠ WaitAttestation
+        decide
   · simp only [emit_eq, mootOwed_eq, clearRejoinedRound_eq, putTask]
     intro u hu
     rcases List.mem_or_eq_of_mem_set hu with hu | rfl
@@ -98,7 +111,7 @@ theorem finish_no_wait (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wait ≠ Wai
   have hi' : i < st.s.tasks.length := hlen ▸ hi
   have hmem : st.s.tasks.getD i default ∈ st.s.tasks := by
     simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi']
-  rcases hd i with e | e <;> rw [e]
+  rcases hd i with e | ⟨-, e⟩ <;> rw [e]
   · exact h _ hmem
   · simp [WaitAttestation]
 

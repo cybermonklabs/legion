@@ -14,6 +14,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/platform/pg",
         "//packages/envoy/fileerr",
         "//packages/envoy/pgdsn",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -40,6 +41,7 @@ go_test(
         "repair_test.go",
         "scan_test.go",
         "searchpath_test.go",
+        "session_fixture_test.go",
         "statements_test.go",
         "store_test.go",
         "titles_parts_test.go",
@@ -78,6 +80,7 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testtypes",

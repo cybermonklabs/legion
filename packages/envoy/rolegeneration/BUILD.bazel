@@ -21,14 +21,12 @@ go_test(
         "body_test.go",
         "live_test.go",
         "object_test.go",
-        "parallel_rule_test.go",
         "rig_test.go",
     ],
     race = "on",  # keep
     deps = [
         ":rolegeneration",
         "//packages/envoy/rolegeneration/rolegenerationtest",
-        "//packages/envoy/testparallel",
         "@com_google_cloud_go_storage//:storage",
         "@org_golang_google_api//googleapi",
         "@org_golang_google_api//option",

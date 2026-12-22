@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // An operator's stop that lands in the backoff between two tries of a launch an outbox start row
@@ -33,7 +34,7 @@ func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *t
 	sup.deps.Limits.LaunchFailures = 3
 	rt.InPod = true
 	token := mustClaimToken(t, issue.Key, claim.RoleTester)
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleTester, State: supervise.StateQueued}, ""); err != nil {
 		t.Fatalf("create the queued tester: %v", err)
 	}
@@ -80,10 +81,10 @@ func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *t
 	case <-time.After(20 * time.Second):
 		t.Fatal("the stop waited behind the backoff, want it to cut the start")
 	}
-	if err := <-ran; err != nil {
+	if err := testwait.Receive(t, "the outbox's run of the start row", ran); err != nil {
 		t.Fatalf("the outbox's run of the start row = %v", err)
 	}
-	m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 	if got := m.Claim().State; got != supervise.StateRetired {
 		t.Fatalf("after the stop the claim is %s, want retired", got)
 	}
@@ -95,7 +96,7 @@ func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *t
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("the outbox's next run = %v", err)
 	}
-	m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 	if got, n := m.Claim().State, len(rt.CallsOf("Spawn")); got != supervise.StateRetired || n != 1 {
 		t.Fatalf("after the outbox's next run the claim is %s after %d spawns, want retired after 1: the start row the stop cut relaunched the claim it retired", got, n)
 	}

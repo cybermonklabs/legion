@@ -45,7 +45,7 @@ async function send(
     JSON.stringify({ envoy: { enabled: true, url }, dispatch: { enabled: false } }),
   )
   const preloading = preload === undefined ? [] : ["--preload", preload]
-  const child = Bun.spawn(["bun", ...preloading, command, "ses_target", "hello"], {
+  const child = Bun.spawn([process.execPath, ...preloading, command, "ses_target", "hello"], {
     env: {
       PATH: process.env["PATH"] ?? "",
       HOME: home,

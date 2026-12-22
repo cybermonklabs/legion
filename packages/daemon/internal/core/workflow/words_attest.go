@@ -1,6 +1,9 @@
 package workflow
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 const (
 	noInputsWords            = "this step attests no implementation inputs. Nothing was recorded."
@@ -8,12 +11,74 @@ const (
 	failedNeedRejectionWords = "an approval cannot report failed implementation inputs; nothing was recorded"
 	attestationWaitingWords  = "This step waits for its inputs or its gate. Nothing was recorded."
 	inputRunningWords        = "An implementation input has not passed at a recorded head. Nothing was recorded."
-	staleReadWords           = "the ancestry read belongs to another entry, attempt or source head; nothing was recorded"
-	rejoinReason             = "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
+	staleReadRemedy          = "The ancestry read does not match the current step or its inputs. Legion did not complete the step. " +
+		"Call `legion` with `op: read_record`. Find your current step and task branch in `record.tasks`. " +
+		"If you still owe the step, use the current head of its task branch. " +
+		"If the branch was deleted after its pull request merged, use the recorded `pullRequest.head`. " +
+		"To retry the same completion, resend its original `report` unchanged if it had one. " +
+		"For a new completion that takes `report`, set `head` in that JSON to the full commit hash you checked. " +
+		"If the step takes no `report`, omit it. The tool uses the task workspace's `@-` for the commit. " +
+		"Then call `legion` with `op: handoff_complete`. " +
+		"This lets the daemon check ancestry for the current entry, attempt and submitted head."
+	rejoinReason = "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
 )
 
 func failedTaskInvalidWords(id, task string) string {
 	return fmt.Sprintf("failedTasks names %q, which is not a distinct implementation input of task %s. Nothing was recorded.", id, task)
+}
+
+// staleReadWords is the refusal of r, a report of t's step read against run, whose ancestry read is
+// not of what the step attests at r's commit (attestationOf): the first field that differs
+// (staleReadField), then what the worker does. Where r is of the run of another step than run's
+// (otherStepOfEntry: the step the route resolved for r, or a run in runs of r's claim and role at
+// r's entry), the route reads a retry against that step again while the claim serves its entry, so
+// the refusal ends the turn as rule 9a's refusal of a report of another step does
+// (NotCurrentStepInstruction); else it says how to retry the completion (staleReadRemedy).
+func staleReadWords(runs []Run, t Task, run Run, r Report, expected []Input) string {
+	field := staleReadField(runs, t, run, r, expected)
+	if _, _, other := otherStepOfEntry(runs, r, r.Entry, run); other {
+		return field + ": " + NotCurrentStepInstruction
+	}
+	return field + ". " + staleReadRemedy
+}
+
+// staleReadField names the first field of what r read or serves that is not what t's step attests
+// at r's commit, r read against run: the read's task, its step, its entry, held to run's, then r's
+// own entry where it stands for no entry of run (entryStale, naming the run of another step that
+// raised it, where one did), the read's join attempt, its head, held to r's commit, and else the
+// input heads it compared, held to expected.
+func staleReadField(runs []Run, t Task, run Run, r Report, expected []Input) string {
+	read := r.Read
+	switch {
+	case read.Task != t.ID:
+		return fmt.Sprintf("the ancestry read is of task %s, and this completion is of task %s; nothing was recorded", read.Task, t.ID)
+	case read.Position != t.At:
+		return fmt.Sprintf("the ancestry read is of step %d of task %s, and the task stands at step %d; nothing was recorded", read.Position, t.ID, t.At)
+	case read.Entry != run.Entry:
+		return fmt.Sprintf("the ancestry read is of entry %d, and step %d of task %s runs at entry %d; nothing was recorded", read.Entry, t.At, t.ID, run.Entry)
+	case entryStale(runs, run, r):
+		if task, place, other := otherStepOfEntry(runs, r, r.Entry, run); other {
+			return fmt.Sprintf("this completion is of entry %d, the entry of the run of step %d of task %s, and step %d of task %s runs at entry %d; nothing was recorded",
+				r.Entry, place, task, t.At, t.ID, run.Entry)
+		}
+		return fmt.Sprintf("this completion is of entry %d, and step %d of task %s runs at entry %d; nothing was recorded", r.Entry, t.At, t.ID, run.Entry)
+	case read.Attempt != t.JoinAttempt:
+		return fmt.Sprintf("the ancestry read is of join attempt %d of task %s, and its join is at attempt %d now; nothing was recorded",
+			read.Attempt, t.ID, t.JoinAttempt)
+	case read.Head != r.Commit:
+		return fmt.Sprintf("the ancestry read is of head %s, and this completion is at commit %s; nothing was recorded", read.Head, r.Commit)
+	}
+	return fmt.Sprintf("the ancestry read compared the input heads %s, and step %d of task %s attests %s now; nothing was recorded",
+		inputHeads(read.Inputs), t.At, t.ID, inputHeads(expected))
+}
+
+// inputHeads is inputs as a refusal names them: each input's key at its head, in their order.
+func inputHeads(inputs []Input) string {
+	named := make([]string, len(inputs))
+	for i, in := range inputs {
+		named[i] = in.Key + " at " + in.Head
+	}
+	return "[" + strings.Join(named, ", ") + "]"
 }
 
 func failedTasksRequiredWords(task string, inputs []string) string {
@@ -63,11 +128,18 @@ func closedPullRequestWords(task string, pr PullRequest) string {
 
 // mergedAtAnotherHeadWords is the words of the refusal of task's completion at commit on a pull
 // request merged at another head, pr the merged pull request as the state holds it: they name the
-// merged head.
+// merged head and the route that works. A merge into another issue's branch is no merge of the task
+// (record's pickOwnRow and followsMerge), so a pull request of the task's branch to its base takes its
+// place; after a merge to main the implementer tells its architect what the merged head lacks, which
+// stops the task with stop_task and gives a plan version with a new task in its place.
 func mergedAtAnotherHeadWords(task, commit string, pr PullRequest) string {
+	next := fmt.Sprintf("otherwise tell your architect what %s lacks: it stops task %s with stop_task, then gives a plan version with a new task in its place for that work.", pr.Head, task)
+	if pr.MergedIntoIssueBase {
+		next = "otherwise open a pull request of the task's branch to its base and complete again."
+	}
 	return fmt.Sprintf("pull request %s of task %s is merged at head %s, not at this completion's commit %s, so this completion cannot move the task; nothing was recorded. "+
-		"If %s holds your work, complete again with a report whose head is %s; otherwise your architect decides this issue's phase.",
-		prName(pr.Repo, pr.Number), task, pr.Head, commit, pr.Head, pr.Head)
+		"If %s holds your work, complete again with a report whose head is %s; %s",
+		prName(pr.Repo, pr.Number), task, pr.Head, commit, pr.Head, pr.Head, next)
 }
 
 // settledPullRequestWords is the words of implementsOnSettledPullRequest's refusal of task's

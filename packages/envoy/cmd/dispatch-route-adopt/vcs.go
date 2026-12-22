@@ -50,11 +50,9 @@ func (g gitRepo) sidesOf(into string) (here, there string, err error) {
 	return here, there, nil
 }
 
-// defaultRevision is what the step merges when it is given none: main as the remote has it,
-// which jj names main@origin and git origin/main.
 func (g gitRepo) defaultRevision() string {
 	if g.jj {
-		return "main@origin"
+		return `exactly(remote_bookmarks(exact:"main", exact:"origin"), 1)`
 	}
 	return "origin/main"
 }

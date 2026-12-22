@@ -43,9 +43,10 @@ var planFact = []string{AttributeSource, AttributeArtifactID, AttributeVersion, 
 
 // PlansChannel is the Postgres notification channel a write of a plan signals its issue on, with
 // the issue's key as its payload. A plan is an input of the issue's stored Legion facts, since the
-// metrics' fallback timeline orders the issue's phases by it, and its write appends no event
-// (NoEvent), so the Legion facts consumer listens on this channel to compute the issue's row again
-// (legionfacts.WorkflowSignals). PutPlan sends it as PutStep sends RunsChannel: inside the write's
+// metrics' fallback timeline orders the issue's phases by it, and the rows its write appends carry
+// no source event (NoEvent), so the Legion facts consumer listens on this channel to compute the
+// issue's row again (legionfacts.WorkflowSignals); the plan's own event, `plan.recorded`, is the
+// route's (api/plans.go). PutPlan sends it as PutStep sends RunsChannel: inside the write's
 // own transaction, so Postgres delivers it at the commit, to every Dispatch process that listens,
 // and never for a write rolled back; and only where the write appended a tuple, so a write that
 // arrives late, twice or out of order, which changes nothing, sends nothing.
@@ -74,15 +75,17 @@ const PlansChannel = "dispatch_workflow_plans"
 // relation to the issue; an id whose node is part of another issue is refused ErrPlanOtherIssue.
 //
 // A write that appends a tuple signals its issue on PlansChannel inside tx, so the signal goes at
-// the commit and a write rolled back sends none; a write that sets nothing sends nothing.
-func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor, at time.Time) (Plan, error) {
+// the commit and a write rolled back sends none; a write that sets nothing sends nothing. It
+// answers the fields it set beside the plan, as PutStep answers a run's, so its caller can append
+// its event for them; a write that set none answers none.
+func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor, at time.Time) (Plan, []string, error) {
 	id, stated, err := write.attributes()
 	if err != nil {
-		return Plan{}, err
+		return Plan{}, nil, err
 	}
 	// A default plan states no document, so its version reads 0 (PlanWrite.Document).
 	version := write.Document.Version
-	written, appended, err := putNode(ctx, tx, nodeWrite{
+	written, set, err := putNode(ctx, tx, nodeWrite{
 		kind: KindPlan, id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
 		replaces: func(held map[string]json.RawMessage) ([]string, error) {
 			heldVersion := 0
@@ -111,16 +114,20 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 	var other *nodeOfAnotherIssue
 	switch {
 	case errors.As(err, &other):
-		return Plan{}, fmt.Errorf("%w: plan %s is part of %s, and this write names %s", ErrPlanOtherIssue, id, other.issue, write.Issue)
+		return Plan{}, nil, fmt.Errorf("%w: plan %s is part of %s, and this write names %s", ErrPlanOtherIssue, id, other.issue, write.Issue)
 	case err != nil:
-		return Plan{}, err
+		return Plan{}, nil, err
 	}
-	if appended {
+	if len(set) > 0 {
 		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, PlansChannel, write.Issue); err != nil {
-			return Plan{}, fmt.Errorf("signal the plans of %s: %w", write.Issue, err)
+			return Plan{}, nil, fmt.Errorf("signal the plans of %s: %w", write.Issue, err)
 		}
 	}
-	return planFrom(id, written.attributes)
+	plan, err := planFrom(id, written.attributes)
+	if err != nil {
+		return Plan{}, nil, err
+	}
+	return plan, set, nil
 }
 
 // attributes checks every field the plan write states against its form and answers the write's
