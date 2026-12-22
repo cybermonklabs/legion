@@ -867,6 +867,14 @@ theorem Reach.base' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (ro
 theorem Reach.plain' {s : State} {t : Core.Time} {r : Report} {st : Stepping} {f : Effect} (h : Reach s t r st)
     (hq : Quiet f) : Reach s t r (emit st f).2 := Reach.plain f hq h
 
+theorem Reach.implementationPullRequest {s : State} {t : Core.Time} {r : Report} {st : Stepping}
+    {T : Task} {phase : Phase} {row : Row} {pr : PullRequest} (h : Reach s t r st) :
+    Reach s t r (tellImplementationAtAnotherHead st T phase row pr) := by
+  unfold tellImplementationAtAnotherHead
+  split
+  · exact Reach.pullRequest _ _ _ h
+  · exact Reach.plain' h (quiet_of rfl)
+
 theorem RefusedLater.left {s : State} {r : Report} (h : ¬ RefusedLater s r) (hc : ¬ Current s r) :
     leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := by
   simp only [RefusedLater, not_or] at h
@@ -886,6 +894,7 @@ elab "reach_step" : tactic => do
     | some ``Workflow.settleRound => `(tactic| apply Reach.settleRound)
     | some ``Workflow.tellLateReview => `(tactic| apply Reach.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead => `(tactic| apply Reach.pullRequest)
+    | some ``Workflow.tellImplementationAtAnotherHead => `(tactic| apply Reach.implementationPullRequest)
     | some ``Workflow.keepAttestations => `(tactic| apply Reach.keep)
     | some ``Workflow.mergerCompleted => `(tactic| apply Reach.merger)
     | some ``ite => `(tactic| apply Reach.ite)
