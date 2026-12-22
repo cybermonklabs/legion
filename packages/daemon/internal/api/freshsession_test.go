@@ -1305,3 +1305,40 @@ func TestAFreshSessionAnswersAPodBelow104ByItsLowestContract(t *testing.T) {
 		})
 	}
 }
+
+// A controller that failed on OpenAI's cyber-policy refusal is no exception to the rule above: an
+// earlier daemon held it, its keeper retried it no more and the operator's `legion claims retry`
+// was its way back, but no hold is left, so its keeper retries it as any failed controller and
+// both forms of the operator's retry are refused, leaving the claim failed with its session.
+func TestTheOperatorsRetryOfAControllerFailedForCyberPolicyIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		fresh bool
+		code  string
+	}{{"asking for a new session", true, "NOT_THE_CONTROLLER"}, {"asking for none", false, ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := freshSessionHarness(t, &phaseRestarter{})
+			token := claim.ControllerToken(testProject)
+			m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+				Token: token, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateFailed,
+				Session: "ses_controller", SessionFile: "/tmp/controller.jsonl", FailureCause: supervise.CauseCyberPolicy,
+				Failure: "a provider error that cannot clear ended this claim's turn: OpenAI's cyber_policy refusal of this session's content",
+			}, "")
+			if err != nil {
+				t.Fatalf("create the failed controller: %v", err)
+			}
+
+			recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", RetryRequest{FreshSession: tc.fresh})
+
+			if tc.code != "" {
+				refused(t, recorder, http.StatusConflict, tc.code)
+			} else if recorder.Code != http.StatusConflict {
+				t.Fatalf("the operator's retry of the failed controller = %d %s, want 409: its keeper retries it", recorder.Code, recorder.Body)
+			}
+			m.Wait()
+			if c := m.Claim(); c.State != supervise.StateFailed || c.Session != "ses_controller" {
+				t.Fatalf("the controller is %s recording session %q, want it failed with ses_controller as before", c.State, c.Session)
+			}
+		})
+	}
+}

@@ -471,3 +471,63 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 		}
 	})
 }
+
+func TestTheRetroEntryFallbackEndsWithItsReport(t *testing.T) {
+	h, _, _ := newEntryHarness(t)
+	// Unlike a newly opened no-phase retro, this retained phase worked a task before the close.
+	seedTaskPlan(t, h, "LEGION-208", taskStanding{task: "a"})
+	worker, run := newRetroAfterCloseClaim(t, h)
+	completionRetroPhaseRun(t, h, worker)
+	machine := worker.worksTask(t, supervise.RequestDeliver{
+		ID: "outbox:retained-retro-entry", Task: "the retro's phase task retained at the close",
+		Generation: run, Entry: 1, Phase: phase.Retro,
+	})
+	if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: worker.token}); err != nil {
+		t.Fatalf("retire the retained phase delivery: %v", err)
+	}
+	// This is a retro phase already running at the close, rather than a task carrying RetroRun.
+	if _, err := h.store.Pool().Exec(context.Background(),
+		"update run_retros set entry = 1 where issue = $1 and generation = $2", worker.issue, int64(run)); err != nil {
+		t.Fatalf("record the retro's retained phase entry: %v", err)
+	}
+	stored, found, err := h.store.ReadClaim(context.Background(), worker.token)
+	if err != nil || !found {
+		t.Fatalf("read the retained claim: found %t, error %v", found, err)
+	}
+	if stored.ServingRetroRun != 0 || stored.ServingRetro() != 0 || stored.Pending != nil ||
+		stored.ServingRun() != run || stored.ServingEntry(claim.RoleImplementer) != 1 {
+		t.Fatalf("retained claim = %+v, want only run %d and phase entry 1, with no retro marker", stored, run)
+	}
+	if retro := runRetroRow(t, h, worker.issue, run); !retro.Open() || retro.Entry != 1 || retro.Agent != worker.token {
+		t.Fatalf("retro = %+v, want the open retro of the claim's retained entry", retro)
+	}
+	handler := completionMetadataHandler(h, worker.issue)
+	body := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
+	wantCompletionPhase(t, body, "retro")
+	wantCompletionRetroReport(t, body, "true")
+	unrated := retroReportBy(worker.grant(t))
+	unrated.PlanRating, unrated.PlanReason = nil, nil
+	refused(t, h.complete(unrated), http.StatusBadRequest, "PLAN_RATING_REQUIRED")
+	if retro := runRetroRow(t, h, worker.issue, run); !retro.Open() {
+		t.Fatalf("retro after the unrated call = %+v, want it still open", retro)
+	}
+	if got := ratedStepRecords(t, h, worker.issue); got != 0 {
+		t.Fatalf("rated step records before the report = %d, want none", got)
+	}
+	completion(t, h.complete(retroReportBy(worker.grant(t))))
+	body = recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
+	wantCompletionPhase(t, body, "retro")
+	wantCompletionRetroReport(t, body, "false")
+	refused(t, h.complete(retroReportBy(worker.grant(t))), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
+	if retro := runRetroRow(t, h, worker.issue, run); retro.EndedAt == nil ||
+		retro.EndedBy != record.RetroEndReport || retro.Outcome != record.RetroOutcomePassed {
+		t.Fatalf("retro after the replay = %+v, want its first report unchanged", retro)
+	}
+	if got := ratedStepRecords(t, h, worker.issue); got != 1 {
+		t.Fatalf("rated step records after the replay = %d, want the first rating alone", got)
+	}
+	assertIssuePhase(t, h, phase.Done)
+	if keys := completionKeys(t, h, worker.issue); len(keys) != 0 {
+		t.Fatalf("phase-completion keys after the replay = %q, want none", keys)
+	}
+}

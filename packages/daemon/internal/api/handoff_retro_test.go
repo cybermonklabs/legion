@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -439,4 +440,73 @@ func TestAnUnratedLateReportOfARetroTheMergersReturnStoppedIsRefusedNotOpen(t *t
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("facts = %#v, want none: the refusal is written before any fact is applied", got)
 	}
+}
+
+// The retro's own turn that was running when a person closed its issue reports the retro the close
+// kept for it (servedRetroRun's second rule). The claim took the task of the
+// retro phase before the close, which carries no retro after a close, so ServingRetro answers none,
+// and the record of that retro names the phase entry of the turn it kept (record.RunRetro.Entry).
+// A completion from the retro's agent serving that run and that entry of the retro's stored role
+// (record.Run.Role) is the retro's report: answered 200, with the one fact of that report applied.
+// The control: the same turn on an earlier entry of the retro, which the record does not name, is
+// no report of that retro, and the done issue refuses it, CHECK_LOOK_NOT_SERVED, with nothing
+// recorded.
+func TestTheRetrosOwnTurnRunningAtTheCloseReportsTheRetroTheCloseKept(t *testing.T) {
+	const kept = 3
+	for _, tc := range []struct {
+		name   string
+		served int64
+		taken  bool
+	}{
+		{"the turn on the entry the record names", kept, true},
+		{"the control: a turn on an earlier entry of the retro", kept - 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			implementer, run := newClosedInRetroClaim(t, h, tc.served, kept)
+
+			answer := h.complete(retroReportBy(implementer.grant(t)))
+			if !tc.taken {
+				refused(t, answer, http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
+				if got := facts.recorded(); len(got) != 0 {
+					t.Fatalf("facts = %#v, want none: a turn on an entry the retro's record does not name reports no retro", got)
+				}
+				return
+			}
+			completion(t, answer)
+			want := intake.RetroReport{Issue: "LEGION-208", Claim: implementer.token, Generation: run,
+				PlanRating: record.PlanRating{Rating: retroRating, Reason: retroReason}}
+			if got := facts.recorded(); len(got) != 1 || got[0] != want {
+				t.Fatalf("facts = %#v, want the one report %#v", got, want)
+			}
+			if got := h.handoffs.writes; len(got) != 0 {
+				t.Fatalf("status writes = %+v, want none: the retro after a close moves the issue nowhere", got)
+			}
+		})
+	}
+}
+
+// newClosedInRetroClaim records the issue done with the retro its close kept open on its run
+// (workflow's retroAtClose, a retro running at the close): the implementer, the agent of the retro
+// on main, took the task of the retro phase of entry served before the close and is still in that
+// turn, and the run's record names kept as the entry of the retro's turn the close kept. The close
+// sent the claim no task of its own, so the claim serves no retro after a close (ServingRetro), and
+// serves the run and entry served of the retro's role. It answers the implementer's live claim and
+// the run.
+func newClosedInRetroClaim(t *testing.T, h *harness, served, kept int64) (liveClaim, uint64) {
+	t.Helper()
+	seedIssueAt(t, h, "LEGION-208", phase.Done)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	run := issueGeneration(t, h, "LEGION-208")
+	machine := implementer.worksTask(t, supervise.RequestDeliver{Task: retroTaskOf("LEGION-208"),
+		ID: fmt.Sprintf("outbox:retro-phase:%s:%d", implementer.token, served), Phase: phase.Retro, Generation: run, Entry: served})
+	if got := seedRetroAfterClose(t, h, "LEGION-208", implementer.token, kept); got != run {
+		t.Fatalf("the retro after the close is of run %d, want run %d, the run of the retro phase's task", got, run)
+	}
+	role := recordtest.LineRole(phase.Retro)
+	if c := machine.Claim(); c.ServingRetro() != 0 || c.ServingRun() != run || c.ServingEntry(role) != served {
+		t.Fatalf("the claim serves the retro after a close of run %d, run %d and entry %d of the %s; want none, run %d and entry %d",
+			c.ServingRetro(), c.ServingRun(), c.ServingEntry(role), role, run, served)
+	}
+	return implementer, run
 }
