@@ -2,6 +2,11 @@
 # Bazel hands this test the real programs, a private checkout and a PostgreSQL server.
 set -euo pipefail
 umask 077
+# Device login rejects a writable ancestor of its credential directory. The
+# runner's shared scratch parent is writable; /tmp has the sticky bit.
+private=$(mktemp -d /tmp/issue-create.XXXXXXXX)
+trap 'rm -rf -- "$private"' EXIT
+export TMPDIR=$private
 root=${LEGION_TEST_CHECKOUT:?}
 # shellcheck source=../../../../scripts/e2e/lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
@@ -18,9 +23,8 @@ case $1 in
     export ISSUE_CREATE_WEB_DIST=$TEST_SRCDIR/${ISSUE_CREATE_WEB_DIST:?}
     export ISSUE_CREATE_CLIENTS_EVIDENCE_DIR=$TEST_TMPDIR/clients
     ISSUE_CREATE_CHROMIUM=$(cd "$root/packages/dispatch" && bun -e 'const { chromium } = await import("@playwright/test"); console.log(chromium.executablePath())')
-    ISSUE_CREATE_BROWSER_TMPDIR=$(mktemp -d /tmp/issue-browser.XXXXXXXX)
-    export ISSUE_CREATE_CHROMIUM ISSUE_CREATE_BROWSER_TMPDIR
-    trap 'rm -rf -- "$ISSUE_CREATE_BROWSER_TMPDIR"' EXIT
+    export ISSUE_CREATE_BROWSER_TMPDIR=$private
+    export ISSUE_CREATE_CHROMIUM
     mkdir -p "$ISSUE_CREATE_CLIENTS_EVIDENCE_DIR"
     ;;
   TestIssueCreateReceiverLive)
