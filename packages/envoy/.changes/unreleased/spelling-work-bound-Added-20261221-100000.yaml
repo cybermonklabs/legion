@@ -9,8 +9,11 @@ body: |-
   A spelling stops at its work bound, 112 times its first choice's bytes plus 16 KiB, and stores each
   block it cut in its nearest spelling; one still running at the hold bound, 21.1 s, takes the hold
   path and is stored, or, where none of the hold path's renderings reads back, takes the release
-  before's outcome: its bytes, which a settlement stores unread and any other write reads back once,
-  or its refusal. A room's commit note, its load and a socket's admission run no search, and a read
+  before's outcome for that write: an upload, a seed and a rebuild from markdown read its bytes back
+  once and store them or answer its refusal as it did, and every other write stores its bytes unread
+  and judges them as it did, reading nothing more. An owner lock's hold counts from before its lock
+  statement to the commit or the rollback of its savepoint. A room's commit note, its load and a
+  socket's admission run no search, and a read
   of a room that keeps no rendering spells it once for its version within a place.
   `dispatch_document_spelling_events_total{event}` counts `work-bound`, `hold-bound`, `retry`,
   `under-lock` and `deferral`, and a write stopped at the work bound, a write that reached the hold
