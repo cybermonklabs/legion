@@ -67,9 +67,9 @@ func SpentTokens(usage agentloop.Usage) int {
 
 // paced is the answerer's model with the quota's pacing taken in its endpoint's Token, which
 // agentloop calls before every HTTP attempt, the retry included, so the quota is charged for each
-// attempt the service is sent. Each attempt reserves the estimate of what it sends
-// (modelpace.Caller.Reserve, with no reply bound, since the request names none): the system
-// prompt, the question and its items, the tool definitions, and the tool output so far. The model
+// attempt the service is sent. Each attempt reserves the estimate of its answer call's request,
+// the system prompt and the call's input (answerRun.prompt), with a reply bound of 0
+// (modelpace.Caller.Reserve), though the request bounds each reply at answerOutputTokens. The model
 // call settles that reservation as it ends (answerRun.settle); an attempt whose credential could
 // not be read is never sent, so its reservation is settled to nothing at once. With nil
 // AnswererConfig.Pace, no estimate is charged. Either way the wrapper sets callOut once an HTTP

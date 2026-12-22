@@ -13,8 +13,11 @@
 -- table: on a copy of production's event log (843,238 events, 118,520 comments, 2026-11-20), 4 to
 -- 13 ms for each comment of a busy issue, and an issue's asks with their threads took 19 s at a
 -- cut. The index holds only the events of those types, keyed by the comment's id in the payload
--- and in id order for each comment. So each read finds its event with no sort. The index includes
--- created_at, which the reads compare with the cut. On the copy it was 9.1 MB.
+-- and in id order for each comment. Each read finds the comment's events through it by the
+-- comment's id, but it tests the cut, orders and limits outside the OFFSET 0 subquery that reads
+-- them (asof's ownEvents), so a read of the newest event at the cut or the first after it fetches
+-- each of the comment's state events and sorts them. The index includes created_at, which the
+-- reads compare with the cut. On the copy it was 9.1 MB.
 --
 -- The predicate must stay the shadow's word for word. The types are asof.CommentStateTypes
 -- (internal/dispatch/asof/shadows_posts.go), in its order. Each read names these types or some

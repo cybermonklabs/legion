@@ -19,13 +19,17 @@
 --
 -- Nothing updates a tuple and nothing deletes one. The node row is the projection of its own
 -- tuples: `attributes` holds each field of the step, written once, and the tuples hold who wrote
--- each and when. One transaction moves both (internal/dispatch/workflowstore, the one writer).
+-- each and when. One transaction moves both (internal/dispatch/workflowstore, the server's one
+-- writer; cmd/dispatch-seed also copies a seeded history into both tables).
 --
 -- `source_event` is 0 on every row, `NoEvent`: no event of Dispatch's log causes a step write.
--- When this migration shipped, a step write appended no event, since an event would have fed the
--- daemon's intake with facts it caused. A step write that sets a field now appends one
--- `step.recorded` event in its own transaction, which no Legion daemon receives (api/steps.go,
--- commitRecordWrite). `events.id` is a `bigserial`, so no event carries 0.
+-- A step write through the steps routes that sets a field appends one `step.recorded` event in the
+-- write's own transaction (api/steps.go, commitRecordWrite). No issue owns that event and no Legion
+-- daemon's durable filter takes it (contracts.DispatchRecordSubject), so it never reaches the
+-- daemon's intake. A step write that appends a tuple signals its issue on `dispatch_workflow_runs`
+-- (workflowstore.RunsChannel), which Postgres delivers at the commit; a plan write signals
+-- `dispatch_workflow_plans` (workflowstore.PlansChannel) instead, and an attestation write signals
+-- neither. `events.id` is a `bigserial`, so no event carries 0.
 --
 -- `to_kind = 'value'` marks an attribute: `to_id` then holds the value itself. The two indexes that
 -- carry `to_id` are partial on `to_kind <> 'value'`, so no index keys a value, whose length nothing

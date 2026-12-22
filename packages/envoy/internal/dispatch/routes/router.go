@@ -706,15 +706,18 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 //
 // The sign-in must be one this browser started: its state cookie verifies under a key of the set,
 // has not lapsed, and names the state the issuer returned in the URL. Nothing records that a
-// state was used, yet each completes at most once: the callback clears the cookie before anything
-// else, the issuer's authorization code is single-use, and Exchange accepts only an ID token
-// carrying the nonce the cookie bound the sign-in to. An exchange that meets an issuer this
+// state was used, yet each completes at most once: once auth.ParseCallback accepts the query, the
+// callback clears the cookie before it reads it, the issuer's authorization code is single-use,
+// and Exchange accepts only an ID token carrying the nonce the cookie bound the sign-in to. A
+// query auth.ParseCallback refuses (one that names an error, lacks a code or a state, or holds a
+// code longer than oidc.MaxCallbackCode) is answered 400 with the cookie left as it is, and
+// completes nothing. An exchange that meets an issuer this
 // process has not discovered (another process started the sign-in), a token endpoint that
 // cannot answer it (a 5xx, a 408 or a 429, an answer whose body was cut off, or no answer), or a
 // key set of the issuer that cannot be read to check the ID token (each oidc.ErrIssuerUnavailable)
 // is answered 503 SIGNIN_UNAVAILABLE. Every other answer of the token endpoint - a 4xx with or
 // without an OAuth error, a 2xx that names an error or holds no token, a 3xx - and every other
-// failure of the sign-in is answered 502.
+// failure of the exchange is answered 502 SIGNIN_FAILED.
 func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	if r.ctx.SignIn == nil {
 		signInUnconfigured(w)
@@ -920,10 +923,26 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	api.WriteJSON(w, http.StatusOK, answer)
 }
 
-// apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App.
+// apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App. The App reads
+// every repository it is installed on for whoever asks, and no project's access list governs a
+// repository, so a restricted member, who sees only the projects whose lists name them, is refused
+// 403 RESTRICTED_MEMBER, and every other person is served as before.
 func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
-	if _, ok := r.login(w, req); !ok {
+	login, ok := r.login(w, req)
+	if !ok {
 		return
+	}
+	if database := r.ctx.apiDeps.Store; database != nil {
+		restricted, err := api.RestrictedMember(req.Context(), database, login)
+		if err != nil {
+			slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", err)
+			writeCodeError(w, http.StatusInternalServerError, "the GitHub proxy could not read what kind of member its caller is", apicode.InternalError.Name())
+			return
+		}
+		if restricted {
+			writeCodeError(w, apicode.RestrictedMember.Status(), "the GitHub proxy is served to no restricted member", apicode.RestrictedMember.Name())
+			return
+		}
 	}
 	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
 }

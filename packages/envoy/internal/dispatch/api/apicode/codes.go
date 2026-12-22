@@ -181,17 +181,22 @@ var (
 	ArtifactKindMismatch = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
 	ArtifactLinked       = both("ARTIFACT_LINKED", http.StatusBadRequest)
 	ArtifactNameTaken    = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
-	// ArtifactNotFound also answers a caller that cannot see a document's project (access.Resolve)
-	// where the path names the document by its id, or by its slug under an issue or a project; a
-	// by-id route that declares a not-found code of its own answers that code (idRoute.NotFound).
-	// IssueNotFound and ProjectNotFound answer where the path names an issue's or a project's
-	// documents by its key, but for the /api/v1 list of an issue's documents, which answers an empty
-	// list. A route that reads the document by its id runs its handler, marked
-	// (markedByID), whose read by id gives the 404 of an id no document has; every other
-	// route is answered before its handler runs, from the caller's own spelling of the path
-	// (withinSeenDocument, missingDocumentAnswer, hiddenDocumentRefs in api's document_project.go).
-	// A short id that only such items carry answers as one that names none, and no candidates list
-	// names an item of a project the caller cannot see.
+	// ArtifactNotFound also answers a caller that cannot see a document's project, as do
+	// IssueNotFound and ProjectNotFound for a path that names an issue's or a project's documents by
+	// its key, and a by-id route that declares a not-found code of its own answers that code
+	// (idRoute.NotFound). A route whose path names a document is sightPath on the row its path
+	// names, so the sight gate is its one rule and answers such a caller before the project check,
+	// the body's decoder, the Idempotency-Key layer or the route reads anything (api's sight.go),
+	// but for a project-scoped credential's write, which the project check holds instead
+	// (withinProjectScope). The two pairs held until a project is private (sightUntilPrivate), a
+	// person's read state of a document and the target of a document mark, are held behind the
+	// gate by a check of their own, on the viewer the gate resolved: each runs its handler marked
+	// (markedByID), whose read by id gives the 404 of an id no document has, and a path {id} the
+	// mark cannot read as a uuid gets the route's answer of a missing document (withinSeenDocument,
+	// missingDocumentAnswer). A read whose query or body names a document answers it the same way
+	// (hiddenDocumentRefs, all three in api's document_project.go). A short id that only such items
+	// carry answers as one that names none, and no candidates list names an item of a project the
+	// caller cannot see.
 	ArtifactNotFound = both("ARTIFACT_NOT_FOUND", http.StatusNotFound)
 	// ArtifactNotUntouched refuses the removal of a document that holds something or that
 	// something names, of the issue's spec, of a document that plays a role and of an artifact that
@@ -514,7 +519,7 @@ var (
 	// Idempotency-Key layer records and replays the missing one's 404. A short ask id is held to
 	// the same rule: one only such asks carry answers NotFound as a short id no ask has, and one
 	// it shares with an ask the caller sees names that ask alone, never ID_AMBIGUOUS (refs'
-	// andItemReads). A body that names the ask answers alike: an ask or a thread item of PATCH
+	// andReads). A body that names the ask answers alike: an ask or a thread item of PATCH
 	// /api/v2/me/marks, a reply: row of POST /api/v1/me/inbox/dismiss (a row the caller does not
 	// hold), and a Define of an ask (POST /definitions with ask_id), which calls no model. A
 	// project-scoped broker token whose person cannot see the project gets the answer that token
@@ -641,6 +646,10 @@ var (
 	// ProjectScopeDeployment refuses a project-scoped caller a write that belongs to the
 	// deployment rather than to any one project.
 	ProjectScopeDeployment = both("PROJECT_SCOPE_DEPLOYMENT", http.StatusForbidden)
+	// RestrictedMember refuses a restricted member a route that holds rows of projects it may not
+	// see and no rule of its own for them, among them every route whose rows are not yet held to
+	// what its caller sees (holdToSight, sightUntilPrivate), which admits every full member.
+	RestrictedMember = both("RESTRICTED_MEMBER", http.StatusForbidden)
 	// ProofStoreUnavailable is Dispatch's own DPoP proof store (dpopreplay.DPoPProofs) failing to
 	// record a broker token's proof, or not answering within its bound: the request was never
 	// judged and nothing ran, so it is a 503 that asks the caller to come back, and it names the

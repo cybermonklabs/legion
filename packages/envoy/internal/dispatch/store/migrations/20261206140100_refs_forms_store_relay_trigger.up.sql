@@ -18,7 +18,7 @@
 -- trigger fires at the end of its statement, so a delete of the relayed row in the statement that
 -- relays it would run before the relay and leave the row for good.
 --
--- A statement trigger over the deleted rows rather than a row trigger, as 20261126040100's is, for
+-- A statement trigger over the deleted rows, as 20261126040100's is, rather than a row trigger, for
 -- its reasons: a write settles one row, and the orphan sweep thousands, and the statement inserts
 -- once. A statement that deletes no row inserts nothing.
 -- Only the rows of a source that still exists are relayed, by 20261126040100's predicate, which is
@@ -33,8 +33,9 @@
 -- Its own migration, so the transaction holds refs_forms_owed's lock alone: create trigger takes
 -- SHARE ROW EXCLUSIVE, which waits for every writer of the table and holds each one's write back
 -- until it commits, for milliseconds. Both builds' writes of a text insert into that table
--- (20261117025901-20261117025904), so the wait is bounded by the runner's lock timeout and tried
--- again, as every trigger migration's is. It touches no row.
+-- (20261117025901-20261117025904). This migration sets no lock_timeout of its own, so the runner's
+-- lock timeout (pgmigrate.LockTimeout) bounds that wait, and a timed-out attempt is tried again
+-- while the run's retry budget allows (pgmigrate.RetryLockTimeouts). It touches no row.
 -- kept for one release: store-forms-ref-repair
 --
 -- This release clears the row in the statement that follows its delete from `refs_forms_owed` in

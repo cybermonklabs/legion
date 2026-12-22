@@ -1,8 +1,9 @@
 -- 20261130131123_pull_request_reads_owed.up.sql
 -- replaces: 20261130131123_pull_request_reads_owed.up.sql sha256:080f34d75cf8a42541b5b57aa45bfa943107a02159d9ed961a055e2607246de9
 --
--- The pull requests owed a read of GitHub: each one whose stored copy a read of GitHub has not yet
--- answered for.
+-- The pull requests meant to be owed a read of GitHub: each one whose stored copy a read of GitHub
+-- has not yet answered for. The table's two writers, below, act only on a head row whose
+-- github_read_at is set, and no Go code sets that column, so no pull request is owed one.
 --
 -- Only the two triggers of pull_request_heads write a row: pull_request_heads_older_read, whose
 -- current body is 20261130131128's, and pull_request_heads_unread_write, whose current body is

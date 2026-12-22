@@ -3,10 +3,12 @@
 -- 20261124122030_issue_role_holders_any_role.up.sql — a role holder of a role the deployment defines.
 --
 -- A Legion deployment defines roles of its own in its settings (`roles`), and a step of an issue's
--- plan names one as it names Legion's six. The daemon publishes the session of each live claim of
--- an issue, whatever its role (PUT /api/v1/issues/{key}/role-holders, api/issue_role_holders.go),
--- and the check 20261116163813 put on issue_role_holders.role names the six alone, so the route
--- refused the whole set of an issue with a live claim of such a role, and the daemon dropped it.
+-- plan names one as it names Legion's six. When this migration shipped, the daemon published
+-- through PUT /api/v1/issues/{key}/role-holders (api/issue_role_holders.go) the session of each
+-- live claim of an issue, whatever its role, and the check 20261116163813 put on
+-- issue_role_holders.role named the six alone, so the route refused the whole set of an issue
+-- with a live claim of such a role, and the daemon dropped it. The daemon now publishes through
+-- PUT /api/v2/issues/{key}/role-holder-session-set.
 -- The route takes a role of the role grammar but the controller's (legionclaim.IsRole), and
 -- this check takes the same names: `^[a-z][a-z0-9-]{0,31}$`, other than `controller`, which is the
 -- project's role and no issue's.

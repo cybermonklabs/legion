@@ -14,7 +14,9 @@
 -- planner proves it from the read's own clauses, and the key is the issue's key, which the descent
 -- joins on as each child's parent_key. It holds a few hundred rows at production's size (the done
 -- issues with an own P0), and an issue enters it and leaves it as its priority or its status
--- changes, which costs a write to this index on those updates alone.
+-- changes. Any other update of a done P0 issue that Postgres cannot make HOT also adds an entry
+-- here: one that changes another indexed column, such as its rank, or one whose page has no room
+-- for the new row.
 --
 -- It is built `concurrently`, outside the runner's transaction, because issues is the table every
 -- issue write, claim, route and status change writes. A plain build holds SHARE on it for one

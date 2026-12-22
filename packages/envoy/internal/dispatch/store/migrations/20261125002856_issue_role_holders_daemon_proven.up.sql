@@ -16,8 +16,9 @@
 -- before this migration read false until the daemon's own token published its issue again.
 --
 -- Adding a column with a constant default writes the catalog alone, so it rewrites no row. The
--- ALTER takes ACCESS EXCLUSIVE on issue_role_holders, which each publication writes and each read
--- of an issue's role holders reads, and holds it for the catalog write alone. It must first wait
+-- ALTER takes ACCESS EXCLUSIVE on issue_role_holders, which each publication wrote and each read
+-- of an issue's role holders read when this migration shipped (a read of them now reads
+-- issue_role_session_holders), and holds it for the catalog write alone. It must first wait
 -- for each transaction that holds the table: the runner bounds that wait at pgmigrate.LockTimeout
 -- and retries within the run's shared budget (`internal/pgmigrate/doc.go`).
 --
@@ -28,6 +29,7 @@
 -- replaces: 20261125002856_issue_role_holders_daemon_proven.up.sql sha256:acd172f60615186d8df54b0b9ceec3669e4d5f6f80e971883213dc6a0c6c026b
 -- replaces: 20261125002856_issue_role_holders_daemon_proven.up.sql sha256:af0902b06bbb6fa2203cd811c1f8c745186750e4eb4f3b18e09261f951871650
 -- replaces: 20261125002856_issue_role_holders_daemon_proven.up.sql sha256:847f6df61dc38be6cd15d9ac1ee640ebb147c30a7f4e2600ca41a9533d3ee84c
+-- replaces: 20261125002856_issue_role_holders_daemon_proven.up.sql sha256:625884c0c81475c686045626fc06c618832e76321f25361d2a4a8da3905fcccb
 --
 -- `issue_role_holders.daemon_proven` is `boolean not null default false`.
 -- A later release's role-holder route neither wrote nor read this column
