@@ -3507,6 +3507,7 @@ esac
 ${straceAnswers}if [[ "$last" == gs://* ]]; then exit 0; fi
 case "$*" in
   *"objects describe"*) echo 1;;
+  *"objects update"*) exit 0;;
   *"/out/builds/"*) source=\${*: -2:1}; cp "$FIXTURE/\${source##*/}" "$last";;
 esac
 `,
