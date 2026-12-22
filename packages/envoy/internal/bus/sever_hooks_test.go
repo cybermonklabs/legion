@@ -18,9 +18,9 @@ import (
 // controls are a Sever that calls the hook before it resets the sockets, or with the reset not yet
 // done, which fails "called its hook before it reset the connection's sockets", and one that calls
 // it after the close, which fails "called its hook after it closed the connection".
+//
+//nolint:paralleltest // it sets the package's sever hook (AfterSeverResetForTest), which every Sever of the process reads.
 func TestSeverCallsItsTestHookBetweenTheResetAndTheClose(t *testing.T) {
-	// Not parallel: it sets the package's sever hook (AfterSeverResetForTest), which every Sever of
-	// the process reads.
 	client, err := ConnectOwningStream([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect to the test's server: %v", err)

@@ -136,8 +136,9 @@ func requireNewerContentWarnings(t *testing.T, logs *logtest.Recorder, least int
 }
 
 // A stored unknown enum value is quoted to the caller but named by its attribute in logs.
+//
+//nolint:paralleltest // it replaces the default logger with logtest.SetDefault.
 func TestAnEnumValueThisBuildDoesNotListIsLoggedByItsAttributeAlone(t *testing.T) {
-	// Not parallel: it replaces the default logger with logtest.SetDefault.
 	const address = "person-7@example.com"
 	logs := &logtest.Recorder{}
 	logtest.SetDefault(t, logs)
