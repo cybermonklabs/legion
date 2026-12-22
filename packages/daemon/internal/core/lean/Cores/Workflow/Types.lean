@@ -216,6 +216,19 @@ structure LineStep where
   key : String := ""
   deriving DecidableEq, Repr, Inhabited
 
+structure PullRequestKey where
+  repo : String
+  number : Int64
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The pull request selected by the run. `known` distinguishes a recorded absence from no selection read. -/
+structure MergeEntryPull where
+  known : Bool
+  key : PullRequestKey
+  state : String
+  mergedIntoIssueBase : Bool
+  deriving DecidableEq, Repr, Inhabited
+
 structure Task where
   id : String
   line : List LineStep
@@ -271,6 +284,9 @@ structure Task where
   move into a merge decides from, and names, the moving task's own pull request, never the event's. -/
   pullRepo : String := ""
   pullNumber : Int64 := 0
+  departingPull : MergeEntryPull := default
+  takenMerge : PullRequestKey := default
+  mergeNoticePhase : Phase := ""
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -581,6 +597,7 @@ structure PullRequestEvent where
   task : String
   pullRequest : PullRequest
   tells : Bool
+  cause : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Backward`: a move back (`request_backward_move`) of `task`, asked by the worker of its step in `role`,
@@ -730,15 +747,11 @@ nothing, its task running at its review and owed to no one; the composed route o
 the architect told at its deadline. -/
 def EffectRound : EffectKind := "round"
 
-structure PullRequestKey where
-  repo : String
-  number : Int64
-  deriving DecidableEq, Repr, Inhabited
-
 
 def NoticePhaseFinished : String := "phase-finished"
 def NoticePullRequestMissing : String := "pull-request-missing"
 def NoticeReviewStuck : String := "review-stuck"
+def NoticePullRequestMerged : String := "pr-merged"
 /-- Tells the architect that the core owes the entry of a step whose worker's sessions ended at least
 launch_failure_limit times at that run no more (`workerLostJudge`). -/
 def NoticeRestartsStopped : String := "worker-restarts-stopped"
