@@ -191,6 +191,8 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 		{name: "live service without name", state: "live", principal: "service:", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
 		{name: "live principal without separator", state: "live", principal: "untyped-source", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
 		{name: "live principal without kind", state: "live", principal: ":untyped-source", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
+		{name: "live principal with whitespace-only kind", state: "live", principal: " :source", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
+		{name: "live principal with embedded kind whitespace", state: "live", principal: "o\u00a0idc:source", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
 		{name: "stopped matching owner", stoppedPerson: "sami@theorem.dev", label: "sami", status: 200},
 		{name: "stopped foreign owner", stoppedPerson: "sami@theorem.dev", label: "bob", code: "NOT_AUTHOR", status: 403},
 		{name: "released registration", state: "gone", principal: "oidc:registered-source", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},

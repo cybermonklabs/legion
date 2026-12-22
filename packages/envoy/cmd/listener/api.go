@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -2400,7 +2401,8 @@ func writeStoppedMoveOwner(ctx context.Context, w http.ResponseWriter, r *http.R
 	owner := listenerwire.StoppedMoveOwner{SessionID: sessionID}
 	kind, name, tagged := strings.Cut(known.Principal, ":")
 	switch {
-	case !found || !known.PrincipalRecorded || !tagged || kind == "" || strings.TrimSpace(name) == "":
+	case !found || !known.PrincipalRecorded || !tagged || kind == "" ||
+		strings.IndexFunc(kind, unicode.IsSpace) >= 0 || strings.TrimSpace(name) == "":
 		writeJSONError(w, http.StatusNotFound, "no authenticated stopped move owner is recorded")
 		return
 	case kind == "person":

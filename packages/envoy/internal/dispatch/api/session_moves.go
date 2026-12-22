@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
@@ -402,7 +403,7 @@ func (s *server) initialSessionMoveOwner(ctx context.Context, tx pgx.Tx, session
 		return "", errSessionMoveRegistry
 	}
 	kind, name, tagged := strings.Cut(registration.RegistrationPrincipal, ":")
-	if !tagged || kind == "" || strings.TrimSpace(name) == "" {
+	if !tagged || kind == "" || strings.IndexFunc(kind, unicode.IsSpace) >= 0 || strings.TrimSpace(name) == "" {
 		return "", errSessionMoveRegistry
 	}
 	switch kind {

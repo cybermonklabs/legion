@@ -287,6 +287,8 @@ func TestStoppedMoveOwnerIsVisibleOnlyToDispatch(t *testing.T) {
 		{"service without name", "service:", ""},
 		{"principal without separator", "untyped-source", ""},
 		{"principal without kind", ":untyped-source", ""},
+		{"whitespace-only kind", " :source", ""},
+		{"embedded kind whitespace", "o\u00a0idc:source", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := registrationKeySession + "_" + strings.ReplaceAll(tc.name, " ", "_")
