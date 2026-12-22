@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A press of Rewrite just after the first run applied its rewrite no longer sends the asking
+  session a second side question. The run applied its rewrite as soon as the model answered,
+  while its side question could still be on its way to the store: a press in that gap found the
+  run's row rewritten with no question named on it, so the run it started asked the session
+  again, and the first run's question still went out, its update of the row matching no row. A
+  run now applies its rewrite only once its side question has settled: the message stored with the
+  run's row naming it, or no question going out. A run that must wait logs `dispatch: a rewrite
+  waits for its side question before it applies` at INFO, with `ask` and `run`, right before it
+  waits, and logs nothing when it does not wait; the time from that line to the rewrite's
+  `ask.edited` is the latency the wait adds.
+time: 2026-12-22T03:32:27Z
+custom:
+    Issue: INFRA-8087

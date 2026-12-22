@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/agentloop"
 	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -1091,6 +1093,158 @@ func TestAJoiningRunsRowNamesTheQuestionAsItsStartCommits(t *testing.T) {
 		t.Fatalf("release word_questions: %v", err)
 	}
 	rig.waitRewrite(id, model.RewriteRewritten)
+}
+
+// sideQuestionWaitLine is the message of the line a Rewrite run logs when it must wait for its
+// side question to settle before it applies its rewrite.
+const sideQuestionWaitLine = `msg="dispatch: a rewrite waits for its side question before it applies"`
+
+// sideQuestionInsert is the first words of the statement that stores a side question's message
+// (createStoredMessage).
+const sideQuestionInsert = "insert into messages (id, issue_key, author, body, target, in_reply_to"
+
+// A Rewrite run applies its rewrite only once its side question has settled: stored, with the
+// run's row naming it, or none going out. Until then the row reads rewriting, so a second press
+// finds the run going and starts nothing: the asking session is asked one side question, and the
+// first run's row names it. In the held case the test holds the question's insert behind a lock on
+// messages and presses again once the first run has applied its rewrite or logged that it waits; a
+// run that applied first would let that press start a run that finds no question stored and asks
+// one of its own. With nothing held the second press races the run as a person's would. A run of
+// an ask no session opened sends no side question, and applies with no wait line.
+func TestARewriteAppliesOnlyOnceItsSideQuestionIsSettled(t *testing.T) {
+	t.Parallel()
+	for _, held := range []bool{true, false} {
+		name := "nothing held"
+		if held {
+			name = "its insert held"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			logged, logger := serverLog()
+			rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger})
+			id := rig.ask(rewriteQuestion)
+			sideQuestions := func() int64 {
+				return countRows(t, rig.database, `select count(*) from messages where author->>'kind' = 'system'`)
+			}
+			var holder pgx.Tx
+			if held {
+				var err error
+				if holder, err = rig.database.Pool.Begin(ctx); err != nil {
+					t.Fatalf("begin the hold on messages: %v", err)
+				}
+				testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+				// Share mode holds each insert into messages and still lets a press read the table
+				// for a question that waits.
+				if _, err := holder.Exec(ctx, `lock table messages in share mode`); err != nil {
+					t.Fatalf("lock messages: %v", err)
+				}
+			}
+			rig.rewrite(id)
+			first := rig.runRow(id).run
+			if held {
+				// A count of the backends behind the lock would take any statement queued there
+				// for the side question's insert.
+				waitForStatementBehind(t, rig.database, holder, sideQuestionInsert)
+			}
+			testwait.Until(t, "run "+first+" to apply its rewrite or log that it waits for its side question", func() (string, bool) {
+				state := rig.runRow(id).state
+				waits := strings.Contains(logged.Lines(sideQuestionWaitLine), "run="+first)
+				return fmt.Sprintf("its row is %s and its wait line logged is %v", state, waits), state == model.RewriteRewritten || waits
+			})
+			second := rig.rewrite(id)
+			if held {
+				runs := countRows(t, rig.database, `select count(*) from events where type = 'ask.rewriting' and payload->>'id' = $1`, id)
+				if err := holder.Rollback(ctx); err != nil {
+					t.Fatalf("release messages: %v", err)
+				}
+				// The lock kept every side question unstored until both presses had answered, so no
+				// run could join an earlier run's question: each run started asks one of its own.
+				asked := testwait.Until(t, fmt.Sprintf("the side questions of the %d runs started to be stored", runs), func() (int64, bool) {
+					asked := sideQuestions()
+					return asked, asked >= runs
+				})
+				if asked != 1 {
+					t.Fatalf("the writer session was asked %d side questions of ask %s, want one", asked, id)
+				}
+				if second.Started {
+					t.Fatalf("the press while run %s waited for its side question answered %+v, want that run's state", first, second)
+				}
+			}
+			row := testwait.Until(t, "the ask's last run to apply its rewrite and name a side question", func() (rewriteRun, bool) {
+				row := rig.runRow(id)
+				return row, row.state == model.RewriteRewritten && row.questionMessage != nil
+			})
+			if asked := sideQuestions(); asked != 1 {
+				t.Fatalf("the writer session was asked %d side questions of ask %s, want one", asked, id)
+			}
+			question := rig.sideQuestionOf(id)
+			if deref(row.questionMessage) != question || (held && row.run != first) {
+				t.Fatalf("the ask's row is run %s naming the side question %q, want the side question %s (and, held, the first run %s)",
+					row.run, deref(row.questionMessage), question, first)
+			}
+		})
+	}
+	t.Run("no side question", func(t *testing.T) {
+		t.Parallel()
+		logged, logger := serverLog()
+		rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{logger: logger})
+		// A person's own ask has no asking session to send a side question to.
+		opened := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/asks", map[string]any{
+			"question": rewriteQuestion, "options": []map[string]string{
+				{"label": "Ship it", "description": "Release it today."}, {"label": "Do not file", "description": "Wait."},
+			},
+		}, "alice")
+		if opened.Code != http.StatusCreated {
+			t.Fatalf("alice's ask: %d %s", opened.Code, opened.Body.String())
+		}
+		id := decodeBody[struct {
+			ID string `json:"id"`
+		}](t, opened).ID
+		rig.rewrite(id)
+		run := rig.runRow(id).run
+		rig.waitRewrite(id, model.RewriteRewritten)
+		if lines := logged.Lines(sideQuestionWaitLine); lines != "" {
+			t.Fatalf("run %s, of an ask with no side question, logged %q, want no wait", run, lines)
+		}
+		if asked := countRows(t, rig.database, `select count(*) from messages where author->>'kind' = 'system'`); asked != 0 {
+			t.Fatalf("%d side question messages, want none", asked)
+		}
+	})
+}
+
+// waitForStatementBehind waits until a session of database whose statement starts with prefix
+// waits on a lock that holder's backend holds (pg_blocking_pids), each statement read with its
+// white space collapsed (collapsedSpace), since a statement's literal spans lines and indents. It
+// reads pg_stat_activity through the pool, a fresh view each time, and fails naming each session
+// it last saw queued behind holder and that session's statement.
+func waitForStatementBehind(t *testing.T, database *store.Store, holder pgx.Tx, prefix string) {
+	t.Helper()
+	want, blocker := collapsedSpace(prefix), holder.Conn().PgConn().PID()
+	testwait.Until(t, fmt.Sprintf("a session whose statement starts %q to queue behind backend %d (the sessions queued behind it, last read)", want, blocker), func() ([]string, bool) {
+		rows, err := database.Pool.Query(context.Background(), `
+			select pid, coalesce(query, '') from pg_stat_activity
+			where datname = current_database() and $1::integer = any(pg_blocking_pids(pid))
+			order by pid`, int32(blocker))
+		if err != nil {
+			t.Fatalf("read the sessions queued behind backend %d: %v", blocker, err)
+		}
+		var (
+			pid    int32
+			query  string
+			seen   []string
+			queued bool
+		)
+		if _, err := pgx.ForEachRow(rows, []any{&pid, &query}, func() error {
+			statement := collapsedSpace(query)
+			seen = append(seen, fmt.Sprintf("backend %d: %s", pid, statement))
+			queued = queued || strings.HasPrefix(statement, want)
+			return nil
+		}); err != nil {
+			t.Fatalf("read the sessions queued behind backend %d: %v", blocker, err)
+		}
+		return seen, queued
+	})
 }
 
 // A refine writes nothing once the ask changed after the run's rewrite, and records no failure:
