@@ -185,7 +185,9 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 		}
 		return
 	}
-	recipients := w.server.writeRecipients(w.request.Context(), ids)
+	recipients := w.server.writeRecipientAudience(w.request.Context(), ids, func() (model.Viewer, error) {
+		return w.server.callerViewer(w.request)
+	})
 	if !w.capture.complete {
 		recipients.Known = false
 	}
@@ -234,6 +236,51 @@ func (answer recipientJSON) MarshalJSON() ([]byte, error) {
 }
 
 func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
+	return s.writeRecipientAudience(ctx, ids, func() (model.Viewer, error) {
+		caller, _ := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
+		if caller.err != nil {
+			return model.Viewer{}, caller.err
+		}
+		return s.viewerOf(ctx, caller.actor)
+	})
+}
+
+// A failed recipient lookup may return no event metadata. Use the committed owners rather than
+// treating every captured ID as visible.
+func (s *server) visibleCommittedWriteIDs(ctx context.Context, ids []int64, readViewer func() (model.Viewer, error)) []int64 {
+	viewer, err := readViewer()
+	if err != nil || s.deps.Store == nil {
+		return []int64{}
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select e.id, coalesce(e.project_key, i.project_key, a.project_key, '')
+		from unnest($1::bigint[]) with ordinality as wanted(id, position)
+		join events e on e.id = wanted.id
+		left join issues i on i.key = e.issue_key
+		left join artifacts a on a.id = e.artifact_id
+		order by wanted.position`, ids)
+	if err != nil {
+		return []int64{}
+	}
+	defer rows.Close()
+	visible := make([]int64, 0, len(ids))
+	for rows.Next() {
+		var id int64
+		var project string
+		if err := rows.Scan(&id, &project); err != nil {
+			return []int64{}
+		}
+		if project == "" || viewerReads(viewer, project) {
+			visible = append(visible, id)
+		}
+	}
+	if rows.Err() != nil {
+		return []int64{}
+	}
+	return visible
+}
+
+func (s *server) writeRecipientAudience(ctx context.Context, ids []int64, readViewer func() (model.Viewer, error)) *model.WriteRecipients {
 	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: ids}
 	if answer.EventIDs == nil {
 		answer.EventIDs = []int64{}
@@ -243,10 +290,42 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 	}
 	if s.deps.ResolveWriteDestinations == nil {
 		answer.Known = false
+		answer.EventIDs = s.visibleCommittedWriteIDs(ctx, ids, readViewer)
 		return answer
 	}
 	selected, err := s.deps.ResolveWriteDestinations(ctx, ids)
-	answer.Known = err == nil
+	if err != nil {
+		answer.Known = false
+		answer.EventIDs = s.visibleCommittedWriteIDs(ctx, ids, readViewer)
+		return answer
+	}
+	// A feed-producing write may also append issue events in hidden descendant projects.
+	// This limits the answer, not the committed events or their delivery.
+	var hidden map[int64]bool
+	if slices.ContainsFunc(selected, func(event model.WriteEventDestinations) bool {
+		return event.Event.Type == model.ControllerFeedEventType
+	}) {
+		viewer, err := readViewer()
+		if err != nil {
+			answer.Known = false
+		}
+		for _, event := range selected {
+			if project := event.Event.Project; project != "" && (err != nil || !viewerReads(viewer, project)) {
+				if hidden == nil {
+					hidden = make(map[int64]bool)
+				}
+				hidden[event.Event.ID] = true
+			}
+		}
+		if len(hidden) > 0 {
+			answer.EventIDs = make([]int64, 0, len(ids))
+			for _, id := range ids {
+				if !hidden[id] {
+					answer.EventIDs = append(answer.EventIDs, id)
+				}
+			}
+		}
+	}
 	seen := map[string]int{}
 	add := func(item model.WriteRecipient) {
 		for _, attempt := range item.Attempts {
@@ -263,6 +342,9 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 		answer.Items = append(answer.Items, item)
 	}
 	for _, event := range selected {
+		if hidden[event.Event.ID] {
+			continue
+		}
 		for _, item := range event.Items {
 			add(item)
 		}

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -379,12 +381,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	defer tx.Rollback(r.Context())
-	// A create with blockers can close a wait cycle, and a create with a parent adds a link the
-	// depth cap counts (refuseParentTooDeep): both take the dependency locks before the project's
-	// owner lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither
-	// takes none. The blockers and the parent may each be an issue of another project, whose
-	// dependency lock the write takes too.
-	if len(blockers) > 0 || parentKey != "" {
+	// Membership reads must not cross a reparent, an advances write, or a priority deletion.
+	if len(blockers) > 0 || parentKey != "" || len(advances) > 0 {
 		if err := lockIssueDependencyWrite(r.Context(), tx, input.Project, callerProject, waits, parentKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -400,13 +398,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	// Take the project owner lock before authorizing against its controller row. A
-	// publication or clear takes these locks in the same order.
-	var number int
-	var artifactID string
-	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
-		select next_number, gen_random_uuid()::text from projects where key = $1
-	`, []any{input.Project}, &number, &artifactID); err != nil {
+	number, artifactID, err := lockNewIssueOwners(r.Context(), tx, input.Project)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -424,6 +417,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			outage.Retry()
 			return
 		}
+	}
+	eligible, err := eligibleControllerProjects(r.Context(), tx, []string{input.Project})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	var p0Role string
 	if outage == nil {
@@ -569,11 +567,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	case assignee == nil && !input.Unassigned:
 		assignee = defaultAssignee(actor, parentAssignee, projectDefaultAssignee)
 	}
-	if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-
 	issueRank, err := boardrank.NewIssueRank(r.Context(), tx, input.Project, boardParent)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -674,6 +667,20 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	feed := controllerFeed{eligible: eligible, created: &issue}
+	if eligible[issue.Project] {
+		feed.add(issue.Project, model.ControllerFeedChange{Kind: "created", Issue: issue.Key, Title: issue.Title, After: &issue.Status})
+		if len(advances) > 0 || parentKey != "" {
+			serves, err := issueServes(r.Context(), tx, []string{issue.Key})
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			for _, id := range slices.Sorted(maps.Keys(serves[issue.Key])) {
+				feed.addMembership(issue.Project, issue.Key, issue.Title, id, true)
+			}
+		}
+	}
 	issue.LastSeq++
 	// A new issue's blocked_by edges move each blocker's count, beside what its spec cites.
 	blockerChanges, err := issueEdgeChanges(r.Context(), tx, unsetIssue, issue, false)
@@ -710,10 +717,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	var outageComment *model.Event
 	if outage != nil {
-		if err := store.LockOwner(r.Context(), tx, store.IssueOwner(key)); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
 		outageComment, _, err = s.queueIssueComment(r.Context(), tx, ledger, key, actor, outage.Comment)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -744,6 +747,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
+	if err := s.queueControllerFeedAfter(ledger, event, issue.Project, &feed); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := ledger.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -756,6 +763,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if outageComment != nil {
 		s.publish(r.Context(), *outageComment)
 	}
+	s.publish(r.Context(), feed.written...)
 	if outage != nil {
 		WriteJSON(w, http.StatusOK, legionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})
 		return
@@ -779,6 +787,61 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	suggestions.LikelyDuplicate = outcome.LikelyDuplicate
 	suggestions.NearCopyCheck = outcome.NearCopyCheck
 	WriteJSON(w, http.StatusCreated, withSuggestions(issue, advice, suggestions))
+}
+
+// The savepoint releases both owners if the number changed or the rank key is held.
+// A create must not wait for rank under an owner lock: a board move can hold rank first.
+func lockNewIssueOwners(ctx context.Context, tx pgx.Tx, project string) (int, string, error) {
+	var number int
+	if err := tx.QueryRow(ctx, `select next_number from projects where key = $1`, project).Scan(&number); err != nil {
+		return 0, "", err
+	}
+	for {
+		attempt, err := tx.Begin(ctx)
+		if err != nil {
+			return 0, "", err
+		}
+		key := fmt.Sprintf("%s-%d", project, number)
+		issues := []store.Owner{store.IssueOwner(key)}
+		projects := []store.Owner{store.ProjectOwner(project)}
+		var current int
+		var artifactID string
+		err = store.LockIssueOwnersThenProjectsAndRead(ctx, attempt, issues, projects, `
+			select next_number, gen_random_uuid()::text from projects where key = $1
+		`, []any{project}, &current, &artifactID)
+		if err != nil {
+			_ = attempt.Rollback(ctx)
+			return 0, "", err
+		}
+		if number == current {
+			err = boardrank.TryRankKeys(ctx, attempt, []string{project})
+			if err == nil {
+				return number, artifactID, attempt.Commit(ctx)
+			}
+			var contended *boardrank.Contended
+			if !errors.As(err, &contended) {
+				_ = attempt.Rollback(ctx)
+				return 0, "", err
+			}
+		}
+		if err := attempt.Rollback(ctx); err != nil {
+			return 0, "", err
+		}
+		if err != nil {
+			wait, err := tx.Begin(ctx)
+			if err != nil {
+				return 0, "", err
+			}
+			if err := boardrank.Lock(ctx, wait, project); err != nil {
+				_ = wait.Rollback(ctx)
+				return 0, "", err
+			}
+			if err := wait.Rollback(ctx); err != nil {
+				return 0, "", err
+			}
+		}
+		number = current
+	}
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project

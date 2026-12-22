@@ -20,6 +20,8 @@ type serverWriteState struct {
 	// held, while it sends a second write, to read whether the second waits for the first
 	// (TestTwoPriorityWritesOnOneTreeEndWithRightEvents).
 	afterIssueLoad func(ctx context.Context, key string)
+	// A test can change the controller binding after close preflight, before the project owner lock.
+	beforeCloseOwnerLocks func(ctx context.Context, key string)
 	// unguardedReplacements counts the document replacements stored naming no token
 	// (noteUnguardedReplacement), and unguardedFileReplacements the file and picture ones
 	// (noteUnguardedFileReplacement); nil, which counts nothing, where Deps.Metrics is nil.

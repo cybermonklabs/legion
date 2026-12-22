@@ -464,7 +464,7 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 		issue := rig.issue(t, project, "Open issue for preflight revocation", map[string]any{"priority": 2})
 		before := readP0Issue(t, rig.database, issue.Key)
 		ran := false
-		rig.served.afterIssueLoad = func(_ context.Context, key string) {
+		rig.served.beforeCloseOwnerLocks = func(_ context.Context, key string) {
 			if key != issue.Key || ran {
 				return
 			}
@@ -478,7 +478,7 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 			requireControllerRecord(t, record, nil, record.WrittenAt, new(int64(4)))
 			requireControllerRecord(t, rig.readController(t, project), nil, record.WrittenAt, new(int64(4)))
 		}
-		defer func() { rig.served.afterIssueLoad = nil }()
+		defer func() { rig.served.beforeCloseOwnerLocks = nil }()
 		refused := rig.send(t, "replacement", http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": "done", "priority": 0})
 		if !ran {
 			t.Fatalf("the close did not pass preflight: status=%d body=%s", refused.Code, refused.Body.String())

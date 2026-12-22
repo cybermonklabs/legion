@@ -18,12 +18,8 @@ type outageEndWrite struct {
 	input   legionOutageInput
 }
 
-// prepare holds the project lock before writeIssue takes the issue lock. A repeated end records
-// the HTTP request's recovery point in this transaction and needs no second issue close.
+// The issue writer holds both owners. A repeated end writes only its recovery point.
 func (o *outageEndWrite) prepare(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(o.project)); err != nil {
-		return false, err
-	}
 	current, _, found, err := readOutageItem(ctx, tx, o.project, o.input.Item)
 	if err != nil {
 		return false, err

@@ -165,8 +165,9 @@ func (level *ownerLockLevel) scan(rows pgx.Rows, owners []Owner, keys []string) 
 // The statement after the lock takes a fresh snapshot, which holds every commit of that holder.
 // LockOwnerAndRead sends the two in one round trip.
 //
-// A transaction that locks several owners takes them all through LockOwners, which orders them by
-// lock key. Taking the lock again in the transaction that holds it returns at once.
+// A transaction that locks several owners takes them through LockOwners, which orders them by
+// lock key. An issue write that also appends on a project uses LockIssueOwnersThenProjects to
+// match the Inbox. Taking a lock again in the transaction that holds it returns at once.
 func LockOwner(ctx context.Context, q OwnerLocker, owner Owner) error {
 	return LockOwners(ctx, q, owner)
 }
@@ -235,6 +236,44 @@ func LockOwnerAndRead(ctx context.Context, tx pgx.Tx, owner Owner, read string, 
 func LockOwnersAndRead(ctx context.Context, tx pgx.Tx, owners []Owner, read string, args []any, dest ...any) error {
 	_, err := lockOwnersAt(ctx, tx, ownerLockExclusive, owners, &guardedRead{sql: read, args: args, dest: dest})
 	return err
+}
+
+// LockIssueOwnersThenProjects uses the Inbox lock order: all issue owners before any project
+// owner. Each group is still sorted by its advisory key.
+func LockIssueOwnersThenProjects(ctx context.Context, tx pgx.Tx, issues, projects []Owner) error {
+	return lockIssueOwnersThenProjects(ctx, tx, issues, projects, nil)
+}
+
+func LockIssueOwnersThenProjectsAndRead(ctx context.Context, tx pgx.Tx, issues, projects []Owner, read string, args []any, dest ...any) error {
+	return lockIssueOwnersThenProjects(ctx, tx, issues, projects, &guardedRead{sql: read, args: args, dest: dest})
+}
+
+func lockIssueOwnersThenProjects(ctx context.Context, tx pgx.Tx, issues, projects []Owner, read *guardedRead) error {
+	if len(issues) == 0 {
+		_, err := lockOwnersAt(ctx, tx, ownerLockExclusive, projects, read)
+		return err
+	}
+	if len(projects) == 0 {
+		_, err := lockOwnersAt(ctx, tx, ownerLockExclusive, issues, read)
+		return err
+	}
+	var batch pgx.Batch
+	batch.Queue(ownersLock, OwnerLockNamespace, lockKeys(issues))
+	batch.Queue(ownersLock, OwnerLockNamespace, lockKeys(projects))
+	if read != nil {
+		batch.Queue(read.sql, read.args...)
+	}
+	results := tx.SendBatch(ctx, &batch)
+	for _, group := range [][]Owner{issues, projects} {
+		if _, err := results.Exec(); err != nil {
+			_ = results.Close()
+			return ownerLockExclusive.failed(group, err)
+		}
+	}
+	if read != nil {
+		return read.scan(results)
+	}
+	return results.Close()
 }
 
 // guardedRead is the read a read-phase owner lock guards when the lock sends it
