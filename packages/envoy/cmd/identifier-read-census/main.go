@@ -126,8 +126,8 @@ type review struct {
 }
 
 // rebuild is a statement the census renders only in part (⟨...⟩ marks a part it cannot read), or
-// a fragment naming the alias of the statement it is sent in, rebuilt by hand from its source at B
-// 7e7470c1. template is the text rendered at its position, which must match, so a changed
+// a fragment naming the alias of the statement it is sent in, rebuilt by hand from its source at
+// the tested main. template is the text rendered at its position, which must match, so a changed
 // statement fails the census rather than keeping a stale rebuild; sql is each statement the code
 // sends there; sites is how those read each table, by the classifier's rules.
 type rebuild struct {
@@ -138,33 +138,36 @@ type rebuild struct {
 
 // rebuilds are the statements the census reads by hand, each by its own comment, among them
 // refs/prefix.go's reads of the items an id prefix names (ResolvePrefix). Each of those reads
-// its prefix as uuidRange's range (refs/prefix.go:619-651): the ids whose text starts with the
+// its prefix as uuidRange's range (refs/prefix.go:652-684): the ids whose text starts with the
 // prefix, lowercased, which the sql writes as starts_with and the site as a Prefix column. A scope
 // (an issue key, a document) only narrows a read, so each rebuild leaves its filter out, but keeps
 // the read of the artifact whose ref_key a document scope names.
-// andVisible and andReads add access fragments the census reads where they are rendered, but for
-// the project each candidate is read by (itemProject, messageProject, refs/prefix.go:398-400). A
+// andVisible, andReads and andItemReads add access fragments the census reads where they are
+// rendered, an ask's access.ItemOwnerClause (askSeen) among them, but for the project a comment
+// or a message candidate is read by (itemProject, messageProject, refs/prefix.go:401-403). A
 // fragment a statement's local is assigned is rebuilt on its own, where it classifies unless it is
 // inlined (renderedStatements), and the statement's rebuild holds its reads too.
 var rebuilds = map[string]rebuild{
 	// The document scope of an ask or comment prefix: the artifact whose ref_key the scope names,
 	// which is a document's ref_key a held artifacts row (api/id_prefix.go:325) or the text carries.
-	"internal/dispatch/refs/prefix.go:285": {
+	"internal/dispatch/refs/prefix.go:288": {
 		template: `and item.artifact_id = (select id from artifacts where ref_key = ⟨args.param(scope.Document)⟩)`,
 		sql:      []string{`select id from artifacts where ref_key = $1`},
 		sites:    []site{{Table: "artifacts", Rule: "keyed", Keys: []string{"ref_key"}}},
 	},
-	// itemProject, the project of an ask or comment candidate, read inside the statement at :288 by
-	// the candidate's own issue_key and artifact_id.
-	"internal/dispatch/refs/prefix.go:287": {
+	// itemProject, the project of a comment candidate, which andItemReads sends for a comment alone,
+	// read inside the statement at :291 by the candidate's own issue_key and artifact_id.
+	"internal/dispatch/refs/prefix.go:627": {
 		template: `coalesce((select item_issue.project_key from issues item_issue where item_issue.key = item.issue_key), (select item_document.project_key from artifacts item_document where item_document.id = item.artifact_id))`,
-		sql:      []string{`select coalesce((select item_issue.project_key from issues item_issue where item_issue.key = item.issue_key), (select item_document.project_key from artifacts item_document where item_document.id = item.artifact_id)) from asks item`},
+		sql:      []string{`select coalesce((select item_issue.project_key from issues item_issue where item_issue.key = item.issue_key), (select item_document.project_key from artifacts item_document where item_document.id = item.artifact_id)) from comments item`},
 		sites:    []site{{Table: "issues", Rule: "keyed", Keys: []string{"key"}}, {Table: "artifacts", Rule: "keyed", Keys: []string{"id"}}},
 	},
-	// itemPrefixCandidates: the asks or comments (table, prefix.go:270-273) whose id the prefix
+	// itemPrefixCandidates: the asks or comments (table, prefix.go:273-276) whose id the prefix
 	// starts, each with its issue and document by its own keys, the artifact whose ref_key a
-	// document scope names (:285) and each candidate's project (itemProject, :287).
-	"internal/dispatch/refs/prefix.go:288": {
+	// document scope names (:288) and a comment's project (itemProject, :627). An ask is held to
+	// askSeen instead (andItemReads), access.ItemOwnerClause, whose reads of the ask's issue and
+	// document the census holds where that clause is written.
+	"internal/dispatch/refs/prefix.go:291": {
 		template: `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.⟨column⟩, ⟨ItemKind(kind).postMarkColumns("item")⟩ from ⟨table⟩ item left join issues issue on issue.key = item.issue_key left join artifacts doc on doc.id = item.artifact_id where item.id >= ⟨low⟩::uuid and item.id <= ⟨high⟩::uuid⟨scoped⟩⟨visible⟩ order by item.id limit ⟨strconv.Itoa(prefixCandidateLimit)⟩`,
 		sql: []string{
 			`select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.question from asks item left join issues issue on issue.key = item.issue_key left join artifacts doc on doc.id = item.artifact_id where starts_with(item.id::text, lower($1)) order by item.id limit 21`,
@@ -180,20 +183,20 @@ var rebuilds = map[string]rebuild{
 		},
 	},
 	// messagePrefixCandidates' candidates: the messages whose id the prefix starts.
-	"internal/dispatch/refs/prefix.go:332": {
+	"internal/dispatch/refs/prefix.go:335": {
 		template: `select m.id, m.issue_key, m.body, ⟨ItemMessage.postMarkColumns("m")⟩ from messages m where m.id >= ⟨args.param(lower)⟩::uuid and m.id <= ⟨args.param(upper)⟩::uuid`,
 		sql:      []string{`select m.id, m.issue_key, m.body from messages m where starts_with(m.id::text, lower($1)) order by m.id limit 21`},
 		sites:    []site{{Table: "messages", Rule: "keyed", Prefix: []string{"id"}}},
 	},
-	// messageProject, a message candidate's project, read inside :332's candidates by its issue_key.
-	"internal/dispatch/refs/prefix.go:338": {
+	// messageProject, a message candidate's project, read inside :335's candidates by its issue_key.
+	"internal/dispatch/refs/prefix.go:341": {
 		template: `(select message_issue.project_key from issues message_issue where message_issue.key = m.issue_key)`,
 		sql:      []string{`select (select message_issue.project_key from issues message_issue where message_issue.key = m.issue_key) from messages m`},
 		sites:    []site{{Table: "issues", Rule: "keyed", Keys: []string{"key"}}},
 	},
 	// A direct message candidate's thread: up reads each candidate and then each message it replies
 	// to, by id; thread reads each reply to a message held, by in_reply_to.
-	"internal/dispatch/refs/prefix.go:342": {
+	"internal/dispatch/refs/prefix.go:345": {
 		template: `, up as ( select c.id as candidate, m.id as node, m.target, m.in_reply_to from candidates c join messages m on m.id = c.id where c.issue_key is null union all select u.candidate, m.id, m.target, m.in_reply_to from up u join messages m on m.id = u.in_reply_to ), root as (select candidate, node, target from up where in_reply_to is null), thread as ( select candidate, node from root union all select t.candidate, m.id from thread t join messages m on m.in_reply_to = t.node )`,
 		sql: []string{
 			`select m.id, m.target, m.in_reply_to from messages m where m.id = $1`,
@@ -206,17 +209,17 @@ var rebuilds = map[string]rebuild{
 	},
 	// inConversation: whether a message of a candidate's thread, by its id, was written by the
 	// viewer's session.
-	"internal/dispatch/refs/prefix.go:357": {
+	"internal/dispatch/refs/prefix.go:360": {
 		template: `coalesce((select r.target from root r where r.candidate = c.id) = ⟨args.param("session:" + viewer.Session)⟩, false) or exists ( select 1 from thread t join messages m on m.id = t.node where t.candidate = c.id and m.author->>'kind' = 'session' and m.author->>'id' = ⟨args.param(viewer.Session)⟩ )`,
 		sql:      []string{`select exists (select 1 from messages m where m.id = $1 and m.author->>'kind' = 'session' and m.author->>'id' = $2)`},
 		sites:    []site{{Table: "messages", Rule: "keyed", Keys: []string{"id"}}},
 	},
-	// messagePrefixCandidates: the messages whose id the prefix starts (candidates, :332), each with
-	// its project (messageProject, :338); a direct message candidate's thread (threads, :342): up
+	// messagePrefixCandidates: the messages whose id the prefix starts (candidates, :335), each with
+	// its project (messageProject, :341); a direct message candidate's thread (threads, :345): up
 	// reads each candidate and then each message it replies to, by id, and thread reads each reply
 	// to a message held, by in_reply_to; whether the viewer's session wrote a message of the thread,
-	// by its id (inConversation, :357); and each candidate's issue by its key.
-	"internal/dispatch/refs/prefix.go:363": {
+	// by its id (inConversation, :360); and each candidate's issue by its key.
+	"internal/dispatch/refs/prefix.go:366": {
 		template: `with recursive candidates as (⟨candidates⟩)⟨threads⟩ select c.id::text, c.issue_key, coalesce(i.project_key, ''), c.body, c.edited_at, c.deleted_at, c.deleted_by, ⟨inConversation⟩ from candidates c left join issues i on i.key = c.issue_key order by c.id`,
 		sql: []string{
 			`select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body from messages m left join issues i on i.key = m.issue_key where starts_with(m.id::text, lower($1)) order by m.id`,
@@ -274,14 +277,14 @@ var rebuilds = map[string]rebuild{
 		},
 	},
 	// artifactPrefixCandidates: the documents whose id the prefix starts.
-	"internal/dispatch/refs/prefix.go:447": {
+	"internal/dispatch/refs/prefix.go:450": {
 		template: `select ⟨documentColumns("a")⟩, a.name from artifacts a where a.id >= ⟨low⟩::uuid and a.id <= ⟨high⟩::uuid⟨scoped⟩⟨visible⟩ order by a.id limit ⟨strconv.Itoa(prefixCandidateLimit)⟩`,
 		sql:      []string{`select a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary, a.name from artifacts a where starts_with(a.id::text, lower($1)) order by a.id limit 21`},
 		sites:    []site{{Table: "artifacts", Rule: "keyed", Prefix: []string{"id"}}},
 	},
 	// blockPrefixCandidates at a pinned version: the document the scope's ref_key names, the texts
 	// of its blocks whose id the prefix starts, and its indexed version.
-	"internal/dispatch/refs/prefix.go:503": {
+	"internal/dispatch/refs/prefix.go:506": {
 		template: `select t.block_id, t.text, ⟨documentColumns("a")⟩ from artifacts a cross join lateral ( select distinct on (b.block_id) b.block_id, b.text from document_block_texts b where b.artifact_id = a.id and b.version <= ⟨version⟩ and starts_with(lower(b.block_id), ⟨written⟩) order by b.block_id, b.version desc ) t where a.ref_key = ⟨document⟩ and t.text is not null and exists (select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = ⟨version⟩)⟨visible⟩ order by t.block_id limit ⟨strconv.Itoa(prefixCandidateLimit)⟩`,
 		sql:      []string{`select t.block_id, t.text, a.id::text from artifacts a cross join lateral (select distinct on (b.block_id) b.block_id, b.text from document_block_texts b where b.artifact_id = a.id and b.version <= $3 and starts_with(lower(b.block_id), $2) order by b.block_id, b.version desc) t where a.ref_key = $1 and t.text is not null and exists (select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = $3) order by t.block_id limit 21`},
 		sites: []site{
@@ -292,7 +295,7 @@ var rebuilds = map[string]rebuild{
 	},
 	// blockPrefixCandidates at the latest version: the document the scope's ref_key names and its
 	// blocks whose id the prefix starts.
-	"internal/dispatch/refs/prefix.go:517": {
+	"internal/dispatch/refs/prefix.go:520": {
 		template: `select d.block_id, d.excerpt, ⟨documentColumns("a")⟩ from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = ⟨document⟩ and starts_with(lower(d.block_id), ⟨written⟩)⟨visible⟩ order by d.block_id limit ⟨strconv.Itoa(prefixCandidateLimit)⟩`,
 		sql:      []string{`select d.block_id, d.excerpt, a.id::text from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $1 and starts_with(lower(d.block_id), $2) order by d.block_id limit 21`},
 		sites: []site{
