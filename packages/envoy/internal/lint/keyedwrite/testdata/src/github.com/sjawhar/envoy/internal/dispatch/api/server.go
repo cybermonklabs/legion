@@ -152,8 +152,28 @@ type mentionSender struct{ pool *store.Pool }
 
 func (m *mentionSender) serve(ctx context.Context) {
 	_ = m.pool.Exec(ctx, "update lanes set served = true")
+	m.sendBatches(ctx)
 }
 
 // serverDeliveryState is a struct server embeds, which declares the field detached as the
 // server's own does.
 type serverDeliveryState struct{ detached duty.Work }
+
+// sendBatches sends four one-trip batches: a read, a write, one another function queued and one
+// declared with a value, neither of whose statements the rule can read.
+func (m *mentionSender) sendBatches(ctx context.Context) {
+	var read pgx.Batch
+	read.Queue("select id from lanes where id = $1").QueryRow(func(pgx.Row) error { return nil })
+	_ = m.pool.SendBatchInOneTrip(ctx, &read) // allowed: a one-trip batch of a read
+	var write pgx.Batch
+	write.Queue("delete from lanes where served = true")
+	_ = m.pool.SendBatchInOneTrip(ctx, &write)
+	var queued pgx.Batch
+	queueLanes(&queued)
+	_ = m.pool.SendBatchInOneTrip(ctx, &queued)
+	valued := pgx.Batch{}
+	valued.Queue("select id from lanes")
+	_ = m.pool.SendBatchInOneTrip(ctx, &valued)
+}
+
+func queueLanes(batch *pgx.Batch) { batch.Queue("select id from lanes") }

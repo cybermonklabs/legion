@@ -265,10 +265,7 @@ func (read askV2Read) clause() string {
 // joins and askScopeJoin's. It is a var, as askScopeColumn is.
 var askV2Columns = `, i.key, i.title, i.assignee, i.priority, ar.project_key, ar.slug, ar.name, ` + askScopeColumn
 
-// askV2Rows reads the rows read lists, in its order, one page of them where page is given and
-// every one where it is nil. A row is the ask as askReadColumns reads it with what askV2Columns
-// adds, and the caller's snooze where read carries a mark; completeAsksV2 fills in the rest.
-func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page *pageQuery) ([]askV2, error) {
+func askV2RowsQuery(read askV2Read, page *pageQuery) (string, []any) {
 	read.arguments = slices.Clone(read.arguments)
 	snooze, snoozeJoin := `null::timestamptz`, ``
 	if read.markOf != "" {
@@ -283,11 +280,28 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 	if page != nil {
 		statement += ` limit ` + read.argument(page.Limit) + ` offset ` + read.argument(page.Offset)
 	}
-	rows, err := q.Query(ctx, statement, read.arguments...)
+	return statement, read.arguments
+}
+
+// askV2Rows reads the rows read lists, in its order, one page of them where page is given and
+// every one where it is nil. A row is the ask as askReadColumns reads it with what askV2Columns
+// adds, and the caller's snooze where read carries a mark; completeAsksV2 fills in the rest.
+func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page *pageQuery) ([]askV2, error) {
+	statement, args := askV2RowsQuery(read, page)
+	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the asks: %w", err)
 	}
 	return scanAskV2Rows(rows, read.markOf != "")
+}
+
+func queueAskV2Rows(b *pgx.Batch, read askV2Read, page *pageQuery, listed *[]askV2) {
+	statement, args := askV2RowsQuery(read, page)
+	b.Queue(statement, args...).Query(func(rows pgx.Rows) error {
+		var err error
+		*listed, err = scanAskV2Rows(rows, read.markOf != "")
+		return err
+	})
 }
 
 // scanAskV2Rows reads the rows of a statement of askV2Rows' columns, which askV2ByID's named
@@ -327,58 +341,38 @@ func scanAskV2Rows(rows pgx.Rows, marked bool) ([]askV2, error) {
 }
 
 // completeAsksV2 fills in what every row of rows a read of asks lists carries beyond its read
-// (askV2Rows): its identity event, its backlink count, its part ids and its rewrite
-// (prepareAsksV2), its address and its trees (finishAsksV2), its anchor's block position on the
-// read of one ask (single) alone, and the thread where include asks for it, read with the rows'
-// texts through one reader, so the texts are one query and one store. It reads them as who, the
-// caller's credential as a read of the graph takes it (actingReader, requestReader), which its
-// caller resolves rather than this.
-func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.Actor, rows []askV2, thread, single bool) error {
-	q := s.deps.Store.Pool
-	if err := loadAskReadDetails(ctx, q, who, askV2Pointers(rows)); err != nil {
+// (askV2Rows), on the pool: its identity event, its backlink count, its part ids and its rewrite,
+// and the thread where include asks for it (readAsksV2Details), then its address and its trees
+// (finishAsksV2Read). It reads them as who, the caller's credential as a read of the graph takes
+// it (actingReader, requestReader), which its caller resolves rather than this.
+func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.Actor, rows []askV2, thread bool) error {
+	trees := wantsDisplayTrees(r)
+	threads, err := s.readAsksV2Details(ctx, nil, who, rows, thread, trees)
+	if err != nil {
 		return err
 	}
-	if single {
-		if err := s.anchorAsksV2(ctx, rows); err != nil {
-			return err
-		}
-	}
-	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	return s.finishAsksV2Read(ctx, rows, threads, trees)
+}
+
+// readAsksV2Details reads the rows' details and, where thread is set, their threads
+// (readAskListDetails).
+func (s *server) readAsksV2Details(ctx context.Context, tx pgx.Tx, who model.Actor, rows []askV2, thread, trees bool) (*listedAskThreadRows, error) {
+	var threads *listedAskThreadRows
 	if thread {
-		if err := s.readAsksV2Threads(ctx, q, who, rows, reader); err != nil {
-			return err
-		}
+		threads = &listedAskThreadRows{includeAnswers: true}
 	}
-	return s.finishAsksV2Read(ctx, rows, reader)
+	return threads, s.readAskListDetails(ctx, tx, who, askV2Pointers(rows), threads, trees)
 }
 
-func (s *server) readAsksV2Threads(ctx context.Context, q queryer, who model.Actor, rows []askV2, reader *displayTreeReader) error {
-	ids := make([]string, len(rows))
-	for index := range rows {
-		ids[index] = rows[index].ID
-	}
-	threads, err := s.readAskThreads(ctx, q, who, ids, reader)
-	if err != nil {
-		return err
-	}
-	// An Inbox ask is open, but this route can list answered asks as well.
-	answers, err := s.loadAskAnswersByAsk(ctx, q, ids)
-	if err != nil {
-		return err
-	}
-	for index := range rows {
-		read := threads[rows[index].ID]
-		read.Answers = askAnswerReads(answers[rows[index].ID], reader)
-		rows[index].Thread = &read
-	}
-	return nil
-}
-
-func (s *server) finishAsksV2Read(ctx context.Context, rows []askV2, reader *displayTreeReader) error {
-	resolveRoute := s.askRouteReachReader(ctx)
-	for index := range rows {
-		if thread := rows[index].Thread; thread != nil {
-			resolveRoute(&thread.askReach)
+// finishAsksV2Read shapes the rows' threads and fills in their addresses and their trees
+// (finishAsksV2), read with the rows' texts through one reader, so the texts are one query and one
+// store.
+func (s *server) finishAsksV2Read(ctx context.Context, rows []askV2, threads *listedAskThreadRows, trees bool) error {
+	reader := s.readDisplayTrees(ctx, trees)
+	if threads != nil {
+		for index := range rows {
+			shaped := threads.shape(rows[index].ID, reader)
+			rows[index].Thread = &shaped
 		}
 	}
 	if err := finishAsksV2(rows, reader); err != nil {
@@ -391,7 +385,7 @@ func (s *server) finishAsksV2Read(ctx context.Context, rows []askV2, reader *dis
 // completeWrittenAskV2 fills in what the ask a write answers carries beyond what writtenAskRowsV2
 // reads, as GET /api/v2/asks/{id} reads it with no include: its anchor's block position, its
 // identity event's id, its address and its trees - never its thread, whose read ends with a
-// listener call that may store the routes it read (loadAskReaches), so a write's read-back reaches
+// listener call that may store the routes it read, so a write's read-back reaches
 // no write of its own outside the transactions that marked the write's key
 // (the code-rule analyzer keyedwrite, internal/lint/keyedwrite). A write runs it once its
 // transaction has committed: the position is the document service's to read and the trees are
@@ -410,8 +404,7 @@ func (s *server) completeWrittenAskV2(ctx context.Context, r *http.Request, rows
 	return rows[0].askWriteV2, nil
 }
 
-// askV2Pointers addresses each row's ask in place, which loadAskDetails or loadAskReadDetails
-// fills.
+// askV2Pointers addresses each row's ask in place for the detail reads.
 func askV2Pointers(rows []askV2) []*model.Ask {
 	pointers := make([]*model.Ask, len(rows))
 	for index := range rows {
@@ -443,8 +436,7 @@ func finishAsksV2(rows []askV2, reader *displayTreeReader) error {
 		}
 		row.OpenedEventID = *row.Ask.OpenedEventID
 		row.Ref = askV2Ref(*row)
-		// The row's shape is taken once the ask is final: loadAskDetails has just written the
-		// part ids of its options and of its answer into the row these fields stand in front of.
+		// Take the shape after the details read fills the part IDs.
 		row.shape(reader)
 	}
 	return nil
@@ -465,7 +457,7 @@ func askV2Ref(row askV2) string {
 
 // askV2ByIDRead and askV2MarkedByIDRead are the statement askV2Rows builds for the one ask $1
 // names, in id order: with no mark, and with the snooze of the login $2 (include=mark). Each is
-// named so the static guards read its text where askV2ByID sends it.
+// named so the static guards read its text where askV2ByID and readAskV2 send it.
 var (
 	askV2ByIDRead = `select ` + askReadColumns + askV2Columns + `, null::timestamptz
 		` + askReadFrom + askScopeJoin + `
@@ -478,20 +470,13 @@ var (
 		order by a.id`
 )
 
-// askV2ByID is the ask id names as askV2Rows reads it on q, with the mark of markOf where it names
-// one, or 404 ASK_NOT_FOUND.
-func (s *server) askV2ByID(ctx context.Context, q queryer, id, markOf string) ([]askV2, error) {
-	var held pgx.Rows
-	var err error
-	if markOf == "" {
-		held, err = q.Query(ctx, askV2ByIDRead, id)
-	} else {
-		held, err = q.Query(ctx, askV2MarkedByIDRead, id, markOf)
-	}
+// askV2ByID is the ask id names as askV2Rows reads it on q, or 404 ASK_NOT_FOUND.
+func (s *server) askV2ByID(ctx context.Context, q queryer, id string) ([]askV2, error) {
+	held, err := q.Query(ctx, askV2ByIDRead, id)
 	if err != nil {
 		return nil, fmt.Errorf("read the asks: %w", err)
 	}
-	rows, err := scanAskV2Rows(held, markOf != "")
+	rows, err := scanAskV2Rows(held, false)
 	if err != nil {
 		return nil, err
 	}
@@ -507,16 +492,69 @@ func askNotFoundV2(id string) *apiError {
 }
 
 // readAskV2 reads the ask id names as GET /api/v2/asks/{id} answers it, with include's members,
-// as who (completeAsksV2).
-func (s *server) readAskV2(ctx context.Context, r *http.Request, who model.Actor, id string, include askV2Include) (askV2, error) {
-	rows, err := s.askV2ByID(ctx, s.deps.Store.Pool, id, include.markOf)
-	if err != nil {
+// as who (completeAsksV2): its row, its details and, with include=thread, its thread in one stage,
+// and the thread's side tables in a second (completeSingleAskThread). Its rewrite is the one the
+// thread's read of its edits gives (queueAskEditsAndRewrite), and without the thread a statement
+// of its own (queueAskRewrites). An ask its request's caller does not read (hidesID) answers the
+// 404 of an id no ask has, before anything naming it is queued.
+func (s *server) readAskV2(r *http.Request, who model.Actor, id string, include askV2Include) (askV2, error) {
+	ctx := r.Context()
+	if hidesID(ctx, id) {
+		return askV2{}, askNotFoundV2(id)
+	}
+	ids := []string{id}
+	var first pgx.Batch
+	var rows []askV2
+	scanRows := func(result pgx.Rows) error {
+		var err error
+		rows, err = scanAskV2Rows(result, include.markOf != "")
+		if err == nil && len(rows) == 0 {
+			return askNotFoundV2(id)
+		}
+		return err
+	}
+	if include.markOf == "" {
+		first.Queue(askV2ByIDRead, id).Query(scanRows)
+	} else {
+		first.Queue(askV2MarkedByIDRead, id, include.markOf).Query(scanRows)
+	}
+	applyDetails := queueAskDetailsByID(ctx, &first, who, ids)
+	var thread singleAskThreadRows
+	rewrites := map[string]model.TextRewrite{}
+	if include.thread {
+		queueSingleAskThread(ctx, &first, id, &thread)
+	} else {
+		queueAskRewrites(&first, ids, rewrites)
+	}
+	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &first).Close(); err != nil {
 		return askV2{}, err
 	}
-	if err := s.completeAsksV2(ctx, r, who, rows, include.thread, true); err != nil {
+	row := &rows[0]
+	asks := []*model.Ask{&row.Ask}
+	if err := applyDetails(asks); err != nil {
 		return askV2{}, err
 	}
-	return rows[0], nil
+	applyAskRewrites(asks, rewrites)
+	if include.thread {
+		row.Ask.Rewrite = thread.rewrite
+	}
+	if err := s.anchorAsksV2(ctx, rows); err != nil {
+		return askV2{}, err
+	}
+	trees := wantsDisplayTrees(r)
+	reader := s.readDisplayTrees(ctx, trees)
+	if include.thread {
+		if err := s.completeSingleAskThread(ctx, who, row.ID, &thread, trees); err != nil {
+			return askV2{}, err
+		}
+		shaped := thread.shape(row.ID, reader)
+		row.Thread = &shaped
+	}
+	if err := finishAsksV2(rows, reader); err != nil {
+		return askV2{}, err
+	}
+	reader.resolve()
+	return *row, nil
 }
 
 // writtenAskRowsV2 reads on q what the answer of a write of the ask id names reads from the
@@ -525,7 +563,7 @@ func (s *server) readAskV2(ctx context.Context, r *http.Request, who model.Actor
 // the ask reads them on its own transaction before it commits (writtenAskV2), so a read that
 // fails rolls the write back.
 func (s *server) writtenAskRowsV2(ctx context.Context, q queryer, who model.Actor, id string) ([]askV2, error) {
-	rows, err := s.askV2ByID(ctx, q, id, "")
+	rows, err := s.askV2ByID(ctx, q, id)
 	if err != nil {
 		return nil, err
 	}
@@ -591,10 +629,13 @@ func (written *writtenAskV2) writeUnchanged(w http.ResponseWriter, r *http.Reque
 	written.write(w, r, status)
 }
 
+const askHeldV2Query = `select exists (select 1 from asks where id = $1)`
+const issueHeldV2Query = `select exists (select 1 from issues where key = $1)`
+
 // requireAskV2 answers whether the ask id names exists, and where it does not writes 404
 // ASK_NOT_FOUND (askNotFoundV2, requireHeldV2).
 func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "ask", `select exists (select 1 from asks where id = $1)`, askNotFoundV2(id))
+	return s.requireHeldV2(w, r, id, "ask", askHeldV2Query, askNotFoundV2(id))
 }
 
 // requireIssueV2 answers whether the issue key names exists, and where it does not writes 404
@@ -603,15 +644,40 @@ func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string)
 func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
 	var held bool
 	if !hidesIssue(r.Context(), key) {
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
+		if err := s.deps.Store.Pool.QueryRow(r.Context(), issueHeldV2Query, key).Scan(&held); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("read whether the issue exists: %w", err))
 			return false
 		}
 	}
 	if !held {
-		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
+		s.writeHandlerError(w, r, issueNotFoundV2(key))
 	}
 	return held
+}
+
+// queueIssueHeldV2 is requireIssueV2 for a batch: it queues the read of whether issue key exists,
+// whose callback refuses a missing one with ISSUE_NOT_FOUND (issueNotFoundV2) before any later
+// result of its stage applies. An issue the request's caller does not read (hidesIssue) is
+// refused at once and queues nothing, so the batch b never names it.
+func queueIssueHeldV2(ctx context.Context, b *pgx.Batch, key string) error {
+	if hidesIssue(ctx, key) {
+		return issueNotFoundV2(key)
+	}
+	b.Queue(issueHeldV2Query, key).QueryRow(func(row pgx.Row) error {
+		var held bool
+		if err := row.Scan(&held); err != nil {
+			return fmt.Errorf("read whether the issue exists: %w", err)
+		}
+		if !held {
+			return issueNotFoundV2(key)
+		}
+		return nil
+	})
+	return nil
+}
+
+func issueNotFoundV2(key string) error {
+	return errorf(apicode.IssueNotFound, "no issue %s", key)
 }
 
 // askListOrder is the ORDER BY of a sort of GET /api/v2/asks. priority is the Inbox's order
@@ -666,6 +732,22 @@ func askSource(source string) (kind, id string, err error) {
 			"source is <kind>:<id>, the kind one of %s and the id a whole uuid or a prefix of one", strings.Join(questionSourceKinds, ", "))
 	}
 	return kind, id, nil
+}
+
+const askSnapshotV2Query = `select statement_timestamp()`
+
+// countsQuery counts the asks read lists, and the open ones by whose turn it is, by the state
+// each row shows, its node's (asks.NodeStateOf), as the rows of a question map count it.
+func (read askV2Read) countsQuery() string {
+	return `select count(*),
+				count(*) filter (where ` + asks.NodeStateOf("a") + ` = 'open' and ` + waitingOnExpression + ` = 'human'),
+				count(*) filter (where ` + asks.NodeStateOf("a") + ` = 'open' and ` + waitingOnExpression + ` = 'agent')
+			` + askReadFrom + `
+			where ` + read.clause()
+}
+
+func (read askV2Read) ownerCountQuery() string {
+	return `select count(*) from asks a where ` + read.clause()
 }
 
 // listAsksV2 answers GET /api/v2/asks: the asks the filters keep, across projects, one page of
@@ -744,49 +826,57 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where("a.created_at < " + read.argument(*query.To))
 	}
 
+	// The asks of the projects the caller reads. The counts and rows statements resolve the
+	// credential themselves, in the transaction's snapshot (access.ResolveArgumentSQL), so the
+	// visibility costs no exchange of its own.
+	credential, err := access.CredentialArgument(actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	read.where(askProjectVisible(access.ResolveArgumentSQL(read.argument(string(credential)))))
+
 	answer := askListV2{}
 	var rows []askV2
+	var threads *listedAskThreadRows
 	var asOf time.Time
-	ctx := r.Context()
-	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	err = pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
-			return fmt.Errorf("read the asks' snapshot time: %w", err)
-		}
-		viewer, err := access.Resolve(r.Context(), tx, actor)
-		if err != nil {
-			return err
-		}
-		read.where(askProjectVisible(read.argument(access.VisibilityArgument(viewer))))
+	ctx, trees := r.Context(), wantsDisplayTrees(r)
+	// The rows, their details and their threads are read in one snapshot, so a reply written once
+	// a project turned private is not read under an ask listed while it was public. The routes'
+	// reach is read once that snapshot has ended (listedAskThreadRows.resolveRoutes).
+	err = pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var b pgx.Batch
+		b.Queue(askSnapshotV2Query).QueryRow(func(row pgx.Row) error {
+			if err := row.Scan(&asOf); err != nil {
+				return fmt.Errorf("read the asks' snapshot time: %w", err)
+			}
+			return nil
+		})
 		var page *pageQuery
 		if questions == nil {
-			// Count the state shown by each row, as the question map does below.
-			if err := tx.QueryRow(ctx, `select count(*),
-					count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'human'),
-					count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'agent')
-				`+askReadFrom+`
-				where `+read.clause(), read.arguments...).Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
-				return fmt.Errorf("count the asks: %w", err)
-			}
 			page = &query.pageQuery
+			// Count by the state the row shows, as the question-map loop does below.
+			b.Queue(read.countsQuery(), read.arguments...).QueryRow(func(row pgx.Row) error {
+				if err := row.Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
+					return fmt.Errorf("count the asks: %w", err)
+				}
+				return nil
+			})
 		}
-		rows, err = s.askV2Rows(ctx, tx, read, page)
-		if err != nil {
+		queueAskV2Rows(&b, read, page, &rows)
+		if err := s.sendStage(ctx, tx, &b).Close(); err != nil {
 			return err
 		}
-		if err := loadAskReadDetails(ctx, tx, who, askV2Pointers(rows)); err != nil {
-			return err
-		}
-		if include.thread {
-			return s.readAsksV2Threads(ctx, tx, who, rows, reader)
-		}
-		return nil
+		var err error
+		threads, err = s.readAsksV2Details(ctx, tx, who, rows, include.thread, trees)
+		return err
 	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.finishAsksV2Read(ctx, rows, reader); err != nil {
+	threads.resolveRoutes(s.askRouteReachReader(ctx))
+	if err := s.finishAsksV2Read(ctx, rows, threads, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -831,14 +921,21 @@ func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.requireAskV2(w, r, id) {
+	if _, err := uuid.Parse(id); err != nil {
+		s.writeHandlerError(w, r, askNotFoundV2(id))
 		return
 	}
-	include, ok := s.askIncludeOf(w, r, v2Query[askReadV2Query](r).Include)
+	includes := v2Query[askReadV2Query](r).Include
+	// The mark form checks the root before resolving the person whose mark it reads.
+	heldChecked := slices.Contains(includes, "mark")
+	if heldChecked && !s.requireAskV2(w, r, id) {
+		return
+	}
+	include, ok := s.askIncludeOf(w, r, includes)
 	if !ok {
 		return
 	}
-	row, err := s.readAskV2(r.Context(), r, who, id, include)
+	row, err := s.readAskV2(r, who, id, include)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1086,10 +1183,12 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	query := v2Query[issueAsksV2Query](r)
+	// Refuse a missing issue before checking for the person a mark requires.
+	heldChecked := slices.Contains(query.Include, "mark")
+	if heldChecked && !s.requireIssueV2(w, r, key) {
 		return
 	}
-	query := v2Query[issueAsksV2Query](r)
 	include, ok := s.askIncludeOf(w, r, query.Include)
 	if !ok {
 		return
@@ -1099,18 +1198,27 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 	if condition := askStateCondition(query.State, false); condition != "" {
 		read.where(condition)
 	}
-	// The count reads the ask's own columns alone, so it reads them through no join.
-	var total int
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select count(*) from asks a where `+read.clause(), read.arguments...).Scan(&total); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("count the issue's asks: %w", err))
-		return
+	var b pgx.Batch
+	if !heldChecked {
+		if err := queueIssueHeldV2(r.Context(), &b, key); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
-	rows, err := s.askV2Rows(r.Context(), s.deps.Store.Pool, read, &query.pageQuery)
-	if err != nil {
+	var total int
+	b.Queue(read.ownerCountQuery(), read.arguments...).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(&total); err != nil {
+			return fmt.Errorf("count the issue's asks: %w", err)
+		}
+		return nil
+	})
+	var rows []askV2
+	queueAskV2Rows(&b, read, &query.pageQuery, &rows)
+	if err := s.deps.Store.Pool.SendBatchInOneTrip(r.Context(), &b).Close(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.completeAsksV2(r.Context(), r, who, rows, include.thread, false); err != nil {
+	if err := s.completeAsksV2(r.Context(), r, who, rows, include.thread); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

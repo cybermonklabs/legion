@@ -255,7 +255,7 @@ func TestADocumentSocketAdmitsABrokerTokenAsItsSession(t *testing.T) {
 			if !reflect.DeepEqual(connection, written[0]) {
 				t.Fatalf("the room registered the socket as %+v, want the author %+v the API write with the same token recorded", connection, written[0])
 			}
-			encoded, _ = graphstore.ActingCredential(connection).([]byte)
+			encoded, _ = graphstore.ActingCredential(connection).(json.RawMessage)
 			var credential struct {
 				Author struct{ Kind, ID string } `json:"author"`
 			}

@@ -12,9 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/search"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -1041,7 +1041,7 @@ func planCoverage(ctx context.Context, tx pgx.Tx) error {
 // Coverage reports how much of what meaning search covers (coverageKinds) has a current vector
 // from identity, the configured embedder's (empty when none is configured), and how many items
 // each kind it covers nothing of (notIndexedKinds) holds. Its definitions are
-// model.SearchCoverageCounts'; Total sums the covered kinds, and its oldest lacking age is
+// search.SearchCoverageCounts'; Total sums the covered kinds, and its oldest lacking age is
 // theirs. An uncovered kind is in no total: it has no vector to be behind on.
 //
 // It reads the counts the writes keep (coverageRead), in one statement, and never counts an item's
@@ -1063,10 +1063,10 @@ func planCoverage(ctx context.Context, tx pgx.Tx) error {
 // statement runs. The rollback runs on a context the caller's cancellation does not end, so a
 // caller that leaves once the rows are read still hands its connection back to the pool rather
 // than pgx destroying it over a rollback it refused to send.
-func Coverage(ctx context.Context, database *store.Store, identity string) (model.SearchCoverage, error) {
+func Coverage(ctx context.Context, database *store.Store, identity string) (search.SearchCoverage, error) {
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return model.SearchCoverage{}, fmt.Errorf("search coverage: %w", err)
+		return search.SearchCoverage{}, fmt.Errorf("search coverage: %w", err)
 	}
 	defer func() {
 		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageRollbackTimeout)
@@ -1074,10 +1074,10 @@ func Coverage(ctx context.Context, database *store.Store, identity string) (mode
 		_ = tx.Rollback(rollback)
 	}()
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(coverageStatementTimeout)); err != nil {
-		return model.SearchCoverage{}, fmt.Errorf("search coverage: bound the statement: %w", err)
+		return search.SearchCoverage{}, fmt.Errorf("search coverage: bound the statement: %w", err)
 	}
 	if err := planCoverage(ctx, tx); err != nil {
-		return model.SearchCoverage{}, err
+		return search.SearchCoverage{}, err
 	}
 	return coverageRead(ctx, tx, identity)
 }
@@ -1090,26 +1090,26 @@ func Coverage(ctx context.Context, database *store.Store, identity string) (mode
 // when the statement read more than coverageDeltaBound delta rows, and otherwise the report: each
 // covered kind's counts with lacking computed here, an oldest lacking age past the statement's
 // now() read as 0, each not-indexed kind's items, and the totals.
-func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.SearchCoverage, error) {
-	var report model.SearchCoverage
+func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (search.SearchCoverage, error) {
+	var report search.SearchCoverage
 	if identity != "" {
 		place, name := embed.IdentityPlace(identity)
 		report.Identity, report.Place, report.Model = &identity, &place, &name
 	}
-	kinds := map[string]*model.SearchCoverageCounts{
+	kinds := map[string]*search.SearchCoverageCounts{
 		"issue":          &report.Kinds.Issue,
 		"document_block": &report.Kinds.DocumentBlock,
 		"comment_block":  &report.Kinds.CommentBlock,
 		"message_block":  &report.Kinds.MessageBlock,
 		"ask_part":       &report.Kinds.AskPart,
 	}
-	report.NotIndexed = make([]model.SearchCoverageNotIndexed, len(notIndexedKinds))
+	report.NotIndexed = make([]search.SearchCoverageNotIndexed, len(notIndexedKinds))
 	for position, kind := range notIndexedKinds {
 		report.NotIndexed[position].Kind = kind.kind
 	}
 	rows, err := tx.Query(ctx, coverageReadStatement, identity)
 	if err != nil {
-		return model.SearchCoverage{}, coverageFailed(ctx, err)
+		return search.SearchCoverage{}, coverageFailed(ctx, err)
 	}
 	defer rows.Close()
 	var deltaRows int64
@@ -1117,14 +1117,14 @@ func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.Search
 	for rows.Next() {
 		var kind string
 		var indexed bool
-		var counts model.SearchCoverageCounts
+		var counts search.SearchCoverageCounts
 		if err := rows.Scan(&deltaRows, &filled, &kind, &indexed, &counts.Items, &counts.Current, &counts.Failed, &counts.OldestLackingSeconds); err != nil {
-			return model.SearchCoverage{}, coverageFailed(ctx, err)
+			return search.SearchCoverage{}, coverageFailed(ctx, err)
 		}
 		if !indexed {
 			position, ok := notIndexedPositions[kind]
 			if !ok {
-				return model.SearchCoverage{}, fmt.Errorf("search coverage: unknown kind %q", kind)
+				return search.SearchCoverage{}, fmt.Errorf("search coverage: unknown kind %q", kind)
 			}
 			report.NotIndexed[position].Items = counts.Items
 			continue
@@ -1137,18 +1137,18 @@ func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.Search
 		}
 		into, ok := kinds[kind]
 		if !ok {
-			return model.SearchCoverage{}, fmt.Errorf("search coverage: unknown kind %q", kind)
+			return search.SearchCoverage{}, fmt.Errorf("search coverage: unknown kind %q", kind)
 		}
 		*into = counts
 	}
 	if err := rows.Err(); err != nil {
-		return model.SearchCoverage{}, coverageFailed(ctx, err)
+		return search.SearchCoverage{}, coverageFailed(ctx, err)
 	}
 	switch {
 	case !filled:
-		return model.SearchCoverage{}, ErrCoverageNotFilled
+		return search.SearchCoverage{}, ErrCoverageNotFilled
 	case deltaRows > coverageDeltaBound:
-		return model.SearchCoverage{}, ErrCoverageFoldBehind
+		return search.SearchCoverage{}, ErrCoverageFoldBehind
 	}
 	for _, counts := range kinds {
 		report.Total.Items += counts.Items

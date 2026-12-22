@@ -232,8 +232,8 @@ type Function struct {
 	// Statements is each statement of the body whose text an effect is read from.
 	Statements []Statement
 	// Pools is each call of a statement method on a pool or a connection: a method Exec, Query,
-	// QueryRow, SendBatch, CopyFrom, Begin, BeginTx or BeginFunc of a named type that is no
-	// interface, whose first parameter is a context.Context.
+	// QueryRow, SendBatch, SendBatchInOneTrip, CopyFrom, Begin, BeginTx or BeginFunc of a named
+	// type that is no interface, whose first parameter is a context.Context.
 	Pools []Pool
 	// Interfaces is each statement sent through an interface that may hold a bare pool
 	// (mayHoldPool): a call of a method Exec, Query or QueryRow of such an interface whose second
@@ -426,6 +426,12 @@ type Pool struct {
 	// SQL is the statement of an Exec, a Query or a QueryRow that has one, its second argument;
 	// nil for any other call.
 	SQL *SQL
+	// Batch is the SQL of each statement a SendBatchInOneTrip queues in the batch it sends, in
+	// source order, where BatchKnown says the summary read that batch whole: a local batch the
+	// function declares with no value, whose every other use is a Queue whose SQL nothing can
+	// replace. Batch is nil and BatchKnown false for any other batch and any other call.
+	Batch      []SQL
+	BatchKnown bool
 }
 
 // SQL is the statement a call runs: one of its function's parameters that the function never

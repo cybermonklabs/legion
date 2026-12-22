@@ -674,7 +674,7 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 	return nil
 }
 
-// askEventShell is the ask refs.QueueAskPartIDs matches the stored parts against: its id and the
+// askEventShell is the ask refs.QueueAskPartRows matches the stored parts against: its id and the
 // options and the answer this payload itself carries, as the write recorded them. Their text is
 // what identifies a part, so a payload the ask has moved past - an ask.opened whose options an
 // edit has since replaced, an ask.answered superseded by another answer - matches no part of the
@@ -691,12 +691,12 @@ func askEventShell(askID string, raw json.RawMessage) (model.Ask, error) {
 	return model.Ask{ID: askID, Options: shell.Options, Answer: shell.Answer}, nil
 }
 
-// attachAskEventPartIDs writes the part ids refs.QueueAskPartIDs read onto the payload's own options
-// and answer, with the ask's part revision beside them, so a payload names each option it shows
-// as every other read of the ask names it. An option or an answer no part of the ask stands for
-// now - an ask.opened of an ask whose options an edit has since replaced, a superseded answer -
-// carries no id, and an ask whose parts are not indexed yet no revision either: that read
-// filled neither.
+// attachAskEventPartIDs writes the part ids refs.QueueAskPartRows read onto the payload's own
+// options and answer, with the ask's part revision beside them, so a payload names each option it
+// shows as every other read of the ask names it. An option or an answer no part of the ask stands
+// for now - an ask.opened of an ask whose options an edit has since replaced, a superseded answer -
+// carries no id, and an ask whose parts are not indexed yet no revision either: that read filled
+// neither.
 func attachAskEventPartIDs(payload map[string]any, ask model.Ask) {
 	if ask.Revision > 0 {
 		payload["revision"] = ask.Revision

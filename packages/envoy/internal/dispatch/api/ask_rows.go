@@ -31,8 +31,10 @@ const askRowColumns = docs.AskColumns + `, ba.id::text, ba.slug, ba.is_primary,
 // SQLSTATE 22P02.
 var askRowFrom = `from asks a
 	left join artifacts ba on ba.id = a.block_artifact_id
-	left join artifacts aa on aa.id = ` + store.CastableUUID(`a.anchor->>'artifact_id'`) + `
+	left join artifacts aa on aa.id = ` + askAnchorArtifactID + `
 	left join artifacts pa on pa.id = (a.approval->>'artifact_id')::uuid`
+
+var askAnchorArtifactID = store.CastableUUID(`a.anchor->>'artifact_id'`)
 
 // newestReply selects the newest comment in the thread of the ask aliased a: the one that
 // committed last, since a comment's created_at is when its insert ran (migration 0065) and every
@@ -113,8 +115,12 @@ func askProjectVisible(viewer string) string {
 // ownerProjectJoin attaches the projects row as p for a row already joined to its issue as i and
 // its document as ar. Both askedOfPersonJoins and projectOfComment (api/project_scope.go) append
 // it so the join has one spelling across the module.
-const ownerProjectJoin = `
-	left join projects p on p.key = coalesce(i.project_key, ar.project_key)`
+const (
+	askIssueMatch     = `i.key = a.issue_key`
+	askArtifactMatch  = `ar.id = a.artifact_id`
+	ownerProjectMatch = `p.key = coalesce(i.project_key, ar.project_key)`
+	ownerProjectJoin  = "\n\tleft join projects p on " + ownerProjectMatch
+)
 
 // askedOfPersonJoins keeps the aliases required by askedOfPersonExpression in one SQL fragment.
 //
@@ -122,8 +128,8 @@ const ownerProjectJoin = `
 // issue row. The asks_one_owner constraint guarantees exactly one owner, so coalesce reaches the
 // project either way. The leading newline lets callers append the fragment to `from <table> a`.
 const askedOfPersonJoins = `
-	left join issues i on i.key = a.issue_key
-	left join artifacts ar on ar.id = a.artifact_id` + ownerProjectJoin
+	left join issues i on ` + askIssueMatch + `
+	left join artifacts ar on ` + askArtifactMatch + ownerProjectJoin
 
 // askItemRefExpression is the SPA item route of the ask aliased a, whose issue is aliased i and
 // whose project document is aliased ar: an issue ask's `/issues/<key>/asks/<id>`, which lands an
@@ -247,6 +253,17 @@ func askSearchPiecesOf(ask string) string {
 // again, as the Inbox read does.
 var askReadFrom = askRowFrom + askedOfPersonJoins + lastReplyJoin
 
+// askReadFromByKey has the same joins as askReadFrom. The activity page probes
+// each key separately rather than hashing whole owner and document tables.
+var askReadFromByKey = `from asks a
+	left join lateral (select id, slug, is_primary from artifacts where id = a.block_artifact_id limit 1) ba on true
+	left join lateral (select project_key, slug, name, is_primary from artifacts where id = ` + askAnchorArtifactID + ` limit 1) aa on true
+	left join lateral (select project_key, slug, name, is_primary from artifacts where id = (a.approval->>'artifact_id')::uuid limit 1) pa on true
+	left join lateral (select key, project_key, assignee from issues i where ` + askIssueMatch + ` limit 1) i on true
+	left join lateral (select project_key from artifacts ar where ` + askArtifactMatch + ` limit 1) ar on true
+	left join lateral (select default_assignee from projects p where ` + ownerProjectMatch + ` limit 1) p on true
+	` + lastReplyJoin
+
 // nullableAskArtifactRef holds the nullable columns of one optional document an ask names - a
 // quoted anchor's or an approval request's artifact_id, both resolved through a left join that
 // may find no row. artifact is nil exactly when the join found none.
@@ -324,8 +341,8 @@ func attachAskBacklinkCounts(ctx context.Context, q queryer, who model.Actor, as
 }
 
 // applyAskBacklinkCounts stamps each ask with its count, zero included, from what the count
-// query answered: attachAskReadFields for one ask, attachAskBacklinkCounts for the Decisions
-// page's asks, and queueAskDetails for every other list of asks.
+// query answered: attachAskBacklinkCounts for the Decisions page's asks, and
+// queueAskCountsAndParts for one ask and for every other list of asks.
 func applyAskBacklinkCounts(asks []*model.Ask, counts map[string]int) {
 	for _, ask := range asks {
 		count := counts[ask.ID]
@@ -346,47 +363,108 @@ func applyAskBacklinkCounts(asks []*model.Ask, counts map[string]int) {
 // no record gives an ask's parts at a cut (reason P, leaveOutAskParts), and a past-time answer
 // leaves out the count and the parts (askFieldsAtTheCut, eventPageAtTheCut).
 func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask) func() error {
-	askIDs := distinctAskIDs(asks)
+	apply := queueAskDetailsByID(ctx, b, who, distinctAskIDs(asks))
+	return func() error { return apply(asks) }
+}
+
+// queueAskDetailsByID is queueAskDetails for a read that knows its asks' ids before it holds
+// their rows, so it queues their details beside the statement that reads the rows; the apply
+// takes the rows once the batch is closed.
+func queueAskDetailsByID(ctx context.Context, b *pgx.Batch, who model.Actor, askIDs []string) func([]*model.Ask) error {
 	openedEventIDs := make(map[string]int64, len(askIDs))
 	events.QueueOpenedEventIDs(ctx, b, askIDs, openedEventIDs)
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		return func() error { return applyOpenedEventIDs(asks, openedEventIDs) }
-	}
-	applyCountsAndParts, countsErr := queueAskCountsAndParts(ctx, b, who, asks, askIDs)
-	return func() error {
-		if countsErr != nil {
-			return countsErr
-		}
+	applyFields := queueAskCountsAndParts(ctx, b, who, askIDs)
+	return func(asks []*model.Ask) error {
 		if err := applyOpenedEventIDs(asks, openedEventIDs); err != nil {
 			return err
 		}
-		applyCountsAndParts()
+		return applyFields(asks)
+	}
+}
+
+// queueAskCountsAndParts queues in b the inbound graph-edge count of each listed ask and the part
+// ids of its options and of its answer with its part revision, the details beside its identity
+// event, which the single-ask read takes from its row's own statement (askRowStatement). A read
+// at a cut queues neither and its apply stamps nothing (queueAskDetails).
+func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, askIDs []string) func([]*model.Ask) error {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return func([]*model.Ask) error { return nil }
+	}
+	counts := map[string]int{}
+	countsErr := refs.QueueAskBacklinkCounts(ctx, b, who, askIDs, counts)
+	applyParts := refs.QueueAskPartRows(b, askIDs)
+	return func(asks []*model.Ask) error {
+		if countsErr != nil {
+			return countsErr
+		}
+		applyAskBacklinkCounts(asks, counts)
+		partIDs := make([]refs.AskIDs, len(asks))
+		applyParts(asks, partIDs)
+		applyAskPartIDs(asks, partIDs)
 		return nil
 	}
 }
 
-// queueAskCountsAndParts queues in b each ask's inbound graph-edge count and then the part ids of
-// its options and of its answer with its part revision, and returns the apply that stamps both
-// once the batch is closed, with the count's refusal: the read of one ask (attachAskReadFields)
-// and a list's batch (queueAskDetails) both queue them here. A refused count queues nothing of its
-// own, and the part ids are queued all the same.
-func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, askIDs []string) (func(), error) {
-	counts := map[string]int{}
-	partIDs := make([]refs.AskIDs, len(asks))
-	err := refs.QueueAskBacklinkCounts(ctx, b, who, askIDs, counts)
-	refs.QueueAskPartIDs(b, asks, partIDs)
-	return func() {
-		applyAskBacklinkCounts(asks, counts)
-		applyAskPartIDs(asks, partIDs)
-	}, err
+// queueAskListDetails queues every read of a list of asks a person is shown that is keyed by the
+// list's ask ids, so a page selection can supply those ids before the ask rows themselves are
+// read: the details (queueAskDetailsByID), each ask's rewrite at the present, as
+// queueAskReadDetails reads it, the threads where the list carries them, and what the list
+// leaves out at a cut.
+func queueAskListDetails(ctx context.Context, b *pgx.Batch, who model.Actor, ids []string, threads *listedAskThreadRows, trees bool) func([]*model.Ask) error {
+	details := queueAskDetailsByID(ctx, b, who, ids)
+	_, atCut := asof.CutFrom(ctx)
+	rewrites := map[string]model.TextRewrite{}
+	if !atCut {
+		queueAskRewrites(b, ids, rewrites)
+	}
+	if threads != nil {
+		queueListedAskThreads(ctx, b, ids, threads)
+	}
+	applyCut := queueListedAsksAtTheCut(ctx, b, ids, trees)
+	return func(asks []*model.Ask) error {
+		if err := details(asks); err != nil {
+			return err
+		}
+		applyAskRewrites(asks, rewrites)
+		applyCut(asks)
+		return nil
+	}
 }
 
-// queueAskReadDetails is queueAskDetails for a read of asks a person is shown - the Inbox's rows,
-// an owner's asks, the issue read's open asks, the /api/v2 ask reads - which carries each ask's
-// rewrite too (text_rewrites.go). An event payload's asks carry no rewrite, so their read queues
-// none. A read at a cut queues no rewrite either: ask_rewrites keeps only each ask's newest run
-// and whether it still runs is a read of now, so a past-time answer leaves the rewrite out
-// (askFieldsAtTheCut).
+// readAskListDetails reads queueAskListDetails's stage for asks and, where threads is given, the
+// threads' second stage (completeListedAskThreads): on tx where it is given, so they stand in the
+// snapshot the asks were read in, and on the pool where it is nil.
+func (s *server) readAskListDetails(ctx context.Context, tx pgx.Tx, who model.Actor, asks []*model.Ask, threads *listedAskThreadRows, trees bool) error {
+	if len(asks) == 0 {
+		return nil
+	}
+	ids := distinctAskIDs(asks)
+	var b pgx.Batch
+	apply := queueAskListDetails(ctx, &b, who, ids, threads, trees)
+	if err := s.sendStage(ctx, tx, &b).Close(); err != nil {
+		return err
+	}
+	if err := apply(asks); err != nil {
+		return err
+	}
+	if threads != nil {
+		return s.completeListedAskThreads(ctx, tx, who, ids, threads, trees)
+	}
+	return nil
+}
+
+func (s *server) sendStage(ctx context.Context, tx pgx.Tx, b *pgx.Batch) pgx.BatchResults {
+	if tx != nil {
+		return s.deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, b)
+	}
+	return s.deps.Store.Pool.SendBatchInOneTrip(ctx, b)
+}
+
+// queueAskReadDetails is queueAskDetails for a read of asks a person is shown - an owner's asks,
+// the issue read's open asks - which carries each ask's rewrite too (text_rewrites.go). An event
+// payload's asks carry no rewrite, so their read queues none. A read at a cut queues no rewrite
+// either: ask_rewrites keeps only each ask's newest run and whether it still runs is a read of
+// now, so a past-time answer leaves the rewrite out (askFieldsAtTheCut).
 func queueAskReadDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask) func() error {
 	apply := queueAskDetails(ctx, b, who, asks)
 	if _, atCut := asof.CutFrom(ctx); atCut {
@@ -412,7 +490,7 @@ func loadAskDetails(ctx context.Context, q queryer, who model.Actor, asks []*mod
 }
 
 // loadAskReadDetails is loadAskDetails for a read a person is shown (queueAskReadDetails): an
-// owner's asks, the Inbox's rows and the /api/v2 ask reads.
+// owner's asks.
 func loadAskReadDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
 	return sendAskDetails(ctx, q, who, asks, queueAskReadDetails)
 }
@@ -433,11 +511,11 @@ func sendAskDetails(ctx context.Context, q queryer, who model.Actor, asks []*mod
 }
 
 // applyAskPartIDs stamps each ask with the ids read for it over `ask_blocks`
-// (refs.QueueAskPartIDs), in the asks' own order: the part id of each of its options and of its
+// (refs.QueueAskPartRows), in the asks' own order: the part id of each of its options and of its
 // answer, and the revision its parts have reached, so every read that shows an ask's options
 // shows the reference of each: `dispatch://<key>/ask/<id>#b-<part id>`, pinned to the ask's
 // `revision` with `@v<N>`. A write reads none, since its answer carries no id. The read of one
-// ask (attachAskReadFields) and a list read's batch (queueAskDetails) both end here.
+// ask and a list read's batch both end here (queueAskCountsAndParts).
 func applyAskPartIDs(asks []*model.Ask, partIDs []refs.AskIDs) {
 	for index, ask := range asks {
 		ask.Revision = partIDs[index].Revision
@@ -448,36 +526,6 @@ func applyAskPartIDs(asks []*model.Ask, partIDs []refs.AskIDs) {
 			ask.Answer.ID = partIDs[index].Answer
 		}
 	}
-}
-
-// attachAskReadFields is what the read of one ask (getAsk) attaches beyond its row, in one batch:
-// its inbound graph-edge count and the part ids of its options and of its answer with its part
-// revision. A write attaches none. That read takes the ask's rewrite from the statement that reads
-// its edits (loadAskEditsAndRewrite). A list of asks reads the same fields and the rewrite, with
-// their identity events, in one batch instead (queueAskReadDetails, loadAskReadDetails). A read at
-// a cut reads none of them, as queueAskReadDetails reads none.
-//
-// The count unions every arm that can point at an ask, so planning it costs several times running
-// it, and PostgreSQL plans a prepared statement afresh for each of a connection's first five runs.
-// refs holds the count's generic plan and its custom one to the same bound of buffers read, for
-// six asks cited at most three times each under statistics taken before the store held any block
-// (backlink_count_statement_test.go), so the batch takes the generic plan from the first run, for
-// the batch's own implicit transaction alone (queueLocalSetting).
-func attachAskReadFields(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
-	if _, atCut := asof.CutFrom(ctx); atCut || len(asks) == 0 {
-		return nil
-	}
-	batch := &pgx.Batch{}
-	queueLocalSetting(batch, "plan_cache_mode", "force_generic_plan")
-	apply, err := queueAskCountsAndParts(ctx, batch, who, asks, distinctAskIDs(asks))
-	if err != nil {
-		return err
-	}
-	if err := q.SendBatch(ctx, batch).Close(); err != nil {
-		return err
-	}
-	apply()
-	return nil
 }
 
 func (s *server) loadAskAnchorArtifact(

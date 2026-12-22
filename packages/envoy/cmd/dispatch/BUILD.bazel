@@ -444,6 +444,8 @@ go_test(
     # the browser suite's signed-IAP server.
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/dispatchwire/documents",
+        "//packages/envoy/dispatchwire/search",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/hosttool",

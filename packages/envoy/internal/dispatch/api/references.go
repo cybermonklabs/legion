@@ -1398,7 +1398,8 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 // document blocks whose stored cuts may need one to draw their task-form comments
 // (graphExcerptBlockTexts), all read in a read transaction of its own whose first statement sets
 // jit off (inJITOffRead). Nothing of the read is parsed inside it: the excerpts' comments are
-// decided once it is over (graphExcerptsHidden).
+// decided once it is over (graphExcerptsHidden). The edges' far ends are read through oneTripTx,
+// so their node loads are one round trip whatever the number of kinds and nodes.
 //
 // JIT is off because compiling the read's statement over graph_edges (readEdgeRows) costs more
 // than running it: with JIT on, which compiled 451 functions for each call, it took 136.5 ms a
@@ -1413,7 +1414,7 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 	list := graphEdgeList{edges: []refs.Edge{}}
 	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
 		var err error
-		if list.edges, err = refs.Edges(ctx, tx, who, query); err != nil {
+		if list.edges, err = refs.Edges(ctx, oneTripTx{Tx: tx, pool: s.deps.Store.Pool}, who, query); err != nil {
 			return err
 		}
 		if query.Direction == "in" {
@@ -1427,6 +1428,19 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 		return err
 	})
 	return list, err
+}
+
+// oneTripTx is a transaction of pool that also sends a batch on itself in one round trip
+// (store.Pool.SendTxBatchInOneTrip), as refs' node loads send each of their stages on a queryer
+// that can. The closure's transaction is not one: each of its loads runs alone, after the budget
+// its statement takes (closureBudget).
+type oneTripTx struct {
+	pgx.Tx
+	pool *store.Pool
+}
+
+func (t oneTripTx) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	return t.pool.SendTxBatchInOneTrip(ctx, t.Tx, batch)
 }
 
 // documentMentionExcerpts replaces the excerpt of every mention written by a document with the

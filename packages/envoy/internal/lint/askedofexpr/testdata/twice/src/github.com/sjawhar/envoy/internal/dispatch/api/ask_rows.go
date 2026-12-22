@@ -8,9 +8,9 @@ var askReadColumns = askedOfPersonExpression
 
 var myRepliesNotOpenAsk = askedOfPersonExpression
 
-func listInbox() string { return askedOfPersonExpression }
+func inboxRowsQuery() string { return askedOfPersonExpression }
 
-func listOpenAsks() string { return askedOfPersonExpression }
+func openAsksStatement() string { return askedOfPersonExpression }
 
 func handAskOn() string { return askedOfPersonExpression }
 

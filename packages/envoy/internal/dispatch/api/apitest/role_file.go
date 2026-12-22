@@ -7,8 +7,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // Database is what SeedRoleDocumentAsFile writes through: a *pgxpool.Pool, a *pgx.Conn and the
@@ -30,7 +30,7 @@ func SeedRoleDocumentAsFile(t testing.TB, database Database, issueKey, name, kin
 	if err := database.QueryRow(ctx, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
 		select key, project_key, $2, $3, $4, '{"kind":"user","id":"alice"}' from issues where key = $1
-		returning id::text`, issueKey, model.ArtifactSlug(name), name, kind).Scan(&id); err != nil {
+		returning id::text`, issueKey, documentwire.ArtifactSlug(name), name, kind).Scan(&id); err != nil {
 		t.Fatalf("store %s as a %s: %v", name, kind, err)
 	}
 	if _, err := database.Exec(ctx, `

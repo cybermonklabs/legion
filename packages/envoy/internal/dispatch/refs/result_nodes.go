@@ -6,8 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ResultNodeKind is the node kind under which a recorded check_results row resolves in the graph.
@@ -35,12 +36,12 @@ func allowsResultNodes(ctx context.Context) bool {
 // (check_issue_key) and is visible only to a reader whom the visibility predicates of both result
 // and its check's issue admit. The id is matched as text, through the expression index
 // check_results_id_text (migration 20261210232943).
-func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	if !allowsResultNodes(ctx) {
+func loadResultNodes(read nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	if !allowsResultNodes(read.ctx) {
 		return nil
 	}
 	storedJoin, storedColumns := storedNode(ResultNodeKind, "r.id::text")
-	rows, err := q.Query(ctx, `
+	return read.query(kind, `
 		select r.id::text, r.check_issue_key, coalesce(i.project_key, ''), r.verdict, r.observed, r.commit_sha,
 		       r.actor, r.created_at, `+storedColumns+`
 		from check_results r
@@ -49,11 +50,10 @@ func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ st
 		where r.id::text = any($1)
 		  and `+VisibleKind(ResultNodeKind, "r.id::text", "$2")+`
 		  and `+VisibleKind("issue", "r.check_issue_key", "$2"),
-		ids, VisibilityArg(who))
-	if err != nil {
-		return fmt.Errorf("load result nodes: %w", err)
-	}
-	defer rows.Close()
+		func(rows pgx.Rows) error { return scanResultNodes(rows, nodes) }, ids, read.credential)
+}
+
+func scanResultNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {
 	for rows.Next() {
 		var id, checkIssueKey, project, verdict, observed, commitSHA string
 		var actor []byte

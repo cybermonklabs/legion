@@ -12,22 +12,25 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // askCountFill fills every ask's stored count, as a process's kept count worker does. It is set by
-// ask_kept_count_test.go's init, so this file alone, copied onto a build that has no kept count,
-// still compiles and shows that build's read computing the count.
+// ask_kept_count_test.go's init.
 var askCountFill func(t *testing.T, database *store.Store)
 
-// askCountCapture keeps the ask read's count statement as the read sends it: the batch statement
-// that follows the read's plan setting (attachAskReadFields' queueLocalSetting), with its arguments.
+// askCountCapture keeps the ask read's count statement as the read sends it, with its arguments:
+// the batch statement whose text is want, the count read's statement for one ask
+// (refs.QueueAskBacklinkCounts). The read sends it in the stage that reads the ask's row, so no
+// statement of its own marks where it starts.
 type askCountCapture struct {
-	mu     sync.Mutex
-	armed  bool
-	follow bool
-	sql    string
-	args   []any
+	mu    sync.Mutex
+	armed bool
+	want  string
+	sql   string
+	args  []any
 }
 
 func (c *askCountCapture) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -43,14 +46,10 @@ func (c *askCountCapture) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pg
 func (c *askCountCapture) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.armed || c.sql != "" {
+	if !c.armed || c.sql != "" || data.SQL != c.want {
 		return
 	}
-	if c.follow {
-		c.sql, c.args = data.SQL, data.Args
-		return
-	}
-	c.follow = data.SQL == localSettingSQL && len(data.Args) > 0 && data.Args[0] == "plan_cache_mode"
+	c.sql, c.args = data.SQL, data.Args
 }
 
 func (c *askCountCapture) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
@@ -73,8 +72,8 @@ func relationRows(node map[string]any, into map[string]float64) {
 // row of the tables the count is computed from: under EXPLAIN ANALYZE of the count statement the
 // read sent, with the read's own arguments, every row read is a row of the kept count's tables or
 // of the catalogs its storage identity hashes. The statement's pending-row expansion still probes
-// the counted tables, for keys no pending row names, and reads nothing there. A build that
-// computes the count on each read reads the citing rows there.
+// the counted tables, for keys no pending row names, and reads nothing there. A read that sends
+// another count statement fails at the capture, which takes the kept count's text alone.
 func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *testing.T) {
 	t.Parallel()
 	capture := &askCountCapture{}
@@ -93,12 +92,14 @@ func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *te
 			t.Fatalf("post a citing comment: status=%d body=%s", posted.Code, posted.Body.String())
 		}
 	}
-	if askCountFill != nil {
-		askCountFill(t, database)
-	}
+	askCountFill(t, database)
 
+	var probe pgx.Batch
+	if err := refs.QueueAskBacklinkCounts(t.Context(), &probe, model.Actor{Kind: "user", ID: "alice"}, []string{ask}, nil); err != nil {
+		t.Fatal(err)
+	}
 	capture.mu.Lock()
-	capture.armed = true
+	capture.armed, capture.want = true, probe.QueuedQueries[0].SQL
 	capture.mu.Unlock()
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask, nil, "alice")
 	capture.mu.Lock()
@@ -120,7 +121,7 @@ func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *te
 		t.Fatalf("the ask read answers referenced_by_count %v, want 2: %s", answered.Ask.ReferencedByCount, read.Body.String())
 	}
 	if sql == "" {
-		t.Fatal("the ask read sent no statement after its plan setting")
+		t.Fatal("the ask read sent no count statement")
 	}
 
 	var raw []byte

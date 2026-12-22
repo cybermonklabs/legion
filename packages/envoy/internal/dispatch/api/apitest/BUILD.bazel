@@ -9,8 +9,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/internal/dispatch/files",
-        "//packages/envoy/internal/dispatch/model",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],

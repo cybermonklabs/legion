@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -1418,7 +1419,7 @@ func searchBM25FilterArguments(parameters searchParameters, engine searchEngine)
 // literal, so the credential and the viewer JSON are passed as strings.
 func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, names bool) []any {
 	credential := refs.VisibilityArg(parameters.who)
-	if encoded, ok := credential.([]byte); ok {
+	if encoded, ok := credential.(json.RawMessage); ok {
 		credential = string(encoded)
 	}
 	arguments := append(append([]any{pgx.QueryExecModeSimpleProtocol}, searchBM25FilterArguments(parameters, engine)...),

@@ -51,7 +51,7 @@ const expressionName = "askedOfPersonExpression"
 // reads are the seven reads that name a person an ask waits on, each by its declaration in package
 // api: a package-level value by its name, a function by its name and "'s query".
 var reads = []string{
-	"askReadColumns", "listInbox's query", "listOpenAsks's query", "myRepliesNotOpenAsk",
+	"askReadColumns", "inboxRowsQuery's query", "openAsksStatement's query", "myRepliesNotOpenAsk",
 	"handAskOn's query", "askWaitingOnPerson's query", "readMyAnswers's query",
 }
 
@@ -77,10 +77,12 @@ const (
 var RuleNeedle = regexp.MustCompile(`(?i)\bcoalesce` + sqlSpace + `*\(` + sqlSpace + `*(?:` + sqlIdentifier +
 	sqlSpace + `*\.` + sqlSpace + `*)*(?:asked_of(?:[^` + sqlIdentifierCont + `]|$)|(?:u&)?(?-i:"asked_of"))`)
 
-// ruleJoin is the join the rule needs that makes it its own, the project reached through either
-// owner; the other two left joins are ordinary beside any ask. Its words are apart by \s+, so this
-// source spells no join of its own.
-var ruleJoin = regexp.MustCompile(`left\s+join\s+projects\s+p\s+on\s+p\.key\s+=\s+coalesce\(i\.project_key,\s+ar\.project_key\)`)
+// ruleJoin is the match of the join the rule needs that makes it its own, the project reached
+// through either owner; the other two left joins are ordinary beside any ask. The match is the
+// needle rather than the whole join, since ask_rows.go holds it once and reads it both in that
+// join and in the lateral read of the project's default assignee. Its words are apart by \s+, so
+// this source spells no match of its own.
+var ruleJoin = regexp.MustCompile(`p\.key\s+=\s+coalesce\(i\.project_key,\s+ar\.project_key\)`)
 
 // spellings are the two texts written once, in RuleFile, each with how a message names it, and
 // holds, a text every match holds once the file is lower-cased, or "" where the rule reads the

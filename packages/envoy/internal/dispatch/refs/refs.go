@@ -27,6 +27,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
+// nodeBatchSender is a store.Queryer that also sends a batch in one round trip (store.Pool):
+// resolveNodesWith sends all of its node loads on it as one batch.
+type nodeBatchSender interface {
+	SendBatchInOneTrip(context.Context, *pgx.Batch) pgx.BatchResults
+}
+
 // Target is one end of a reference edge: the kind and durable id `refs` stores.
 type Target struct {
 	Kind string

@@ -43,7 +43,7 @@ func refuseListingFilterAtCut(w http.ResponseWriter, r *http.Request) bool {
 // refuseThreadPageAtCut refuses a page of threads at a cut (refuseParameterAtCut): order names
 // the page of the three issue thread lists (parseThreadPage), and this build reads the page's
 // threads, their last activity and their rows at the present only, where the list at a cut
-// leaves out of its rows what the records at the cut do not give (issueAsksAtTheCut,
+// leaves out of its rows what the records at the cut do not give (queueListedAsksAtTheCut,
 // commentsAtTheCut, messagesAtTheCut). Each list calls it before it parses the page or reads
 // anything, so the refusal stands whatever else the page's keys say. It reports whether it
 // answered.
@@ -187,7 +187,7 @@ func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*
 //   - referenced_by_count, which the reference graph gives now (reason G);
 //   - revision, each option's id and the answer's id, the ask's parts as the present tables hold
 //     them, of every ask (reason P, leaveOutAskParts). A read at a cut reads none of them
-//     (queueAskDetails, attachAskReadFields);
+//     (queueAskCountsAndParts);
 //   - the question, the options, multiple and the urgency, and the question's tree where the
 //     answer carries display trees (trees), for an ask whose wording at the cut no record gives:
 //     a restore changed it with no event, at a time no record gives (reason E,
@@ -203,7 +203,8 @@ func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*
 //     holds such an anchor;
 //   - rewrite, of every ask: a Rewrite that runs or failed is read from ask_rewrites, which keeps
 //     each ask's newest run alone, and whether that run still goes on is a read of the present
-//     (reason E). A read at a cut reads no rewrite (queueAskReadDetails, loadAskEditsAndRewrite).
+//     (reason E). A read at a cut reads no rewrite (queueAskReadDetails, queueAskListDetails,
+//     queueAskEditsAndRewrite).
 //
 // It answers the ids of the asks whose anchor's block id it left out: the read of one ask leaves
 // out the place of that ask's block too (getAsk, anchorAtTheCut). A request at no cut leaves out
@@ -231,22 +232,26 @@ func (s *server) askFieldsAtTheCut(ctx context.Context, asks []model.Ask, at fun
 			return nil, fmt.Errorf("read which asks' anchor blocks no record gives at the cut: %w", err)
 		}
 	}
-	for index, ask := range asks {
-		place := at(index)
-		leaveOut(ctx, place+"/"+model.ReferencedByCountKey, place+"/rewrite")
-		leaveOutAskParts(ctx, place, len(ask.Options), ask.Answer != nil)
-		if wordingUnknown[ask.ID] {
-			leaveOutAskWording(ctx, place, trees)
-		}
-		if ask.WaitingOnPerson == "" {
-			leaveOut(ctx, place+"/waiting_on_person")
-		}
-		if ask.Approval != nil && len(ask.Approval.Documents) == 0 {
-			leaveOut(ctx, place+"/approval/documents")
-		}
-		if undatedBlocks[ask.ID] {
-			leaveOut(ctx, place+"/anchor/block_id")
-		}
+	for index := range asks {
+		ask := &asks[index]
+		applyAskFieldsAtTheCut(ctx, ask, at(index), trees, wordingUnknown[ask.ID], undatedBlocks[ask.ID])
 	}
 	return undatedBlocks, nil
+}
+
+func applyAskFieldsAtTheCut(ctx context.Context, ask *model.Ask, place string, trees, wordingUnknown, undatedBlock bool) {
+	leaveOut(ctx, place+"/"+model.ReferencedByCountKey, place+"/rewrite")
+	leaveOutAskParts(ctx, place, len(ask.Options), ask.Answer != nil)
+	if wordingUnknown {
+		leaveOutAskWording(ctx, place, trees)
+	}
+	if ask.WaitingOnPerson == "" {
+		leaveOut(ctx, place+"/waiting_on_person")
+	}
+	if ask.Approval != nil && len(ask.Approval.Documents) == 0 {
+		leaveOut(ctx, place+"/approval/documents")
+	}
+	if undatedBlock {
+		leaveOut(ctx, place+"/anchor/block_id")
+	}
 }

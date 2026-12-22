@@ -373,34 +373,6 @@ func StoreRef(kind, id string) string {
 	return "dispatch://" + kind + "/" + id
 }
 
-// standingAddressKind is the kind the graph addresses a node by whose kind and id a part_of tuple
-// names, as the registry keys its loader: the kind itself, or for a block, the block kind of the
-// lens or the item its id names (graphstore.AddressKind, ParseItemBlockNode), so a writer that
-// named an item's block or a finding as a block still reaches the node's own loader.
-func standingAddressKind(kind, id string) string {
-	if kind != BlockNodeKind {
-		return kind
-	}
-	if addressed := graphstore.AddressKind(kind, id); addressed != kind {
-		return addressed
-	}
-	if item, _, _, ok := ParseItemBlockNode(id); ok {
-		return item.BlockKind()
-	}
-	return kind
-}
-
-// placedNode is one node read by loadReasoningNodes, with the far end of its current part_of
-// tuple, empty where it holds none, and pinned, that far end named at version, the version of its
-// document or the revision of its item that last held it, where a version, a retirement or a
-// revision took it out (pinnedParentSQL).
-type placedNode struct {
-	node                 resolvedNode
-	parentKind, parentID string
-	pinned               *model.NodeParent
-	version              int
-}
-
 // pinnedParentSQL is the read of the node whose kind and id, as a part_of tuple names them, are
 // the SQL kindExpr and idExpr, where a version, a retirement or a revision took it out of its
 // issue: one row, the columns of its document that documentColumns reads, or of the item whose
@@ -544,6 +516,172 @@ func (p pinnedParent) parent(nodeID string) (*model.NodeParent, int) {
 	return named, *p.version
 }
 
+// currentParentSQL is the read of the node whose kind and id, as a part_of tuple names them, are
+// the SQL kindExpr and idExpr, as that kind's own loader in nodeRegistry reads it for the reader
+// whose credential is the SQL credential: one row, of the columns currentParentColumns selects,
+// for a node of every kind the registry loads that is no standing kind - the issue
+// (loadIssueNodes); a document, by its ref_key, which a retired one's address answers with its
+// issue (loadArtifactNodes); a current block of a document (loadBlockNodes); an ask, a comment or
+// a message (loadAskNodes, loadCommentNodes, loadMessageNodes); a current block of one, named by
+// its item's block kind or as a block (readItemBlockNodes, loadMessageBlockNodes); a component
+// (loadComponentNodes); a person, a session, a role or a page (loadStoreNodes); a kind of the lens
+// catalogue (loadLensKindNodes); an interaction (loadInteractionNodes); and, where results reads
+// them (WithResultNodes), a recorded result (loadResultNodes) - and no row where that loader
+// answers no node, or for a kind the registry loads no node of. The API places a lens, a finding
+// or a risk on few of these kinds, but a row an older build, a migration or a backfill stored can
+// stand on any of them, and is named as the loader of its parent's kind would name it. So
+// loadReasoningNodes names the parent in the statement that reads the far end, where a statement
+// of the parent's loader would need that statement's rows first.
+func currentParentSQL(kindExpr, idExpr, credential string, results bool) string {
+	const noDocument = `null::uuid, null::text, null::text, null::text, null::text, null::text, null::boolean`
+	const retired = `parent_retirement.retired is not null and parent_deletion.deleted_at is null and parent_document.issue_key is not null`
+	arms := []string{
+		`select null::uuid as id, null::text as issue_key, null::text as project_key, null::text as session_id, null::text as slug,
+			null::text as kind, null::boolean as is_primary, null::text as node_issue_key, null::text as node_project,
+			null::text as node_slug, null::text as block_id, '` + graphstore.KindIssue + `'::text as node_kind, parent_issue.key as node_id
+		from issues parent_issue
+		where ` + kindExpr + ` = '` + graphstore.KindIssue + `' and parent_issue.key = ` + idExpr + `
+			and ` + VisibleKind(graphstore.KindIssue, "parent_issue.key", credential),
+		`select parent_document.id, parent_document.issue_key, parent_document.project_key, parent_document.session_id,
+			parent_document.slug, parent_document.kind, parent_document.is_primary, null, null, null, null,
+			case when ` + retired + ` then '` + graphstore.KindIssue + `' else '` + graphstore.KindArtifact + `' end,
+			case when ` + retired + ` then parent_document.issue_key else parent_document.id::text end
+		from artifacts parent_document
+		left join lateral (
+			select true as retired from artifact_retirements r where r.artifact_id = parent_document.id limit 1
+		) parent_retirement on true
+		left join lateral (
+			select d.deleted_at from artifact_deletions d where d.artifact_id = parent_document.id limit 1
+		) parent_deletion on true
+		where ` + kindExpr + ` = '` + graphstore.KindArtifact + `' and parent_document.ref_key = ` + idExpr + `
+			and ` + VisibleKind(graphstore.KindArtifact, "parent_document.ref_key", credential) + `
+			and (not (` + retired + `) or ` + VisibleKind(graphstore.KindIssue, "parent_document.issue_key", credential) + `)`,
+		`select parent_document.id, parent_document.issue_key, parent_document.project_key, parent_document.session_id,
+			parent_document.slug, parent_document.kind, parent_document.is_primary, null, null, null,
+			parent_block.block_id, '` + BlockNodeKind + `', parent_block.node_id
+		from document_blocks parent_block
+		cross join lateral (
+			select a.id, a.issue_key, a.project_key, a.session_id, a.slug, a.kind, a.is_primary from artifacts a
+			where a.id = parent_block.artifact_id
+				and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = a.id and deletion.deleted_at is not null)
+			limit 1
+		) parent_document
+		where ` + kindExpr + ` = '` + BlockNodeKind + `' and parent_block.node_id = ` + idExpr + `
+			and ` + VisibleKind(BlockNodeKind, "parent_block.node_id", credential),
+	}
+	for _, item := range []ItemKind{ItemAsk, ItemComment} {
+		tables, _ := item.tables()
+		arms = append(arms, `select `+noDocument+`, parent_item.issue_key, coalesce(parent_item_issue.project_key, parent_item_on.project_key, ''),
+			coalesce(parent_item_on.slug, ''), null, '`+string(item)+`', parent_item.id::text
+		from `+tables.items+` parent_item
+		left join lateral (select i.project_key from issues i where i.key = parent_item.issue_key limit 1) parent_item_issue on true
+		left join lateral (select a.project_key, a.slug from artifacts a where a.id = parent_item.artifact_id limit 1) parent_item_on on true
+		where `+kindExpr+` = '`+string(item)+`' and parent_item.id::text = `+idExpr+`
+			and `+VisibleKind(string(item), "parent_item.id::text", credential),
+			`select `+noDocument+`, parent_item.issue_key, coalesce(parent_item_issue.project_key, parent_item_on.project_key, ''),
+			coalesce(parent_item_on.slug, ''), null, '`+BlockNodeKind+`', parent_item_block.node_id
+		from `+tables.blocks+` parent_item_block
+		join `+tables.items+` parent_item on parent_item.id = parent_item_block.`+tables.item+`
+		left join issues parent_item_issue on parent_item_issue.key = parent_item.issue_key
+		left join artifacts parent_item_on on parent_item_on.id = parent_item.artifact_id
+		where `+kindExpr+` in ('`+BlockNodeKind+`', '`+item.BlockKind()+`') and parent_item_block.node_id = `+idExpr+`
+			and parent_item_block.position is not null
+			and `+VisibleKind(item.BlockKind(), "parent_item_block.node_id", credential))
+	}
+	arms = append(arms, `select `+noDocument+`, parent_item.issue_key, coalesce(parent_item_issue.project_key, ''), '', null,
+			'`+string(ItemMessage)+`', parent_item.id::text
+		from messages parent_item
+		left join lateral (select i.project_key from issues i where i.key = parent_item.issue_key limit 1) parent_item_issue on true
+		where `+kindExpr+` = '`+string(ItemMessage)+`' and parent_item.id::text = `+idExpr+`
+			and `+VisibleKind(string(ItemMessage), "parent_item.id::text", credential),
+		`select `+noDocument+`, parent_item.issue_key, coalesce(parent_item_issue.project_key, ''), '', null,
+			'`+BlockNodeKind+`', parent_item_block.node_id
+		from message_blocks parent_item_block
+		join messages parent_item on parent_item.id = parent_item_block.message_id
+		left join issues parent_item_issue on parent_item_issue.key = parent_item.issue_key
+		where `+kindExpr+` in ('`+BlockNodeKind+`', '`+ItemMessage.BlockKind()+`') and parent_item_block.node_id = `+idExpr+`
+			and parent_item_block.position is not null and parent_item.issue_key is not null
+			and `+VisibleKind(ItemMessage.BlockKind(), "parent_item_block.node_id", credential))
+	if results {
+		arms = append(arms, `select `+noDocument+`, null, null, null, null, '`+ResultNodeKind+`', parent_result.id::text
+		from check_results parent_result
+		where `+kindExpr+` = '`+ResultNodeKind+`' and parent_result.id::text = `+idExpr+`
+			and `+VisibleKind(ResultNodeKind, "parent_result.id::text", credential)+`
+			and `+VisibleKind(graphstore.KindIssue, "parent_result.check_issue_key", credential))
+	}
+	arms = append(arms, `select `+noDocument+`, null, parent_component.project_key, null, null,
+			'component', parent_component.project_key || '/' || parent_component.id
+		from components parent_component
+		where `+kindExpr+` = 'component' and parent_component.project_key || '/' || parent_component.id = `+idExpr+`
+			and `+VisibleKind("component", "parent_component.project_key || '/' || parent_component.id", credential),
+		`select `+noDocument+`, null, null, null, null, parent_node.kind, parent_node.id
+		from graph_nodes parent_node
+		where `+kindExpr+` in (`+store.QuoteLiterals(storeLoadedKinds)+`) and parent_node.kind = `+kindExpr+`
+			and parent_node.id = `+idExpr+` and parent_node.state <> '`+graphstore.StateGone+`'
+			and `+VisibleRow("parent_node", credential))
+	for _, kind := range []string{graphstore.KindLensKind, graphstore.KindInteraction} {
+		arms = append(arms, `select `+noDocument+`, null, null, null, null, parent_node.kind, parent_node.id
+		from graph_nodes parent_node
+		where `+kindExpr+` = '`+kind+`' and parent_node.kind = '`+kind+`' and parent_node.id = `+idExpr+`
+			and parent_node.state <> '`+graphstore.StateGone+`' and `+VisibleKindRow(kind, "parent_node", credential))
+	}
+	return strings.Join(arms, `
+		union all
+		`)
+}
+
+// storeLoadedKinds are the kinds loadStoreNodes loads, which the store alone holds and addresses
+// by no `dispatch://` address.
+var storeLoadedKinds = []string{graphstore.KindPerson, graphstore.KindSession, graphstore.KindRole, graphstore.KindPage}
+
+// currentParentColumns selects, from the row currentParentSQL reads aliased alias, what
+// currentParent.targets scans, in its order. A node the read finds no row for, which a left join
+// answers null, scans as no parent.
+func currentParentColumns(alias string) string {
+	return documentColumns(alias) + `, ` + alias + `.node_issue_key, ` + alias + `.node_project, ` + alias + `.node_slug, ` +
+		alias + `.block_id, ` + alias + `.node_kind, ` + alias + `.node_id`
+}
+
+// currentParent is the node currentParentSQL reads, as its columns select it: the kind and the id
+// its loader answers it under; its document; for the item it is or whose block it is, the issue
+// the item belongs to, its project and the slug of the document it hangs on, as itemRef reads
+// them, and for a component its project; and the id of a document's block. kind is nil where the
+// read found no row.
+type currentParent struct {
+	document             documentParent
+	issue, project, slug *string
+	block, kind, id      *string
+}
+
+func (p *currentParent) targets() []any {
+	return append(p.document.targets(), &p.issue, &p.project, &p.slug, &p.block, &p.kind, &p.id)
+}
+
+// parent is the node as a node standing on it names it: the kind, the id and the address its own
+// loader answers, nil where the read found no row.
+func (p currentParent) parent() *model.NodeParent {
+	if p.kind == nil {
+		return nil
+	}
+	switch kind := *p.kind; {
+	case kind == graphstore.KindIssue:
+		return issueParent(p.id)
+	case kind == graphstore.KindArtifact:
+		return p.document.parent()
+	case kind == BlockNodeKind && p.project == nil:
+		return &model.NodeParent{Kind: BlockNodeKind, ID: *p.id, Ref: BlockRef(p.document.parent().Ref, *p.block)}
+	case kind == BlockNodeKind:
+		return itemBlockParent(p.issue, *p.project, *p.slug, *p.id)
+	case kind == "component":
+		return &model.NodeParent{Kind: kind, ID: *p.id, Ref: componentRef(*p.project, strings.TrimPrefix(*p.id, *p.project+"/"))}
+	case slices.Contains(storeLoadedKinds, kind):
+		return &model.NodeParent{Kind: kind, ID: *p.id}
+	case kind == ResultNodeKind || kind == graphstore.KindLensKind || kind == graphstore.KindInteraction:
+		return &model.NodeParent{Kind: kind, ID: *p.id, Ref: StoreRef(kind, *p.id)}
+	}
+	return itemParent(*p.kind, p.issue, *p.project, *p.slug, *p.id)
+}
+
 // PinnedParent is the node of kind and id, as a part_of tuple names it, as a lens standing on it
 // names it where a version, a retirement or a revision took it out of its issue
 // (pinnedParentSQL), its address pinned to the version of its document or the revision of its
@@ -601,15 +739,16 @@ func PinnedParent(ctx context.Context, q store.Queryer, kind, id string) (*model
 // person took gone, names no parent, as no read answers that node, while the issue it stands under
 // is still the one the walk reaches through it; a person's gone takes every node under it gone
 // with it (api's writeNodeState), so no such lens is live. A parent of a standing kind is named by
-// its kind, its store id and its address; any other is resolved through its own kind's loader, in
-// one more read for the whole batch (resolveNodes), so it carries the id and the address that
-// loader answers - an artifact's uuid, a block's node id.
-func loadReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	rows, err := q.Query(ctx, `
+// its kind, its store id and its address; any other is read in the same statement, as its own
+// kind's loader reads it for the same reader (currentParentSQL), so it carries the id and the
+// address that loader answers - an artifact's uuid, a block's node id, the issue a retired
+// document's address answers - and a read of lenses costs no statement beside its own.
+func loadReasoningNodes(read nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	return read.query(kind, `
 		select held.id, held.made_by, held.made_at, state, visibility, held.project_key, `+standingText[kind]("held", "$4")+`,
 		       case when placed_parent.state_held is distinct from $3 or pinned.version is not null then placed.to_kind end,
 		       case when placed_parent.state_held is distinct from $3 or pinned.version is not null then placed.to_id end,
-		       `+StandingIssueSQL(`placed.to_kind`, `placed.to_id`)+`, `+pinnedParentColumns("pinned")+`
+		       `+StandingIssueSQL(`placed.to_kind`, `placed.to_id`)+`, `+pinnedParentColumns("pinned")+`, `+currentParentColumns("current_parent")+`
 		from graph_nodes held
 		left join lateral (
 			`+CurrentFarEndSQL(`held.kind`, `held.id`, graphstore.TuplePartOf)+`
@@ -622,12 +761,15 @@ func loadReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, k
 		left join lateral (
 			`+pinnedParentSQL(`placed.to_kind`, `placed.to_id`)+`
 		) pinned on true
+		left join lateral (
+			`+currentParentSQL(`placed.to_kind`, `placed.to_id`, "$4", allowsResultNodes(read.ctx))+`
+		) current_parent on true
 		where `+heldNodesWhere(kind),
-		StoredKindOf(kind), ids, graphstore.StateGone, VisibilityArg(who))
-	if err != nil {
-		return fmt.Errorf("load %s nodes: %w", kind, err)
-	}
-	var placed []placedNode
+		func(rows pgx.Rows) error { return scanReasoningNodes(rows, kind, nodes) },
+		StoredKindOf(kind), ids, graphstore.StateGone, read.credential)
+}
+
+func scanReasoningNodes(rows pgx.Rows, kind string, nodes map[[2]string]resolvedNode) error {
 	for rows.Next() {
 		node := model.GraphNode{Kind: kind}
 		var madeBy []byte
@@ -635,9 +777,10 @@ func loadReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, k
 		var project, parentKind, parentID *string
 		var body string
 		var pinned pinnedParent
-		if err := rows.Scan(append([]any{&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &project, &body,
-			&parentKind, &parentID, &node.IssueKey}, pinned.targets()...)...); err != nil {
-			rows.Close()
+		var current currentParent
+		targets := append([]any{&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &project, &body,
+			&parentKind, &parentID, &node.IssueKey}, pinned.targets()...)
+		if err := rows.Scan(append(targets, current.targets()...)...); err != nil {
 			return fmt.Errorf("scan %s node: %w", kind, err)
 		}
 		node.Ref = StoreRef(kind, node.ID)
@@ -648,21 +791,26 @@ func loadReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, k
 			_, node.BlockID, _ = graphstore.ParseFindingID(node.ID)
 		}
 		if err := setMadeAndChanged(&node, madeBy, madeAt, nil, nil, storedActors); err != nil {
-			rows.Close()
 			return err
 		}
-		one := placedNode{node: resolvedNode{GraphNode: node, text: body}}
 		if parentKind != nil && parentID != nil {
-			one.parentKind, one.parentID = standingAddressKind(*parentKind, *parentID), *parentID
-			one.pinned, one.version = pinned.parent(*parentID)
+			placedKind := graphstore.AddressKind(*parentKind, *parentID)
+			pinnedAt, version := pinned.parent(*parentID)
+			switch {
+			case pinnedAt != nil:
+				node.Parent, node.ParentVersion = pinnedAt, &version
+			case slices.Contains(standingKinds, placedKind):
+				node.Parent = &model.NodeParent{Kind: placedKind, ID: *parentID, Ref: StoreRef(placedKind, *parentID)}
+			default:
+				node.Parent = current.parent()
+			}
 		}
-		placed = append(placed, one)
+		nodes[[2]string{kind, node.ID}] = resolvedNode{GraphNode: node, text: body}
 	}
-	rows.Close()
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("load %s nodes: %w", kind, err)
 	}
-	return placeReasoningNodes(ctx, q, who, placed, nodes)
+	return nil
 }
 
 // heldNodesWhere is the condition a read of the nodes of kind, whose store ids are a batch, holds
@@ -678,39 +826,4 @@ func heldNodesWhere(kind string) string {
 		where += ` and ` + graphstore.FindingIDSQL("held.id")
 	}
 	return where + ` and ` + VisibleKindRow(kind, "held", "$4")
-}
-
-// placeReasoningNodes gives each node its parent, as loadReasoningNodes says, and adds it to nodes:
-// a parent the statement named at a version, with that version, as it named it; one of a standing
-// kind by its own address; and any other through its loader.
-func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, placed []placedNode, nodes map[[2]string]resolvedNode) error {
-	var lookups []edgeRow
-	for _, one := range placed {
-		if one.parentKind != "" && one.pinned == nil && !slices.Contains(standingKinds, one.parentKind) {
-			lookups = append(lookups, edgeRow{otherKind: one.parentKind, otherID: one.parentID})
-		}
-	}
-	var parents map[[2]string]resolvedNode
-	if len(lookups) > 0 {
-		var err error
-		if parents, err = resolveNodes(ctx, q, who, true, lookups); err != nil {
-			return err
-		}
-	}
-	for _, one := range placed {
-		node := one.node
-		switch {
-		case one.parentKind == "":
-		case one.pinned != nil:
-			node.Parent, node.ParentVersion = one.pinned, &one.version
-		case slices.Contains(standingKinds, one.parentKind):
-			node.Parent = &model.NodeParent{Kind: one.parentKind, ID: one.parentID, Ref: StoreRef(one.parentKind, one.parentID)}
-		default:
-			if parent, found := parents[[2]string{one.parentKind, one.parentID}]; found {
-				node.Parent = &model.NodeParent{Kind: parent.Kind, ID: parent.ID, Ref: parent.Ref}
-			}
-		}
-		nodes[[2]string{node.Kind, node.ID}] = node
-	}
-	return nil
 }

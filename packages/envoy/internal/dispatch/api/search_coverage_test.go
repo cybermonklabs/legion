@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/search"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -33,28 +33,28 @@ func fillCoverageCounts(t testing.TB, database *store.Store) {
 }
 
 // searchCoverageResponse reads GET /api/v1/search/coverage as alice and holds its body to
-// model.SearchCoverage's own encoding, byte for byte: every field present, null where the model
+// search.SearchCoverage's own encoding, byte for byte: every field present, null where the model
 // says null.
-func searchCoverageResponse(t *testing.T, handler http.Handler) model.SearchCoverage {
+func searchCoverageResponse(t *testing.T, handler http.Handler) search.SearchCoverage {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/search/coverage", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("search coverage: status=%d body=%s", response.Code, response.Body.String())
 	}
-	report := decodeBody[model.SearchCoverage](t, response)
+	report := decodeBody[search.SearchCoverage](t, response)
 	encoded, err := json.Marshal(report)
 	if err != nil {
 		t.Fatalf("encode search coverage: %v", err)
 	}
 	if body := bytes.TrimSuffix(response.Body.Bytes(), []byte("\n")); !bytes.Equal(body, encoded) {
-		t.Fatalf("search coverage body is not model.SearchCoverage's encoding:\nbody  %s\nmodel %s", body, encoded)
+		t.Fatalf("search coverage body is not search.SearchCoverage's encoding:\nbody  %s\nmodel %s", body, encoded)
 	}
 	return report
 }
 
 // coverageKinds names each kind's counts in a report, for a check that runs over every kind.
-func coverageKinds(report model.SearchCoverage) map[string]model.SearchCoverageCounts {
-	return map[string]model.SearchCoverageCounts{
+func coverageKinds(report search.SearchCoverage) map[string]search.SearchCoverageCounts {
+	return map[string]search.SearchCoverageCounts{
 		"issue":          report.Kinds.Issue,
 		"document_block": report.Kinds.DocumentBlock,
 		"comment_block":  report.Kinds.CommentBlock,
@@ -68,7 +68,7 @@ func coverageKinds(report model.SearchCoverage) map[string]model.SearchCoverageC
 // ask's parts - and that the total is the kinds' sum. A kind's items are counted rather than
 // named: the spec's long paragraph is cut into pieces, so the number of windows is the
 // windowing's to decide, not this test's. It returns that total.
-func requireEveryKindCovered(t *testing.T, report model.SearchCoverage) int64 {
+func requireEveryKindCovered(t *testing.T, report search.SearchCoverage) int64 {
 	t.Helper()
 	var total int64
 	for kind, counts := range coverageKinds(report) {
@@ -83,7 +83,7 @@ func requireEveryKindCovered(t *testing.T, report model.SearchCoverage) int64 {
 	return total
 }
 
-func requireCoverageIdentity(t *testing.T, report model.SearchCoverage, identity, place, name string) {
+func requireCoverageIdentity(t *testing.T, report search.SearchCoverage, identity, place, name string) {
 	t.Helper()
 	if report.Identity == nil || *report.Identity != identity || report.Place == nil || *report.Place != place || report.Model == nil || *report.Model != name {
 		t.Fatalf("identity, place, model = %v, %v, %v, want %q, %q, %q", deref(report.Identity), deref(report.Place), deref(report.Model), identity, place, name)
@@ -164,7 +164,7 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 	if counts := report.Kinds.CommentBlock; counts.Failed != 1 || counts.Current != 0 || counts.Lacking != 0 || counts.OldestLackingSeconds != nil {
 		t.Errorf("comment_block = %+v, want the dead row failed, not lacking", counts)
 	}
-	for kind, counts := range map[string]model.SearchCoverageCounts{"message_block": report.Kinds.MessageBlock, "ask_part": report.Kinds.AskPart} {
+	for kind, counts := range map[string]search.SearchCoverageCounts{"message_block": report.Kinds.MessageBlock, "ask_part": report.Kinds.AskPart} {
 		if counts.Lacking != 1 || counts.Current != 0 || counts.Failed != 0 || counts.OldestLackingSeconds == nil {
 			t.Errorf("%s = %+v, want lacking 1 with an oldest age", kind, counts)
 		}

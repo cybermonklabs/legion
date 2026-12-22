@@ -1164,9 +1164,11 @@ const (
 	// fieldRosterWaitMS is the time in milliseconds spent reading the listener's session
 	// list (api.readRouteRoster) for route status and agents lists: the time to read the
 	// shared copy and any wait for a refresh when it is missing or expired (api.routeRosterTTL).
-	// The statement reading the shared copy also counts in db_ms and db_calls. A request
-	// that does not read a roster, such as an issue list that needs no route or claim state,
-	// records zero.
+	// The statement reading the shared copy also counts in db_ms and db_calls. Where an ask
+	// thread queues that statement with its other reads (api.readAskThreadSides), this counts
+	// only the scan of the stored row and any wait for a refresh; the statement's time is in
+	// db_ms alone. A request that does not read a roster, such as an issue list that needs no
+	// route or claim state, records zero.
 	fieldRosterWaitMS = "roster_wait_ms"
 
 	// fieldGitHubCalls counts the requests the request sent to GitHub on its own context, through

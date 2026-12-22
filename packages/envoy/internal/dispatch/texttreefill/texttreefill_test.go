@@ -192,6 +192,87 @@ func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 	}
 }
 
+// The fill reads each of an ask's jsonb columns for the texts the walk visits and for nothing else,
+// so a malformed field that holds no text - the answer's choice, time or act, the resolution's
+// actor or time, an option's id - costs no text. A text field that does not decode costs its own
+// column and no other: the options whole, since a half-decoded list is no part of what a reader is
+// shown, the answer's text, or the resolution's reason, with the question still taken.
+func TestTheFillTakesAnAsksTextsPastAFieldThatHoldsNone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, fill := openFill(t)
+	const author = `{"kind":"user","id":"alice"}`
+	seed(t, database,
+		`insert into projects (key, name, default_assignee) values ('TEST', 'Test', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank)
+			values ('TEST-1', 'TEST', 1, 'Test issue', '`+author+`', 'U')`,
+	)
+	for _, ask := range []struct {
+		question, options, state, column, value string
+		want                                    []string
+	}{
+		{
+			"Which region?", `[{"id":5,"label":"East","description":"The **east** region."}]`, "answered", "answer",
+			`{"user":"alice","selected":"o1","text":"East, for now.","at":"yesterday","act":"agent"}`,
+			[]string{"Which region?", "East", "The **east** region.", "East, for now."},
+		},
+		{
+			"Drop the index?", `[]`, "resolved", "resolution",
+			`{"kind":"resolved","reason":"Dropped in *the* deploy.","actor":"alice","at":5}`,
+			[]string{"Drop the index?", "Dropped in *the* deploy."},
+		},
+		{
+			"Which pod?", `[{"label":"First"},{"label":7}]`, "answered", "answer",
+			`{"user":"alice","selected":[],"text":12,"at":"2026-11-01T00:00:00Z"}`,
+			[]string{"Which pod?"},
+		},
+		{"Keep the flag?", `[]`, "resolved", "resolution", `"withdrawn"`, []string{"Keep the flag?"}},
+	} {
+		var id string
+		if err := database.Pool.QueryRow(ctx, `
+			insert into asks (issue_key, author, question, options, state, `+ask.column+`)
+			values ('TEST-1', $1::jsonb, $2, $3::jsonb, $4, $5::jsonb)
+			returning id::text
+		`, author, ask.question, ask.options, ask.state, ask.value).Scan(&id); err != nil {
+			t.Fatalf("seed the ask %q: %v", ask.question, err)
+		}
+		texts := askRowTexts(t, fill, id)
+		slices.Sort(texts)
+		if want := slices.Sorted(slices.Values(ask.want)); !slices.Equal(texts, want) {
+			t.Errorf("the fill took %q of the ask %q, want %q", texts, ask.question, want)
+		}
+	}
+}
+
+// askRowTexts is the texts the ask source's scan takes of the ask id, read with the source's own
+// columns.
+func askRowTexts(t *testing.T, fill *store.Pool, id string) []string {
+	t.Helper()
+	at, err := treeSourceAt(kindAsk)
+	if err != nil {
+		t.Fatalf("find the ask source: %v", err)
+	}
+	source := treeSources[at]
+	rows, err := fill.Query(context.Background(),
+		`select `+source.columns+` from `+source.from+` where stored.id = $1::uuid`, id)
+	if err != nil {
+		t.Fatalf("read the ask %s: %v", id, err)
+	}
+	defer rows.Close()
+	var texts []string
+	for rows.Next() {
+		_, _, held, err := source.scan(rows)
+		if err != nil {
+			t.Fatalf("read the texts of the ask %s: %v", id, err)
+		}
+		texts = append(texts, held...)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the texts of the ask %s: %v", id, err)
+	}
+	return texts
+}
+
 // nodeModelText is one stored text of a node-model kind that seedNodeModelTexts writes: the kind
 // of its row, the field it stands in, and the text.
 type nodeModelText struct{ kind, field, text string }

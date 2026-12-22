@@ -330,11 +330,16 @@ func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what,
 	return held
 }
 
+const commentHeldV2Query = `select exists (select 1 from comments where id = $1)`
+
 // requireCommentV2 answers whether the comment id names exists, and where it does not writes 404
 // COMMENT_NOT_FOUND (requireHeldV2).
 func (s *server) requireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "comment", `select exists (select 1 from comments where id = $1)`,
-		errorf(apicode.CommentNotFound, "no comment has the id %s", id))
+	return s.requireHeldV2(w, r, id, "comment", commentHeldV2Query, commentNotFoundV2(id))
+}
+
+func commentNotFoundV2(id string) error {
+	return errorf(apicode.CommentNotFound, "no comment has the id %s", id)
 }
 
 // requireMessageV2 answers whether the message id names exists, and where it does not writes 404
@@ -358,32 +363,23 @@ func requireBearerCaller(w http.ResponseWriter, r *http.Request, refusal apicode
 
 // getCommentV2 answers GET /api/v2/comments/{id}: the comment and its replies, as GET
 // /api/v1/comments/{id} reads them (readCommentThread), and with include=blocks its blocks, read
-// in the snapshot the comment is read in (readCommentThreadWithBlocks).
+// in the snapshot the comment is read in.
 func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.requireCommentV2(w, r, id) {
+	if _, err := uuid.Parse(id); err != nil {
+		s.writeHandlerError(w, r, commentNotFoundV2(id))
 		return
 	}
-	who, trees := s.requestReader(r), wantsDisplayTrees(r)
-	var read commentRead
-	var blocks *displaymodel.ItemBlocks
-	var err error
-	if slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks") {
-		read, blocks, err = s.readCommentThreadWithBlocks(r.Context(), who, id, trees)
-	} else {
-		read, err = s.readCommentThread(r.Context(), who, id, trees)
-	}
+	includeBlocks := slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks")
+	read, blocks, err := s.readCommentThread(r.Context(), s.requestReader(r), id, commentThreadOptions{
+		trees: wantsDisplayTrees(r), v2: true, includeBlocks: includeBlocks,
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	if blocks != nil {
-		// The blocks are shaped after the thread, whose own reader has resolved, so they are
-		// shaped over a reader of their own.
-		s.withItemBlockTrees(r, blocks)
 	}
 	WriteJSON(w, http.StatusOK, commentReadV2{shapedComment: read.Comment, Replies: read.Replies, Blocks: blocks})
 }

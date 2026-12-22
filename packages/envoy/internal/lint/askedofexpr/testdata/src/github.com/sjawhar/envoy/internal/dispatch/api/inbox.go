@@ -1,10 +1,10 @@
 package api
 
-func listInbox(query func(string, ...any)) {
+func inboxRowsQuery(query func(string, ...any)) {
 	query("select a.id from asks a" + askedOfPersonJoins + " where " + askedOfPersonExpression + " = $1")
 }
 
-func listOpenAsks(query func(string, ...any)) {
+func openAsksStatement(query func(string, ...any)) {
 	query("select a.id from asks a" + askedOfPersonJoins + " where " + askedOfPersonExpression + " is null")
 }
 

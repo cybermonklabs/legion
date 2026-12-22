@@ -58,11 +58,11 @@ func TestArtifactBlocksReferenceCanonicalMarkdownByteRanges(t *testing.T) {
 	}
 }
 
-// Every blocks route says where meaning search stands on each block it lists: pending while a
-// window covering the block waits for its vector, embedded once every one of them holds a vector
-// of the text the window has now, and none for a block no window covers - what every block of an
-// item reads while its windows are not written, as an item a build before them wrote has none
-// until the block-index tick reaches it.
+// Every blocks route, and a comment's thread read with include=blocks, says where meaning search
+// stands on each block it lists: pending while a window covering the block waits for its vector,
+// embedded once every one of them holds a vector of the text the window has now, and none for a
+// block no window covers - what every block of an item reads while its windows are not written, as
+// an item a build before them wrote has none until the block-index tick reaches it.
 func TestTheBlocksRoutesSayWhereMeaningSearchStands(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
@@ -117,6 +117,21 @@ func TestTheBlocksRoutesSayWhereMeaningSearchStands(t *testing.T) {
 			}
 			requireEvery(step, what, states, want)
 		}
+		thread := dispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+comment.ID+"?include=blocks", nil, "alice")
+		if thread.Code != http.StatusOK {
+			t.Fatalf("%s: read the comment's thread with its blocks: status=%d body=%s", step, thread.Code, thread.Body.String())
+		}
+		read := decodeBody[struct {
+			Blocks *displaymodel.ItemBlocks `json:"blocks"`
+		}](t, thread)
+		if read.Blocks == nil {
+			t.Fatalf("%s: the comment's thread read with include=blocks carries no blocks", step)
+		}
+		states := make([]string, 0, 2)
+		for _, block := range read.Blocks.Blocks {
+			states = append(states, block.Embedding)
+		}
+		requireEvery(step, "comment's thread read", states, want)
 	}
 
 	requireAll("before the queue runs", model.BlockEmbeddingPending)

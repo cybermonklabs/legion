@@ -79,10 +79,10 @@ func TestTheWalkOverAnAsksTextsAnswersEveryOneOfThem(t *testing.T) {
 	t.Parallel()
 	ask, previous := askWithEveryText()
 	walked := map[string]string{}
-	texttrees.VisitAskTexts(texttrees.AskContentOf(ask), func(text texttrees.AskText) {
+	texttrees.VisitAskTexts(askContentOf(ask), func(text texttrees.AskText) {
 		walked[text.Path(eventPayloadPrefix)] = text.Text
 	})
-	texttrees.VisitAskTexts(texttrees.AskEditPreviousContent(previous), func(text texttrees.AskText) {
+	texttrees.VisitAskTexts(askEditPreviousContent(previous), func(text texttrees.AskText) {
 		walked[text.Path(eventPayloadPrefix+".previous")] = text.Text
 	})
 	for path, want := range askTextsByPath {
@@ -96,8 +96,8 @@ func TestTheWalkOverAnAsksTextsAnswersEveryOneOfThem(t *testing.T) {
 		}
 	}
 	// And the texts alone are what the background fill stores the trees of, in the same walk.
-	texts := texttrees.AppendAskTexts(nil, texttrees.AskContentOf(ask))
-	texts = texttrees.AppendAskTexts(texts, texttrees.AskEditPreviousContent(previous))
+	texts := texttrees.AppendAskTexts(nil, askContentOf(ask))
+	texts = texttrees.AppendAskTexts(texts, askEditPreviousContent(previous))
 	slices.Sort(texts)
 	want := slices.Sorted(maps.Values(askTextsByPath))
 	if !slices.Equal(texts, want) {

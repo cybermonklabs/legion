@@ -51,7 +51,9 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	replyToAskAs(t, rig.handler, issueKey, askID, expertPressSession, unshownText("I **checked** the sample."))
 	replyToAskAs(t, rig.handler, issueKey, askID, "s2", unshownText("I **checked** it too."))
 
-	// Nonempty ask reply chains add one batched side-table read to each ask GET. The answer
+	// An ask GET sends its row, its counts, part ids, reply chain, edits and rewrite, answers,
+	// followers and reach in one batch, then the side tables and the blocks its replies name in a
+	// second (getAsk), and the cookie's read adds its session lookup and its stored trees. The answer
 	// and the comment post each also run the settle of the relayed forms queues, the Decisions
 	// page's and the store forms' (refs.settleRelayedFormsStatement, kept for one release). Each of
 	// the three writes also runs the supertag check of the graph nodes it writes (graphstore's
@@ -77,8 +79,6 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// An answer whose question still cites what it cited queues no reconciliation of the
 	// question's references, and settles what the ask owes the reference queues in the statement
 	// that ends its parts' index (docs' planAskPartsCounted).
-	// The ask GET reads its inbound count and its parts' ids in one batch, after the setting that
-	// takes the count's generic plan (attachAskReadFields).
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
 	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
@@ -92,8 +92,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// statement in the batch's last round trip); the first answer only adds the part, which no
 	// reply names yet, and marks nothing.
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             13,
-		"bearer-get-ask":             11,
+		"cookie-get-ask":             14,
+		"bearer-get-ask":             12,
 		expertPressColdComments:      5,
 		expertPressKeptComments:      8,
 		"cookie-post-answer":         36,
@@ -104,8 +104,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressAskReply:          37,
 	}
 	rig.wantRoundTrips = map[string]int{
-		"cookie-get-ask":             11,
-		"bearer-get-ask":             9,
+		"cookie-get-ask":             5,
+		"bearer-get-ask":             3,
 		expertPressColdComments:      5,
 		expertPressKeptComments:      8,
 		"cookie-post-answer":         12,
