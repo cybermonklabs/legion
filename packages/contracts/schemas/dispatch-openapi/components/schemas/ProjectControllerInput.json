@@ -24,7 +24,8 @@
           "type": "null"
         }
       ]
-    }
+    },
+    "status_session": {}
   },
   "required": [
     "session"

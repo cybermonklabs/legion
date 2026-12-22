@@ -1,0 +1,24 @@
+package copyfrom
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// writeVersions copies whole version rows, markdown among their columns.
+func writeVersions(ctx context.Context, tx pgx.Tx, rows [][]any) error {
+	_, err := tx.CopyFrom(ctx, pgx.Identifier{"artifact_versions"},
+		[]string{"id", "artifact_id", "number", "markdown", "authors", "named", "created_at"},
+		pgx.CopyFromRows(rows))
+	return err
+}
+
+// fileColumns are a file version's columns, none of them text.
+var fileColumns = []string{"id", "artifact_id", "number", "content", "mime", "size", "sha256"}
+
+// writeFileVersions copies file version rows, which name no text column.
+func writeFileVersions(ctx context.Context, tx pgx.Tx, rows [][]any) error {
+	_, err := tx.CopyFrom(ctx, pgx.Identifier{"public", "artifact_versions"}, fileColumns, pgx.CopyFromRows(rows))
+	return err
+}

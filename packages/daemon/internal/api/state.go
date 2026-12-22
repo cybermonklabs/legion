@@ -948,6 +948,9 @@ type Issue struct {
 	// `internal/claim`, which the runtime, the worker stream, and the supervisor all speak
 	// without importing this package.
 	Workers map[claim.Role]PhaseView `json:"workers"`
+	// Claims lists each claim of the issue by its token, with its current role and state.
+	// Older callers continue to receive the role-keyed Workers and Architect views.
+	Claims map[claim.Token]IssueClaimView `json:"claims,omitempty"`
 	// PullRequest is the task's own pull request, the issue's merge, the own pull request of the
 	// task that merges (record.Store.PullRequestsOf), open or merged, with the decision of its own
 	// review round, and where the issue has none, the newest open pull request of the issue's set
@@ -1485,6 +1488,12 @@ func (p *PriorityView) UnmarshalJSON(data []byte) error {
 	}
 	*p = PriorityView(priority)
 	return nil
+}
+
+// IssueClaimView identifies one claim independently of the role it currently holds.
+type IssueClaimView struct {
+	Role  claim.Role `json:"role"`
+	Claim ClaimView  `json:"claim"`
 }
 
 // MarshalJSON keeps `workers` an object on the wire for an issue that has no worker yet, and leaves
