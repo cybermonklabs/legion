@@ -10,7 +10,7 @@ import (
 )
 
 // TodoHeldAt identifies an old controller notice that waited for an admission pass rather
-// than a due time. The cutover makes it due so the outbox can finish it without publishing.
+// than a due time. The cutover settles it without making it publishable.
 var TodoHeldAt = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // HeldTodoWake locks the old placeholder in this project, or returns a zero row.

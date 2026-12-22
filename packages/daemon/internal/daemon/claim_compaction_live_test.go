@@ -1695,6 +1695,8 @@ type paneStandin struct {
 	summary    summaryAnswer
 	held       time.Duration
 	release    chan struct{}
+	holdPrompt string
+	promptHeld chan struct{}
 	turnBodies []string
 	summaries  int
 }
@@ -1743,6 +1745,14 @@ func (s *paneStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	s.mu.Lock()
 	s.turnBodies = append(s.turnBodies, body)
 	mode, release := s.turn, s.release
+	if mode == turnHolds && s.holdPrompt != "" {
+		if !panePromptContains(body, s.holdPrompt) {
+			mode = turnAnswers
+		} else if s.promptHeld != nil {
+			close(s.promptHeld)
+			s.promptHeld = nil
+		}
+	}
 	s.mu.Unlock()
 	switch mode {
 	case turnErrors:
@@ -1764,10 +1774,42 @@ func (s *paneStandin) errorTurn()  { s.setTurn(turnErrors, nil) }
 func (s *paneStandin) failTurn()   { s.setTurn(turnFails, nil) }
 func (s *paneStandin) holdTurn()   { s.setTurn(turnHolds, make(chan struct{})) }
 
+func (s *paneStandin) holdTurnWithPrompt(marker string) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.turn, s.release = turnHolds, make(chan struct{})
+	s.holdPrompt, s.promptHeld = marker, make(chan struct{})
+	return s.promptHeld
+}
+
+// Match the current prompt, not the conversation: a later turn can carry
+// the marker in its history without being the turn the proof meant to stop.
+func panePromptContains(body, marker string) bool {
+	var request struct {
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal([]byte(body), &request) != nil {
+		return false
+	}
+	for i := len(request.Messages) - 1; i >= 0; i-- {
+		message := request.Messages[i]
+		if isDateCwdReminder(message.Content) {
+			continue
+		}
+		text, prompt := contentText(message.Content)
+		return message.Role == "user" && prompt && strings.Contains(text, marker)
+	}
+	return false
+}
+
 func (s *paneStandin) setTurn(turn turnAnswer, release chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.turn, s.release = turn, release
+	s.holdPrompt, s.promptHeld = "", nil
 }
 
 // releaseTurn lets every held turn finish.
@@ -1775,6 +1817,7 @@ func (s *paneStandin) releaseTurn() {
 	s.mu.Lock()
 	release := s.release
 	s.turn, s.release = turnAnswers, nil
+	s.holdPrompt, s.promptHeld = "", nil
 	s.mu.Unlock()
 	if release != nil {
 		close(release)

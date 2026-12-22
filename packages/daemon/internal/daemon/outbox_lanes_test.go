@@ -888,6 +888,7 @@ func TestALegacyHeldTodoSettlesWithoutFiringItsHeldTimer(t *testing.T) {
 	records := wakingRecords(runner)
 	runner.records = records
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.ControllerNotice{Kind: record.TodoNotice}, record.TodoHeldAt))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-209", record.ControllerNotice{Kind: record.TodoNotice}, record.TodoHeldAt))
 	enqueueOutbox(t, pool, record.NewStore(), mustOutboxRow(t, "OTHER-1", record.ControllerNotice{Kind: record.TodoNotice}, record.TodoHeldAt))
 	runLanes(t, runner, clock)
 
@@ -907,12 +908,35 @@ func TestALegacyHeldTodoSettlesWithoutFiringItsHeldTimer(t *testing.T) {
 		t.Fatalf("todo row is due %s, want held at %s", next, record.TodoHeldAt)
 	}
 
-	if err := runner.expediteRetiredTodo(ctx); err != nil {
+	if _, err := pool.Exec(ctx, `
+		create function refuse_second_legacy_todo() returns trigger language plpgsql as $$
+		begin
+			if old.issue = 'LEGION-209' then raise exception 'refuse the second held todo'; end if;
+			return old;
+		end $$;
+		create trigger refuse_second_legacy_todo before delete on outbox
+			for each row execute function refuse_second_legacy_todo()`); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.settleHeldControllerTodos(ctx); err == nil || !strings.Contains(err.Error(), "refuse the second held todo") {
+		t.Fatalf("settle with the second delete refused = %v, want rollback", err)
+	}
+	var stillHeld int
+	if err := pool.QueryRow(ctx, `select count(*) from outbox where project = 'LEGION'
+		and kind = 'controller_notice' and payload->>'kind' = 'todo' and next_at = $1`,
+		record.TodoHeldAt).Scan(&stillHeld); err != nil || stillHeld != 2 {
+		t.Fatalf("rollback left %d held todos, %v; want both at their original due time", stillHeld, err)
+	}
+	if _, err := pool.Exec(ctx, `drop trigger refuse_second_legacy_todo on outbox`); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runner.settleHeldControllerTodos(ctx); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the consumed todo's lane retired and stopped its held timer", func() bool {
 		live, _ := clock.armed(heldWait)
-		return liveLanes(runner) == 0 && live == 0 && outboxRowsOf(t, pool, issue) == 0
+		return liveLanes(runner) == 0 && live == 0 && outboxRowsOf(t, pool, issue) == 0 && outboxRowsOf(t, pool, "LEGION-209") == 0
 	})
 	if got := outboxRowsOf(t, pool, "OTHER-1"); got != 1 {
 		t.Fatalf("another project's held todo rows = %d, want its original row", got)

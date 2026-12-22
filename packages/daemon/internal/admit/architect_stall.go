@@ -295,7 +295,11 @@ const (
 )
 
 func (s architectStall) actionKey() string {
-	return fmt.Sprintf("architect-stall:%s:%s:%d:%s", s.root.Key, s.root.Tree, s.root.TreeRun(), s.arm)
+	return architectStallKey(s.root, s.arm)
+}
+
+func architectStallKey(root record.Issue, arm record.ArchitectStallArm) string {
+	return fmt.Sprintf("architect-stall:%s:%s:%d:%s", root.Key, root.Tree, root.TreeRun(), arm)
 }
 
 func stallActionKeys(stalls []architectStall) []string {
@@ -314,6 +318,57 @@ func canRecheckArchitect(root record.Issue, run record.RoleRun, facts record.Lin
 		return false
 	}
 	return true
+}
+
+// RootArchitectRecoveryPending shares the stall sweep's eligibility and one-recheck fence.
+// Keep failure evidence ahead of the recovery's catch-up, but not behind a failed start forever.
+func RootArchitectRecoveryPending(ctx context.Context, tx pgx.Tx, records record.Store, root record.Issue, token claim.Token,
+	project string, steps []record.DesignStep, now time.Time,
+) (bool, error) {
+	run, err := records.RoleRun(ctx, tx, token, root, claim.RoleArchitect)
+	if err != nil || run.Claim == nil {
+		return false, err
+	}
+	if run.Claim.State != supervise.StateFailed {
+		return !record.ClaimEnded(run.Claim.State), nil
+	}
+	roots := []record.Issue{root}
+	lifecycles, err := record.ReadLifecycles(ctx, tx, records, project, roots)
+	if err != nil {
+		return false, err
+	}
+	gates, err := record.ReadTreeGates(ctx, tx, records, roots, steps)
+	if err != nil || !canRecheckArchitect(root, run, record.LineFacts{Lifecycles: lifecycles, Gates: gates}) {
+		return false, err
+	}
+	pause, found, err := store.OpenOrLastPauseTx(ctx, tx, root.Project)
+	if err != nil {
+		return false, err
+	}
+	if found && !pause.Ended() {
+		return true, nil
+	}
+	switch workflow.ArchitectRelaunchOf(run, root, pause.EndedAt, now) {
+	case workflow.RelaunchNext:
+		return true, nil
+	case workflow.RelaunchNone:
+		if root.ReleasedForWaitAt == nil && !record.MainRule.InSlotlessPhase(root) {
+			// A root that needs a slot is outside the sweep until it takes one.
+			var slotted bool
+			if err := tx.QueryRow(ctx, `select exists (select 1 from slots where issue = $1)`, root.Key).Scan(&slotted); err != nil || !slotted {
+				return false, err
+			}
+		}
+		key := architectStallKey(root, record.ArchitectClaimUnreachable)
+		spent, err := records.Processed(ctx, tx, architectStallRecheckSource, key)
+		if err != nil || spent {
+			return false, err
+		}
+		terminal, err := records.Processed(ctx, tx, architectStallActionSource, key)
+		return !terminal, err
+	default:
+		return false, nil
+	}
 }
 
 // The controller mark cannot stand in for an action mark: it is only written if a controller

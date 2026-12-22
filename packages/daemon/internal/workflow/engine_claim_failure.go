@@ -87,7 +87,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			}
 			died.Reason = strings.TrimPrefix(died.Reason+rootRestartSentence(*issue, restart), " ")
 		}
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
+		return intake.Result{}, e.queueRootArchitectDeath(ctx, tx, *issue, died)
 	}
 	if fact.Role == claim.RoleArchitect {
 		if !record.InWorkflow(*issue) {
@@ -251,6 +251,32 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: from,
 		Failure: failure, Reason: deathReason(fact, failure != nil)})
+}
+
+func (e *Engine) queueRootArchitectDeath(ctx context.Context, tx pgx.Tx, root record.Issue, notice record.Notice) error {
+	row, err := record.NewOutboxRow(root.Key, notice, e.now())
+	if err != nil {
+		return err
+	}
+	row.ID, err = e.store.EnqueueID(ctx, tx, row)
+	if err != nil {
+		return err
+	}
+	if err := tx.QueryRow(ctx, `select created_at from outbox where id = $1`, row.ID).Scan(&row.CreatedAt); err != nil {
+		return fmt.Errorf("read queued root architect death notice %d: %w", row.ID, err)
+	}
+	_, err = e.store.MarkProcessed(ctx, tx, RootArchitectDeathReceipt(row, notice), RootArchitectDeathRun(root))
+	return err
+}
+
+// RootArchitectDeathReceipt identifies the original row even on a delivery copy.
+func RootArchitectDeathReceipt(row record.OutboxRow, notice record.Notice) string {
+	return "root-architect-death:" + notice.PublishKey(row)
+}
+
+// RootArchitectDeathRun includes the project and tree so another root cannot use the receipt.
+func RootArchitectDeathRun(root record.Issue) string {
+	return fmt.Sprintf("%s:%s:%d", root.Project, root.Key, root.TreeRun())
 }
 
 // chargedCheck is the open production check whose look the failure of fact's claim charges

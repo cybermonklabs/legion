@@ -1,12 +1,15 @@
 package intake
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -219,8 +222,33 @@ func TestTheWakeConsumerReadsOnlyItsProjectsControllerDeadLetters(t *testing.T) 
 	pool := countedFixturePool(migratedPool(t))
 	js, _ := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
+	const own = "notifications.legion.CAPTURE.reports"
+	const foreign = "notifications.legion.OTHER.reports"
+	const key = "legion-outbox:12:1796011200000000"
+	publishReport := func(topic, id, dedupe string) {
+		body, err := json.Marshal(envoyEnvelope{EventID: id, Source: "envoy", SourceEventID: "original-delivery",
+			SourceDedupeKey: key, Topic: topic, DedupeKey: dedupe, IssuedAt: time.Now().UnixMilli(),
+			PayloadSummary: "Role delivery report", Payload: "Envoy dropped this copy.", TraceID: "trace-letter"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		publish(t, js, topic, body)
+	}
 	old, err := OpenConsumers(ctx, js, pool, spec)
 	if err != nil {
+		t.Fatal(err)
+	}
+	publishReport(own, "earlier-letter", "envoy.dead-letter.legion-capture-controller.1")
+	publish(t, js, legionWakeSubject, envelopeJSON(t, "later-wake", "envoy",
+		`{"kind":"listener_ready","at":`+strconv.FormatInt(time.Now().UnixMilli(), 10)+`}`))
+	wake, err := old.wake.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wake.Subject() != legionWakeSubject {
+		t.Fatalf("old consumer received %s, want its wake after the report", wake.Subject())
+	}
+	if err := wake.DoubleAck(ctx); err != nil {
 		t.Fatal(err)
 	}
 	old.Close()
@@ -230,22 +258,26 @@ func TestTheWakeConsumerReadsOnlyItsProjectsControllerDeadLetters(t *testing.T) 
 		t.Fatal(err)
 	}
 	t.Cleanup(consumers.Close)
-	const own = "notifications.legion.capture.reports"
-	const foreign = "notifications.legion.other.reports"
-	const key = "legion-outbox:12:1796011200000000"
+	var replayed []Fact
+	handle := handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
+		replayed = append(replayed, fact)
+		return Result{}, nil
+	})
+	for range 2 {
+		if err := consumers.replayControllerReports(ctx, []Handler{handle}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []Fact{ControllerNoticeDeadLetter{Key: key}}; !reflect.DeepEqual(replayed, want) {
+		t.Fatalf("replayed facts = %#v, want the earlier report once", replayed)
+	}
 	for _, row := range []struct{ topic, id, dedupe string }{
 		{foreign, "other-project", "envoy.dead-letter.legion-capture-controller.1"},
 		{own, "other-role", "envoy.dead-letter.legion-capture-architect.2"},
 		{own, "receipt", "envoy.receipt.legion-capture-controller.3"},
 		{own, "controller-letter", "envoy.dead-letter.legion-capture-controller.4"},
 	} {
-		body, err := json.Marshal(envoyEnvelope{EventID: row.id, Source: "envoy", SourceEventID: "original-delivery",
-			SourceDedupeKey: key, Topic: row.topic, DedupeKey: row.dedupe, IssuedAt: time.Now().UnixMilli(),
-			PayloadSummary: "Role delivery report", Payload: "Envoy dropped this copy.", TraceID: "trace-letter"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		publish(t, js, row.topic, body)
+		publishReport(row.topic, row.id, row.dedupe)
 	}
 	batch, err := consumers.wake.Fetch(3)
 	if err != nil {
@@ -257,8 +289,8 @@ func TestTheWakeConsumerReadsOnlyItsProjectsControllerDeadLetters(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		ids = append(ids, report.EventID)
-		if report.EventID == "controller-letter" {
+		ids = append(ids, report.EnvelopeID)
+		if report.EnvelopeID == "controller-letter" {
 			if report.Fact != (ControllerNoticeDeadLetter{Key: key}) {
 				t.Fatalf("got fact %#v, want a controller dead letter naming %s", report.Fact, key)
 			}

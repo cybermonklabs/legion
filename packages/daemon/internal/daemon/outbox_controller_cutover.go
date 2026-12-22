@@ -25,16 +25,38 @@ func convertRetiredNotice(_ context.Context, _ pgx.Tx, _ string, notice record.C
 	}
 }
 
-// The old admission placeholder had no runnable due time. Make it eligible for normal
-// lease and finish in just this project, so a daemon on an older build cannot send it.
-func (r *outbox) expediteRetiredTodo(ctx context.Context) error {
+// Converting held todos before the lanes start leaves no commit that can make an
+// unjudged placeholder publishable on rollback.
+func (r *outbox) settleHeldControllerTodos(ctx context.Context) error {
 	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		row, _, err := record.HeldTodoWake(ctx, tx, r.dispatchProject)
-		if err != nil || row.ID == 0 {
-			return err
+		for {
+			row, _, err := record.HeldTodoWake(ctx, tx, r.dispatchProject)
+			if err != nil || row.ID == 0 {
+				return err
+			}
+			payload, err := record.DecodeOutboxPayload(row)
+			if err != nil {
+				return err
+			}
+			controller, ok := payload.(record.ControllerNotice)
+			if !ok {
+				return fmt.Errorf("held controller todo row %d decoded as %T", row.ID, payload)
+			}
+			handled, err := convertRetiredNotice(ctx, tx, row.Issue, controller, &row.ID)
+			if err != nil {
+				return err
+			}
+			if !handled {
+				return fmt.Errorf("held controller todo row %d was not converted", row.ID)
+			}
+			finished, err := r.records.DropOutboxRow(ctx, tx, row)
+			if err != nil {
+				return err
+			}
+			if !finished {
+				return fmt.Errorf("converted held controller todo row %d was not finished", row.ID)
+			}
 		}
-		_, err = r.records.ExpediteOutbox(ctx, tx, row, r.now().UTC())
-		return err
 	})
 }
 
@@ -72,7 +94,7 @@ func (h controllerNoticeDeadLetters) Apply(ctx context.Context, tx pgx.Tx, fact 
 	handled, err := convertRetiredNotice(ctx, tx, issue, notice, &id)
 	if handled && err == nil {
 		pg.OnCommit(ctx, func() {
-			h.log.Info("retired controller notice settled from its dead letter", "issue", issue, "kind", notice.Kind, "key", letter.Key)
+			h.log.Info("controller delivery report matched a retired notice", "issue", issue, "kind", notice.Kind, "key", letter.Key)
 		})
 	}
 	return intake.Result{}, err

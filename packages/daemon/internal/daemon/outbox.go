@@ -3353,6 +3353,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err != nil {
 		return err
 	}
+	if finished, err := r.rootArchitectDeathDisposition(ctx, row, payload, architect, held); err != nil || finished {
+		return err
+	}
 	if stoppedWithTree(tree.root.Lingers(), held) {
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err

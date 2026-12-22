@@ -132,12 +132,17 @@ func (r *controllerInboundRig) s7KillArchitect(observer controllerInboundObserve
 	if pid == 0 {
 		r.t.Fatalf("kill architect: shim %d has no live Oh My Pi child", old.pid)
 	}
-	r.standin.holdTurn()
+	entered := r.standin.holdTurnWithPrompt(marker)
 	r.t.Cleanup(r.standin.releaseTurn)
 	r.s7Publish(r.architect, marker)
 	r.await("the architect's real turn to be in flight", paneReady, func() bool {
-		held, found := r.heldClaim(r.architect)
-		return found && held.Session == observer.session && held.State == string(supervise.StateWorking) && r.standin.turnsHolding(marker) > 0
+		select {
+		case <-entered:
+			held, found := r.heldClaim(r.architect)
+			return found && held.Session == observer.session && held.State == string(supervise.StateWorking)
+		default:
+			return false
+		}
 	})
 	proc, err := os.FindProcess(pid)
 	if err != nil {

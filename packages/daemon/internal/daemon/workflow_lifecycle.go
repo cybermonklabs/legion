@@ -201,8 +201,8 @@ func (h droppingHandlers) SettleFact(ctx context.Context, tx pgx.Tx) error {
 // be applied, returns its error so serve stops the daemon: a daemon that answers its API while it
 // reads no events or has lost a held or worker-died fact looks healthy and does nothing.
 func (w *workflowRuntime) run(ctx context.Context) error {
-	if err := w.outbox.expediteRetiredTodo(pg.Worker(ctx, pg.ClassSupervise)); err != nil {
-		return fmt.Errorf("make the old controller todo row eligible to settle: %w", err)
+	if err := w.outbox.settleHeldControllerTodos(pg.Worker(ctx, pg.ClassSupervise)); err != nil {
+		return fmt.Errorf("settle old held controller todo rows: %w", err)
 	}
 	group, running := errgroup.WithContext(ctx)
 	// Every loop below runs beside the others for the life of the process, so each takes a hold

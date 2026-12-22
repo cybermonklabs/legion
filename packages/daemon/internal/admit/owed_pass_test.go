@@ -712,6 +712,54 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 	}
 }
 
+func TestASameSequenceViewOfAnUnlabelledTodoOwesAnotherPass(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	registerController(t, pool)
+	fact := unlabelledTodo("LEGION-OUTSIDE")
+	mirror := blockers.NewMirror(record.NewStore(), testProject)
+	applyUnsettled(t, pool, "dispatch", "first-todo", fact, mirror, engineStub{}, admission)
+	if passes := settleOwedPasses(t, pool, admission); passes != 1 {
+		t.Fatalf("the first todo paid %d passes, want one", passes)
+	}
+	mirrorVersion := func() string {
+		t.Helper()
+		var version string
+		err := pool.QueryRow(t.Context(), `select xmin::text from dispatch_issues where key = $1`, fact.Key).Scan(&version)
+		if err != nil {
+			t.Fatalf("read the mirror row version: %v", err)
+		}
+		return version
+	}
+	before := mirrorVersion()
+
+	// An equal-sequence delivery is outdated, but a fresh view at that sequence still applies.
+	result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "redelivery", fact, mirror, engineStub{}, admission)
+	if err != nil || result.Duplicate || result.OutdatedBy != fact.Seq {
+		t.Fatalf("second event at sequence %d: %+v, %v; want an outdated event with a distinct ID", fact.Seq, result, err)
+	}
+	if owed, paid := owedCounts(admission); owed != 1 || paid != 1 {
+		t.Fatalf("the outdated event left owed=%d paid=%d, want 1 and 1", owed, paid)
+	}
+
+	fact.Observed = true
+	result, err = intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "same-sequence-view", fact, mirror, engineStub{}, admission)
+	if err != nil || result.Duplicate || result.OutdatedBy != 0 {
+		t.Fatalf("view at sequence %d: %+v, %v; want the view applied", fact.Seq, result, err)
+	}
+	if after := mirrorVersion(); after != before {
+		t.Fatalf("the same view rewrote the mirror row: version %s became %s", before, after)
+	}
+	if owed, paid := owedCounts(admission); owed != 2 || paid != 1 {
+		t.Fatalf("the unchanged view left owed=%d paid=%d, want 2 and 1", owed, paid)
+	}
+	if passes := settleOwedPasses(t, pool, admission); passes != 1 {
+		t.Fatalf("the unchanged view paid %d passes, want one", passes)
+	}
+	assertControllerNotices(t, pool, nil)
+}
+
 // A catch-up hold's release owes the pass that decides the root it held, by itself: the owed
 // count rises at the release, with no fact after it, and the timer is told, so the owed pass
 // admits the root the hold kept out of a free slot.

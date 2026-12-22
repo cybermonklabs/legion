@@ -130,7 +130,7 @@ func TestADeadLetterSettlesOnlyItsExactRetiredControllerNotice(t *testing.T) {
 			t.Fatalf("apply %s: %v", letter.id, err)
 		}
 	}
-	lines := loggedMessages(t, logged.String(), "retired controller notice settled from its dead letter")
+	lines := loggedMessages(t, logged.String(), "controller delivery report matched a retired notice")
 	if len(lines) != 1 || lines[0]["key"] != key || lines[0]["issue"] != "LEGION-1" || lines[0]["kind"] != "tick" {
 		t.Fatalf("settlements = %+v, want one for LEGION-1's old tick under %s", lines, key)
 	}

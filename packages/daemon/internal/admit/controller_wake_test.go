@@ -81,6 +81,7 @@ func TestATodoOnAFreeSlotQueuesNoNotice(t *testing.T) {
 				if holdsSlot(t, pool, root) {
 					t.Fatal("the outside todo admitted the waiting root before its owed pass")
 				}
+				assertControllerNotices(t, pool, nil)
 				if passes := settleOwedPasses(t, pool, admission); passes != 1 {
 					t.Fatalf("the outside todo owed %d passes, want one", passes)
 				}

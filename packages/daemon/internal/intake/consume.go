@@ -106,7 +106,8 @@ func HandlerLimitFor(ackWait time.Duration) (limit time.Duration, derived bool) 
 // and the repositories GitHub intake hears at boot (SetRepositories changes them at runtime);
 // intake owns only the fixed stream and consumer identities.
 type ConsumerSpec struct {
-	Project           string
+	Project string
+	// ControllerReports adds this project's report subject without moving the wake cursor.
 	ControllerReports bool
 	Repositories      []ghrepo.Repository
 	// RankWatch reports whether an issue of another project or one of its blockers matters
@@ -1127,6 +1128,42 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 // its sequence; firstStoredAfter answers that message, never this error.
 var errFirstStoredFound = errors.New("the first stored message was found")
 
+// An existing durable does not rewind when a subject is added to its filter. Read retained
+// reports before consuming it. ApplyFact deduplicates the reports that also reach the durable.
+func (c *Consumers) replayControllerReports(ctx context.Context, handlers []Handler) error {
+	stream, err := c.js.Stream(ctx, notificationStream)
+	if err != nil {
+		return fmt.Errorf("read the controller report replay boundary: %w", err)
+	}
+	info := stream.CachedInfo()
+	subject := controllerReportSubject(c.spec.Project)
+	for seq := info.State.FirstSeq; seq != 0 && seq <= info.State.LastSeq; {
+		item, err := stream.GetMsg(ctx, seq, jetstream.WithGetMsgSubject(subject))
+		if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("read retained controller reports: %w", err)
+		}
+		if item.Sequence > info.State.LastSeq {
+			break
+		}
+		seq = item.Sequence + 1
+		report, err := decodeMessage(subject, c.spec.Project, nil, nil, item.Data, nil)
+		if err != nil {
+			c.spec.Logger.Warn("could not read a retained controller report", "sequence", item.Sequence, "error", err)
+			continue
+		}
+		if report.Fact == nil {
+			continue
+		}
+		if _, err := ApplyFact(ctx, c.pool, report.Source, report.EventID, report.Fact, handlers...); err != nil {
+			return fmt.Errorf("apply retained controller report %s: %w", report.EventID, err)
+		}
+	}
+	return nil
+}
+
 // Run consumes the three durable consumers until ctx ends, and returns the error of the one that
 // stops first. Every decoded fact enters ApplyFact on the consumers' pool; a committed transaction
 // is acknowledged, a rolled-back transaction is nacked with a delay that grows with each delivery
@@ -1152,6 +1189,14 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 		return c.consumeConsumer(consumeContext, github, c.progress.github, handlers)
 	})
 	group.Go(func() error {
+		if c.spec.ControllerReports {
+			if err := c.replayControllerReports(consumeContext, handlers); err != nil {
+				if consumeContext.Err() != nil {
+					return nil
+				}
+				return err
+			}
+		}
 		return c.consumeConsumer(consumeContext, c.wake, c.progress.wake, handlers)
 	})
 	group.Go(func() error {

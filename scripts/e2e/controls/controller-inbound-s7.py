@@ -29,13 +29,14 @@ def old_function(source: str, signature: str) -> str:
 def root_death(current: str, old: str) -> str:
     send = "\t\treturn intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(died))\n"
     root = old.index("\tif claim.IsTreeArchitect(fact.Role, issue.Key, issue.Tree) {\n")
-    tell_architect = old.index("\t\tif err := e.notice(ctx, tx, issue.Key, died); err != nil {\n", root)
-    end = old.index(send, tell_architect)
+    end = old.index(send, root)
     return replace_once(
         current,
-        "\t\treturn intake.Result{}, e.notice(ctx, tx, issue.Key, died)\n",
-        old[tell_architect:end]
-        + "\t\tif issue.Phase == phase.Done {\n\t\t\treturn intake.Result{}, nil\n\t\t}\n"
+        "\t\treturn intake.Result{}, e.queueRootArchitectDeath(ctx, tx, *issue, died)\n",
+        "\t\tif err := e.queueRootArchitectDeath(ctx, tx, *issue, died); err != nil {\n"
+        "\t\t\treturn intake.Result{}, err\n"
+        "\t\t}\n"
+        "\t\tif issue.Phase == phase.Done {\n\t\t\treturn intake.Result{}, nil\n\t\t}\n"
         + old[end : end + len(send)],
     )
 

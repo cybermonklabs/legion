@@ -158,7 +158,7 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return decodedMessage{}, fmt.Errorf("decode Envoy envelope: %w", err)
 	}
-	report := subject == controllerReportSubject(project)
+	report := strings.HasSuffix(subject, ".reports") && subject == controllerReportSubject(project)
 	if err := envelope.valid(!report); err != nil {
 		return decodedMessage{}, err
 	}
@@ -225,7 +225,13 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 	if _, rank := fact.(ProjectUpdated); rank {
 		eventID = rankEventID(project, eventID)
 	}
-	return decodedMessage{Source: envelope.Source, EventID: eventID, EnvelopeID: envelope.EventID, Fact: fact, Unread: unread, LegacyName: legacy, Refused: refused,
+	source := envelope.Source
+	if report {
+		// Reports must not share the processed mark namespace of the original delivery.
+		source = "envoy-controller-report"
+		eventID = project + ":" + eventID + ":" + envelope.SourceDedupeKey
+	}
+	return decodedMessage{Source: source, EventID: eventID, EnvelopeID: envelope.EventID, Fact: fact, Unread: unread, LegacyName: legacy, Refused: refused,
 		ForeignHead: foreign, IssueKey: issueKey, ProjectKey: projectKey, ClaimedSeq: claimedSeq}, nil
 }
 
@@ -288,7 +294,7 @@ func (e envoyEnvelope) factID() string {
 }
 
 // legionWakeSubject is the one subject the Envoy listener reports a wake of a released pod on,
-// and the whole of the wake durable's filter (OpenConsumers). It is a new leaf under
+// and a filter of the wake durable (OpenConsumers). It is a leaf under
 // notifications.legion.>, which the stream already carries, so it needs no stream change and no
 // new grant. Every daemon consumes it: the listener does not know which daemon owns a session.
 // A role report names its project in its token, so a daemon decodes another project's role
@@ -296,7 +302,7 @@ func (e envoyEnvelope) factID() string {
 const legionWakeSubject = "notifications.legion.wake"
 
 func controllerReportSubject(project string) string {
-	return "notifications.legion." + strings.ToLower(project) + ".reports"
+	return "notifications.legion." + project + ".reports"
 }
 
 // decodeListenerWake decodes one wake report of the Envoy listener (ListenerWake). Its wire shape

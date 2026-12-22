@@ -615,6 +615,12 @@ func (a *operation) applyDispatchIssue(ctx context.Context, tx pgx.Tx, observati
 		// A newer observation can invalidate a held summary without putting the issue in
 		// admission. Its mirror row can still unblock a different root.
 		a.refreshHeldSummary(observation)
+		if observation.Status == "todo" && !reparents {
+			// An unchanged todo observation can still prompt reconciliation of work that
+			// moved outside Dispatch.
+			a.fact.owes, a.fact.wrote = true, record.RecordsWritten(ctx)
+			return nil
+		}
 		return a.issuePass(ctx, tx, reparents)
 	}
 	a.mu.Lock()
