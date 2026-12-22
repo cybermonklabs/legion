@@ -4966,14 +4966,9 @@
         {
           "process": "dispatch-listener",
           "settings": {},
-          "use": "probe",
+          "use": "open",
           "when": "start",
-          "by": "start",
-          "probe": {
-            "absent": "the listener serves without the known-session bucket",
-            "refused": "the listener backs off ten minutes and serves without it",
-            "production": true
-          }
+          "by": "start"
         },
         {
           "process": "webhook-listener",
@@ -5744,6 +5739,18 @@
         },
         {
           "process": "webhook-listener",
+          "settings": {}
+        }
+      ],
+      "maker": {
+        "kind": "buckets-create"
+      }
+    },
+    {
+      "name": "KV_envoy_known_sessions",
+      "needed_by": [
+        {
+          "process": "dispatch-listener",
           "settings": {}
         }
       ],
