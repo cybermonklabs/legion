@@ -13,10 +13,10 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 
 1. `origin`: the driver imports the checkout into its origin with `git fast-import`, reads the counts back with `git ls-tree -r -l`, and points the issue's branch at that commit.
 
-2. `boot-large-budget`: the daemon boots with `slow_command_timeout_seconds` at 3600 s, so the adoption's two snapshots of the checkout pass, `pod_update_grace_minutes` at 1, the idle release off, and a sweep every 10 s.
+2. `boot-large-budget`: the daemon boots with `slow_command_timeout_seconds` at 3600 s, so that where the task send adopts the working copy, the adoption's two snapshots of the checkout pass; `pod_update_grace_minutes` is 1, the idle release off, and the sweep every 10 s.
    The store holds the issue in implementing, the owner's plan at version 1 (task a: the implementer; task b, waiting on a: the reviewer), and the implementer's start.
 
-3. `the-pod-holds-the-full-checkout`: the run waits up to 30 minutes each, one after the other, for the implementer's process in its pod, for the daemon's line of its adoption of the working copy, and for the model stand-in to hold its first turn.
+3. `the-pod-holds-the-full-checkout`: the run waits up to 30 minutes each, one after the other, for the implementer's process in its pod and for the model stand-in to hold its first turn, which a commit whose task send adopts the working copy sends only once the adoption passed; the adoption's line and its time go into `report.json` where the daemon logs one, and `report.json` says where it logs none.
    Read as the implementer's worker-shim runs its commands, the pod's watchman serves nothing.
    The run then waits up to 35 minutes for the end of the CodeGraph warm-up the implementer's shim runs over the workspace, so the probes do not run beside it; its lease must be gone, and is checked again before plan version 2.
    The working copy is the whole tree (`jj sparse list` prints `.`, and 451,940 files are on disk outside `.git`, `.jj` and `.codegraph`), git tracks 451,940 files, and it is clean.
@@ -25,7 +25,7 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
    The small setting is a third of the fastest run, in whole seconds, and at least 1 s; each run must find the working copy empty of changes.
 
 5. `restart-small-budget`: the driver stops the daemon and boots it again with the small setting, on the same held API and worker-stream sockets.
-   The implementer keeps its pod, its process generation and its held turn; no adoption, refused adoption or stale pod address is logged; the snapshot is timed again.
+   The implementer keeps its pod, its process generation and its held turn; no adoption, refused adoption or stale pod address is logged (at a commit with no adoption, the first two hold trivially); the snapshot is timed again.
 
 6. `the-plan-names-a-slot-the-pod-lacks`: the driver applies plan version 2, which names `implementer-2`, and the daemon opens a round over the pod whose reasons are one reason alone: the slot `implementer-2` that the pod was built without.
 
@@ -67,7 +67,7 @@ gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=ro
 
 - The model is a stand-in that only holds the implementer's turn open, writing the answer's start at once and a ping every 15 s; what the run asserts is the daemon's and the shim's.
 
-- `slow_command_timeout_seconds` is lowered by a restart after the adoption: the adoption snapshots the checkout under that setting at every commit, and a failed adoption is charged to the claim.
+- `slow_command_timeout_seconds` is lowered by a restart after the first task's send: at `fbb92462` and `00f58e2a` the task send adopts the working copy, which snapshots the checkout under that setting, and a failed adoption is charged to the claim; a commit whose task send adopts nothing, such as `main`, restarts all the same, for the same procedure.
 
 - The pod's watchman cannot serve: a read-only empty directory is mounted over its socket directory, `/var/run/legion/watchman`, every role is told a socket that nothing serves, and jj walks the tree.
   An issue pod of `legion-v30.25.4` (`bf4425b4ff86`) runs no watchman; the launcher runs one from `legion-v30.29.0` on, and with it serving the read is far faster.
