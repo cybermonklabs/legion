@@ -750,11 +750,15 @@ func TestLegionIssueLiveRefusesMissingAndHiddenBeforeResume(t *testing.T) {
 
 type legionAdmissionProbe struct {
 	resolutions atomic.Int32
+	issueReads  atomic.Int32
 	failNext    atomic.Bool
 	failed      atomic.Bool
 }
 
 func (p *legionAdmissionProbe) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "select project_key from issues where key = $1 and") {
+		p.issueReads.Add(1)
+	}
 	if data.SQL != access.VisibleProjectsSQL {
 		return ctx
 	}
@@ -819,6 +823,33 @@ func TestLegionIssueReconnectRecoversFromAdmissionFailure(t *testing.T) {
 	recovered := reconnected.snapshot(t, legionIssueSub)
 	requireSameBody(t, "recovered Legion snapshot", recovered.Body,
 		getBody(t, handler, "/api/v1/issues/"+issue.Key+"/legion"))
+}
+
+func TestLegionIssueNewTabDoesNotUseCachedSight(t *testing.T) {
+	t.Parallel()
+	probe := &legionAdmissionProbe{}
+	handler, database, deps := newTestServer(t, testServerOptions{tracer: probe})
+	rig := hubOn(t, handler, database, deps, newNoonHubClock(), nil)
+	issue := createInteractionIssue(t, handler, "VAULT", "Private issue", "Private issue notes")
+	seedExec(t, database, "restrict issue access", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	first := newFakeLiveConn()
+	frame := subscribeFrame(legionIssueSub, legionIssueSubscription(issue.Key))
+	if !rig.hub.Subscribe(first, frame) {
+		t.Fatal("owner could not prime the original view")
+	}
+	first.snapshot(t, legionIssueSub)
+	before := probe.issueReads.Load()
+	if before == 0 {
+		t.Fatal("positive control did not see a scoped issue read")
+	}
+	second := newFakeLiveConn()
+	if !rig.hub.Subscribe(second, frame) {
+		t.Fatal("owner could not subscribe from a second tab")
+	}
+	second.snapshot(t, legionIssueSub)
+	if probe.issueReads.Load() <= before {
+		t.Error("the second tab got a cached body without a new sight-checked issue read")
+	}
 }
 
 // TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenItsState: a view of an
