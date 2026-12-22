@@ -207,14 +207,13 @@ func (s *server) answerTakeIn(w http.ResponseWriter, r *http.Request, req TakeIn
 	}
 	subset := len(req.Tasks) > 0
 	take := got.take
-	if got.tasks != nil {
-		tasks := got.tasks
-		if !tasks.Matches(req.Issue, grant.Tree, session, grant.Claim, req.Tasks) {
+	if claimed := got.tasks; claimed != nil {
+		if !claimed.Matches(req.Issue, grant.Tree, session, grant.Claim, req.Tasks) {
 			s.writeFailure(w, r, http.StatusConflict, "OPERATION_REUSED", "the operation belongs to a different take-in request")
 			return true
 		}
-		s.writeAnswer(w, r, AnswerTakeIn, http.StatusOK, TakeInResponse{Operation: tasks.Operation, Kind: record.TakeInKindSubset,
-			State: tasks.State, Code: tasks.RefusalCode, Message: tasks.RefusalMessage})
+		s.writeAnswer(w, r, AnswerTakeIn, http.StatusOK, TakeInResponse{Operation: claimed.Operation, Kind: record.TakeInKindSubset,
+			State: claimed.State, Code: claimed.RefusalCode, Message: claimed.RefusalMessage})
 		return true
 	}
 	if subset && take != nil {

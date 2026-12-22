@@ -67,15 +67,11 @@ func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.
 		receipt.Kind = answer.TakenIn.Kind
 	}
 	if err != nil {
-		var refused *dispatch.Error
-		if !permanent || !errors.As(err, &refused) {
+		refusal, refused := takeInRefusal(err)
+		if !permanent || !refused {
 			return err
 		}
-		code := refused.Code
-		if code == "" {
-			code = "HTTP_" + strconv.Itoa(refused.Status)
-		}
-		fact.Refusal = &intake.Refusal{Status: refused.Status, Code: code, Message: refused.Message}
+		fact.Refusal = refusal
 	} else if parent := intake.ParentKey(answer.Issue.Parent); answer.Issue.Key != take.Issue ||
 		take.Parent != "" && (!committed || !takeover) && parent != take.Parent ||
 		(!committed || takeover) && (!matchesTakeInReceipt(answer.TakenIn, receipt) ||
@@ -139,17 +135,12 @@ func (r *outbox) takeInSubset(ctx context.Context, c record.TaskClaim) error {
 	answer, err := r.dispatch.TakeIn(ctx, c.Issue, dispatch.TakeInRequest{Operation: c.Operation,
 		Tree: c.Tree, Session: c.Session, Kind: want.Kind, BlockIDs: c.BlockIDs, Generation: c.Generation})
 	fact := intake.TakeInSettled{Operation: c.Operation, Architect: c.Architect}
-	verdict := dispatch.VerdictOf(err)
 	if err != nil {
-		var refused *dispatch.Error
-		if (verdict != dispatch.Refused && !dispatch.NoRouteAtV2(err)) || !errors.As(err, &refused) {
+		refusal, refused := takeInRefusal(err)
+		if verdict := dispatch.VerdictOf(err); (verdict != dispatch.Refused && !dispatch.NoRouteAtV2(err)) || !refused {
 			return err
 		}
-		code := refused.Code
-		if code == "" {
-			code = "HTTP_" + strconv.Itoa(refused.Status)
-		}
-		fact.Refusal = &intake.Refusal{Status: refused.Status, Code: code, Message: refused.Message}
+		fact.Refusal = refusal
 	} else if !matchesTakeInReceipt(answer.TakenIn, want) {
 		return fmt.Errorf("Dispatch's receipt for %s (%+v) does not match the task claim (%+v)", c.Issue, answer.TakenIn, want)
 	} else {
@@ -168,6 +159,18 @@ func (r *outbox) settleTakeIn(ctx context.Context, issue string, fact intake.Tak
 			"code", fact.Refusal.Code, "message", fact.Refusal.Message)
 	}
 	return nil
+}
+
+func takeInRefusal(err error) (*intake.Refusal, bool) {
+	var refused *dispatch.Error
+	if !errors.As(err, &refused) {
+		return nil, false
+	}
+	code := refused.Code
+	if code == "" {
+		code = "HTTP_" + strconv.Itoa(refused.Status)
+	}
+	return &intake.Refusal{Status: refused.Status, Code: code, Message: refused.Message}, true
 }
 
 func matchesTakeInReceipt(got, want dispatch.TakeInReceipt) bool {

@@ -67,7 +67,7 @@ func (a *operation) settleTakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn
 		return nil, nil, a.engine.SettleTaskClaim(ctx, tx, *claimed, f.Taken, f.Refusal)
 	}
 	if take.State != record.TakeInPending {
-		return nil, nil, err
+		return nil, nil, nil
 	}
 	if !f.Taken {
 		if f.Refusal == nil || f.Refusal.Code == "" {
