@@ -969,13 +969,6 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // head the merge names is final and no push from it is code on its way (classify.CodeOnItsWay). A
 // merge that names no head leaves the recorded head and its pushes.
 //
-// It then tells the architect of each open pull request that the record holds on the merged pull
-// request's branch, whose issue is the daemon's own on that repository and project (tellBaseMerged,
-// through ownPullRequest), that its base merged (record.BaseMergedNotice; validNoticeKinds says
-// why), before the close or the pr-merged notice and in every phase, merging included. It tells
-// them once for each merge: a redelivered merge finds the pull request recorded merged and tells
-// nobody again.
-//
 // It then queues the close of each other open pull request of the issue's tasks where the merged
 // pull request is the one of the task that merges and merged into no other issue's branch
 // (closeOtherTaskPullRequests).
@@ -1043,9 +1036,6 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		return intake.Result{}, err
 	}
 	if err := e.closeOtherTaskPullRequests(ctx, tx, *pr, *issue); err != nil {
-		return intake.Result{}, err
-	}
-	if err := e.tellBaseMerged(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
 	s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)
@@ -1934,40 +1924,6 @@ func (e *Engine) closeOtherTasksCarriedBy(ctx context.Context, tx pgx.Tx, merged
 	return nil
 }
 
-// tellBaseMerged writes one base-merged notice (record.BaseMergedNotice; validNoticeKinds says why)
-// on the issue of each open pull request that the record holds on the branch of merged, a pull
-// request whose merge has just been recorded: the notice names both pull requests and their
-// issues, the merge commit and the branch, and reaches that issue's architect by the walk every
-// notice of that issue takes. The pull requests are those the record holds open on that branch
-// under the record's name of the repository, with an exact match
-// (record.Store.OpenPullRequestsOnBase), as a push onto a base is read (basePush). A pull request
-// whose issue is recorded on another repository is no pull request of this branch (ownPullRequest)
-// and is told nothing; ownPullRequest also drops a pull request of another project's issue, since
-// the daemon's store answers no issue of another project (the daemon's projectRecords). A branch
-// the record holds no open pull request on tells nobody. It moves no phase, slot or hold: what the
-// merged base means for the stacked work is its architect's to judge.
-func (e *Engine) tellBaseMerged(ctx context.Context, tx pgx.Tx, merged record.PullRequest) error {
-	stacked, err := e.store.OpenPullRequestsOnBase(ctx, tx, merged.Repo, merged.Branch)
-	if err != nil {
-		return err
-	}
-	for _, open := range stacked {
-		own, err := e.ownPullRequest(ctx, tx, &open, merged.Repo)
-		if err != nil {
-			return err
-		}
-		if own == nil {
-			continue
-		}
-		if err := e.notice(ctx, tx, own.Issue, record.Notice{Kind: record.BaseMergedNotice, Role: claim.RoleArchitect,
-			Reason: fmt.Sprintf("pull request #%d of %s merged at %s, and pull request #%d of %s is still based on its branch %s",
-				merged.Number, merged.Issue, merged.MergeSHA, own.Number, own.Issue, merged.Branch)}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // otherIssueBaseReason tells the architect what the merge means for the default branch and
 // how the issue leaves the workflow. A child's departure does not depend on the base merging. The
 // merge of a pull request the issue links that is not the task's own (merged reads the task's own
@@ -2510,7 +2466,7 @@ func (e *Engine) closedAfterMerge(ctx context.Context, tx pgx.Tx, issue record.I
 // read with nothing recorded (record.PullRequestLink.ClearedRead), so no later read of the link
 // records that change either, and the wait of the issue's merge is judged again (judgeMergeWait),
 // since a link whose row stood open held the close. The change itself moves nothing, opens no check
-// and tells nobody: no `pr-merged`, no base-merged notice and no close notice. It answers whether it
+// and tells nobody: no `pr-merged` and no close notice. It answers whether it
 // applied; a merged row, a change of no known time, and a pull request whose issue the record does
 // not hold, are the handler's as before.
 //
