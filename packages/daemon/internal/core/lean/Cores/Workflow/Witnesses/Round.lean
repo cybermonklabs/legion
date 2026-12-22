@@ -787,7 +787,8 @@ def CarryClearsOnlyForUnavailable (carry : Stepping → Nat → String → Bool 
     (alreadyHeld.resetWhy, alreadyHeld.mergerTold) = (unchanged.s.pullRequest.resetWhy, "hold@h2") ∧
     (rerun.resetWhy, rerun.mergerTold) = ("no recorded approval names the prior head", "hold@h2")
 
-theorem carry_clears_only_for_unavailable : CarryClearsOnlyForUnavailable carryLegacyApproval := by
+theorem carry_clears_only_for_unavailable :
+    CarryClearsOnlyForUnavailable (fun st ti head discarded => carryLegacyApproval st ti head discarded) := by
   unfold CarryClearsOnlyForUnavailable
   decide +kernel
 
