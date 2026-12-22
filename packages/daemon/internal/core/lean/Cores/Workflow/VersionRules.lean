@@ -246,7 +246,8 @@ inductive Route where
 /-- The states a route runs on: the merge finds its task, with no task verifying (the issue at its work); the end runs
 on a change's plan, whose tasks have distinct ids. -/
 def Route.Runs : Route → Prop
-  | .merged st t _ _ _ => (taskIndex st.s.tasks t.id).2 = true ∧ aTaskVerifies st.s.tasks = false
+  | .merged st t _ _ _ =>
+    (taskIndex st.s.tasks t.id).2 = true ∧ aTaskVerifies st.s.tasks = false ∧ lastToFinish st.s.tasks t.id = true
   | .ended s => s.tasks ≠ [] ∧ (s.tasks.map (·.id)).Nodup
 
 /-- The state a route leaves, the end's write being `endFn`. -/
@@ -633,9 +634,9 @@ merging task, which the loader reads as verifying. -/
 theorem one_verifying (e : Route) (h : e.Runs) : verifyingCount (e.entered endChange).tasks = 1 := by
   cases e with
   | merged st t step claim notice =>
-    obtain ⟨hok, hnv⟩ := h
+    obtain ⟨hok, hnv, hlast⟩ := h
     show verifyingCount (takeMerge st t step claim notice).s.tasks = 1
-    rw [Rows.takeMerge_tasks]
+    rw [Rows.takeMerge_tasks, hlast]
     exact verifyingCount_set (taskIndex_found_proof hok).1 rfl (aTaskVerifies_eq_false.mp hnv)
   | ended s =>
     obtain ⟨hne, hN⟩ := h

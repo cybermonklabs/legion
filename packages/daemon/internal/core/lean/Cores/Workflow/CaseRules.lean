@@ -1004,7 +1004,7 @@ def LeftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
   if terminalChildWait s t then
     r.role = Reviewer ∧ entry.place = stepCount t ∧ entry.place + 1 = t.«at» ∧ RanUnreported row entry r.claim
   else
-    (r.role = Merger ∧ stoodPhase t = Verifying ∧ s.mergerOwed = true ∨
+    (r.role = Merger ∧ (stoodPhase t = Verifying ∨ stoodPhase t = Done) ∧ owesMerger s t.id = true ∨
       stoodPhase t ≠ Admitted ∧ SomeWorks s.tasks (stoodPhase t) ∧ ¬ WorksAt s.tasks (stoodPhase t) r.role) ∧
     RanUnreported row entry r.claim
 
@@ -1106,13 +1106,16 @@ theorem leftItsPhase_rule (s : State) (t : Task) (row : Row) (entry : Run) (r : 
       decide (RanUnreported row entry r.claim)) = true ↔ _
     simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, and_assoc]
   simp only [ht, ↓reduceIte, Id.run_pure]
-  by_cases hA : r.role = Merger ∧ stoodPhase t = Verifying ∧ s.mergerOwed = true
-  · have hA' : (r.role == Merger && stoodPhase t == Verifying && s.mergerOwed) = true := by
-      simp [hA.1, hA.2.1, hA.2.2]
+  by_cases hA : r.role = Merger ∧ (stoodPhase t = Verifying ∨ stoodPhase t = Done) ∧ owesMerger s t.id = true
+  · have hA' : (r.role == Merger && (stoodPhase t == Verifying || stoodPhase t == Done) && owesMerger s t.id) =
+        true := by
+      rcases hA.2.1 with h | h <;> simp [hA.1, hA.2.2, h]
     rw [hA', ite_t rfl]
     exact decide_eq_decide.2 ⟨fun h => ⟨Or.inl hA, h⟩, fun h => h.2⟩
-  · have hA' : (r.role == Merger && stoodPhase t == Verifying && s.mergerOwed) = false := by
-      simpa [and_assoc] using hA
+  · have hA' : (r.role == Merger && (stoodPhase t == Verifying || stoodPhase t == Done) && owesMerger s t.id) =
+        false := by
+      exact Bool.eq_false_iff.mpr fun h => hA (by
+        simpa only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, and_assoc] using h)
     rw [hA', ite_f (by simp)]
     by_cases hB : stoodPhase t = Admitted
     · rw [show (stoodPhase t == Admitted) = true by simp [hB], ite_t rfl]
@@ -1459,6 +1462,18 @@ example : WorksAt Demo.s.tasks Testing Tester ∧ WorksAt Demo.s.tasks Retro Imp
 example : LeftItsPhase Demo.s Demo.x (default : Row) Demo.r1 Demo.rI ∧
     ¬ LeftItsPhase Demo.s Demo.x (default : Row) Demo.r4 Demo.rT := by
   decide +kernel
+
+example :
+    let merge := { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }
+    let a := { (default : Task) with id := "a", «at» := 1, state := TaskDone, line := [merge] }
+    let b := { a with id := "b" }
+    let run := { (default : Run) with task := "a", place := 1, role := Merger, claim := "m", entry := 1, given := true }
+    let r := { (default : Report) with task := "a", claim := "m", role := Merger, entry := 1 }
+    let s := { (default : State) with tasks := [a, b], runs := [run], mergerOwed := [{ task := "a", entry := 1 }] }
+    leftItsPhase s a default run r = true ∧
+      leftItsPhase { s with mergerOwed := [{ task := "b", entry := 2 }] } a default run r = false := by
+  decide +kernel
+
 example : entryOf Demo.s Demo.x Tester = some Demo.r4 ∧ entryOf Demo.s Demo.x Merger = none ∧
     entryOf Demo.s Demo.y Planner = none ∧ entryOf Demo.s { Demo.x with line := [Demo.plan] } Tester = some Demo.r3 := by
   decide +kernel

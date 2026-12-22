@@ -159,7 +159,7 @@ def aTask : Task :=
 def twoIn : State :=
   { (default : State) with
     issue := "LEG-7", tree := "LEG-1", generation := 3, owner := "LEG-1/architect", attests := true,
-    mergerOwed := true, movedAt := 100,
+    mergerOwed := [{ task := "u", entry := 1 }], movedAt := 100,
     pullRequest := { (default : PullRequest) with
       state := PullRequestMerged, head := "u1", repo := "o/r", number := 21, task := "u" },
     tasks := [uTask, aTask],

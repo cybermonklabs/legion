@@ -676,8 +676,8 @@ theorem AccIn.tellLateReview {x : Stepping} {ti : Nat} {entry : Int64} {c : Hand
   acc_unfold [Workflow.tellLateReview]
   repeat' acc_step
 
-theorem AccIn.mergerCompleted {x : Stepping} {r : Report} {entry : Run} (h : AccIn s x) :
-    AccIn s (mergerCompleted x r entry) := by
+theorem AccIn.mergerCompleted {x : Stepping} {task : Task} {r : Report} {entry : Run} (h : AccIn s x) :
+    AccIn s (mergerCompleted x task r entry) := by
   acc_unfold [Workflow.mergerCompleted]
   repeat' acc_step
 

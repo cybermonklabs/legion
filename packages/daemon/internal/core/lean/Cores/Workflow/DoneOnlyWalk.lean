@@ -1139,8 +1139,8 @@ theorem KeepsDone.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c 
   ok_unfold [Workflow.tellLateReview]
   repeat' kd_step
 
-theorem KeepsDone.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} (h : KeepsDone a x) :
-    KeepsDone a (mergerCompleted x r entry) := by
+theorem KeepsDone.mergerCompleted {a x : Stepping} {task : Task} {r : Report} {entry : Run} (h : KeepsDone a x) :
+    KeepsDone a (mergerCompleted x task r entry) := by
   ok_unfold [Workflow.mergerCompleted]
   repeat' kd_step
 

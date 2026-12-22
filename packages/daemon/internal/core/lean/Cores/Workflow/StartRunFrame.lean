@@ -80,7 +80,7 @@ theorem rf_ite {a b : Stepping} {c : Prop} [Decidable c] (ha : Rf X G a) (hb : R
   · exact hb
 
 /-- A write of a stepping that keeps its open runs and its generation, whatever else it writes. -/
-theorem rf_update {x : Stepping} {issue tree owner : String} {lingers mergerOwed : Bool}
+theorem rf_update {x : Stepping} {issue tree owner : String} {lingers : Bool} {mergerOwed : List MergerDebt}
     {receipts : List MergerReceipt} {attests : Bool} {evidence : List Attestation} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
@@ -89,13 +89,14 @@ theorem rf_update {x : Stepping} {issue tree owner : String} {lingers mergerOwed
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {treeWaits mergeCannotLand awaitingPerson : Bool} {ownState : String}
-    {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect} {at' : Core.Time}
+    {openStep : StepEntry} {lostWorkers : List LostWorker} {qualified : List QualifiedTask}
+    {effects : List Effect} {at' : Core.Time}
     (h : Rf X G x) :
-    Rf X G ⟨⟨issue, tree, x.s.generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
+    Rf X G ⟨⟨issue, tree, x.s.generation, owner, lingers, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, treeWaits, mergeCannotLand, awaitingPerson,
-      ownState, openStep, lostWorkers⟩, effects, at'⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, treeWaits, mergeCannotLand, mergerOwed,
+      awaitingPerson, ownState, openStep, lostWorkers, qualified⟩, effects, at'⟩ :=
   h
 
 theorem rf_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Rf X G m) (hk : ∀ y, Rf X G y → Rf X G (k y)) :
@@ -402,8 +403,8 @@ theorem Rf.waitAttestation {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (
   ok_unfold [Workflow.waitAttestation]
   repeat' rf_step
 
-theorem Rf.mergerCompleted {st : Stepping} {r : Report} {entry : Run} (h : Rf X G st) :
-    Rf X G (mergerCompleted st r entry) := by
+theorem Rf.mergerCompleted {st : Stepping} {task : Task} {r : Report} {entry : Run} (h : Rf X G st) :
+    Rf X G (mergerCompleted st task r entry) := by
   ok_unfold [Workflow.mergerCompleted]
   repeat' rf_step
 

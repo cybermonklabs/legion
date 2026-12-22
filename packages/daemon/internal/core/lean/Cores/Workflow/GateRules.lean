@@ -406,8 +406,17 @@ theorem complete_lastEffect (s : State) (L : Core.EffectID) (t : Task) :
     AttestationComplete { s with lastEffect := L } t ↔ AttestationComplete s t := by
   unfold AttestationComplete
   have h1 : taskAttested { s with lastEffect := L } t.id = taskAttested s t.id := growAttested_lastEffect s L _ _
-  rw [h1]
-  exact Iff.rfl
+  have hj : joinInputs { s with lastEffect := L } t = joinInputs s t :=
+    joinInputs_congr_of_parts rfl rfl rfl
+  have hc : joinedCurrent { s with lastEffect := L } t = joinedCurrent s t := by
+    unfold joinedCurrent
+    rw [hj]
+  have hd : inputsDone { s with lastEffect := L } t = inputsDone s t := by
+    simp only [inputsDone, qualifiedOf]
+  have hp : passedHeadCurrent { s with lastEffect := L } t = passedHeadCurrent s t := by
+    unfold passedHeadCurrent readStands readInputs
+    rw [hj]
+  rw [h1, hc, hd, hp] <;> exact Iff.rfl
 
 theorem queue_state (st : Stepping) (s : State) (T : Task) :
     (queueAttestationRead st s T).s = st.s ∨

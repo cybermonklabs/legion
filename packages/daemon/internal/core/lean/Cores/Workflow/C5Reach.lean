@@ -46,8 +46,8 @@ inductive Pre (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | base {st : Stepping} (row : Row) : st = takenWith s t r row → Pre s t r st
   | keep {st : Stepping} (ti : Nat) (kept : List Attestation) : Pre s t r st →
       Pre s t r (keepAttestations st ti r kept)
-  | merger {st : Stepping} (entry : Run) : Pre s t r st →
-      Pre s t r (mergerCompleted { st with s.mergerOwed := false } r entry)
+  | merger {st : Stepping} {task : Task} (entry : Run) : Pre s t r st →
+      Pre s t r (mergerCompleted st task r entry)
   | plain {st : Stepping} (f : Effect) : Quiet f → Pre s t r st → Pre s t r (emit st f).2
   | rows {st : Stepping} (rows : List Row) : Pre s t r st → Pre s t r { st with s.rows := rows }
   | lateReview {st : Stepping} (ti : Nat) (entry : Int64) (c : Handoff) (row : Row) : Pre s t r st →
@@ -511,7 +511,10 @@ theorem waits_takeMerge {x : Stepping} {t : Task} {step : LineStep} {claim : Str
     (h : Waits s r x.s.tasks) : Waits s r (takeMerge x t step claim n).s.tasks := by
   unfold takeMerge
   dsimp only [Id.run, pure, bind]
-  waits_close
+  simp only [emit_tasks, tellEnded_tasks, putTask]
+  refine Waits.set h (WaitOK.of_state ?_)
+  dsimp only
+  split <;> decide
 
 set_option backward.split false in
 theorem waits_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reason : String} {mb fromAgent : Bool}

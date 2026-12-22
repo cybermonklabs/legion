@@ -50,20 +50,23 @@ theorem lw_ite {a b : Stepping} {c : Prop} [Decidable c] (ha : Lw W a) (hb : Lw 
   · exact hb
 
 /-- A write of a stepping that keeps its kept points, whatever else it writes. -/
-theorem lw_update {x : Stepping} {issue tree owner : String} {generation : Int64} {lingers mergerOwed : Bool}
+theorem lw_update {x : Stepping} {issue tree owner : String} {generation : Int64} {lingers : Bool}
+    {mergerOwed : List MergerDebt}
     {receipts : List MergerReceipt} {attests : Bool} {evidence : List Attestation} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
-    {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
+    {outOfWorkflow explicitPlan : Bool} {ownArchitect : String} {childrenWait : ChildrenWait}
+    {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand awaitingPerson : Bool}
-    {ownState : String} {openStep : StepEntry} {effects : List Effect} {at' : Core.Time} (h : Lw W x) :
-    Lw W ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
+    {ownState : String} {openStep : StepEntry} {effects : List Effect} {at' : Core.Time}
+    {qualified : List QualifiedTask} (h : Lw W x) :
+    Lw W ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, awaitingPerson, ownState,
-      openStep, x.s.lostWorkers⟩, effects, at'⟩ :=
+      ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, resting, linked, closeHeld,
+      entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, mergerOwed,
+      awaitingPerson, ownState, openStep, x.s.lostWorkers, qualified⟩, effects, at'⟩ :=
   h
 
 theorem lw_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Lw W m) (hk : ∀ y, Lw W y → Lw W (k y)) :
@@ -370,8 +373,8 @@ theorem Lw.waitAttestation {st : Stepping} {ti : Nat} (h : Lw W st) : Lw W (wait
   ok_unfold [Workflow.waitAttestation]
   repeat' lw_step
 
-theorem Lw.mergerCompleted {st : Stepping} {r : Report} {entry : Run} (h : Lw W st) :
-    Lw W (mergerCompleted st r entry) := by
+theorem Lw.mergerCompleted {st : Stepping} {task : Task} {r : Report} {entry : Run} (h : Lw W st) :
+    Lw W (mergerCompleted st task r entry) := by
   ok_unfold [Workflow.mergerCompleted]
   repeat' lw_step
 
