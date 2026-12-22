@@ -315,9 +315,13 @@ func TestACheckResultIsItsRecordingIssuesOwn(t *testing.T) {
 // an event Dispatch appends on PRIV-1, a private project's row: Dispatch's login reads it in
 // PUB-3's visits, but legion_reader reads nothing of it. PUB-3's tester visit, which the first
 // such result joined, stays public with its checks empty; the check run the second makes is left
-// out whole; a check run of public PUB-1's check stays, numbered 1 among PUB's check runs. The
-// control is the public view as #11906 made it, every column of every row of a public project,
-// which shows `PUB PUB-3 [('PRIV-1','private-check-id','bbbbbbbb','pass')]`.
+// out whole; a check run of public PUB-1's check stays, numbered 1 among PUB's check runs. PUB-4
+// has no visit but a check run of PRIV-1's check: its segments, live and stored, read as if the
+// private result did not exist (`no stage`), for legion_reader and for Dispatch's login alike, as
+// events.issue_intervals reads no check run. The controls: the public view as #11906 made it,
+// every column of every row of a public project, which shows `PUB PUB-3
+// [('PRIV-1','private-check-id','bbbbbbbb','pass')]`; and events.issue_intervals reading the
+// check runs, which gives PUB-4 a `before first stage`.
 func TestAPrivateChecksResultReachesNoPublicVisit(t *testing.T) {
 	store := migratedStoreWith(t, telemetrytest.EnvOptions())
 	holdTimelineRefreshes(t, store)
@@ -327,23 +331,46 @@ func TestAPrivateChecksResultReachesNoPublicVisit(t *testing.T) {
 	}
 	f := newTimelineFixture(t)
 	d := func(hm string) string { return "2026-12-20T" + hm + ":00Z" }
-	for _, key := range []string{"PUB-1", "PUB-3", "PRIV-1"} {
+	for _, key := range []string{"PUB-1", "PUB-3", "PUB-4", "PRIV-1"} {
 		project := strings.Split(key, "-")[0]
 		f.dispatchIn(project, key, "issue.created", d("09:00"), person, map[string]any{"key": key, "title": key, "status": "todo",
 			"labels": []string{"type:spec-change"}, "blocked_by": []string{}, "assignee": "", "created_at": d("09:00")})
 	}
-	result := func(checkIssue, when, check, commit string) {
+	result := func(issue, checkIssue, when, check, commit string) {
 		t.Helper()
-		f.dispatchIn(strings.Split(checkIssue, "-")[0], checkIssue, "result.recorded", when, session("ses_pub3"), f.payload(model.CheckResultEventPayload{
-			ResultID: uuid.NewString(), Issue: "PUB-3", CheckIssue: checkIssue, CheckArtifactID: uuid.NewString(), CheckBlockID: check,
+		f.dispatchIn(strings.Split(checkIssue, "-")[0], checkIssue, "result.recorded", when, session("ses_"+issue), f.payload(model.CheckResultEventPayload{
+			ResultID: uuid.NewString(), Issue: issue, CheckIssue: checkIssue, CheckArtifactID: uuid.NewString(), CheckBlockID: check,
 			CheckVersion: 1, When: "before_merge", Verdict: "pass", Role: "tester", CommitSHA: commit}))
 	}
-	f.dispatchIn("PUB", "PUB-3", "comment.created", d("10:00"), session("ses_pub3"), map[string]any{"id": uuid.NewString(), "body": "Testing notes."})
-	result("PRIV-1", d("10:30"), "private-check-id", "bbbbbbbb")
-	f.dispatchIn("PUB", "PUB-3", "handoff.recorded", d("11:00"), session("ses_pub3"), map[string]any{"handoff_id": uuid.NewString(), "phase": "test", "version": 1})
-	result("PRIV-1", d("12:00"), "private-check-id", "bbbbbbbb")
-	result("PUB-1", d("12:10"), "open-check", "cccccccc")
+	f.dispatchIn("PUB", "PUB-3", "comment.created", d("10:00"), session("ses_PUB-3"), map[string]any{"id": uuid.NewString(), "body": "Testing notes."})
+	result("PUB-3", "PRIV-1", d("10:30"), "private-check-id", "bbbbbbbb")
+	f.dispatchIn("PUB", "PUB-3", "handoff.recorded", d("11:00"), session("ses_PUB-3"), map[string]any{"handoff_id": uuid.NewString(), "phase": "test", "version": 1})
+	result("PUB-3", "PRIV-1", d("12:00"), "private-check-id", "bbbbbbbb")
+	result("PUB-3", "PUB-1", d("12:10"), "open-check", "cccccccc")
+	result("PUB-4", "PRIV-1", d("12:30"), "private-check-id", "bbbbbbbb")
 	f.send(store)
+	refreshTimeline(t, store)
+
+	const segments = "SELECT position, kind, segment FROM events.%s WHERE project = 'PUB' AND issue_key = 'PUB-4' ORDER BY position"
+	const noStage = "1\twait\tno stage"
+	for _, read := range []struct {
+		view  string
+		login telemetry.Login
+	}{
+		{"issue_intervals", telemetrytest.DispatchReader}, {"issue_intervals_public", telemetrytest.Reader}, {"issue_timeline_public", telemetrytest.Reader},
+	} {
+		if got := store.Query(t, read.login, strings.Replace(segments, "events.%s", "events."+read.view, 1)); got != noStage {
+			t.Errorf("PUB-4's segments from events.%s: got %q, want %q", read.view, got, noStage)
+		}
+	}
+	if got := timelineRows(t, store, "SELECT count() FROM events.stage_visits WHERE project = 'PUB' AND issue_key = 'PUB-4' AND vid LIKE 'check/%'"); got != "1" {
+		t.Errorf("PUB-4's check runs as Dispatch's login reads them: got %s, want 1", got)
+	}
+	restoreIntervals := changedView(t, store, "issue_intervals", "FROM events.stage_visits\n                WHERE NOT startsWith(vid, 'check/')\n", "FROM events.stage_visits\n")
+	if got := store.Query(t, telemetrytest.Reader, strings.Replace(segments, "events.%s", "events.issue_intervals_public", 1)); got == noStage {
+		t.Errorf("control: events.issue_intervals reading check runs still gives PUB-4's public segments %q", got)
+	}
+	restoreIntervals()
 
 	const visits = "SELECT project, issue_key, stage, visit, vid LIKE 'check/%', arrayMap(c -> (c.check_issue, c.check, c.commit, c.verdict), checks) " +
 		"FROM events.%s WHERE project = 'PUB' AND issue_key = 'PUB-3' ORDER BY stage, vid LIKE 'check/%', visit, ended_at"
