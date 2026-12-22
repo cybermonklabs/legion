@@ -273,6 +273,7 @@ type AppContextOptions struct {
 	// GoingFrozenSearch is the card's frozen seeding search, a test process's alone. See
 	// api.Deps.GoingFrozenSearch.
 	GoingFrozenSearch *api.GoingFrozenSearch
+	GoingRunEvents    *api.GoingRunEventSignal
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning and how often each of that
 	// Horizon's three warnings repeats - the stall warning, the failed-observation warning and
@@ -431,6 +432,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,
 		DefineBound:              opts.DefineBound,
 		GoingFrozenSearch:        opts.GoingFrozenSearch,
+		GoingRunEvents:           opts.GoingRunEvents,
 		HorizonStallAfter:        opts.HorizonStallAfter,
 		HorizonWarnEvery:         opts.HorizonWarnEvery,
 		ListenerRosterUncached:   opts.ListenerRosterUncached,

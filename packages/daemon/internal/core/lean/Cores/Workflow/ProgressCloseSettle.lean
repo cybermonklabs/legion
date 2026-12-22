@@ -378,7 +378,7 @@ theorem attesterCovered_false {s : State} {t : Task} (h : attesterCovered s t = 
 /-- An input of an attesting place is an input of the task's attestation. -/
 theorem attestedInputs_sub {s : State} {t : Task} {p : Int64} {id : String} (h : id ∈ attestedInputs s t p) :
     id ∈ attesterInputs s t := by
-  unfold attestedInputs at h
+  simp only [attestedInputs_eq] at h
   unfold attesterInputs
   by_cases ha : s.attests = true
   · by_cases hok : (stepAt t p).2 = true ∧ (stepAt t p).1.attests = true
@@ -596,7 +596,7 @@ theorem lastImplementation_view {x y : Task} (h : SameView x y) : lastImplementa
 
 theorem attestedInputs_view (s : State) {x y : Task} (h : SameView x y) (p : Int64) :
     attestedInputs s y p = attestedInputs s x p := by
-  unfold attestedInputs
+  simp only [attestedInputs_eq]
   rw [stepAt_view h, implements_of_view h, lastImplementation_view h, h.1, implementationInputs_view _ h]
 
 theorem attesterInputs_view (s : State) {x y : Task} (h : SameView x y) :
@@ -606,7 +606,7 @@ theorem attesterInputs_view (s : State) {x y : Task} (h : SameView x y) :
 
 theorem attestedInputs_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (ha : b.attests = a.attests) (t : Task)
     (p : Int64) : attestedInputs b t p = attestedInputs a t p := by
-  unfold attestedInputs; rw [ha, implementationInputs_agree h t]
+  simp only [attestedInputs_eq]; rw [ha, implementationInputs_agree h t]
 
 theorem attesterInputs_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (u : Task) :
     attesterInputs b u = attesterInputs a u := by

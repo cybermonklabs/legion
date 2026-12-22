@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -13,6 +14,33 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
+
+func TestSessionEvidenceFlagNamesTheActualOhMyPiSession(t *testing.T) {
+	t.Parallel()
+	spec := workerSpec(t)
+	for _, enabled := range []bool{false, true} {
+		g := newRig(t, nil, exchangeKeyed(), withOptions(func(o *Options) { o.CaptureSessionEvidence = enabled }))
+		for _, requested := range []runtime.SpawnSpec{spec, resumeAt(spec, resumeSession, recordedSessionID), claudeWorkerSpec(t)} {
+			launch := launchOf(t, g.r, requested)
+			start := launcherCommand(launch, g.r)
+			separator := slices.Index(start.Argv, "--")
+			if separator < 0 {
+				t.Fatal("the start has no worker shim argument separator")
+			}
+			flag := slices.Index(start.Argv[:separator], "--session-evidence-id")
+			if !enabled || launch.runsClaude() {
+				if flag >= 0 {
+					t.Fatal("a launch not opted in to Oh My Pi evidence received the worker flag")
+				}
+				continue
+			}
+			session := sessionWords(start.Argv[separator+1:])
+			if flag < 0 || flag+1 >= separator || len(session) != 2 || start.Argv[flag+1] != session[1] {
+				t.Fatalf("capture flag does not bind the agent's session %q", session)
+			}
+		}
+	}
+}
 
 // recordedSessionID is the session id an Oh My Pi claim recorded at its registration, as a
 // resume's spec carries it (SpawnSpec.ResumeSessionID): another id than the one resumeSession's
@@ -406,5 +434,31 @@ func TestAKeptPodWithoutTheExchangeIdentityKeepsItsOhMyPiArgv(t *testing.T) {
 	}
 	if recorded := launchSessions(r2); len(recorded) != 0 {
 		t.Errorf("the runtime recorded %+v for launches into the kept pod, want nothing", recorded)
+	}
+}
+
+func TestSessionEvidenceWaitsForAKeptPodWithoutExchangeIdentity(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(enrolledWith(keptBrokerURL)))
+	spec := workerSpec(t)
+	loc := g.spawn(spec)
+	r2 := secondRuntime(t, g, func(o *Options) {
+		o.AgentSecrets = &AgentSecrets{URL: keptBrokerURL, Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
+		o.CaptureSessionEvidence = true
+	})()
+	g.connectRunning(workerToken, loc.Sandbox.Generation)
+	g.eventually("the old pod's launcher to report its child", func() bool {
+		state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
+		return connected && state.Child != nil
+	})
+	before := len(startsSent(g, workerToken, 0))
+	_, err := r2.Resume(g.ctx, &loc, resumeAt(spec, resumeSession, recordedSessionID))
+	var awaiting *runtime.AwaitingPodRound
+	if !errors.As(err, &awaiting) || !errors.Is(err, runtime.ErrAwaitingPodRound) ||
+		awaiting.Pod.Sandbox == nil || awaiting.Pod.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("Resume = %v, want an update-round wait naming the old pod", err)
+	}
+	if after := len(startsSent(g, workerToken, 0)); after != before {
+		t.Fatalf("the old pod received %d new starts instead of waiting", after-before)
 	}
 }

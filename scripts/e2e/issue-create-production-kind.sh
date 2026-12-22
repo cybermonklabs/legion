@@ -68,9 +68,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Static binaries also run in the worker image's broker pod and driver container.
-# Dispatch needs the testhooks build for DISPATCH_IDENTITY_HEADER_TRUSTED, which the driver's
-# person calls use to prepare and inspect issues without supplying an agent credential.
+# Static binaries run in the worker image's broker pod and driver container.
+# The candidate Dispatch builds from this checkout; the production control builds from the archive.
+# Both use -tags testhooks for DISPATCH_IDENTITY_HEADER_TRUSTED, which lets the driver's
+# person calls prepare and inspect issues without an agent credential.
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -buildvcs=false -trimpath -ldflags='-s -w' -o "$work/bin/cipherd" ./cmd/cipherd ||
   fail 'the broker did not build'
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -buildvcs=false -tags testhooks -o "$work/bin/dispatch-candidate" ./cmd/dispatch ||
@@ -119,7 +120,7 @@ kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
   printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)" >"$work/pg.env"
 )
 pg_password=$(sed -n 's/^POSTGRES_PASSWORD=//p' "$work/pg.env")
-docker run -d --init --name "$pg" --network kind --cpus 2 --memory 2g --tmpfs /var/lib/postgresql --env-file "$work/pg.env" \
+docker run -d --init --name "$pg" --network kind --cpus 2 --memory 2g --shm-size 1g --tmpfs /var/lib/postgresql --env-file "$work/pg.env" \
   ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 \
   postgres -c max_connections=400 >/dev/null
 for _ in {1..90}; do
