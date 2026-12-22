@@ -1582,7 +1582,64 @@ func TestExplicitMainForkAvoidsAConflictFromMultipleChainForks(t *testing.T) {
 	assertExplicitPlanKeepsChainAndCandidate(t, r, main, base, head)
 }
 
-func TestPlanRefusesAChainMissingTheSquashedMainCommit(t *testing.T) {
+// #1 merged two commits the base reaches only through a later merge: another pull request's
+// branch after it merged an earlier chain, and a newer chain's commit. Those two are its merge
+// bases with the base. Over its fork from the default branch it would be credited with both
+// chains' changes and conflict in a, which the base changed again after them; git merges it
+// cleanly over the two, and so must the planner. #2 is #1's merge with an edit of a of its own,
+// a real conflict with the base.
+func TestACandidateWithSeveralSharedForksMergesOverThemAll(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	main := r.commit(map[string]*string{"a": new("a0\n"), "b": new("b0\n"), "e": new("e0\n")})
+	earlier := r.commit(map[string]*string{"a": new("a1\n")}, main)
+	branch := r.commit(map[string]*string{"e": new("e1\n")}, main)
+	synced := r.commit(map[string]*string{"a": new("a1\n")}, branch, earlier)
+	newer := r.commit(map[string]*string{"b": new("b1\n")}, earlier)
+	group := r.commit(map[string]*string{"e": new("e1\n")}, newer, synced)
+	base := r.commit(map[string]*string{"a": new("a2\n")}, group)
+	both := r.commit(map[string]*string{"b": new("b1\n")}, synced, newer)
+	clean := r.commit(map[string]*string{"own": new("approved\n")}, both)
+	conflicting := r.commit(map[string]*string{"a": new("a on #2\n")}, both)
+
+	forks := strings.Fields(r.git(nil, "", "merge-base", "--all", base, clean))
+	want := []string{synced, newer}
+	slices.Sort(forks)
+	slices.Sort(want)
+	if !slices.Equal(forks, want) {
+		t.Fatalf("#1's merge bases with the base are %v, want the synced branch and the newer chain commit %v", forks, want)
+	}
+	r.git(nil, "", "merge-tree", "--write-tree", base, clean)
+	cmd := exec.Command("git", "merge-tree", "--write-tree", "-z", "--name-only", "--merge-base="+main, "--", base, clean)
+	cmd.Dir, cmd.Env = r.dir, r.env
+	if out, err := cmd.Output(); !exitOne(err) {
+		t.Fatalf("git merge-tree over the default branch's fork returned %v, %q; want the false conflict in a", err, out)
+	}
+
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: base,
+		Candidates: []Candidate{{Number: 1, Head: clean}, {Number: 2, Head: conflicting}},
+	}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := statusOf(t, got, 1); s.Class != ClassRound1 {
+		t.Fatalf("#1 stands %+v, want round 1 over its shared forks", s)
+	}
+	if s := statusOf(t, got, 2); s.Class != ClassBaseConflict || !slices.Equal(s.Files, []string{"a"}) {
+		t.Errorf("#2 stands %+v, want a conflict with the base in a", s)
+	}
+	tree := r.git(nil, "", "rev-parse", r.commit(map[string]*string{"own": new("approved\n")}, base)+"^{tree}")
+	if got.Chain.Tree != tree {
+		t.Errorf("chain tree %s, want %s (the base with only #1's file added)", got.Chain.Tree, tree)
+	}
+}
+
+// The default branch took a landed group as squash commits, the last with the tree the group's
+// chain tested (oldStage), and the chain went on from that tested commit: the base holds the
+// default branch's tree but not its tip. Merged over its fork from the default branch, a candidate
+// on that tip conflicts in f, which the chain changed again. The planner lands the rounds on a
+// bridge, the base's tree on the parents base and the tip, over which it merges cleanly.
+func TestPlanBridgesAChainThatHoldsTheDefaultBranchTipsTree(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
 	root := r.commit(map[string]*string{"f": new("root\n")})
@@ -1599,6 +1656,42 @@ func TestPlanRefusesAChainMissingTheSquashedMainCommit(t *testing.T) {
 		t.Fatalf("implicit base %s, want the root %s before the equivalent squash and staging changes", got, root)
 	}
 	assertImplicitMergeConflicts(t, r, base, head)
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: base,
+		Candidates: []Candidate{{Number: 1, Head: head}},
+	}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Bridge{Commit: got.Base, From: base, Match: oldStage}); got.Bridge == nil || *got.Bridge != want {
+		t.Errorf("bridge %+v, want %+v", got.Bridge, want)
+	}
+	if parents := strings.Fields(r.git(nil, "", "rev-list", "--parents", "-n", "1", got.Base)); !slices.Equal(parents, []string{got.Base, base, main}) {
+		t.Errorf("the plan's base %s has the parents %v, want the given base %s and main %s", got.Base, parents[1:], base, main)
+	}
+	if tree := r.git(nil, "", "rev-parse", got.Base+"^{tree}"); tree != r.git(nil, "", "rev-parse", base+"^{tree}") {
+		t.Errorf("the plan's base has the tree %s, want the given base's", tree)
+	}
+	if s := statusOf(t, got, 1); s.Class != ClassRound1 {
+		t.Fatalf("#1 stands %+v, want round 1 over the bridge", s)
+	}
+	if want := r.git(nil, "", "rev-parse", r.commit(map[string]*string{"own": new("approved\n")}, base)+"^{tree}"); got.Chain.Tree != want {
+		t.Errorf("chain tree %s, want %s (the base with only the approved file added)", got.Chain.Tree, want)
+	}
+	if fork := r.git(nil, "", "merge-base", main, got.Chain.Head); fork != main {
+		t.Errorf("round 1's chain head %s does not hold main %s", got.Chain.Head, main)
+	}
+}
+
+// A default branch tip whose tree no commit of the base's history has holds a change the chain
+// never tested, which a bridge of the base's tree would drop: the planner refuses it.
+func TestPlanRefusesAChainThatLacksTheDefaultBranchTipsTree(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	root := r.commit(map[string]*string{"f": new("root\n")})
+	oldStage := r.commit(map[string]*string{"f": new("staged edit\n")}, root)
+	main := r.commit(map[string]*string{"g": new("untested\n")}, r.squash(oldStage, root))
+	base := r.commit(map[string]*string{"f": new("chain resolution\n"), "base": new("keep\n")}, oldStage)
+	head := r.commit(map[string]*string{"own": new("approved\n")}, main)
 	_, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: base,
 		Candidates: []Candidate{{Number: 1, Head: head}},
 	}, Options{})
@@ -1606,7 +1699,6 @@ func TestPlanRefusesAChainMissingTheSquashedMainCommit(t *testing.T) {
 	if !errors.As(err, &refusal) || !strings.Contains(err.Error(), base) || !strings.Contains(err.Error(), main) {
 		t.Fatalf("error %v, want an input refusal naming base %s and main %s", err, base, main)
 	}
-	assertExplicitPlanKeepsChainAndCandidate(t, r, main, r.commit(nil, base, main), head)
 }
 
 func assertImplicitMergeConflicts(t *testing.T, r *repo, base, head string) {

@@ -783,8 +783,14 @@ go run ./cmd/merge-groups --repo <clone> --base <commit> [--main <commit>] \
 `number` and `head` must be present. Set `"required": true` or pass `--first 42,57` to reserve
 places in round 1. Each `--first` number must be in `candidates.json`.
 `--base` is the commit the rounds land on. `--main` defaults to `--base`; give the default
-branch's tip explicitly when `--base` is a synthetic chain. The chain must contain `--main`;
-if the default branch has moved beyond it, build a new chain from that tip.
+branch's tip explicitly when `--base` is a synthetic chain. The chain must contain `--main`, or
+hold a commit with its tree, as a chain does once the default branch has taken the squash commits
+of a group the chain tested and the chain has gone on from that tested commit. In the second case
+the planner writes a bridge, a commit of `--base`'s tree whose parents are `--base` and `--main`,
+lands the rounds on it and names it in the plan's `bridge` (`commit`, `from`, `match`, the commit
+of `--base`'s history with `--main`'s tree); round 1's chain stands on it, so a push of the chain
+head pushes the bridge too. If the default branch has moved beyond that, build a new chain from
+its tip.
 Each candidate's head must be in the clone. The plan goes to standard output as JSON,
 and a summary to standard error.
 If a candidate's head differs between the candidate and open lists, refresh both lists and
@@ -797,6 +803,11 @@ check approvals again at the new head before you retry.
   It marks that part and round as approximate rather than claiming it proved the largest set.
   The path filter skips pairs without a shared file or file/directory overlap. Those pairs can
   still conflict if Git infers a directory rename.
+- A candidate with no lower layer that shares several merge bases with a synthetic base, as one
+  does that merged both a chain commit and a branch that merged an earlier chain, merges as
+  `git merge-tree --write-tree <base> <head>` does, over a virtual base built from all of them.
+  Where that merge conflicts and the merge over its fork from `--main` does not, the planner
+  takes the second. A stacked layer keeps the merge bases its lower layers give it.
 - Round 1 is checked as a chain of real merges. Dependencies land first, then migration stamps,
   then required candidates and their prerequisites, then rank and pull request number. The plan
   fails if the required members conflict with one another. A required candidate that cannot

@@ -27,7 +27,9 @@ type planner struct {
 	landedBelow  [][]Landed
 	stackRefusal []*Status
 
-	forks     [][]string // forks[i]: i's merge bases with what it is based on: Main, or baseOf's head
+	// forks[i]: i's merge bases with what it is based on: Main, or baseOf's head. Once i is
+	// probed, the first is the merge base it merges over, empty for git's own over several.
+	forks     [][]string
 	merged    []Merge    // each candidate merged onto the base with its active lower layers
 	paths     [][]string // the paths each candidate merged onto the base changes
 	adds      [][]string // the paths it adds
@@ -372,12 +374,18 @@ func (p *planner) probeHead(ctx context.Context, i int) error {
 	}
 	mergeBase := forks[0]
 	if lower.Number == 0 {
-		bf, err := p.syntheticFork(ctx, i, mergeBase)
+		bf, several, err := p.syntheticFork(ctx, i, mergeBase)
 		if err != nil {
 			return err
 		}
-		if bf != "" {
+		switch {
+		case bf != "":
 			mergeBase, p.forks[i][0] = bf, bf
+		case several:
+			if mergeBase, err = p.severalForksBase(ctx, i, mergeBase); err != nil {
+				return err
+			}
+			p.forks[i][0] = mergeBase
 		}
 	} else {
 		m, err := p.stackMergeBase(ctx, i, lower, mergeBase)
@@ -406,7 +414,7 @@ func (p *planner) probeHead(ctx context.Context, i int) error {
 		}
 		onto = m.Tree
 	}
-	if p.merged[i], err = p.git.Merge(ctx, onto, c.Head, mergeBase); err != nil {
+	if p.merged[i], err = p.chainMerge(ctx, onto, c.Head, mergeBase); err != nil {
 		return fmt.Errorf("merge #%d onto the base: %w", c.Number, err)
 	}
 	if !p.merged[i].Clean() {
@@ -455,29 +463,54 @@ func (p *planner) stackOnBase(ctx context.Context, i int) (Merge, error) {
 	return Merge{Tree: chain.Head}, nil
 }
 
-func (p *planner) syntheticFork(ctx context.Context, i int, mainFork string) (string, error) {
+// syntheticFork answers the candidate's one shared fork with a synthetic base where it is newer
+// than the candidate's main fork, and whether the candidate shares several forks with it.
+func (p *planner) syntheticFork(ctx context.Context, i int, mainFork string) (string, bool, error) {
 	if p.in.Base == p.in.Main {
-		return "", nil
+		return "", false, nil
 	}
 	c := p.cands[i]
 	forks, err := p.git.ForkPoints(ctx, p.in.Base, c.Head)
 	if err != nil {
-		return "", fmt.Errorf("find #%d's fork point from the synthetic base: %w", c.Number, err)
+		return "", false, fmt.Errorf("find #%d's fork point from the synthetic base: %w", c.Number, err)
 	}
 	if len(forks) == 1 {
 		if forks[0] == mainFork {
-			return "", nil
+			return "", false, nil
 		}
 		holds, err := p.git.Contains(ctx, forks[0], mainFork)
 		if err != nil {
-			return "", fmt.Errorf("check #%d's synthetic fork point against its main fork point: %w", c.Number, err)
+			return "", false, fmt.Errorf("check #%d's synthetic fork point against its main fork point: %w", c.Number, err)
 		}
 		if holds {
-			return forks[0], nil
+			return forks[0], false, nil
 		}
 	}
 	if landed := p.landedBelow[i]; len(landed) != 0 {
 		p.refuseLandedStack(i, landed[0].Number, "has no single shared fork with the base at or after its default-branch fork")
+		return "", false, nil
+	}
+	return "", len(forks) > 1, nil
+}
+
+// A candidate that merged chain commits is credited over its main fork with every change of the
+// chains it merged, and conflicts where a later chain commit changed those lines again; git's
+// virtual base of its shared forks holds those changes. Shared forks that resolved the same lines
+// apart conflict in that virtual base itself, where the main fork can still merge cleanly.
+func (p *planner) severalForksBase(ctx context.Context, i int, mainFork string) (string, error) {
+	c := p.cands[i]
+	m, err := p.chainMerge(ctx, p.in.Base, c.Head, "")
+	if err != nil {
+		return "", fmt.Errorf("merge #%d onto the base over its shared forks: %w", c.Number, err)
+	}
+	if m.Clean() {
+		return "", nil
+	}
+	if m, err = p.chainMerge(ctx, p.in.Base, c.Head, mainFork); err != nil {
+		return "", fmt.Errorf("merge #%d onto the base over its main fork: %w", c.Number, err)
+	}
+	if m.Clean() {
+		return mainFork, nil
 	}
 	return "", nil
 }
@@ -517,7 +550,7 @@ func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork 
 		return Merge{}, nil
 	}
 	mainFork := mainForks[0]
-	bf, err := p.syntheticFork(ctx, i, mainFork)
+	bf, _, err := p.syntheticFork(ctx, i, mainFork)
 	if err != nil || p.stackRefusal[i] != nil {
 		return Merge{}, err
 	}

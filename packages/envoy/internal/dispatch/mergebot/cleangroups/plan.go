@@ -47,6 +47,7 @@ type Input struct {
 	// one is based on the default branch.
 	DefaultBranch string
 	// Base is the commit the rounds land on: Main, or Main with groups still in CI merged onto it.
+	// A Base that lacks Main but holds a commit with Main's tree is bridged (Grouping.Bridge).
 	Base string
 	// Candidates are the ready pull requests.
 	Candidates []Candidate
@@ -77,10 +78,11 @@ type Change struct {
 // Git holds the probes Plan runs. It may be called from several goroutines at once.
 type Git interface {
 	// Merge merges the commit head onto the commit onto over mergeBase, a commit or a tree: a
-	// stacked layer's merge base can be the layer below merged with the default branch. Plan always
-	// names the merge base: a chain of merges and a head that merged the default branch earlier
-	// can have several, from which git builds a virtual base that conflicts in files the head
-	// never touched.
+	// stacked layer's merge base can be the layer below merged with the default branch. An empty
+	// mergeBase merges as git does when it is given none, over a virtual base built from every
+	// merge base of the two commits. Plan names the merge base wherever it can: a chain of merges
+	// and a head that merged the default branch earlier can have several, from which git can
+	// build a virtual base that conflicts in files the head never touched.
 	Merge(ctx context.Context, onto, head, mergeBase string) (Merge, error)
 	// MergeTrees merges the trees ours and theirs over the tree-ish base.
 	MergeTrees(ctx context.Context, base, ours, theirs string) (Merge, error)
@@ -98,6 +100,11 @@ type Git interface {
 	// Commit writes tree as a commit whose one parent is parent, for the candidate number at
 	// head, and answers it.
 	Commit(ctx context.Context, parent, tree string, number int, head string) (string, error)
+	// SameTree answers a commit that base reaches and main does not whose tree is main's, none
+	// where there is no such commit.
+	SameTree(ctx context.Context, base, main string) (string, error)
+	// Bridge writes the tree of base as a commit whose parents are base and main, and answers it.
+	Bridge(ctx context.Context, base, main string) (string, error)
 }
 
 // DefaultMigrations is Options.Migrations where it is nil: a file whose name starts with a
@@ -146,7 +153,10 @@ func (o Options) withDefaults() (Options, error) {
 // and the chain's links, which are in landing order.
 type Grouping struct {
 	Main string `json:"main"`
+	// Base is the commit the rounds land on: the base Plan was given, or the bridge it made.
 	Base string `json:"base"`
+	// Bridge is the commit Plan made because the base it was given lacks Main, else absent.
+	Bridge *Bridge `json:"bridge,omitempty"`
 	// Pairs counts the pairs of the candidates that can ride and the pairs a real merge checked.
 	Pairs Pairs `json:"pairs"`
 	// Edges are the conflict graph's edges: each checked pair that conflicts, with the files.
@@ -163,6 +173,19 @@ type Grouping struct {
 	Chain Chain `json:"chain"`
 	// Candidates say, for every candidate, where it stands and what its owner must do.
 	Candidates []Status `json:"candidates"`
+}
+
+// Bridge is the commit Plan lands the rounds on where the base it was given (From) lacks Main but
+// a commit of From's history (Match) has Main's tree: From's tree on the parents From and Main.
+// The default branch takes a landed group as a squash commit per member, the last with the tree
+// the group's chain tested, and a chain that went on from that tested commit holds the default
+// branch's content but not its commits. Main merged into From over Match changes nothing, so the
+// bridge brings Main into the chain's history without changing what the chain holds. Round 1's
+// chain stands on the bridge, so a push of its head pushes the bridge too.
+type Bridge struct {
+	Commit string `json:"commit"`
+	From   string `json:"from"`
+	Match  string `json:"match"`
 }
 
 // Pairs counts the pairs of the candidates that can ride (Total), and how many of them a real
@@ -278,7 +301,9 @@ type Status struct {
 //  1. Held candidates and candidates based on branches outside the train do not ride.
 //     For a candidate on the default branch, start with its unique fork point from Main.
 //     On a synthetic base, start at a newer shared fork that contains the main fork, if one
-//     exists. Fold in missing active lower layers from the bottom up, each over its own
+//     exists. A candidate with no lower layer that shares several forks with it merges as git
+//     does over all of them, or over its main fork where only that merge is clean.
+//     Fold in missing active lower layers from the bottom up, each over its own
 //     measured merge base. If a landed lower layer has no squash in the shared history,
 //     its upper layer must merge Base before it can ride.
 //     Candidates with a base conflict or an unresolved dependency ride no round.
@@ -302,10 +327,11 @@ type Status struct {
 //     and report what their owners need to merge.
 //
 // The answer is the same for the same input and the same git answers, whatever the order of the
-// candidates. Base must contain Main. Plan refuses a repeated or non-positive number, an empty
-// head, an After that names itself, no candidate or a cycle, a head branch that two candidates
-// name or that is the candidate's own base branch, a cycle of base branches, and an open pull
-// request whose head is empty or differs from the candidate's of its number.
+// candidates. Base must contain Main, or hold a commit with Main's tree, which Plan bridges
+// (Bridge). Plan refuses a repeated or non-positive number, an empty head, an After that names
+// itself, no candidate or a cycle, a head branch that two candidates name or that is the
+// candidate's own base branch, a cycle of base branches, and an open pull request whose head is
+// empty or differs from the candidate's of its number.
 func Plan(ctx context.Context, git Git, in Input, opts Options) (Grouping, error) {
 	if in.Main == "" || in.Base == "" {
 		return Grouping{}, refuse("cleangroups: the main commit and the base are both needed")
@@ -314,20 +340,46 @@ func Plan(ctx context.Context, git Git, in Input, opts Options) (Grouping, error
 	if err != nil {
 		return Grouping{}, err
 	}
+	var bridge *Bridge
 	if in.Base != in.Main {
 		holds, err := git.Contains(ctx, in.Base, in.Main)
 		if err != nil {
 			return Grouping{}, fmt.Errorf("check whether --main %s is an ancestor of --base %s: %w", in.Main, in.Base, err)
 		}
 		if !holds {
-			return Grouping{}, refuse("cleangroups: --main %s is not an ancestor of --base %s", in.Main, in.Base)
+			if bridge, err = bridgeMain(ctx, git, in.Base, in.Main); err != nil {
+				return Grouping{}, err
+			}
+			in.Base = bridge.Commit
 		}
 	}
 	p, err := newPlanner(git, in, opts)
 	if err != nil {
 		return Grouping{}, err
 	}
-	return p.plan(ctx)
+	grouping, err := p.plan(ctx)
+	if err != nil {
+		return Grouping{}, err
+	}
+	grouping.Bridge = bridge
+	return grouping, nil
+}
+
+// A base whose history has no commit with main's tree lacks a change of main's that the chain
+// never tested, which a commit of the base's tree would drop.
+func bridgeMain(ctx context.Context, git Git, base, main string) (*Bridge, error) {
+	match, err := git.SameTree(ctx, base, main)
+	if err != nil {
+		return nil, fmt.Errorf("look in --base %s for the tree of --main %s: %w", base, main, err)
+	}
+	if match == "" {
+		return nil, refuse("cleangroups: --main %s is not an ancestor of --base %s, and no commit of --base's history has its tree", main, base)
+	}
+	commit, err := git.Bridge(ctx, base, main)
+	if err != nil {
+		return nil, fmt.Errorf("bridge --main %s into --base %s: %w", main, base, err)
+	}
+	return &Bridge{Commit: commit, From: base, Match: match}, nil
 }
 
 // An InputError is Plan's refusal of an Input or Options it cannot plan; any other error of

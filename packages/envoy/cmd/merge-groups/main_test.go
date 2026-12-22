@@ -165,6 +165,34 @@ func TestTheCommandRefusesWrongInput(t *testing.T) {
 	}
 }
 
+// The default branch took a squash with the tree of the commit the base went on from: the command
+// plans over a bridge, and names it in the plan and in the summary.
+func TestTheCommandBridgesAMainWhoseTreeTheBaseHolds(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	gitIn(t, dir, "", nil, "init", "--quiet", "--bare", ".")
+	root := commit(t, dir, "", "f", "root\n")
+	tested := commit(t, dir, root, "f", "tested\n")
+	main := gitIn(t, dir, "", nil, "commit-tree", "-p", root, "-m", "squash", tested+"^{tree}")
+	base := commit(t, dir, tested, "chain.txt", "chain\n")
+	head := commit(t, dir, main, "own.txt", "own\n")
+	var stdout, stderr bytes.Buffer
+	args := []string{"--repo", dir, "--base", base, "--main", main, "--candidates", "-", "--open", writeFile(t, `[]`)}
+	if code := run(t.Context(), args, strings.NewReader(fmt.Sprintf(`[{"number": 5, "head": %q}]`, head)), &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d, standard error:\n%s", code, stderr.String())
+	}
+	var got cleangroups.Grouping
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("standard output is no plan: %v\n%s", err, stdout.String())
+	}
+	if b := got.Bridge; b == nil || b.From != base || b.Match != tested || got.Base != b.Commit || len(got.Rounds) != 1 || fmt.Sprint(got.Rounds[0].Members) != "[5]" {
+		t.Fatalf("plan %+v with bridge %+v, want #5 in round 1 over a bridge of %s, whose %s has main's tree", got, got.Bridge, base, tested)
+	}
+	if !strings.Contains(stderr.String(), "bridge "+got.Bridge.Commit+": main merged into") {
+		t.Errorf("the summary does not name the bridge:\n%s", stderr.String())
+	}
+}
+
 func TestACandidateWithoutARankTakesItsPlaceInTheFile(t *testing.T) {
 	t.Parallel()
 	head := strings.Repeat("a", 40)

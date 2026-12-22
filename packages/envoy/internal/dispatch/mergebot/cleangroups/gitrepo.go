@@ -170,7 +170,8 @@ func (r *Repository) Missing(ctx context.Context, ids []string) ([]string, error
 	return missing, nil
 }
 
-// Merge merges head onto onto over mergeBase with git merge-tree.
+// Merge merges head onto onto over mergeBase with git merge-tree, over the merge bases git finds
+// where mergeBase is empty.
 func (r *Repository) Merge(ctx context.Context, onto, head, mergeBase string) (Merge, error) {
 	return r.mergeTree(ctx, mergeBase, onto, head)
 }
@@ -182,7 +183,11 @@ func (r *Repository) MergeTrees(ctx context.Context, base, ours, theirs string) 
 }
 
 func (r *Repository) mergeTree(ctx context.Context, base, ours, theirs string) (Merge, error) {
-	out, err := r.run(ctx, nil, "merge-tree", "--write-tree", "-z", "--name-only", "--merge-base="+base, "--", ours, theirs)
+	args := []string{"merge-tree", "--write-tree", "-z", "--name-only"}
+	if base != "" {
+		args = append(args, "--merge-base="+base)
+	}
+	out, err := r.run(ctx, nil, append(args, "--", ours, theirs)...)
 	conflicted := exitOne(err)
 	if err != nil && !conflicted {
 		return Merge{}, err
@@ -302,6 +307,40 @@ func splitNull(out []byte) []string {
 func (r *Repository) Commit(ctx context.Context, parent, tree string, number int, head string) (string, error) {
 	message := fmt.Sprintf("merge group: #%d at %s\n", number, head)
 	out, err := r.run(ctx, []byte(message), "commit-tree", "-p", parent, "--", tree)
+	if err != nil {
+		return "", err
+	}
+	commit := strings.TrimSpace(string(out))
+	if !objectID(commit) {
+		return "", fmt.Errorf("git commit-tree printed no commit: %q", out)
+	}
+	return commit, nil
+}
+
+// SameTree lists the commits base reaches and main does not with their trees, and answers the
+// first whose tree is main's.
+func (r *Repository) SameTree(ctx context.Context, base, main string) (string, error) {
+	tree, err := r.run(ctx, nil, "rev-parse", "--verify", "--end-of-options", main+"^{tree}")
+	if err != nil {
+		return "", err
+	}
+	out, err := r.run(ctx, nil, "rev-list", "--no-commit-header", "--format=%H %T", "--end-of-options", base, "^"+main, "--")
+	if err != nil {
+		return "", err
+	}
+	want := strings.TrimSpace(string(tree))
+	for line := range strings.Lines(string(out)) {
+		if commit, commitTree, ok := strings.Cut(strings.TrimSpace(line), " "); ok && commitTree == want {
+			return commit, nil
+		}
+	}
+	return "", nil
+}
+
+// Bridge writes base's tree as a commit on the parents base and main.
+func (r *Repository) Bridge(ctx context.Context, base, main string) (string, error) {
+	message := fmt.Sprintf("merge group: bridge the default branch's tip %s into %s, which holds its tree (no change)\n", main, base)
+	out, err := r.run(ctx, []byte(message), "commit-tree", "-p", base, "-p", main, "--", base+"^{tree}")
 	if err != nil {
 		return "", err
 	}

@@ -166,6 +166,15 @@ func (f *fakeGit) Commit(_ context.Context, parent, tree string, number int, hea
 	return setID("c", numbersOf(tree)), nil
 }
 
+// SameTree finds no commit with the main commit's tree, so a base that lacks it is refused.
+func (f *fakeGit) SameTree(context.Context, string, string) (string, error) {
+	return "", nil
+}
+
+func (f *fakeGit) Bridge(context.Context, string, string) (string, error) {
+	return "", errors.New("fakeGit writes no bridge")
+}
+
 // queue is a queue with one candidate for each way to stand, each listed in the test below.
 func queue() (Input, *fakeGit) {
 	git := &fakeGit{
