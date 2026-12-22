@@ -120,12 +120,13 @@ func TestMain(m *testing.M) {
 			strings.Join(undeclared, "\n\t"))
 		code = max(code, 1)
 	}
+	// Keep stdout available for -test.list, which the shard partition check reads as test names.
 	census := takeContentWriteCensus()
 	switch {
 	case census.requested == 0:
-		fmt.Println("UNKNOWN: no request of this run reached a route declared WritesContent, so it judged no route's declaration")
+		fmt.Fprintln(os.Stderr, "UNKNOWN: no request of this run reached a route declared WritesContent, so it judged no route's declaration")
 	case census.answered == 0:
-		fmt.Printf("UNKNOWN: the %d requests of this run that reached routes declared WritesContent were all refused, so none had to write and no route's declaration was judged\n",
+		fmt.Fprintf(os.Stderr, "UNKNOWN: the %d requests of this run that reached routes declared WritesContent were all refused, so none had to write and no route's declaration was judged\n",
 			census.requested)
 	case census.seen == 0:
 		fmt.Fprintf(os.Stderr, "UNKNOWN: the recorder saw no call of the document service's writes, though routes declared WritesContent answered %d of %d requests with a 2xx, so no route's declaration was judged\n",
@@ -136,17 +137,17 @@ func TestMain(m *testing.M) {
 			census.seen)
 		code = max(code, 1)
 	default:
-		fmt.Printf("the recorder counted %d content writes from %d of the %d routes declared WritesContent, which %d requests reached and answered %d with a 2xx; it saw %d calls of the document service's writes, %d under a route\n",
+		fmt.Fprintf(os.Stderr, "the recorder counted %d content writes from %d of the %d routes declared WritesContent, which %d requests reached and answered %d with a 2xx; it saw %d calls of the document service's writes, %d under a route\n",
 			census.recorded, census.writing, census.declared, census.requested, census.answered, census.seen, census.routed)
 	}
 	unreached, undeclared, reached := unreachedUndeclaredWrites()
 	if undeclared == 0 {
-		fmt.Println("UNKNOWN: the route table holds no mutating route left undeclared WritesContent, so no route was looked for among the requests of this run")
+		fmt.Fprintln(os.Stderr, "UNKNOWN: the route table holds no mutating route left undeclared WritesContent, so no route was looked for among the requests of this run")
 	} else {
-		fmt.Printf("%d of the %d mutating routes not declared WritesContent (test hooks left out) were reached by no request of this run, which reached %d routes:\n",
+		fmt.Fprintf(os.Stderr, "%d of the %d mutating routes not declared WritesContent (test hooks left out) were reached by no request of this run, which reached %d routes:\n",
 			len(unreached), undeclared, reached)
 		for _, route := range unreached {
-			fmt.Printf("\t%s\n", route)
+			fmt.Fprintf(os.Stderr, "\t%s\n", route)
 		}
 	}
 	os.Exit(code)
