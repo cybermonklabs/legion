@@ -1049,8 +1049,17 @@ def check_production() -> None:
             if (job.get("uses") != f"./{file}" or needs_of(job) != ["tree_tested"]
                     or not required_terms.issubset(terms) or job.get("with") != {"release_sha": pin}):
                 problem(RELEASE, line, f"job '{name}' must pass the verified release_sha to its same-commit publisher")
-            if job.get("permissions") != dict.fromkeys(cap, "write") or "secrets" in job or "concurrency" in job:
-                problem(RELEASE, line, f"job '{name}' must use its publisher's scoped permissions without secrets or a separate queue")
+            if job.get("permissions") != dict.fromkeys(cap, "write") or "concurrency" in job:
+                problem(RELEASE, line, f"job '{name}' must use its publisher's scoped permissions and no separate queue")
+            if name == "listener":
+                expected_secrets = {
+                    secret: "${{ secrets." + secret + " }}"
+                    for secret in ("PRIVATE_NAME_TERMS", "DEPLOY_KEY")
+                }
+                if job.get("secrets") != expected_secrets:
+                    problem(RELEASE, line, "job 'listener' must pass only its named release secrets")
+            elif "secrets" in job:
+                problem(RELEASE, line, f"job '{name}' must not pass secrets")
         for other, (_, other_jobs) in loaded.items():
             for name, job in other_jobs.items():
                 if not isinstance(job, Mapping):

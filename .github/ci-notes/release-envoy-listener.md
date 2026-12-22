@@ -528,6 +528,8 @@ release_names uses .github/actions/private-names-release-notes on the rendered c
 if release_build produced one. Its own `release` Environment supplies the term list without
 putting it in the build job. release_publish needs release_names, and its release steps run
 only when it succeeds. `latest` still moves, since the image carries no changelog.
+The caller passes `PRIVATE_NAME_TERMS` and `DEPLOY_KEY` by name so GitHub resolves the existing
+`release` Environment values in `release_names` and `release_publish`, respectively.
 
 ## What release_publish does, and what it runs
 

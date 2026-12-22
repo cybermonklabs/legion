@@ -321,6 +321,9 @@ jobs:
       packages: write
     with:
       release_sha: ${{ needs.tree_tested.outputs.release_sha }}
+    secrets:
+      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
   infra:
     needs: tree_tested
     if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != ''
@@ -611,6 +614,16 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" \
   "$(contains "$out" 'check-release-credentials: 7 credentialed job(s) and 4 build job(s) across 6 workflows keep credentials out of jobs that run dependency code')"
+
+echo "case: the listener caller must pass each of its two release secrets by name"
+for secret in PRIVATE_NAME_TERMS DEPLOY_KEY; do
+  root=$(fixture "listener-missing-$secret")
+  mutate "$root/$RELEASE" $'\n'"      $secret: \${{ secrets.$secret }}" $'\n'"      $secret: ''"
+  run_check "$root"
+  check "empty $secret mapping: exits 1" "$(is "$status" 1)"
+  check "identifies the listener's exact secret map" \
+    "$(contains "$out" "job 'listener' must pass only its named release secrets")"
+done
 
 echo "case: the Dispatch grant backfill keeps its credential out of the job that runs Go"
 root=$(fixture backfill-upload-go)

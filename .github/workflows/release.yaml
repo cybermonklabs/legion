@@ -182,6 +182,10 @@ jobs:
       packages: write
     with:
       release_sha: ${{ needs.tree_tested.outputs.release_sha }}
+    # The called jobs still resolve these from their own release environment.
+    secrets:
+      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
 
   infra:
     needs: tree_tested
