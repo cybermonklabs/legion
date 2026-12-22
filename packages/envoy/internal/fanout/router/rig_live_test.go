@@ -206,13 +206,17 @@ func (r *running) requireRunning(t *testing.T) {
 	}
 }
 
-// crash ends each loop and closes the connection with no drain, as a replica that crashed leaves
-// them: it commits and acknowledges nothing more, and its liveness keys age out.
+// crash closes the connection and ends each loop, as a replica that crashed leaves them: on the
+// closed connection it commits and acknowledges nothing more, and its liveness keys age out. It is
+// then drained there, which writes nothing and only ends its goroutines, as the crashed process's
+// end does: left running, its renewals would go on retrying on the closed connection until the
+// test binary ends.
 func (r *running) crash(t *testing.T) {
 	t.Helper()
 	r.once.Do(func() {
 		r.conn.Close()
 		r.stop(t)
+		_ = r.drain(context.Background())
 	})
 }
 
