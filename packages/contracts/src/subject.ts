@@ -84,9 +84,27 @@ export function legionStateSubject<Token extends string>(token: Token): LegionSt
   return `${LEGION_NOTICE_TOPIC_PREFIX}${token}${LEGION_STATE_SUFFIX}`;
 }
 
+export type MergeBotRunSubject<
+  Token extends string = string,
+  Event extends string = string,
+> = `${typeof LEGION_NOTICE_TOPIC_PREFIX}${Token}.mergebot.run.${Event}`;
+
+/** An event of a merge bot runner's run for the Legion deployment whose project token is `token`
+ * (`legionProjectToken`): `started`, `finished` or `unavailable`, as
+ * `notifications.legion.<token>.mergebot.run.<event>`. The runner publishes the family, and
+ * the merge bot reads it on its durable of the notification stream. `*` in both places names the
+ * whole family, as a grant or a reader writes it. */
+export function mergeBotRunSubject<Token extends string, Event extends string>(
+  token: Token,
+  event: Event
+): MergeBotRunSubject<Token, Event> {
+  return `${LEGION_NOTICE_TOPIC_PREFIX}${token}.mergebot.run.${event}`;
+}
+
 export const DISPATCH_TOPIC_PREFIX = "notifications.dispatch." as const;
 export const DISPATCH_ISSUE_TOPIC_PREFIX = `${DISPATCH_TOPIC_PREFIX}issue.` as const;
 export const DISPATCH_DOCUMENT_TOPIC_PREFIX = `${DISPATCH_TOPIC_PREFIX}document.` as const;
+export const DISPATCH_RECORD_TOPIC_PREFIX = `${DISPATCH_TOPIC_PREFIX}record.` as const;
 
 /** An issue's event, named under the issue's project and then its key:
  * `notifications.dispatch.issue.INFRA.INFRA-12.comment.created`. The project comes first so a
@@ -135,6 +153,27 @@ export function dispatchDocumentSubject<
 >(project: Project, slug: Slug, type: Type): DispatchDocumentSubject<Project, Slug, Type>;
 export function dispatchDocumentSubject(project: string, slug: string, type: string) {
   return `${DISPATCH_DOCUMENT_TOPIC_PREFIX}${project}.${slug}.${type}`;
+}
+
+/** A Legion record of one run of an issue (`step.recorded`, `plan.recorded`), named under the
+ * issue's project and then its key: `notifications.dispatch.record.ACME.ACME-12.step.recorded`.
+ * The record is a row of Dispatch's event log that no issue owns: it never takes the issue's
+ * sequence, it goes out on this family alone and never on the issue's subjects, and no Legion
+ * daemon's durable filter takes it. A session that wants an issue's records subscribes to
+ * `notifications.dispatch.record.<PROJECT>.<KEY>.>`. */
+export type DispatchRecordSubject<
+  Project extends string = string,
+  IssueKey extends string = string,
+  Type extends string = string,
+> = `${typeof DISPATCH_RECORD_TOPIC_PREFIX}${Project}.${IssueKey}.${Type}`;
+
+export function dispatchRecordSubject<
+  Project extends string,
+  IssueKey extends string,
+  Type extends string,
+>(project: Project, issueKey: IssueKey, type: Type): DispatchRecordSubject<Project, IssueKey, Type>;
+export function dispatchRecordSubject(project: string, issueKey: string, type: string) {
+  return `${DISPATCH_RECORD_TOPIC_PREFIX}${project}.${issueKey}.${type}`;
 }
 
 /** One session's messages, named under the project they belong to, `NO_PROJECT` for none:
@@ -586,12 +625,14 @@ export type Subject =
   | LegionNoticeSubject
   | LegionWakeSubject
   | LegionStateSubject
+  | MergeBotRunSubject
   | AgentSubject
   | LegacyAgentSubject
   | RoleSubject
   | DispatchIssueSubject
   | LegacyDispatchIssueSubject
   | DispatchDocumentSubject
+  | DispatchRecordSubject
   | GithubSubject
   | GithubResourceSubject
   | GithubPushSubject

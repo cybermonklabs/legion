@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A lasting key reserves the role's first name. The next key gets a numbered claim,
@@ -188,7 +188,7 @@ func TestAWorkflowStartOfASharedKeysOtherRoleHasAnInventoriedSlot(t *testing.T) 
 	if got, err := starts[0].ClaimOf("legion", root.Key); err != nil || got != wantClaim {
 		t.Fatalf("the workflow's prober start runs on %s, %v, want %s", got, err, wantClaim)
 	}
-	st, err := store.Open(t.Context(), pool.Config().ConnString())
+	st, err := testpg.OpenStore(t.Context(), pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
