@@ -94,6 +94,7 @@ func delegationInventoryProbe(t *testing.T, caller *brokerCaller, route apiRoute
 	if route.RequiresSeenProject {
 		request.SetPathValue("key", "ACME")
 	}
+	bindIssueArtifactVersionProbe(route, request)
 	request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	return request
 }

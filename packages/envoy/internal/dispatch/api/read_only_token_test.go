@@ -80,6 +80,15 @@ func (token readOnlyWalkToken) probe(t *testing.T, caller *brokerCaller, route a
 	return request
 }
 
+// These inventory probes call the chain directly, without a mux to bind their URL.
+func bindIssueArtifactVersionProbe(route apiRoute, probe *http.Request) {
+	if route.Method == http.MethodGet && route.Pattern == issueArtifactVersionV1Path {
+		probe.SetPathValue("key", "TEST-1")
+		probe.SetPathValue("slug", "spec")
+		probe.SetPathValue("number", "1")
+	}
+}
+
 // theReadOnlyRefusal is the message of every 403 READ_ONLY_TOKEN: one fixed text that names no
 // route, written out here rather than read from the server, so a refusal that drifted from it
 // fails.
@@ -358,13 +367,7 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			if route.RequiresSeenProject {
 				probe.SetPathValue("key", "TEST")
 			}
-			if route.Method == http.MethodGet && route.Pattern == issueArtifactVersionV1Path {
-				// This probe calls the chain without ServeMux. Supply the path values
-				// its /versions/1 URL would have bound before the route validates it.
-				probe.SetPathValue("key", "TEST-1")
-				probe.SetPathValue("slug", "spec")
-				probe.SetPathValue("number", "1")
-			}
+			bindIssueArtifactVersionProbe(route, probe)
 			rig.served.routeHandler(route).ServeHTTP(response, probe)
 			want := readOnlyAnswer(route, token)
 			switch want {
