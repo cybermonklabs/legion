@@ -18,7 +18,7 @@ import (
 // package that no note claims is still walked. cmd/dispatch* is a glob.
 var packageRoots = []string{
 	EnvoyTree + "/internal/dispatch", EnvoyTree + "/cmd/dispatch*", EnvoyTree + "/dispatchwire",
-	EnvoyTree + "/dispatchblocks", EnvoyTree + "/dispatchbody", EnvoyTree + "/steprecord", EnvoyTree + "/going",
+	EnvoyTree + "/dispatchbody", EnvoyTree + "/steprecord", EnvoyTree + "/going",
 	EnvoyTree + "/loadtest", EnvoyTree + "/internal/tests3",
 }
 
@@ -36,12 +36,12 @@ type Package struct {
 
 // Packages walks the source tree for the Dispatch packages, sorted by directory: each directory
 // that holds a .go file, outside testdata, under the fixed roots (packages/envoy/internal/dispatch,
-// each packages/envoy/cmd/dispatch*, packages/envoy/dispatchwire, dispatchblocks, dispatchbody,
-// steprecord, going, loadtest and internal/tests3) and under each directory in packages/envoy that
-// a module claims. It stops at a directory that holds a go.mod of its own, another Go module, and
-// applies no ignore line of packages/envoy/go.mod; it walks a directory whose name starts with . or
-// _, and one that a build constraint empties, which go's ... wildcard leaves out, so that the
-// inventory and OrderProblems can refuse them. It runs no go list.
+// each packages/envoy/cmd/dispatch*, packages/envoy/dispatchwire, dispatchbody, steprecord, going,
+// loadtest and internal/tests3) and under each directory in packages/envoy that a module claims. It
+// stops at a directory that holds a go.mod of its own, another Go module, and applies no ignore line
+// of packages/envoy/go.mod; it walks a directory whose name starts with . or _, and one that a build
+// constraint empties, which go's ... wildcard leaves out, so that the inventory and OrderProblems
+// can refuse them. It runs no go list.
 func (s *Set) Packages() ([]Package, error) {
 	var roots []string
 	for _, root := range packageRoots {
