@@ -106,6 +106,8 @@ const wrapperBin = join(dir, "wrapper-bin");
 const agentSecretsBin = join(dir, "agent-secrets-bin");
 const nativeGhBin = join(dir, "native-gh-bin");
 const airlockBin = join(dir, "airlock-bin");
+// The daemon's clock as the token command reads it, `date +%s`: the epoch second in CLOCK.
+const clockBin = join(dir, "clock-bin");
 // The proxy address the airlock's agent-secrets gives the command it runs. Nothing listens there.
 const airlockProxy = "http://airlock.internal.example:3128";
 /** The placeholder the airlock's agent-secrets puts in the variable of PROFILE. */
@@ -123,7 +125,7 @@ function standIn(path: string, body: string) {
 // this file builds none of it either.
 beforeAll(() => {
   if (host.missing) return;
-  for (const made of [hostBin, dockerBin, wrapperBin, agentSecretsBin, nativeGhBin, airlockBin]) {
+  for (const made of [hostBin, dockerBin, wrapperBin, agentSecretsBin, nativeGhBin, airlockBin, clockBin]) {
     mkdirSync(made);
   }
   for (const [name, path] of found) {
@@ -174,6 +176,8 @@ shift
 export "$name=agent-secrets-placeholder-$name" HTTPS_PROXY=${airlockProxy} GIT_SSL_CAINFO="$bundle"
 exec "$@"`
   );
+  standIn(join(clockBin, "date"), `[ "$*" = +%s ] || { echo "the clock stand-in reads only +%s, not $*" >&2; exit 2; }
+printf '%s\\n' "$CLOCK"`);
 });
 
 interface Run {
@@ -559,7 +563,7 @@ pg_url=postgres://stand-in@127.0.0.1:5 model_base_url=\${MODEL_BASE_URL-}`;
   const smoke = "sjawhar/legion-smoke";
 
   test(
-    "on the proxy route, the block names the implement App alone with one_app_for_both_roles, and its token_command, run as the daemon runs it, prints a release for the smoke repository's owner whose token is the placeholder of an agent-secrets run narrowed to that repository, of GITHUB_WRITE or, read-only, GITHUB_READ, and no installation for another account",
+    "on the proxy route, the block names the implement App alone with one_app_for_both_roles, and its token_command, run as the daemon runs it, prints a release for the smoke repository's owner whose token is the placeholder of an agent-secrets run narrowed to that repository, of GITHUB_WRITE or, read-only, GITHUB_READ, that ends before any grant the broker can hand that run back, and no installation for another account",
     () => {
       const r = run(`${withApps}\n${writeConfig}`, proxyPath);
       expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
@@ -577,14 +581,16 @@ pg_url=postgres://stand-in@127.0.0.1:5 model_base_url=\${MODEL_BASE_URL-}`;
       const field = `github_apps.${role}.token_command`;
       // The daemon's run of a token command (internal/appauth, runTokenCommand): `sh -c`, stdin
       // closed, with LEGION_GITHUB_OWNER the owner it mints for (empty for every installation) and
-      // LEGION_GITHUB_READ_ONLY 1 for a read-only token and empty otherwise.
-      const mint = (owner: string, readOnly: string) => {
+      // LEGION_GITHUB_READ_ONLY 1 for a read-only token and empty otherwise, at the epoch second
+      // CLOCK.
+      const mint = (owner: string, readOnly: string, clock: number) => {
         const kept = join(r.run, `mint-${++mints}`);
         mkdirSync(kept);
         const result = Bun.spawnSync([tool("sh"), "-c", command], {
           env: {
-            PATH: [airlockBin, hostBin].join(":"),
+            PATH: [clockBin, airlockBin, hostBin].join(":"),
             RECORDS: kept,
+            CLOCK: String(clock),
             LEGION_GITHUB_OWNER: owner,
             LEGION_GITHUB_READ_ONLY: readOnly,
           },
@@ -599,40 +605,63 @@ pg_url=postgres://stand-in@127.0.0.1:5 model_base_url=\${MODEL_BASE_URL-}`;
           runs: airlockRuns(join(kept, "airlock")),
         };
       };
+      // A --ttl of agent-secrets, in seconds: whole hours, minutes and seconds, as Go writes them.
+      const seconds = (ttl: string) => {
+        const parts = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(ttl);
+        expect(parts !== null && ttl !== "").toBe(true);
+        const [, h = "0", m = "0", s = "0"] = parts ?? [];
+        return Number(h) * 3600 + Number(m) * 60 + Number(s);
+      };
+      // The broker hands a run back the session's live grant of the same profile, target and
+      // lifetime, with that grant's own end. Five half hours in a row, at the first and last second
+      // of each, the first of them a multiple of four.
+      const first = Math.floor(Date.now() / 1_800_000 / 4) * 4;
       const cases: [string, string, string][] = [
         ["sjawhar", "", "GITHUB_WRITE"],
         ["sjawhar", "1", "GITHUB_READ"],
         ["", "", "GITHUB_WRITE"],
       ];
       for (const [owner, readOnly, profile] of cases) {
-        const before = Date.now();
-        const minted = mint(owner, readOnly);
-        expect(minted.err).toBe("");
-        expect(minted.code).toBe(0);
-        // One nested run of the profile, narrowed to the smoke repository, for an hour.
-        expect(minted.runs).toHaveLength(1);
-        expect(minted.runs[0]?.argv.slice(0, 5)).toEqual([
-          profile,
-          "--target",
-          smoke,
-          "--ttl",
-          "1h",
-        ]);
-        // The release parses as the daemon reads one: its token is the run's placeholder.
-        expect(firstInstallationToken(minted.out, field, new Date())).toBe(placeholder(profile));
-        const release = JSON.parse(minted.out) as {
-          installations: Record<string, { installation_id: unknown; expires_at: string }>;
-        };
-        expect(Object.keys(release.installations)).toEqual(["sjawhar"]);
-        const installation = release.installations.sjawhar;
-        const id = installation?.installation_id;
-        expect(typeof id === "number" && Number.isInteger(id) && id > 0).toBe(true);
-        // It expires in the future, inside the nested run's hour.
-        const expires = Date.parse(installation?.expires_at ?? "");
-        expect(expires).toBeGreaterThan(Date.now());
-        expect(expires).toBeLessThanOrEqual(before + 3_600_000);
+        const lifetimes: number[] = [];
+        for (let half = first; half <= first + 4; half++) {
+          for (const clock of [half * 1800, half * 1800 + 1799]) {
+            const minted = mint(owner, readOnly, clock);
+            expect(minted.err).toBe("");
+            expect(minted.code).toBe(0);
+            // One nested run of the profile, narrowed to the smoke repository.
+            expect(minted.runs).toHaveLength(1);
+            const argv = minted.runs[0]?.argv ?? [];
+            expect(argv.slice(0, 4)).toEqual([profile, "--target", smoke, "--ttl"]);
+            const lifetime = seconds(argv[4] ?? "");
+            if (clock === half * 1800) lifetimes.push(lifetime);
+            // The whole half hour asks one lifetime, so it is handed one grant.
+            expect(lifetime).toBe(lifetimes[lifetimes.length - 1] ?? Number.NaN);
+            // The release parses as the daemon reads one: its token is the run's placeholder.
+            expect(firstInstallationToken(minted.out, field, new Date(clock * 1000))).toBe(placeholder(profile));
+            const release = JSON.parse(minted.out) as {
+              installations: Record<string, { installation_id: unknown; expires_at: string }>;
+            };
+            expect(Object.keys(release.installations)).toEqual(["sjawhar"]);
+            const installation = release.installations.sjawhar;
+            const id = installation?.installation_id;
+            expect(typeof id === "number" && Number.isInteger(id) && id > 0).toBe(true);
+            const expires = Date.parse(installation?.expires_at ?? "") / 1000;
+            // A grant this run can be handed was made in this half hour with this lifetime, so the
+            // lease ends before the earliest such grant does...
+            expect(expires).toBeLessThan(half * 1800 + lifetime);
+            // ...and over 20 minutes after the clock, so the daemon keeps it (internal/appauth,
+            // refreshWindow) rather than run the command at each use.
+            expect(expires - clock).toBeGreaterThan(20 * 60);
+          }
+        }
+        // Four half hours ask four lifetimes, none of them the hour the lib's other proxy runs ask,
+        // and the fifth asks the first's again only once every grant of the first has ended.
+        expect(new Set(lifetimes.slice(0, 4)).size).toBe(4);
+        expect(lifetimes).not.toContain(3600);
+        expect(lifetimes[4]).toBe(lifetimes[0] ?? Number.NaN);
+        expect(first * 1800 + 1799 + (lifetimes[0] ?? Number.NaN)).toBeLessThan((first + 4) * 1800);
       }
-      const other = mint("another-owner", "");
+      const other = mint("another-owner", "", first * 1800);
       expect(other.code).toBe(0);
       expect(JSON.parse(other.out)).toEqual({ installations: {} });
       expect(other.runs).toEqual([]);

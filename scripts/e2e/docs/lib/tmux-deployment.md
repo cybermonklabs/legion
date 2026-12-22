@@ -10,7 +10,7 @@ drop_role_environment
 It defines functions alone, so a proof sources it before anything else and calls `drop_role_environment` at once.
 Its other functions call [`lib/rig.sh`](./rig.md#librigsh), `lib/dispatch-identity.sh`, [`lib/dispatch-broker.sh`](./dispatch-broker.md#libdispatch-brokersh), [`lib/workflow.sh`](./workflow.md#libworkflowsh) and `lib/nats-server.sh`, which the proof sources before it calls them.
 The file's header lists the variables the proof sets and those the functions set.
-Each proof keeps its own `legion.yaml` (`write_legion_config`), its own `start_daemon` and its own `agent_descendant`, the pane's agent the watcher reads, since those are where the two differ: the Claude Code proof puts its implementer on Claude Code, and the multi-task proof builds every binary from the release under test.
+Each proof keeps its own `legion.yaml` (`write_legion_config`) and its own `agent_descendant`, the pane's agent the watcher reads, since those are where the two differ: the Claude Code proof puts its implementer on Claude Code, and the multi-task proof builds every binary from the release under test.
 
 Each item below names a function, then what it does.
 
@@ -42,6 +42,12 @@ Each item below names a function, then what it does.
 
   the Envoy listener, whose machine id is `deployment_tag` and the shell's pid, and the scratch Dispatch, each on a port the kernel chose and held until it serves, on `rig_path`, so neither finds the proof human's `gh`;
   each `VAR=VALUE` is a setting of the run's own added to Dispatch's environment, as the multi-task proof lists its project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`
+
+- `start_daemon [VAR=VALUE…]`, `airlock_grant_end`
+
+  the Go daemon built at `$work/legion`, under the proof's `legion.yaml`, on a port held until it serves, each `VAR=VALUE` a setting of the proof's own added to its environment, as the Claude Code proof adds its Claude Code launch;
+  on the proxy route it runs inside one 6h `agent-secrets GITHUB_WRITE --target <repo>` run, whose proxy every GitHub call of the daemon's and its panes' goes through, and that run writes its grant to `$work/airlock-grant`, from the directory agent-secrets names the run's certificate bundle for (`<grant id>.<hash>`);
+  the broker can hand that run an earlier run's live grant of the same profile, target and lifetime, with that grant's end, so `airlock_grant_end` prints the grant's end from the session's live grants (`agent-secrets self --json`), or fails naming why, and a proof ends its daemon and panes before that end
 
 - `claim_session_file`, `claim_session_text`, `workspace_jj`
 

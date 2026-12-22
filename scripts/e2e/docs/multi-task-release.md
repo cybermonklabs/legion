@@ -60,7 +60,7 @@ Each delivery is a line of `github-deliveries.log` in the evidence with the list
 The run's project is `MT<n>`, its default repository `sjawhar/legion-smoke`, whose `main` requires the `gate` check.
 Each issue's work is files under `multi-task/<its key>/`.
 The person files the four issues through Dispatch's API, then moves the two roots to `todo` and labels them `legion`, in that order.
-Each spec gives its architect the plan as `plan_task` blocks in a fenced block, and the deployment's instructions (`instructions.md`, which every pane reads) tell the architect to register those blocks as they stand, to post a refused plan's reasons on the issue in a comment that begins `Plan refused:` and change nothing, to change only files under the issue's directory, and to leave alone a child the parent's spec leaves to the person.
+Each spec gives the plan as `plan_task` blocks in a fenced block, and the deployment's instructions (`instructions.md`, which every pane reads) tell a root's architect to register its issue's blocks as they stand, and a parent's architect to give each child its plan while the child stands in `backlog`, since a child's work starts the moment it leaves `backlog`, on the default steps where it holds no plan, so a child's own architect comes too late to plan it; they also say to post a refused plan's reasons on the issue in a comment that begins `Plan refused:` and change nothing, to change only files under the issue's directory, and to leave alone the status of a child the parent's spec leaves to the person.
 Nothing else of any agent's work is scripted: each role does what its release's role text says.
 
 - M, the issue of four tasks:
@@ -73,7 +73,7 @@ Nothing else of any agent's work is scripted: each role does what its release's 
     Its `needs` names each task as Dispatch's block reference to it in `plan.md`, `dispatch://<key>/artifact/plan-md#b-<task>`, the one form Dispatch stores; the spec writes `<this issue's key>` in the key's place, and the instructions have the architect put M's key there.
 
 - P, the parent, whose own plan is one task, `own` (`implementer acceptance:owner`), and its two children, C1 and C2, each a one-task issue (`implementer acceptance:owner`) the person files under P in `backlog`.
-  P's spec tells its architect to start C1 when it begins and to leave C2 to the person, who moves it to `todo` only once P's own task has merged and M's checks have run, so P has no open task of its own while a child is open.
+  P's spec tells its architect to give both children their plans, to start C1 when it begins, and to leave C2's status to the person, who moves it to `todo` only once P's own task has merged and M's checks have run, so P has no open task of its own while a child is open.
 
 ## The checks
 
@@ -87,7 +87,7 @@ Each check prints `== <check>`, its notes indented, and one of:
 
 A failed scenario check does not end the run: M and P are judged apart, and the person moves C2 to `todo` whatever the checks before it came to.
 The last line is `multi-task release e2e: PASS`, or `multi-task release e2e: FAIL (<check>:<outcome> …)` naming every check that did not pass, and the run exits 0 only on PASS.
-A failure in `prerequisites`, `rig`, `issues` or `start-second-child`, or a pane whose endpoints leave the rig, ends the run at once.
+A failure in `prerequisites`, `rig`, `issues` or `start-second-child` ends the run at once, and so does a guard that ends the run's panes: the watcher's, for a pane whose endpoints leave the rig, and the airlock guard's (below).
 
 | check | needs | what it holds | where it reads |
 | :--- | :--- | :--- | :--- |
@@ -123,6 +123,13 @@ The gates each check waits on, where a release lacks them:
 
 A run at a release that lacks a gate is the control of each check that gate decides and that the run judges: the check fails there for the reason it exists.
 A check that a release's earlier failure leaves unjudged has no control in that run.
+
+## The daemon's GitHub grant
+
+On the proxy route every GitHub call of the daemon's and its panes' goes through the airlock proxy of the daemon's own `agent-secrets` run, and works only while that run's grant lasts; past its end the airlock refuses each call, and the broker counts every refusal against the operator's session.
+The run reads the grant's end from the broker as soon as the daemon serves ([`lib/tmux-deployment.sh`](./lib/tmux-deployment.md#libtmux-deploymentsh)'s `airlock_grant_end`), and notes it.
+Its airlock guard then ends the daemon and its tmux server five minutes before that end, or at the first airlock refusal the daemon logs, whichever comes first, and the run's next wait ends the run, naming why.
+The leases the daemon takes from its token command end before the nested grant each names does ([`lib/github-apps.sh`](./lib/github-apps.md#libgithub-appssh)), so a run that ends well before its grant makes no refused call.
 
 ## Evidence and teardown
 

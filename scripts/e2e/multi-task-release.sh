@@ -97,6 +97,7 @@ listener_pid=
 daemon_keeper_pid=
 watcher_pid=
 relay_pid=
+guard_pid=
 port_daemon=
 port_listener=
 port_dispatch=
@@ -182,6 +183,7 @@ cleanup() {
   rm -rf "$work/model-gateway-key" "$work/app-key" || true
   stop_tree "$watcher_pid"
   stop_tree "$relay_pid"
+  stop_tree "$guard_pid"
   stop_pid "$daemon_pid"
   stop_pid "$dispatch_pid"
   stop_pid "$listener_pid"
@@ -351,6 +353,36 @@ github_relay() {
   done
 }
 
+# ---- the daemon's GitHub grant -------------------------------------------------------------------
+# On the proxy route the daemon and its panes reach GitHub through the grant of the daemon's
+# airlock run, which ends when the broker says (airlock_grant_end, lib/tmux-deployment.sh); past
+# it the airlock refuses each of their calls, and the broker counts every refusal against the
+# session. airlock_guard END ends the daemon and its tmux server five minutes before END, or at the
+# first airlock refusal the daemon logs, whichever comes first, and writes why to the file a
+# production guard aborts the run's next wait with (lib/rig.sh's until_true), so no process of the
+# run calls GitHub through a grant that has ended. It polls every 10 s in the background, with
+# errexit and the ERR trap off, as github_relay does.
+airlock_guard() {
+  local end=$1 why refusal
+  set +e
+  trap - ERR
+  while :; do
+    if (($(date +%s) >= end - 300)); then
+      why="the daemon's airlock grant ends at $(date -u -d "@$end" +%FT%TZ), so the run ended its daemon and panes five minutes before it"
+      break
+    fi
+    refusal=$(grep -m 1 -F 'placeholder after the swap' "$evidence/logs/daemon.log")
+    if [ -n "$refusal" ]; then
+      why="the airlock refused a GitHub call of the daemon's, so the run ended its daemon and panes: ${refusal:0:600}"
+      break
+    fi
+    sleep 10
+  done
+  printf '%s\n' "$why" >"$evidence/pane-endpoint-violation.txt"
+  stop_pid "$daemon_pid"
+  TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1
+}
+
 # ---- the scenario's issues -----------------------------------------------------------------------
 # write_instructions writes the deployment's instructions, which every pane reads: the facts of this
 # scratch deployment an agent needs to do its role's work on it, and no turn of anyone's scripted.
@@ -366,7 +398,9 @@ Work as your role says, with these facts of this deployment:
   An architect registers the gate on the issue's primary document unchanged, and writes no spec of its own.
 
 - Each issue's spec gives its plan as \`plan_task\` blocks in a fenced block.
-  Its architect writes those blocks into the issue's \`plan.md\` word for word, without the fence, with each \`<this issue's key>\` replaced by the issue's key, and registers that version.
+  A root's architect registers its own issue's plan.
+  A child's work starts the moment it leaves backlog, on the default steps unless it already holds a plan, so its parent's architect gives each child its plan while the child stands in backlog, and the child's own architect registers none.
+  The architect that registers an issue's plan writes those blocks into that issue's \`plan.md\` word for word, without the fence, with each \`<this issue's key>\` replaced by the issue's key, and registers that version.
   It adds, drops or changes no task, step or attribute.
   If Legion or Dispatch refuses the plan, the architect posts a comment on the issue that begins with the words \`Plan refused:\` followed by the refusal's reasons, changes nothing, and does nothing more on that issue.
 
@@ -376,7 +410,7 @@ Work as your role says, with these facts of this deployment:
 - The repository's required check \`gate\` passes on every pull request that adds no \`.fail-me\` file.
 
 - A parent's spec says which of its children its architect starts.
-  A child the spec says to leave alone is the person's to start: no agent starts, parks or closes it.
+  A child the spec says to leave alone is the person's to start: no agent starts, parks or closes it, and its parent's architect still gives it its plan.
 EOF
 }
 
@@ -429,8 +463,9 @@ A proof of a parent and its children: this issue's own work is one file, and its
 ## Requirements
 
 1. \`multi-task/<this issue's key>/own.txt\` holds the one line \`own <this issue's key>\`.
-2. Start child $1 when you begin: it does its own work under this issue.
-3. Leave child $2 as it stands: the person starts it. Do not start, park or close it.
+2. Give each child, $1 and $2, the plan its spec gives while it stands in backlog.
+3. Start child $1 when you begin: it does its own work under this issue.
+4. Leave child $2's status as it stands: the person starts it. Do not start, park or close it.
 
 ## Plan
 
@@ -607,10 +642,10 @@ scenario() {
   else
     outcome[$name]=fail
   fi
-  # A pane whose endpoints left the rig ends the run here, before any later write of the person's:
-  # the watcher has killed the tmux server, and nothing after it is evidence.
+  # A guard that ended the run's panes (the endpoint watcher, airlock_guard) ends the run here,
+  # before any later write of the person's: nothing after it is evidence.
   [ ! -s "$evidence/pane-endpoint-violation.txt" ] ||
-    fail "the watcher found a pane outside the rig: $(<"$evidence/pane-endpoint-violation.txt")"
+    fail "a guard ended the run: $(<"$evidence/pane-endpoint-violation.txt")"
 }
 
 # Each predicate a wait polls reads the daemon or Dispatch once and, when it does not hold, rests
@@ -1075,6 +1110,14 @@ watcher_pid=$!
 github_relay </dev/null &
 relay_pid=$!
 set +m
+if [ "$github_route" = proxy ]; then
+  grant_end=$(airlock_grant_end) || fail "$grant_end"
+  note "the daemon's airlock grant $(<"$work/airlock-grant") ends at $(date -u -d "@$grant_end" +%FT%TZ); the run ends its daemon and panes five minutes before it, or at the airlock's first refusal"
+  set -m
+  airlock_guard "$grant_end" </dev/null &
+  guard_pid=$!
+  set +m
+fi
 pass
 
 # The person files the parent with its two children in backlog, and M, then hands both roots to

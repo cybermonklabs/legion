@@ -325,10 +325,14 @@ start_dispatch() {
 # environment the daemon and every process it starts inherit, its token commands' nested runs and
 # its panes among them. agent-secrets execs its command in its own process, as env and the sh after
 # it do, so the pid start_kept records is the daemon's, and the kept socket's descriptor reaches
-# it. A placeholder stops working when its run ends, so the run is 6h long, and a proof must end
-# within it. The sh copies the run's bundle to airlock_bundle, the fixed path legion.yaml's pane_env
-# names, right before it execs the daemon, since the bundle's path is known only inside the run,
-# after legion.yaml is written. The listener and Dispatch run outside any such run.
+# it. A placeholder stops working when its run's grant ends, so the run is 6h long, and a proof must
+# end its daemon and panes before the grant does (airlock_grant_end says when). The sh copies the
+# run's bundle to airlock_bundle, the fixed path legion.yaml's pane_env names, right before it execs
+# the daemon, since the bundle's path is known only inside the run, after legion.yaml is written,
+# and writes the run's grant to $work/airlock-grant: agent-secrets names the directory of a run's
+# bundle for its grant (<grant id>.<hash>), the one place a run learns which grant it holds, which
+# can be an earlier run's of the same profile, target and lifetime, with that grant's end. The
+# listener and Dispatch run outside any such run.
 start_daemon() {
   # The broker's trade environment is the daemon's alone: env sets it right before legion start,
   # inside the proxy run below, so neither agent-secrets run sees the fake broker.
@@ -340,7 +344,8 @@ start_daemon() {
     daemon=(agent-secrets "$app_proxy_write_profile" --target "$repo" --ttl 6h
       --reason "${role_issue:+$role_issue: }$deployment_label runs its Legion daemon as the implement App on $repo through the airlock proxy" --
       sh -c '[ -n "${GIT_SSL_CAINFO-}" ] || { echo "the airlock run gave the daemon no GIT_SSL_CAINFO to copy to $1" >&2; exit 1; }
-cp -- "$GIT_SSL_CAINFO" "$1" && shift && exec "$@"' sh "$airlock_bundle" "${daemon[@]}")
+grant=${GIT_SSL_CAINFO%/*} && grant=${grant##*/} && printf "%s\n" "${grant%%.*}" >"$2" &&
+cp -- "$GIT_SSL_CAINFO" "$1" && shift 2 && exec "$@"' sh "$airlock_bundle" "$work/airlock-grant" "${daemon[@]}")
   fi
   # HOME, OMP_PROFILE, PATH and the caller's settings are the daemon's alone, set by its env, not
   # the held-port helper's that runs it. PATH is the launcher directory, then the real binaries,
@@ -353,6 +358,19 @@ cp -- "$GIT_SSL_CAINFO" "$1" && shift && exec "$@"' sh "$airlock_bundle" "${daem
     "${daemon[@]}"
   await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
     curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
+}
+
+# airlock_grant_end prints, as seconds since the epoch, when the grant of the daemon's proxy run
+# (start_daemon) ends, from this session's live grants as the broker lists them, or prints why it
+# cannot and fails.
+airlock_grant_end() {
+  local grant ends
+  grant=$(<"$work/airlock-grant") || { echo "the daemon's airlock run wrote no grant to $work/airlock-grant"; return 1; }
+  [[ $grant =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] ||
+    { echo "the daemon's airlock run's bundle directory names no grant id ($grant)"; return 1; }
+  ends=$(agent-secrets self --json | jq -er --arg grant "$grant" '.grants[] | select(.grant_id == $grant) | .expires_at') ||
+    { echo "the daemon's airlock grant $grant is not among this session's live grants (agent-secrets self)"; return 1; }
+  date -d "$ends" +%s || { echo "the daemon's airlock grant $grant ends at $ends, which date cannot read"; return 1; }
 }
 
 # ---- the runtime seam: a pane's session file and its issue's workspace live on this host --------
