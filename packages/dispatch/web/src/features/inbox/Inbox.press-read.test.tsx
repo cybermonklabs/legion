@@ -239,7 +239,9 @@ function press(row: HTMLElement, trusted = true) {
 }
 
 function threadRead(row: Pick<ReadCase, "answer" | "path" | "words">, refusals = 0) {
-  const response = Promise.withResolvers<Response>();
+  // A body is read once, so a read sent again after a cancel is answered with a Response of its
+  // own.
+  const response = Promise.withResolvers<() => Response>();
   const sent: { beforeCommit: boolean; headers: Headers }[] = [];
   const transport = createApiClient(async (url, init) => {
     if (!String(url).includes(row.path)) {
@@ -252,7 +254,7 @@ function threadRead(row: Pick<ReadCase, "answer" | "path" | "words">, refusals =
     if (sent.length <= refusals) {
       return Response.json({ code: "INTERNAL", error: "Refused." }, { status: 500 });
     }
-    return response.promise;
+    return (await response.promise)();
   });
   const reads = {
     getAsk: spyOn(api, "getAsk").mockImplementation((...args) => transport.getAsk(...args)),
@@ -272,7 +274,7 @@ function threadRead(row: Pick<ReadCase, "answer" | "path" | "words">, refusals =
     sent,
     answer: async (drawn = () => screen.findByText(row.words)) => {
       await act(async () =>
-        response.resolve(
+        response.resolve(() =>
           Response.json(row.answer, {
             headers: { [DISPATCH_TIMING_ID_HEADER]: "9d33c3e5-8b1e-470f-8043-1fa5f1babc57" },
           })
@@ -282,7 +284,7 @@ function threadRead(row: Pick<ReadCase, "answer" | "path" | "words">, refusals =
     },
     refuse: async () => {
       await act(async () =>
-        response.resolve(
+        response.resolve(() =>
           Response.json({ code: "THREAD_FORBIDDEN", error: "Access refused" }, { status: 403 })
         )
       );
@@ -314,7 +316,8 @@ for (const width of [1440, 1024, 390]) {
         press(shortRow(id));
         const timing = visit.lastPress();
         expect(read.sent.map((request) => request.beforeCommit)).toEqual([true]);
-        expect(read.reads[row.method]).toHaveBeenCalledWith(...row.args, timing);
+        const signal = row.method === "getComment" ? [expect.any(AbortSignal)] : [];
+        expect(read.reads[row.method]).toHaveBeenCalledWith(...row.args, timing, ...signal);
         expect(read.sent[0]?.headers.get(DISPATCH_TIMING_HEADER)).toBe("1");
         expect(timing?.requestStartedAt).toBeDefined();
         await waitFor(() => expect(selectedIds()).toEqual([id]));
@@ -668,8 +671,8 @@ test("a press read keeps unspecified retries and the client's query-specific def
       await read.answer();
       const timing = lastPress();
       expect(read.reads.getComment.mock.calls).toEqual([
-        [root, timing],
-        [root, timing],
+        [root, timing, expect.any(AbortSignal)],
+        [root, timing, expect.any(AbortSignal)],
       ]);
       expect(read.sent.map((request) => request.headers.get(DISPATCH_TIMING_HEADER))).toEqual([
         "1",
@@ -709,37 +712,69 @@ test("a refused pressed thread ends its open when its read is given up", async (
   }
 });
 
-test("repeated presses and a return to a still-out read keep only the original request timed", async () => {
+// A second press on the row being read starts no second open. Leaving the row cancels its read
+// (the comment read takes its query's AbortSignal), so a press that returns to it while that read
+// was out sends the read again at the press, before the selection commits, timed for the return,
+// and that open ends at the paint of the result its own read brought.
+//
+// Control: startOpen sending no press read (startInboxRowRead skipped for a timed press) leaves
+// the pane's own read to go after the commit, and the row fails on the reads' beforeCommit.
+test("repeated presses keep one open, and a return after the read was cancelled reads again and ends at its paint", async () => {
   restores.push(movableReadingPaneWidth(1440).restore);
   serve(cases[0].row);
-  const { begin, lastPress } = timedVisit();
+  const visit = timedVisit();
   const drawing = spyOn(timings, "drawInboxOpenResult");
   restores.push(() => drawing.mockRestore());
   const read = threadRead(cases[0]);
-  const { unmount, queryClient } = renderInbox("/?item=reply:not-opened");
+  const { unmount, queryClient } = renderInbox("/?item=reply:not-opened", { main: true });
   try {
     await waitFor(() => expect(rowIds()).toContain(`reply:${root}`));
     press(shortRow(`reply:${root}`));
-    const original = lastPress();
+    const original = visit.lastPress();
     press(shortRow(`reply:${root}`));
-    expect(begin).toHaveBeenCalledTimes(1);
+    expect(visit.begin).toHaveBeenCalledTimes(1);
     press(shortRow("reply:also-not-opened"));
     press(shortRow(`reply:${root}`));
-    const returned = lastPress();
+    const returned = visit.lastPress();
     expect(returned).not.toBe(original);
     await read.answer();
-    expect(read.sent).toHaveLength(1);
-    expect(read.reads.getComment.mock.calls.filter(([id]) => id === root)).toEqual([
-      [root, original],
+    const rootReads = read.reads.getComment.mock.calls.filter(([id]) => id === root);
+    expect(rootReads).toEqual([
+      [root, original, expect.any(AbortSignal)],
+      [root, returned, expect.any(AbortSignal)],
     ]);
-    expect(returned?.attempted).toBe(false);
-    expect(returned?.requestStartedAt).toBeUndefined();
+    expect(rootReads.map(([, , signal]) => signal?.aborted)).toEqual([true, false]);
+    expect(read.sent.map((request) => request.beforeCommit)).toEqual([true, true]);
+    expect(returned?.attempted).toBe(true);
+    expect(returned?.requestStartedAt).toBeDefined();
     expect(drawing).toHaveBeenCalledWith(
       returned,
       expect.any(String),
       expect.any(Function),
-      false,
+      true,
       expect.stringMatching(new RegExp(`^inbox-open:[^:]+:${root}:$`))
+    );
+    const targets = [
+      ...document.querySelectorAll<HTMLElement>(
+        `[elementtiming^="inbox-open:"][elementtiming*=":${root}:"]`
+      ),
+    ];
+    expect(targets.length).toBeGreaterThan(0);
+    screen.getByTestId("inbox-pane-scroller").getBoundingClientRect = () =>
+      new DOMRect(0, 0, 400, 600);
+    for (const target of targets) {
+      target.getBoundingClientRect = () => new DOMRect(0, 0, 200, 20);
+      const body = target.closest<HTMLElement>("[data-inbox-open-body]");
+      if (body !== null) body.getBoundingClientRect = () => new DOMRect(0, 0, 200, 20);
+    }
+    visit.paint(targets.map((target) => elementPaint(target, performance.now())));
+    expect(visit.mark).toHaveBeenCalledTimes(1);
+    expect(visit.mark).toHaveBeenCalledWith(
+      "dispatch.inbox.open",
+      expect.objectContaining({
+        render_source: "element",
+        request_start_ms: (returned?.requestStartedAt ?? 0) - (returned?.started ?? 0),
+      })
     );
   } finally {
     unmount();
@@ -1253,7 +1288,8 @@ for (const gathered of gatheredCases) {
       const timing = visit.lastPress();
       if (timing?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
       expect(read.sent.map((request) => request.beforeCommit)).toEqual([true]);
-      expect(read.reads[gathered.method]).toHaveBeenCalledWith(...gathered.args, timing);
+      const signal = gathered.method === "getComment" ? [expect.any(AbortSignal)] : [];
+      expect(read.reads[gathered.method]).toHaveBeenCalledWith(...gathered.args, timing, ...signal);
       expect(read.sent[0]?.headers.get(DISPATCH_TIMING_HEADER)).toBe("1");
       expect(timing?.requestOut).toBe(gathered.route);
       await read.answer(gathered.drawn);

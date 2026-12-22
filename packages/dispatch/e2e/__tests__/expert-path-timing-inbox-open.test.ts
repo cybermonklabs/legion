@@ -961,7 +961,7 @@ test("the record check refuses an event whose Element Timing support contradicts
     );
 });
 
-test("format 6 gives the lower-bound count and the reader-scroll, reader-resize and ambiguous-scroll shares a line of their own, and no row of formats 3 to 5 changes", () => {
+test("format 7 gives the lower-bound count and the reader-scroll, reader-resize and ambiguous-scroll shares a line of their own, and no row of formats 3 to 6 changes", () => {
   const records = [
     ...[1, 2, 3].map((i) => [`held-${i}`, { ...missedPaint, ...heldPastTarget }] as const),
     ...[1, 2].map(
@@ -979,7 +979,7 @@ test("format 6 gives the lower-bound count and the reader-scroll, reader-resize 
   const plain = makeReport(input([...fast(), ...records.map(([id]) => frameEstimate(id))]));
   expect(summary.rows).toEqual(plain.rows);
   const markdown = renderReport(summary, [], []);
-  expect(markdown).toContain("Timing report format: 6.");
+  expect(markdown).toContain("Timing report format: 7.");
   for (const cohort of ["configured", "all"])
     expect(markdown).toContain(
       `Inbox open ${cohort} lower bounds and view changes: 3 missing observations over 200 ms by their lower bound, counted above the target in the p90 verdict only; 2 of 27 eligible opens scrolled by the reader before completion, 1 of 27 resized by the reader before completion and 1 of 27 scrolled in a way the page could not tell from its own, each with unknown time.`
@@ -1092,7 +1092,7 @@ test("a read without the repair manifest gives the same rows whatever an open's 
   expect(recorded.inboxOpen).toBeUndefined();
   expect(recorded.rows).toEqual(read(() => undefined).rows);
   const markdown = renderReport(recorded, [], []);
-  expect(markdown).toContain("Timing report format: 5.");
+  expect(markdown).toContain("Timing report format: 6.");
   expect(markdown).not.toContain("view changes");
   checkRecord(markdown);
 });
@@ -1393,7 +1393,7 @@ test("scoped comment and issue-message GETs join their exact press without chang
   for (const route of routes)
     expect(figures(summary.rows, "inbox-open", "configured", `Server GET ${route}`).count).toBe(20);
   const markdown = renderReport(summary, [], []);
-  expect(markdown).toContain("Timing report format: 6.");
+  expect(markdown).toContain("Timing report format: 7.");
   checkRecord(markdown);
 });
 

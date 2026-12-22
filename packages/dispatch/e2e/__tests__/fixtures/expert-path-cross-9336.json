@@ -1349,6 +1349,102 @@
   },
   {
     "step": "inbox-open",
+    "part": "Server GET /api/v1/comments/{id}",
+    "cohort": "configured",
+    "window": {
+      "from": 1767312000000,
+      "to": 1767398400000
+    },
+    "build": "/assets/index-Example.js, /assets/index-Second.js",
+    "source": "Request log: no unique exact request join with a named RUM action",
+    "count": 0
+  },
+  {
+    "step": "inbox-open",
+    "part": "Server GET /api/v1/comments/{id}",
+    "cohort": "configured",
+    "window": {
+      "from": 1767312000000,
+      "to": 1767398400000
+    },
+    "build": "Server aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, asset /assets/index-Example.js",
+    "source": "The row above, for the events and lines of this build alone",
+    "count": 0
+  },
+  {
+    "step": "inbox-open",
+    "part": "Server GET /api/v1/comments/{id}",
+    "cohort": "configured",
+    "window": {
+      "from": 1767312000000,
+      "to": 1767398400000
+    },
+    "build": "Server bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, asset /assets/index-Second.js",
+    "source": "The row above, for the events and lines of this build alone",
+    "count": 0
+  },
+  {
+    "step": "inbox-open",
+    "part": "Server GET /api/v1/comments/{id}",
+    "cohort": "configured",
+    "window": {
+      "from": 1767312000000,
+      "to": 1767398400000
+    },
+    "build": "Unattributed server build",
+    "source": "The row above, for the events and lines whose build cannot be read",
+    "count": 0
+  },
+  {
+    "step": "inbox-open",
+    "part": "Server GET /api/v1/comments/{id}",
+    "cohort": "all",
+    "window": {
+      "from": 1767312000000,
+      "to": 1767398400000
+    },
+    "build": "/assets/index-Example.js, /assets/index-Second.js",
+    "source": "Request log: no unique exact request join with a named RUM action",
+    "count": 0
+  },
+  {
+    "step": "inbox-open",
+    "part": "Server GET /api/v1/comments/{id}",
+    "cohort": "all",
+    "window": {
+      "from": 1767312000000,
+      "to": 1767398400000
+    },
+    "build": "Server aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, asset /assets/index-Example.js",
+    "source": "The row above, for the events and lines of this build alone",
+    "count": 0
+  },
+  {
+    "step": "inbox-open",
+    "part": "Server GET /api/v1/comments/{id}",
+    "cohort": "all",
+    "window": {
+      "from": 1767312000000,
+      "to": 1767398400000
+    },
+    "build": "Server bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, asset /assets/index-Second.js",
+    "source": "The row above, for the events and lines of this build alone",
+    "count": 0
+  },
+  {
+    "step": "inbox-open",
+    "part": "Server GET /api/v1/comments/{id}",
+    "cohort": "all",
+    "window": {
+      "from": 1767312000000,
+      "to": 1767398400000
+    },
+    "build": "Unattributed server build",
+    "source": "The row above, for the events and lines whose build cannot be read",
+    "count": 0
+  },
+  {
+    "step": "inbox-open",
     "part": "Server GET /api/v1/issues/{key}/comments",
     "cohort": "configured",
     "window": {

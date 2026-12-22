@@ -425,6 +425,30 @@
   },
   {
     "step": "inbox-open",
+    "part": "Server GET /api/v1/comments/{id}",
+    "cohort": "configured",
+    "window": {
+      "from": 1767312000000,
+      "to": 1767398400000
+    },
+    "build": "/assets/index-Example.js",
+    "source": "Request log: no unique exact request join with a named RUM action",
+    "count": 0
+  },
+  {
+    "step": "inbox-open",
+    "part": "Server GET /api/v1/comments/{id}",
+    "cohort": "all",
+    "window": {
+      "from": 1767312000000,
+      "to": 1767398400000
+    },
+    "build": "/assets/index-Example.js",
+    "source": "Request log: no unique exact request join with a named RUM action",
+    "count": 0
+  },
+  {
+    "step": "inbox-open",
     "part": "Server GET /api/v1/issues/{key}/comments",
     "cohort": "configured",
     "window": {
