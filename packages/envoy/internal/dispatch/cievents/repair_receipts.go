@@ -72,11 +72,13 @@ type receiptDebt struct {
 	delivery string
 }
 
-// A gap for a receipt without a name cannot say which required check it may change.
+// A gap for a receipt without a name cannot say which required check it may change. A context whose
+// every uncovered receipt is a commit status's holds only that status (Gap.FromStatus), which the
+// check selection leaves out (Head.Checks).
 func (h *Head) readReceiptGaps(ctx context.Context, q store.Queryer, repo, sha string) error {
-	gaps, err := collect(ctx, q, `select distinct context from ci_receipt_uncovered
-		where repo = lower($1) and head_sha = $2 order by context`,
-		func(g *Gap) []any { return []any{&g.Name} }, repo, sha)
+	gaps, err := collect(ctx, q, `select context, bool_and(kind = $3) from ci_receipt_uncovered
+		where repo = lower($1) and head_sha = $2 group by context order by context`,
+		func(g *Gap) []any { return []any{&g.Name, &g.FromStatus} }, repo, sha, contracts.GithubStatusKind)
 	if err != nil {
 		return err
 	}
