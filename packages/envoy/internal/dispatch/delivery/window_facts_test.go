@@ -128,11 +128,11 @@ func TestReadWindowStopsTheChainAtTheDefaultBranch(t *testing.T) {
 // A pull request whose last read of its stack failed (mergewindow.UnreadStack on its facts) may
 // land on the default branch whatever trunk the stack stored at its head and base names, since
 // the evaluator takes its trunk as not read (stackReadNow); so the window answers it as one with a
-// stack not known. #1 to #4 target release, and the stack each event read at its head and base
-// names release; the last stack reads of #1 and #2 failed. ReadWindow answers approved #1, and the
-// read of a repository whose merge bot is on also answers unapproved #2; neither answers #3,
-// approved, or #4. Fails where a stored stack counts as read after a failed read: #1 or #2 is left
-// out, and holds nothing on main.
+// stack not known. #1 to #4 target release, and each event's stack read at its head and base found
+// no stack, so its trunk is its base, release; the last stack reads of #1 and #2 failed. ReadWindow
+// answers approved #1, and the read of a repository whose merge bot is on also answers unapproved
+// #2; neither answers #3, approved, or #4. Fails where a stored stack counts as read after a failed
+// read: #1 or #2 is left out, and holds nothing on main.
 func TestReadWindowAnswersAPullRequestWhoseStackReadFailed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

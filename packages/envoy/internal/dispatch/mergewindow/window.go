@@ -571,7 +571,7 @@ func (w *window) inFlight(i int) bool {
 // passed, whatever its state, its reviews or its approval check say. A pull request that lands on
 // a known trunk other than the default branch (mayLandOnDefault) holds nothing, whatever of it is
 // unread, since were it ready it could hold no pull request there (holder), unless its queue place
-// is unread, which still asks about it by rank.
+// is unread.
 func (w *window) unread(i int) bool {
 	p := w.prs[i]
 	switch {
@@ -867,16 +867,17 @@ func (f *facts) merge(g facts) {
 // the default branch holds only by its unread queue place (unread), so a dependent names its queue.
 func (w *window) unreadFact(q int) (string, string) {
 	p := w.prs[q]
-	switch {
-	case !w.mayLandOnDefault(q):
-	case w.priority[q] == rankCarryUnread:
-		return w.carryFact(q), ""
-	case w.unread(q) && w.readiness[q].Unread != "":
-		return w.readiness[q].Unread, w.readiness[q].Cause
-	case w.botUnread(q) != "":
-		return w.botUnread(q), ""
-	case w.unread(q) || !QueuePlaceUnread(p):
-		return fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]
+	if w.mayLandOnDefault(q) {
+		switch {
+		case w.priority[q] == rankCarryUnread:
+			return w.carryFact(q), ""
+		case w.unread(q) && w.readiness[q].Unread != "":
+			return w.readiness[q].Unread, w.readiness[q].Cause
+		case w.botUnread(q) != "":
+			return w.botUnread(q), ""
+		case w.unread(q) || !QueuePlaceUnread(p):
+			return fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]
+		}
 	}
 	return fmt.Sprintf("the queue of #%d", p.Number), p.UnreadCauses[UnreadQueue]
 }

@@ -238,11 +238,12 @@ type windowPassCost struct {
 	// They count attribution lookups that returned without error, not all HTTP requests or retries.
 	headsWritten, headsRepaired, linkedHeadsRead int
 	// filesRead is the pull requests whose changed files a file read recorded whole
-	// (readHeadsFiles), filesCapped those it recorded unread because GitHub lists its most files or
-	// a page passes the bound, so their code owners stay unread, filesFailed those whose read failed
-	// on its own, its bound among the reasons, and filesLeft those chosen and not read once a rate
-	// limit or the end of the reads stopped them, the one they cut and those of a repository they
-	// never reached among them. None of them is the `unread` of a pull request's facts.
+	// (readHeadsFiles), filesCapped those it recorded unread because GitHub counts more files than
+	// the 3,000 it lists or a page passes the bound, so their code owners stay unread, filesFailed
+	// those whose read failed on its own, its bound among the reasons, and filesLeft those chosen and
+	// not read once a rate limit or the end of the reads stopped them, the one they cut and those of
+	// a repository they never reached among them. None of them is the `unread` of a pull request's
+	// facts.
 	filesRead, filesCapped, filesFailed, filesLeft int
 	// filesChoosing is the time a complete pass took to choose the pull requests whose files it
 	// reads (readPassFiles), on the reconcile's clock. filesLongest is the longest a file read that

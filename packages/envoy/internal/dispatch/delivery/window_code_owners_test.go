@@ -719,14 +719,14 @@ func TestAPassListsThirtyPagesOfFilesOnceForEachHead(t *testing.T) {
 
 // GitHub lists 3,000 entries of a pull request's files at most (PullRequestFilesMost), so a list
 // of 3,000 is whole only where GitHub's count of its changed files (changed_files) is the number
-// of distinct files it names. #7 lists 3,000 entries over 30 pages. With no count, or a smaller
-// one, the read is no answer: no list is stored at #7's head, its failure is, and a pass at the
-// same head once GitHub counts 3,000 lists all 30 pages again and stores the 3,000 paths whole.
-// With a larger count, or one file listed twice, the list is stored unread at #7's head, no
-// failure is stored, and a second pass at that head lists none of its pages. Fails where the
-// count is not compared at the cap, where a list with no count or a smaller one is stored, and
-// where it is compared with the entries rather than the files they name, where a list that names
-// a file twice is stored whole.
+// of distinct files it names. #7 lists 3,000 entries over 30 pages. With no count, a smaller one,
+// or a list that names a file twice, the read is no answer: no list is stored at #7's head, its
+// failure is, and a pass at the same head once GitHub counts 3,000 and lists each file once lists
+// all 30 pages again and stores the 3,000 paths whole. With a count above 3,000 the list is stored
+// unread at #7's head, no failure is stored, and a second pass at that head lists none of its
+// pages. Fails where the count is not compared at the cap, where a list with no count or a smaller
+// one is stored, where it is compared with the entries rather than the files they name, where a
+// list that names a file twice is stored whole, and where such a list is stored unread.
 func TestAListOfThreeThousandFilesIsWholeOnlyWhereGitHubCountsAsMany(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -738,8 +738,7 @@ func TestAListOfThreeThousandFilesIsWholeOnlyWhereGitHubCountsAsMany(t *testing.
 		{"no count", manyFiles(PullRequestFilesMost), 0, ""},
 		{"a smaller count", manyFiles(PullRequestFilesMost), PullRequestFilesMost - 1, ""},
 		{"a larger count", manyFiles(PullRequestFilesMost), PullRequestFilesMost + 1, "GitHub lists 3000 of its 3001 files, the most it lists"},
-		{"one file listed twice", append(manyFiles(PullRequestFilesMost-1), file("generated/0000.txt", "")), PullRequestFilesMost,
-			"GitHub lists 2999 of its 3000 files, the most it lists"},
+		{"one file listed twice", append(manyFiles(PullRequestFilesMost-1), file("generated/0000.txt", "")), PullRequestFilesMost, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -770,6 +769,7 @@ func TestAListOfThreeThousandFilesIsWholeOnlyWhereGitHubCountsAsMany(t *testing.
 				}
 				g.mu.Lock()
 				g.changed[7] = PullRequestFilesMost
+				g.paged[7] = manyFiles(PullRequestFilesMost)
 				g.mu.Unlock()
 				codeOwnersPass(t, r)
 				if lists, paths, unread, _ := stored(); lists != 1 || paths != PullRequestFilesMost || unread != "" || pages() != 60 {
