@@ -88,7 +88,7 @@ The driver applies both `access-bypass` patches in the same run because the daem
 | Control | Mutation | Assertion text that must appear |
 | --- | --- | --- |
 | `issue-wide` | Give the claiming tree management of the whole source when the claim settles. | `subset scope: the source manager or its other worker lost control` |
-| `both-schedulers` | Let the source scheduler start a task while another tree's claim is pending. | `subset single execution: b ran on more than one agent or twice` |
+| `both-schedulers` | Let the source scheduler join the branch and deliver its first step while another tree's claim is pending. | `subset single execution: b ran on more than one agent or twice` |
 | `stale-completion` | Treat a previous step's worker as the current executor when it reports completion. | `subset completion: a completion without the current task claim was accepted` |
 | `parent-approval` | Use the claiming tree's approval to start the claimed work. | `subset approval: a pending-approval source task started on the parent's approval` |
 | `access-bypass` | Allow a subset claim across independent compositions. | `subset access: an unauthorized contributor started the task` |

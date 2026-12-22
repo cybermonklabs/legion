@@ -1,8 +1,15 @@
 diff --git a/packages/daemon/internal/workflow/task_claim.go b/packages/daemon/internal/workflow/task_claim.go
-index f96c550a0cdd..7acb8e6f24da 100644
 --- a/packages/daemon/internal/workflow/task_claim.go
 +++ b/packages/daemon/internal/workflow/task_claim.go
-@@ -346,12 +346,7 @@ func (e *Engine) SettleTaskClaim(ctx context.Context, tx pgx.Tx, c record.TaskCl
+@@ -10,7 +10,6 @@ import (
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	core "github.com/sjawhar/legion/daemon/internal/core/workflow"
+ 	"github.com/sjawhar/legion/daemon/internal/intake"
+-	"github.com/sjawhar/legion/daemon/internal/phase"
+ 	"github.com/sjawhar/legion/daemon/internal/plan"
+ 	"github.com/sjawhar/legion/daemon/internal/record"
+ 	"github.com/sjawhar/legion/daemon/internal/supervise"
+@@ -346,12 +345,7 @@ func (e *Engine) SettleTaskClaim(ctx context.Context, tx pgx.Tx, c record.TaskCl
  	if stored == nil || record.Stopped(*source) {
  		return nil
  	}

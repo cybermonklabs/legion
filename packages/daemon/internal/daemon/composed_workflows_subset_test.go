@@ -253,6 +253,9 @@ func (r *composedSubsetRig) readySubset(destination string) map[string]any {
 	continuing := r.workerFor(source, "a", 2)
 	r.takeStep(continuing, "a", 2)
 	continuedRun := r.attempt(source, "a", 2)
+	// Keep a's step open, but free the shared working copy for either scheduler to deliver b.
+	continuing.shim.send(shimwire.AgentEnd{})
+	continuing.shim.send(shimwire.PromptResult{ID: continuing.prompt.ID, AgentInvoked: true, Status: "completed"})
 	rejectPrematureStart := func() {
 		t.Helper()
 		if r.runs(source, "b", 1) == 0 {
@@ -264,13 +267,19 @@ func (r *composedSubsetRig) readySubset(destination string) map[string]any {
 		r.takeStep(worker, "b", 1)
 		t.Fatalf("subset single execution: b ran on more than one agent or twice: the source agent %s took b before settlement", worker.launch.Claim)
 	}
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the shared source agent to become free while the receipt is held", func() bool {
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "both workers to end their turns while the receipt is held", func() bool {
 		rejectPrematureStart()
-		return r.d.claim(worker.launch.Claim).State == string(supervise.StateIdle)
+		return r.d.claim(worker.launch.Claim).State == string(supervise.StateIdle) &&
+			r.d.claim(continuing.launch.Claim).State == string(supervise.StateIdle)
 	})
 	// A newly selected plan asks the source scheduler to reconsider all ready tasks.
 	r.editSourcePlan(source, artifact, "Deliver the c task.", "Integrate the two source tasks.", 2)
 	r.selectSourceVersion(source, artifact, 2)
+	// The scheduler can owe an asynchronous branch join before it records or delivers a start.
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the competing start's branch join to settle", func() bool {
+		row, _ := r.selectedTask(source, "b", gen)
+		return row.StepWait != record.StepWaitJoin
+	})
 	rejectPrematureStart()
 	r.receipts.release(source)
 	select {
@@ -287,7 +296,7 @@ func (r *composedSubsetRig) readySubset(destination string) map[string]any {
 	}
 	r.restarted.Store(true)
 	r.restart()
-	r.connectWorker(continuing, true)
+	r.connectWorker(continuing, false)
 	r.awaitClaim(operation)
 	r.waitOutboxGone(receiptRow)
 	r.expectReservation(original, destination, operation)
@@ -298,11 +307,6 @@ func (r *composedSubsetRig) readySubset(destination string) map[string]any {
 	if got := r.attempt(source, "a", 2); got != continuedRun {
 		t.Fatalf("subset scope: the source manager or its other worker lost control: a's run changed from %+v to %+v", continuedRun, got)
 	}
-	// A claim adopts the source's shared working copy only between other claims' turns, so a's
-	// worker ends its turn and keeps its open step.
-	continuing.shim.send(shimwire.AgentEnd{})
-	continuing.shim.send(shimwire.PromptResult{ID: continuing.prompt.ID, AgentInvoked: true, Status: "completed"})
-
 	bWorker := r.workerFor(source, "b", 1)
 	b := r.takeStep(bWorker, "b", 1)
 	if bWorker.launch.Claim == worker.launch.Claim || bWorker.session == worker.session || r.runs(source, "b", 1) != 1 {
