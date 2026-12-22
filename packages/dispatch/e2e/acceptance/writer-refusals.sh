@@ -170,10 +170,10 @@
 #                                                       (writer-refusals-broker.ts)
 #                 subscription-other                    ses-other cannot remove ses-watcher from an
 #                                                       issue (403, person); alice's cookie can.
-#                                                       On v1 and v2: a visible document needs
+#                                                       On v1 and v2, a visible document needs
 #                                                       person scope. A private project's issue
-#                                                       admits her scoped token; its document
-#                                                       answers 404 to the token and 204 to her cookie.
+#                                                       and document answer 404 to a token that
+#                                                       lists no project; alice's cookie gets 204.
 #                 project-scope                         a message post on another project's issue (a
 #                                                       private one) on a token named to one project:
 #                                                       403 PROJECT_SCOPE; on its own project's issue
@@ -2678,10 +2678,9 @@ kept_claim_force() {
   row_pass "$row"
 }
 
-# INFRA-6654 keeps the person scope for removing another session's subscription. On both versions,
-# a visible document refuses a token without that scope and admits one with it. The visibility rule
-# in #9769 still hides a private document from a personal token, even the owner's. Her browser
-# sign-in can remove the subscription. The private project's issue still admits her scoped token.
+# Removing another session's subscription needs person scope and access to the issue or document.
+# On both API versions, a token that lists no project cannot remove a subscriber from a private
+# project, even when the token belongs to its owner. The owner's browser sign-in can remove it.
 kept_subscription_other() {
   local row="subscription-other" hidden version target path topic_base topic before
   local visible_document visible_base private_issue issue_base private_document private_base
@@ -2713,7 +2712,7 @@ kept_subscription_other() {
   private_base="$reads_base"
   make_private "$hidden"
   for version in v1 v2; do
-    for target in visible-document private-issue private-document; do
+    for target in visible-document private-document private-issue; do
       case "$target" in
         visible-document) path="$visible_document"; topic_base="$visible_base" ;;
         private-issue) path="$private_issue"; topic_base="$issue_base" ;;
@@ -2733,18 +2732,20 @@ kept_subscription_other() {
           request bearer:kept-person DELETE "$path"
           kept_refused "$row" 404 ARTIFACT_NOT_FOUND || return 0
           ;;
+        private-issue)
+          request bearer:kept-person DELETE "$path"
+          kept_refused "$row" 404 ISSUE_NOT_FOUND || return 0
+          ;;
       esac
-      if [[ "$target" != "private-issue" ]]; then
-        read_unsubscribe_calls
-        if ! jq -e --argjson n "$before" 'length == $n' "$work/envoy" >/dev/null; then
-          row_fail "$row" "$status" "ASSERT_KEPT" "DELETE ${path}: the refused request reached the fake Envoy's unsubscribe endpoint"
-          return 0
-        fi
+      read_unsubscribe_calls
+      if ! jq -e --argjson n "$before" 'length == $n' "$work/envoy" >/dev/null; then
+        row_fail "$row" "$status" "ASSERT_KEPT" "DELETE ${path}: the refused request reached the fake Envoy's unsubscribe endpoint"
+        return 0
       fi
-      if [[ "$target" == "private-document" ]]; then
-        person_send DELETE "$path"
-      else
+      if [[ "$target" == "visible-document" ]]; then
         request bearer:kept-person DELETE "$path"
+      else
+        person_send DELETE "$path"
       fi
       kept_admitted "$row" 204 || return 0
       read_unsubscribe_calls
