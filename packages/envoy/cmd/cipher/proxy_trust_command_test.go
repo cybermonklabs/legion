@@ -33,8 +33,9 @@ func grantDirOf(t *testing.T, root, grant, path string) string {
 // trust setting, of HOME or of SSL_CERT_DIR is one the command's clients read. The decision reads
 // that environment: such a value that takes a root away gets the bundle, where the inherited
 // environment alone would have skipped it.
+//
+//nolint:paralleltest // swaps systemTrustFiles (useSystemTrustFiles)
 func TestPrepareProxyTrustForCommandDecidesOnTheReleasedValues(t *testing.T) {
-	// Not parallel: swaps systemTrustFiles (useSystemTrustFiles)
 	root, other := proxyTestRoot(t, "test proxy root"), proxyTestRoot(t, "test private authority")
 	system := writeLoginFile(t, "ca-certificates.crt", root)
 	useSystemTrustFiles(t, system)
