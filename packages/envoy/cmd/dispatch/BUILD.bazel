@@ -81,6 +81,14 @@ MEASUREMENTS = [
     "TestTheRepackCheckRepacksACopyAndPrintsNoText",
 ]
 
+# The version pass's two-build tests (twobuild_versions_test.go): dispatch_twobuild_previous_test and
+# dispatch_twobuild_same_test skip them, and the two dispatch_twobuild_version_pass targets run them.
+# keep
+VERSION_PASS_TWO_BUILDS = [
+    "TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites",
+    "TestARollbackBuildReadsEveryDeltaRowThisBuildWrote",
+]
+
 # The event store's tests in this package (event_store_boot_test.go, event_store_repositories_test.go):
 # Dispatch, or its Postgres, on the store's ClickHouse, NATS server and reader, each in a container
 # of the test's own. They need Docker, so event_store_containers_test runs them.
@@ -1027,7 +1035,7 @@ dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
     args = [
         "-test.skip",
-        "^(TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites|TestARollbackBuildReadsEveryDeltaRowThisBuildWrote)$",
+        anchored(VERSION_PASS_TWO_BUILDS),
     ],
     builds = {
         "DISPATCH_FIRST_ROLLOUT_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release",
@@ -1150,7 +1158,7 @@ dispatch_build_test(
     name = "dispatch_twobuild_same_test",
     args = [
         "-test.skip",
-        "^(TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites|TestARollbackBuildReadsEveryDeltaRowThisBuildWrote)$",
+        anchored(VERSION_PASS_TWO_BUILDS),
     ],
     builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},
     data = _CURRENT_DATA,
@@ -1183,7 +1191,7 @@ dispatch_build_test(
     name = "dispatch_twobuild_version_pass_previous_test",
     args = [
         "-test.run",
-        "^(TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites|TestARollbackBuildReadsEveryDeltaRowThisBuildWrote)$",
+        anchored(VERSION_PASS_TWO_BUILDS),
     ],
     builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
     data = _CURRENT_DATA,
@@ -1207,7 +1215,7 @@ dispatch_build_test(
     name = "dispatch_twobuild_version_pass_same_test",
     args = [
         "-test.run",
-        "^(TestTheReadingBuildReadsEveryDeltaRowThisBuildWrites|TestARollbackBuildReadsEveryDeltaRowThisBuildWrote)$",
+        anchored(VERSION_PASS_TWO_BUILDS),
     ],
     builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},
     data = _CURRENT_DATA,
