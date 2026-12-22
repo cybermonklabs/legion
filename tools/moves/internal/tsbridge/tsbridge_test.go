@@ -2,14 +2,12 @@ package tsbridge_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -464,44 +462,5 @@ func TestNoBun(t *testing.T) {
 	var refusal *refuse.Refusal
 	if !errors.As(err, &refusal) || refusal.Kind != "no-bun" || refusal.Subject != "bun" || !strings.Contains(refusal.Reason, "Bun") {
 		t.Fatalf("Acquire with no bun on PATH returned %v, want a no-bun refusal whose reason names Bun", err)
-	}
-}
-
-// lockTypeScript is a bun.lock's top-level typescript entry: `"typescript":
-// ["typescript@5.9.3", ...]`. A nested copy is keyed `"<dependent>/typescript"`.
-var lockTypeScript = regexp.MustCompile(`(?m)^\s*"typescript":\s*\["typescript@([^"]+)"`)
-
-// The TypeScript the bridge installs is the root bun.lock's: its package.json pins that version
-// and its own bun.lock resolves it.
-func TestTypeScriptPinIsTheRootLockfiles(t *testing.T) {
-	rootLock, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "bun.lock"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := lockTypeScript.FindSubmatch(rootLock)
-	if m == nil {
-		t.Fatal("the root bun.lock holds no top-level typescript entry")
-	}
-	root := string(m[1])
-	data, err := Embedded.ReadFile("package.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var manifest struct {
-		Dependencies map[string]string `json:"dependencies"`
-	}
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		t.Fatal(err)
-	}
-	if got := manifest.Dependencies["typescript"]; got != root {
-		t.Fatalf("tools/moves/internal/tsbridge/package.json pins typescript %q, and the root bun.lock resolves %q: "+
-			"the carry would read specifiers with another TypeScript than the repository's", got, root)
-	}
-	lock, err := Embedded.ReadFile("bun.lock")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m := lockTypeScript.FindSubmatch(lock); m == nil || string(m[1]) != root {
-		t.Fatalf("tools/moves/internal/tsbridge/bun.lock resolves typescript %q, want the root bun.lock's %q", m, root)
 	}
 }

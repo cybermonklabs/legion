@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // failedClaimOf is the failure of the claim of agent on key, whose role is role, as the daemon
@@ -340,7 +341,7 @@ func TestAHeldTasksStepTakesNoWork(t *testing.T) {
 			t.Fatalf("premise: the running steps of %s = %+v, want b's reviewer's step among them, held", root.Key, issue.Running)
 		}
 
-		if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:reviewer:2:ready",
+		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:reviewer:2:ready",
 			intake.ClaimReady{Issue: root.Key, Role: claim.RoleReviewer, Launch: 2}, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply the reviewer's ready: %v", err)
 		}
