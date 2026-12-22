@@ -152,6 +152,18 @@ def stepAt (t : Task) (place : Int64) : LineStep × Bool :=
 The settle of the attestations reads it, and so does a pull request event. -/
 def stepRow (s : State) (t : Task) : Row := rowAt s.rows t.id t.«at» (stepAt t t.«at»).1.role
 
+namespace SettleAttest
+
+/-- doc.go line 653: a step's work stands once its row completed (Completed above 0, doc.go:16), or on a reviewer's
+own approval: the row's Decision, which is the reviewer's of the round (doc.go:99), approved and not a person's. -/
+def WorkStandsDoc (s : State) (t : Task) : Prop :=
+  (stepRow s t).completed ≠ 0 ∨
+    (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.person = false
+
+instance (s : State) (t : Task) : Decidable (WorkStandsDoc s t) := by unfold WorkStandsDoc; infer_instance
+
+end SettleAttest
+
 def isStepPlace (t : Task) (place : Int64) : Bool :=
   let (step, ok) := stepAt t place
   ok && step.phase != Retro && step.phase != Merging

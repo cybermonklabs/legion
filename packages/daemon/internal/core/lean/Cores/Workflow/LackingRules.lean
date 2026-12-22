@@ -80,7 +80,7 @@ theorem joinedCurrent_of {tasks : List Task} {t : Task} (hr : (joinInputs tasks 
       · simp [h])]
   rfl
 
-private theorem containsAttestationHeads_of_declared {s : State} {t : Task}
+theorem containsAttestationHeads_of_declared {s : State} {t : Task}
     (h : ∀ a ∈ s.evidence, a.task ∈ implementationInputs s.tasks t → a.verdict = VerdictPass →
       reads s.tasks a.attester t.id = false → (taskOf s.tasks a.task).2 = true →
       (taskOf s.tasks a.task).1.passedHead = a.sourceHead → attestationDeclared s a = true →

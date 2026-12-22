@@ -585,8 +585,8 @@ theorem lastImplementation_view {x y : Task} (h : SameView x y) : lastImplementa
 
 theorem attestedInputs_view (s : State) {x y : Task} (h : SameView x y) (p : Int64) :
     attestedInputs s y p = attestedInputs s x p := by
-  unfold attestedInputs
-  rw [stepAt_view h, implements_of_view h, lastImplementation_view h, h.1, implementationInputs_view _ h]
+  exact SettleAttest.attestedInputs_read_eq p rfl h.1 h.2.1 h.2.2.1 h.targets
+    (fun _ => ⟨rfl, rfl⟩)
 
 theorem attesterInputs_view (s : State) {x y : Task} (h : SameView x y) :
     attesterInputs s y = attesterInputs s x := by
@@ -597,26 +597,8 @@ theorem attesterInputs_view (s : State) {x y : Task} (h : SameView x y) :
 carried mark may have ended on `b`, which drops a task from no step's reads. -/
 theorem attestedInputs_mono {a b : State} (h : ViewsAgree a.tasks b.tasks) (ha : b.attests = a.attests) (t : Task)
     (p : Int64) {id : String} (hid : id ∈ attestedInputs a t p) : id ∈ attestedInputs b t p := by
-  have hm : (Workflow.taskOf b.tasks id).1.endedUnmerged = true →
-      (Workflow.taskOf a.tasks id).1.endedUnmerged = true := (h.find id).2.2.2.2.2.2.2.2.2.2.2
-  unfold attestedInputs at hid ⊢
-  rw [ha, implementationInputs_agree h t]
-  generalize stepAt t p = sp at hid ⊢
-  obtain ⟨step, ok⟩ := sp
-  dsimp only at hid ⊢
-  by_cases h1 : (!a.attests) = true
-  · simp [h1] at hid
-  · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hid ⊢
-    by_cases h2 : (!ok || !step.attests) = true
-    · simp [h2] at hid
-    · simp only [h2, Bool.false_eq_true, ↓reduceIte] at hid ⊢
-      by_cases h3 : implements t = true
-      · simpa only [h3, ↓reduceIte] using hid
-      · simp only [h3, Bool.false_eq_true, ↓reduceIte, List.mem_filter, Bool.not_eq_true'] at hid ⊢
-        refine ⟨hid.1, ?_⟩
-        cases hb : (Workflow.taskOf b.tasks id).1.endedUnmerged
-        · rfl
-        · exact absurd (hm hb) (by rw [hid.2]; decide)
+  exact SettleAttest.attestedInputs_grow p ha.symm rfl rfl rfl rfl
+    (fun key => ⟨(h.find key).1.symm, (h.find key).2.mark⟩) id hid
 
 theorem attesterInputs_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (u : Task) :
     attesterInputs b u = attesterInputs a u := by
@@ -1024,10 +1006,16 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     exact taskOf_back_alike hR.length hR.moved hN hu (hIn u hu hid).1 (input_not_merges hI ht hu hid)
   have hImpl : implementationInputs A.tasks t = implementationInputs S.tasks t :=
     (implementationInputs_agree hV t).symm
+  have hMarksA : ∀ id ∈ implementationInputs A.tasks t,
+      (taskOf S.tasks id).1.endedUnmerged = (taskOf A.tasks id).1.endedUnmerged := by
+    intro id hid
+    rw [hImpl] at hid
+    obtain ⟨-, w, hw⟩ := hTk id (List.mem_append_right _ hid)
+    rw [hw]
   have hJoin : joinInputs A.tasks t = joinInputs S.tasks t := joinInputs_congr hImpl hTk
   have hJC : joinedCurrent A.tasks t = joinedCurrent S.tasks t := joinedCurrent_congr hJoin
   have hCAH : containsAttestationHeads A t = containsAttestationHeads S t :=
-    (containsAttestationHeads_agree hV hR.evidence t).symm
+    (containsAttestationHeads_agree_of_marks hV hR.evidence hR.attests.symm t hMarksA).symm
   have hDoneA : inputsDone A.tasks t = true := by
     rw [inputsDone_congr fun id hid => hTk id (List.mem_append_left _ hid)]; exact hDone
   have hReadyA : (joinInputs A.tasks t).2 = true := by rw [hJoin]; exact hReady
@@ -1041,14 +1029,23 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     · obtain ⟨u, hu, rfl⟩ := hNK t ht id hid
       exact taskOf_back_alike hVZ.1 hF.moved hN hu (stepsPassed_of_finished (hNeeds u hu hid))
         (input_not_merges hI ht hu (List.mem_append_left _ hid))
+  have hMarksZ : ∀ id ∈ implementationInputs Z.s.tasks t,
+      (taskOf S.tasks id).1.endedUnmerged = (taskOf Z.s.tasks id).1.endedUnmerged := by
+    intro id hid
+    rw [← implementationInputs_agree hVZ t] at hid
+    have hm : id ∈ t.needs ++ implementationInputs S.tasks t := List.mem_append_right _ hid
+    obtain ⟨u, hu, rfl⟩ := hFound id hm
+    obtain ⟨-, w, hw⟩ := taskOf_back_alike hVZ.1 hF.moved hN hu (hIn u hu hm).1
+      (input_not_merges hI ht hu hm)
+    rw [hw]
   have hCAHZ : containsAttestationHeads Z.s t = containsAttestationHeads S t :=
-    (containsAttestationHeads_agree hVZ hF.evidence t).symm
+    (containsAttestationHeads_agree_of_marks hVZ hF.evidence hF.attests.symm t hMarksZ).symm
   -- the inputs a read of its own head compares read alike on the last pass's input and on the settle's stepping
   have hRI : readInputs A t = readInputs S t :=
-    readInputs_congr hJoin (neededAttestationHeads_agree hV hR.evidence t).symm
+    readInputs_congr hJoin (neededAttestationHeads_agree hV hR.evidence hR.attests.symm t hMarksA).symm
   have hRS : readStands A t = readStands S t := readStands_congr hRI
   have hRIZ : readInputs Z.s t = readInputs S t :=
-    readInputs_congr (joinZ hReady) (neededAttestationHeads_agree hVZ hF.evidence t).symm
+    readInputs_congr (joinZ hReady) (neededAttestationHeads_agree hVZ hF.evidence hF.attests.symm t hMarksZ).symm
   have hPCZ : passedHeadCurrent Z.s t = passedHeadCurrent S t := by
     unfold passedHeadCurrent
     rw [readStands_congr hRIZ]

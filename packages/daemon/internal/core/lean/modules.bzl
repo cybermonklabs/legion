@@ -1503,6 +1503,7 @@ MODULES = {
         "Cores.Workflow.SettleFixpoint",
     ],
     "Cores.Workflow.ProgressCloseRead": [
+        "Cores.Workflow.LackingRules",
         "Cores.Workflow.ProgressCloseLacking",
     ],
     "Cores.Workflow.ProgressCloseRoute": [

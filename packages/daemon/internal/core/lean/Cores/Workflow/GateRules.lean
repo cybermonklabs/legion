@@ -83,6 +83,51 @@ theorem attestedInputs_read_eq {a b : State} {x y : Task} (p : Int64)
   rw [show (fun id => id != y.id && y.needs.contains id && (taskOf a.tasks id).2 &&
       !(taskOf a.tasks id).1.endedUnmerged) = _ from hp]
 
+/-- To decide whether one input is named, only that input's found bit and carried mark are read. -/
+theorem attestedInputs_mem_eq {a b : State} {x y : Task} (p : Int64) (id : String)
+    (hatt : a.attests = b.attests) (hid : x.id = y.id) (hl : x.line = y.line)
+    (hn : x.needs = y.needs) (ht : x.attestationTargets = y.attestationTargets)
+    (hf : (taskOf a.tasks id).2 = (taskOf b.tasks id).2)
+    (hm : (taskOf a.tasks id).1.endedUnmerged = (taskOf b.tasks id).1.endedUnmerged) :
+    id ∈ attestedInputs a x p ↔ id ∈ attestedInputs b y p := by
+  have hstep : stepAt x p = stepAt y p := by unfold stepAt; rw [hl]
+  have hlast : lastImplementation x = lastImplementation y := by unfold lastImplementation; rw [hl]
+  unfold attestedInputs
+  simp only [hatt, hstep, hlast, hid, hn, ht]
+  split
+  · rfl
+  · simp only [List.mem_append, List.mem_filter]
+    change (_ ∨ _ ∧ ((id != y.id && y.needs.contains id && (taskOf a.tasks id).2 &&
+      !(taskOf a.tasks id).1.endedUnmerged) = true)) ↔
+      (_ ∨ _ ∧ ((id != y.id && y.needs.contains id && (taskOf b.tasks id).2 &&
+        !(taskOf b.tasks id).1.endedUnmerged) = true))
+    rw [hf, hm]
+
+/-- Both current-plan tests on one record need that attester's plan and that input's carried mark. -/
+theorem attestation_head_read_eq {a b : State} (e : Attestation)
+    (ha : a.attests = b.attests)
+    (found : (taskOf a.tasks e.attester).2 = (taskOf b.tasks e.attester).2)
+    (id : (taskOf a.tasks e.attester).1.id = (taskOf b.tasks e.attester).1.id)
+    (line : (taskOf a.tasks e.attester).1.line = (taskOf b.tasks e.attester).1.line)
+    (needs : (taskOf a.tasks e.attester).1.needs = (taskOf b.tasks e.attester).1.needs)
+    (targets : (taskOf a.tasks e.attester).1.attestationTargets = (taskOf b.tasks e.attester).1.attestationTargets)
+    (hf : (taskOf a.tasks e.task).2 = (taskOf b.tasks e.task).2)
+    (hm : (taskOf a.tasks e.task).1.endedUnmerged = (taskOf b.tasks e.task).1.endedUnmerged) :
+    attestationDeclared a e = attestationDeclared b e ∧ attestationNamed a.tasks e = attestationNamed b.tasks e := by
+  have hs : isStepPlace (taskOf a.tasks e.attester).1 e.position =
+      isStepPlace (taskOf b.tasks e.attester).1 e.position := by unfold isStepPlace stepAt; rw [line]
+  have hd := attestedInputs_mem_eq e.position e.task ha id line needs targets hf hm
+  have hn := attestedInputs_mem_eq
+    (a := { (default : State) with tasks := a.tasks, attests := true })
+    (b := { (default : State) with tasks := b.tasks, attests := true })
+    e.position e.task rfl id line needs targets hf hm
+  rcases h₁ : taskOf a.tasks e.attester with ⟨x, fx⟩
+  rcases h₂ : taskOf b.tasks e.attester with ⟨y, fy⟩
+  simp only [h₁, h₂] at found hs hd hn
+  constructor <;> apply Bool.eq_iff_iff.2 <;>
+    simp only [attestationDeclared, attestationNamed, h₁, h₂, found, hs, Bool.and_eq_true,
+      List.contains_iff_mem, hd, hn]
+
 /-! ## A task whose attestation is complete -/
 
 /-- doc.go lines 565-569: a task's attestation is complete where its needs are done, its join is current, every
@@ -294,12 +339,6 @@ def WorkStands (s : State) (t : Task) : Prop :=
   (stepRow s t).role = Reviewer →
     (stepRow s t).completed ≠ 0 ∨ (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.person = false
 
-/-- doc.go line 653: a step's work stands once its row completed (Completed above 0, doc.go:16), or on a reviewer's
-own approval: the row's Decision, which is the reviewer's of the round (doc.go:99), approved and not a person's. -/
-def WorkStandsDoc (s : State) (t : Task) : Prop :=
-  (stepRow s t).completed ≠ 0 ∨
-    (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.person = false
-
 /-- doc.go line 658: that work failed or requested changes. -/
 def WorkRejected (s : State) (t : Task) : Prop :=
   (stepRow s t).verdict = VerdictFail ∨ (stepRow s t).decision.state = DecisionChangesRequested
@@ -363,7 +402,6 @@ def RejoinsUnjoined (s : State) (t : Task) : Prop :=
 
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStands s t) := by unfold WorkStands; infer_instance
-instance (s : State) (t : Task) : Decidable (WorkStandsDoc s t) := by unfold WorkStandsDoc; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkRejected s t) := by unfold WorkRejected; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkUnreported s t) := by unfold WorkUnreported; infer_instance
 instance (s : State) (t : Task) : Decidable (ReviewLets s t) := by unfold ReviewLets; infer_instance

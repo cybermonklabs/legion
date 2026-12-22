@@ -650,21 +650,48 @@ theorem reads_rej {a b : List Task} (h : RejoinLe a b) (fr to : String) : reads 
   unfold reads
   rw [hneeds, visitReads_rej h]
 
-theorem attestationNamed_rej {a b : List Task} (h : RejoinLe a b) (e : Attestation) :
-    attestationNamed b e = attestationNamed a e := by
-  obtain ⟨hfound, hv⟩ := h.taskOf e.attester
-  have hv' : (taskOf b e.attester).1.id = (taskOf a e.attester).1.id ∧
-      (taskOf b e.attester).1.needs = (taskOf a e.attester).1.needs ∧
-      (taskOf b e.attester).1.line = (taskOf a e.attester).1.line := by
-    rcases hv with he | he | he <;> rw [he] <;> exact ⟨rfl, rfl, rfl⟩
-  apply attestationNamed_congr e hfound hv'.1 hv'.2.2
-  rw [implementationInputs_rej h, implementationInputs_congr_needs hv'.2.1]
+private theorem attestation_at_mark_rej {a b : State} (h : Rej a b) (e : Attestation)
+    (hm : (taskOf b.tasks e.task).1.endedUnmerged = (taskOf a.tasks e.task).1.endedUnmerged) :
+    attestationDeclared b e = attestationDeclared a e ∧ attestationNamed b.tasks e = attestationNamed a.tasks e := by
+  obtain ⟨hfound, hv⟩ := h.tasks.taskOf e.attester
+  have hv' : (taskOf b.tasks e.attester).1.id = (taskOf a.tasks e.attester).1.id ∧
+      (taskOf b.tasks e.attester).1.needs = (taskOf a.tasks e.attester).1.needs ∧
+      (taskOf b.tasks e.attester).1.line = (taskOf a.tasks e.attester).1.line ∧
+      (taskOf b.tasks e.attester).1.attestationTargets = (taskOf a.tasks e.attester).1.attestationTargets := by
+    rcases hv with he | he | he <;> rw [he] <;> exact ⟨rfl, rfl, rfl, rfl⟩
+  exact attestation_head_read_eq e h.attests hfound hv'.1 hv'.2.2.1 hv'.2.1 hv'.2.2.2
+    (h.tasks.taskOf e.task).1 hm
 
-theorem containsAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task) :
+private theorem skip_head_rej {a b : State} (h : Rej a b) (t : Task)
+    (hm : ∀ id ∈ implementationInputs a.tasks t,
+      (taskOf b.tasks id).1.endedUnmerged = (taskOf a.tasks id).1.endedUnmerged) (e : Attestation) :
+    (!(implementationInputs b.tasks t).contains e.task || e.verdict != VerdictPass || reads b.tasks e.attester t.id ||
+      !attestationDeclared b e || !attestationNamed b.tasks e) =
+    (!(implementationInputs a.tasks t).contains e.task || e.verdict != VerdictPass || reads a.tasks e.attester t.id ||
+      !attestationDeclared a e || !attestationNamed a.tasks e) := by
+  rw [implementationInputs_rej h.tasks, reads_rej h.tasks]
+  by_cases hi : e.task ∈ implementationInputs a.tasks t
+  · obtain ⟨hd, hn⟩ := attestation_at_mark_rej h e (hm _ hi)
+    rw [hd, hn]
+  · have hno : (implementationInputs a.tasks t).contains e.task = false :=
+      Bool.eq_false_iff.mpr fun hyes => hi (List.contains_iff_mem.mp hyes)
+    simp [hno]
+
+private theorem marks_rej_ready {a b : State} (h : Rej a b) (t : Task) (hr : (joinInputs b.tasks t).2 = true) :
+    ∀ id ∈ implementationInputs a.tasks t,
+      (taskOf b.tasks id).1.endedUnmerged = (taskOf a.tasks id).1.endedUnmerged := by
+  intro id hid
+  have hp := joinInputs_passed b.tasks t hr
+  rw [implementationInputs_rej h.tasks] at hp
+  obtain ⟨-, he | he⟩ := h.tasks.taskOf_passed id (hp id (List.mem_append_right _ hid))
+  · rw [he]
+  · rw [he] <;> rfl
+
+theorem containsAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task)
+    (hr : (joinInputs sb.tasks t).2 = true) :
     containsAttestationHeads sb t = containsAttestationHeads sa t := by
   unfold containsAttestationHeads
-  rw [implementationInputs_rej h.tasks t, h.evidence]
-  simp only [reads_rej h.tasks, attestationNamed_rej h.tasks]
+  simp only [h.evidence, skip_head_rej h t (marks_rej_ready h t hr)]
   congr 3
   funext x r
   obtain ⟨hok, hv⟩ := h.tasks.taskOf x.task
@@ -676,11 +703,12 @@ theorem containsAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task) 
   subst hok
   rcases hv with rfl | rfl | rfl <;> rfl
 
-theorem neededAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task) :
+theorem neededAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task)
+    (hm : ∀ id ∈ implementationInputs sa.tasks t,
+      (taskOf sb.tasks id).1.endedUnmerged = (taskOf sa.tasks id).1.endedUnmerged) :
     neededAttestationHeads sb t = neededAttestationHeads sa t := by
   unfold neededAttestationHeads
-  rw [implementationInputs_rej h.tasks t, h.evidence]
-  simp only [reads_rej h.tasks, attestationNamed_rej h.tasks]
+  simp only [h.evidence, skip_head_rej h t hm]
   congr 3
   funext x r
   obtain ⟨hok, hv⟩ := h.tasks.taskOf x.task
@@ -698,7 +726,7 @@ theorem readStands_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hr : (joinInp
     readStands sb t = readStands sa t := by
   have hi : readInputs sb t = readInputs sa t := by
     unfold readInputs
-    rw [joinInputs_rej h.tasks t hr, neededAttestationHeads_rej h t]
+    rw [joinInputs_rej h.tasks t hr, neededAttestationHeads_rej h t (marks_rej_ready h t hr)]
   unfold readStands
   rw [hi]
 
@@ -808,6 +836,10 @@ theorem readStands_rej_done {sa sb : State} (h : Rej sa sb)
   have hi : readInputs sb t = readInputs sa t := by
     unfold readInputs
     rw [hj, neededAttestationHeads_rej h t]
+    intro id hid
+    obtain ⟨-, hs | hs⟩ := hsame id (List.mem_append_right _ hid)
+    · rw [hs]
+    · rw [hs] <;> rfl
   unfold readStands
   rw [hi]
 
@@ -933,7 +965,7 @@ theorem complete_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hc : Attestatio
   have hr := joinedCurrent_ready _ _ h2
   refine ⟨inputsDone_rej h.tasks t h1, ?_, taskAttested_rej h t.id h3, attesterCovered_rej h t h4, ?_, ?_⟩
   · rw [← joinedCurrent_rej h.tasks t hr]; exact h2
-  · rw [← containsAttestationHeads_rej h t]; exact h5
+  · rw [← containsAttestationHeads_rej h t hr]; exact h5
   · unfold passedHeadCurrent at h6 ⊢
     rw [← readStands_rej h t hr]; exact h6
 
@@ -1014,7 +1046,7 @@ theorem gateCoverage_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hc : GateCo
     exact hh
   · rw [← joinedCurrent_rej h.tasks t hr]
     exact hj
-  · rw [← containsAttestationHeads_rej h t]
+  · rw [← containsAttestationHeads_rej h t hr]
     exact hc
 
 /-- A rejoin or hold leaves the planned step and the passed heads an auxiliary waiter checks. -/
