@@ -125,7 +125,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// at ends as the move would have ended it. A move to done moves into no step: the last step of a
 	// line with no merge stays the task's place (Row.ToPlace), and nothing starts there.
 	if lost, ok := w.lostAt(row.ToPlace, e.cfg.Deployment); ok && row.To != phase.Done {
-		return e.stopLostRole(ctx, tx, s, lost, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
+		return e.stopLostRole(ctx, tx, s, lost, endOfTransition(w, trigger, s.standsAt(), stepSite{}, handoff))
 	}
 	// A step's pass is the task's implementation pass only at its last step of the type
 	// implementation (record.StepOfPlace of the retro, the step a failed attestation returns to).

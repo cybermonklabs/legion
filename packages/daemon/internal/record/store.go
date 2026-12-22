@@ -622,7 +622,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	issue.Generation = uint64(generation)
 	issue.ObservedStepRole = claim.Role(observedStepRole)
 	// Decode running steps only where the stored standing names a step.
-	if standsAtStep(PlacedAt(issue)) {
+	if standsAtStep(StandsAt(issue)) {
 		rows, planned, err := pods.DecodeRunning(ctx, running)
 		if err != nil {
 			return nil, fmt.Errorf("issue %s: %w", issue.Key, err)

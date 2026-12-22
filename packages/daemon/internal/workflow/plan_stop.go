@@ -28,13 +28,12 @@ import (
 // where its tasks then put it (putScope): held for the stop only while no other task runs, so the
 // stop of one task of several holds the tasks that need it, which wait for it (startReady), and
 // each other task goes on. A stop that puts the issue in held records the moment its hold began
-// where the issue was not held already
-// (holdBegan). The task keeps its place where that phase is its place's (TaskScope.placedAt). Where
-// it is not, as for a parent held from merging for its children, the task moves first to the place
-// of that phase (moveTask), its retro's, where a parent so held stands on a run whose run_retros
-// row holds retro_beside_merge false, so the hold and the place agree (putScope derives the hold
-// from the place). A task held at no act whose hold's origin is unknown (Walk.HoldOriginUnknown)
-// stands at held, its placedAt, so it stops where it stands, keeping that unknown origin
+// where the issue was not held already (holdBegan). The task keeps its place, whose phase is the one
+// it stands at, except a passed task: it stops from the phase its worker works (TaskScope.workPhase),
+// and where the phase it stands at is another, it moves first to the place of the phase it stops
+// from (moveTask), so the hold and the place agree (putScope derives the hold from the place). A
+// task held at no act whose hold's origin is unknown (Walk.HoldOriginUnknown) stands at held
+// (TaskScope.standsAt), so it stops where it stands, keeping that unknown origin
 // (record.Store.StopTask): the issue stays held from no phase, now for the stop, and no phase is
 // read into it. The hold keeps the slot of the phase it is from (record.KeepsSlot reads
 // record.StandsAt), and it writes no Dispatch status, since held has none (PhaseStatus). The
@@ -59,7 +58,8 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 		}
 	}
 	passed := s.walk.State == record.TaskPassed
-	from, waited := s.standsAt(), s.walk.Wait
+	at, waited := s.standsAt(), s.walk.Wait
+	from := at
 	if passed {
 		from = s.workPhase()
 	}
@@ -77,11 +77,10 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 		}
 		return e.endStoppedRun(ctx, tx, s, step)
 	}
-	// The task held for its children moves running to that phase's place, its retro's (Walk.PlaceOf,
-	// which reads the retro's place on the line of the retro beside the merge too), since a move of
-	// a held task ends its hold (record.Store.MoveTask, which writes no hold), and the
-	// stop below stops it there.
-	if s.placedAt() != from {
+	// A passed task stops from the phase its worker works (workPhase above), which its place need
+	// not derive: it moves running to that phase's place first (Walk.PlaceOf), and the stop below
+	// stops it there. Every other task stops from the phase it stands at, so it never moves here.
+	if at != from {
 		place, ok := s.walk.PlaceOf(from)
 		if !ok {
 			return nil, fmt.Errorf("stop task %s of %s: its line %v holds no place of %s", s.walk.Task, s.issue.Key, s.walk.Line, from)
@@ -166,8 +165,8 @@ func StoppedStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue recor
 }
 
 // heldStepRole is the role of the step that works s's task at the phase it stands at
-// (TaskScope.standsAt: the phase its hold is from while it is held, and its retro for a parent
-// held for its children): that task's running step there, held or not, else the first of the
+// (TaskScope.standsAt: the phase its hold is from while it is held): that task's running step
+// there, held or not, else the first of the
 // roles that work s's issue there (workingRoles, read in tx on store: a running step there, or the
 // step s's stopped task's stop ended), and where no step stands there, the role that works that
 // phase on s's walk (Walk.endingRole, the plan's steps). It is the role a held task's notice names

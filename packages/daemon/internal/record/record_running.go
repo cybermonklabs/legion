@@ -95,13 +95,13 @@ type RunningStep struct {
 //
 // A read that holds no hold reason (IssueStanding) reads the rows as they stand too, and takes no
 // open step from a held issue. A reader of the task's own place reads the plan rows
-// (StoredPlan.Running, Store.StoppedStep) or PlacedAtOf.
+// (StoredPlan.Running, Store.StoppedStep) or StandsAtOf.
 func RunningOf(stands PhaseCopy, planned bool, rows []pods.RunningRow) []RunningStep {
-	if !standsAtStep(PlacedAtOf(stands.Phase, stands.Hold)) {
+	at := StandsAtOf(stands.Phase, stands.Hold)
+	if !standsAtStep(at) {
 		return nil
 	}
 	if !planned {
-		at := StandsAtOf(stands.Phase, stands.Hold)
 		place, _ := PlaceOn(phase.Order, at)
 		role := PlaceRoleAt(TodaysSteps, place)
 		if role == "" {
@@ -119,7 +119,7 @@ func RunningOf(stands PhaseCopy, planned bool, rows []pods.RunningRow) []Running
 	return steps
 }
 
-// standsAtStep says whether an issue whose task's place derives p (PlacedAt) stands at a step of
+// standsAtStep says whether an issue whose task's place derives p (StandsAt) stands at a step of
 // its task, and so has running steps: p is one of stepPhases.
 func standsAtStep(p phase.Phase) bool {
 	return slices.Contains(stepPhases, p)

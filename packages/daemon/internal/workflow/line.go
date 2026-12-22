@@ -207,7 +207,7 @@ func (w Walk) PlaceOf(p phase.Phase) (record.TaskPlace, bool) {
 // with no plan rows, and for a stored task at no act whose issue already stands in a step (plan
 // rows written while the issue stood there, before any move named a place), the place of p on the
 // line (PlaceOf), the first that runs as p. Its callers hand it the phase the task's scope stands
-// at (TaskScope.at, standsAt, placedAt), so the place and the phase are read from one walk.
+// at (TaskScope.at, standsAt), so the place and the phase are read from one walk.
 func (w Walk) placeIn(p phase.Phase) (record.TaskPlace, bool) {
 	if !w.Stored || w.Place.Kind == "" {
 		return w.PlaceOf(p)

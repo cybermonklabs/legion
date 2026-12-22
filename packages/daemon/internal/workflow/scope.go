@@ -60,17 +60,10 @@ func (s TaskScope) hold() *record.Hold {
 	return hold
 }
 
-// standsAt is the phase of the step s's task stands at (record.StandsAtOf over its standing): the
-// phase its hold is from while it is held, its retro for a parent held for its children, and its
-// phase otherwise.
+// standsAt is the phase of the place s's task stands at (record.StandsAtOf over its standing): the
+// phase its hold is from while it is held, and its phase otherwise.
 func (s TaskScope) standsAt() phase.Phase {
 	return record.StandsAtOf(s.standing())
-}
-
-// placedAt is the phase of the place s's task stands at (record.PlacedAtOf over its standing): the
-// phase its hold is from while it is held, and its phase otherwise.
-func (s TaskScope) placedAt() phase.Phase {
-	return record.PlacedAtOf(s.standing())
 }
 
 // workPhase is the phase the worker of s's task works where the task stands (Walk.workPhase): the
