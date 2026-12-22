@@ -34,7 +34,7 @@ function stagedRunner(dir: string): string {
       "bash",
       "-c",
       `set -euo pipefail
-here=${JSON.stringify(dirname(jobScript))}
+here=${JSON.stringify(dirname(jobScript))} root=${JSON.stringify(root)}
 ${jobFunctions("daemon_go_tools_tar")}
 daemon_go_tools_tar "$1"
 tar -xf "$1" -C "$2"`,
