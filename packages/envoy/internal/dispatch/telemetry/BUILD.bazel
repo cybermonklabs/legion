@@ -106,6 +106,7 @@ CONTAINER_PARTS = {
     "telemetry_containers_50_test": [
         "TestRepositoryCIHeadsKeepTheirPushRunsAndStartWhateverTheWindow",
         "TestRepositoryCIPricesListCountsCeilingsAndCompleteness",
+        "TestTheRequestOfARunOutlivesItsCompletedDelivery",
     ],
 }
 
