@@ -410,7 +410,7 @@ const (
 )
 
 // RecordedAct is a destructive act on an issue's pod that the daemon recorded before the runtime
-// made it (internal/daemon's finishReplacements): what it takes, and the uid of its target. A
+// made it (internal/daemon's finishStanding): what it takes, and the uid of its target. A
 // target is taken once, so every act recorded on one target is over once one of them is made
 // (store.Store.FinishPodReplacement).
 type RecordedAct struct {
@@ -445,7 +445,7 @@ const (
 // store that may be stale, and hands decide what that says (ActState); decide runs under the turn,
 // and its error is the answer. A read that fails is the answer too, and decide is not called. The
 // daemon asks it of a replacement it recorded before the runtime acted (internal/daemon's
-// finishReplacements): a replacement whose call failed, or whose daemon stopped, after its act
+// finishStanding): a replacement whose call failed, or whose daemon stopped, after its act
 // landed is a replacement made, and one whose pod still runs is none. A runtime whose processes run
 // in no pod implements nothing here.
 type ActReader interface {

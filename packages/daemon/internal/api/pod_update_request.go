@@ -76,11 +76,13 @@ const (
 	// find. 503 POD_UPDATE_NOT_RECORDED: the post may still land, and a later request answers the
 	// round once a claim records it. A 200 is only ever a round a claim records.
 	PodUpdateNotRecorded
-	// PodUpdateBusy: a sweep's walk over the project's issues held the turn the request waits for
-	// until the request's own context ended, or for the whole of the daemon's bound on that wait,
-	// the bound of its wait for a claim's record of the round (30 seconds), so it read nothing and
-	// opened nothing; its sentence names which of the two ended the wait, and the bound. 503
-	// POD_UPDATE_BUSY, with a Retry-After of the sweep's interval (PodUpdateRefused.RetryAfter).
+	// PodUpdateBusy: a sweep's walk over the project's issues held the turn the request waits for,
+	// or a replacement of the issue's pod or the finish of its standing replacement records stayed
+	// in flight, until the request's own context ended, or for the whole of the daemon's bound on
+	// those waits, the bound of its wait for a claim's record of the round (30 seconds), so it
+	// opened nothing; its sentence names what it waited for, which of the two ended the wait, and
+	// the bound. 503 POD_UPDATE_BUSY, with a Retry-After of the sweep's interval
+	// (PodUpdateRefused.RetryAfter).
 	PodUpdateBusy
 	// PodUpdatePauseHeld: a project's pause holds the pod that a claim of the issue records, and
 	// the hold is still needed (the daemon's podHolds.held). No update round opens over such a pod,

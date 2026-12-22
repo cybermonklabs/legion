@@ -83,7 +83,7 @@ func (n ControllerNotice) validateObligation() error {
 // bound only where a suspension that holds (an operator's or the controller's) holds a role of
 // it, where the runtime cannot say which pod the issue's Sandbox holds, or where the replacement
 // by issue is refused or not offered (runtime.IssuePodReplacer): otherwise the daemon replaces
-// that pod by issue at the bound. It is told once per round (the daemon's reconcilePodUpdates).
+// that pod by issue at the bound. It is told once per round (the daemon's walkPodUpdates).
 // An agent-question notice names a question to a stopped agent that the daemon's answer loop
 // passed on, with its account (Notice.Question), the agent's role and why (Reason), once per
 // question.

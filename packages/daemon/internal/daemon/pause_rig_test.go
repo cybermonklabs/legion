@@ -724,16 +724,25 @@ func (r *pauseDaemonRig) awaitPasses() {
 	time.Sleep(2 * pauseRigTick)
 }
 
-// awaitFullSweep waits until one whole pass of the daemon's sweep has run since the call
-// (supervision.reconcileOrphans, which decides the update rounds): two more passes have begun,
-// each with its runtime's ReconcileOrphans, and passes run one after another, so the first of them
-// read the clock after the call and has ended. A check that the sweep replaced
-// nothing reads what that pass did not do.
+// awaitFullSweep waits for the independent pod-update scheduler, not the orphan sweep. Of two
+// completed full walks after the mark, at least the second started after this call. Its active
+// count is taken after dispatch, so zero also means all operations those walks dispatched have
+// completed their record and round-end posts, preserving the old inline sweep's negative checks.
 func (r *pauseDaemonRig) awaitFullSweep() {
 	r.t.Helper()
-	before := len(r.rt.CallsOf("ReconcileOrphans"))
-	r.eventually("a whole pass of the daemon's sweep after this moment", func() bool {
-		return len(r.rt.CallsOf("ReconcileOrphans")) >= before+2
+	since := r.mark()
+	r.eventually("a full pod-update walk after this moment with no operation in flight", func() bool {
+		walks := 0
+		settled := false
+		for _, line := range r.linesAfter(since, "supervise: pod update scheduling pass completed") {
+			if line["mode"] != "walk" {
+				continue
+			}
+			walks++
+			active, ok := line["activeOperations"].(float64)
+			settled = ok && active == 0
+		}
+		return walks >= 2 && settled
 	})
 }
 

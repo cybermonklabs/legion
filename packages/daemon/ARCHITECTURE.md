@@ -171,6 +171,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   An act that was not made releases it durably before work is sent or retired; a made or uncertain act keeps it until the pod is displaced.
   It reaches no API, tool or state projection.
 
+- An update round's asks and its decision at the bound run on a scheduler of their own, which makes no runtime call that acts and no read of the API server, so no slow runtime call, API server or sweep step delays them past their bounds.
+  Each replacement of an issue's pod, and each finish of the records of replacements a call or a daemon left standing, runs on a goroutine of its own, registered for its issue under the walk's turn.
+  While one runs for an issue, no walk decides the issue and no controller request opens a round over its pod.
+  A restart forgets that registration: the first walk after it reads the standing records from the store and registers their finish again, and until that walk a controller request is not held.
+
 - `git_base_url` is a deployment's defence, not a boundary: a role can rewrite its clone's remotes.
   A `git_ca_file` bundle is trusted only for that base's scheme, host, port and path prefix.
 

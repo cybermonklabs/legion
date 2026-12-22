@@ -810,7 +810,7 @@ func TestARepositoryCorrectionReplacesThePodWhateverItsReadFinds(t *testing.T) {
 // queues the architect's notice (roundMove). Here the call's suspension lands and the call fails,
 // so the record stands; Dispatch moves the issue on again, to a third repository; and a restarted
 // daemon, whose runtime answers no repository for the pod, finishes the replacement from the
-// record (finishReplacements). Its notice names the work by podUpdateRepo, the repository the
+// record (finishStanding). Its notice names the work by podUpdateRepo, the repository the
 // record holds, and names the third repository as the new pod's origin, as the record stands at
 // the finish.
 func TestARepositoryCorrectionsReplacementFinishedAfterARestartNamesTheRecordedRepository(t *testing.T) {
