@@ -1342,6 +1342,84 @@ describe("Stop", () => {
       stopFixup();
     }
   });
+
+  // An answer that leaves open whether the session stopped the turn holds Stop as `stopped` does:
+  // the turn can still end under that stop, and Stop with it.
+  test.each([
+    [
+      "a landing with no answer",
+      new ApiError(409, { code: "KEY_COMMITTED", error: "made" }),
+      "Dispatch could not confirm whether the turn stopped.",
+    ],
+    [
+      "AGENT_NO_ANSWER timeout",
+      new ApiError(409, { cause: "timeout", code: "AGENT_NO_ANSWER", error: "no answer" }),
+      "The session did not answer. The turn may still stop.",
+    ],
+    [
+      "a stopped write",
+      new SendStoppedError(),
+      "Dispatch has not confirmed the stop of this turn: it may have been made. Pressing Stop again sends a new stop.",
+    ],
+  ] as const)(
+    "a stop that may have been made (%s) hands the focus on once the turn ends",
+    async (_answer, ending, outcome) => {
+      const { answer } = heldInterrupt();
+      const user = userEvent.setup();
+      const view = openStopView({ inMain: true, replay: [RUNNING_TURN] });
+      const stopFixup = emulateChromiumFocusFixup();
+      try {
+        const stop = stopButton();
+        act(() => stop.focus());
+        await user.keyboard("{Enter}");
+        await screen.findByRole("button", { name: "Stopping…" });
+        await act(async () => answer.reject(ending));
+        expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent(outcome);
+        await afterFrameAndTasks();
+        view.frame(IDLE_TURN);
+        await afterFrameAndTasks();
+        noStopButton();
+        expect(screen.getByRole("combobox", { name: "Delivery mode" })).toHaveFocus();
+      } finally {
+        disarm();
+        stopFixup();
+      }
+    }
+  );
+
+  test("a stop that reached no session (no_responder) leaves Stop pressable", async () => {
+    const { answer, interrupt } = heldInterrupt();
+    const user = userEvent.setup();
+    openStopView({ inMain: true, replay: [RUNNING_TURN] });
+    const stopFixup = emulateChromiumFocusFixup();
+    try {
+      const stop = stopButton();
+      act(() => stop.focus());
+      await user.keyboard("{Enter}");
+      await screen.findByRole("button", { name: "Stopping…" });
+      await act(async () =>
+        answer.reject(
+          new ApiError(409, { cause: "no_responder", code: "AGENT_NO_ANSWER", error: "no answer" })
+        )
+      );
+      expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent(
+        "The stop reached no session. Nothing stopped."
+      );
+      await afterFrameAndTasks();
+      expect(screen.queryByRole("button", { name: "Stopping…" })).not.toBeInTheDocument();
+      expect(stopButton()).not.toHaveAttribute("aria-disabled");
+      expect(stopButton()).toHaveFocus();
+      interrupt.mockResolvedValue(STOPPED);
+      await user.keyboard("{Enter}");
+      await waitFor(() =>
+        expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent("The turn stopped.")
+      );
+      expect(interrupt).toHaveBeenCalledTimes(2);
+    } finally {
+      disarm();
+      stopFixup();
+    }
+  });
 });
 
 async function nextRegistryRead(queryClient: QueryClient, agents: Agent[] | Error): Promise<void> {

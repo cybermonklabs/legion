@@ -45,6 +45,7 @@ import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_TURN_STOP_WORDS } from "../writes/write-words";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";
 import { sessionCommands, sessionSettingsView } from "./conversation";
+import { interruptWrite } from "./interrupt-write";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
 import {
   HIDDEN_WITH_KEYBOARD,
@@ -415,10 +416,13 @@ export function AgentConversationPage({
     status === "live" && turn?.running === true && turn.stoppable ? turn.turnId : null;
   // Stop goes with its turn, at a frame that can come after the stop's answer. A stop the session
   // made holds Stop, and keeps the press live, until that frame is drawn, so the focus Stop takes
-  // away is handed on.
+  // away is handed on. A stop that may have been made holds nothing here: Stop can be pressed
+  // again, and the write store keeps its press live for that frame (`pressFollowsWrite`).
   const [stopEnding, holdUntilTurnEnds] = useHoldUntilDrawn(stopTurn);
   const stopWrite = useKeyedWrite({
+    detail: () => null,
     inline: true,
+    kind: interruptWrite,
     label: () => "Stop turn",
     made: STOPPED_TURN_STOP_WORDS.made,
     request: (turnId: string) => interruptRequest(sessionId, { turn_id: turnId }),

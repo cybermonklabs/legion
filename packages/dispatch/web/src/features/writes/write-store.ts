@@ -12,6 +12,14 @@ import {
 } from "../../api/client";
 import { askSignInAgain } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
+import {
+  ACTION_BOUND_MS,
+  holdHandOff,
+  pressLive,
+  pressOfWrite,
+  pressWriteOut,
+  type WritePress,
+} from "../../components/focus-place";
 import { endNamedWrite } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
 import { watchClarificationLandings } from "../inbox/clarification-write";
@@ -295,6 +303,12 @@ export interface WriteKind<D, K = D> {
     settled: Promise<unknown>,
     late: boolean
   ) => void;
+  /** Whether `refusal`, though Dispatch answered a write of this kind with it, leaves open whether
+   *  the write was made, as Dispatch's verdict would not: a stop whose session gave no answer may
+   *  still stop the turn. The press the write began under then lives on as after a write that
+   *  ended without a verdict (`pressFollowsWrite`). Left out, Dispatch's every refusal of the kind
+   *  is its verdict. */
+  readonly mayHaveLanded?: (refusal: Error) => boolean;
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: each write's record is read only by its own kind.
@@ -426,6 +440,11 @@ interface WriteSpecBase<D, K> {
    *  record is kept, or this write goes (`Entry.replaces`). A write with a file is no such
    *  write. */
   readonly takesPlaceOf?: number;
+  /** The press the write began under (`pressOfWrite`), read as the reader made it, which the
+   *  write keeps live while it is out (`pressFollowsWrite`): a write made later than its press -
+   *  after a read, or a step of an action - names it. Left out, the press armed as the write is
+   *  made. */
+  readonly press?: WritePress;
 }
 
 /** The reader's own text a surface claims as a write a conflict refused, though no write of it
@@ -467,6 +486,108 @@ export type IssueWriteListener = (
   write: Write,
   refreshedAll: boolean
 ) => void;
+
+/** How a write ended, for the press it began under (`pressFollowsWrite`): it landed, with
+ *  Dispatch's answer or `null` for a landing with none to give, or it was refused; or the store
+ *  let it go wherever it stood (`letGo`) - with its person's session, or a quiet write at its
+ *  bound - which leaves no reader of that session to hand the focus to, and shows a quiet write's
+ *  reader nothing to follow. */
+export type WriteEnd =
+  | { readonly answer: unknown }
+  | { readonly refusal: unknown }
+  | { readonly letGo: true };
+
+/** Until when, as `Date.now()` reads it, a write that ended at `endedAt` leaving open whether it
+ *  was made (`endingLeftOpen`) stays the reader's: the press's bound after the end
+ *  (`ACTION_BOUND_MS`), as `pressFollowsWrite` keeps a press live. For a decider whose write was
+ *  made with no press armed, so that no live press stands for it (`pressStillReaders`). */
+export function openEndingBound(endedAt: number = Date.now()): number {
+  return endedAt + ACTION_BOUND_MS;
+}
+
+/** Whether `end` leaves open whether its write was made: it landed with no answer to give
+ *  (`null`), it ended without Dispatch's verdict (`endedWithoutVerdict`), or Dispatch refused it
+ *  with a refusal that `mayHaveLanded`, its kind's (`WriteKind.mayHaveLanded`), says may have
+ *  landed all the same. */
+export function endingLeftOpen(
+  end: WriteEnd,
+  mayHaveLanded?: (refusal: Error) => boolean
+): boolean {
+  if ("answer" in end) return end.answer === null;
+  if (!("refusal" in end)) return false;
+  const { refusal } = end;
+  return (
+    endedWithoutVerdict(refusal) || (refusal instanceof Error && mayHaveLanded?.(refusal) === true)
+  );
+}
+
+/** What the presses that began writes have seen of them (`pressFollowsWrite`): how many are out,
+ *  and whether one ended made, or leaving open whether it was made. Read by `pressStillReaders`. */
+const writesOfPresses = new WeakMap<
+  NonNullable<WritePress>,
+  { out: number; mayHaveMade: boolean }
+>();
+
+/**
+ * Keeps the press a write began under (`pressOfWrite`) live while the write is out, however late,
+ * with no bound counted from the press (`pressWriteOut`), and answers what to call, once, as the
+ * write ends, with how it ended. Then the press's bound (`ACTION_BOUND_MS`) counts from the end,
+ * and the press lives on by what the end says:
+ * - made with Dispatch's answer: through the redraw its landing causes, by the holds over what
+ *   answers it (`useHeldThroughAnswer`, `useReadBound`, `useHoldUntilDrawn`), and for a keyed
+ *   write through the read its surface returns from `onSuccess` (`useKeyedWrite`);
+ * - left open (`endingLeftOpen`): through the read or live update that would draw it, up to that
+ *   bound, since no one can say which read that is;
+ * - Dispatch's verdict, a write discarded unsent, or one let go (`WriteEnd`): at once, as a press
+ *   that holds nothing more ends.
+ * The reader's next press still ends the press, as every press does (`armHandOff`). The store
+ * begins one for every write it makes and every Retry it sends (`Writes.run`, `Writes.retry`); a
+ * write behind a hold primitive that the store does not make calls it at the same points.
+ */
+export function pressFollowsWrite(
+  press: WritePress,
+  mayHaveLanded?: (refusal: Error) => boolean
+): (end: WriteEnd) => void {
+  const out = pressWriteOut(press);
+  let seen: { out: number; mayHaveMade: boolean } | undefined;
+  if (press !== null) {
+    seen = writesOfPresses.get(press) ?? { mayHaveMade: false, out: 0 };
+    writesOfPresses.set(press, seen);
+    seen.out += 1;
+  }
+  return (end) => {
+    const leftOpen = endingLeftOpen(end, mayHaveLanded);
+    if (seen !== undefined) {
+      seen.out -= 1;
+      if ("answer" in end) seen.mayHaveMade = true;
+      if (leftOpen) seen.mayHaveMade = true;
+    }
+    if (leftOpen) holdHandOff(press);
+    out();
+  };
+}
+
+/** The press a write that begins now begins under: `given`, the one its caller read as the reader
+ *  made it, else the one armed now (`pressOfWrite`). */
+function pressAtStart(given: WritePress | undefined): WritePress {
+  let press = given ?? null;
+  if (given === undefined) press = pressOfWrite();
+  return press;
+}
+
+/**
+ * Whether the press a write began under (`pressOfWrite`) is still the reader's, by the rule
+ * `pressFollowsWrite` keeps it live by: the press is live (`pressLive`), and a write it began is
+ * out, or ended made or leaving open whether it was made. A write Dispatch refused with its
+ * verdict, one discarded unsent, or one let go makes none of its press the reader's. For a
+ * decider of its own that counts only a landing as the reader's take: a take is also a write of
+ * the reader's whose press this answers true for.
+ */
+export function pressStillReaders(press: WritePress): boolean {
+  if (press === null || !pressLive(press)) return false;
+  const seen = writesOfPresses.get(press);
+  return seen !== undefined && (seen.out > 0 || seen.mayHaveMade);
+}
 
 /** The issue a request names in its path (`/api/v1/issues/{key}`), or none. */
 function issueOfPath(path: string | undefined): string | undefined {
@@ -511,6 +632,9 @@ interface Entry {
   readonly file: File | undefined;
   /** The press waiting for it, until it settles; none for a Retry or a reload. */
   press: Settlement | undefined;
+  /** What tells the press the write began under how it ended (`pressFollowsWrite`), until it
+   *  ends; none for a reload's take-up or an unsent claim, which no press made. */
+  follows: ((end: WriteEnd) => void) | undefined;
   readonly refreshesUnanswered?: boolean;
   /** How it starts once its turn comes; none while it is out. */
   turn: Turn | undefined;
@@ -792,6 +916,7 @@ export class Writes {
       endsWithSession: spec.endsWithSession ?? false,
       expiry: undefined,
       file: spec.file,
+      follows: pressFollowsWrite(pressAtStart(spec.press), spec.kind.mayHaveLanded),
       held: false,
       inline: spec.inline ?? false,
       keeping: undefined,
@@ -862,8 +987,10 @@ export class Writes {
    *  press inside that window does nothing, since the first one is still moving the file. A
    *  conflict (`isConflict`) is not made again: Dispatch would refuse its body the same way. One a
    *  newer write that landed made needless (`Entry.outdated`) is let go instead, and nothing is
-   *  sent. */
-  retry(id: number): void {
+   *  sent. The press the Retry keeps live while it is out again (`pressFollowsWrite`) is `press`,
+   *  where its surface read one as the reader pressed it, else the one armed as it is pressed. */
+  retry(id: number, press?: WritePress): void {
+    const pressed = pressAtStart(press);
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.keeping !== undefined) return;
     if (isConflict(entry.write.refusal)) return;
@@ -873,7 +1000,7 @@ export class Writes {
     }
     const old = entry.write.key;
     if (retriesUnderItsKey(entry.write.refusal)) {
-      this.#retryUnder(entry, old, entry.write.sent);
+      this.#retryUnder(entry, old, entry.write.sent, pressed);
       return;
     }
     const key = newSendKey();
@@ -888,19 +1015,20 @@ export class Writes {
       this.#keepFile(entry, key, login, file, () => {
         this.#kept.forget(old);
         void this.#files.delete(old);
-        this.#retryUnder(entry, key, false);
+        this.#retryUnder(entry, key, false, pressed);
       });
       return;
     }
     this.#kept.forget(old);
-    this.#retryUnder(entry, key, false);
+    this.#retryUnder(entry, key, false, pressed);
   }
 
   /** Puts the refused `entry` back in its target's line under `key`, at the back, to be made
-   *  again: `sent` says whether something has already gone out under that key. A Retry under its
-   *  own key keeps the key it was pressed under (`Write.pressedKey`). */
-  #retryUnder(entry: Entry, key: string, sent: boolean): void {
+   *  again under the Retry's `press`: `sent` says whether something has already gone out under
+   *  that key. A Retry under its own key keeps the key it was pressed under (`Write.pressedKey`). */
+  #retryUnder(entry: Entry, key: string, sent: boolean, press: WritePress): void {
     entry.stop = new AbortController();
+    entry.follows = pressFollowsWrite(press, kinds.get(entry.write.kind)?.mayHaveLanded);
     entry.write = {
       ...baseOf(entry.write),
       joined: this.#nextJoin(),
@@ -954,6 +1082,7 @@ export class Writes {
     const waiting = entry.write.status === "queued" && !entry.write.sent;
     if (entry.write.status !== "refused" && !waiting) return false;
     const discarded = new WriteDiscardedError();
+    this.#ended(entry, { refusal: discarded });
     entry.press?.reject(discarded);
     entry.press = undefined;
     entry.turn?.settled.reject(discarded);
@@ -1032,6 +1161,7 @@ export class Writes {
       endsWithSession: false,
       expiry: undefined,
       file: undefined,
+      follows: undefined,
       held: false,
       inline: false,
       keeping: undefined,
@@ -1366,6 +1496,7 @@ export class Writes {
       endsWithSession: false,
       expiry: undefined,
       file,
+      follows: undefined,
       held: false,
       inline: false,
       keeping: undefined,
@@ -1648,6 +1779,7 @@ export class Writes {
       entry.press = undefined;
       entry.turn = undefined;
       this.#remove(entry);
+      this.#ended(entry, { answer: null });
       press?.resolve(null);
       turn?.settled.resolve(null);
       this.#emit({ answer: null, kind: "landed", write: entry.write });
@@ -1677,6 +1809,7 @@ export class Writes {
    *  sent after it: a listener that orders Dispatch's answers by when each read went out
    *  (`issue-field-writes.ts`) counts those reads as newer than the landing. */
   #landed(entry: Entry, answer: unknown): void {
+    this.#ended(entry, { answer });
     const kind = kinds.get(entry.write.kind);
     const awaited = entry.press !== undefined;
     entry.press?.resolve(answer);
@@ -1710,6 +1843,7 @@ export class Writes {
    *  reads who is signed in again. A refused sign-out leaves its person signed in, so every write
    *  of theirs it held goes on (`#signOutEnded`). */
   #refused(entry: Entry, refusal: Error): void {
+    this.#ended(entry, { refusal });
     const press = entry.press;
     press?.reject(refusal);
     entry.press = undefined;
@@ -1822,6 +1956,7 @@ export class Writes {
     for (const entry of taken) {
       clearTimeout(entry.expiry);
       entry.stop.abort();
+      this.#ended(entry, { letGo: true });
       entry.press?.reject(ended ?? new SendStoppedError());
       entry.press = undefined;
       entry.turn?.settled.reject(ended ?? new SendStoppedError());
@@ -1941,6 +2076,14 @@ export class Writes {
         this.#entries.get(entry.write.id) === entry ? entry.write : undefined,
       ])
     );
+  }
+
+  /** Tells the press `entry`'s write began under how the write ended (`pressFollowsWrite`), once,
+   *  before anything that ending sets off: its surface's answer, or a read for it. */
+  #ended(entry: Entry, end: WriteEnd): void {
+    const { follows } = entry;
+    entry.follows = undefined;
+    follows?.(end);
   }
 
   /** Tells every listener how a write ended. A named press still waiting on the write for an

@@ -32,7 +32,7 @@ import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { draftParties } from "../refs/party-references";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { SendExpiredError, SendInterruptedError } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS, SendExpiredError, SendInterruptedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { resetWriteStorage } from "../writes/write-storage";
 import { plainWrite, writesOf } from "../writes/write-store";
@@ -725,6 +725,52 @@ test("the focus goes to Done once a broadcast's answer lands", async () => {
     await afterFrameAndTasks();
     expect(screen.getByRole("button", { name: "Done" })).toHaveFocus();
   } finally {
+    createBroadcast.mockRestore();
+    getBroadcast.mockRestore();
+    dialog.restore();
+  }
+});
+
+// The same past the write deadline, where Send's hold through the answer has ended: the dialog's
+// write takes the press armed as it starts (`Writes.run`), which stays live while the broadcast
+// is out, however late, so the outcomes that take the form's place still hand the focus to Done.
+test("the focus goes to Done once a broadcast's answer lands past the write deadline", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<BroadcastCreated>();
+  const createBroadcast = spyOn(api, "createBroadcast").mockReturnValue(answer.promise);
+  const getBroadcast = spyOn(api, "getBroadcast").mockReturnValue(new Promise(() => {}));
+  const dialog = renderDialog();
+  try {
+    await pickRecipients(user, ["Planner", "Reviewer"]);
+    await write(user, "Broadcast message", "Status, please.");
+    const send = screen.getByRole("button", { name: "Send to 2" });
+    act(() => send.focus());
+    jest.useFakeTimers();
+    await userOnFakeClock().keyboard("{Enter}");
+    await tick(SEND_DEADLINE_MS + 10_000, 5_000);
+    expect(createBroadcast).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
+    // The deadline releases only the composer's focus hold: the send is still out, so the message
+    // and Send stay held while the press goes on to the landing.
+    expect(screen.getByRole("button", { name: "Stop trying" })).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "Broadcast message" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    expect(screen.getByRole("button", { name: "Sending…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await act(async () =>
+      answer.resolve(
+        broadcast("Status, please.", ["planner-session", "reviewer-session"], () => [])
+      )
+    );
+    await tick(2_000);
+    expect(screen.getByRole("region", { name: "Where your message went" })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Done" }));
+  } finally {
+    realClock();
     createBroadcast.mockRestore();
     getBroadcast.mockRestore();
     dialog.restore();

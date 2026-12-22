@@ -474,6 +474,8 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   // The press's hold on what answers it (`useHeldThroughAnswer`) ends at the write deadline from
   // the press at the latest, as a held Send's does (`MentionComposer`'s `heldSend`): a send still
   // out past it is still being tried under its key, which the dialog then says, with Stop trying.
+  // The press itself lives on while the send is out (`pressFollowsWrite`), so a late landing that
+  // takes the form away is still the reader's.
   const pastDeadline = out !== null && outWrite?.status === "late";
   useHeldThroughAnswer(out !== null && !pastDeadline);
   // The control of the form that holds the focus, noted as it takes it, and Done, which the

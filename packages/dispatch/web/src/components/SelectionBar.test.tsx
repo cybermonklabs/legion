@@ -1,4 +1,5 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   type RenderHookResult,
@@ -13,10 +14,15 @@ import { createRef, type ReactNode, type RefObject, useRef, useState } from "rea
 
 import { disarm } from "../__tests__/armed-press";
 import { SIZE_CSS, sizeUnder } from "../__tests__/control-size";
+import { realClock, tick } from "../__tests__/fake-clock";
 import { FootFloat } from "../__tests__/foot-float";
 import { nextFrame } from "../__tests__/frames";
 import { COMPOSING, KEY_CODE_229 } from "../__tests__/input-method-keys";
 import { drawOver, layRowsOut, layRowsOutWithScroll, watchMoves } from "../__tests__/laid-out-rows";
+import { signedInClient } from "../__tests__/reloaded-write";
+import { userOnFakeClock } from "../__tests__/user";
+import { SEND_DEADLINE_MS, SendStoppedError } from "../features/writes/keyed-write";
+import { useKeyedWrite } from "../features/writes/useKeyedWrite";
 import { DOCUMENT_SCROLL_ATTRIBUTE, footPassNow, MARK_ATTRIBUTE } from "../hooks/useFootInset";
 import type { ControlSize } from "./control-names";
 import { ARM_ON_PRESS, holdHandOff, pressIsArmedOwn, useFocusPlace } from "./focus-place";
@@ -599,6 +605,107 @@ test("the bar going while a control inside it holds the focus hands the focus to
     view.unmount();
   }
 });
+
+/** Three marked rows under a bar whose Archive sends a keyed write of `attempt`, held while it is
+ *  out. The read its landing starts (`read`) empties the bar; `handle.read` empties it as a later
+ *  read of the page does. The bar names CORE-2's mark as where its focus goes. */
+function ArchivingBar({
+  attempt,
+  handle,
+  read,
+}: {
+  attempt: () => Promise<unknown>;
+  handle: { read?: () => void };
+  read: Promise<void>;
+}): ReactNode {
+  const [count, setCount] = useState(2);
+  handle.read = () => setCount(0);
+  const archive = useKeyedWrite({
+    inline: true,
+    label: () => "Archive",
+    method: "POST",
+    onSuccess: () => read.then(() => setCount(0)),
+    write: () => attempt(),
+  });
+  return (
+    <>
+      {["CORE-1", "CORE-2", "CORE-3"].map((key) => (
+        <input aria-label={`Select ${key}`} key={key} type="checkbox" />
+      ))}
+      <SelectionBar
+        count={count}
+        label="Selected rows"
+        marked={tickedRows}
+        returnFocus={() => rowBox("CORE-2")}
+      >
+        <button
+          aria-disabled={archive.isPending || undefined}
+          onClick={() => {
+            if (!archive.isPending) archive.mutate();
+          }}
+          type="button"
+        >
+          Archive
+        </button>
+      </SelectionBar>
+    </>
+  );
+}
+
+// The bar's going is the reader's while the press on its action is still theirs: a write that may
+// have been made keeps that press theirs through the read that would draw it, and one that lands
+// past the write deadline keeps it through the read its landing starts. That read empties the bar
+// with the focus on Archive, and the focus goes where the bar names, not to the page's body.
+test.each([
+  ["may have been made, and a later read of the page", "stopped"],
+  ["lands past the write deadline, and the read its landing starts", "late"],
+] as const)(
+  "a bar action whose write %s takes the bar away hands the focus to what returnFocus names",
+  async (_ending, ending) => {
+    jest.useFakeTimers();
+    const answer = Promise.withResolvers<{ readonly id: string }>();
+    const read = Promise.withResolvers<void>();
+    const handle: { read?: () => void } = {};
+    const client = signedInClient();
+    const view = render(
+      <QueryClientProvider client={client}>
+        <ArchivingBar attempt={() => answer.promise} handle={handle} read={read.promise} />
+      </QueryClientProvider>
+    );
+    try {
+      const user = userOnFakeClock();
+      const archive = screen.getByRole("button", { name: "Archive" });
+      act(() => archive.focus());
+      await user.keyboard("{Enter}");
+      expect(archive).toHaveAttribute("aria-disabled", "true");
+      if (ending === "stopped") {
+        await tick(2_000);
+        await act(async () => answer.reject(new SendStoppedError()));
+        await tick(2_000);
+        expect(archive).toHaveFocus();
+        act(() => handle.read?.());
+      } else {
+        await tick(SEND_DEADLINE_MS + 10_000, 5_000);
+        await act(async () => answer.resolve({ id: "archived" }));
+        await tick(2_000);
+        expect(archive).toHaveFocus();
+        await act(async () => read.resolve());
+      }
+      await tick(100);
+      expect(screen.queryByRole("toolbar")).not.toBeInTheDocument();
+      expect(
+        document.activeElement === rowBox("CORE-2"),
+        `Focus was ${document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.tagName}`
+      ).toBe(true);
+    } finally {
+      await act(async () => read.resolve());
+      disarm();
+      view.unmount();
+      client.clear();
+      realClock();
+    }
+  }
+);
 
 test("the bar going while the focus is outside it moves nothing", () => {
   let asked = 0;

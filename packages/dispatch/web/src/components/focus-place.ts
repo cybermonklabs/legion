@@ -33,17 +33,21 @@ import { ROW_SELECTOR } from "./row-marker";
  * record of the reader's own act that took the row or moved the selection (`Inbox.tsx`'s
  * `readerTook` - their writes that take a row, and their act that ended a change the column kept a
  * row for past the list, under a press made after that keep began (`keep-start.ts`) - and
- * `readerStep`, and its own Send's `tookRow`), so a press alone hands nothing on. A hold on what
- * answers the press keeps it live (`holdHandOff`) - a hold
- * over a write holds the press that write began under (`pressOfWrite`), never a later press of the
- * reader's - and so does its control's own hold, up to the write deadline and only until a hold on
- * what answers the press has begun: a control still held once that hold has ended says only that
- * there is nothing left to do. Where no hold on what answers the press begins - a step of
- * `StepButton` or `Pager` that leaves its control held with no page to go to - its control's own
- * hold keeps the press live up to the write deadline. A Tab that moves the focus inside the region
- * a press was made in, while that press's own write is out, leaves the press live, since the
- * region's later going is that press's own doing. Nothing armed, a loss is answered as the page
- * answered it before it had any hand-off: the focus stays on the body, and nothing scrolls. A loss
+ * `readerStep`, and its own Send's `tookRow`), so a press alone hands nothing on. A write the
+ * press began keeps it live while the write is out, however late (`pressWriteOut`, which the app's
+ * write store begins for every write it makes, `pressFollowsWrite`), and so does a hold on what
+ * answers the press (`holdHandOff`) - a hold over a write holds the press that write began under
+ * (`pressOfWrite`), never a later press of the reader's - and its control's own hold, up to the
+ * write deadline and only until a hold on what answers the press has begun: a control still held
+ * once that hold has ended says only that there is nothing left to do. Where no hold on what
+ * answers the press begins - a step of `StepButton` or `Pager` that leaves its control held with
+ * no page to go to - its control's own hold keeps the press live up to the write deadline. A
+ * hand-off moves only a focus that was on what went, as the live press last saw the focus
+ * (`ArmedPress`'s `note`), so a press kept live while its write is out never moves a reader who
+ * has gone elsewhere since. A Tab that moves the focus inside the region a press was made in,
+ * while that press's own write is out, leaves the press live, since the region's later going is
+ * that press's own doing. Nothing armed, a loss is answered as the page answered it before it had
+ * any hand-off: the focus stays on the body, and nothing scrolls. A loss
  * under a press on a row's mark is the selection bar's to land while its landing is owed
  * (`yieldMarkPressTo`), and no component's hand-off moves the focus then.
  *
@@ -383,7 +387,10 @@ export function focusLossOwnerOf(control: Element): FocusLossReader | null {
  * The check runs after every commit of the component, so after the one that took the element
  * away, and moves the focus only when the element has left the page and the focus is on the
  * body. An element still in the page that no longer holds the focus is one the reader moved off,
- * so it is forgotten, and its going later moves nothing. Nor does the going of an element the
+ * so it is forgotten, and its going later moves nothing. So is one the armed press saw the focus
+ * leave for another element (`ArmedPress`'s `note`) though no commit of the component came
+ * between: its going moves nothing either, however long the press's write keeps the press live.
+ * Nor does the going of an element the
  * reader had scrolled out of their sight (`outOfSight`), read from the armed press's record: a
  * live update taking a control out of a row drawn beyond the view, or Mark all read going while
  * the reader is scrolled away, pulls neither a list nor the page back to the control at its
@@ -399,7 +406,8 @@ export function focusLossOwnerOf(control: Element): FocusLossReader | null {
  * the press that armed it is live (`causedByReader`), so where the bar owes nothing by then and
  * the focus is still on the body, the hand-off answers it as it answers any loss. The press's end
  * ends that wait: a frame and a task after its arm where nothing holds it (`armHandOff`), and
- * never later than its bound (`ACTION_BOUND_MS`), so a loss held back never waits longer.
+ * never later than its bound (`ACTION_BOUND_MS`), which waits while a write the press began is
+ * out.
  * A component with its own replacement rule reads it in a layout effect before this hook.
  * It can register that rule with `useFocusLossOwner` so a lost held
  * control or dialog opener can also reach it after a descendant-only commit.
@@ -441,6 +449,12 @@ export function useFocusPlace(
     }
     const press = armed;
     if (press === null || !causedByReader(held.element)) {
+      place.current = null;
+      return;
+    }
+    // A hand-off moves only a focus that was on what went: a reader who moved the focus elsewhere
+    // while the press's write was out left this element behind.
+    if (press.note !== null && press.note.element !== held.element) {
       place.current = null;
       return;
     }
@@ -511,7 +525,9 @@ export function useFocusPlace(
 /** Answers the loss of a held control after layout effects have had their turn. When a
  *  component has moved the focus, or the reader had scrolled the control out of sight, this
  *  hand-off moves nothing. A selection bar owns its removals, even where its return waits
- *  for the foot's pass (`SelectionBar`). */
+ *  for the foot's pass (`SelectionBar`). The control it lands on is the one the press watches from
+ *  then on (`ArmedPress`'s `follow`), so where the same write takes that one away too, the press
+ *  hands the focus on again from there, while the focus is still where the press put it. */
 function handOffHeldControl(control: Element, place: RegionPlace): void {
   if (!control.isConnected && place.region.matches(SELECTION_BAR)) return;
   const press = armed;
@@ -534,6 +550,7 @@ function handOffHeldControl(control: Element, place: RegionPlace): void {
     }
     // A held replacement, such as Snoozing…, can leave in the same write's final redraw.
     if (landing !== null && armed === press && isHeld(landing)) press.keepRedraw(landing);
+    if (landing !== null && armed === press) press.follow(landing);
     if (landing !== null && handle !== undefined) {
       const mark = { region: new WeakRef(place.region), target: new WeakRef(landing) };
       handle.landing = mark;
@@ -1299,16 +1316,18 @@ function isHeld(element: Element): boolean {
   return heldControl(element) !== null;
 }
 
-/** The longest an armed press's action keeps it live, counted from the arm (`armHandOff`) and
- *  again from each write its action begins where the action says so (`actionWriteBegins`): the
- *  app's write deadline (`SEND_DEADLINE_MS`), the longest its control's hold keeps it live, and
- *  then the request deadline (`REQUEST_DEADLINE_MS`), which bounds the hold through the re-read
- *  that answers the write (`useReadBound`). It is the longest one write that lands within its
- *  deadline, and then its re-read, can take, and it bounds every hold over the press the same
- *  way. So an action of several writes, as the List's Start next, keeps its press live while it
- *  writes and ends it that long after the last write it began, and a single write longer than
- *  that ends it there. */
-const ACTION_BOUND_MS = SEND_DEADLINE_MS + REQUEST_DEADLINE_MS;
+/** The longest an armed press stays live once no write it began is out, counted from the arm
+ *  (`armHandOff`), again from each write its action begins where the action says so
+ *  (`actionWriteBegins`), and again from the end of each write it began (`pressWriteOut`), but
+ *  never while such a write is out: the app's write deadline (`SEND_DEADLINE_MS`), the longest its
+ *  control's hold keeps it live, and then the request deadline (`REQUEST_DEADLINE_MS`), which
+ *  bounds the hold through the re-read that answers the write (`useReadBound`). It is the longest
+ *  one write that lands within its deadline, and then its re-read, can take, and it bounds every
+ *  hold over the press the same way: a write that ended leaving open whether it was made keeps
+ *  its press live through the read that would draw it, up to this bound from its end
+ *  (`pressFollowsWrite`). So an action of several writes, as the List's Start next, keeps its
+ *  press live while it writes and ends it that long after the last write it began or ended. */
+export const ACTION_BOUND_MS = SEND_DEADLINE_MS + REQUEST_DEADLINE_MS;
 
 /** The keys that only modify another key: one pressed alone acts on nothing, so it leaves an
  *  armed press armed (`armHandOff`), and the selection bar's hand-off owes its landing through it
@@ -1341,10 +1360,22 @@ interface ArmedPress {
   readonly control: Element;
   /** Ends the press now: its timers, its watch, its listeners and its frame loop stop. */
   readonly end: () => void;
+  /** Makes `landing`, the control a hand-off of the press's put the focus on, the one the press
+   *  watches for a loss in place of its own control or an earlier landing (`watchControl`), and
+   *  the press's own (`causedByReader`), until the press ends. */
+  readonly follow: (landing: Element) => void;
+  /** The control the press follows (`follow`), else null. */
+  readonly followed: Element | null;
   /** Begins a hold on what answers the press (`holdHandOff`): it keeps the press live until the
    *  function it answers runs, and running that again does nothing. Once the press has ended it
    *  holds nothing. */
   readonly hold: () => () => void;
+  /** Keeps the press live while a write it began is out (`pressWriteOut`), with no bound counted
+   *  meanwhile (`ACTION_BOUND_MS`). Answers what ends that, which counts the bound from then;
+   *  once the press has ended, or its bound has passed, it keeps nothing. */
+  readonly beginWrite: () => () => void;
+  /** What keeps the press live beyond its control's own hold (`Keepers`). */
+  readonly keepers: Keepers;
   /** Keeps this landing attributable to the press until its write and redraw settle. */
   readonly keepRedraw: (target: HTMLElement) => void;
   readonly redraw: HTMLElement | null;
@@ -1402,6 +1433,20 @@ interface ArmedPress {
   yieldsTo: (() => boolean) | null;
 }
 
+/** What keeps an armed press live beyond its control's own hold: the holds on what answers it
+ *  that are on (`holdHandOff`) and the writes it began that are out (`pressWriteOut`), with what
+ *  the press that holds them now does as one ends. A press a dialog's close moves to the dialog's
+ *  opener takes them over (`armHeldControl`), so what began under the press in the dialog keeps
+ *  the opener's press live. */
+interface Keepers {
+  readonly answers: Set<object>;
+  readonly writes: Set<object>;
+  /** Reads again whether anything keeps the press that holds these live. */
+  changed: () => void;
+  /** Counts that press's bound from now (`ArmedPress`'s `wrote`). */
+  wrote: () => void;
+}
+
 /** The armed press while one is (`armHandOff`), else null. */
 let armed: ArmedPress | null = null;
 
@@ -1443,7 +1488,8 @@ let armed: ArmedPress | null = null;
  *
  * The press is live from the arm until a frame and a task after the last of what keeps it live
  * ends (`afterComponents`), so the commit that draws its answer and the effects after it are
- * still its own. A press that holds nothing ends a frame and a task after the arm. A hold on what
+ * still its own. A press that holds nothing ends a frame and a task after the arm. A write it
+ * began keeps it live while the write is out, however late (`pressWriteOut`). A hold on what
  * answers it (`holdHandOff`), begun while it is live, keeps it live until the hold ends, and one
  * begun once it has ended keeps nothing live. Its control held by a hold that began after the arm
  * keeps it live too, up to the app's write deadline (`SEND_DEADLINE_MS`) from the arm, and only
@@ -1453,9 +1499,10 @@ let armed: ArmedPress | null = null;
  * live. The control's hold is watched rather than polled, with a watch on the page's
  * `aria-disabled`, `disabled` and children, so the control going, its fieldset enabled again or
  * its write refused ends that hold. Nothing pulls the focus back to a control a refused write lets
- * go. At `ACTION_BOUND_MS` from the arm, or from the last write its action began where the action
- * says so (`actionWriteBegins`), the press stops counting whatever is still on and ends a frame
- * and a task later.
+ * go. At `ACTION_BOUND_MS` from the arm, from the last write its action began where the action
+ * says so (`actionWriteBegins`), or from the end of the last write it began, and never while a
+ * write it began is out, the press stops counting whatever is still on and ends a frame and a
+ * task later.
  * The same watch sees a held control's removal or native disable. If the browser still names
  * the disabled control as active when the press would end, the press allows one more frame
  * and task for the browser's focus fixup, within its action bound.
@@ -1468,8 +1515,8 @@ let armed: ArmedPress | null = null;
  * anywhere outside it still ends it), and any key that is a press of theirs (`isPress`) and no
  * modifier pressed alone, other than a key on one of those. Tab, with Shift or without, moves the
  * focus off that control to another, so it disarms the press as well, save while the press's write
- * is out - a hold on
- * what answers it on, or its control held as above - where it waits for the focus to land
+ * is out - a write it began out, a hold on what answers it on, or its control held as above -
+ * where it waits for the focus to land
  * (`focusin`, or the Tab's own `keyup`): a landing inside the region the press was made in keeps
  * it live, since that region's later going is the press's own doing, as the project List's
  * selection bar goes once the writes of its Take out of epic land and the list read after them
@@ -1509,14 +1556,23 @@ export function armHandOff(
  *  armed the same press. Only the press's own control is watched: a repeat on a control another
  *  press holds must not take over its hand-off. When a dialog returns focus, only a live press
  *  made inside that dialog transfers to the opener. The opener may already be held by the write
- *  the dialog started: that hold counts as part of the transferred press, not as an earlier one. */
+ *  the dialog started: that hold counts as part of the transferred press, not as an earlier one.
+ *  The transferred press takes over what kept the press in the dialog live (`Keepers`), and the
+ *  handle of that press (`pressOfWrite`) stands for it from then on, so a write begun in the
+ *  dialog, and every hold over it, follows the press to the opener. */
 export function armHeldControl(control: Element, fromDialog?: HTMLElement): void {
   if (fromDialog === undefined) {
     armHandOff(control);
   } else {
-    if (armed === null || !(armed.regionAtArm === fromDialog || pressMadeIn(fromDialog))) return;
-    armed.end();
-    armed = armPress(control, { transferred: true });
+    const from = armed;
+    if (from === null || !(from.regionAtArm === fromDialog || pressMadeIn(fromDialog))) return;
+    from.end();
+    armed = armPress(control, { keepers: from.keepers });
+    const handle = handleOfPress.get(from);
+    if (handle !== undefined) {
+      handle[pressOfHandle] = new WeakRef(armed);
+      handleOfPress.set(armed, handle);
+    }
   }
   if (armed?.control === control) armed.watchControl();
 }
@@ -1594,9 +1650,10 @@ const pressOfHandle = Symbol("press of a write");
 /** A handle on the press a write began under (`WritePress`): it holds the press weakly, so the
  *  context a write keeps through its whole run - a keyed write's, handed from its `onMutate` to
  *  its `onSuccess` - never keeps a finished press, and the page it read, alive. A press that is
- *  not over is never collected: the listeners it puts on the document hold it until it ends. */
+ *  not over is never collected: the listeners it puts on the document hold it until it ends. A
+ *  press a dialog's close moves to the opener moves the handle with it (`armHeldControl`). */
 interface PressHandle {
-  readonly [pressOfHandle]: WeakRef<ArmedPress>;
+  [pressOfHandle]: WeakRef<ArmedPress>;
   landing?: { region: WeakRef<HTMLElement>; target: WeakRef<HTMLElement> };
   /** Set only while the shared hand-off synchronously places focus in this region. */
   placingIn?: HTMLElement;
@@ -1647,11 +1704,10 @@ export function pressOfWrite(): WritePress {
 /** Begins a hold on what answers the write `press` began (`pressOfWrite`), or, with no `press`
  *  given, on what answers the press armed now, for a hold that begins as its write does. Begun
  *  while that press is live, it keeps the press live until the function it answers runs, up to
- *  `ACTION_BOUND_MS` from the arm or from the last write its action began
- *  (`actionWriteBegins`), and from its start the press's control's own hold counts no longer. A
- *  hold of a press that has ended, or of none, does nothing: a later press of the reader's is
- *  never kept live by an earlier write's hold. Every hold on what answers a write begins one: the
- *  control held while the write is out and through the commit after its answer
+ *  the press's bound (`ACTION_BOUND_MS`), and from its start the press's control's own hold counts
+ *  no longer. A hold of a press that has ended, or of none, does nothing: a later press of the
+ *  reader's is never kept live by an earlier write's hold. Every hold on what answers a write
+ *  begins one: the control held while the write is out and through the commit after its answer
  *  (`useHeldThroughAnswer`), begun in the commit that draws the write, and only of the press its
  *  caller passes where the control was first drawn after its write began; through the re-read
  *  that draws what the write changed (`useReadBound`) and until the update that carries the
@@ -1673,10 +1729,27 @@ export function holdHandOff(press?: WritePress): () => void {
  *  they send, of the press the action began under (`issues-table-actions.ts`'s `perform`). So a
  *  press stays live while its action writes - Start next writes one step at a time, each step a
  *  write and its re-read within the bound - and ends `ACTION_BOUND_MS` after the last write its
- *  action began. No other write of the page moves it. A press that has ended, or whose bound has
- *  passed, is left as it is: a single write longer than the bound still ends the press there. */
+ *  action began, or after the end of the last write it began that was still out then
+ *  (`pressWriteOut`). A press that has ended, or whose bound has passed, is left as it is. */
 export function actionWriteBegins(press: WritePress): void {
   pressOf(press)?.wrote();
+}
+
+/** Keeps the press `press` stands for (`pressOfWrite`) live while a write it began is out,
+ *  however late, with no bound of the press counted meanwhile (`ACTION_BOUND_MS`). Answers what
+ *  ends that, called as the write ends: the press's bound counts from then. Of a press that has
+ *  ended, or whose bound has passed, or of none, it keeps nothing. The write store begins one for
+ *  each write it makes (`pressFollowsWrite`), and a keyed write keeps one on through the read its
+ *  surface's `onSuccess` returns (`useKeyedWrite`). */
+export function pressWriteOut(press: WritePress): () => void {
+  return pressOf(press)?.beginWrite() ?? (() => undefined);
+}
+
+/** Whether the press `press` stands for (`pressOfWrite`) is still live: neither ended nor replaced
+ *  by a later press of the reader's. */
+export function pressLive(press: WritePress): boolean {
+  const held = pressOf(press);
+  return held !== null && held === armed;
 }
 
 /** A new record of what the reader can see of `element` (`Sight`), read now (`readSight`) against
@@ -1694,8 +1767,10 @@ function sightOfFocused(element: HTMLElement): Sight {
   return sight;
 }
 
-/** Tracks a hold primitive's own control, not every control armed at a component root. */
-function watchHeldControl(control: Element) {
+/** Tracks a hold primitive's own control, not every control armed at a component root, and then
+ *  each control a hand-off of its press lands on in turn (`follow`). */
+function watchHeldControl(pressed: Element) {
+  let control = pressed;
   let active = false;
   let place: RegionPlace | null = null;
   let readOwner: FocusLossReader | null = null;
@@ -1742,6 +1817,12 @@ function watchHeldControl(control: Element) {
       document.removeEventListener("focusout", onFocusOut, true);
     },
     read,
+    follow(landing: Element) {
+      control = landing;
+      place = null;
+      readOwner = null;
+      read();
+    },
     readSight(watched: Sight) {
       // Keep the last sight of the enabled control while the browser fixes up its focus.
       if (place !== null && watched.element === control && control.matches(":disabled")) read();
@@ -1801,24 +1882,25 @@ function keepThroughRedraw(onSettled: () => void) {
 }
 
 /** Arms a press on `control`, armed at `root` where a component's root armed it, with the `rows`
- *  a selection bar's root names (`armHandOff`): starts its timers, its watch, its listeners and
+ *  a selection bar's root names (`armHandOff`), or taking over `keepers` from the press a dialog's
+ *  close moves to its opener (`armHeldControl`): starts its timers, its watch, its listeners and
  *  its frame loop, and answers it. */
 function armPress(
   control: Element,
   {
+    keepers: handedOver,
     root,
     rows,
-    transferred = false,
   }: {
+    keepers?: Keepers;
     root?: Element;
     rows?: () => readonly Element[];
-    transferred?: boolean;
   }
 ): ArmedPress {
   /** Whether `control` was already held (`HELD`) as the press was made: that hold took the press
    *  without a write, so it keeps the press armed no longer than a press on a control held by
-   *  nothing. */
-  const heldBefore = !transferred && isHeld(control);
+   *  nothing. A press moved to a dialog's opener counts the opener's hold as its own. */
+  const heldBefore = handedOver === undefined && isHeld(control);
   const madeIn = control.closest(PRESS_REGION) ?? control.closest("main");
   const roots = new Set<Element>();
   /** The controls of `roots` already held as each root was added (`addRoot`): their holds began
@@ -1900,8 +1982,14 @@ function armPress(
   /** Whether the press has ended: from then on none of its timers, watches or listeners acts. */
   let over = false;
   let watching = false;
-  /** The holds on what answers the press, begun while it is live (`hold`), that are still on. */
-  const answers = new Set<object>();
+  /** The holds on what answers the press, begun while it is live (`hold`), and the writes it
+   *  began (`beginWrite`), that are still on, with those of the press it took them over from. */
+  const keepers: Keepers = handedOver ?? {
+    answers: new Set(),
+    changed: () => undefined,
+    writes: new Set(),
+    wrote: () => undefined,
+  };
   const held = watchHeldControl(control);
   const redraw = keepThroughRedraw(() => {
     if (writeOut()) changed();
@@ -1915,13 +2003,15 @@ function armPress(
     held.read();
     changed();
   });
-  /** Whether the press's write is out: a hold on what answers it is on, or, up to the write
-   *  deadline and until such a hold has begun, its control is held by a hold that began after the
-   *  arm. */
+  /** Whether the press's write is out: a write it began is out, a hold on what answers it is on,
+   *  or, up to the write deadline and until such a hold has begun, its control is held by a hold
+   *  that began after the arm. */
   const writeOut = () =>
-    answers.size > 0 || (!late && !answerBegun && !heldBefore && isHeld(control));
+    keepers.writes.size > 0 ||
+    keepers.answers.size > 0 ||
+    (!late && !answerBegun && !heldBefore && isHeld(control));
   const read = () => {
-    if (answers.size > 0) answerBegun = true;
+    if (keepers.answers.size > 0) answerBegun = true;
     const writing = writeOut();
     redraw.read(writing);
     // Keep the watch while the control's hold can keep the press live (`writeOut`), or while
@@ -2051,22 +2141,44 @@ function armPress(
     held.stop();
     if (armed === press) armed = null;
   };
+  /** The control a hand-off of the press's last put the focus on, which it watches (`follow`). */
+  let followed: Element | null = null;
   const press: ArmedPress = {
     addRoot,
     blankInBar,
     control,
     end,
+    follow: (landing) => {
+      if (over) return;
+      followed = landing;
+      held.follow(landing);
+    },
+    get followed() {
+      return followed;
+    },
     hold: () => {
       if (over) return () => undefined;
       const hold = {};
-      answers.add(hold);
+      keepers.answers.add(hold);
       changed();
       return () => {
-        if (answers.delete(hold)) changed();
+        if (keepers.answers.delete(hold)) keepers.changed();
       };
     },
+    beginWrite: () => {
+      if (over || pastBound) return () => undefined;
+      const write = {};
+      keepers.writes.add(write);
+      changed();
+      return () => {
+        if (!keepers.writes.delete(write)) return;
+        keepers.wrote();
+        keepers.changed();
+      };
+    },
+    keepers,
     keepRedraw: (target) => {
-      if (late || pastBound) return;
+      if ((late && keepers.writes.size === 0) || pastBound) return;
       redraw.keep(target);
       changed();
     },
@@ -2091,15 +2203,21 @@ function armPress(
     },
     yieldsTo: null,
   };
+  // The press that holds these now: a dialog's close hands them on (`armHeldControl`).
+  keepers.changed = () => changed();
+  keepers.wrote = press.wrote;
   const deadline = window.setTimeout(() => {
     late = true;
-    redraw.stop();
+    // A landing the press handed the focus to stays its own while a write it began is out.
+    if (keepers.writes.size === 0) redraw.stop();
     changed();
   }, SEND_DEADLINE_MS);
   /** The action bound: whatever is still on counts no longer, and the press ends a frame and a
-   *  task later. */
+   *  task later. While a write the press began is out the bound waits, and that write's end
+   *  counts it again (`beginWrite`). */
   const atBound = () => {
     if (over) return;
+    if (keepers.writes.size > 0) return;
     pastBound = true;
     changed = () => undefined;
     watcher.disconnect();
@@ -2161,7 +2279,8 @@ function pressPlaces(element: Element): Element[] {
 
 /**
  * Whether the reader caused the loss of `element`'s focus: the armed press (`armHandOff`) is
- * still live, and one of `element`'s places (`pressPlaces`) - the element, any row it was in, or
+ * still live, and `element` is the control a hand-off of that press put the focus on (`redraw`,
+ * `followed`), or one of `element`'s places (`pressPlaces`) - the element, any row it was in, or
  * the dialog, panel or selection bar it was lost from - holds the press (`pressMadeIn`), as a pick
  * in a list portalled out of the selection bar is a press in the bar. A loss the reader caused
  * keeps the hand-off that pulls the focus to the control now at the lost one's place; one they did
@@ -2186,7 +2305,9 @@ function pressPlaces(element: Element): Element[] {
 export function causedByReader(element: Element): boolean {
   return (
     armed !== null &&
-    (armed.redraw === element || pressPlaces(element).some((place) => pressMadeIn(place)))
+    (armed.redraw === element ||
+      armed.followed === element ||
+      pressPlaces(element).some((place) => pressMadeIn(place)))
   );
 }
 

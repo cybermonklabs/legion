@@ -21,10 +21,11 @@ import { holdHandOff, type WritePress } from "./focus-place";
  * ever locked, and the hold then says why that update is not drawn, in a read's words for a wait
  * that bound ended (`unsettledReason`), until the update comes, the component goes or the next
  * `hold` begins. Answers whether the hold is on, what puts it on, and that reason: `hold` is called
- * as the write lands, never on a refusal, whose control comes back with its error at once. A `hold`
- * of a render whose version a later commit has already replaced, or of a component no longer
- * mounted, puts on no hold: the update it would wait for is already drawn, or nothing is left to
- * hold.
+ * as the write lands, never on a refusal, whose control comes back with its error at once. The
+ * press of a write that ended leaving open whether it was made is kept live by the write store
+ * instead (`pressFollowsWrite`), with no hold on the controls. A `hold` of a render whose version
+ * a later commit has already replaced, or of a component no longer mounted, puts on no hold: the
+ * update it would wait for is already drawn, or nothing is left to hold.
  */
 export function useHoldUntilDrawn(
   version: string | null
