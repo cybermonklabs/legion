@@ -209,12 +209,20 @@ When its last check closes, the issue's ordinary close removes any remaining pod
 
 ## Stop, park or rerun
 
-- **To stop Legion working an issue**, move it to `backlog` (or `icebox`) from the Dispatch
-  dashboard. A person's move takes the tree out at once and the slots its issues held go to the next issues in line; its
-  agents stop, each once the turn it is in ends, however long that takes, so a turn already under
-  way finishes what it was doing. To keep Legion off it for good, also take the `legion` label off.
-  Taking the label off alone does not stop a tree at work, but a root that waits on a person then
-  leaves the workflow (`phase: done`).
+- **To stop Legion working an issue for now**, move it to `backlog` from the Dispatch dashboard.
+  Legion stops the issue and every issue beneath it at once: each agent's process stops, so a turn
+  already under way is cut off; under Kubernetes the pod is suspended; and the slots the issues held
+  go to the next issues in line. Each issue keeps its place in the workflow, its work and its
+  sessions, and `todo` brings the same run back, not a new generation: each agent resumes its
+  session, and one whose turn was cut off is told so. A later move of your own wins over the backlog:
+  `icebox`, `done` or `triage` takes an issue out of the workflow, and `todo` on an issue out of the
+  workflow starts it again, though an ancestor in `backlog` holds it until that ancestor comes back.
+- **To take an issue out of the workflow**, move it to `icebox` from the Dispatch dashboard. A
+  person's move takes the tree out at once and the slots its issues held go to the next issues in
+  line; its agents stop, each once the turn it is in ends, however long that takes, so a turn
+  already under way finishes what it was doing. To keep Legion off it for good, also take the
+  `legion` label off. Taking the label off alone does not stop a tree at work, but a root that
+  waits on a person then leaves the workflow (`phase: done`).
 - **To run it again**, set it back to `todo` with the label on, or approve its spec: a person's
   approval of a parked labelled issue's spec is queued by the daemon when the issue has no
   parent or a parent of another project, and the issue moves to `todo` itself; an approval that
