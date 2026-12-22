@@ -36,6 +36,9 @@ type indexedVersion struct {
 	number   int
 	markdown string
 	blocks   []model.ArtifactBlock
+	// tree is the tree markdown was rendered from (renderVersion), which the latest version's
+	// task count reads.
+	tree *pmdoc.Node
 }
 
 // drawnDocument is a document's title and its indexed versions, oldest first: the latest, and
@@ -61,7 +64,7 @@ func (r *seedRun) drawDocument(index int, record func(number int, markdown strin
 		shouldIndex := number >= firstIndexed
 		markdown := r.plan.documentMarkdown(index, number, r.random, bytes, shouldIndex)
 		if shouldIndex {
-			rendered, offsets, tableRow, err := renderVersion(markdown, blocksPerLatestVersion+document.Tail)
+			rendered, tree, offsets, tableRow, err := renderVersion(markdown, blocksPerLatestVersion+document.Tail)
 			if err != nil {
 				return drawnDocument{}, err
 			}
@@ -70,7 +73,7 @@ func (r *seedRun) drawDocument(index int, record func(number int, markdown strin
 					r.tableRow, tableRow)
 			}
 			r.tableRow = tableRow
-			drawn.indexed = append(drawn.indexed, indexedVersion{number, rendered, offsets})
+			drawn.indexed = append(drawn.indexed, indexedVersion{number, rendered, offsets, tree})
 			markdown = rendered
 		}
 		if record != nil {
@@ -199,12 +202,13 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	// schema the database carries: on one with issue_task_progress_rules (taskProgressRules), the
 	// server's own, which stamps it, so the server's reconciliation counts no seeded issue again;
 	// on an older one, the statement of the releases before that table
-	// (recordTaskProgressBeforeRules).
+	// (recordTaskProgressBeforeRules). Either counts the tree the latest version's markdown was
+	// rendered from (renderVersion), so nothing here reads that markdown again.
 	if document.Primary {
 		if r.taskProgressRules {
-			err = docs.RecordTaskProgressMarkdown(ctx, tx, document.ID, latest.markdown)
+			err = docs.RecordTaskProgress(ctx, tx, document.ID, latest.tree)
 		} else {
-			err = recordTaskProgressBeforeRules(ctx, tx, document.ID, document.Versions, latest.markdown)
+			err = recordTaskProgressBeforeRules(ctx, tx, document.ID, document.Versions, latest.tree)
 		}
 		if err != nil {
 			return fmt.Errorf("record task progress: %w", err)
@@ -215,18 +219,15 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 
 // recordTaskProgressBeforeRules records the task count of the primary document artifactID at
 // version, its latest, for a database another commit migrated without issue_task_progress_rules
-// (--no-migrate, seedRun.taskProgressRules): the count docs.RecordTaskProgressMarkdown takes, read
-// from the markdown by the same reader (pmdoc.CountTasksMarkdown), written to the three count
-// columns alone, since the stamp that writer adds names a table that schema does not carry and
-// a statement naming it fails whole. The releases of that schema read no stamp, so the count it
+// (--no-migrate, seedRun.taskProgressRules): the count docs.RecordTaskProgress takes of tree, the
+// one the version was rendered from (pmdoc.CountTasks), written to the three count columns alone,
+// since the stamp that writer adds names a table that schema does not carry and a statement
+// naming it fails whole. The releases of that schema read no stamp, so the count it
 // writes is current to them; a release that carries the table counts it again once it migrates
 // the database, as it counts every count an earlier build wrote.
-func recordTaskProgressBeforeRules(ctx context.Context, tx pgx.Tx, artifactID string, version int, markdown string) error {
-	progress, err := pmdoc.CountTasksMarkdown(markdown)
-	if err != nil {
-		return fmt.Errorf("count the stored document's task items: %w", err)
-	}
-	_, err = tx.Exec(ctx, `
+func recordTaskProgressBeforeRules(ctx context.Context, tx pgx.Tx, artifactID string, version int, tree *pmdoc.Node) error {
+	progress := pmdoc.CountTasks(tree)
+	_, err := tx.Exec(ctx, `
 		update issues set tasks_done = $2, tasks_total = $3, tasks_version = $4
 		where key = (select issue_key from artifacts where id = $1 and is_primary)
 	`, artifactID, progress.Done, progress.Total, version)
@@ -313,8 +314,9 @@ func queueRecordExcerptsBeforeOwed(b *store.WriteBatch, fromID string, version i
 const versionStep = 36 * time.Hour
 
 // renderVersion parses the generated markdown and renders it back with its blocks' offsets, the
-// pair a version write stores and indexes together (docs' indexDocument). It also answers the
-// block id of the first table's first body row, which is what an anchor on a table row names.
+// pair a version write stores and indexes together (docs' indexDocument), and answers the tree it
+// rendered from, which a primary document's task count reads. It also answers the block id of the
+// first table's first body row, which is what an anchor on a table row names.
 //
 // Every block the markdown leaves without an id is stamped b1, b2, … in document order, from a
 // counter of this render's own (pmdoc.ParseWithBlockIDs), so a version's ids are the same in every
@@ -327,21 +329,21 @@ const versionStep = 36 * time.Hour
 //
 // It refuses a render whose shape is not the one the seed lays out, so a change in pmdoc that
 // moved a block shows up here rather than as a wrong anchor in the data set.
-func renderVersion(markdown string, wantBlocks int) (string, []model.ArtifactBlock, string, error) {
+func renderVersion(markdown string, wantBlocks int) (string, *pmdoc.Node, []model.ArtifactBlock, string, error) {
 	block := 0
 	tree, err := pmdoc.ParseWithBlockIDs(markdown, func() string {
 		block++
 		return fmt.Sprintf("b%d", block)
 	})
 	if err != nil {
-		return "", nil, "", fmt.Errorf("parse the generated markdown: %w", err)
+		return "", nil, nil, "", fmt.Errorf("parse the generated markdown: %w", err)
 	}
 	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
 	if err != nil {
-		return "", nil, "", fmt.Errorf("render the generated markdown: %w", err)
+		return "", nil, nil, "", fmt.Errorf("render the generated markdown: %w", err)
 	}
 	if len(offsets) != wantBlocks {
-		return "", nil, "", fmt.Errorf("version rendered %d blocks, not the %d the seed lays out",
+		return "", nil, nil, "", fmt.Errorf("version rendered %d blocks, not the %d the seed lays out",
 			len(offsets), wantBlocks)
 	}
 	blocks := make([]model.ArtifactBlock, len(offsets))
@@ -357,17 +359,17 @@ func renderVersion(markdown string, wantBlocks int) (string, []model.ArtifactBlo
 		}
 	}
 	if blocks[1].ID != firstParagraphBlock || blocks[1].Type != "paragraph" || tables != tablesPerVersion {
-		return "", nil, "", fmt.Errorf("the latest version's blocks are not laid out as the seed's mentions expect: block 2 is %s of type %s, and it holds %d tables",
+		return "", nil, nil, "", fmt.Errorf("the latest version's blocks are not laid out as the seed's mentions expect: block 2 is %s of type %s, and it holds %d tables",
 			blocks[1].ID, blocks[1].Type, tables)
 	}
 	rows, err := pmdoc.TableRows(tree)
 	if err != nil {
-		return "", nil, "", fmt.Errorf("read the table rows of the generated markdown: %w", err)
+		return "", nil, nil, "", fmt.Errorf("read the table rows of the generated markdown: %w", err)
 	}
 	if len(rows[firstTable]) < 2 {
-		return "", nil, "", fmt.Errorf("the first table of the latest version has no body row")
+		return "", nil, nil, "", fmt.Errorf("the first table of the latest version has no body row")
 	}
-	return rendered, blocks, rows[firstTable][1].ID, nil
+	return rendered, tree, blocks, rows[firstTable][1].ID, nil
 }
 
 // The markdown size bands versionBytes draws a version's size in, by the names the report counts

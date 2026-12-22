@@ -1585,7 +1585,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	started := time.Now()
-	code := m.Run()
+	code := testwait.Run(m)
 	if admin, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL")); err == nil {
 		admin.Path = "/postgres"
 		// Each template the drop failed on is a line of its own.

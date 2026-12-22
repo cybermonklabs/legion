@@ -25,6 +25,7 @@ func TestThePoolRowsSumToConnectionsPerProcess(t *testing.T) {
 	sum := 0
 	for _, name := range []string{
 		"sharedPoolSize", "RoomsPoolSize", "roomAppendsPoolSize", "healthPoolSize", "LeasePoolSize",
+		"2 * githubGraphQLLanePoolSize",
 		"outboxPoolSize", "compactionPoolSize", "textTreePoolSize", "registryPoolSize", "horizonPoolSize",
 		"listenerConnections", "HNSWFreezeConnections",
 	} {
@@ -38,21 +39,22 @@ func TestThePoolRowsSumToConnectionsPerProcess(t *testing.T) {
 func TestOperatingLimitsMatchesEachOwningConstant(t *testing.T) {
 	t.Parallel()
 	want := map[string]int{
-		"sharedPoolSize":            sharedPoolSize,
-		"RoomsPoolSize":             RoomsPoolSize,
-		"roomAppendsPoolSize":       roomAppendsPoolSize,
-		"healthPoolSize":            healthPoolSize,
-		"LeasePoolSize":             LeasePoolSize,
-		"outboxPoolSize":            outboxPoolSize,
-		"compactionPoolSize":        compactionPoolSize,
-		"textTreePoolSize":          textTreePoolSize,
-		"registryPoolSize":          registryPoolSize,
-		"horizonPoolSize":           horizonPoolSize,
-		"listenerConnections":       listenerConnections,
-		"HNSWFreezeConnections":     HNSWFreezeConnections,
-		"ConnectionsPerProcess":     ConnectionsPerProcess,
-		"2 * ConnectionsPerProcess": 2 * ConnectionsPerProcess,
-		"listenerConnections - 1":   listenerConnections - 1,
+		"sharedPoolSize":                sharedPoolSize,
+		"2 * githubGraphQLLanePoolSize": 2 * githubGraphQLLanePoolSize,
+		"RoomsPoolSize":                 RoomsPoolSize,
+		"roomAppendsPoolSize":           roomAppendsPoolSize,
+		"healthPoolSize":                healthPoolSize,
+		"LeasePoolSize":                 LeasePoolSize,
+		"outboxPoolSize":                outboxPoolSize,
+		"compactionPoolSize":            compactionPoolSize,
+		"textTreePoolSize":              textTreePoolSize,
+		"registryPoolSize":              registryPoolSize,
+		"horizonPoolSize":               horizonPoolSize,
+		"listenerConnections":           listenerConnections,
+		"HNSWFreezeConnections":         HNSWFreezeConnections,
+		"ConnectionsPerProcess":         ConnectionsPerProcess,
+		"2 * ConnectionsPerProcess":     2 * ConnectionsPerProcess,
+		"listenerConnections - 1":       listenerConnections - 1,
 	}
 	got := storeLimitValues()
 	for name, count := range want {
