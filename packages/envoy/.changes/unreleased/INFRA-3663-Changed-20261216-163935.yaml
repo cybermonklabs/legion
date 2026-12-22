@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  Dispatch's derived work follows the change that owes it instead of timers that rescan. The task
+  progress reconciliation counts again, while it serves, each issue a commit leaves behind its
+  spec's latest version, where it counted drift only at a process's start: deferred triggers on
+  versions and issues owe such an issue in a new table, `task_progress_owed`, and the commit's
+  notification wakes each process's loop, which counts only the owed issues; a migration owes the
+  drift that stands when it runs, and a process owes the counts another rule stamped at boot and
+  when the server registry's membership changes. The search items worker drains its queue when a
+  commit queued a row, on the notification every event insert already sends, at most one pass a
+  second, and a pass that finds the queue empty reads it once, with no lock; it drained every
+  second. The build announcer passes when a process joins or leaves the registry and when an
+  announcement is inserted, where it read the registry and every announcement every 5 seconds, and
+  at the earliest heartbeat lapse of a live process, so a process that dies without deregistering
+  still leaves the fleet 15 seconds after its last heartbeat. Every woken loop still runs a pass at
+  boot and after each reconnect of the process's listener connection.
+time: 2026-12-16T16:39:35Z
+custom:
+  Issue: INFRA-3663

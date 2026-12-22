@@ -29,6 +29,10 @@ type effects struct {
 // It classifies function bodies, using the migration lexer for definitions and PL/pgSQL bodies
 // and the statement classifier for SQL bodies. The result holds every function the migrations
 // define: one that neither writes nor locks is Read, and a name it lacks is no migration's.
+// It reads no baseline: a baseline restates, as pg_dump wrote them, the definitions the files it
+// covers left, which Read reads in those files, and boot runs it only in place of them on an empty
+// database (pgmigrate.PlanRun). Read at its own version, it would bring back a definition that a
+// file merged after its cut, with an older version, dropped.
 func Read(fsys fs.FS, dir string) (map[string]sqlclass.Class, error) {
 	migrations, err := pgmigrate.LoadBuilt(fsys, dir)
 	if err != nil {
@@ -36,6 +40,9 @@ func Read(fsys fs.FS, dir string) (map[string]sqlclass.Class, error) {
 	}
 	definitions := make(map[signature]effects)
 	for _, m := range migrations {
+		if m.Baseline != nil {
+			continue
+		}
 		if err := readMigration(m.SQL, definitions); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Name, err)
 		}

@@ -155,6 +155,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"search_coverage_truncated":                            {},
 	"search_items_queue_by_id":                             {},
 	"sync_route_roster_session_projects":                   {},
+	"task_progress_owe":                                    {},
 	"user_agent_thread_dismissed_clear":                    {},
 	"user_threads_ask":                                     {},
 	"user_threads_comment":                                 {},
