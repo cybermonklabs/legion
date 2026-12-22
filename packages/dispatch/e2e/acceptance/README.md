@@ -1027,8 +1027,8 @@ has, such as a tunnel, that is the device itself, not a VM, a container or a rem
 network is another one; for a public path, any host on the public internet will do, since a public
 load balancer answers every address alike. It is handed to that person as the one file with its
 target list, so it sources nothing and needs only bash (3.2, as macOS ships it, or later), curl
-7.40 or later and sleep, all three on a stock macOS or Linux; curl's own `--connect-timeout` and
-`--max-time` bound every
+7.40 or later on a libcurl of 7.40 or later, and sleep, all three on a stock macOS or Linux;
+curl's own `--connect-timeout` and `--max-time` bound every
 probe, so it needs no GNU `timeout`. A run takes about 29 seconds. Started by a shell that is not
 bash, such as dash, busybox `sh` or zsh, it prints `UNKNOWN: run this with bash` and stops; the
 `sh` of macOS is bash, and runs it. Its inputs:
@@ -1057,16 +1057,16 @@ bash, such as dash, busybox `sh` or zsh, it prints `UNKNOWN: run this with bash`
   the device's `TMOUT` unset, since bash's `read` takes it as a timeout; a read that stops before
   the end refuses the run.
 
-Two settings bound the two reads of the origin, each as curl's `--connect-timeout` and
-`--max-time`: `OUTSIDE_PATH_ORIGIN_CONNECT_SECONDS` (3 s when unset or empty) and
-`OUTSIDE_PATH_ORIGIN_READ_SECONDS` (10 s). Each must be a whole number of seconds from 2 to
-999999, in digits; any other value refuses the run, naming the setting. A curl built with the
+Two settings bound each read of the origin, its probe in each round included, each as curl's
+`--connect-timeout` and `--max-time`: `OUTSIDE_PATH_ORIGIN_CONNECT_SECONDS` (3 s when unset or
+empty) and `OUTSIDE_PATH_ORIGIN_READ_SECONDS` (10 s). Each must be a whole number of seconds from 2
+to 999999, in digits; any other value refuses the run, naming the setting. A curl built with the
 synchronous resolver (neither threaded nor c-ares) gives up before it resolves a name, 127.0.0.1
 included, with under 1000 ms of the bound left, which a 1 s bound reaches once 1 ms has passed;
 curl reads 0 as no bound; and curl 7.55 and later refuse a bound past 2147483 s where a long has 32
-bits. They do not bound the probes, whose 3 s to connect and 5 s in all the classifier's rules
-count on. The script's tests set both to twice their longest row's timeout, so a fake Dispatch that
-a loaded host keeps off the CPU makes a read late, never a verdict wrong.
+bits. A target's probes keep 3 s to connect and 5 s in all, which the classifier's rules count on.
+The script's tests set both to twice their longest row's timeout, so a fake Dispatch that a loaded
+host keeps off the CPU makes a read or a probe of the origin late, never a verdict wrong.
 
 ```bash
 OUTSIDE_ORIGIN=https://dispatch-outside.example OUTSIDE_PATH_TARGETS=targets.txt \
@@ -1074,8 +1074,15 @@ OUTSIDE_ORIGIN=https://dispatch-outside.example OUTSIDE_PATH_TARGETS=targets.txt
 ```
 
 It asks the origin for `/healthz` (200) and for `/api/v1/projects` with no credential (401, with
-Dispatch's own `NO_IDENTITY` refusal), then probes the origin's own host and port and every target
-in five rounds started 6 s apart (0, 6, 12, 18 and 24 s), every host of a round at once. The
+Dispatch's own `NO_IDENTITY` refusal), then probes the origin and every target in five rounds
+started 6 s apart (0, 6, 12, 18 and 24 s), every host of a round at once. The origin's probe is
+another read of `/healthz`, which ends when the answer comes, where a TCP connect to an HTTP server
+is held until curl's `--max-time`; a target's probe is a TCP connect to its host and port. The
+origin's connect bound covers TLS too, and curl 7.88 and later print `time_connect` 0.000000 for a
+TCP connect whose handshake was still running when that bound ended, so where curl runs on a
+libcurl of 7.70 or later the probe also asks for `num_connects`, the TCP connects it completed
+(before 7.70 libcurl counts a connect as it starts, and the count is the library's whatever version
+the curl tool was built at; the script's `count_connects` names curl's source). The
 rounds are 6 s apart because a tunnel whose first handshake packet was lost stays down until
 WireGuard sends it again, after its `RekeyTimeout` of 5 s plus up to 334 ms; probes started
 together would all fall inside that.
@@ -1087,7 +1094,7 @@ the client:
 
 | curl's answer | Class |
 |---|---|
-| a completed connect (`time_connect` above zero), whatever the exit | `REACHED` |
+| a completed connect (`time_connect` above zero, or a `num_connects` of 1 or more), whatever the exit | `REACHED` |
 | no connect, in a round in which the origin did not connect either | `uncounted` |
 | exit 7, refused | `unreachable` |
 | exit 28, timed out, with no lookup completed | `unresolved (lookup timed out)` |
@@ -1108,14 +1115,16 @@ in 240. Heavier or longer loss can still miss all five. `PASS` (exit 0) needs Di
 answers, a connect to the origin itself in every round and every target unreachable; `FAIL`
 (exit 1) names each target reached, or an origin that served a read with no credential; every
 run that proved nothing is `UNKNOWN` (exit 2), never a pass. Its classify mode,
-`OUTSIDE_PATH_CLASSIFY="<exit> <namelookup> <connect>"`, classifies one recorded probe, and five
-of them separated by `;` are judged as one target's rounds in order; that mode exits 4, never
-`PASS`'s 0. The script's own header has every rule. A path that puts a sign-in of its own in front
-of Dispatch, such as an identity-aware proxy, answers a request with no credential with that
-sign-in, not Dispatch's, so the run reads `UNKNOWN` there.
+`OUTSIDE_PATH_CLASSIFY="<exit> <namelookup> <connect> [<num_connects>]"`, classifies one recorded
+probe, and five of them separated by `;` are judged as one target's rounds in order; that mode
+exits 4, never `PASS`'s 0. The script's own header has every rule. A path that puts a sign-in of
+its own in front of Dispatch, such as an identity-aware proxy, answers a request with no credential
+with that sign-in, not Dispatch's, so the run reads `UNKNOWN` there.
 `cd packages/dispatch && bun test e2e/__tests__/outside-path-reach` drives it against real
 listeners, from four files: `outside-path-reach-input.test.ts` for what it decides before any
-probe (the inputs it refuses, the origin's two answers and its classifier),
+probe (the inputs it refuses, the origin's two answers and its classifier) and on which libcurl
+the probe of the origin asks for `num_connects`, a row whose curl and sleep are stand-ins that
+answer at once,
 `outside-path-reach.test.ts` for the runs that probe, `outside-path-reach-blackhole.test.ts` for
 the two runs that need a network dropping TEST-NET-1, which skip with the reason printed where the
 network refuses that address at once, and `outside-path-reach-tmout.test.ts` for a list on a pipe,
