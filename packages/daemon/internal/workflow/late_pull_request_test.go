@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -179,6 +181,76 @@ func TestATiedLifecycleChangeOfATaskPullRequestIsReadFromGitHub(t *testing.T) {
 			}
 			if got := reads(t, pool); got != tc.wantReads {
 				t.Fatalf("queued reads of the pull request = %d, want %d", got, tc.wantReads)
+			}
+		})
+	}
+}
+
+// The read a tied close of a task's own pull request queues records a change GitHub shows through
+// the handler a webhook of that change reaches, so the task moves as it would: the close of a
+// reviewing task's last open pull request asks for the read of its branches, as closed() does. A
+// read that finds the state the record already holds changes nothing and runs no handler.
+func TestAReadOfATiedChangeMovesTheTaskThroughItsHandler(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		github          string
+		want            record.PullRequestState
+		wantBranchReads int
+	}{
+		{"GitHub shows the tied close", "closed", record.PullRequestClosed, 1},
+		{"GitHub shows the pull request still open", "open", record.PullRequestOpen, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := appliedEvents(t, record.PullRequestOpen, lateClosed("head-c", lateApplied))
+			ctx := t.Context()
+			branchReads := func() int {
+				t.Helper()
+				var n int
+				if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = $1`,
+					string(record.OutboxKindPullRequestBranchRead)).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			// Lease the read the tied close queued, as the outbox does before it runs it.
+			const lease = "read-lease"
+			var id int64
+			var raw []byte
+			if err := pool.QueryRow(ctx, `update outbox set lease_token = $1
+				where kind = $2 and coalesce((payload->>'reconcile')::boolean, false) returning id, payload`,
+				lease, string(record.OutboxKindTaskPullRequestsClose)).Scan(&id, &raw); err != nil {
+				t.Fatalf("lease the read the tied close queued: %v", err)
+			}
+			var read record.TaskPullRequestsClose
+			if err := json.Unmarshal(raw, &read); err != nil || read.ClosingHead == nil {
+				t.Fatalf("the queued read %s names no head: %v", raw, err)
+			}
+			before := branchReads()
+			var baseline record.SiblingCloseBaseline
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				pr, err := record.NewStore().PullRequestOnBranch(ctx, tx, "LEGION-208", claim.IssueBranch("LEGION-208"))
+				baseline = record.SiblingCloseBaselineOf(pr)
+				return err
+			})
+			pull := &githubrest.PullRequest{Number: 42, State: tc.github, UpdatedAt: lateApplied}
+			pull.Head.SHA, pull.Head.Ref, pull.Base.Ref = "head-c", "legion/LEGION-208", "main"
+			if tc.github == "closed" {
+				closedAt := lateApplied
+				pull.ClosedAt = &closedAt
+			}
+			fact := intake.SiblingCloseSettled{Issue: "LEGION-208", Generation: 1, RowID: id, Lease: lease,
+				Candidate: *read.ClosingHead, Before: baseline, Pull: pull, CloseRevision: read.CloseRevision}
+			if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "outbox", "settle-tied-read", fact,
+				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				t.Fatalf("settle the read: %v", err)
+			}
+			if got := pullRequestAt(t, pool).state; got != tc.want {
+				t.Fatalf("pull request %s after the read, want %s", got, tc.want)
+			}
+			if got := branchReads() - before; got != tc.wantBranchReads {
+				t.Fatalf("reads of the task's branches queued by the read's answer = %d, want %d", got, tc.wantBranchReads)
 			}
 		})
 	}
