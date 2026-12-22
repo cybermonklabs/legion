@@ -996,6 +996,38 @@ func TestIncludeParentIsAcceptedAndIgnored(t *testing.T) {
 	}
 }
 
+func TestIncludeParentPatchResumesAfterTheNamedStep(t *testing.T) {
+	t.Parallel()
+	rig := newRepeatRig(t)
+	parent := rig.file(t, "Parent stays on the backlog", "backlog", "")
+	named := rig.file(t, "Child moves to todo", "backlog", parent)
+	write := ruleWrite{http.MethodPatch, "/api/v2/issues/" + named, map[string]any{
+		"status": "todo", "include_parent": true,
+	}}
+	const key = "resume-include-parent"
+	resume := rig.stopAfterStep(t, write, key, 0)
+	held := rig.keyRow(t, key)
+	if held.status != nil || !slices.Equal(held.pointKeys(), []string{named}) || held.point.Finished {
+		t.Fatalf("the first write left %+v with recovery point %+v; want only the named step committed and no answer", held, held.point)
+	}
+	rig.requireIssue(t, parent, "backlog", "")
+	rig.requireIssue(t, named, "todo", parent)
+
+	rig.lapse(t, key)
+	answer := rig.keyedStatusChange(t, write, key)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("retry after the lease lapsed: status=%d body=%s", answer.Code, answer.Body.String())
+	}
+	if got := changedOf(t, answer); !slices.Equal(got, []string{named + " todo under " + parent}) {
+		t.Fatalf("retry changed entries: %v, want only %s in todo under %s", got, named, parent)
+	}
+	if recovered := rig.keyRow(t, key); recovered.attempt != 2 || recovered.point == nil || !recovered.point.Finished {
+		t.Fatalf("the retry left %+v with recovery point %+v; want the second attempt to finish", recovered, recovered.point)
+	}
+	rig.requireIssue(t, parent, "backlog", "")
+	resume()
+}
+
 // statusChangeCase is a call with one option over issues it seeds first, in a state that keeps
 // the rule.
 type statusChangeCase struct {
