@@ -717,6 +717,76 @@ func TestAPassListsThirtyPagesOfFilesOnceForEachHead(t *testing.T) {
 	}
 }
 
+// GitHub lists 3,000 entries of a pull request's files at most (PullRequestFilesMost), so a list
+// of 3,000 is whole only where GitHub's count of its changed files (changed_files) is the number
+// of distinct files it names. #7 lists 3,000 entries over 30 pages. With no count, or a smaller
+// one, the read is no answer: no list is stored at #7's head, its failure is, and a pass at the
+// same head once GitHub counts 3,000 lists all 30 pages again and stores the 3,000 paths whole.
+// With a larger count, or one file listed twice, the list is stored unread at #7's head, no
+// failure is stored, and a second pass at that head lists none of its pages. Fails where the
+// count is not compared at the cap, where a list with no count or a smaller one is stored, and
+// where it is compared with the entries rather than the files they name, where a list that names
+// a file twice is stored whole.
+func TestAListOfThreeThousandFilesIsWholeOnlyWhereGitHubCountsAsMany(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		listed  []any
+		changed int
+		unread  string // #7's list as stored unread, "" for a read that is no answer
+	}{
+		{"no count", manyFiles(PullRequestFilesMost), 0, ""},
+		{"a smaller count", manyFiles(PullRequestFilesMost), PullRequestFilesMost - 1, ""},
+		{"a larger count", manyFiles(PullRequestFilesMost), PullRequestFilesMost + 1, "GitHub lists 3000 of its 3001 files, the most it lists"},
+		{"one file listed twice", append(manyFiles(PullRequestFilesMost-1), file("generated/0000.txt", "")), PullRequestFilesMost,
+			"GitHub lists 2999 of its 3000 files, the most it lists"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
+				files: map[int][]any{8: {file("README.md", "")}}, paged: map[int][]any{7: row.listed}, changed: map[int]int{7: row.changed}}
+			r := newCodeOwnersReconcile(t, g)
+			pages := func() int {
+				g.mu.Lock()
+				defer g.mu.Unlock()
+				return g.fileReads[7]
+			}
+			// stored is #7's list rows at head-7, the paths and the unread text of one, and its failure rows.
+			stored := func() (lists, paths int, unread string, failures int) {
+				t.Helper()
+				if err := r.pool.QueryRow(t.Context(), `
+					select count(*), coalesce(max(cardinality(files)), 0), coalesce(max(unread), ''),
+						(select count(*) from merge_window_file_failures where repo = 'acme/widgets' and number = 7)
+					from pull_request_window_files where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`).
+					Scan(&lists, &paths, &unread, &failures); err != nil {
+					t.Fatal(err)
+				}
+				return lists, paths, unread, failures
+			}
+			codeOwnersPass(t, r)
+			if row.unread == "" {
+				if lists, _, unread, failures := stored(); lists != 0 || failures != 1 {
+					t.Fatalf("with GitHub's count %d, the pass stored %d lists of #7 (unread %q) and %d failures; want none and one", row.changed, lists, unread, failures)
+				}
+				g.mu.Lock()
+				g.changed[7] = PullRequestFilesMost
+				g.mu.Unlock()
+				codeOwnersPass(t, r)
+				if lists, paths, unread, _ := stored(); lists != 1 || paths != PullRequestFilesMost || unread != "" || pages() != 60 {
+					t.Fatalf("once GitHub counts 3,000, the pass at the same head stored %d lists of #7, %d paths, unread %q, over %d pages in all; want one whole list of 3000 paths, over 60 pages",
+						lists, paths, unread, pages())
+				}
+				return
+			}
+			codeOwnersPass(t, r)
+			if lists, paths, unread, failures := stored(); lists != 1 || paths != 0 || unread != row.unread || failures != 0 || pages() != 30 {
+				t.Fatalf("over two passes at one head #7's list was stored %d times with %d paths, unread %q, beside %d failures, over %d pages; want once, unread %q, no failure, over 30 pages",
+					lists, paths, unread, failures, pages(), row.unread)
+			}
+		})
+	}
+}
+
 // everyVerdict is #n's verdict in the snapshot a repository whose merge bot is on judges
 // (LoadEveryWindowSnapshot), under the bot's head rule.
 func everyVerdict(t *testing.T, r *WindowReconcile, n int) mergewindow.PullRequestVerdict {
@@ -738,11 +808,11 @@ func everyVerdict(t *testing.T, r *WindowReconcile, n int) mergewindow.PullReque
 }
 
 // A pull request that lands on a trunk other than the default branch holds no pull request that
-// lands on the default branch, so its unread code owners leave such a pull request judged. #7 lands
-// on main, approved, its files read. #8 targets release outside a stack, so a complete pass never
-// reads its files: only the every-pull-request snapshot sees it, through unapproved #9, whose stack
-// says it lands on main through branch-8. Fails where an unread pull request holds others whatever
-// its trunk: #7 is Not judged on the code owners of #8.
+// lands on the default branch, so the verdict of such a pull request names no unread fact of it.
+// #7 lands on main, approved, its files read. #8 targets release outside a stack, so a complete
+// pass never reads its files: only the every-pull-request snapshot sees it, through unapproved #9,
+// whose stack says it lands on main through branch-8. Fails where an unread pull request holds
+// others whatever its trunk: #7 is Not judged on the code owners of #8.
 func TestAnUnreadPullRequestOnAnotherTrunkHoldsNothingOnTheDefaultBranch(t *testing.T) {
 	t.Parallel()
 	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 9, 0)
@@ -771,7 +841,7 @@ func TestAnUnreadPullRequestOnAnotherTrunkHoldsNothingOnTheDefaultBranch(t *test
 		t.Fatalf("a complete pass would read #8's files (%v); the case needs a layer only the every-pull-request snapshot sees", picked)
 	}
 	v := everyVerdict(t, r, 7)
-	if v.Kind == mergewindow.NotJudged && slices.Contains(v.Unread, "the code owners of #8") {
-		t.Fatalf("#7, its files read, is Not judged on %v: #8 lands on release and holds nothing on main", v.Unread)
+	if slices.ContainsFunc(v.Unread, func(fact string) bool { return strings.Contains(fact, "#8") }) {
+		t.Fatalf("#7, its files read, is %v on %v: #8 lands on release and holds nothing on main", v.Kind, v.Unread)
 	}
 }

@@ -1249,6 +1249,11 @@ func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 		// With no approval #2 is no subject of the window, and holds #1 by its queue place alone.
 		{"its queue place", []string{mergewindow.UnreadQueue}, map[string]string{mergewindow.UnreadQueue: queue},
 			func(p *mergewindow.PullRequest) { p.Approvals = nil }, "the queue of #2", queue, "", []int{1}},
+		// On a read trunk other than the default branch #2 holds #1 only because its queue place
+		// was not read, whatever else of it was not read.
+		{"its queue place, off the default branch", []string{mergewindow.UnreadQueue, mergewindow.UnreadReviews},
+			map[string]string{mergewindow.UnreadQueue: queue, mergewindow.UnreadReviews: reviews},
+			func(p *mergewindow.PullRequest) { p.BaseRef = "feature" }, "the queue of #2", queue, reviews, []int{1}},
 		{"an answer past 200 characters", []string{mergewindow.UnreadReviews}, map[string]string{mergewindow.UnreadReviews: long}, nil,
 			"the reviews of #2", strings.Repeat("a", 199) + "b…", "bc", []int{1, 2}},
 		{"no answer recorded", []string{mergewindow.UnreadReviews}, nil, nil, "the reviews of #2", "", "(", []int{1, 2}},
