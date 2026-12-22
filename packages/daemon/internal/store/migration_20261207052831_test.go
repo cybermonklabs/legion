@@ -31,6 +31,8 @@ const legacyReviewerRunsVersion = 20261210084214
 // 20261210084214_legacy_reviewer_runs carries, as a failure to read that block names it.
 const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
 
+const featureTaskTreeFencesVersion = 20261222161309
+
 // notOnMainVersions is every migration a database main migrated never ran, in the order the upgrade
 // applies them: this one; 20261210084214_legacy_reviewer_runs, which reads the rows this one makes;
 // 20261215102522_plan_run_generation_bounds, which replaces the generation check this one writes
@@ -41,12 +43,12 @@ const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's 
 // migration writes; 20261221115720_experiment_owner_plan_selections, which reads each run's
 // generation and plan version; and 20261222033750_task_retros and 20261222043544_task_merger_debts,
 // which read the runs of step_starts by generation and entry. Those columns come from the step runs.
-// It also holds the tree fence, 20261222035058_tree_fence, which protects the sign-offs and the
-// selections these make. A test of main's order migrates every other embedded migration first, and
-// the upgrade then applies these, as the daemon that merges them does.
+// It also holds both tree-fence migrations: the first protects the sign-offs and selections;
+// the second needs the function the first installs and the fixed-branch and task-retro tables.
+// A test of main's order migrates every other embedded migration before the upgrade applies these.
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion,
 	signOffTimeVersion, noRoundCountVersion, fixedTaskBranchesVersion, ownerPlanSelectionVersion,
-	taskRetrosVersion, treeFenceVersion, taskMergerDebtsVersion}
+	taskRetrosVersion, treeFenceVersion, taskMergerDebtsVersion, featureTaskTreeFencesVersion}
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {
