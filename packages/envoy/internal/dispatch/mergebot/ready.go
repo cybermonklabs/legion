@@ -122,6 +122,9 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 	if pr.Draft {
 		return Readiness{Reason: LeftOutDraft}
 	}
+	if pr.ClaimIssueMissing {
+		return Readiness{Reason: LeftOutDispatchClaimUnknownIssue}
+	}
 	switch admission.Kind {
 	case mergewindow.Free:
 	case mergewindow.Held:
