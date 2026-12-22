@@ -377,6 +377,7 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(st.Close)
+				st.Pool().UseProject(pool.Project())
 				project, err := claim.ProjectToken(bootProject)
 				if err != nil {
 					t.Fatal(err)
