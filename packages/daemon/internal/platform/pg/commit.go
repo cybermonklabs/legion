@@ -264,6 +264,18 @@ func OnCommitFirst(ctx context.Context, fn func()) {
 	scope.first = append(scope.first, fn)
 }
 
+// TryOnCommitFirst registers fn like OnCommitFirst, unless the transaction already holds limit
+// first hooks. It returns true only when it registers the hook. A savepoint rollback returns
+// the slots of the hooks it discards.
+func TryOnCommitFirst(ctx context.Context, limit int, fn func()) bool {
+	scope := writingScope(ctx, "pg.TryOnCommitFirst")
+	if len(scope.first) >= limit {
+		return false
+	}
+	scope.first = append(scope.first, fn)
+	return true
+}
+
 // OnCommitOutcomeUnknown runs fn once if the commit of ctx's TransactRaw loses its reply while the
 // store cannot say whether the transaction committed (ErrCommitOutcomeUnknown): on the owner's
 // goroutine, before TransactRaw returns and before the watcher that may run the transaction's

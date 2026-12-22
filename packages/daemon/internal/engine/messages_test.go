@@ -175,19 +175,14 @@ func TestAPayloadOverItsBoundIsRefused(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table handled (v text not null)`)
 	try := func(e *engine.Engine, payload []byte) error {
-		var sent error
 		_, err := e.Submit(context.Background(), engine.Task{Name: "send", Keys: []engine.Key{engine.Tree("A")}, Root: engine.TreeRoot("A"),
 			Open: engine.Write(st.PG(), func(ctx context.Context, tx pg.Tx, _ engine.Turn) (engine.Outcome, error) {
-				sent = engine.Send(ctx, tx, engine.Tree("B"), pingKind, payload)
-				return engine.Outcome{}, nil
+				return engine.Outcome{}, engine.Send(ctx, tx, engine.Tree("B"), pingKind, payload)
 			})})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return sent
+		return err
 	}
 	e := messageEngine(t, st, nil)
-	over := []byte(`"` + strings.Repeat("x", engine.PayloadMax) + `"`)
+	over := []byte(`"` + strings.Repeat("x", 65_537-2) + `"`)
 	if err := try(e, over); !errors.Is(err, engine.ErrPayloadTooLarge) {
 		t.Fatalf("a payload of %d bytes returned %v, want ErrPayloadTooLarge", len(over), err)
 	}

@@ -49,10 +49,9 @@ type taskScope struct {
 	route     func(ctx context.Context, tx pg.Tx) ([]Key, error)
 	message   int64
 
-	mu              sync.Mutex
-	bodyRan         bool
-	beforeNextCount int
-	done            Done
+	mu      sync.Mutex
+	bodyRan bool
+	done    Done
 }
 
 type scopeKey struct{}
@@ -277,7 +276,7 @@ func Write(p *pg.Pool, fn func(ctx context.Context, tx pg.Tx, turn Turn) (Outcom
 }
 
 // OnCommitBeforeNext registers fn before the queued task's key-release hook, including for joins.
-// The transaction layer discards it if its savepoint rolls back. With no queued task it is an
+// A savepoint rollback discards the hook and returns its slot. With no queued task it is an
 // ordinary commit hook. A commit whose outcome is unknown can run fn late; fn must be safe to
 // run late and must not wait or perform I/O.
 func OnCommitBeforeNext(ctx context.Context, fn func()) {
@@ -288,16 +287,11 @@ func OnCommitBeforeNext(ctx context.Context, fn func()) {
 	if s != nil {
 		s.mu.Lock()
 		registered := s.bodyRan && s.holdsKeys()
-		if registered {
-			if s.beforeNextCount >= maxBeforeNextHooks {
-				s.mu.Unlock()
-				panic(fmt.Sprintf("engine: task %q registers more than maxBeforeNextHooks (%d) hooks to run before the next task", s.name, maxBeforeNextHooks))
-			}
-			s.beforeNextCount++
-		}
 		s.mu.Unlock()
 		if registered {
-			pg.OnCommitFirst(ctx, fn)
+			if !pg.TryOnCommitFirst(ctx, maxBeforeNextHooks, fn) {
+				panic(fmt.Sprintf("engine: task %q registers more than maxBeforeNextHooks (%d) hooks to run before the next task", s.name, maxBeforeNextHooks))
+			}
 			return
 		}
 	}

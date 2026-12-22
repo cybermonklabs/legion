@@ -14,9 +14,10 @@ func TestAValidPayloadAtTheBoundIsStoredExactly(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, "")
 	e := newEngine(t, engine.Config{Pool: st.PG(), Project: "p"})
-	payload := "[" + strings.Repeat("0,", (engine.PayloadMax-3)/2) + "0]"
-	if len(payload) > engine.PayloadMax || len(payload) < engine.PayloadMax-2 {
-		t.Fatalf("payload is %d bytes, want it at or just below %d", len(payload), engine.PayloadMax)
+	const size = 65_536
+	payload := "[" + strings.Repeat("0,", (size-4)/2) + "0 ]"
+	if len(payload) != size {
+		t.Fatalf("payload is %d bytes, want exactly %d", len(payload), size)
 	}
 	_, err := e.Submit(context.Background(), engine.Task{
 		Name: "edge payload", Keys: []engine.Key{engine.Tree("A")}, Root: engine.TreeRoot("A"),
