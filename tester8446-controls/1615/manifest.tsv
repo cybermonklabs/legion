@@ -1,0 +1,3 @@
+id	arm	tree	ref	package	test	timeout	guard	env	goflags	want	text	label
+1615	base	c878e737ac1f80bb5c4f3925fbe7d6ba3fe4af62	c878e737ac1f80bb5c4f3925fbe7d6ba3fe4af62	packages/pi-envoy	R8 row 1 — an Oh My Pi plugin reload claims under the id that holds the role	900s	guard	-	-	1	its claim under the holder's own id is granted — got 409, want 200	//packages/pi-envoy:smoke_role_takeover
+1615	head	da881074c4a50f57b38f8c43e7dd97d07bf4d6c8	da881074c4a50f57b38f8c43e7dd97d07bf4d6c8	packages/pi-envoy	R8 row 1 — an Oh My Pi plugin reload claims under the id that holds the role	900s	guard	-	-	0	its claim under the holder's own id is granted — got 409, want 200	//packages/pi-envoy:smoke_role_takeover

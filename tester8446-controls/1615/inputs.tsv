@@ -1,0 +1,5 @@
+id	arm	path	tree_sha256	copy	copy_sha256
+1615	base	packages/envoy/internal/store/role_claim.go	219ec8dead48da4a60167d458b3fbb9945aa043efed2bb8bb3d867e8f4a11106	files/1615/base/packages/envoy/internal/store/role_claim.go	f6d95f3f107c75469ed982288a90e31c7ba1ecd628e94ae3262e688ef6d3baee
+1615	base	packages/pi-envoy/scripts/smoke-role-takeover.sh	e847c7e62a3a454bbefce4f10ea091f5a4c56595205ec1808aaf70d2224e66fc	files/1615/base/packages/pi-envoy/scripts/smoke-role-takeover.sh	52da3410d52bd863b3c4fadecf7fe2249a6556448a818a7346b5a0456cd249b4
+1615	head	packages/envoy/internal/store/role_claim.go	fa71acb602078dcc7a6ae65822c5caa05daef952df7bd9411a89e93cc5ec1cdc	files/1615/head/packages/envoy/internal/store/role_claim.go	ba672c5e4bb144a6bd481f973096b769af83f2fb17890ce6b527e4efea765746
+1615	head	packages/pi-envoy/scripts/smoke-role-takeover.sh	e847c7e62a3a454bbefce4f10ea091f5a4c56595205ec1808aaf70d2224e66fc	files/1615/head/packages/pi-envoy/scripts/smoke-role-takeover.sh	52da3410d52bd863b3c4fadecf7fe2249a6556448a818a7346b5a0456cd249b4
