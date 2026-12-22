@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS events.git_approvals (
     repo String,
     pr UInt64,
     review_id UInt64,
+    reviewer String,
     approved_at DateTime64(3, 'UTC'),
     approved_head String,
     dismissed UInt8
