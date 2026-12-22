@@ -65,7 +65,7 @@ Each line is one JSON object whose `record` member names what it holds (`issuere
 
 The projects come first, by key, then each issue's events by `seq`, issue by issue in key order, then each issue's hand-offs by phase and version, then each issue's runs in the order they ran.
 Each `--project` names one project whose issues it reads; with none, it reads every public project, so a private project's issues are read only for an operator who names its key.
-`--since` keeps the issues updated at or after that time, and those given a hand-off, or a write of a run of a step (a start, an end, a rating, an experiment or commits), at or after it, whatever time the write states, since a run's write appends no event and so moves no issue's `updated_at` (`workflowstore.StepWrittenSince`); each issue it keeps comes with all its events, hand-offs and runs.
+`--since` keeps the issues updated at or after that time, and those given a hand-off, or a write of a run of a step (a start, an end, a rating, an experiment or commits), at or after it, whatever time the write states, since a run's write appends no event of the issue (its `step.recorded` is a row of `events` that no issue owns) and so moves no issue's `updated_at` (`workflowstore.StepWrittenSince`); each issue it keeps comes with all its events, hand-offs and runs.
 It reads the database `DATABASE_URL` names in one read-only transaction that sees one snapshot (`issuerecords.Write`), and writes nothing.
 The same records print the same bytes, so a reader that keys events by issue and `seq`, hand-offs by `id` and runs by `id` stores no record twice from a second run.
 
