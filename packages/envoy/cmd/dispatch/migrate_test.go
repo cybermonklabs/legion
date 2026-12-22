@@ -567,15 +567,33 @@ func TestAMigrateKilledAfterACommittedFillBatchEndsAsOneUninterruptedRun(t *test
 }
 
 // repairPlant is what a process of an older build leaves where the rule holds in REL, over
-// migrateProject: REL-1 closed over REL-2, which is open, and the ask its close withdrew.
+// migrateProject: REL-1 closed over REL-2, which is open, and the ask its close withdrew. The ask
+// has an ask.opened and an ask.resolved event, as one Dispatch wrote has, numbered off REL-1's own
+// counter as the broker numbers events: the reopen finds the ask through its events, and its own
+// events take the next numbers.
 const repairPlant = `
 	insert into issues (key, project_key, number, title, status, parent_key, created_by, rank)
 	values ('REL-2', 'REL', 2, 'An open child', 'todo', 'REL-1', '{"kind":"session","id":"old"}', 'V');
 	update issues set status = 'done', closed_at = now() where key = 'REL-1';
-	insert into asks (issue_key, author, question, state, resolution)
-	values ('REL-1', '{"kind":"session","id":"old"}', 'Still needed?', 'resolved', jsonb_build_object(
-		'kind', 'withdrawn', 'reason', 'Withdrawn by the close of REL-1.',
-		'actor', jsonb_build_object('kind', 'user', 'id', 'operator@example.com'), 'at', now()));`
+	with ask as (
+		insert into asks (issue_key, author, question, state, resolution)
+		values ('REL-1', '{"kind":"session","id":"old"}', 'Still needed?', 'resolved', jsonb_build_object(
+			'kind', 'withdrawn', 'reason', 'Withdrawn by the close of REL-1.',
+			'actor', jsonb_build_object('kind', 'user', 'id', 'operator@example.com'), 'at', now()))
+		returning id, issue_key, author, question, resolution
+	), bumped as (
+		update issues set last_seq = last_seq + 2, last_event_at = now(), last_event_at_seq = last_seq + 2
+		where key = 'REL-1' returning last_seq
+	)
+	insert into events (issue_key, seq, type, actor, payload, notify)
+	select ask.issue_key, bumped.last_seq - 1, 'ask.opened', ask.author, jsonb_build_object('id', ask.id,
+		'issue_key', ask.issue_key, 'author', ask.author, 'question', ask.question, 'state', 'open'), false
+	from ask, bumped
+	union all
+	select ask.issue_key, bumped.last_seq, 'ask.resolved', ask.resolution->'actor', jsonb_build_object('id', ask.id,
+		'issue_key', ask.issue_key, 'author', ask.author, 'question', ask.question, 'state', 'resolved',
+		'resolution', ask.resolution), false
+	from ask, bumped;`
 
 // TestMigrateRepairsTheParentStatusesOnEveryRun: migrate reopens a listed issue that an older
 // build closed over an open one, through a person's reopen as Dispatch's system actor, which
@@ -610,16 +628,26 @@ func TestMigrateRepairsTheParentStatusesOnEveryRun(t *testing.T) {
 	if got := migrateRead[int](t, db, receipt); got != 1 {
 		t.Errorf("parent status repair receipts = %d after the second migrate, want 1", got)
 	}
+}
 
-	// A reopen that fails fails the run and records no receipt.
-	migrateSQL(t, db, `delete from release_pass_receipts where pass = 'parent-status-repair';
-		insert into issues (key, project_key, number, title, status, parent_key, created_by, rank)
-		values ('REL-4', 'REL', 4, 'A third open child', 'todo', 'REL-3', '{"kind":"session","id":"old"}', 'X');
-		update issues set status = 'done', closed_at = now() where key = 'REL-3';`)
-	migrateRefuseWrite(t, db, "issues", "update", "new.key = 'REL-3'")
-	releaseResult(t, env, 1, "parent-status-repair", "migrate")
-	if got := migrateRead[int](t, db, receipt); got != 0 {
+// TestMigrateRecordsNoParentStatusReceiptWhenAReopenFails: a reopen the repair cannot write fails
+// migrate's run with exit 1, naming the pass, and records no receipt, so a step-on process of this
+// build is not ready on that run.
+func TestMigrateRecordsNoParentStatusReceiptWhenAReopenFails(t *testing.T) {
+	// Not parallel: this process test uses the shared database connection budget.
+	db := storetest.Open(t)
+	env := migrateEnv(t, db.Pool.Config().ConnString())
+	listRepairProject(t, db, env)
+	migrateSQL(t, db, repairPlant)
+	migrateRefuseWrite(t, db, "issues", "update", "new.key = 'REL-1'")
+	if out := releaseResult(t, env, 1, "parent-status-repair", "migrate"); !strings.Contains(out, "test refused the write") {
+		t.Errorf("migrate failed the repair for another cause than the refused update of REL-1:\n%s", out)
+	}
+	if got := migrateRead[int](t, db, `select count(*) from release_pass_receipts where pass = 'parent-status-repair'`); got != 0 {
 		t.Errorf("parent status repair receipts = %d after a migrate whose reopen failed, want none", got)
+	}
+	if got := migrateRead[string](t, db, `select status from issues where key = 'REL-1'`); got != "done" {
+		t.Errorf("REL-1 is %s after a migrate whose reopen failed, want it still done", got)
 	}
 }
 

@@ -136,8 +136,19 @@ func TestAStepOnProcessRepairsTheParentStatusesOnceReady(t *testing.T) {
 	migrateSQL(t, db, repairPlant)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
-	const repaired = `msg="dispatch: parent status repair finished" reopened=1 failed=0`
-	p.WaitForOutput(t, repaired)
+	// The process logs the repair's end with its counts whether or not it reopened REL-1, so the
+	// row waits a minute for that whole line and then judges the counts, rather than waiting out
+	// the binary's deadline for one count it may never log.
+	const finished = `msg="dispatch: parent status repair finished"`
+	testwait.Eventually(t, "Dispatch to log the end of its parent status repair once ready", func() bool {
+		out := p.Output.String()
+		at := strings.Index(out, finished)
+		return at >= 0 && strings.Contains(out[at:], "\n")
+	})
+	const repaired = finished + ` reopened=1 failed=0`
+	if out := p.Output.String(); !strings.Contains(out, repaired) {
+		t.Fatalf("Dispatch did not log %q:\n%s", repaired, out)
+	}
 	requireReleaseIssues(t, db, map[string]string{"REL-1": "in_progress -", "REL-2": "todo REL-1"})
 	requireRepairBootComments(t, db, "REL-1")
 	out := p.Output.String()
