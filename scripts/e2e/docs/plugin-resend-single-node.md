@@ -26,15 +26,15 @@ My Pi profile.
 |---|---|---|
 | b0 | B0 tree's pi-envoy and pi-legion, packed as a release packs them | B0's boot gate and launches |
 | b2 | B2 tree's pair | B2's boot gate and launches |
-| noask | b0's pair with the plugin's task read removed from `phase-reminder.ts` | control A's agent (pinned) |
-| older | the released pair `--older` names (npm), contract below the claim-task entry | the older-plugin agent and control B's agent (pinned) |
+| noask | b0's pair with the plugin's task read and its reminders removed from `phase-reminder.ts`: it never asks, never reminds, reports no next reminder | the control agents x-silent and y-noask (pinned) |
+| older | the released pair `--older` names (npm), contract below the claim-task entry | the older-plugin agent z-old (pinned) |
 
 ## Cases, controls first
 
 | Verdict | Issue, daemon | Required |
 |---|---|---|
 | wrong-tgt | X, B0 | a drop of a task no plan has leaves x-wrong's first task to reach its agent |
-| control-B | X, B0 (silence 6 min) | FAILS: x-silent, on the older plugin (which neither asks nor reminds), gets its task from the silence sweep with no ask |
+| control-B | X, B0 (silence 6 min) | FAILS: x-silent, on noask (silent: no ask, no reminder, no reported wake), gets its task from the old silence sweep with no ask |
 | control-C | Z, B0 restarted | FAILS: z-old (older plugin, task dropped) still has no task after B0 boots again |
 | case-C | Z, B2 | B2's boot gives z-old its task on the current plugin; Z holds its slot (a start needs it), unlike Y, which y-wait's wait released |
 | case-A | Y, B2 | y-drop's plugin asks, the daemon answers its step's resume task (D4) although y-wait's wait released Y's slot, and the same session takes the task |

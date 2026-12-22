@@ -399,8 +399,12 @@ make_profiles() {
   for profile in b0 b2 noask older; do profile_models "$profile"; done
   export_tree "$b0_tree"
   install_pair b0 "$src_dir"
-  # The PR 1 control: readTaskOf, the plugin's one read of claims/task, answers nothing without
-  # asking, so the plugin never asks for its task (every reader of the answer sees a failed read).
+  # The control of both PRs, an agent that never asks: readTaskOf, the plugin's one read of
+  # claims/task, answers nothing without asking, and armReminder arms nothing, so the plugin
+  # neither asks for its task nor reminds its agent, and its reports name no next reminder (a
+  # reported wake would explain the agent's quiet to an old daemon's silence sweep,
+  # ReportExplainsQuiet). Such an agent between turns without its task is what the old sweep sent
+  # a task to unasked (control B on B0), and what B2 leaves without one (control A).
   # The tree with its installed dependencies is gigabytes of small files: a reflink copy shares
   # their blocks (each write after it is the copy's own), where the filesystem has reflinks.
   cp -a --reflink=auto "$src_dir" "$work/src-noask"
@@ -410,11 +414,17 @@ make_profiles() {
 import re, sys
 path = sys.argv[1]
 text = open(path).read()
-head = re.compile(r"(const readTaskOf = async \(claim: ClaimCapability\)[^{]*\{\n)")
-found = head.findall(text)
-if len(found) != 1:
-    sys.exit("phase-reminder.ts declares readTaskOf %d times, not once" % len(found))
-open(path, "w").write(head.sub(lambda m: m.group(1) + "    if (claim !== null) return undefined; // the no-ask control\n", text))
+plants = [
+    (r"(const readTaskOf = async \(claim: ClaimCapability\)[^{]*\{\n)", "    if (claim !== null) return undefined; // the no-ask control\n"),
+    (r"(const armReminder = \(lastText: string, delayMs: number\): void => \{\n)", "    if (delayMs >= 0) return; // the no-ask control: no reminder, no wake\n"),
+]
+for pattern, line in plants:
+    head = re.compile(pattern)
+    found = head.findall(text)
+    if len(found) != 1:
+        sys.exit("phase-reminder.ts holds %r %d times, not once" % (pattern, len(found)))
+    text = head.sub(lambda m: m.group(1) + line, text)
+open(path, "w").write(text)
 EOF
   install_pair noask "$work/src-noask"
   for pkg in pi-envoy pi-legion; do
@@ -597,22 +607,21 @@ write_omp_wrapper
 # Controls first. Issue X on B0, whose silence sweep runs at worker_silence_minutes (6):
 #   x-wrong   the faults file drops x-ghost's first task, a task no plan has: x-wrong's first task
 #             reaches its agent (the wrong-target control of the seam).
-#   x-silent  first task withheld, on the older (pre-PR 1) plugin pair, which never asks for its
-#             task; B0 launches issue X with the plugin's timers a day out (LEGION_STALL_RESUME_MS
-#             and LEGION_STALL_REMINDER_MS, which each daemon passes to the panes it launches), so
-#             no reminder runs its turns either and it falls silent: B0's sweep sends it its task
-#             unsolicited, so case B's no-unsolicited-delivery assertion fails on B0. (With the
-#             default timers every plugin, the older one too, reminds it each 5 minutes, and the
-#             sweep never sees it silent.)
+#   x-silent  first task withheld, on the noask profile, whose plugin neither asks for its task nor
+#             reminds its agent nor reports a next reminder: it falls silent, and B0's sweep sends
+#             it its task unsolicited once worker_silence_minutes pass, so case B's
+#             no-unsolicited-delivery assertion fails on B0. (A plugin that reminds is never silent
+#             to the sweep: a reminder runs a turn, and a reported wake explains the quiet,
+#             workflow.ReportExplainsQuiet. Rehearsal 5 saw it: the older pair with its timers a day
+#             out reported its wake, and B0 sent x-silent nothing for 26 minutes.)
 begin control-b0
-export LEGION_STALL_RESUME_MS=86400000 LEGION_STALL_REMINDER_MS=86400000
 daemon_start daemon_b0 "$legion_b0" b0
 plan_x=$(plan_of "$(task_block x-wrong 'Reply with one line that says TASK-RECEIVED x-wrong, and call no tool.')" \
   "$(task_block x-silent 'Reply with one line that says TASK-RECEIVED x-silent, and call no tool.')" "$(task_block x-join 'Join.' x-wrong x-silent)")
 create_issue "single-node controls" "$plan_x"
 issue_x=$opened_key
-write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-ghost\"},{issue:\"$issue_x\",plan_task:\"x-silent\"}],
-  plugin_pins:[{issue:\"$issue_x\",plan_task:\"x-silent\",pi_legion:\"@sjawhar/pi-legion@$older_legion_version\",pi_envoy:\"@sjawhar/pi-envoy@$older_envoy_version\",contract:$(contract_of older),omp_profile:\"older\"}]}"
+pin_silent="{issue:\"$issue_x\",plan_task:\"x-silent\",pi_legion:\"noask\",pi_envoy:\"noask\",contract:$(contract_of noask),omp_profile:\"noask\"}"
+write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-ghost\"},{issue:\"$issue_x\",plan_task:\"x-silent\"}],plugin_pins:[$pin_silent]}"
 register_plan_and_gate
 for task in x-wrong x-silent; do until_true 1200 "$task's claim to have a session" launched "$issue_x" "$task"; done
 snapshot x-launched
@@ -633,7 +642,6 @@ snapshot x-after-silence
 begin open-y
 daemon_stop
 silence_minutes=30
-unset LEGION_STALL_REMINDER_MS
 export LEGION_STALL_RESUME_MS=1200000
 daemon_start daemon_b0_y "$legion_b0" b0
 plan_y=$(plan_of "$(task_block y-wait "Call the legion tool with {\"op\":\"declare_wait\",\"waiting_on\":\"single-node wait check\",\"wake_at\":\"<the output of: date -u -d '+$wait_minutes minutes' +%Y-%m-%dT%H:%M:%SZ>\"}. Then end your turn.")" \
@@ -642,7 +650,6 @@ plan_y=$(plan_of "$(task_block y-wait "Call the legion tool with {\"op\":\"decla
   "$(task_block y-join 'Join.' y-wait y-drop y-noask)")
 create_issue "single-node plugin ask" "$plan_y"
 issue_y=$opened_key
-pin_silent="{issue:\"$issue_x\",plan_task:\"x-silent\",pi_legion:\"@sjawhar/pi-legion@$older_legion_version\",pi_envoy:\"@sjawhar/pi-envoy@$older_envoy_version\",contract:$(contract_of older),omp_profile:\"older\"}"
 pin_noask="{issue:\"$issue_y\",plan_task:\"y-noask\",pi_legion:\"noask\",pi_envoy:\"noask\",contract:$(contract_of noask),omp_profile:\"noask\"}"
 drops_y="{issue:\"$issue_x\",plan_task:\"x-silent\"},{issue:\"$issue_y\",plan_task:\"y-drop\"},{issue:\"$issue_y\",plan_task:\"y-noask\"}"
 write_faults "{drop_first_task:[$drops_y],plugin_pins:[$pin_silent,$pin_noask]}"
