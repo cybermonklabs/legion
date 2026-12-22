@@ -61,14 +61,17 @@ A daemon started from a plain shell is no session: each `token_command` then fai
 
 The `sjawhar` account owns both Apps.
 The secrets broker holds them as `github-app` secrets, which release installation tokens and never the App's private key:
-`LEGION_IMPLEMENT_APP` (agent tier) and `LEGION_REVIEW_APP` (human tier: each new grant waits for a person's approval in Dispatch, and a later release reuses a live grant only for the same profile and the same target).
+`LEGION_IMPLEMENT_APP` (agent tier) and `LEGION_REVIEW_APP` (human tier: each new grant waits for a person's approval in Dispatch).
 A caller asks the broker for a profile of such a secret, never for the secret itself: the broker's profiles file (`BROKER_PROFILES_FILE`, [the airlock](site/src/content/docs/broker/concepts.md#the-airlock)) names each profile, its source secret, its accounts, its permissions and who may ask for it, and the broker refuses a `github-app` secret that no profile names.
 Each role's `token_command` names two profiles of its App's secret: the profile of the secret's own name for the write token, and a read profile for the read token: `LEGION_IMPLEMENT_APP_READ` for the implement App, and `LEGION_REVIEW_APP_READ` for the review App.
 The review App's command names `--ttl 12h`, because a human-tier request that names no lifetime gets 15 minutes, and the daemon renews a lease about 40 minutes after it mints one:
 without the flag every renewal would wait for a person, and with it the approver reads the twelve hours on the card and decides them for that one profile and target.
-The broker reuses a live grant, and joins a waiting request, only for the same profile and the same target, so a daemon of a human-tier App on `token_command` needs one decision per profile and target:
-one for the release of every account its boot reads (no target), and one each for the write and the read profile of each owner it mints for, every twelve hours.
-While one of those requests waits on a person, the broker refuses a request of the same profile for another owner `REQUEST_PENDING`; `agent-secrets` then waits for that request's decision within its `--wait` and asks for its own after it, exiting 75 if the wait runs out first, and the daemon reads that exit, or the refusal from an `agent-secrets` that stops on it, as no answer about the App, so it asks again once the first is decided.
+The broker reuses a live grant or joins a waiting request only for the same profile, target and session.
+The command inherits the daemon's session environment, such as `OMP_SESSION_ID` or `ENVOY_SESSION_ID`.
+A daemon with a human-tier App on `token_command` needs a decision for the untargeted release it reads at boot and for each write and read profile it uses per owner and lifetime.
+If a request for another owner overlaps a pending request of the same session and profile, the broker returns `REQUEST_PENDING`.
+`agent-secrets` waits up to `--wait` before it asks again, and the daemon retries if the client exits 75 or stops on that refusal.
+If the enrollment reaches its pending-request cap for a secret, the command exits with `PENDING_REQUEST_LIMIT`. The daemon treats that refusal as temporary and retries.
 A daemon that holds no App key uses both Apps through `token_command`, as the live proofs do for the implement App (`scripts/e2e/lib/github-apps.sh`, `app_token_command`):
 
 ```yaml
