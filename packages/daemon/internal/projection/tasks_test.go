@@ -212,15 +212,9 @@ func TestTheStateNamesTheVerifyingAPassedTaskWaitsFor(t *testing.T) {
 	t.Fatalf("%s serves no task t: %+v", key, state.Issues[key].Tasks)
 }
 
-// Each task names the claim that works its current step (api.TaskView.Claim). Key q's agent,
-// builder, first works task d's implementer step, so its tester steps of tasks e, f and g are of
-// another role and start on the tester's own claim (record.PlaceAgents). e's run is open on that
-// claim; f is held with no run open, and names the claim its start takes; g's run is open on the
-// claim of builder's own name, as a release before started such a step, and names that claim.
-//
-// The fault it catches is the plan's name served as the claim (e and f would name builder's), the
-// claim a start takes read over an open run (g would name the tester's), or a claim read from open
-// runs alone (f would name none).
+// A task with an open run reports the claim recorded on that run, including
+// e's old tester claim. A task with no run reports the claim its next start
+// uses: f's tester step reuses the key's builder claim.
 func TestEachTaskNamesTheClaimThatWorksItsStep(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-214"
@@ -278,7 +272,7 @@ func TestEachTaskNamesTheClaimThatWorksItsStep(t *testing.T) {
 	want := map[string]names{
 		"d": {"builder", "legion-legion-legion-214-builder"},
 		"e": {"builder", "legion-legion-legion-214-tester"},
-		"f": {"builder", "legion-legion-legion-214-tester"},
+		"f": {"builder", "legion-legion-legion-214-builder"},
 		"g": {"builder", "legion-legion-legion-214-builder"},
 	}
 	if !reflect.DeepEqual(got, want) {

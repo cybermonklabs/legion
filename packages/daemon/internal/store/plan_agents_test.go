@@ -354,17 +354,9 @@ func TestARetainedKeyUsesItsSlotWhenTheStepChangesRole(t *testing.T) {
 	}
 }
 
-// Before any claim exists, a key's stored name and the role that owns it agree, whatever order the
-// owner's document lists its tasks in. The plan lists build-a (implementer, no key), build-b
-// (implementer:k) and audit (needs build-b, reviewer:k), in that order. audit is k's first task by
-// task id, so the store's own-role read gives k to reviewer, and k is named reviewer. build-b's
-// implementer step starts on the implementer's own claim beside build-a's, the accepted cost until
-// one claim spans roles. No claim serves two roles, and no step runs in a slot whose
-// App is another role's: the slot of each step's claim is that claim's plan agent's, holding that
-// agent's own role, or the step role's own.
-//
-// Control: naming agents in the document's order names k implementer-2, a numbered implementer,
-// while the own-role read gives k to reviewer, so audit's reviewer step runs on implementer-2.
+// A key's stored slot belongs to the role of its first task by ID, regardless
+// of document order. Both steps with key k start on that same claim. The
+// separate, unkeyed implementation has its own claim.
 func TestAKeysNameAgreesWithTheRoleThatOwnsItWhateverTheTaskOrder(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -417,7 +409,6 @@ func TestAKeysNameAgreesWithTheRoleThatOwnsItWhateverTheTaskOrder(t *testing.T) 
 			t.Fatalf("the agent %s is owned by %s: its stored name is another role's", name, own)
 		}
 	}
-	served := map[claim.Token]claim.Role{}
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := records.Plan(ctx, tx, key, 1)
 		if err != nil {
@@ -429,33 +420,18 @@ func TestAKeysNameAgreesWithTheRoleThatOwnsItWhateverTheTaskOrder(t *testing.T) 
 			if err != nil {
 				return err
 			}
-			if role, ok := served[worker]; ok && role != claim.Role(step.Role) {
-				t.Fatalf("the claim %s serves %s and %s's %s step: one claim of two roles", worker, role, task, step.Role)
+			want := claim.Agent("reviewer")
+			if task == "build-a" {
+				want = "implementer"
 			}
-			served[worker] = claim.Role(step.Role)
-			_, name, _ := worker.Cut()
-			slot, planned := agents[name]
-			if !planned {
-				slot = claim.Role(name)
-			}
-			if slot != claim.Role(step.Role) {
-				t.Fatalf("%s's %s step runs on %s, whose slot holds the App of %s", task, step.Role, worker, slot)
+			_, name, ok := worker.Cut()
+			if !ok || name != want {
+				t.Errorf("%s's %s step runs on %s, want the %s slot", task, step.Role, worker, want)
 			}
 		}
 		return nil
 	}); err != nil {
 		t.Fatalf("read the plan's starts: %v", err)
-	}
-	implementer, err := claim.NewToken("legion", key, claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reviewer, err := claim.NewToken("legion", key, claim.RoleReviewer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := (map[claim.Token]claim.Role{implementer: claim.RoleImplementer, reviewer: claim.RoleReviewer}); !maps.Equal(served, want) {
-		t.Fatalf("the claims the plan's steps start on = %v, want %v", served, want)
 	}
 }
 

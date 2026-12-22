@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+const independentAttesterVersion = 20261222040917
+
 func TestPlanTaskAttestsMigrationKeepsTheOldImplementationInputs(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
@@ -51,6 +53,9 @@ func TestPlanTaskAttestsMigrationKeepsTheOldImplementationInputs(t *testing.T) {
 		from plan_tasks order by generation, task`); !slices.Equal(got, want) {
 		t.Fatalf("legacy selections = %q, want %q", got, want)
 	}
+	// The current daemon's plan reader also selects the independent agent.
+	// Apply that migration only after checking the historical backfill.
+	applyVersion(t, st, independentAttesterVersion)
 	if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		planned, err := record.NewStore().Plan(ctx, tx, "LEGION-208", 1)
 		if err != nil {
@@ -66,6 +71,9 @@ func TestPlanTaskAttestsMigrationKeepsTheOldImplementationInputs(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+	if err := runWayBack(t, st, wayBackOf(t, independentAttesterVersion, "independent attesters")); err != nil {
+		t.Fatalf("the independent attester way back: %v", err)
 	}
 	if err := runWayBack(t, st, wayBackOf(t, planTaskAttestsVersion, "explicit attests")); err != nil {
 		t.Fatalf("the way back refused the running plan with its legacy selection: %v", err)

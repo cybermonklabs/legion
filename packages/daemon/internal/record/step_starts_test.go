@@ -120,7 +120,7 @@ func TestAStartKeepsTheIdentityOfItsRecord(t *testing.T) {
 		}
 		ref := run.Ref
 		if ref.Issue() != "LEGION-1" || ref.Generation() != 2 || ref.Task().String() != "default" || ref.Kind() != "step" || ref.Position() != 3 ||
-			ref.Starts() != 1 || ref.Place() != testing3 || ref.Notice() != (NoticeStep{Task: "default", Kind: "step", Place: 3, Starts: 1}) {
+			ref.Starts() != 1 || ref.Place() != testing3 || ref.Notice() != (NoticeStep{Task: "default", Kind: "step", Place: 3, Starts: 1, Generation: 2}) {
 			t.Fatalf("the run's ref = %+v, want LEGION-1's first run of %+v at generation 2", ref, testing3)
 		}
 		if run.Claim != tester || !run.StartedAt.Equal(at) || run.Mark != RunOpen || run.Entry != entry || run.StartTotals != nil ||
