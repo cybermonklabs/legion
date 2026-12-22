@@ -55,8 +55,9 @@ func (e echoingList) ListSecrets(context.Context, *secretsmanager.ListSecretsInp
 // chooses it, so a code that is a made-up secret prints as "an AWS error". A listed code, a listed
 // permission and a message with no permission in it are the controls: the check sees the store's
 // answer.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.gcpInterceptor, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.gcpInterceptor, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestAStoresRefusalPrintsItsCodeNeverItsMessage(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.gcpInterceptor, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.gcpInterceptor, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	planted := "hunter2pw-" + "storeecho-" + "4b1f"
 	const arn = "arn:aws:iam::111122223333:user/"
 	hex64 := strings.Repeat("a1b2c3d4", 4) + strings.Repeat("e5f6a7b8", 4)
