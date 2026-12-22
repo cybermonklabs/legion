@@ -43,6 +43,8 @@ After the last council reply, the trace must show a fresh approval line and the 
 It must show new text only for a version the council did not read.
 Any plan registration must follow those checks and a confirmed `goal-check.md` write.
 A fresh reader compares that approval with the exact plan versions Legion ran before and after the check.
+The transcript check reads structured tool receipts when the architect launches a council or reads records from `eval`.
+Text in an `eval` program is not evidence that a nested tool ran.
 The plan verdict runs separately from the council transcript and document checks, so a failed council assertion does not hide the registered plan.
 A later failed lookup in a Bash batch does not erase a plan read that exited successfully and returned its text.
 For a current plan read recovered this way, the displayed text and document token must match the staging snapshot.
@@ -54,6 +56,8 @@ It runs the existing export checks on the same commit, so the root does not need
 Staging verifies a completed implementer, tester and reviewer run for every done root task.
 The faulty run checks the document's first creation: one ordinary issue event that does not wake a session or enter the person's Inbox.
 The clean run updates an existing document and checks that the owner-topic event is quiet and reaches no recipients.
+If Legion refuses a proposed plan, the architect can correct the record after registering the replacement.
+The driver then checks the last outcome against the plan Legion actually selected and checks that every update was quiet.
 The driver pairs the successful upload with its recipients receipt, whether the architect uses Bash or another tool to run the command.
 
 The role run replaces the repository's architect prompt.
