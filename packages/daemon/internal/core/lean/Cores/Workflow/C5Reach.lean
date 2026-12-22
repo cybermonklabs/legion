@@ -621,7 +621,7 @@ theorem waits_enterGroup {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {re
   unfold enterGroup
   dsimp only
   refine waits_enterMembers _ _ _ ?_
-  rw [mootAgentTask_tasks']
+  rw [mootAgentTask_tasks', Rows.endGroupEntryRuns_tasks]
   exact h.set' fun _ => ht
 
 theorem Waits.getD' {l : List Task} (h : Waits s src l) (i : Nat) : WaitOK s src (l.getD i default) := by
