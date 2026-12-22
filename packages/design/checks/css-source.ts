@@ -1,5 +1,5 @@
 /**
- * The one scanner the look tests read a style sheet or a source file through. It knows the strings
+ * A shared scanner for stylesheets and TypeScript source. It knows the strings
  * (`"…"` and `'…'`, with escapes) of both, the escapes (`\;`), parentheses and unquoted `url(…)` of
  * a style sheet, and the template literals (`` `…${…}…` ``) and `//` line comments of a TypeScript
  * source, so what it reports (a comment, a rule's brace, a declaration's `;`, a template
@@ -70,7 +70,7 @@ function nameEnd(source: string, start: number): number {
         return index;
       }
       index = end;
-    } else if (NAME_CHARACTER.test(source[index])) {
+    } else if (NAME_CHARACTER.test(source.charAt(index))) {
       index++;
     } else {
       return index;
@@ -96,7 +96,7 @@ function unescaped(name: string): string {
 /** The end of the CSS white space that starts at `from`. */
 function spaceEnd(source: string, from: number): number {
   let index = from;
-  while (index < source.length && " \t\n\r\f".includes(source[index])) {
+  while (index < source.length && " \t\n\r\f".includes(source.charAt(index))) {
     index++;
   }
   return index;
@@ -170,9 +170,11 @@ function* scan(source: string, language: Language): Generator<ScanEvent> {
       index = escaped === -1 ? index + 1 : escaped;
     } else if (typescript && char === "`") {
       index = templatePartEnd(source, index + 1, openings);
-    } else if (typescript && openings.length > 0 && (char === "{" || char === "}")) {
+    } else if (typescript && (char === "{" || char === "}")) {
       const opening = openings[openings.length - 1];
-      if (char === "{") {
+      if (opening === undefined) {
+        index++;
+      } else if (char === "{") {
         opening.braces++;
         index++;
       } else if (opening.braces > 0) {
@@ -194,7 +196,8 @@ function* scan(source: string, language: Language): Generator<ScanEvent> {
       index = end;
     } else if (!typescript && (char === "u" || char === "U")) {
       // A `u` that goes on a name, after a name's character or an escape, opens no `url(…)`.
-      const inName = index === escaped || (index > 0 && NAME_CHARACTER.test(source[index - 1]));
+      const inName =
+        index === escaped || (index > 0 && NAME_CHARACTER.test(source.charAt(index - 1)));
       const end = inName ? -1 : unquotedUrlEnd(source, index);
       index = end === -1 ? index + 1 : end;
     } else if (!typescript && (char === "(" || char === ")")) {
