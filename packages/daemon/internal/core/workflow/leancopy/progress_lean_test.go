@@ -1337,6 +1337,38 @@ func TestLean_ProgressReport_taken_keeps_of(t *testing.T) {
 	progressModProgressReportTaken.Check(t, "Workflow.ProgressReport.taken_keeps_of")
 }
 
+var progressModProgressRequests = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRequests",
+	"Workflow.ProgressRequests.moveBack_keeps",
+	"Workflow.ProgressRequests.waitAgent_unwaited",
+	"Workflow.ProgressRequests.restartOut_keeps",
+	"Workflow.ProgressRequests.eventKeeps_backward",
+	"Workflow.ProgressRequests.eventKeeps_retry",
+	"Workflow.ProgressRequests.eventKeeps_workerLost")
+
+func TestLean_ProgressRequests_moveBack_keeps(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.moveBack_keeps")
+}
+
+func TestLean_ProgressRequests_waitAgent_unwaited(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.waitAgent_unwaited")
+}
+
+func TestLean_ProgressRequests_restartOut_keeps(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.restartOut_keeps")
+}
+
+func TestLean_ProgressRequests_eventKeeps_backward(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.eventKeeps_backward")
+}
+
+func TestLean_ProgressRequests_eventKeeps_retry(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.eventKeeps_retry")
+}
+
+func TestLean_ProgressRequests_eventKeeps_workerLost(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.eventKeeps_workerLost")
+}
+
 var progressModProgressSelfCovered = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressSelfCovered",
 	"Workflow.Progress.write_selfCovered",
 	"Workflow.Progress.write_noMergeWaits",
@@ -1458,7 +1490,6 @@ var progressModProgressStalls = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.Progress.Stalls.finishedAttester_stalls",
 	"Workflow.Progress.Stalls.pullMoved_stalls",
 	"Workflow.Progress.Stalls.approvalNotAtHead_stalls",
-	"Workflow.Progress.Stalls.attestHeadScope_stalls",
 	"Workflow.Progress.Stalls.mergeMissingHead_stalls",
 	"Workflow.Progress.Stalls.workNotStanding_stalls",
 	"Workflow.Progress.Stalls.headsUnrecorded_stalls",
@@ -1492,10 +1523,6 @@ func TestLean_Progress_Stalls_pullMoved_stalls(t *testing.T) {
 
 func TestLean_Progress_Stalls_approvalNotAtHead_stalls(t *testing.T) {
 	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.approvalNotAtHead_stalls")
-}
-
-func TestLean_Progress_Stalls_attestHeadScope_stalls(t *testing.T) {
-	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.attestHeadScope_stalls")
 }
 
 func TestLean_Progress_Stalls_mergeMissingHead_stalls(t *testing.T) {

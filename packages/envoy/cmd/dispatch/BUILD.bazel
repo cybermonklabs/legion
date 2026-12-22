@@ -13,6 +13,10 @@ load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
 # gazelle:build_tags taskprogressroll
 # gazelle:build_tags twobuild
 
+# No target holds the failover drill, which runs with go test in a build Job
+# (bazel/test-inventory.sh says why).
+# gazelle:exclude proof_failover_test.go
+
 # The rows whose bound is on time, and the HNSW freeze rows, which need the PostgreSQL server's
 # transaction-ID counter and snapshot horizon to themselves: dispatch_alone_test runs them with
 # nothing beside them.
@@ -95,9 +99,7 @@ _STAMPED = {
     "dispatch_test_nats_down": ("envoy-dispatch-nats-down", "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"),
 }
 
-# The build tag of every server build the tests start, the tag serverTag (main_test.go) gives
-# cmdtest: the go_binary rules of those builds below build with it, and _TEST_BINARIES declares them
-# under its flag, so both name one tag.
+# The build tag serverTag (main_test.go) gives cmdtest.
 # keep
 _SERVER_TAG = "testhooks"
 
@@ -170,6 +172,7 @@ go_library(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/envoybus",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
@@ -204,6 +207,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/hnswfreeze",
@@ -226,6 +230,7 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/prclose",
+        "//packages/envoy/internal/dispatch/privateprojects",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
@@ -255,6 +260,7 @@ go_library(
         "//packages/envoy/listenfd",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
         "//packages/envoy/oplimit",
         "//packages/envoy/pgdsn",
@@ -274,11 +280,10 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The builds of the server that tests start: dispatch_test_plain, unstamped, for the tests of this
+# The go_binary builds below: dispatch_test_plain, unstamped, for the tests of this
 # module and of the daemon, the browser and stack bundles (//packages/envoy) and pi-legion's rows,
-# and the stamped dispatch_test_* below. Each is built with testhooks, the build that holds the test
-# hooks and the DISPATCH_TEST_* settings those tests set; :dispatch, the production build, has no
-# tag.
+# and the stamped dispatch_test_* below. Each is built with testhooks; :dispatch, the production
+# build, has no tag.
 # keep
 go_binary(
     name = "dispatch_test_plain",
@@ -444,14 +449,18 @@ go_test(
     # the browser suite's signed-IAP server.
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/checknames",
+        "//packages/envoy/ciphertest",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/hosttool",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
         "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/cipherclient/accountsessiontest",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
@@ -487,6 +496,7 @@ go_test(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",
+        "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
@@ -495,6 +505,7 @@ go_test(
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/hnswfreeze/freezetest",
         "//packages/envoy/internal/dispatch/horizontest",
+        "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/legionfacts",
@@ -537,6 +548,7 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubappjwt",
@@ -570,6 +582,7 @@ go_test(
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testpool",
         "@com_github_google_uuid//:uuid",
@@ -1161,17 +1174,6 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/infra/gcp:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "README.md",
-    ],
-    visibility = [
-        "//packages/envoy/cmd/dispatch-readme-guard:__pkg__",
     ],
 )
 

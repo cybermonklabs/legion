@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -318,7 +319,7 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 			if probes != 1 || len(beside) != 0 {
 				t.Errorf("GET %s read artifact_versions with %d max(number) probes and other reads %q; want one probe and no version histories", target, probes, beside)
 			}
-			for _, statement := range []string{gateVersionsStatement, gateReviewsStatement, gateOpenAsksStatement} {
+			for _, statement := range []string{inboxsql.GateVersions, inboxsql.GateReviews, inboxsql.GateOpenAsks} {
 				n := 0
 				for _, batched := range measured.batched {
 					if batched == statement {
@@ -388,12 +389,12 @@ func TestTheInboxGateReadsOneReviewPerDocumentWithHistory(t *testing.T) {
 			t.Errorf("%s: answered %.0f reviews, want %.0f", name, top.Rows*top.Loops, want)
 		}
 	}
-	custom := explaintest.AnalyzedPlanUnder(t, ctx, connection, gateReviewsStatement, nil, []string{seeded.issue.Key})
+	custom := explaintest.AnalyzedPlanUnder(t, ctx, connection, inboxsql.GateReviews, nil, []string{seeded.issue.Key})
 	check(t, "custom plan", custom)
-	check(t, "generic plan", generic("gate_reviews", gateReviewsStatement))
+	check(t, "generic plan", generic("gate_reviews", inboxsql.GateReviews))
 
 	// The old query also returned one review per document, but it read the histories first.
-	control := generic("gate_reviews_control", gateArtifactsTerms+latestReviewsSelect+
+	control := generic("gate_reviews_control", inboxsql.GateArtifactsTerms+latestReviewsSelect+
 		`array(select id from gate_artifacts where kind = 'doc')`+latestReviewsOrder)
 	top := explaintest.Nodes(t, control)[0]
 	if top.Rows*top.Loops != want {
@@ -426,7 +427,7 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 			issue < 0 || len(page.Rows[issue].ApprovalGate) == 0 {
 			t.Fatalf("want the titled Agent row %q and an issue row with its gate: %+v", name, page.Rows)
 		}
-		if len(batched) != 4 || !slices.Equal(batched[:3], []string{gateReviewsStatement, gateOpenAsksStatement, gateVersionsStatement}) ||
+		if len(batched) != 4 || !slices.Equal(batched[:3], []string{inboxsql.GateReviews, inboxsql.GateOpenAsks, inboxsql.GateVersions}) ||
 			!strings.Contains(batched[3], titleQuery) {
 			t.Fatalf("want one batch with the three gate statements followed by the title statement; got %q", batched)
 		}
@@ -594,8 +595,8 @@ func TestTheApprovalGateReadsAStoredListWithoutTheDecisionsStep(t *testing.T) {
 		project string
 		stored  []string
 	}{
-		{"GATEHELD", []string{retiredDecisionsStep, model.GatedStepSpec, model.GatedStepCriteria}},
-		{"GATEALONE", []string{retiredDecisionsStep}},
+		{"GATEHELD", []string{inboxsql.RetiredDecisionsStep, model.GatedStepSpec, model.GatedStepCriteria}},
+		{"GATEALONE", []string{inboxsql.RetiredDecisionsStep}},
 	} {
 		createReferenceAPIProject(t, handler, held.project)
 		if _, err := database.Pool.Exec(t.Context(), `update projects set gated_steps = $1 where key = $2`, held.stored, held.project); err != nil {

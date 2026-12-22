@@ -126,6 +126,22 @@ func backlinkCountStatement(ctx context.Context, who model.Actor, toKind string,
 	return statement, args, nil
 }
 
+// BacklinkCountRead is the count's statement over many addresses of toKind, as BacklinkCounts sends
+// it for two or more, with what it binds at $2 and, where excludeKinds names any, at $4: $1 is the
+// addresses (text[]) and $3 the acting credential (VisibilityArg). The Inbox's one read (package
+// inbox) splices it in over the asks of its page, which may be one ask or none, so it binds the
+// array form whatever the count.
+func BacklinkCountRead(toKind string, excludeKinds []string) (statement string, kinds, excluded any, err error) {
+	statement, ok := backlinkCountSQL(toKind, excludeKinds, false)
+	if !ok {
+		return "", nil, nil, fmt.Errorf("count %s backlinks: no arms declared for that node kind", toKind)
+	}
+	if len(excludeKinds) > 0 {
+		excluded = excludeKinds
+	}
+	return statement, nodeKinds, excluded, nil
+}
+
 // CountStatement is a test's rewrite of a count's statement: given the statement this build sends
 // for toKind's addresses (backlinkCountSQL), with the kinds it excludes and whether it binds one
 // address as itself, it answers the statement to send in its place, which binds the same

@@ -393,9 +393,6 @@ func (noArtifacts) Artifacts(context.Context, string) ([]dispatch.Artifact, erro
 	return nil, nil
 }
 func (noArtifacts) Reviews(context.Context, string) ([]dispatch.Review, error) { return nil, nil }
-func (noArtifacts) DocumentVersion(context.Context, string, int) (string, error) {
-	return "", &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "not found"}
-}
 func (noArtifacts) UploadArtifact(_ context.Context, _, name, _ string) (string, error) {
 	return name, nil
 }
@@ -411,6 +408,9 @@ func (noArtifacts) UploadArtifactOver(_ context.Context, _, name, _, _ string) (
 }
 func (noArtifacts) PlanDocument(context.Context, string, int) (dispatch.DocumentVersion, error) {
 	return dispatch.DocumentVersion{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "artifact not found"}
+}
+func (noArtifacts) VersionBlocks(context.Context, string, int) ([]dispatch.DocumentBlock, error) {
+	return nil, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "artifact not found"}
 }
 func (noArtifacts) Ask(context.Context, string) (dispatch.Ask, error) {
 	return dispatch.Ask{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "ask not found"}
@@ -2555,7 +2555,7 @@ func TestOutboxRoleMessageToARoleAWakeIsBringingBackWaitsForItsSession(t *testin
 			row := mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute))
 			row.ID = 63
 			err := runner.execute(ctx, row)
-			if waits := routineWait(err); waits != tc.wait || (!tc.wait && err != nil) {
+			if waits := wait.OnlyRoutine(err); waits != tc.wait || (!tc.wait && err != nil) {
 				t.Fatalf("the row's run = %v (a routine wait: %t), want a routine wait %t", err, waits, tc.wait)
 			}
 			if published := publisher.publishes(); len(published) != tc.publishes {
@@ -2612,7 +2612,7 @@ func TestOutboxRoleMessageToAWokenRoleWaitsUntilItsSessionHoldsItsTopic(t *testi
 			row := mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute))
 			row.ID = 64
 			err := runner.execute(ctx, row)
-			if waits := routineWait(err); waits != tc.held || (!tc.held && err != nil) {
+			if waits := wait.OnlyRoutine(err); waits != tc.held || (!tc.held && err != nil) {
 				t.Fatalf("the row's run with no holder = %v (a routine wait: %t), want a routine wait %t", err, waits, tc.held)
 			}
 			if !tc.held {
@@ -2670,7 +2670,7 @@ func TestOutboxRoleMessagesToOneRoleArriveOldestFirst(t *testing.T) {
 	newer := queue(token, "CI settled at head: the newer list")
 
 	// The topic is held, and the newer row comes due first.
-	if err := runner.execute(ctx, newer); !routineWait(err) {
+	if err := runner.execute(ctx, newer); !wait.OnlyRoutine(err) {
 		t.Fatalf("the newer row's run while the older row is queued = %v, want a routine wait", err)
 	}
 	if err := runner.execute(ctx, tester); err != nil {
@@ -3940,7 +3940,9 @@ func TestOutboxSuperviseReturnsProvisioningFailure(t *testing.T) {
 	}
 }
 
-func TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice(t *testing.T) {
+// Replaying a persisted claim failure twice applies it once (worker_lost). The issue stays in
+// planning without a hold, the architect gets one worker-died notice, and the controller gets none.
+func TestTerminalReplayAfterPersistedFailureTellsOnceAndHoldsNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -3976,7 +3978,7 @@ func TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice
 		t.Fatalf("repeat replay persisted failure: %v", err)
 	}
 
-	var held string
+	var stands string
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := records.Issue(context.Background(), tx, issue.Key)
 		if err != nil {
@@ -3985,13 +3987,13 @@ func TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice
 		if stored == nil {
 			return errors.New("workflow issue missing")
 		}
-		held = string(stored.Phase)
+		stands = string(stored.Phase)
 		return nil
 	}); err != nil {
-		t.Fatalf("read held workflow issue: %v", err)
+		t.Fatalf("read the workflow issue: %v", err)
 	}
-	if held != string(phase.Held) {
-		t.Fatalf("workflow phase after replay = %s, want held", held)
+	if stands != string(phase.Planning) {
+		t.Fatalf("workflow phase after replay = %s, want planning: a failed claim holds nothing", stands)
 	}
 	rows, err := pool.Query(context.Background(), `select payload->>'kind' || case when kind = $2 then ' (controller)' else '' end
 		from outbox where kind in ($1, $2) order by id`, string(record.OutboxKindNotice), string(record.OutboxKindControllerNotice))
@@ -4010,8 +4012,8 @@ func TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate failure notices: %v", err)
 	}
-	if fmt.Sprint(notices) != "[held worker-died]" {
-		t.Fatalf("failure notices = %v, want held and worker-died to the issue, each once, and no copy to the controller (#4065)", notices)
+	if fmt.Sprint(notices) != "[worker-died]" {
+		t.Fatalf("failure notices = %v, want one worker-died to the issue and no copy to the controller (#4065)", notices)
 	}
 }
 
@@ -4270,6 +4272,7 @@ func TestLookHoldsAnswersFromTheCheckRecord(t *testing.T) {
 		name    string
 		noIssue bool
 		noCheck bool
+		role    claim.Role
 		mutate  func(*record.Issue, *record.ProductionCheck)
 		look    supervise.CheckLook
 		lookID  string
@@ -4280,6 +4283,13 @@ func TestLookHoldsAnswersFromTheCheckRecord(t *testing.T) {
 			look:   baseLook,
 			lookID: lookID,
 			want:   true,
+		},
+		{
+			name:   "the claim cannot report this check",
+			role:   claim.RoleReviewer,
+			look:   baseLook,
+			lookID: lookID,
+			want:   false,
 		},
 		{
 			name:    "no recorded issue, and so no production check",
@@ -4403,7 +4413,11 @@ func TestLookHoldsAnswersFromTheCheckRecord(t *testing.T) {
 				putProductionCheck(t, pool, records, check)
 			}
 			holds := (&workflowRuntime{pool: pool, records: records}).lookHolds
-			got, err := holds(context.Background(), baseIssue.Key, tc.look, tc.lookID)
+			role := tc.role
+			if role == "" {
+				role = baseCheck.Role
+			}
+			got, err := holds(context.Background(), baseIssue.Key, role, tc.look, tc.lookID)
 			if err != nil {
 				t.Fatalf("lookHolds: %v", err)
 			}
@@ -4978,7 +4992,7 @@ func TestAReopenedIssueStartsItsRolesAfterTheirMachinesWereEvicted(t *testing.T)
 	if got := machine.Claim().State; got != supervise.StateRetired || removed != 1 {
 		t.Fatalf("after linger expiry the architect is %s with %d workspace removals, want retired and one", got, removed)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the architect's machine's decisions in flight to end", machine.Wait)
 	if _, held := sup.Machine(token); held {
 		t.Fatalf("the retired architect %s still has a machine", token)
 	}

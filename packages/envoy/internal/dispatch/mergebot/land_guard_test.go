@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -16,7 +17,7 @@ const actionsApp int64 = 15368
 // from the bot's App alone beside CI's checks, and no merge_queue rule.
 func cutOverRules() mergewindow.BranchRules {
 	return mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{
-		mergebot.CIOKCheck: {actionsApp}, "pr-title": {actionsApp}, mergewindow.BotCheckRunName: {mergebot.MergeBotApp}}}
+		mergebot.CIOKCheck: {actionsApp}, "pr-title": {actionsApp}, checknames.MergeBotCheck: {mergebot.MergeBotApp}}}
 }
 
 // recordedWaits is what the group the bot records from its latest window read says it waits for.
@@ -62,8 +63,8 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 		rules mergewindow.BranchRules
 	}{
 		{"a merge_queue rule", cutOverBut(func(r *mergewindow.BranchRules) { r.MergeQueue = true })},
-		{"no merge-bot", cutOverBut(func(r *mergewindow.BranchRules) { delete(r.CheckApps, mergewindow.BotCheckRunName) })},
-		{"merge-bot from another App", cutOverBut(func(r *mergewindow.BranchRules) { r.CheckApps[mergewindow.BotCheckRunName] = []int64{actionsApp} })},
+		{"no merge-bot", cutOverBut(func(r *mergewindow.BranchRules) { delete(r.CheckApps, checknames.MergeBotCheck) })},
+		{"merge-bot from another App", cutOverBut(func(r *mergewindow.BranchRules) { r.CheckApps[checknames.MergeBotCheck] = []int64{actionsApp} })},
 		{"rules not read", mergewindow.BranchRules{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -95,7 +96,7 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 		rules mergewindow.BranchRules
 	}{
 		{"a merge_queue rule back after the sweep", cutOverBut(func(r *mergewindow.BranchRules) { r.MergeQueue = true })},
-		{"merge-bot gone after the sweep", cutOverBut(func(r *mergewindow.BranchRules) { delete(r.CheckApps, mergewindow.BotCheckRunName) })},
+		{"merge-bot gone after the sweep", cutOverBut(func(r *mergewindow.BranchRules) { delete(r.CheckApps, checknames.MergeBotCheck) })},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newStagingRig(t)

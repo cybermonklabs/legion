@@ -19,9 +19,9 @@ import (
 
 // TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts is the pool-metrics inventory: with
 // every pool of the store opened and a process registered, scraping /metrics carries the three
-// connection gauges for exactly the eleven pools (ten of store.Pool.Stats plus registry), reports
-// a held connection of the shared pool in dispatch_db_pool_in_use_conns{pool="requests"}, and
-// sums every pool's max_conns but listen's, plus store.ListenerConnections and
+// connection gauges for exactly the thirteen pools (twelve of store.Pool.Stats plus registry),
+// reports a held connection of the shared pool in dispatch_db_pool_in_use_conns{pool="requests"},
+// and sums every pool's max_conns but listen's, plus store.ListenerConnections and
 // store.HNSWFreezeConnections, to store.ConnectionsPerProcess. listen is left out of that sum
 // because its one-connection pool bounds dials in flight; the connections it hands off are
 // hijacked out of it and counted by store.ListenerConnections. The HNSW freeze's one direct
@@ -74,6 +74,13 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	if _, err := database.Pool.TextTrees(); err != nil {
 		t.Fatalf("open text-trees pool: %v", err)
 	}
+	for _, bulk := range []bool{false, true} {
+		release, err := database.Pool.TakeGraphQLSlot(ctx, 1, bulk)
+		if err != nil {
+			t.Fatalf("open the GitHub GraphQL lane pool (bulk %t): %v", bulk, err)
+		}
+		release()
+	}
 
 	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {
@@ -122,6 +129,8 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 
 	wantPools := []string{
 		"compaction",
+		"github-graphql-bulk",
+		"github-graphql-targeted",
 		"health",
 		"horizon",
 		"leases",

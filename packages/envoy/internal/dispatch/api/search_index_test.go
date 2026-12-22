@@ -164,29 +164,31 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	}
 	identity := (&fakeEmbedder{}).Identity()
 	withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
-		withMeaningVectorsFilledAfter(t, ctx, database, func() {
-			for _, step := range []struct {
-				sql  string
-				args []any
-				want int64
-			}{
-				{`insert into projects (key, name, default_assignee)
+		// This statement reads embeddings, not meaning_vectors. Do not write the same
+		// 25,201 vectors to the mirror table just to discard it with the test database.
+		setEmbeddingsTriggers(t, ctx, database, "disable", "meaning_vectors_insert", "meaning_vectors_update")
+		for _, step := range []struct {
+			sql  string
+			args []any
+			want int64
+		}{
+			{`insert into projects (key, name, default_assignee)
 				  select key, key, 'alice' from (
 				    select 'CACHE' as key union all
 				    select 'CACHES' || n from generate_series(1, 100) n
 				  ) p`, nil, 101},
-				{`insert into issues (key, project_key, number, title, created_by, rank)
+			{`insert into issues (key, project_key, number, title, created_by, rank)
 				  select key || '-1', key, 1, 'A cache-plan owner', '{"kind":"user","id":"alice"}', 'A'
 				  from projects where key = 'CACHE' or key like 'CACHES%'`, nil, 101},
-				{`insert into messages (issue_key, author, body)
+			{`insert into messages (issue_key, author, body)
 				  select 'CACHE-1', '{"kind":"user","id":"alice"}'::jsonb, 'A cached window ' || n
 				  from generate_series(1, 5000) n
 				  union all
 				  select key || '-1', '{"kind":"user","id":"alice"}', 'A small scope'
 				  from projects where key like 'CACHES%'`, nil, 5100},
-				// A subscript of the array parameter walks the array to its element for each row,
-				// which doubled the time the twenty thousand comment vectors took to write.
-				{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+			// A subscript of the array parameter walks the array to its element for each row,
+			// which doubled the time the twenty thousand comment vectors took to write.
+			{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 				  select 'message_block', 'message/' || m.id || '#b1', m.body, md5(m.body), md5(m.body),
 				         $1, v.embedding::vector, now(), array['b1']
 				  from (select m.*, row_number() over (order by m.issue_key, m.body) as n
@@ -194,36 +196,36 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 				         where i.project_key = 'CACHE' or i.project_key like 'CACHES%') m
 				  join unnest($2::text[]) with ordinality v(embedding, n) using (n)
 				  order by m.issue_key, m.body`, []any{identity, vectors[:5100]}, 5100},
-				{`update embeddings e set embedding = v.embedding::vector, model = $1,
+			{`update embeddings e set embedding = v.embedding::vector, model = $1,
 				         embedded_hash = e.content_hash, embedded_at = now()
 				  from (select id, ($2::text[])[(row_number() over (order by id))::int] as embedding
 				          from embeddings where kind = 'issue' and (id = 'CACHE-1' or id like 'CACHES%')) v
 				  where e.kind = 'issue' and e.id = v.id`, []any{identity, vectors[5100:5201]}, 101},
-				{`insert into comments (issue_key, author, body)
+			{`insert into comments (issue_key, author, body)
 				  values ('CACHE-1', '{"kind":"user","id":"alice"}', 'Another vector kind')`, nil, 1},
-				{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+			{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 				  select 'comment_block', 'comment/' || c.id || '#b' || v.n, c.body || ' ' || v.n,
 				         md5(c.body || ' ' || v.n), md5(c.body || ' ' || v.n), $1, v.embedding::vector, now(), array['b' || v.n]
 				  from comments c cross join unnest($2::text[]) with ordinality v(embedding, n)
 				  where c.issue_key = 'CACHE-1'
 				  order by v.n`, []any{identity, vectors[5201:]}, commentWindows},
-			} {
-				// Each step loads the corpus with statement_timeout off; the meaning read under test
-				// keeps the role's default.
-				if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
-					tag, err := tx.Exec(ctx, step.sql, step.args...)
-					if err != nil {
-						return err
-					}
-					if tag.RowsAffected() != step.want {
-						return fmt.Errorf("fixture wrote %d rows, want %d", tag.RowsAffected(), step.want)
-					}
-					return nil
-				}); err != nil {
-					t.Fatal(err)
+		} {
+			// Each step loads the corpus with statement_timeout off; the meaning read under test
+			// keeps the role's default.
+			if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+				tag, err := tx.Exec(ctx, step.sql, step.args...)
+				if err != nil {
+					return err
 				}
+				if tag.RowsAffected() != step.want {
+					return fmt.Errorf("fixture wrote %d rows, want %d", tag.RowsAffected(), step.want)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
 			}
-		})
+		}
+		setEmbeddingsTriggers(t, ctx, database, "enable", "meaning_vectors_insert", "meaning_vectors_update")
 	})
 	drainThenAnalyze(t, ctx, database, "analyze")
 	var fixture string

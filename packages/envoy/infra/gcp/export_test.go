@@ -267,3 +267,10 @@ func DispatchListenerEnvError(hostname, url string) error {
 	_, err := dispatchListenerEnv(dispatchSettings{hostname: hostname, namespace: defaultDispatchNamespace}, corev1.EnvVarArgs{}, hostname+"-listener", url)
 	return err
 }
+
+// ResolveEventStore is newEventStoreSettings' refusal, for gcp:EventStore's refusal table, which
+// needs no engine.
+func ResolveEventStore(args *EventStoreArgs) error {
+	_, err := newEventStoreSettings(args)
+	return err
+}

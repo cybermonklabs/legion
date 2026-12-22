@@ -74,6 +74,7 @@ type startupState struct {
 	signingKey      auth.SigningKeys
 	sessions        *peoplestore.PgSessionStore
 	requestIdentity identity.Identity
+	identityCache   *identity.Cache
 	broker          *events.Broker
 	documentService *docs.Service
 	specForm        api.SpecForm
@@ -153,6 +154,7 @@ type startupLeases struct {
 	legionFacts             duty.Leases
 	intake                  delivery.IntakeLeases
 	legionIntake            delivery.DurableLeases
+	ciIntake                delivery.DurableLeases
 	textVersions            *pgxpool.Pool
 }
 
@@ -168,5 +170,6 @@ type startupWakes struct {
 	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
+	privateProjects                                   <-chan struct{}
 	keptCounts                                        <-chan struct{}
 }

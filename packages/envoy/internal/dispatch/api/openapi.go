@@ -961,13 +961,15 @@ type openAPIAuthority struct {
 }
 
 // callerCodes are the codes the resolution of a request's caller can answer (optionalActor,
-// through writeAuthenticationError): a bearer that is no token or a revoked one, a
+// through writeAuthenticationError): a bearer that is no token, a revoked one or an expired one, a
 // service-account token refused or its issuer out of reach, each refusal of a broker-issued token
-// (brokerTokenActor), and the identity layer's own (identity.Refusal).
+// and the proof store's own failure to record its proof (brokerTokenActor), and the identity
+// layer's own (identity.Refusal).
 var callerCodes = []apicode.Code{
-	apicode.Unauthorized, apicode.TokenRevoked, apicode.OIDCTokenInvalid, apicode.OIDCIssuerUnavailable,
+	apicode.Unauthorized, apicode.TokenRevoked, apicode.TokenExpired, apicode.OIDCTokenInvalid, apicode.OIDCIssuerUnavailable,
 	apicode.BrokerTokenNotActive, apicode.BrokerTokenKeyMismatch, apicode.BrokerTokenProofInvalid,
 	apicode.BrokerTokenNotASession, apicode.BrokerTokenRateLimited, apicode.BrokerUnavailable,
+	apicode.ProofStoreUnavailable,
 	apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
 }
 
@@ -989,6 +991,9 @@ var callerCodes = []apicode.Code{
 //     every code that resolution answers (callerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
 //   - a route that resolves an id written short: the prefix layer's ID_AMBIGUOUS and its 404s;
+//   - the sight gate's answer for the route's class (holdToSight): a sightPath route's 404 for a
+//     row its path names that the caller does not see or nobody holds (sightNotFound), and
+//     RESTRICTED_MEMBER on a sightUntilPrivate or sightOpenOnly route;
 //   - a write: the login check's LOGIN_CHANGED and the sign-in check's SIGN_IN_REQUIRED, the
 //     project check's PROJECT_SCOPE for a project's write (a row that names its project in its
 //     body declares its own 404 for a project out of reach instead) or PROJECT_SCOPE_DEPLOYMENT
@@ -1065,6 +1070,13 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 				codes = append(codes, notFound)
 			}
 		}
+	}
+	switch route.Sight {
+	case sightPath:
+		notFound, _ := sightNotFound(route)
+		codes = append(codes, notFound)
+	case sightUntilPrivate, sightOpenOnly:
+		codes = append(codes, apicode.RestrictedMember)
 	}
 	tooLarge := route.bodyLimit().TooLarge
 	if route.Method != http.MethodGet {

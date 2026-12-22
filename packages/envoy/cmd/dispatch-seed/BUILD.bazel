@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "embeddings.go",
         "ids.go",
+        "inbox_reader.go",
         "main.go",
         "plan.go",
         "report.go",
@@ -70,6 +71,7 @@ go_test(
         "ask_nodes_test.go",
         "decision_step_tick_test.go",
         "expert_press_test.go",
+        "inbox_reader_test.go",
         "keyword_fill_test.go",
         "lock_waits_test.go",
         "meaning_copies_test.go",
@@ -104,6 +106,7 @@ go_test(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/inbox",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/metrics",
         "//packages/envoy/internal/dispatch/model",

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -150,7 +151,7 @@ var approvedSpecTextsQuery = `
 		) approved
 		where covered.kind = 'doc'
 		  and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = covered.id and deletion.deleted_at is not null) and (
-			(covered.issue_key = any($1::text[]) and (covered.is_primary or ` + documentRolePredicate("covered", model.ArtifactRoleVerification) + `))
+			(covered.issue_key = any($1::text[]) and (covered.is_primary or ` + inboxsql.DocumentRolePredicate("covered", model.ArtifactRoleVerification) + `))
 			or (covered.issue_key = $2 and covered.slug = $3)
 		)
 		order by covered.issue_key, covered.id
@@ -192,6 +193,10 @@ var approvedSpecTextsQuery = `
 // while it stays marked: of the documents read, only the root's terms.md can carry such a mark,
 // since no build deletes a spec or a Verification document (artifactRowIsUntouched refuses both).
 func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string) (approvedSpec, error) {
+	// Every reader's judgment is one judgment: the walk binds no viewer, so the terms of every
+	// issue under the root are read, named and refused by whoever asks, and the rule a request
+	// meets does not depend on who reads it. What a reader is answered is held to that reader
+	// where the answer is made (specFormAnswerFor), the root's own key and terms.md included.
 	issues, err := refs.IssueDescendants(ctx, q, everyReader, root)
 	if err != nil {
 		return approvedSpec{}, fmt.Errorf("read the issues under %s: %w", root, err)
@@ -603,6 +608,7 @@ func firstGoverning(definitions []approvedTerm, named []requestTerm, skip map[st
 		if !skip[definition.artifactID] {
 			return requestTerm{artifactID: definition.artifactID, Term: specform.Term{
 				Name: definition.Term, Definition: definition.Definition, Where: listedWhere(definition.Document, definition.Version, definition.Issue),
+				Issue: definition.Issue,
 			}}, true
 		}
 		if at := slices.IndexFunc(named, func(term requestTerm) bool { return term.artifactID == definition.artifactID }); at >= 0 {

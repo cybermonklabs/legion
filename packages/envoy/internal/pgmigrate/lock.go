@@ -1112,7 +1112,7 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 // statement and answers ctx's error; otherwise it calls sent, runs the statement on
 // context.WithoutCancel(ctx), and tells watchExec that the statement outlives ctx. Every other
 // caller passes nil, and its statement keeps ctx and its cancellation.
-func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
+func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), opts ...watchOption) error {
 	timeout := l.timeout()
 	if migration.NonTransactional {
 		timeout = l.indexBuildTimeout()
@@ -1140,7 +1140,7 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 			_, err = conn.Exec(ctx, migration.SQL)
 		}
 		return err
-	})
+	}, opts...)
 }
 
 // watchExec runs fn on conn while a diagnostic watch reads what conn's backend waits for, every
@@ -1152,7 +1152,7 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 // set for the latter. The diagnosis is deferred until the attempt returns and its failed transaction
 // has ended (DiagnoseLockTimeout); a caller may retain a session lock. Where outlives is true, its
 // diagnosis can run after ctx ends.
-func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeoutError, signIn func(context.Context, *pgx.ConnConfig) error, outlives bool, fn func(context.Context) error) error {
+func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeoutError, signIn func(context.Context, *pgx.ConnConfig) error, outlives bool, fn func(context.Context) error, opts ...watchOption) error {
 	dial := l.WatchConn
 	if dial == nil {
 		config := conn.Config()
@@ -1170,7 +1170,7 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 		}
 	}
 	cut, cuts := l.budgetCut()
-	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts)
+	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts, opts...)
 	err := fn(ctx)
 	wait, cancelled, watchErr := watch.stop()
 	if err == nil {
@@ -1722,11 +1722,29 @@ type watch struct {
 	// what is left of the test's own deadline. Those are the readings that may be the one that
 	// signals, and the ones the stop does not end. Nil, as in production, leaves every cutting
 	// reading at deadlineCancelTimeout.
-	signallingBound func() time.Duration
+	signallingBound  func() time.Duration
+	waitingMigration string
 }
 
 // watchOption sets a field of a watch before its goroutine starts.
 type watchOption func(*watch)
+
+func waitingIndexBuild(migration string) watchOption {
+	return func(w *watch) { w.waitingMigration = migration }
+}
+
+func reportIndexBuildWait(ctx context.Context, conn *pgx.Conn, migration string, wait LockWait) {
+	ctx, cancel := context.WithTimeout(ctx, LockTimeout)
+	defer cancel()
+	for _, holder := range wait.Holders {
+		var query *string
+		if err := conn.QueryRow(ctx, `select query from pg_stat_activity where pid = $1`, holder.PID).Scan(&query); err != nil {
+			query = nil
+		}
+		slog.Warn("pgmigrate: index build is still waiting", "migration", migration,
+			"lock", wait.LockType, "holder", holder.String(), "query", visibleQuery(query))
+	}
+}
 
 // withSignallingBound gives a watch its signallingBound. A test that needs the signalling
 // reading's row, which only a row can carry, sets it to what is left of its own deadline, since a
@@ -1773,6 +1791,7 @@ func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, 
 	// it: that query may never have reached Postgres, and the reading after it may be the one that
 	// signals.
 	backendSignalled := false
+	var nextWaitReport time.Time
 	// read takes one reading with query on queryCtx (and dials on dialCtx where the watch has no
 	// connection yet); cancels says the query is cancelWaitQuery, whose last column says whether
 	// it signalled the backend. Until a reading's row has said so (backendSignalled), a cutting
@@ -1820,6 +1839,10 @@ func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, 
 		switch {
 		case err == nil:
 			w.observe(&wait)
+			if w.waitingMigration != "" && len(wait.Holders) != 0 && !c.Now().Before(nextWaitReport) {
+				reportIndexBuildWait(queryCtx, conn, w.waitingMigration, wait)
+				nextWaitReport = c.Now().Add(time.Minute)
+			}
 			w.cancelled = w.cancelled || signals
 			backendSignalled = backendSignalled || signals
 		case errors.Is(err, pgx.ErrNoRows):
