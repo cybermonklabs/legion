@@ -4,7 +4,7 @@
 
   the whole daemon runs an owner's plan of several tasks in the order that the tasks' needs set.
   The four issues' run walks the example plan, tasks `a` to `e`, and three smaller plans.
-  The joined case walks tasks `a`, `b` and `c`: `c`'s tester fails `a`, `a` is repaired, and `c`'s attestation gates the merge.
+  In the joined case, `a` and `b` each finish at their own pass. `c` tests and reviews their joined work, then merges after the daemon reads its approved head against both needs.
   Dispatch, the PostgreSQL, the `nats-server` and `git` are real.
   GitHub, the runtime and the agents are stand-ins.
   Each value of `TASKS_CONTROL` makes one check fail.
@@ -57,8 +57,7 @@ Each check prints `== <name>`, notes indented by three spaces, and one result li
 
 - `UNKNOWN <name> (<s>s): <why>`, when the check read nothing to judge.
 
-- `FAIL <name>, judged where the walk reached it`, for `joined-merge-gated`, `joined-stale-rejected`, `joined-review-sequence` and `joined-restart-replay`.
-  The walk judges these four before their own turn.
+- `FAIL <name>, judged where the walk reached it`, if a restart fails before `joined-restart-replay`'s turn.
 
 The first result that is not `ok` ends the run.
 
@@ -92,39 +91,27 @@ The joined issue's plan has three tasks:
 
 - `c` is `tester reviewer`, and needs `a` and `b`.
 
-The driver stops the daemon and boots it again on the same store four times during the walk.
+The driver reboots on the same store while `a` and `b` run, while `c` tests, after `c`'s test passes and after its review is approved.
 Beside the joined issue, an issue of one task from the release before walks to done.
 
 | check | what it holds |
 | :--- | :--- |
-| `joined-concurrent` | under the rules of task attestations, `a` and `b` run at one time, in two directories of the issue's one pod |
-| `joined-start-after-own-pass` | `a` and `b` pass their own steps and stand neither done nor at their merge, and `c`'s tester starts |
-| `joined-initial-ancestry` | `c`'s first joined head holds the final commits of `a` and `b` |
-| `joined-only-a-returned` | `c`'s tester fails `a` and passes `b`, and only `a` goes back to its implementer, in its own session |
-| `joined-fix-ancestry` | while `a`'s fix is pending, a resent first-attempt delivery and an approval of the first joined head start no review and no merge, and then `c`'s tester passes at a head that holds the fix |
-| `joined-tester-session` | the second test runs on the tester's first claim and session, and the tester is launched once |
-| `joined-review-sequence` | `c`'s reviewer starts once, only after the corrected test passed, and approves the corrected head |
-| `joined-stale-rejected` | deliveries and approvals of an earlier attempt or head change no verdict, certificate or merge decision, and while `a`'s fix is pending no merge of `c` starts, no merger is launched and no merger claim is made |
-| `joined-merge-gated` | an own-step pass attests nothing: the attestation predicate answers false for `a`, and no merge of `c` starts, no merger is launched and no merger claim is made, there and once `a`'s fix passed |
-| `joined-post-fix-unattested` | in a fixture of the predicate, a certificate of `a`'s final commit does not attest `a`'s fixed commit |
-| `joined-merge-ready` | after the approval, `c`'s merge gate admits the merge at the corrected head, where `c`'s tester and reviewer attested both inputs, making at most one start of `c`'s merge, one merger launch and one merger claim |
+| `joined-concurrent` | `a` and `b` run at one time in separate directories of the issue's one pod, with the new run's task rules enabled |
+| `joined-start-after-own-pass` | `a` and `b` each stand done at their own pass; `c` waits for both |
+| `joined-initial-ancestry` | `c`'s first working copy contains `a`'s and `b`'s final commits |
+| `joined-review-sequence` | `c`'s reviewer starts once, at the head its tester passed, only after that pass |
+| `joined-merge-gated` | `c`'s retro and merge do not start before review or while GitHub holds an answer about the approved head's ancestry |
+| `joined-merge-ready` | after the answer, `c`'s gate opens at the approved head, with its own test pass, review approval and read of both needs recorded there, and no cross-task attestation or duplicate merger start |
 | `joined-retro-start` | `c`'s retro goes to the architect's pane at the approved head |
 | `joined-merger-start` | a merger launched after the approval merges `c`, the gate's opening having made exactly one start of `c`'s merge, one merger launch and one merger claim, and the issue is done |
 | `joined-restart-replay` | each of the four restarts keeps every task's state and place, every count of starts and every launch |
 | `joined-old-one-task` | the old issue walks to done under the rules before task attestations, with its branch, working copy, claims and sessions unchanged |
 
-## Own-step pass and attestation
+## The merge gate
 
-Under the rules of task attestations, a task whose own steps passed stands `passed`, not done.
-That pass lets a task that needs it start (`joined-start-after-own-pass`).
-That pass does not let the merge start.
-The merge gate admits the merge only when `c`'s tester and reviewer certified each input's recorded commit at a head that holds it.
-`joined-merge-gated`, `joined-post-fix-unattested` and `joined-merge-ready` check this rule.
-The driver asks the old workflow package's attestation predicate `workflow.TaskAttested`, which `packages/daemon/internal/workflow/attestation_gate.go` exports for this proof alone; the daemon decides with the workflow core's own predicate (`taskAttested` in `packages/daemon/internal/core/workflow/attest.go`).
-The driver judges the merge gate, the workflow core's `mergeAttested`, by its effect: before the gate opens, no merge of `c` starts, no merger is launched and no merger claim is made; once `c`'s recorded place is its retro or its merge, or `c` is done, exactly one of each follows.
-The core reads the gate only for the task that merges, at its last step (`passAttested` in `packages/daemon/internal/core/workflow/attest.go`), and it sends `c` back to its first attesting step whenever `c`'s join is no longer current or its work was rejected (`settlePass`), so this walk never brings `c` to its gate with an input unattested.
-`joined-merge-never` shows the gate's closed side, and `joined-merge-rejoin` shows that `joined-review-sequence`'s read fails when `c` is rejoined at its merge once `a`'s fix passes: the issue stands in merging before `c`'s corrected test passed.
-The old issue keeps the rules before task attestations, and records no certificate.
+Ordinary needs supply the commits for `c`'s join. They do not make `c` attest `a` or `b`, and both tasks are done at their own pass.
+The driver pauses GitHub's answer to the comparison of `b`'s final commit with `c`'s approved head. It checks that `c` stays at the gate while that answer is missing and moves to its retro and merge once the read is recorded.
+`joined-merge-early` skips the own-head check; `joined-merge-never` makes `gateInputsReady` wait for the merging task itself to be done.
 
 ## Controls
 
@@ -148,18 +135,11 @@ A control is one of two kinds:
 | `v3-changes-g` | the driver's | `later-version` |
 | `cycle-cut` | the driver's | `cycle-refused` |
 | `joined-shared-agent` | the driver's | `joined-concurrent` |
-| `joined-needs-attested` | source edit | `joined-start-after-own-pass` |
+| `joined-own-pass-held` | source edit | `joined-start-after-own-pass` |
 | `joined-first-need-only` | the driver's | `joined-initial-ancestry` |
-| `joined-return-both` | source edit | `joined-only-a-returned` |
-| `joined-old-rejoin` | the driver's | `joined-fix-ancestry` |
-| `joined-tester-new-session` | source edit | `joined-tester-session` |
-| `joined-review-early` | source edit | `joined-fix-ancestry` |
-| `joined-review-rejoin` | source edit | `joined-review-sequence` |
-| `joined-stale-evidence` | the driver's | `joined-stale-rejected` |
-| `joined-own-pass-is-attested` | source edit | `joined-merge-gated` |
-| `joined-old-pass-attests` | source edit | `joined-post-fix-unattested` |
+| `joined-review-early` | the driver's | `joined-review-sequence` |
+| `joined-merge-early` | source edit | `joined-merge-gated` |
 | `joined-merge-never` | source edit | `joined-merge-ready` |
-| `joined-merge-rejoin` | source edit | `joined-review-sequence` |
 | `joined-retro-start-lost` | source edit | `joined-retro-start` |
 | `joined-merger-start-lost` | source edit | `joined-merger-start` |
 | `joined-replay-state-lost` | source edit | `joined-restart-replay` |

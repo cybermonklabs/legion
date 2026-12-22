@@ -91,49 +91,19 @@ var tasksControls = map[string]string{
 	"cycle-cut": "cycle-refused",
 	// the joined plan gives a and b the one key k, so b's step waits for k while a's runs.
 	"joined-shared-agent": "joined-concurrent",
-	// tasks.sh: a need counts for the task that needs it only once it is done (workflow's
-	// needsDone), which under the rules of task attestations is once it is attested, not at the
-	// pass of its own steps; c, the one task that attests a and b, then never starts.
-	"joined-needs-attested": "joined-start-after-own-pass",
+	// tasks.sh: a non-merging implementer stays passed instead of becoming done.
+	"joined-own-pass-held": "joined-start-after-own-pass",
 	// the fake GitHub answers the merge of b's branch, or of its head, into c's join branch as one
 	// the branch holds already, merging nothing, and a compare from it as ahead, so c's first
 	// joined head lacks b's work.
 	"joined-first-need-only": "joined-initial-ancestry",
-	// tasks.sh: a failed test returns each input its step attests, not only the failed ones
-	// (workflow's returnAttested), so b returns beside a.
-	"joined-return-both": "joined-only-a-returned",
-	// c's tester's working copy stands at the first joined head for its second run, which lacks
-	// a's fix.
-	"joined-old-rejoin": "joined-fix-ancestry",
-	// tasks.sh: a tester's later start in a plan of several tasks asks for a fresh session, naming
-	// its step as another agent's (workflow's started), which a live claim leaves its session
-	// behind for (the outbox's prepareClaimForStep, supervise's revive).
-	"joined-tester-new-session": "joined-tester-session",
-	// tasks.sh: once the inputs a failed test returned pass again, a task that attests them is not
-	// rejoined and moves on to its next step as a pass would, with no test again (the workflow core's
-	// settle pass), so the daemon refuses a's fixed completion and c's tester never runs again.
-	"joined-review-early": "joined-fix-ancestry",
-	// tasks.sh: a rejoined attester goes back to the step after its first attesting step (the
-	// workflow core's rejoinAttester), so the daemon starts c's reviewer once a's fix passes, before
-	// c's corrected test passed.
-	"joined-review-rejoin": "joined-review-sequence",
-	// the driver writes the first attempt's failing verdict on c's tester's row once it re-sends
-	// that delivery, as a daemon that took it would hold it.
-	"joined-stale-evidence": "joined-stale-rejected",
-	// tasks.sh: the old workflow package's attestation predicate (its attesterCovered, under
-	// taskAttested), which the driver asks, takes an input's own-step pass, at its recorded
-	// implementation commit, for a missing certificate, every other rule of a certificate kept.
-	"joined-own-pass-is-attested": "joined-merge-gated",
-	// tasks.sh: the same predicate no longer asks that a certificate be of the input's recorded
-	// implementation commit, the commit its read head was proved to hold, every other rule kept.
-	"joined-old-pass-attests": "joined-post-fix-unattested",
+	// Reversing c's steps starts the reviewer before the tester passes.
+	"joined-review-early": "joined-review-sequence",
+	// tasks.sh: c's merge gate takes a pass without reading c's approved head.
+	"joined-merge-early": "joined-merge-gated",
 	// tasks.sh: the merge gate (the workflow core's mergeAttested) asks every task of the plan to be
 	// done, the task that merges too, which is not done before it merges, so the gate stays closed.
 	"joined-merge-never": "joined-merge-ready",
-	// tasks.sh: a rejoined attester that merges is rejoined at its merge, not at its first attesting
-	// step (the workflow core's rejoinAttester), so once a's fix passes the issue stands in merging
-	// before c's corrected test passed.
-	"joined-merge-rejoin": "joined-review-sequence",
 	// tasks.sh: the owner's retro beside the merge of a plan of several tasks is never enqueued
 	// (workflow's handRetroTask), the move into merging written as before.
 	"joined-retro-start-lost": "joined-retro-start",
