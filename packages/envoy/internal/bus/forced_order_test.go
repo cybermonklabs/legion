@@ -375,9 +375,8 @@ type pullReadiness struct {
 // on its own server, and another member learns of that subscription over its route, which can come
 // after the info names the leader. The $JS.API.> service-import wildcard matches the pull subject
 // on every member but serves no pull, so generic interest is no readiness, and a pull sent before
-// the routed subscription arrives is answered "no responders"
-// (TestForcedOrderAPullWaitsForItsConsumersExactPullSubscription). The read of the info is sent
-// again while the server leaves it unanswered (testnats.ReadAgain): nats-server v2.15.1 answers a
+// the routed subscription arrives is answered "no responders". The read of the info is sent again
+// while the server leaves it unanswered (testnats.ReadAgain): nats-server v2.15.1 answers a
 // CONSUMER.INFO from no member while a new consumer's group elects its leader, and nats.go sends a
 // request once, so one send bound to the whole of ctx could wait out ctx with the consumer led.
 func pullReady(t *testing.T, ctx context.Context, reads *testnats.ReadLimit, c *natsgo.Conn, subject string, read func(context.Context) (*jetstream.ConsumerInfo, error)) (pullReadiness, bool) {

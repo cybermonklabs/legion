@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -57,7 +55,7 @@ func (heldSendClock) WithTimeout(parent context.Context, timeout time.Duration) 
 }
 
 // inProcessRig is the listener's send and publish routes over a three-copy stream of a real
-// cluster, with the listener connected to the stream's leader alone, so a test that holds every
+// cluster, with the listener connected to the stream's leader alone. A test that holds every
 // member's store of a publish (testnats.Cluster.HoldStores) has the leader take that publish and
 // store none until the release: a second publish under the same message id meanwhile is refused as
 // still in process (nats-server's 10158, bus.ErrDuplicateInProcess), as a hub failover leaves a
@@ -79,12 +77,12 @@ type inProcessRig struct {
 	logger  *logging.Logger
 }
 
-// newInProcessRig is a three-member cluster whose stream has three copies, a listener connected to
-// the stream's leader alone, and a watch on that leader. options apply after the rig's own on both
-// of its bus clients, the stream's owner and the leader's listener.
-func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
+// newInProcessRig is a rig over cluster, a cluster of three members: the stream, made with three
+// copies, a listener connected to the stream's leader alone, and a watch on that leader. options
+// apply after the rig's own on both of its bus clients, the stream's owner and the leader's
+// listener.
+func newInProcessRig(t *testing.T, cluster *testnats.Cluster, options ...bus.ConnectOption) *inProcessRig {
 	t.Helper()
-	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
 	owner, err := bus.ConnectOwningStream(cluster.URLs(), append([]bus.ConnectOption{bus.WithReplicas(3)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener that creates the three-copy stream: %v", err)
@@ -132,61 +130,6 @@ func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
 	}
 }
 
-// inProcessPath is one listener path that publishes under a message id its request's
-// idempotency_key names: the route it is sent through, the subject its one copy is stored on, the
-// request's body for the key, and whether it is a role send, whose forward carries the id.
-type inProcessPath struct {
-	name    string
-	route   string
-	subject string
-	body    func(sender, key string) map[string]any
-	role    bool
-}
-
-// line is the name of the route's record line.
-func (p inProcessPath) line() string {
-	if p.route == "/v1/messages/send" {
-		return "listener send"
-	}
-	return "listener publish"
-}
-
-// inProcessPaths are the publish route to a team topic and to a topic the stream captures for a
-// source, and the send route to target, a session the rig registers live. The captured topic is
-// Slack's: the route refuses Dispatch's lane and GitHub's lane (publisherLanes).
-func inProcessPaths(target string) []inProcessPath {
-	const team, captured = "notifications.team.in-process", "notifications.slack.legion-test.in_process.message"
-	return []inProcessPath{
-		{name: "publish to a team topic", route: "/v1/messages/publish", subject: team, body: func(sender, key string) map[string]any {
-			return map[string]any{"topic": team, "source": "agent", "source_session": sender, "message": "team, resent while in process", "idempotency_key": key}
-		}},
-		{name: "publish to a captured topic", route: "/v1/messages/publish", subject: captured, body: func(sender, key string) map[string]any {
-			return map[string]any{"topic": captured, "source": "agent", "source_session": sender, "message": "captured, resent while in process", "idempotency_key": key}
-		}},
-		{name: "send to a session", route: "/v1/messages/send", subject: contracts.LegacyAgentSubject(target), body: func(sender, key string) map[string]any {
-			return map[string]any{"target_session": target, "source": "agent", "source_session": sender, "message": "send, resent while in process", "idempotency_key": key}
-		}},
-	}
-}
-
-// roleInProcessPath is the publish route's send to role, whose live holder is holder: its forward
-// is stored on the holder's agent subject.
-func roleInProcessPath(role, holder string) inProcessPath {
-	return inProcessPath{name: "send to a role's live holder", route: "/v1/messages/publish", subject: contracts.LegacyAgentSubject(holder), role: true,
-		body: func(sender, key string) map[string]any {
-			return map[string]any{"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": sender, "message": "role, resent while in process", "idempotency_key": key}
-		}}
-}
-
-// requireLeader fails unless the stream's leader is still the member the rig's listener is
-// connected to.
-func (rig *inProcessRig) requireLeader(t *testing.T) {
-	t.Helper()
-	if now := testnats.AwaitStreamCopies(t, rig.js, bus.Stream, 3).Cluster.Leader; now != rig.cluster.Name(rig.leader) {
-		t.Fatalf("the stream's leader moved from %s to %s, and the rig's listener is connected to %s alone", rig.cluster.Name(rig.leader), now, rig.cluster.Name(rig.leader))
-	}
-}
-
 // hear subscribes to subject on the leader, so the test hears each publish the leader is handed.
 func (rig *inProcessRig) hear(t *testing.T, subject string) *natsgo.Subscription {
 	t.Helper()
@@ -224,28 +167,6 @@ func nextInProcessMessage(t *testing.T, sub *natsgo.Subscription, what string) *
 	return msg
 }
 
-// serve sends body to route, the publish route or the send route, under ctx, and returns its
-// answer.
-func (rig *inProcessRig) serve(ctx context.Context, route, body string) *httptest.ResponseRecorder {
-	handler := publishHandler(rig.d, rig.logger)
-	if route == "/v1/messages/send" {
-		handler = sendHandler(rig.d, rig.logger)
-	}
-	recorder := httptest.NewRecorder()
-	request := httptest.NewRequestWithContext(ctx, http.MethodPost, route, strings.NewReader(body))
-	request.Header.Set("Content-Type", "application/json")
-	handler.ServeHTTP(recorder, request)
-	return recorder
-}
-
-// attempt serves body to route under ctx on a goroutine of its own, and returns where its answer
-// arrives.
-func (rig *inProcessRig) attempt(ctx context.Context, route, body string) <-chan *httptest.ResponseRecorder {
-	answer := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answer <- rig.serve(ctx, route, body) }()
-	return answer
-}
-
 // copies is how many copies the stream holds on subject, failing the test on a read that did not
 // answer.
 func (rig *inProcessRig) copies(t *testing.T, ctx context.Context, subject string) uint64 {
@@ -255,53 +176,6 @@ func (rig *inProcessRig) copies(t *testing.T, ctx context.Context, subject strin
 		t.Fatalf("read the stream's copies on %s: %v", subject, err)
 	}
 	return info.State.Subjects[subject]
-}
-
-// requireOneCopy waits until the stream holds one copy on subject more than before, the count
-// the row read before it sent anything, and fails on any other count.
-func (rig *inProcessRig) requireOneCopy(t *testing.T, ctx context.Context, subject string, before uint64) {
-	t.Helper()
-	testwait.Until(t, "the stream to store the message on "+subject, func() (uint64, bool) {
-		got := rig.copies(t, ctx, subject)
-		return got, got > before
-	})
-	if got := rig.copies(t, ctx, subject) - before; got != 1 {
-		t.Fatalf("the stream stored %d copies on %s, want 1: both attempts carry one message id", got, subject)
-	}
-}
-
-// outcomes is each record line route wrote for a request from sender, as "<outcome> charged" or
-// "<outcome> free": charged where the line names the sender, which is a message that cost it one.
-func (rig *inProcessRig) outcomes(path inProcessPath, sender string) []string {
-	var got []string
-	for _, line := range linesIn(rig.logs.String(), path.line(), map[string]any{"source_session": sender}) {
-		cost := "free"
-		if line["sender"] == sender {
-			cost = "charged"
-		}
-		got = append(got, fmt.Sprintf("%v %s", line["outcome"], cost))
-	}
-	slices.Sort(got)
-	return got
-}
-
-// requireOutcomes fails unless the record lines of sender's requests are want, in any order.
-func (rig *inProcessRig) requireOutcomes(t *testing.T, path inProcessPath, sender string, want ...string) {
-	t.Helper()
-	slices.Sort(want)
-	if got := rig.outcomes(path, sender); !slices.Equal(got, want) {
-		t.Errorf("the attempts' record lines read %q, want %q", got, want)
-	}
-}
-
-// forwardAttempts is the attempts of each role send delivery line for the dedupe key key.
-func (rig *inProcessRig) forwardAttempts(key string) []float64 {
-	var attempts []float64
-	for _, line := range linesIn(rig.harness.logs.String(), "listener publish role send", map[string]any{"dedupe_key": bus.PublishDedupePrefix + key}) {
-		n, _ := line["attempts"].(float64)
-		attempts = append(attempts, n)
-	}
-	return attempts
 }
 
 // A takeover's copy of a frame onto the role's kept lane publishes again while its message id is
@@ -368,7 +242,7 @@ func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing
 // among them, until the test's give-up (answeredClient), so no loaded machine ends the rig's setup.
 func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t *testing.T) {
 	t.Parallel()
-	rig := newInProcessRig(t, answeredClient(t)...)
+	rig := newInProcessRig(t, testnats.StartCluster(t, 3), answeredClient(t)...)
 	const topic, recipient, reason = "notifications.team.exception-in-process", "ses_exception_in_process", "delivery_failed"
 	lane := bus.ExceptionTopicPrefix + topic
 	for _, row := range []struct {

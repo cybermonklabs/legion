@@ -20,13 +20,12 @@ import (
 )
 
 // openReplicatedRegistry opens a registry whose buckets hold three copies each on a cluster of
-// three, on a connection to member 0, and has member 0 lead both. The connection is a bus
-// client's that keeps the wall clock, its bucket reads, requests and start waiting to the test's
-// give-up (bustest.AnsweredOnTheWallClock): a start on a cluster reads again a read a member left
+// three, on a connection to member 0. The connection is a bus client's that keeps the wall clock,
+// its bucket reads, requests and start waiting to the test's give-up
+// (bustest.AnsweredOnTheWallClock): a start on a cluster reads again a read a member left
 // unanswered while its group changed, at a read limit that must pass by itself. Both buckets are
-// made at the copies Open makes them at, and member 0 is made the leader of each, before Open
-// starts the watchers, so no first read of a watcher is sent across a move of a leader. The
-// connection is a fixture's (bustest.Fixture), so EnsureKeyValue creates the copied buckets.
+// made at the copies Open makes them at before Open starts the watchers. The connection is a
+// fixture's (bustest.Fixture), so EnsureKeyValue creates the copied buckets.
 func openReplicatedRegistry(t *testing.T, options ...OpenOption) (*testnats.Cluster, *Registry) {
 	t.Helper()
 	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
@@ -39,7 +38,6 @@ func openReplicatedRegistry(t *testing.T, options ...OpenOption) (*testnats.Clus
 		if _, err := bus.EnsureKeyValue(testwait.Context(t), conn, js, &natsgo.KeyValueConfig{Bucket: bucket, Replicas: 3, Storage: natsgo.FileStorage}); err != nil {
 			t.Fatalf("create the %s bucket at three copies: %v", bucket, err)
 		}
-		cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
 	}
 	reg, err := openOnScanClock(t, t.Context(), conn, append(options, WithReplicas(3))...)
 	if err != nil {
@@ -242,9 +240,9 @@ func TestForcedOrderTheRoleReaperKeepsAClaimItCannotReadWhoseDeleteLosesToARepli
 	// rewrite at every member's store of it (testnats.Cluster.RaceKeyValue).
 	logs, logger := ownLogs()
 	// The pass (ReapRoleClaims) and the scan after it (roleClaimsUntil) use the role bucket alone,
-	// so the registry holds that bucket, at three copies led by member 0 as in
-	// openReplicatedRegistry, and starts no watcher; its clock and timer clock are one fake that
-	// nothing moves (Registry.now, Registry.timers).
+	// so the registry holds that bucket, at three copies as in openReplicatedRegistry, and starts no
+	// watcher; its clock and timer clock are one fake that nothing moves (Registry.now,
+	// Registry.timers).
 	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
 	hooks := testnats.Hook(t)
 	conn := bustest.Fixture(bustest.Client(t, cluster.Servers[0].URL(), bustest.AnsweredOnTheWallClock(t)...).Connection())
@@ -256,7 +254,6 @@ func TestForcedOrderTheRoleReaperKeepsAClaimItCannotReadWhoseDeleteLosesToARepli
 	if err != nil {
 		t.Fatalf("create the %s bucket at three copies: %v", bus.RoleClaimBucket, err)
 	}
-	cluster.MoveStreamLeader(t, "KV_"+bus.RoleClaimBucket, 0)
 	fake := clocktest.New(registryClockStart)
 	reg := &Registry{requestWait: untilGiveUp(t), roleKV: roleKV, log: logger, now: fake.Now, timers: fake}
 	_, role := testnats.LegacyKeys(bus.RoleClaimBucket, "u")

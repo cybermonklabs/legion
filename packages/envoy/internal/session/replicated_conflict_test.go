@@ -15,8 +15,8 @@ import (
 )
 
 // openReplicatedRegistry opens a registry whose bucket holds three copies on a cluster of three,
-// on a connection to member 0, and has member 0 lead the bucket. The connection is a fixture's
-// (bustest.Connect), so the open creates the bucket, since no listener creates one.
+// on a connection to member 0. The connection is a fixture's (bustest.Connect), so the open creates
+// the bucket, since no listener creates one.
 func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) {
 	t.Helper()
 	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
@@ -27,7 +27,6 @@ func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) 
 		t.Fatalf("OpenSessionRegistry: %v", err)
 	}
 	t.Cleanup(reg.StopWatch)
-	cluster.MoveStreamLeader(t, "KV_"+bus.SessionBucket, 0)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := reg.WaitForCacheReady(ctx); err != nil {

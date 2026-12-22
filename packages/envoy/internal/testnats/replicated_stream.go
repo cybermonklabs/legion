@@ -17,8 +17,7 @@ import (
 // placement), and asks again while another member leads: the stream's group elects the preferred
 // member when it can, and an election lost to another member is asked again. Each read and each
 // ask waits readWait for its answer, as awaitInfo's reads do, so one sent across a leader change
-// that draws no answer is sent again. A test moves a stream's leader to the member its client is
-// connected to, so a write that client sends reaches the leader without a route.
+// that draws no answer is sent again.
 func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
 	t.Helper()
 	conn := Connect(t, c.URL())

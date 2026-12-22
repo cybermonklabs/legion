@@ -29,6 +29,130 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+// inProcessPath is one listener path that publishes under a message id its request's
+// idempotency_key names: the route it is sent through, the subject its one copy is stored on, the
+// request's body for the key, and whether it is a role send, whose forward carries the id.
+type inProcessPath struct {
+	name    string
+	route   string
+	subject string
+	body    func(sender, key string) map[string]any
+	role    bool
+}
+
+// line is the name of the route's record line.
+func (p inProcessPath) line() string {
+	if p.route == "/v1/messages/send" {
+		return "listener send"
+	}
+	return "listener publish"
+}
+
+// inProcessPaths are the publish route to a team topic and to a topic the stream captures for a
+// source, and the send route to target, a session the rig registers live. The captured topic is
+// Slack's: the route refuses Dispatch's lane and GitHub's lane (publisherLanes).
+func inProcessPaths(target string) []inProcessPath {
+	const team, captured = "notifications.team.in-process", "notifications.slack.legion-test.in_process.message"
+	return []inProcessPath{
+		{name: "publish to a team topic", route: "/v1/messages/publish", subject: team, body: func(sender, key string) map[string]any {
+			return map[string]any{"topic": team, "source": "agent", "source_session": sender, "message": "team, resent while in process", "idempotency_key": key}
+		}},
+		{name: "publish to a captured topic", route: "/v1/messages/publish", subject: captured, body: func(sender, key string) map[string]any {
+			return map[string]any{"topic": captured, "source": "agent", "source_session": sender, "message": "captured, resent while in process", "idempotency_key": key}
+		}},
+		{name: "send to a session", route: "/v1/messages/send", subject: contracts.LegacyAgentSubject(target), body: func(sender, key string) map[string]any {
+			return map[string]any{"target_session": target, "source": "agent", "source_session": sender, "message": "send, resent while in process", "idempotency_key": key}
+		}},
+	}
+}
+
+// roleInProcessPath is the publish route's send to role, whose live holder is holder: its forward
+// is stored on the holder's agent subject.
+func roleInProcessPath(role, holder string) inProcessPath {
+	return inProcessPath{name: "send to a role's live holder", route: "/v1/messages/publish", subject: contracts.LegacyAgentSubject(holder), role: true,
+		body: func(sender, key string) map[string]any {
+			return map[string]any{"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": sender, "message": "role, resent while in process", "idempotency_key": key}
+		}}
+}
+
+// requireLeader fails unless the stream's leader is still the member the rig's listener is
+// connected to.
+func (rig *inProcessRig) requireLeader(t *testing.T) {
+	t.Helper()
+	if now := testnats.AwaitStreamCopies(t, rig.js, bus.Stream, 3).Cluster.Leader; now != rig.cluster.Name(rig.leader) {
+		t.Fatalf("the stream's leader moved from %s to %s, and the rig's listener is connected to %s alone", rig.cluster.Name(rig.leader), now, rig.cluster.Name(rig.leader))
+	}
+}
+
+// serve sends body to route, the publish route or the send route, under ctx, and returns its
+// answer.
+func (rig *inProcessRig) serve(ctx context.Context, route, body string) *httptest.ResponseRecorder {
+	handler := publishHandler(rig.d, rig.logger)
+	if route == "/v1/messages/send" {
+		handler = sendHandler(rig.d, rig.logger)
+	}
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, route, strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recorder, request)
+	return recorder
+}
+
+// attempt serves body to route under ctx on a goroutine of its own, and returns where its answer
+// arrives.
+func (rig *inProcessRig) attempt(ctx context.Context, route, body string) <-chan *httptest.ResponseRecorder {
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answer <- rig.serve(ctx, route, body) }()
+	return answer
+}
+
+// requireOneCopy waits until the stream holds one copy on subject more than before, the count
+// the row read before it sent anything, and fails on any other count.
+func (rig *inProcessRig) requireOneCopy(t *testing.T, ctx context.Context, subject string, before uint64) {
+	t.Helper()
+	testwait.Until(t, "the stream to store the message on "+subject, func() (uint64, bool) {
+		got := rig.copies(t, ctx, subject)
+		return got, got > before
+	})
+	if got := rig.copies(t, ctx, subject) - before; got != 1 {
+		t.Fatalf("the stream stored %d copies on %s, want 1: both attempts carry one message id", got, subject)
+	}
+}
+
+// outcomes is each record line route wrote for a request from sender, as "<outcome> charged" or
+// "<outcome> free": charged where the line names the sender, which is a message that cost it one.
+func (rig *inProcessRig) outcomes(path inProcessPath, sender string) []string {
+	var got []string
+	for _, line := range linesIn(rig.logs.String(), path.line(), map[string]any{"source_session": sender}) {
+		cost := "free"
+		if line["sender"] == sender {
+			cost = "charged"
+		}
+		got = append(got, fmt.Sprintf("%v %s", line["outcome"], cost))
+	}
+	slices.Sort(got)
+	return got
+}
+
+// requireOutcomes fails unless the record lines of sender's requests are want, in any order.
+func (rig *inProcessRig) requireOutcomes(t *testing.T, path inProcessPath, sender string, want ...string) {
+	t.Helper()
+	slices.Sort(want)
+	if got := rig.outcomes(path, sender); !slices.Equal(got, want) {
+		t.Errorf("the attempts' record lines read %q, want %q", got, want)
+	}
+}
+
+// forwardAttempts is the attempts of each role send delivery line for the dedupe key key.
+func (rig *inProcessRig) forwardAttempts(key string) []float64 {
+	var attempts []float64
+	for _, line := range linesIn(rig.harness.logs.String(), "listener publish role send", map[string]any{"dedupe_key": bus.PublishDedupePrefix + key}) {
+		n, _ := line["attempts"].(float64)
+		attempts = append(attempts, n)
+	}
+	return attempts
+}
+
 // A resend that reaches a three-copy stream while its earlier attempt is still being stored is
 // refused by the stream as a publish whose message id is still in process: the leader holds the
 // id's dedupe entry with no sequence yet. The listener publishes again until the earlier attempt
@@ -58,7 +182,7 @@ func TestForcedOrderAResendWhoseEarlierAttemptIsStillInProcessIsAnsweredOnceThat
 	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
 	// CompareAndSwap that refuses a second test hooking the server at once, and holds each row's
 	// first publish at every member's store of it (testnats.Cluster.HoldStores).
-	rig := newInProcessRig(t)
+	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
 	hooks := testnats.Hook(t)
 	const target, holder = "ses_in_process_target", "ses_in_process_holder"
 	if err := rig.harness.sessions.Put(target, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
@@ -117,7 +241,7 @@ func TestForcedOrderARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNext
 	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
 	// CompareAndSwap that refuses a second test hooking the server at once, and holds the earlier
 	// forward at every member's store of it (testnats.Cluster.HoldStores).
-	rig := newInProcessRig(t)
+	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
 	hooks := testnats.Hook(t)
 	const holder = "ses_in_process_next_holder"
 	role := "in-process-next-" + id.New()[:8]
@@ -194,19 +318,20 @@ const inProcessBudget = time.Second
 // yet store that earlier attempt, and it does once its store is released. It is never
 // the 503 "the message bus did not answer", nor a role send's 504 "was not stored". The earlier
 // attempt, whose own acknowledgement never came, is answered as main answers it: 503 maybe_stored
-// for the send and the topic publish, 504 for a role send, charged.
+// on every route, a role send's included, charged.
 //
 // What the resend costs turns on its own sends. A resend whose every send was answered, the last
 // one refused, before its budget ended stored nothing of its own and costs nothing: the rig ends
 // its request once its second send has returned its refusal. A resend whose last send went out
 // unanswered may have stored the copy itself, so it costs one: a separate relay sees and withholds
 // that send, then the test ends the request on its clock. A role send whose window ends while its
-// forward is still in process costs one, as main charges its 504 (sendToRole).
+// forward is still in process costs one: main charges a forward that failed with no refusal
+// (sendToRole) and answers the window's end 503 maybe_stored (windowEnded).
 func TestForcedOrderAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMaybeStored(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
 	// CompareAndSwap that refuses a second test hooking the server at once, and holds each row's
 	// earlier attempt at every member's store of it (testnats.Cluster.HoldStores).
-	rig := newInProcessRig(t)
+	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
 	hooks := testnats.Hook(t)
 	const target, holder = "ses_in_process_budget_target", "ses_in_process_budget_holder"
 	if err := rig.harness.sessions.Put(target, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
@@ -222,6 +347,9 @@ func TestForcedOrderAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsI
 	const everyAnswered = "its every send answered"
 	const lastUnanswered = "its last send unanswered"
 	var rows []row
+	// The two rows of a path share its subject. Each row's release returns only once every member's
+	// store of its write has passed its hold (testnats.Cluster.HoldStores), so no store of one row
+	// reaches the hold the next row arms on that subject.
 	for _, path := range inProcessPaths(target) {
 		rows = append(rows, row{path, everyAnswered, "free"}, row{path, lastUnanswered, "charged"})
 	}
@@ -325,7 +453,7 @@ func TestForcedOrderAHandoffResendWhoseEarlierAttemptIsStillInProcessIsAnsweredD
 	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
 	// CompareAndSwap that refuses a second test hooking the server at once, and holds the earlier
 	// hand-off at every member's store of it (testnats.Cluster.HoldStores).
-	rig := newInProcessRig(t)
+	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
 	hooks := testnats.Hook(t)
 	handoff := rig.stoppedAgentHandoff(t)
 	subject := listenerwire.LegionHandoffSubject("infra", handoffAgent)
@@ -402,7 +530,7 @@ func TestForcedOrderTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillI
 	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
 	// CompareAndSwap that refuses a second test hooking the server at once, and holds the earlier
 	// hand-off at every member's store of it (testnats.Cluster.HoldStores).
-	rig := newInProcessRig(t)
+	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
 	hooks := testnats.Hook(t)
 	cfg := rig.harness.config
 	cfg.handoff = rig.stoppedAgentHandoff(t)

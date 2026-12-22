@@ -39,7 +39,6 @@ func TestForcedOrderAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
-	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
 	// A Create that lost reads the key back to tell a deleted key from one that is there, and that
 	// read can go to any copy. The race holds no route (testnats.HeldRace), so the read is answered
 	// as any read is, and waits as any read does.
@@ -76,8 +75,8 @@ func TestForcedOrderAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			// The fixture put goes through the bucket's own jetstream handle, sent until a stream
-			// takes it (testnats.PutFixture), and not through kv: sent once just after the move of the
-			// leader, a put can draw no answer at all.
+			// takes it (testnats.PutFixture), and not through kv: sent once around a change of the
+			// bucket's leader, as an election on a loaded machine is, a put can draw no answer at all.
 			revision := testnats.PutFixture(t, row.key, opened.WatchHandle(), row.key, []byte("v"))
 			err := cluster.HoldRace(t, hooks, "KV_"+bucket, "$KV."+bucket+"."+row.key).Lose(t, 1, func() error {
 				return row.write(row.key, revision)
@@ -121,7 +120,6 @@ func TestForcedOrderACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASCo
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
-	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
 	proxy := testnats.StartProxy(t, cluster.Servers[0].URL())
 	proxied := testnats.Connect(t, proxy.URL())
 	t.Cleanup(proxied.Close)
@@ -136,9 +134,9 @@ func TestForcedOrderACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASCo
 	}
 	kv := NewKeyValue(legacy, opened.WatchHandle(), opened.Streams())
 	// The key's record and its delete marker are fixture writes, each sent until a stream takes it
-	// (testnats.AwaitWrite): sent once on the move of the leader just above, with a wait of the
-	// test's give-up, one that draws no answer would hold the row there. A delete sent again writes
-	// another delete marker, and the key stays deleted.
+	// (testnats.AwaitWrite): sent once around a change of the bucket's leader, as an election on a
+	// loaded machine is, with a wait of the test's give-up, one that draws no answer would hold the
+	// row there. A delete sent again writes another delete marker, and the key stays deleted.
 	testnats.PutFixture(t, "the key", opened.WatchHandle(), "marked", []byte("v"))
 	if err := testnats.AwaitWrite(t, "the delete of the key", func(ctx context.Context) error {
 		return opened.WatchHandle().Delete(ctx, "marked")
@@ -204,7 +202,6 @@ func TestForcedOrderACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *tes
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
 	}
 	t.Cleanup(client.Close)
-	cluster.MoveStreamLeader(t, Stream, 0)
 	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 	subject := KeptRoleCursorSubject("replicated-cursor")
@@ -239,7 +236,6 @@ func TestForcedOrderATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *t
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
 	}
 	t.Cleanup(client.Close)
-	cluster.MoveStreamLeader(t, Stream, 0)
 	ctx := testwait.Context(t)
 	subject := TakeoverSubject("replicated-takeover", "ses_previous", "attempt")
 	record := TakeoverRecord{Role: "replicated-takeover", Previous: "ses_previous", ClaimedAt: 1}
@@ -267,11 +263,12 @@ func TestForcedOrderATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *t
 
 // firstWrite sends write, a fixture's write of data on subject while the subject holds no message,
 // until a stream takes it (testnats.AwaitWrite), and returns the sequence it stored. These rows
-// send it just after the move of the stream's leader, around which a write can draw no answer at
-// all. A send again after a first that landed unanswered finds the subject holding that first
-// write, or still writing it, and is refused as moved (moved): the newest message on subject is
-// then read back until a read answers, within the send's wait. A message that holds data is the
-// write this sent, and its sequence is returned; any other message leaves the refusal standing.
+// send it just after the stream is made, and around a change of the stream's leader, as an
+// election on a loaded machine is, a write can draw no answer at all. A send again after a first
+// that landed unanswered finds the subject holding that first write, or still writing it, and is
+// refused as moved (moved): the newest message on subject is then read back until a read answers,
+// within the send's wait. A message that holds data is the write this sent, and its sequence is
+// returned; any other message leaves the refusal standing.
 // A read-back that answered nothing by the send's end ends the send as one with no answer, which
 // AwaitWrite sends again.
 func firstWrite(t *testing.T, client *Client, what, subject string, data []byte, write func(context.Context) (uint64, error), moved error) uint64 {
