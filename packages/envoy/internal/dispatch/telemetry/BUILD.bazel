@@ -20,18 +20,13 @@ go_library(
     ],
 )
 
-# The tests that start the store (migratedStore, telemetrytest.Start), each in one list of
+# The tests that start the store (migratedStore, sharedStore.Start), each in one list of
 # CONTAINER_PARTS, a part of its own below. telemetry_test, which loads no image, skips them all
 # (CONTAINERS); a container test in no list runs there and fails, as it finds no image helper.
 # .github/scripts/go_name_lists.py fails a name that two lists hold or that no test declares.
 #
-# A part runs its tests one after another, each on a store of its own, so it takes the sum of their
-# times under its long timeout (900 s). On the test-arm64 legs of CI runs 50634618434 and
-# 50634891145 a test took 20 to 44 s, TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits up to
-# 87 s and TestOneRecord up to 184 s, so TestOneRecord has a part of its own and each numbered part
-# holds at most four tests. A new container test goes in the numbered part with the fewest tests, or
-# in a new numbered part once each holds four; a test that takes minutes, as TestOneRecord does,
-# gets a named part of its own.
+# Tests within a part are serial. They reuse one pair of servers and start
+# with fresh databases and streams; tests that use the reader start their own.
 # keep
 CONTAINER_PARTS = {
     "telemetry_containers_one_record_test": [
@@ -41,6 +36,7 @@ CONTAINER_PARTS = {
         "TestGithubUseViewsAnchorWindowOnVisibleHours",
         "TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits",
         "TestLegionReaderReadsNoGithubUseRowOfAProjectNotMarkedPublic",
+        "TestStoreFixtureResetsTheDatabaseAndStreams",
         "TestTheBusWriterReachesEveryTypedTableThroughBusIn",
     ],
     "telemetry_containers_2_test": [
@@ -73,6 +69,9 @@ CONTAINER_PARTS = {
         "TestTheReferencePageListsEveryColumn",
         "TestTheSchemaLoginHoldsNoSettingsProfileGrant",
     ],
+    "telemetry_containers_7_test": [
+        "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
+    ],
 }
 
 CONTAINERS = [test for tests in CONTAINER_PARTS.values() for test in tests]
@@ -80,9 +79,11 @@ CONTAINERS = [test for tests in CONTAINER_PARTS.values() for test in tests]
 go_test(
     name = "telemetry_test",
     srcs = [
+        "design_gate_golden_test.go",
         "export_test.go",
         "github_rate_example_test.go",
         "github_rate_test.go",
+        "github_use_instant_test.go",
         "github_use_test.go",
         "store_schema_test.go",
         "store_test.go",
@@ -94,7 +95,11 @@ go_test(
         anchored(CONTAINERS),
     ],  # keep
     # TestTheReferencePageListsEveryColumn reads the page, a top-level document test_files leaves out.
-    data = ["REFERENCE.md"],  # keep
+    # TestTheDesignGateCaseIsWhatTheDaemonsStateLanePublishes reads the daemon's state lane golden.
+    data = [
+        "REFERENCE.md",
+        "//packages/contracts:fixtures/daemon-api/state-events.json",
+    ],  # keep
     embed = [":telemetry"],
     deps = [
         "//packages/envoy/internal/clock",
@@ -122,13 +127,11 @@ filegroup(
     ],
 )
 
-# The parts of the container cases, one for each key of CONTAINER_PARTS. Each case starts the
-# ClickHouse copy, the NATS hub's copy and the Redpanda Connect copy (the reader) of
-# .github/ci-images.yaml, loaded from the oci_load its images name under the tags
-# bazel/images/tags.bzl gives them, through telemetrytest's image helper (internal/eventstoreimage,
-# which TELEMETRY_STORE_IMAGE_HELPER names). Each part holds the page
-# TestTheReferencePageListsEveryColumn reads, so a test moved between parts keeps its data.
-# Each part gets the original target's memory reservation because it starts the same containers.
+# Each part starts one ClickHouse and one NATS from .github/ci-images.yaml.
+# Tests start their own Redpanda Connect reader when they need it.
+# The images are loaded under the tags bazel/images/tags.bzl gives them;
+# TELEMETRY_STORE_IMAGE_HELPER names the helper that starts the containers.
+# Each part holds REFERENCE.md, which TestTheReferencePageListsEveryColumn reads.
 # resources:memory: its ClickHouse containers held 1,341 MB at once (676 and 665 MB in run
 # 50601219288's test-arm64 (11), its leg's `ci-leg: machine` line at 08:47:04Z, while it was the
 # leg's only test; 1,337 MB in run 50592398535's test-arm64 (9) at 07:04:28Z), a lower bound, since
@@ -139,7 +142,6 @@ filegroup(
 [
     go_test_part(
         name = name,
-        timeout = "long",
         of = "telemetry_test",
         args = [
             "-test.run",
@@ -167,3 +169,13 @@ filegroup(
     )
     for name, cases in CONTAINER_PARTS.items()
 ]
+
+# The event store's schema, which //packages/envoy:edited_migrations compares with the base's:
+# every file under schema/. pgmigrate.Load refuses a directory in schema/, and the package's
+# //go:embed pattern (schema/*.up.sql) leaves out a file in one, so no other test reads that file.
+# keep
+filegroup(
+    name = "files_schema_all",
+    srcs = glob(["schema/**"]),
+    visibility = ["//packages/envoy:__pkg__"],
+)
