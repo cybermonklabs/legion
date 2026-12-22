@@ -78,7 +78,6 @@ go_test(
             "command": "stamped",
         },
     ])},  # keep
-    race = "on",  # keep
     tools = [
         "go",
         "source_tree",

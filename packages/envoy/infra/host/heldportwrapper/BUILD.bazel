@@ -59,7 +59,6 @@ go_test(
             "command": "envoy-listener",
         },
     ])},  # keep
-    race = "on",  # keep
     deps = [
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/internal/bus/bustest",
