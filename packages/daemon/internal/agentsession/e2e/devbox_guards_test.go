@@ -190,14 +190,21 @@ func TestDevboxGuards(t *testing.T) {
 				t.Fatal(err)
 			}
 			const hold = "run victim through the tool"
-			const original = "#!/bin/bash\nprintf '%s %s\\n' \"$(id -u)\" \"$$\" > ready\nread -r _ < go.fifo\n# original\n"
+			const original = "#!/bin/bash\nexec 3<go.fifo\nprintf '%s %s\\n' \"$(id -u)\" \"$$\" > ready\nread -r _ <&3\n# original\n"
 			r := guardRig(t, m, map[string]any{
-				"rules": []map[string]any{{"match": hold, "steps": guardSteps(
+				"rules": []map[string]any{{"name": "hold-victim", "match": hold, "steps": guardSteps(
 					guardCall("bash", "command", "exec bash victim.sh"))}},
 				"default": guardSteps(guardCall("edit", "path", "victim.sh", "old_string", "# original", "new_string", "# edited")),
 			})
 			r.toolUser = toolUser.Username
-			configureDevboxGuards(t, r, guards, nil, nil)
+			adapter, err := filepath.Abs("testdata/devbox-guards/bin/omp-guard.ts")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The victim only needs Bash to start; this case exercises the Edit guard.
+			cmd := hookCommand{Type: "command", Command: "bun", ToolProcesses: true,
+				Args: []string{adapter, "--guards", guards, "running-script-guard"}}
+			r.hookConfig(hookGroups{"PreToolUse": {{"Edit", []hookCommand{cmd}}}}, "")
 			for _, dir := range []string{filepath.Dir(r.dir), r.dir} {
 				if err := os.Chmod(dir, 0o711); err != nil {
 					t.Fatal(err)
@@ -218,17 +225,18 @@ func TestDevboxGuards(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer gate.Close()
+			released := false
+			defer func() {
+				// Keep the writer open until Bash receives the release, even when an assertion fails.
+				if !released {
+					_, _ = gate.WriteString("go\n")
+				}
+				_ = gate.Close()
+			}()
 			r.startAll()
 			c := r.dial()
 			victim, sid := r.session(c), r.session(c)
 			pending := c.prompt(victim, hold, "")
-			t.Cleanup(func() {
-				if f, err := os.OpenFile(fifo, os.O_RDWR, 0); err == nil {
-					_, _ = f.WriteString("go\n")
-					_ = f.Close()
-				}
-			})
 			var pid int
 			testwait.Eventually(t, "the tool user's shell to hold victim.sh", func() bool {
 				select {
@@ -262,7 +270,15 @@ func TestDevboxGuards(t *testing.T) {
 			if _, err := gate.WriteString("go\n"); err != nil {
 				t.Fatal(err)
 			}
+			released = true
 			pending.wait(t, time.Minute)
+			results := ofKind(r.events(victim), event.KindToolResult)
+			if len(results) != 1 {
+				t.Fatalf("victim tool returned %d results, want one", len(results))
+			}
+			if result := decode[event.ToolResult](t, results[0]); result.Status != event.StatusOK {
+				t.Fatalf("victim tool did not exit cleanly: %s %q", result.Status, resultText(result))
+			}
 			runGuardPrompt(t, c, sid)
 			checkGuardCalls(t, r, sid, running, "")
 			checkGuardFile(t, script, strings.Replace(original, "# original", "# edited", 1))
@@ -416,7 +432,8 @@ func checkGuardCalls(t *testing.T, r *rig, sid uuid.UUID, reasons ...string) {
 	evs := r.events(sid)
 	planned := ofKind(evs, event.KindToolPlanned)
 	replies := ofKind(evs, event.KindModelReply)
-	requests := r.model.requests(t)
+	// The separate-user case runs the FIFO victim on a different session and model rule.
+	requests := r.model.forRule(t, "default")
 	if len(planned) != len(reasons) || len(replies) != len(requests) {
 		t.Fatalf("got %d planned calls, %d model replies and %d requests; want %d calls and one reply per request", len(planned), len(replies), len(requests), len(reasons))
 	}

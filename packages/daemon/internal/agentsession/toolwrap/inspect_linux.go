@@ -37,6 +37,21 @@ func InspectScripts(in io.Reader, out io.Writer) error {
 	if user.UID == 0 {
 		return errors.New("script inspection requires a non-root tool user")
 	}
+	// Linux checks the filesystem UID/GID for /proc/PID/exe and /proc/PID/fd.
+	// Keep this locked until the one-shot process exits; credentials are per thread.
+	runtime.LockOSThread()
+	if err := unix.Setfsgid(int(user.GID)); err != nil {
+		return err
+	}
+	if gid, err := unix.SetfsgidRetGid(-1); err != nil || gid != int(user.GID) {
+		return fmt.Errorf("could not set script probe filesystem GID %d (got %d, %v)", user.GID, gid, err)
+	}
+	if err := unix.Setfsuid(int(user.UID)); err != nil {
+		return err
+	}
+	if uid, err := unix.SetfsuidRetUid(-1); err != nil || uid != int(user.UID) {
+		return fmt.Errorf("could not set script probe filesystem UID %d (got %d, %v)", user.UID, uid, err)
+	}
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return err
@@ -49,7 +64,7 @@ func InspectScripts(in io.Reader, out io.Writer) error {
 			continue
 		}
 		status, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "status"))
-		if procGone(err) {
+		if procGone(err) || errors.Is(err, fs.ErrPermission) {
 			continue
 		}
 		if err != nil {
@@ -69,21 +84,6 @@ func InspectScripts(in io.Reader, out io.Writer) error {
 		}
 	}
 
-	// Linux checks the filesystem UID/GID for /proc/PID/exe and /proc/PID/fd.
-	// Keep this locked until the one-shot process exits; credentials are per thread.
-	runtime.LockOSThread()
-	if err := unix.Setfsgid(int(user.GID)); err != nil {
-		return err
-	}
-	if gid, err := unix.SetfsgidRetGid(-1); err != nil || gid != int(user.GID) {
-		return fmt.Errorf("could not set script probe filesystem GID %d (got %d, %v)", user.GID, gid, err)
-	}
-	if err := unix.Setfsuid(int(user.UID)); err != nil {
-		return err
-	}
-	if uid, err := unix.SetfsuidRetUid(-1); err != nil || uid != int(user.UID) {
-		return fmt.Errorf("could not set script probe filesystem UID %d (got %d, %v)", user.UID, uid, err)
-	}
 	return scanAndWriteScripts(pids, out)
 }
 
@@ -91,12 +91,15 @@ func scanAndWriteScripts(pids []int, out io.Writer) error {
 	files := make([]HeldScript, 0)
 	for _, pid := range pids {
 		found, err := heldScripts(pid)
-		if err != nil && !procGone(err) {
+		// An individual process can be nondumpable even to its own user.
+		if err != nil && !procGone(err) && !errors.Is(err, fs.ErrPermission) {
 			return err
 		}
 		files = append(files, found...)
 	}
-	return json.NewEncoder(out).Encode(files)
+	enc := json.NewEncoder(out)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(files)
 }
 
 func procGone(err error) bool {

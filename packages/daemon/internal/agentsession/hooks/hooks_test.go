@@ -347,8 +347,11 @@ func TestParseHooks(t *testing.T) {
 			{"type":"command","command":"a","shell":"powershell"},
 			{"type":"command","command":"a","onFailure":"continue"},
 			{"type":"command","command":"a","args":["${user_config.token}"]},
-			{"type":"legion","name":"no-such-hook"}]}],
-		"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"lint","onFailure":"continue"}]}]}`))
+			{"type":"legion","name":"no-such-hook"},
+			{"type":"command","command":"a","legionToolProcesses":true,"legionPlacement":"driver"}]}],
+		"PostToolUse":[{"matcher":"Bash","hooks":[
+			{"type":"command","command":"lint","onFailure":"continue"},
+			{"type":"command","command":"lint","legionToolProcesses":true}]}]}`))
 	var refusal *RefusedError
 	if !errors.As(err, &refusal) {
 		t.Fatalf("ParseHooks = %v, want a refusal", err)
@@ -366,6 +369,8 @@ func TestParseHooks(t *testing.T) {
 		"PreToolUse[0].hooks[8]: onFailure continue",
 		"PreToolUse[0].hooks[9]: ${user_config.*}",
 		`PreToolUse[0].hooks[10]: no in-binary hook is named "no-such-hook"`,
+		"PreToolUse[0].hooks[11]: legionToolProcesses requires an executor-side PreToolUse command",
+		"PostToolUse[0].hooks[1]: legionToolProcesses requires an executor-side PreToolUse command",
 		"event UserPromptSubmit",
 	}
 	for _, part := range want {

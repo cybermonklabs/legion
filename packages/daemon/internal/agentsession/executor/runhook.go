@@ -100,7 +100,13 @@ func (e *Executor) withHeldScripts(ctx context.Context, input []byte) ([]byte, e
 		return nil, fmt.Errorf("hook input is not a JSON object")
 	}
 	object["legion_tool_scripts"] = scripts
-	return json.Marshal(object)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(object); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 func (c *Client) RunHook(ctx context.Context, cmd RunHook) (hooks.Output, error) {
