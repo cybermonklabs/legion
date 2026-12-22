@@ -381,8 +381,9 @@ func TestBothOldMembersNameTheOldestOfAnIssuesTwoDecisionsDocuments(t *testing.T
 // carries, while the document stands and once it is retired. A bearer's Keep is refused for its
 // scope first. A heading's node is a plain block and no decision, so the Keep's read of a decision
 // node leaves it out without logging it as a decision whose stored value does not parse.
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault).
 func TestAHeadingOfADecisionsDocumentIsNoDecisionAKeepActsOn(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	logs := captureLogs(t)
 	ctx := context.Background()
