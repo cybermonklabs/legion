@@ -2,7 +2,7 @@
 
 - `stale-plugin-background-controls.sh`
 
-  the negative controls of [`stale-plugin-background.sh`](./stale-plugin-background.md#stale-plugin-backgroundsh): its main run, made once for each of ten arms over a fixed side that lacks one part of the fix, must fail at the check that part holds, and at no check before it.
+  the negative controls of [`stale-plugin-background.sh`](./stale-plugin-background.md#stale-plugin-backgroundsh): its main run, made once for each of ten arms, or for each arm `--arm` names, over a fixed side that lacks one part of the fix, must fail at the check that part holds, and at no check before it.
   Needs what `stale-plugin-background.sh` needs: an Oh My Pi (`LEGION_OMP_PATH`), a loopback PostgreSQL (`LEGION_TEST_PG_DSN`), `go`, `git`, `jj` 0.38 or later, `bun` with this checkout's `node_modules`, `tmux`, `tar`, `jq`, `awk`, `python3` and `sha256sum`
 
 ```sh
@@ -10,6 +10,7 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   bash scripts/e2e/stale-plugin-background-controls.sh     # → "stale plugin background controls e2e: PASS (unfixed bites m-sweep bites … d-generation bites) in <n>s", exit 0
 bash scripts/e2e/stale-plugin-background-controls.sh --old-commit <rev>   # exactly this old side, for every arm
+bash scripts/e2e/stale-plugin-background-controls.sh --arm m-wake --arm d-bypass   # those two arms alone
 ```
 
 The main run of `stale-plugin-background.sh` holds that an automatic plugin-contract refresh waits for the background work a worker's process reported, that the project controller keeps its immediate refresh, and that an old plugin is served its re-registration, its ready and its activity reports while its refresh waits.
@@ -23,14 +24,19 @@ These arms test background-work survival and the service an old plugin receives 
 The unit mutants remove the same parts from production code, and the unit tests must fail each mutant.
 
 Before the first arm the script selects the same pre-repair baseline as the main script through [`lib/stale-plugin-baseline.sh`](./lib/stale-plugin-baseline.md#libstale-plugin-baselinesh).
-With `--old-commit <rev>` it takes exactly that old side instead, refused as the main script's own `--old-commit` is: an unknown revision, `HEAD` itself, an equal contract, a contract below 48 or a commit that already holds the repair's contract entry; an empty value or any other argument is refused with exit 2 before anything runs.
+With `--old-commit <rev>` it takes exactly that old side instead, refused as the main script's own `--old-commit` is: an unknown revision, `HEAD` itself, an equal contract, a contract below 48 or a commit that already holds the repair's contract entry; an empty value or any other argument but `--arm` is refused with exit 2 before anything runs.
 A head built on a merge train's base names that base: `main` takes the train's groups as squash commits, so such a head's merge base with `main` predates them, and the unfixed tree would take in the groups' contract entries as well as the repair's.
 It validates both numeric contracts and both stamps before any build.
 It takes the selected tree into its own directory once and builds the driver once, with `HEAD`'s stamp, and every arm's run takes both: `--old-commit <baseline> --old-tree <dir>` and `STALE_PLUGIN_BACKGROUND_DRIVER`.
 So the old side is built and packed in that one tree, at one path, and every arm after the first finds Go's build cache and `node_modules` there; each arm builds its own fixed side alone.
 
+Each `--arm <arm>` names one arm of the table below, and the run makes only the arms named, in the table's order, so the arms can run at once, each as a run of its own, in separate external build Jobs; with no `--arm` it makes every arm.
+An `--arm` that names no arm of the table, one named twice or one with an empty value is refused with exit 2 before anything runs.
+Whichever arms run, the `inputs` check checks every arm's control patch, and the old tree and the driver are built as for every arm.
+`scripts/e2e/lib/stale-plugin-background-controls-verdicts.test.ts` runs the script's own `select_arms` over its own arms, and the script itself, up to its argument check, with each `--arm` it refuses.
+
 `.github/e2e-scripts.json` lists it on its `elsewhere` list, with what the main script needs, so `e2e.yaml` runs it nowhere: it runs by hand from a checkout with those tools, or in an external build Job.
-Give a run 280 minutes: 1.5 times the expected container runtime of a passing run of the command above, rounded up to the next five minutes.
+Give a run of every arm 280 minutes: 1.5 times the expected container runtime of a passing run of the first command above, rounded up to the next five minutes; a run of fewer arms takes less.
 The reference run took 10,409 seconds of container runtime (173 minutes 29 seconds) over ten passing arms, with a script runtime of 10,291 seconds; the budget uses the whole container runtime.
 The reference run seeded no worker L; L, the limit case's role, adds one launch to the old daemon's boot wave of each arm, a minute at one wake a minute, so the expected runtime is 11,009 seconds.
 1.5 times 11,009 seconds is 16,513.5 seconds, 275.2 minutes, rounded up to 280.
@@ -101,7 +107,7 @@ The route answers 204 for a report it drops as for one it writes, so the answer 
 It prints `arm <arm>: bites at <check> in <n>s: <detail>`, `arm <arm>: no control in <n>s: <why>`, or `arm <arm>: void in <n>s: <line>` for a race the pacing did not give, and every arm runs whatever the others gave.
 A run the main script refuses (exit 2, before its first check) ends this run at that arm with exit 2, since every later arm would be refused the same way.
 
-Exit 0 is every arm biting.
+Exit 0 is every arm the run made biting.
 Exit 2 is an input refused, here or by the main script, or one or more void arms and none that is no control.
 Exit 1 is every other failure, an arm that is no control among them.
 The last line is `stale plugin background controls e2e: PASS (<arm> bites …) in <n>s (evidence: <dir>)`, or `FAIL at <check> (…)`, printed through [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh).
@@ -138,5 +144,5 @@ The real process-lifecycle adapter uses the `e2e` build tag.
 
 ## The evidence
 
-`STALE_PLUGIN_BACKGROUND_CONTROLS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps `stale-plugin-background-controls.log`, this run's transcript, and one directory for each arm.
+`STALE_PLUGIN_BACKGROUND_CONTROLS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps `stale-plugin-background-controls.log`, this run's transcript, and one directory for each arm it makes.
 The arm's directory is the main script's `STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR` for its run, so it holds that script's evidence ([`stale-plugin-background.md`](./stale-plugin-background.md#stale-plugin-backgroundsh), "What stands in, and the evidence"), its `bindings.txt` naming the fixed side's tree or control patch among it, and `output.log`, all the main script printed.

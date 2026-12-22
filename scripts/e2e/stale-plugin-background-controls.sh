@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # The negative controls of scripts/e2e/stale-plugin-background.sh, the live proof that an automatic
 # plugin-contract refresh waits for the background work a worker's process reported: its main run
-# (`--part main`), made once for each arm below over a fixed side that lacks one part of the fix,
-# must fail at the check that part holds, and at no check before it. Such an arm bites. A run that
-# passes, that fails at another check, whose race is void, or that ends before its first check is
-# no control. scripts/e2e/docs/stale-plugin-background-controls.md says why each arm fails where it
-# does.
+# (`--part main`), made once for each arm below that the run makes, over a fixed side that lacks one
+# part of the fix, must fail at the check that part holds, and at no check before it. Such an arm
+# bites. A run that passes, that fails at another check, whose race is void, or that ends before its
+# first check is no control. scripts/e2e/docs/stale-plugin-background-controls.md says why each arm
+# fails where it does.
 #
 # The arms, in the order they run, and the check each must fail at:
 #   unfixed       boot-hold            the pre-repair baseline at HEAD's contract: no part of the fix
@@ -55,12 +55,16 @@
 # names each tool), as
 #   LEGION_OMP_PATH=/opt/omp/bin/omp \
 #     LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     bash scripts/e2e/stale-plugin-background-controls.sh [--old-commit <rev>]
+#     bash scripts/e2e/stale-plugin-background-controls.sh [--old-commit <rev>] [--arm <arm>]...
 # It fetches HEAD and main with no blobs, then uses the main script's shared baseline selector, or,
 # with --old-commit <rev>, exactly that old side, refused as the main script's --old-commit is. A
 # head built on a merge train's base names that base: main takes the train's groups as squash
 # commits, so such a head's merge base with main predates them, and the unfixed tree would take in
 # the groups' contract entries as well as the repair's.
+# Each --arm <arm> names one arm of the list above to run, and the run makes only the arms named,
+# in the list's order, so the arms can run at once as separate runs; with no --arm it makes every
+# arm. An --arm that names no arm of the list, or one named twice, is refused with exit 2 before
+# anything runs. The inputs check checks every arm's control patch, whichever arms run.
 # Before the first arm it takes the selected pre-repair tree into this run's own directory once
 # and builds the driver once, with HEAD's stamp,
 # and hands both to every arm's run: `--old-commit <baseline> --old-tree <dir>` and
@@ -68,32 +72,33 @@
 # and every arm after the first finds Go's build cache and node_modules there; only each arm's fixed
 # side is built afresh. STALE_PLUGIN_BACKGROUND_CONTROLS_EVIDENCE_DIR (default a fresh directory
 # under TMPDIR, kept and printed) keeps this run's transcript (stale-plugin-background-controls.log)
-# and one directory for each arm, which the arm's run is given as
+# and one directory for each arm it makes, which the arm's run is given as
 # STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR and which this script empties first: the main script's own
 # evidence there, and output.log, all the main script printed. The old tree, the driver and the
 # unfixed tree are made in this run's own directory under TMPDIR; the unfixed tree is removed once
 # its arm has run, and the whole directory on any exit.
 #
-# Exit 0: every arm bit. Exit 2: an input refused, here or by the main script, which ends the run
-# at that arm; or no arm that did not bite but one or more void. Exit 1: every other failure, an
-# arm that is no control among them. The last line is `stale plugin background controls e2e:
-# PASS|FAIL … (evidence: <dir>)`.
+# Exit 0: every arm the run made bit. Exit 2: an input refused, here or by the main script, which
+# ends the run at that arm; or no arm that did not bite but one or more void. Exit 1: every other
+# failure, an arm that is no control among them. The last line is `stale plugin background controls
+# e2e: PASS|FAIL … (evidence: <dir>)`.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 old_commit=''
+arm_names=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    --old-commit)
+    --old-commit | --arm)
       [ $# -ge 2 ] && [ -n "$2" ] || {
-        echo "FAIL setup: --old-commit takes a value" >&2
+        echo "FAIL setup: $1 takes a value" >&2
         exit 2
       }
-      old_commit=$2
+      if [ "$1" = --old-commit ]; then old_commit=$2; else arm_names+=("$2"); fi
       shift 2
       ;;
     *)
-      echo "FAIL setup: unknown argument '$1': this script takes --old-commit alone; the arms are its own" >&2
+      echo "FAIL setup: unknown argument '$1': this script takes --old-commit and --arm alone" >&2
       exit 2
       ;;
   esac
@@ -112,6 +117,34 @@ arms=(
   d-bypass:host-grant-refused
   d-generation:host-old-generation
 )
+
+# select_arms NAME... sets run_arms to the rows of arms that the names name, in the order of arms,
+# or to every row where no name is given. It returns 2 with arm_refusal set for a name that names
+# no arm or one given twice.
+select_arms() {
+  local name row seen=' '
+  run_arms=()
+  for name in "$@"; do
+    [[ "$seen" != *" $name "* ]] || {
+      arm_refusal="--arm $name is named twice"
+      return 2
+    }
+    seen+="$name "
+    for row in "${arms[@]}"; do
+      [ "${row%%:*}" != "$name" ] || continue 2
+    done
+    arm_refusal="--arm $name names no arm of this script, whose arms are ${arms[*]%%:*}"
+    return 2
+  done
+  for row in "${arms[@]}"; do
+    [ "$#" -eq 0 ] || [[ "$seen" == *" ${row%%:*} "* ]] || continue
+    run_arms+=("$row")
+  done
+}
+select_arms "${arm_names[@]}" || {
+  echo "FAIL setup: $arm_refusal" >&2
+  exit 2
+}
 proof=$root/scripts/e2e/stale-plugin-background.sh
 driver_file=packages/daemon/internal/daemon/stale_plugin_background_live_test.go
 # The paths of a daemon API contract entry and of its fixture, as scripts/daemon-contract-order.sh
@@ -166,6 +199,7 @@ mapfile -t order < <(awk '
 ' "$root/$driver_file")
 [ "${#order[@]}" -gt 0 ] || fail "$driver_file's TestStalePluginBackgroundLive names no check in an r.step(\"<name>\", …) call"
 note "the driver's checks: ${order[*]}"
+note "the arms this run makes: ${run_arms[*]%%:*}"
 # An index of HEAD's tree of this run's own, which each control patch is checked against, so the
 # checkout's own index and working tree are neither read nor written.
 GIT_INDEX_FILE=$setup_dir/head.index git -C "$root" read-tree HEAD || fail "could not read HEAD's tree into $setup_dir/head.index"
@@ -366,7 +400,7 @@ run_arm() {
   esac
 }
 
-for row in "${arms[@]}"; do
+for row in "${run_arms[@]}"; do
   begin "arm-${row%%:*}"
   note "must fail at ${row#*:}, every check before it passing"
   run_arm "${row%%:*}" "${row#*:}"

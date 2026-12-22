@@ -3,15 +3,21 @@ import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { expectNoMissingHelpers, nameMissingHelpers, scriptFunctions } from "./script-functions";
+import {
+  expectNoMissingHelpers,
+  nameMissingHelpers,
+  scriptAssignments,
+  scriptFunctions,
+} from "./script-functions";
 
-// Extract only the real judgment, never source the executable proof or launch a daemon.
+// Extract only the real judgment and arm selection; run the script itself only as far as its
+// argument check, never far enough to build anything or launch a daemon.
 const script = join(import.meta.dir, "../stale-plugin-background-controls.sh");
 const functions = scriptFunctions(script);
 const judgeArm = functions("judge_arm");
 const validInterruptionWitness = functions("valid_interruption_witness");
 const helperGuard = nameMissingHelpers(script);
-const programs = ["bash", "wc", "jq"];
+const programs = ["bash", "wc", "jq", "dirname"];
 const found = new Map(programs.map((name) => [name, hostTool(name)] as const));
 const { describe, test } = hostGate({ programs });
 const scratch = temporaryDirectories("stale-plugin-background-verdicts");
@@ -323,4 +329,90 @@ describe("the other arms' judgment", () => {
       expect(judge(null, { arm, check, lines }).outcome).toBe("bites");
     });
   }
+});
+
+/** A scratch PATH of links to the host's own programs alone. */
+function hostPath() {
+  const bin = join(scratch(), "bin");
+  mkdirSync(bin);
+  for (const [name, path] of found) {
+    if (path !== null) symlinkSync(path, join(bin, name));
+  }
+  return bin;
+}
+
+describe("the arms a run makes (--arm)", () => {
+  const arms = scriptAssignments(script)("arms");
+  const selectArms = functions("select_arms");
+  const every = [...arms.matchAll(/^\s+([a-z0-9-]+):/gm)].map((found) => found[1]);
+
+  /** Runs the script's own select_arms over its own arms with NAMES as the --arm values. */
+  function select(...names: string[]) {
+    const bin = hostPath();
+    const run = Bun.spawnSync(
+      [
+        join(bin, "bash"),
+        "--noprofile",
+        "--norc",
+        "-c",
+        `set -euo pipefail
+${arms}
+${selectArms}
+status=0
+select_arms "$@" || status=$?
+printf '%s\\n%s\\n%s\\n' "$status" "\${arm_refusal:-}" "\${run_arms[*]%%:*}"`,
+        "select-arms",
+        ...names,
+      ],
+      { env: { PATH: bin, HOME: bin, LC_ALL: "C" } }
+    );
+    expect({ code: run.exitCode, err: run.stderr.toString() }).toEqual({ code: 0, err: "" });
+    const [status, why, selected] = run.stdout.toString().split("\n");
+    return { status: Number(status), why, selected: selected ? selected.split(" ") : [] };
+  }
+
+  test("with no --arm every arm runs, in the script's order", () => {
+    expect(every.length).toBeGreaterThan(2);
+    expect(select()).toEqual({ status: 0, why: "", selected: every });
+  });
+
+  test("the arms named run alone, in the script's order, not the order they are named in", () => {
+    expect(select("d-bypass", "m-wake")).toEqual({
+      status: 0,
+      why: "",
+      selected: ["m-wake", "d-bypass"],
+    });
+  });
+
+  test("a name that is no arm of the script, or one named twice, is refused", () => {
+    expect(select("m-wake", "m-nope")).toMatchObject({
+      status: 2,
+      why: `--arm m-nope names no arm of this script, whose arms are ${every.join(" ")}`,
+    });
+    expect(select("m-wake", "d-bypass", "m-wake")).toMatchObject({
+      status: 2,
+      why: "--arm m-wake is named twice",
+    });
+  });
+
+  test("the script refuses a bad --arm with exit 2 at its argument check", () => {
+    for (const [args, why] of [
+      [["--arm", "m-nope"], "FAIL setup: --arm m-nope names no arm of this script"],
+      [["--arm", "m-wake", "--arm", "m-wake"], "FAIL setup: --arm m-wake is named twice"],
+      [["--arm"], "FAIL setup: --arm takes a value"],
+      [["--arm", ""], "FAIL setup: --arm takes a value"],
+      [["--arms", "m-wake"], "FAIL setup: unknown argument '--arms'"],
+    ] as const) {
+      const bin = hostPath();
+      const run = Bun.spawnSync([join(bin, "bash"), "--noprofile", "--norc", script, ...args], {
+        env: { PATH: bin, HOME: bin, LC_ALL: "C" },
+      });
+      expect({ args, code: run.exitCode, out: run.stdout.toString() }).toEqual({
+        args,
+        code: 2,
+        out: "",
+      });
+      expect(run.stderr.toString()).toContain(why);
+    }
+  });
 });

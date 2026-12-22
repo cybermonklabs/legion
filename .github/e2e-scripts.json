@@ -1099,11 +1099,11 @@
     },
     {
       "script": "stale-plugin-background-controls.sh",
-      "needs": "what stale-plugin-background.sh needs, whose main run it makes once for each of its ten arms: the Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, bun with this repository's node_modules, tmux, tar, jq, awk, python3 and sha256sum, and the complete history of HEAD and main"
+      "needs": "what stale-plugin-background.sh needs, whose main run it makes once for each of its ten arms, or each arm --arm names: the Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, bun with this repository's node_modules, tmux, tar, jq, awk, python3 and sha256sum, and the complete history of HEAD and main"
     },
     {
       "script": "stale-plugin-background-limit-controls.sh",
-      "needs": "what stale-plugin-background.sh needs, whose main run it makes once for each of its three arms: the Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, bun with this repository's node_modules, tmux, tar, jq, awk, python3 and sha256sum, and the complete history of HEAD and main"
+      "needs": "what stale-plugin-background.sh needs, whose main run it makes once for each of its three arms, or each arm --arm names: the Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, bun with this repository's node_modules, tmux, tar, jq, awk, python3 and sha256sum, and the complete history of HEAD and main"
     },
     {
       "script": "check-states.sh",

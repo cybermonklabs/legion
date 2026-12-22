@@ -2,7 +2,7 @@
 
 - `stale-plugin-background-limit-controls.sh`
 
-  the negative controls of the limit case of [`stale-plugin-background.sh`](./stale-plugin-background.md#the-limit-case): its main run, made once for each of three arms over a fixed side that lacks one part of the telling of a held refresh, must fail at the check that part holds, and at no check before it.
+  the negative controls of the limit case of [`stale-plugin-background.sh`](./stale-plugin-background.md#the-limit-case): its main run, made once for each of three arms, or for each arm `--arm` names, over a fixed side that lacks one part of the telling of a held refresh, must fail at the check that part holds, and at no check before it.
   Needs what `stale-plugin-background.sh` needs: an Oh My Pi (`LEGION_OMP_PATH`), a loopback PostgreSQL (`LEGION_TEST_PG_DSN`), `go`, `git`, `jj` 0.38 or later, `bun` with this checkout's `node_modules`, `tmux`, `tar`, `jq`, `awk`, `python3` and `sha256sum`
 
 ```sh
@@ -10,6 +10,7 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   bash scripts/e2e/stale-plugin-background-limit-controls.sh     # → "stale plugin background limit controls e2e: PASS (m-limit-silent bites m-limit-kill bites m-limit-repeat bites) in <n>s", exit 0
 bash scripts/e2e/stale-plugin-background-limit-controls.sh --old-commit <rev>   # exactly this old side, for every arm
+bash scripts/e2e/stale-plugin-background-limit-controls.sh --arm m-limit-kill   # that arm alone
 ```
 
 The main run of `stale-plugin-background.sh` ends with its limit case: a stale-plugin refresh held past `worker_background_hours` tells the held role's owner once for the hold and once more for a waiting task that no telling named, once it has waited past the limit, and the held work goes on.
@@ -22,13 +23,18 @@ The arms of the rest of the main run are [`stale-plugin-background-controls.sh`]
 The unit tests of the telling hold the other mutants of it, each in the focused test that fails it.
 
 Before the first arm the script selects the same pre-repair baseline as the main script through [`lib/stale-plugin-baseline.sh`](./lib/stale-plugin-baseline.md#libstale-plugin-baselinesh).
-With `--old-commit <rev>` it takes exactly that old side instead, refused as the main script's own `--old-commit` is: an unknown revision, `HEAD` itself, an equal contract, a contract below 48 or a commit that already holds the repair's contract entry; an empty value or any other argument is refused with exit 2 before anything runs.
+With `--old-commit <rev>` it takes exactly that old side instead, refused as the main script's own `--old-commit` is: an unknown revision, `HEAD` itself, an equal contract, a contract below 48 or a commit that already holds the repair's contract entry; an empty value or any other argument but `--arm` is refused with exit 2 before anything runs.
 It validates both numeric contracts and both stamps before any build.
 It takes the selected tree into its own directory once and builds the driver once, with `HEAD`'s stamp, and every arm's run takes both: `--old-commit <baseline> --old-tree <dir>` and `STALE_PLUGIN_BACKGROUND_DRIVER`.
 So the old side is built and packed in that one tree, at one path, and every arm after the first finds Go's build cache and `node_modules` there; each arm builds its own fixed side alone.
 
+Each `--arm <arm>` names one arm of the table below, and the run makes only the arms named, in the table's order, so the arms can run at once, each as a run of its own, in separate external build Jobs; with no `--arm` it makes every arm.
+An `--arm` that names no arm of the table, one named twice or one with an empty value is refused with exit 2 before anything runs.
+Whichever arms run, the `inputs` check checks every arm's control patch, and the old tree and the driver are built as for every arm.
+`scripts/e2e/lib/stale-plugin-background-limit-controls-verdicts.test.ts` runs the script's own `select_arms` over its own arms, and the script itself, up to its argument check, with each `--arm` it refuses.
+
 `.github/e2e-scripts.json` lists it on its `elsewhere` list, with what the main script needs, so `e2e.yaml` runs it nowhere: it runs by hand from a checkout with those tools, or in an external build Job.
-Give a run 175 minutes: 1.5 times the measured container runtime of a passing run of the command above, rounded up to the next five minutes.
+Give a run of every arm 175 minutes: 1.5 times the measured container runtime of a passing run of the first command above, rounded up to the next five minutes; a run of fewer arms takes less.
 The passing job of run 49702646624, every arm biting at its own check, took 6,898 seconds, and 1.5 times 6,898 seconds is 10,347 seconds, 172.45 minutes, rounded up to 175.
 An arm must fail at its own check, not at a timeout; an arm that runs to the main run's own 80-minute deadline is itself no control.
 
@@ -74,7 +80,7 @@ A record it cannot read is no bite.
 It prints `arm <arm>: bites at <check> in <n>s: <detail>`, `arm <arm>: no control in <n>s: <why>`, or `arm <arm>: void in <n>s: <line>` for a void run, and every arm runs whatever the others gave.
 A run the main script refuses (exit 2, before its first check) ends this run at that arm with exit 2, since every later arm would be refused the same way.
 
-Exit 0 is every arm biting.
+Exit 0 is every arm the run made biting.
 Exit 2 is an input refused, here or by the main script, or one or more void arms and none that is no control.
 Exit 1 is every other failure, an arm that is no control among them.
 The last line is `stale plugin background limit controls e2e: PASS (<arm> bites …) in <n>s (evidence: <dir>)`, or `FAIL at <check> (…)`, printed through [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh).
@@ -103,5 +109,5 @@ It rejects missing, empty or unreadable files, invalid JSON, multiple records, m
 
 ## The evidence
 
-`STALE_PLUGIN_BACKGROUND_LIMIT_CONTROLS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps `stale-plugin-background-limit-controls.log`, this run's transcript, and one directory for each arm.
+`STALE_PLUGIN_BACKGROUND_LIMIT_CONTROLS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps `stale-plugin-background-limit-controls.log`, this run's transcript, and one directory for each arm it makes.
 The arm's directory is the main script's `STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR` for its run, so it holds that script's evidence ([`stale-plugin-background.md`](./stale-plugin-background.md#what-stands-in-and-the-evidence)), its `bindings.txt` naming the fixed side's control patch among it, and `output.log`, all the main script printed.
