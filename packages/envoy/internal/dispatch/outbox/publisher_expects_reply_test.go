@@ -61,7 +61,7 @@ func TestNoEventEnvelopeSaysAnythingAboutAReply(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			item, err := envelope(tc.event, "")
+			item, err := envelope(tc.event, "", nil)
 			if err != nil {
 				t.Fatalf("envelope: %v", err)
 			}
