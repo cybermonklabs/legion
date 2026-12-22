@@ -23,9 +23,12 @@ It decodes base64 contents, blobs, and file additions in `createCommitOnBranch`,
 For REST fields that use a placeholder, supply the complete text with `--raw-field` instead.
 It scans the expanded command for a GitHub CLI alias and does not run shell aliases.
 For duplicate keys in a GraphQL JSON body, the wrapper uses the last value to select the operation and resolve its destinations, as GitHub does.
-It reads GraphQL block strings with GitHub's delimiters and the GraphQL specification's whitespace rules.
+It follows graphql-ruby's block delimiters and keeps backslashes in the value.
+It applies the GraphQL specification's whitespace rules.
 When at least five quotes end a block string, GitHub keeps the first two in the value and closes the block on the next three.
 If no other delimiter closes the block, GitHub can close it on the last three-quote run preceded by a backslash and keep that backslash in the value.
+It refuses a comment with non-ignored text after a carriage return and before a line feed or the end of the request.
+Use a line feed or a CRLF line ending to end a comment without ambiguity.
 It refuses a GraphQL call if it cannot identify the operation.
 On a GraphQL mutation with a match, the wrapper uses at most one read to resolve the target node IDs and named commit repositories.
 It refuses an explicitly named Legion repository without a read.

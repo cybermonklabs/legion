@@ -34,12 +34,11 @@ func (c *gqlCursor) next() {
 			c.rest = s[len("\ufeff"):]
 			continue
 		case b == '#':
-			at := strings.IndexAny(s, "\r\n")
-			if at < 0 {
-				c.rest = ""
-			} else {
-				c.rest = s[at:]
+			width, ok := graphQLCommentWidth(s)
+			if !ok {
+				break
 			}
+			c.rest = s[width:]
 			continue
 		case b == '"':
 			if value, end, ok := graphQLString(s); ok {

@@ -509,6 +509,9 @@ func TestLegionGhHandlesGraphQLRequestShapes(t *testing.T) {
 	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "rules.toml"), `[[rules]]
 id = "test-whole-value"
 regex = '''^zebracorn[-]fixture$'''
+[[rules]]
+id = "test-block-literal"
+regex = '''^one\\"""two\\$'''
 `)
 	const protectedID = "R_kgDOLegion"
 	const read = `query { repository(owner:"cybermonklabs",name:"legion"){nameWithOwner} }`
@@ -520,6 +523,7 @@ regex = '''^zebracorn[-]fixture$'''
 	const mutationAfterFragment = `""""""y"]) { totalCount } }
 mutation { createIssue(input: {repositoryId: "` + protectedID + `", title: "` + fakePrivateName + `"}) { issue { repository { ...F } } } }
 # """]) { totalCount } } query { viewer { login } }`
+	const commentMutation = `mutation Write { createIssue(input:{repositoryId:"` + protectedID + `",title:"` + fakePrivateName + `"}){issue{id}} }`
 	const duplicateVariables = `,"variables":{"id":"R_kgDOOther","id":"` + protectedID + `","title":"` + fakePrivateName + `"}`
 	for _, tc := range []struct {
 		name, body, diagnostic string
@@ -542,6 +546,15 @@ mutation { createIssue(input: {repositoryId: "` + protectedID + `", title: "` + 
 		{"mutation with an unmatched trailing quote", `{"query":` + graphQLQueryJSON(t,
 			`query Read { viewer { login } } mutation Write { createIssue(input:{repositoryId:"R_fixture",title:"Clean text"}){issue{id}} } "`) +
 			`,"operationName":"Write"}`, "cannot read the GraphQL request", false},
+		{"carriage return in comment before quoted mutation", `{"query":` + graphQLQueryJSON(t,
+			"#\r\"\"\"\n"+commentMutation+"\n# \"\"\"") + `}`, "cannot read the GraphQL request", false},
+		{"carriage return in comment before mutation", `{"query":` + graphQLQueryJSON(t,
+			"#\r"+commentMutation) + `}`, "cannot read the GraphQL request", false},
+		{"block value preserves backslashes", `{"query":` + graphQLQueryJSON(t,
+			`mutation { createIssue(input:{repositoryId:"`+protectedID+`",title:"""one\"""two\"""}){issue{id}} }`) +
+			`}`, "private-name rules match", true},
+		{"comment with ignored text after CR", `{"query":` + graphQLQueryJSON(t, "# comment\r \t,\ufeff\n"+read) + `}`, "", false},
+		{"CRLF comment read", `{"query":` + graphQLQueryJSON(t, "# comment\r\n"+read) + `}`, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -71,12 +71,12 @@ func TestGraphQLStringsAreTheValuesGitHubStores(t *testing.T) {
 		{"a braced escape", `"\u{41}\u{1F600}\u{0000041}"`, []string{"A\U0001F600A"}},
 		{"a literal's own bytes", `"é and 😀"`, []string{"é and 😀"}},
 		{"a comment", "# \"not a literal\"\n{ a(x: \"one\") } # \"nor this\"", []string{"one"}},
-		{"a comment ended by a carriage return", "# \"not a literal\"\r{ a(x: \"one\") }", []string{"one"}},
+		{"a comment ended by CRLF", "# \"not a literal\"\r\n{ a(x: \"one\") }", []string{"one"}},
 		{"a # inside a literal", `{ a(x: "# one") }`, []string{"# one"}},
 		{"a block string on one line", `"""one "two" three"""`, []string{`one "two" three`}},
-		{"a block string's escape", `"""one \""" two"""`, []string{`one """ two`}},
+		{"a block string keeps a backslash before an interior triple", `"""one \""" two"""`, []string{`one \""" two`}},
 		{"a GitHub block ending in a backslash followed by a quoted value", `["""one\""""two"]`, []string{`one\`, `two`}},
-		{"a GitHub block using the last escaped triple to close", `"""one \""" two \"""`, []string{`one """ two \`}},
+		{"a GitHub block using the last escaped triple to close", `"""one \""" two \"""`, []string{`one \""" two \`}},
 		{"GitHub falls back to two ordinary quoted values", `["""one"]`, []string{"", "one"}},
 		{"GitHub block five quotes", `"""a"""""`, []string{`a""`}},
 		{"GitHub block backslash five quotes", `"""a\"""""`, []string{`a\""`}},
@@ -117,6 +117,7 @@ func TestGraphQLStringsAreTheValuesGitHubStores(t *testing.T) {
 		{"an unclosed braced escape", `"\u{41"`},
 		{"a braced escape that is no hex", `"\u{4G}"`},
 		{"an unterminated block string", `"""one`},
+		{"ambiguous carriage return in a comment", "# \"not a literal\"\r{ a(x: \"one\") }"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got, ok := graphQLStrings(tc.source); ok {

@@ -73,9 +73,11 @@ func graphQLStrings(source string) ([]string, bool) {
 	for i := 0; i < len(source); {
 		switch {
 		case source[i] == '#':
-			for i < len(source) && source[i] != '\n' && source[i] != '\r' {
-				i++
+			width, ok := graphQLCommentWidth(source[i:])
+			if !ok {
+				return nil, false
 			}
+			i += width
 		case source[i] == '"':
 			value, length, ok := graphQLString(source[i:])
 			if !ok {
@@ -88,6 +90,30 @@ func graphQLStrings(source string) ([]string, bool) {
 		}
 	}
 	return literals, true
+}
+
+// graphQLCommentWidth advances past a comment only where both CR and LF-only
+// comment termination agree about which non-ignored text follows it.
+func graphQLCommentWidth(s string) (int, bool) {
+	i := strings.IndexAny(s, "\r\n")
+	if i < 0 {
+		return len(s), true
+	}
+	for i < len(s) {
+		switch s[i] {
+		case '\n':
+			return i + 1, true
+		case '\r', ' ', '\t', ',':
+			i++
+		default:
+			const bom = "\ufeff"
+			if !strings.HasPrefix(s[i:], bom) {
+				return 0, false
+			}
+			i += len(bom)
+		}
+	}
+	return i, true
 }
 
 // graphQLString decodes a string token beginning at its opening quote and returns its full width.
@@ -244,7 +270,7 @@ scan:
 	if closeAt < 0 {
 		return "", 0, false
 	}
-	return graphQLBlockValue(strings.ReplaceAll(s[:closeAt], `\"""`, `"""`)), closeAt + 3, true
+	return graphQLBlockValue(s[:closeAt]), closeAt + 3, true
 }
 
 // graphQLBlockValue is a block string's value, from its raw text, as the specification's
