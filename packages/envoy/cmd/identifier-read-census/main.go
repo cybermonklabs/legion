@@ -261,7 +261,7 @@ var rebuilds = map[string]rebuild{
 	// refs/item_blocks.go:44-50's three): the conflict it meets on the kind's block-mention table,
 	// whose key holds the item ($1), so keyed by the item's column, a superset of the rows the
 	// target meets; and each mention's own refs row by its from_id, the item.
-	"internal/dispatch/refs/item_blocks.go:1271": {
+	"internal/dispatch/refs/item_blocks.go:1359": {
 		template: `insert into ⟨tables.refs⟩ (⟨tables.item⟩, block_id, from_node, to_kind, to_id, kind, created_at, source_seq) select $1::uuid, p.block_id, $6::text || '/' || $1::uuid::text || '#' || p.block_id, p.to_kind, p.to_id, p.kind, coalesce(case when $8::boolean then r.created_at end, $7::timestamptz), case when $8::boolean then r.source_seq end from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id) left join refs r on r.from_kind = $6 and r.from_id = $1::uuid::text and r.to_kind = p.to_kind and r.to_id = p.to_id on conflict (⟨tables.item⟩, block_id, to_kind, to_id, kind) do nothing`,
 		sql: []string{
 			`select 1 from comment_block_refs where comment_id = $1`,
@@ -328,6 +328,30 @@ func (r rebuild) drift(s statement) error {
 		return fmt.Errorf("the statement at %s is not the one its rebuild was made from: %q", s.pos, got)
 	}
 	return nil
+}
+
+// unusedRebuilds is the error naming each rebuild that no statement of stmts takes, and nil where
+// each is taken. A statement that moves off its rebuild's line is classified as any other is, and
+// its rebuild would stand unread. A walk's unreached start takes none, as classify reads it whole
+// before it looks for a rebuild.
+func unusedRebuilds(stmts []statement) error {
+	taken := map[string]bool{}
+	for _, s := range stmts {
+		if !s.walkUnreached {
+			taken[s.pos] = true
+		}
+	}
+	var unused []string
+	for pos := range rebuilds {
+		if !taken[pos] {
+			unused = append(unused, pos)
+		}
+	}
+	if len(unused) == 0 {
+		return nil
+	}
+	slices.Sort(unused)
+	return fmt.Errorf("no statement is rendered at the position of the rebuild at %s: move the rebuild to its statement's line, or remove it where the code no longer sends that statement", strings.Join(unused, ", "))
 }
 
 // statement is one SQL string expression: its position, its text as render reads it (which a
@@ -463,6 +487,7 @@ func main() {
 			c.Routes[r.Method+" "+p] = ids
 		}
 	}
+	fail(unusedRebuilds(slices.Collect(maps.Keys(classified))))
 	// Sites are listed in siteID order, not walk order, so the file's bytes depend only on what the
 	// census found.
 	order := make([]int, len(c.Sites))
@@ -1515,14 +1540,17 @@ type classifier struct {
 }
 
 // classify is the sites of statement s: none for a value another statement renders in its place
-// (inlined), whose reads that statement's sites hold; graph_tuples whole for a walk start the
-// closure cannot reach (walkUnreached); those of its rebuild where it has one (rebuilds); and
-// otherwise the union of each parsing text's (classifyTree) and, read whole and unclassified, each
-// table that none of them reads and that one of s's own texts (its calls left unread, as their
-// callees' statements read their tables where they are written) mentions where it does not parse,
-// or in a ⟨part⟩ where it does.
+// (inlined), whose reads that statement's sites hold, though a rebuild at its position is held to
+// its text (drift); graph_tuples whole for a walk start the closure cannot reach (walkUnreached);
+// those of its rebuild where it has one (rebuilds); and otherwise the union of each parsing text's
+// (classifyTree) and, read whole and unclassified, each table that none of them reads and that one
+// of s's own texts (its calls left unread, as their callees' statements read their tables where
+// they are written) mentions where it does not parse, or in a ⟨part⟩ where it does.
 func classify(s statement, columns map[string]map[string]bool) []site {
 	if s.inlined {
+		if r, ok := rebuilds[s.pos]; ok {
+			fail(r.drift(s))
+		}
 		return nil
 	}
 	if s.walkUnreached {
