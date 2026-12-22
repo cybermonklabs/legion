@@ -82,6 +82,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "subscription.removed": true,
   "suggestion.accepted": true,
   "suggestion.rejected": true,
+  "test_report.recorded": true,
   "thread.follower_added": true,
   "thread.follower_removed": true,
   "user_agent_state.updated": true,

@@ -22,8 +22,7 @@ type inventoryRow struct {
 	want string
 	// variant names the captured pair of a row whose pair is nil.
 	variant string
-	// pair builds the row's pair where no capture holds one: the digest's (digestPair) and the
-	// check state's (checkStatePair), each from its contract fixture.
+	// pair builds the row's pair where no capture holds one.
 	pair func(t *testing.T) capturedPair
 	// fields are the fact's fields the divergent stored event changes, its sequence among them.
 	fields []string
@@ -42,10 +41,8 @@ type inventoryRow struct {
 // Every Dispatch fact is read back from Dispatch before it is prepared or applied: one read of the
 // event by the subject's issue key and the envelope's id for each delivery, and then the event
 // Dispatch stores applies, or nothing. The table holds one row of each pair of an event type that
-// dispatchFactTypes lists and the fact variant it decodes to, each of a pair captured from a real
-// Dispatch (testdata/dispatch-readback; the digest's and the check state's are built from their
-// contract fixtures, since no Dispatch of this source writes either event), and it fails for a type
-// the list holds that no row reads back and for a row with no pair of fixtures.
+// dispatchFactTypes lists and the fact variant it decodes to, from a capture
+// (testdata/dispatch-readback) or a constructed pair. An uncovered type fails the inventory.
 //
 // For each row: not stored, the reader is asked once and nothing is prepared, applied or recorded,
 // the warn line names the delivery, and the message is acknowledged once, with no termination and
@@ -176,6 +173,8 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 			variant: "issue-pull-request-attribution-changed", fields: []string{"Seq"}, diverge: seqAlone},
 		{name: "deploy.recorded", eventType: "deploy.recorded", want: "DispatchResultChanged", variant: "deploy-recorded",
 			fields: []string{"Seq"}, diverge: seqAlone},
+		{name: "test_report.recorded", eventType: "test_report.recorded", want: "DispatchResultChanged",
+			pair: testReportPair, fields: []string{"Seq"}, diverge: seqAlone},
 	}
 
 	for _, typ := range dispatchFactTypes {

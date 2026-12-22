@@ -7,6 +7,26 @@ import (
 	"testing"
 )
 
+func TestATestReportEventHasTheIssuesChecksReadAgain(t *testing.T) {
+	t.Parallel()
+	actor := map[string]any{"kind": "system", "id": "dispatch-test-reports"}
+	payload := map[string]any{
+		"report_id": 4, "repository": "acme/widgets", "commit": strings.Repeat("a", 40),
+		"run_id": 720, "run_attempt": 2, "run_kind": "main",
+	}
+	want := DispatchResultChanged{Key: "LEGION-7", Seq: 12}
+	for name, decode := range map[string]func(*testing.T, string, map[string]any, map[string]any) decodedMessage{
+		"live": decodeEvent, "event log": decodeLoggedEvent,
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := decode(t, "test_report.recorded", actor, payload)
+			if !reflect.DeepEqual(got.Fact, want) || len(got.Unread) != 0 {
+				t.Fatalf("decoded %#v, unread %q; want %#v", got.Fact, got.Unread, want)
+			}
+		})
+	}
+}
+
 // A result recorded against a check of an issue's Verification document, a retraction of one, a
 // move of one of the issue's pull requests, and a new deploy of a program a live check of the
 // issue reads are each a fact of the issue Dispatch appends them on, which for a result is the

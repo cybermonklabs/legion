@@ -244,3 +244,38 @@ test("a check the server gives no ci draws no CI fact", () => {
     expect(Object.keys(factsByName(block))).toEqual(["when", "surface", "run", "negative_control"]);
   }
 });
+
+test("issue check facts name the test report evidence without changing the verdict", () => {
+  const block = check({ pass_stands: { answer: "unknown" }, version: 18 });
+  const facts = factsByName({
+    ...block,
+    report: {
+      run_id: 720,
+      run_attempt: 2,
+      run_kind: "main",
+      tests: [{ test_id: "//widgets:unit", outcome: "fail", revision: 17, freshness: "stale" }],
+      reason: "The reports disagree at this commit.",
+    },
+  } satisfies CheckBlock);
+  expect(facts.test_report_run).toBe("CI run 720 attempt 2 (main)");
+  expect(facts.test_report_tests).toBe("//widgets:unit: fail (revision 17, stale)");
+  expect(facts.test_report_reason).toBe("The reports disagree at this commit.");
+  expect(factsByName(block).test_report_run).toBeUndefined();
+});
+
+test("issue check facts show why no test report counts when there is no deciding run", () => {
+  const block = {
+    ...check({ pass_stands: { answer: "no" } }),
+    report: {
+      run_id: 0,
+      run_attempt: 0,
+      run_kind: "",
+      tests: [],
+      reason: "No report matches this commit.",
+    },
+  } satisfies CheckBlock;
+  const facts = factsByName(block);
+  expect(facts.test_report_reason).toBe("No report matches this commit.");
+  expect(facts.test_report_run).toBeUndefined();
+  expect(facts.test_report_tests).toBeUndefined();
+});

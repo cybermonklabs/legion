@@ -1,0 +1,24 @@
+diff --git a/packages/envoy/internal/dispatch/api/check_states.go b/packages/envoy/internal/dispatch/api/check_states.go
+--- a/packages/envoy/internal/dispatch/api/check_states.go
++++ b/packages/envoy/internal/dispatch/api/check_states.go
+@@ -822,9 +822,18 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkStatesComputed, error) {
+ 			check := placed[scoped.BlockID]
+ 			read, proved := reads[index].cis[check.BlockID]
+ 			head.checks = append(head.checks, check.BlockID)
+-			evidence, err := reports.decide(ctx, c.pool, check, reportTarget{
++			target := reportTarget{
+ 				repo: subject.repo, commit: subject.head, exactFormer: !subject.current,
+-			})
++			}
++			if !subject.current {
++				for _, current := range subjects {
++					if current.current && current.repo == subject.repo {
++						target.commit, target.exactFormer = current.head, false
++						break
++					}
++				}
++			}
++			evidence, err := reports.decide(ctx, c.pool, check, target)
+ 			if err != nil {
+ 				return computed, err
+ 			}

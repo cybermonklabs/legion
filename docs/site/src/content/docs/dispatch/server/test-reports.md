@@ -1,0 +1,49 @@
+---
+title: Test reports
+---
+
+A continuous integration (CI) job can report the tests that prove Dispatch checks.
+A Bazel test target declares a check with a tag such as `dispatch-check:ACME-12#v-refunds@v17`.
+The revision in the tag is the version that last changed the check, not the latest Verification document version.
+Read it from the check's `version` field in `GET /api/v2/issues/{key}/checks`.
+
+## Submit a report
+
+Send `POST /api/v2/projects/{key}/test-reports` with a result grant for the GitHub Actions job.
+The secrets broker issues the grant from the job's GitHub identity; an ordinary agent token cannot submit a report.
+Dispatch checks the project's default repository by its numeric GitHub repository ID, and checks the run, attempt, workflow and sending job with GitHub before it writes anything.
+If GitHub cannot answer, Dispatch returns a temporary error and saves no report.
+
+The report names `repository`, `commit`, `run_id`, `run_attempt`, `run_kind` and `tests`.
+The `commit` is the exact commit the job checked out:
+
+- `pull_request`: the verified pull request head, not GitHub's temporary merge commit.
+- `group`: the commit and run in the merge train's staging record; a branch name alone is not proof.
+- `main`: the commit tested by a push or manual run of the CI workflow on `main`.
+  A manual run publishes its `event-fields` receipt before sending the report so Dispatch can verify the checkout input.
+
+Each test row names `test_id`, `outcome` (`pass`, `fail` or `not_run`) and `checks`.
+Each entry in `checks` names the check's `issue`, `block` and `revision`.
+Send the complete declaration inventory, including targets the job did not run.
+Send an empty `tests` array only when there are no declarations; an unreadable inventory is not empty.
+
+Dispatch keeps a valid binding even if another binding in the same report is refused.
+The response's `refused` list names a test and its binding without distinguishing a missing check, a check outside scope, or a check still proved by a named CI job.
+A stale tag remains a declaration but does not give a pass.
+An identical retransmission returns the original report ID and adds no evidence.
+If authenticated payloads for the same attempt differ, Dispatch keeps both and that attempt cannot give a pass.
+
+## Read a check
+
+A report passes a check only if it includes at least one declaring test and every declaring test passed with the current check revision.
+One failure fails the check for that report; an unrun test without a failure leaves it without a pass.
+Dispatch never joins partial reports to make a pass.
+A pass and a failure that both count at the same commit make the result unknown, even after another attempt passes.
+A failure at an older revision stays in history without vetoing a current-revision pass.
+
+Dispatch uses the declaration inventory at the merge commit first, then the staging commit, then the newest pull request head with an accepted report, in push order.
+A late report at an older head cannot replace a newer inventory.
+Until a newer report removes a declaration, Dispatch retains agent results for that check in history but does not count them.
+
+The issue's results and the Verification tab show the deciding run, attempt and tests, or the reason no report counts.
+Each test shows the revision its tag names and whether that revision is fresh or stale, separately from the test outcome.

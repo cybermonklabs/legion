@@ -1,0 +1,385 @@
+package testreport
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+const (
+	issue    = "ACME-1"
+	block    = "k1"
+	repo     = "acme/widgets"
+	head     = "1111111111111111111111111111111111111111"
+	oldHead  = "2222222222222222222222222222222222222222"
+	group    = "3333333333333333333333333333333333333333"
+	merge    = "4444444444444444444444444444444444444444"
+	testA    = "//checks:a_test"
+	testB    = "//checks:b_test"
+	revision = 18
+)
+
+func report(commit, kind string, run int64, attempt int) Report {
+	return Report{Project: "ACME", Repository: repo, RepositoryID: 1, Commit: commit, RunKind: kind,
+		RunID: run, RunAttempt: attempt, PayloadSHA256: fmt.Sprintf("%064x", run*100+int64(attempt)), Branch: "main"}
+}
+
+func binding(testID, outcome string, rev int) Binding {
+	return Binding{Issue: issue, Block: block, TestID: testID, Outcome: outcome, Revision: rev, Branch: "main"}
+}
+
+func insert(t *testing.T, db *store.Store, r Report, bindings ...Binding) (int64, bool) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	id, inserted, err := Insert(ctx, tx, r, bindings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return id, inserted
+}
+
+func wantState(t *testing.T, db *store.Store, basis Basis, want string) Answer {
+	t.Helper()
+	answer, err := Decide(t.Context(), db.Pool, issue, block, revision, basis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer.State != want {
+		t.Fatalf("state = %q, want %q; answer = %+v", answer.State, want, answer)
+	}
+	return answer
+}
+
+func TestOneReportPassesACheckOnlyWhenEveryDeclaringTestPassed(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ outcome, state string }{{"pass", "pass"}, {"not_run", "not_run"}, {"fail", "fail"}} {
+		t.Run(row.outcome, func(t *testing.T) {
+			t.Parallel()
+			db := storetest.Open(t)
+			insert(t, db, report(head, "pull_request", 10, 1), binding(testA, "pass", revision), binding(testB, row.outcome, revision))
+			answer := wantState(t, db, PullRequestHead(repo, head), row.state)
+			if answer.RunID != 10 || answer.RunAttempt != 1 || answer.RunKind != "pull_request" || !slices.Equal(answer.Tests, []Test{
+				{TestID: testA, Outcome: "pass", Revision: revision, Freshness: "fresh"},
+				{TestID: testB, Outcome: row.outcome, Revision: revision, Freshness: "fresh"},
+			}) {
+				t.Fatalf("answer = %+v; want run 10 attempt 1 and both fresh tests", answer)
+			}
+		})
+	}
+}
+
+func TestPartialReportsAreNeverJoined(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	insert(t, db, report(head, "pull_request", 10, 1), binding(testA, "pass", revision), binding(testB, "not_run", revision))
+	insert(t, db, report(head, "pull_request", 10, 2), binding(testA, "not_run", revision), binding(testB, "pass", revision))
+	wantState(t, db, PullRequestHead(repo, head), "not_run")
+}
+
+func TestAnIncompleteInventoryGivesNoPass(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	insert(t, db, report(head, "pull_request", 10, 1), binding(testA, "pass", revision))
+	insert(t, db, report(head, "pull_request", 10, 2), binding(testB, "pass", revision))
+	wantState(t, db, PullRequestHead(repo, head), "not_run")
+	insert(t, db, report(head, "pull_request", 10, 3), binding(testA, "pass", revision), binding(testB, "pass", revision))
+	wantState(t, db, PullRequestHead(repo, head), "pass")
+}
+
+func TestAFailureThenAPassAtOneCommitIsUnknown(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	insert(t, db, report(head, "pull_request", 10, 1), binding(testA, "fail", revision))
+	wantState(t, db, PullRequestHead(repo, head), "fail")
+	for attempt := 2; attempt <= 3; attempt++ {
+		insert(t, db, report(head, "pull_request", 10, attempt), binding(testA, "pass", revision))
+		wantState(t, db, PullRequestHead(repo, head), "unknown")
+	}
+}
+
+func TestConflictingPayloadsOfOneAttemptGiveNoPass(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	r := report(head, "pull_request", 10, 1)
+	first, _ := insert(t, db, r, binding(testA, "pass", revision))
+	r.PayloadSHA256 = strings.Repeat("a", 64)
+	second, added := insert(t, db, r, binding(testA, "not_run", revision))
+	if !added || first == second {
+		t.Fatal("different payloads of the same attempt must be stored separately")
+	}
+	answer := wantState(t, db, PullRequestHead(repo, head), "unknown")
+	if len(answer.Observations) != 2 || answer.Observations[0].ReportID != second || answer.Observations[1].ReportID != first ||
+		!answer.Observations[0].AttemptConflict || !answer.Observations[1].AttemptConflict {
+		t.Fatalf("observations = %+v, want two conflicting rows", answer.Observations)
+	}
+	insert(t, db, report(head, "pull_request", 10, 2), binding(testA, "pass", revision))
+	if answer := wantState(t, db, PullRequestHead(repo, head), "pass"); answer.RunAttempt != 2 {
+		t.Fatalf("answer = %+v; want the independent second attempt", answer)
+	}
+}
+
+func TestAnAttemptConflictHoldsEvenWhereOnePayloadOmitsTheCheck(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	r := report(head, "pull_request", 10, 3)
+	insert(t, db, r, binding(testA, "pass", revision))
+	wantState(t, db, PullRequestHead(repo, head), "pass")
+	r.PayloadSHA256 = strings.Repeat("b", 64)
+	insert(t, db, r)
+	answer := wantState(t, db, PullRequestHead(repo, head), "unknown")
+	if len(answer.Observations) != 2 || len(answer.Observations[0].Tests) != 0 {
+		t.Fatalf("observations = %+v; want the payload omitting the check too", answer.Observations)
+	}
+	declarations, err := SelectDeclarations(t.Context(), db.Pool, issue, []Basis{PullRequestHead(repo, head)})
+	if err != nil || !slices.Equal(declarations[block], []string{testA}) {
+		t.Fatalf("a conflicting omission returned the check to agent evidence: %v, %v", declarations, err)
+	}
+}
+
+func TestAnIdenticalRetransmissionAddsNothing(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	r := report(head, "pull_request", 10, 1)
+	id, added := insert(t, db, r, binding(testA, "pass", revision))
+	if !added {
+		t.Fatal("first delivery did not insert")
+	}
+	r.Repository = "Acme/Widgets"
+	// A later resolution of accepted bindings must not change the original inventory.
+	replayed, added := insert(t, db, r, binding(testB, "fail", revision))
+	if added || replayed != id {
+		t.Fatalf("replay gave (%d, %v), want (%d, false)", replayed, added, id)
+	}
+	answer := wantState(t, db, PullRequestHead(repo, head), "pass")
+	if len(answer.Observations) != 1 || len(answer.Tests) != 1 || answer.Tests[0].TestID != testA {
+		t.Fatalf("replay changed the evidence: %+v", answer)
+	}
+}
+
+func TestTwoIssuesSharingABlockIdStayApart(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	other := binding(testB, "fail", revision)
+	other.Issue = "ACME-2"
+	insert(t, db, report(head, "pull_request", 10, 1), binding(testA, "pass", revision), other)
+	basis := PullRequestHead(repo, head)
+	wantState(t, db, basis, "pass")
+	answer, err := Decide(t.Context(), db.Pool, other.Issue, block, revision, basis)
+	if err != nil || answer.State != "fail" || len(answer.Tests) != 1 || answer.Tests[0].TestID != testB {
+		t.Fatalf("ACME-2 answer = %+v, %v; want only its failing test", answer, err)
+	}
+}
+
+func TestAStaleBindingWithholdsThePassBesideAPassingSibling(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	insert(t, db, report(head, "pull_request", 10, 1), binding(testA, "pass", revision), binding(testB, "pass", revision-1))
+	answer := wantState(t, db, PullRequestHead(repo, head), "stale")
+	if len(answer.Tests) != 2 || answer.Tests[1] != (Test{TestID: testB, Outcome: "pass", Revision: 17, Freshness: "stale"}) {
+		t.Fatalf("tests = %+v; want test B's stale passing observation", answer.Tests)
+	}
+}
+
+func TestTheDeclarationListFollowsTheMergeThenGroupThenNewestHead(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	basis := []Basis{MainAt(repo, merge), StagingDeclarations(repo, group, 40), PullRequestHead(repo, head), PullRequestHead(repo, oldHead)}
+	want := func(testIDs ...string) {
+		t.Helper()
+		declarations, err := SelectDeclarations(t.Context(), db.Pool, issue, basis)
+		if err != nil || !slices.Equal(declarations[block], testIDs) {
+			t.Fatalf("declarations = %v, %v; want check %s with %v", declarations, err, block, testIDs)
+		}
+	}
+	want()
+	insert(t, db, report(oldHead, "pull_request", 10, 1), binding(testA, "pass", revision))
+	want(testA)
+	insert(t, db, report(head, "pull_request", 20, 1), binding(testB, "not_run", revision-1))
+	want(testB)
+	insert(t, db, report(oldHead, "pull_request", 30, 1), binding(testA, "fail", revision))
+	want(testB)
+	insert(t, db, report(group, "group", 40, 2), binding(testA, "pass", revision))
+	want(testA)
+	insert(t, db, report(group, "group", 40, 1), binding(testB, "pass", revision))
+	want(testA)
+	insert(t, db, report(group, "group", 41, 1), binding(testB, "pass", revision))
+	want(testA)
+	insert(t, db, report(merge, "main", 50, 1), binding(testB, "pass", revision))
+	want(testB)
+	insert(t, db, report(merge, "main", 50, 2))
+	want()
+}
+
+func TestAnUnrelatedAttemptAtTheSameCommitCannotDecideAnotherBasis(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	insert(t, db, report(group, "group", 10, 2), binding(testA, "pass", revision))
+	wantState(t, db, Staging(repo, group, 10, 1), "none")
+	wantState(t, db, Staging(repo, group, 10, 2), "pass")
+	wantState(t, db, Staging(repo, group, 11, 2), "none")
+	insert(t, db, report(merge, "pull_request", 20, 1), binding(testA, "pass", revision))
+	wantState(t, db, MainAt(repo, merge), "none")
+	wantState(t, db, PullRequestHead(repo, merge), "pass")
+}
+
+func TestAnOldRevisionFailureDoesNotVetoACurrentPass(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	insert(t, db, report(merge, "group", 10, 1), binding(testB, "fail", revision-1))
+	answer := wantState(t, db, Staging(repo, merge, 10, 1), "fail")
+	oldFailure := Test{TestID: testB, Outcome: "fail", Revision: 17, Freshness: "stale"}
+	if !slices.Equal(answer.Tests, []Test{oldFailure}) {
+		t.Fatalf("stale failure tests = %+v; want %+v", answer.Tests, oldFailure)
+	}
+	insert(t, db, report(merge, "main", 20, 1), binding(testA, "pass", revision))
+	answer = wantState(t, db, MainAt(repo, merge), "pass")
+	if len(answer.Observations) != 2 || !slices.Equal(answer.Observations[1].Tests, []Test{oldFailure}) {
+		t.Fatalf("observations = %+v; want the older failure retained", answer.Observations)
+	}
+	insert(t, db, report(merge, "group", 10, 2), binding(testB, "fail", revision))
+	wantState(t, db, MainAt(repo, merge), "unknown")
+}
+
+func TestAnOutOfScopeFailureDoesNotVetoACurrentPass(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	outside := binding(testA, "fail", revision)
+	outside.Branch = "archive"
+	inside := binding(testA, "pass", revision)
+	inside.Branch = "release"
+	otherBranch := inside
+	otherBranch.Branch = "old"
+	insert(t, db, report(merge, "group", 10, 1), outside)
+	insert(t, db, report(merge, "main", 20, 1), inside, otherBranch)
+	basis := MainAt(repo, merge).WithBranchScope(func(branch string) bool { return branch == "release" })
+	answer := wantState(t, db, basis, "pass")
+	if len(answer.Tests) != 1 || len(answer.Observations) != 2 || answer.Observations[1].Applicable || answer.Observations[1].State != "fail" {
+		t.Fatalf("observations = %+v; want the out-of-scope failure visible without vetoing the pass", answer.Observations)
+	}
+	outside.Branch = "release"
+	insert(t, db, report(merge, "group", 10, 2), outside)
+	wantState(t, db, basis, "unknown")
+}
+
+func TestDeclarationScopeDoesNotRestoreAnOlderInventory(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	old := binding(testA, "pass", revision)
+	old.Branch = "release"
+	insert(t, db, report(oldHead, "pull_request", 10, 1), old)
+	scope := func(branch string) bool { return branch == "release" }
+	candidates := []Basis{PullRequestHead(repo, head).WithBranchScope(scope), PullRequestHead(repo, oldHead).WithBranchScope(scope)}
+	inventory, err := SelectDeclarations(t.Context(), db.Pool, issue, candidates)
+	if err != nil || !slices.Equal(inventory[block], []string{testA}) {
+		t.Fatalf("before the new report: declarations = %v, %v; want the older declaration", inventory, err)
+	}
+	newBinding := binding(testB, "pass", revision)
+	newBinding.Branch = "archive"
+	insert(t, db, report(head, "pull_request", 20, 1), newBinding)
+	inventory, err = SelectDeclarations(t.Context(), db.Pool, issue, candidates)
+	if err != nil || inventory == nil || len(inventory) != 0 {
+		t.Fatalf("after the new report: declarations = %v, %v; want an accepted empty inventory", inventory, err)
+	}
+}
+
+func TestAReportAnswersOnlyForItsExactCommitAndRepository(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	insert(t, db, report(oldHead, "pull_request", 10, 1), binding(testA, "pass", revision))
+	other := report(head, "pull_request", 20, 1)
+	other.Repository, other.RepositoryID = "other/widgets", 2
+	insert(t, db, other, binding(testA, "pass", revision))
+	wantState(t, db, PullRequestHead(repo, head), "none")
+	wantState(t, db, PullRequestHead("ACME/Widgets", oldHead), "pass")
+	wantState(t, db, PullRequestHead(other.Repository, head), "pass")
+}
+
+func TestAReportAndItsBindingsAreImmutable(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	insert(t, db, report(head, "pull_request", 10, 1), binding(testA, "pass", revision))
+	for _, stmt := range []string{
+		"update test_reports set run_attempt = run_attempt + 1", "delete from test_reports",
+		"update test_report_bindings set outcome = 'fail'", "delete from test_report_bindings",
+	} {
+		_, err := db.Pool.Exec(t.Context(), stmt)
+		if err == nil || !strings.Contains(err.Error(), "immutable") {
+			t.Errorf("%s: got %v, want the immutable report refusal", stmt, err)
+		}
+	}
+	answer := wantState(t, db, PullRequestHead(repo, head), "pass")
+	if answer.RunAttempt != 1 || len(answer.Tests) != 1 {
+		t.Fatalf("report changed after refusing edits: %+v", answer)
+	}
+}
+
+func TestAReportOfAnotherProjectCannotReplaceADeclarationOrVetoAPass(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	insert(t, db, report(head, "pull_request", 10, 1), binding(testA, "pass", revision))
+	private := report(head, "main", 20, 1)
+	private.Project = "PRIVATE"
+	insert(t, db, private, binding(testA, "fail", revision))
+	empty := report(head, "pull_request", 30, 1)
+	empty.Project = private.Project
+	insert(t, db, empty)
+
+	unscoped := PullRequestHead(repo, head)
+	scoped := unscoped.WithProject("ACME")
+	wantState(t, db, unscoped, "unknown")
+	answer := wantState(t, db, scoped, "pass")
+	if len(answer.Observations) != 1 {
+		t.Fatalf("scoped observations = %+v; want only the ACME report", answer.Observations)
+	}
+	for _, row := range []struct {
+		basis Basis
+		want  []string
+	}{
+		{scoped, []string{testA}},
+		{unscoped, nil},
+	} {
+		declarations, err := SelectDeclarations(t.Context(), db.Pool, issue, []Basis{row.basis})
+		if err != nil || declarations == nil || !slices.Equal(declarations[block], row.want) {
+			t.Fatalf("declarations = %v, %v; want accepted inventory with tests %v", declarations, err, row.want)
+		}
+	}
+}
+
+func TestReplayReturnsTheOriginalReceipt(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	r := report(head, "pull_request", 10, 1)
+	replay := func(wantID int64, wantReceipt string) {
+		t.Helper()
+		id, receipt, err := ReplayReceipt(t.Context(), db.Pool, r)
+		if err != nil || id != wantID || string(receipt) != wantReceipt {
+			t.Fatalf("replay = %d, %s, %v; want %d, %s", id, receipt, err, wantID, wantReceipt)
+		}
+	}
+	replay(0, "")
+	r.Receipt = []byte(`{"refused": 1}`)
+	id, added := insert(t, db, r, binding(testA, "pass", revision))
+	if !added {
+		t.Fatal("first delivery did not insert")
+	}
+	r.Repository = "ACME/Widgets"
+	r.Receipt = []byte(`{"refused": 0}`)
+	if retried, added := insert(t, db, r); added || retried != id {
+		t.Fatalf("replay gave (%d, %v), want (%d, false)", retried, added, id)
+	}
+	replay(id, `{"refused": 1}`)
+	r.Project = "PRIVATE"
+	replay(0, "")
+}

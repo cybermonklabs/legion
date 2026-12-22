@@ -302,21 +302,23 @@ const noCommitNamed = ""
 // the head's repository and commit, which the subject of that repository at that commit carries
 // (subjectState).
 type comparison struct {
-	bases        []model.CheckBasis
-	merges       []mergeAnswer
-	linked       []model.CheckBasis
-	reason       string
-	unread       string
-	mergeUnread  string
-	subjects     []headSubject
-	unordered    bool
-	headReadErr  error
-	ci           map[ciHeadKey]*model.CheckCI
-	live         bool
-	program      string
-	deploy       *displaymodel.CheckDeploy
-	deployHolds  model.ResultCommitStands
-	deployReason string
+	bases          []model.CheckBasis
+	merges         []mergeAnswer
+	linked         []model.CheckBasis
+	reason         string
+	unread         string
+	mergeUnread    string
+	subjects       []headSubject
+	unordered      bool
+	headReadErr    error
+	ci             map[ciHeadKey]*model.CheckCI
+	report         testReportEvidence
+	subjectReports map[ciHeadKey]testReportEvidence
+	live           bool
+	program        string
+	deploy         *displaymodel.CheckDeploy
+	deployHolds    model.ResultCommitStands
+	deployReason   string
 }
 
 // served is what the check names as its bases (displaymodel.CheckBlock.ComparedWith): the bases of the
@@ -430,7 +432,7 @@ const noDefaultBranchNamed = ""
 // recorded at that version another renderer version spelled and which reads as its text now, the
 // same words in a new spelling. A result at the compared commit under an older wording is both,
 // and one word for both would hide which of the two a reader is looking at.
-func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) {
+func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock, reports testReportRead) error {
 	compared := c.comparedWith(ctx, *check)
 	compared.ci = c.headCI[check.BlockID]
 	check.ComparedWith = compared.served()
@@ -444,7 +446,17 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 		result.CommitStands = &stands
 	}
 	markNotCounted(check, compared)
+	if len(reports.candidates) != 0 {
+		var repo string
+		if own, _ := c.repositoryOf(ctx, check.IssueKey); own != nil {
+			repo = *own
+		}
+		if err := reports.compare(ctx, c.server.deps.Store.Pool, check, &compared, repo); err != nil {
+			return err
+		}
+	}
 	check.PassStands = passStandsOf(*check, compared)
+	return nil
 }
 
 // prefetchDefaultBranch covers the independent historical walk: exactly one relevant basis,

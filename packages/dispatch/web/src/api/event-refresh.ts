@@ -1390,6 +1390,7 @@ export const QUESTION_MAP_RULES: Record<
   "subscription.removed": "none",
   "suggestion.accepted": "none",
   "suggestion.rejected": "none",
+  "test_report.recorded": "none",
   "thread.follower_added": "none",
   "thread.follower_removed": "none",
   "user_agent_state.updated": "none",
@@ -2059,9 +2060,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     return targets;
   }
-  // A check's new state at a head is on the check's issue, and the results read of that issue is
-  // the one read that carries each check's state at each head. The event names no other issue.
-  if (event.type === "check.state_changed") {
+  // Report details can change without moving the check's state. Both issue events refresh the
+  // results read, which carries the details and the state.
+  if (event.type === "check.state_changed" || event.type === "test_report.recorded") {
     targets.push({ exact: true, queryKey: ["issue", key, "results"] });
     return targets;
   }

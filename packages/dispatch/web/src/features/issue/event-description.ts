@@ -103,6 +103,11 @@ const CHECK_CI_CASE_WORDS: Readonly<
   github_unreadable: "GitHub did not answer",
   read_failed: "a read of CI did not answer",
   not_started: "the read of CI had not started",
+  test_pass: "every declaring test in the report passed",
+  test_fail: "a declaring test in the report failed",
+  test_unknown: "the test reports do not decide the check",
+  test_not_run: "a declaring test did not run",
+  test_stale: "a test declares a different revision of this check",
 };
 
 /** A `check.state_changed`'s words, in the Pinned tab and the Activity tab alike: the state of
@@ -421,6 +426,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       // The reason is shown as the characters it is, as the result it withdraws is: the reading
       // list's `check-retraction-reason` (`DISPATCH_READING_SURFACES`).
       return `Check ${event.payload.check_block_id}'s result at ${event.payload.commit_sha} was retracted: ${event.payload.reason}`;
+    case "test_report.recorded":
+      return `Recorded a test report from CI run ${event.payload.run_id} attempt ${event.payload.run_attempt} at ${event.payload.commit}.`;
     case "check.state_changed": {
       const sentence = checkStateSentence(event.payload);
       return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;

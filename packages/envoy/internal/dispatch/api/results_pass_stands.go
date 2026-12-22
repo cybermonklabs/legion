@@ -95,6 +95,15 @@ func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymod
 	if compared.live {
 		return liveResultStands(check, compared)
 	}
+	if len(compared.report.declared) != 0 && len(compared.subjectReports) == 0 {
+		basis, _ := compared.namedCommit()
+		subject, _ := compared.report.state(basis)
+		stands := displaymodel.CheckPassStands{Answer: subject.Answer, Reason: subject.Reason, Roles: subject.Roles}
+		if compared.report.answer.RunID != 0 {
+			stands.Commit = basis.Commit
+		}
+		return stands
+	}
 	if check.When == checkWhenAfterMerge || check.When == checkWhenDefaultBranch {
 		return newestResultStands(check, compared)
 	}
@@ -226,7 +235,13 @@ func unreadReason(ci *model.CheckCI) string {
 func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, conflicted map[string]bool) displaymodel.CheckPassStands {
 	stands := displaymodel.CheckPassStands{Answer: model.PassStandsYes, Subjects: make([]model.PassStandsSubject, 0, len(compared.subjects))}
 	for _, head := range compared.subjects {
-		subject := subjectState(check, head.basis, conflicted, compared.ci[ciHeadKeyOf(head.repo, head.basis.Commit)])
+		key := ciHeadKeyOf(head.repo, head.basis.Commit)
+		var subject model.PassStandsSubject
+		if report, held := compared.subjectReports[key]; held {
+			subject, _ = report.state(head.basis)
+		} else {
+			subject = subjectState(check, head.basis, conflicted, compared.ci[key])
+		}
 		stands.Subjects = append(stands.Subjects, subject)
 		switch {
 		case subject.Answer == model.PassStandsNo:
@@ -240,7 +255,7 @@ func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, confl
 	}) {
 		stands.Reason = model.PassStandsReasonPassAndFail
 	}
-	placedNowhere := slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
+	placedNowhere := len(compared.subjectReports) < len(compared.subjects) && slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
 		return result.Verdict == "pass" && standingCommit(result) == model.CommitUnknown
 	})
 	// A failed discovery may have missed a subject, so no answer the subjects give stands; and a

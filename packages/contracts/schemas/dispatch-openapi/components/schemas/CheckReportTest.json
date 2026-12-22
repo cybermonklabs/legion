@@ -1,0 +1,32 @@
+{
+  "properties": {
+    "freshness": {
+      "enum": [
+        "fresh",
+        "stale"
+      ],
+      "type": "string"
+    },
+    "outcome": {
+      "enum": [
+        "pass",
+        "fail",
+        "not_run"
+      ],
+      "type": "string"
+    },
+    "revision": {
+      "type": "integer"
+    },
+    "test_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "test_id",
+    "outcome",
+    "revision",
+    "freshness"
+  ],
+  "type": "object"
+}

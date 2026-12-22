@@ -75,6 +75,24 @@ func withPayloadField(t *testing.T, payload json.RawMessage, field string, value
 	return changed
 }
 
+func TestCheckStateEventTakesEachTestCase(t *testing.T) {
+	t.Parallel()
+	fixture := readCheckStateChangedFixture(t)
+	for _, ciCase := range []string{"test_pass", "test_fail", "test_unknown", "test_not_run", "test_stale"} {
+		t.Run(ciCase, func(t *testing.T) {
+			payload := withPayloadField(t, fixture.CheckForm, "ci_case", ciCase)
+			fact, _, err := DecodeDispatchEvent("ACME", "ACME-1", checkStateEvent(t, fixture, "ACME-1", 41, payload))
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, ok := fact.(DispatchCheckState)
+			if !ok || state.CICase != ciCase {
+				t.Fatalf("decoded %#v, want check state with ci_case %q", fact, ciCase)
+			}
+		})
+	}
+}
+
 // A check.state_changed event decodes to one DispatchCheckState, from the live consumer's decoder
 // and from DecodeDispatchEvent alike: each field of the payload, and the event's place in the
 // issue's event log. The fact has one field for each key of the payload Envoy's golden writes, and

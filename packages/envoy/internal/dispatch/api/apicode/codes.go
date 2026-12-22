@@ -1174,21 +1174,18 @@ var (
 	InvalidAsOf         = v1Only(contracts.DispatchInvalidAsOf, http.StatusBadRequest)
 	AsOfSearchNotFilled = v1Only(contracts.DispatchAsOfSearchNotFilled, http.StatusConflict)
 
-	// The refusals of POST /api/v1/projects/{key}/results, a CI job's write of the result of a
-	// check of the spec files (spec_results.go): a route a merge on main added after /api/v2's
-	// freeze, which awaits its /api/v2 route (testdata/v1-awaiting-v2-routes.txt), so only
-	// /api/v1 answers them until that route lands. Its body's refusal is the issue results
-	// write's own RESULT_INPUT (ResultInput).
+	// The refusals of the spec results and test report writes, with the spec-file and
+	// named-job-file refusals confined to the /api/v1 results route.
 	//
 	// ResultsScopeRequired refuses a credential but a CI job's results token.
-	ResultsScopeRequired = v1Only("RESULTS_SCOPE_REQUIRED", http.StatusForbidden)
+	ResultsScopeRequired = both("RESULTS_SCOPE_REQUIRED", http.StatusForbidden)
 	// CommitNotTheRuns refuses a result for another commit than the one the token's run tested.
-	CommitNotTheRuns = v1Only("COMMIT_NOT_THE_RUNS", http.StatusForbidden)
+	CommitNotTheRuns = both("COMMIT_NOT_THE_RUNS", http.StatusForbidden)
 	// RepositoryNotTheProjects refuses a run of a repository that is not the project's default
 	// repository.
-	RepositoryNotTheProjects = v1Only("REPOSITORY_NOT_THE_PROJECTS", http.StatusForbidden)
-	// CheckRunNotTheRuns refuses a token whose check run GitHub names for another commit.
-	CheckRunNotTheRuns = v1Only("CHECK_RUN_NOT_THE_RUNS", http.StatusForbidden)
+	RepositoryNotTheProjects = both("REPOSITORY_NOT_THE_PROJECTS", http.StatusForbidden)
+	// CheckRunNotTheRuns refuses a report that disagrees with the verified run's identity.
+	CheckRunNotTheRuns = both("CHECK_RUN_NOT_THE_RUNS", http.StatusForbidden)
 	// CheckRunNotShown refuses a token whose check run GitHub refuses Dispatch for good, with its
 	// 403 or 404: the App cannot see the run, or no such run exists, so the run is not proven.
 	CheckRunNotShown = v1Only("CHECK_RUN_NOT_SHOWN", http.StatusForbidden)
@@ -1197,15 +1194,15 @@ var (
 	SpecFilesRefused = v1Only("SPEC_FILES_REFUSED", http.StatusConflict)
 	// CheckNotInFiles refuses a check the spec files at the run's commit do not hold.
 	CheckNotInFiles = v1Only("CHECK_NOT_IN_FILES", http.StatusConflict)
-	// CheckNotThisJobs refuses a check whose test part names another job than the run's.
-	CheckNotThisJobs = v1Only("CHECK_NOT_THIS_JOBS", http.StatusConflict)
+	// CheckNotThisJobs refuses a result or report the token's job is not allowed to write.
+	CheckNotThisJobs = both("CHECK_NOT_THIS_JOBS", http.StatusConflict)
 	// WorkflowNotShown refuses a check run whose job only the workflow file the run's job ran says,
 	// where GitHub refuses Dispatch that file for good, with its 403 or 404.
 	WorkflowNotShown = v1Only("WORKFLOW_NOT_SHOWN", http.StatusConflict)
 	// CheckRunUnreadable, FilesUnreadable and WorkflowUnreadable are GitHub not answering the
 	// read of the check run, the spec files or the workflow file: the result was not judged, and
 	// the job writes it again.
-	CheckRunUnreadable = v1Only("CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable)
+	CheckRunUnreadable = both("CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable)
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
 	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)
 

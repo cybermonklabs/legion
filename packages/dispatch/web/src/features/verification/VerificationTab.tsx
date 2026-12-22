@@ -4,6 +4,8 @@ import {
   passFromWords,
   subjectPlace,
   subjectStateWords,
+  testReportRunWords,
+  testReportTestWords,
 } from "@legion/contracts/check-results-words";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -370,6 +372,8 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
       : [PASS_STANDS_LABELS[stands], PASS_STANDS_TEXT[stands]];
   const from = passFromWords(check.pass_stands);
   const results = check.results ?? [];
+  const report = check.report;
+  const reportRun = report === undefined ? undefined : testReportRunWords(report);
   return (
     <li
       className={`space-y-3 rounded-lg p-3 ${card}`}
@@ -419,6 +423,20 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
             {check.ci.run}
           </Fact>
         )}
+        {reportRun === undefined ? null : (
+          <Fact label="CI test report" testId="verification-check-test-report">
+            {reportRun}
+          </Fact>
+        )}
+        {report?.tests.length ? (
+          <Fact label="CI tests" testId="verification-check-report-tests">
+            <ul>
+              {report.tests.map((test) => (
+                <li key={test.test_id}>{testReportTestWords(test)}</li>
+              ))}
+            </ul>
+          </Fact>
+        ) : null}
         <Fact label="Negative control" testId="verification-check-negative-control">
           {/* As the characters it is: the reading list's `check-negative-control`. */}
           {check.negative_control}
@@ -428,6 +446,7 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
         </Fact>
       </dl>
       <BlockReferences reference={check.ref} />
+      {report?.reason ? <p className={`text-sm ${textMutedOnSurface}`}>{report.reason}</p> : null}
       <CheckResults check={check} results={results} />
     </li>
   );
@@ -455,6 +474,7 @@ function CheckResults({
       </p>
     );
   if (results.length === 0) {
+    if (check.report !== undefined) return unproved;
     return (
       unproved ?? (
         <p className={`text-sm ${textMutedOnSurface}`} data-testid="verification-check-no-results">

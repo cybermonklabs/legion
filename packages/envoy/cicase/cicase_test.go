@@ -2,8 +2,7 @@ package cicase
 
 import "testing"
 
-// A case is of a job that ended, of one that has not ended, or of no check a CI job runs (""),
-// and never two of these; a case the event's schema refuses is none of them, and Known refuses it.
+// A known case distinguishes completed evidence, an unfinished read, and a check not run by CI.
 func TestEachCaseIsEndedOrNotEndedAndAnyOtherIsUnknown(t *testing.T) {
 	for _, tc := range []struct {
 		ciCase          string
@@ -20,6 +19,11 @@ func TestEachCaseIsEndedOrNotEndedAndAnyOtherIsUnknown(t *testing.T) {
 		{"github_unreadable", false, true, true},
 		{"read_failed", false, true, true},
 		{"not_started", false, true, true},
+		{"test_pass", true, false, true},
+		{"test_fail", true, false, true},
+		{"test_unknown", true, false, true},
+		{"test_not_run", true, false, true},
+		{"test_stale", true, false, true},
 		{"", false, false, true},
 		{"a_case_no_dispatch_writes", false, false, false},
 		{"Success", false, false, false},

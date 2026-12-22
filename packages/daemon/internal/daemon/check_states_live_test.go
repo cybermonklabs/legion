@@ -68,6 +68,7 @@ type statesIssue struct {
 	links           []string
 	opened          statesPull
 	tester          bool
+	reportRevision  int
 }
 
 // head is the commit of issue's pull request named word: 40 lower-case hexadecimal characters of
@@ -98,6 +99,7 @@ type statesProof struct {
 	cases       []statesCase
 	issues      map[string][]*statesIssue
 	dispatchEnv []string
+	reportGrant *statesResultGrant
 	windows     map[string]*rankWindow
 	land        *statesLandGitHub
 	pane        *statesTesterPane

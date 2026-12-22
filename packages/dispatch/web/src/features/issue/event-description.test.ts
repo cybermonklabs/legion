@@ -2,6 +2,7 @@ import { beforeAll, expect, test } from "bun:test";
 import {
   CHECK_CI_CASES_ENDED,
   CHECK_CI_CASES_NOT_ENDED,
+  CHECK_CI_CASES_TEST_REPORT,
   DELETED_POST_DELIVERY_ERROR,
 } from "@legion/contracts";
 import { issue } from "../../__tests__/issue-picks";
@@ -826,6 +827,11 @@ test("the issue log line names the CI case of a check CI proves", () => {
   expect(eventDescription(checkStateEvent({ ci_case: "timed_out" }))).toEqual([
     `Check k1 reads no (a fail counts; its CI run timed out) at ${checkStateHead} of acme/widgets#70`,
   ]);
+  expect(eventDescription(checkStateEvent({ ci_case: "test_stale", reason: "no_result" }))).toEqual(
+    [
+      `Check k1 reads no (no result counts; a test declares a different revision of this check) at ${checkStateHead} of acme/widgets#70`,
+    ]
+  );
 });
 
 // Every reason and every CI case reads as words, never as the payload's token.
@@ -841,7 +847,12 @@ test("the issue log line reads each reason and each CI case as words", () => {
   ]);
   const reasons = ["fail", "no_result", "pass_and_fail", "read_failed"] as const;
   for (const reason of reasons) {
-    for (const ciCase of ["", ...CHECK_CI_CASES_ENDED, ...CHECK_CI_CASES_NOT_ENDED] as const) {
+    for (const ciCase of [
+      "",
+      ...CHECK_CI_CASES_ENDED,
+      ...CHECK_CI_CASES_NOT_ENDED,
+      ...CHECK_CI_CASES_TEST_REPORT,
+    ] as const) {
       const [line] = eventDescription(checkStateEvent({ ci_case: ciCase, reason }));
       const words = String(line).replace(checkStateHead, "");
       expect(words, `${reason} with ${ciCase}`).not.toContain("_");

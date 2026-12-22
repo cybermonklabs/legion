@@ -144,10 +144,10 @@ var (
 // cievidence's table, which Go reads the ended conclusions from.
 func TestTheCICaseTagIsContractsList(t *testing.T) {
 	field, _ := reflect.TypeFor[CheckStateChangedEventPayload]().FieldByName("CICase")
-	want := "," + strings.Join(append(contractsEndedCases(t), contracts.CheckCICasesNotEnded...), ",")
+	cases := append(contractsEndedCases(t), contracts.CheckCICasesNotEnded...)
+	want := "," + strings.Join(append(cases, contracts.CheckCICasesTestReport...), ",")
 	if got := field.Tag.Get("enum"); got != want {
-		t.Fatalf("CheckStateChangedEventPayload.CICase names the enum %q, want %q: CHECK_CI_CASES_ENDED of %s, then contracts.CheckCICasesNotEnded",
-			got, want, contractsIssuesPath)
+		t.Fatalf("CheckStateChangedEventPayload.CICase enum = %q, want %q", got, want)
 	}
 }
 

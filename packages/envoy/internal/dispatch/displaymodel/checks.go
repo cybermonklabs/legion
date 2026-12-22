@@ -156,15 +156,16 @@ type CheckBlock struct {
 	NegativeControl string      `json:"negative_control"`
 	Serves          []string    `json:"serves,omitempty"`
 	// Branches lists the block's branch names and <owner>/<repo>:<branch> entries as written.
-	Branches []string       `json:"branches,omitempty"`
-	CICheck  string         `json:"ci_check,omitempty"`
-	CIRepo   string         `json:"ci_repo,omitempty"`
-	Subject  string         `json:"subject,omitempty" enum:"code,production,graph"`
-	Program  string         `json:"program,omitempty"`
-	CI       *model.CheckCI `json:"ci,omitempty"`
-	Version  int            `json:"version"`
-	SHA256   string         `json:"sha256"`
-	Results  []CheckResult  `json:"results"`
+	Branches []string           `json:"branches,omitempty"`
+	CICheck  string             `json:"ci_check,omitempty"`
+	CIRepo   string             `json:"ci_repo,omitempty"`
+	Subject  string             `json:"subject,omitempty" enum:"code,production,graph"`
+	Program  string             `json:"program,omitempty"`
+	CI       *model.CheckCI     `json:"ci,omitempty"`
+	Report   *model.CheckReport `json:"report,omitempty"`
+	Version  int                `json:"version"`
+	SHA256   string             `json:"sha256"`
+	Results  []CheckResult      `json:"results"`
 	// ComparedWith is every commit and branch this check's results are compared with, in the
 	// order they are asked about, and ComparedNothing is why there are none where it is empty.
 	// no_pull_request_on_branches means no open or merged pull request is on a branch the

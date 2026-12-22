@@ -490,6 +490,36 @@ test("a result the server does not count names no commit for the page", () => {
   expect(statementState(atNamedCommit([live]))).toBe("met");
 });
 
+test("a test-declared check uses Dispatch's answer, not the tests or recorded results", () => {
+  const report = {
+    run_id: 720,
+    run_attempt: 2,
+    run_kind: "pull_request",
+    tests: [{ test_id: "//widgets:unit", outcome: "pass", revision: 18, freshness: "fresh" }],
+    reason: "",
+  } satisfies NonNullable<CheckBlock["report"]>;
+  const passed = {
+    ...check({ block_id: "c-report", results: [], pass_stands: { answer: "yes", commit: COMMIT } }),
+    report,
+  } satisfies CheckBlock;
+  expect(checkStanding(passed).state).toBe("passed");
+  expect(stateAtCommit(checkStanding(passed), COMMIT)).toBe("passed");
+  expect(stateAtCommit(checkStanding(passed), OTHER_COMMIT)).toBe("older");
+
+  const conflicted = {
+    ...passed,
+    results: [result({ id: "recorded-pass", check_block_id: passed.block_id })],
+    pass_stands: { answer: "unknown", reason: "pass_and_fail" },
+  } satisfies CheckBlock;
+  expect(checkStanding(conflicted)).toEqual({ state: "unmarked" });
+
+  const failed = {
+    ...passed,
+    pass_stands: { answer: "no", reason: "fail" },
+  } satisfies CheckBlock;
+  expect(checkStanding(failed).state).toBe("failed");
+});
+
 /** Why a reading recorded before the current deploy of its program counts for nothing, as the
  *  server says it. */
 const BEFORE_THE_DEPLOY =

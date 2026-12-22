@@ -9850,7 +9850,12 @@ describe("executeDispatchTool", () => {
   // holds none and what to do, as a paragraph of its own before the result line.
   test("dispatch_result prints the role Dispatch stored, no role, and the role notice", async () => {
     const commit = "1".repeat(40);
-    const record = async (answer: { role: string; session: string; notice?: string }) => {
+    const record = async (answer: {
+      role: string;
+      session: string;
+      notice?: string;
+      notCounted?: string;
+    }) => {
       const asked: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         asked.push(`${init?.method ?? "GET"} ${new URL(String(url)).pathname}`);
@@ -9869,6 +9874,7 @@ describe("executeDispatchTool", () => {
             observed: "",
             commit_sha: commit,
             negative_control: "",
+            ...(answer.notCounted === undefined ? {} : { not_counted: answer.notCounted }),
             failed: 0,
             skipped: 0,
             excluded: 0,
@@ -9904,6 +9910,10 @@ describe("executeDispatchTool", () => {
     // The answer names the stored result's id after the recorder (`Result <id>.`).
     expect(await record({ role: "tester", session: "ses-tester" })).toBe(
       `Recorded pass for check k1 of DSP-40 at ${commit}, as tester. Result res-1.${line}`
+    );
+    const notCounted = "CI test //widgets:unit declares this check.";
+    expect(await record({ role: "tester", session: "ses-tester", notCounted })).toBe(
+      `Recorded pass for check k1 of DSP-40 at ${commit}, as tester. Result res-1.\n\nIt counts for nothing: ${notCounted}${line}`
     );
     const daemon =
       "Session ses-none is not among the role holders of DSP-42 that the Legion daemon last published. If the daemon started this session for a claim that is still live, the publication may not have reached Dispatch yet: record the result again in one minute. A session whose claim ended, and a session the daemon did not start, record with no role.";

@@ -375,6 +375,8 @@ function describe(
       // The reason is shown as the characters it is, as the result it withdraws is: the reading
       // list's `check-retraction-reason` (`DISPATCH_READING_SURFACES`).
       return `retracted the result of check ${event.payload.check_block_id} at ${event.payload.commit_sha}: ${event.payload.reason}`;
+    case "test_report.recorded":
+      return `recorded a test report from CI run ${event.payload.run_id} attempt ${event.payload.run_attempt} at ${event.payload.commit}.`;
     case "check.state_changed":
       return `reported that ${checkStateSentence(event.payload)}`;
     case "issue.pull_request_attribution_changed": {

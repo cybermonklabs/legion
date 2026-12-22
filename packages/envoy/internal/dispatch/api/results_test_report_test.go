@@ -1,0 +1,347 @@
+package api
+
+import (
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+type readerReportBinding struct {
+	issue, block, test, outcome string
+	revision                    int
+}
+
+// Seed accepted evidence here so these tests isolate the readers from GitHub run authentication.
+func readerTestReport(t *testing.T, database *store.Store, commit, branch string, run int64, bindings ...readerReportBinding) {
+	t.Helper()
+	readerTestReportKind(t, database, commit, branch, "pull_request", run, bindings...)
+}
+
+func readerTestReportKind(t *testing.T, database *store.Store, commit, branch, kind string, run int64, bindings ...readerReportBinding) {
+	t.Helper()
+	readerTestReportFor(t, database, ciJobProject, ciJobRepository, commit, branch, kind, run, bindings...)
+}
+
+func readerTestReportFor(t *testing.T, database *store.Store, project, repo, commit, branch, kind string, run int64, bindings ...readerReportBinding) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	var id int64
+	if err := tx.QueryRow(ctx, `insert into test_reports
+		(project, repository, repository_id, commit_sha, run_id, run_attempt, run_kind, payload_sha256, branch)
+		values ($6, $1, 42, $2, $3, 1, $5, repeat('a', 64), $4) returning id`,
+		repo, commit, run, branch, kind, project).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range bindings {
+		if _, err := tx.Exec(ctx, `insert into test_report_bindings
+			(report_id, issue_key, block_id, revision, test_id, outcome, branch)
+			values ($1, $2, $3, $4, $5, $6, $7)`, id, b.issue, b.block, b.revision, b.test, b.outcome, branch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `select check_states_owe_pull_request($1, 70)`, repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func wantReportEvent(t *testing.T, rig *checkStatesRig, head, answer, reason, ciCase string) {
+	t.Helper()
+	events := settleOwed(t, rig)
+	wantEvents(t, "test report state", events, stateWant{"k1", head, answer, reason})
+	row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, head, "k1")
+	if !held || row.state != answer || row.reason != reason || row.ciCase != ciCase || events[0].Payload.CICase != ciCase {
+		t.Fatalf("event=%+v, stored=%+v (held %v); want %s/%s/%s", events[0].Payload, row, held, answer, reason, ciCase)
+	}
+}
+
+func TestAReportMovesTheStateAtTheFormerAndCurrentHead(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, headRuleVerification)
+	pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
+	pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH2, rig.issue, formerSecond(10))
+	settleOwed(t, rig)
+	readerTestReport(t, rig.database, eachHeadH2, "legion/work", 99, readerReportBinding{rig.issue, "k1", "//:one", "pass", 2})
+	wantReportEvent(t, rig, eachHeadH2, "no", "no_result", "test_stale")
+	readerTestReport(t, rig.database, eachHeadH2, "legion/work", 100, readerReportBinding{rig.issue, "k1", "//:one", "pass", 1})
+	wantReportEvent(t, rig, eachHeadH2, "yes", "", "test_pass")
+	readerTestReport(t, rig.database, eachHeadH1, "legion/work", 101, readerReportBinding{rig.issue, "k1", "//:one", "fail", 1})
+	wantReportEvent(t, rig, eachHeadH1, "no", "fail", "test_fail")
+	named := checkOf(t, readResultsAt(t, rig.handler, rig.issue, eachHeadH1), "k1")
+	if named.PassStands.Answer != "no" || named.PassStands.Reason != "fail" || named.PassStands.Commit != eachHeadH1 {
+		t.Fatalf("explicit former head read = %+v, want no/fail at %s", named.PassStands, eachHeadH1)
+	}
+	readerTestReport(t, rig.database, eachHeadH2, "legion/work", 102, readerReportBinding{rig.issue, "k1", "//:one", "fail", 1})
+	wantReportEvent(t, rig, eachHeadH2, "unknown", "pass_and_fail", "test_unknown")
+}
+
+func TestAnOldHeadsReportArrivingLateChangesOnlyThatHead(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, headRuleVerification)
+	pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
+	pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH2, rig.issue, formerSecond(10))
+	eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH2)
+	readerTestReport(t, rig.database, eachHeadH2, "legion/work", 100)
+	settleOwed(t, rig)
+	readerTestReport(t, rig.database, eachHeadH1, "legion/work", 101, readerReportBinding{rig.issue, "k1", "//:former", "fail", 1})
+	wantReportEvent(t, rig, eachHeadH1, "no", "fail", "test_fail")
+	current := eachHeadRead(t, rig.handler, rig.issue, "k1", "")
+	eachHeadWants(t, "current declaration still omits k1", eachHeadAt(t, current, eachHeadH2), "yes", "")
+}
+
+func TestAnAgentResultIsKeptButNotCountedWhileDeclared(t *testing.T) {
+	t.Parallel()
+	rig := newHeadRuleRig(t)
+	writeBranchCheckHead(t, rig, 70, wholeIssueRef, eachHeadH1, nil)
+	readerTestReport(t, rig.database, eachHeadH1, wholeIssueRef, 100, readerReportBinding{rig.issue, "k1", "//:declares-k1", "not_run", 1})
+	response := recordResult(t, rig.handler, rig.issue, resultBody("k1", "pass", eachHeadH1, nil))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("agent result status %d: %s", response.Code, response.Body)
+	}
+	written := decodeBody[struct {
+		Result struct {
+			ID         string `json:"id"`
+			NotCounted string `json:"not_counted"`
+		} `json:"result"`
+	}](t, response)
+	if written.Result.ID == "" || !strings.Contains(written.Result.NotCounted, "//:declares-k1") {
+		t.Fatalf("agent result did not name the declaring test: %s", response.Body)
+	}
+	check := checkOf(t, readResults(t, rig.handler, rig.issue), "k1")
+	if !slices.ContainsFunc(check.Results, func(r displaymodel.CheckResult) bool {
+		return r.ID == written.Result.ID && strings.Contains(r.NotCounted, "//:declares-k1")
+	}) || check.PassStands.Answer != "no" {
+		t.Fatalf("agent pass is not visible but non-counting: %+v, results %+v", check.PassStands, check.Results)
+	}
+}
+
+func TestARemovedDeclarationReturnsTheCheckToAgentEvidence(t *testing.T) {
+	t.Parallel()
+	rig := newHeadRuleRig(t)
+	pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
+	readerTestReport(t, rig.database, eachHeadH1, "legion/work", 100, readerReportBinding{rig.issue, "k1", "//:removed", "pass", 1})
+	pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH2, rig.issue, formerSecond(10))
+	id := eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH2)
+	before := eachHeadRead(t, rig.handler, rig.issue, "k1", "")
+	eachHeadWants(t, "missing report does not drop the declaration", eachHeadAt(t, before, eachHeadH2), "no", "no_result")
+	readerTestReport(t, rig.database, eachHeadH2, "legion/work", 101)
+	after := eachHeadAt(t, eachHeadRead(t, rig.handler, rig.issue, "k1", ""), eachHeadH2)
+	eachHeadWants(t, "new report removes the declaration", after, "yes", "")
+	if !slices.Equal(after.Results, []string{id}) {
+		t.Fatalf("check uses results %v, want stored agent result %s", after.Results, id)
+	}
+}
+
+func TestACrossIssueBindingOnlyDecidesItsOwnIssue(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, headRuleVerification)
+	other := rig.fileIssue(t, "A different issue sharing k1")
+	otherBranch := "legion/" + other + "-part"
+	rig.upload(t, other, ciCheckBlock("k1", `branches="`+otherBranch+`"`))
+	first := headRuleRig{handler: rig.handler, database: rig.database, issue: rig.issue}
+	second := headRuleRig{handler: rig.handler, database: rig.database, issue: other}
+	writeBranchCheckHead(t, first, 70, wholeIssueRef, eachHeadH1, nil)
+	writeBranchCheckHead(t, second, 71, "legion/elsewhere", eachHeadH1, nil)
+	readerTestReport(t, rig.database, eachHeadH1, otherBranch, 100, readerReportBinding{other, "k1", "//:other", "pass", 1})
+	firstRead := eachHeadRead(t, rig.handler, rig.issue, "k1", "")
+	eachHeadWants(t, "the other issue's binding cannot pass ACME-1", eachHeadAt(t, firstRead, eachHeadH1), "no", "no_result")
+	outside := checkOf(t, readResults(t, rig.handler, other), "k1")
+	if outside.PassStands.Answer != "no" || outside.ComparedNothing != "no_pull_request_on_branches" {
+		t.Fatalf("binding counted out of branch scope: %+v", outside)
+	}
+	writeBranchCheckHead(t, second, 72, otherBranch, eachHeadH1, nil)
+	inScope := eachHeadRead(t, rig.handler, other, "k1", "")
+	eachHeadWants(t, "the binding passes the issue and branch it names", eachHeadAt(t, inScope, eachHeadH1), "yes", "")
+}
+
+func TestTheResultsReadNamesTheDecidingRunAndTests(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, headRuleVerification)
+	rig.upload(t, rig.issue, strings.ReplaceAll(headRuleVerification, "The server builds at the head.", "The released server builds at the head."))
+	initial := checkOf(t, readResults(t, rig.handler, rig.issue), "k1")
+	if initial.Version <= 1 {
+		t.Fatalf("fixture did not move check revision: %d", initial.Version)
+	}
+	pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
+	settleOwed(t, rig)
+	readerTestReport(t, rig.database, eachHeadH1, "legion/work", 101,
+		readerReportBinding{rig.issue, "k1", "//:fresh-pass", "pass", initial.Version},
+		readerReportBinding{rig.issue, "k1", "//:stale-fail", "fail", initial.Version - 1})
+	wantReportEvent(t, rig, eachHeadH1, "no", "fail", "test_fail")
+	type reportedTest struct {
+		TestID    string `json:"test_id"`
+		Outcome   string `json:"outcome"`
+		Revision  int    `json:"revision"`
+		Freshness string `json:"freshness"`
+	}
+	type readCheck struct {
+		Block      string `json:"block_id"`
+		PassStands struct {
+			Answer string `json:"answer"`
+		} `json:"pass_stands"`
+		Report *struct {
+			RunID      int64          `json:"run_id"`
+			RunAttempt int            `json:"run_attempt"`
+			RunKind    string         `json:"run_kind"`
+			Tests      []reportedTest `json:"tests"`
+			History    []struct {
+				RunID int64          `json:"run_id"`
+				Tests []reportedTest `json:"tests"`
+			} `json:"history"`
+		} `json:"report"`
+	}
+	v1 := "/api/v1/issues/" + rig.issue + "/results"
+	readAt := func(path string) readCheck {
+		response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s status %d: %s", path, response.Code, response.Body)
+		}
+		read := decodeBody[struct {
+			Checks []readCheck `json:"checks"`
+			Items  []readCheck `json:"items"`
+		}](t, response)
+		if strings.HasPrefix(path, "/api/v2/") {
+			read.Checks = read.Items
+		}
+		if len(read.Checks) != 1 || read.Checks[0].Block != "k1" || read.Checks[0].Report == nil {
+			t.Fatalf("%s has no deciding report for k1: %s", path, response.Body)
+		}
+		return read.Checks[0]
+	}
+	for _, path := range []string{v1, "/api/v2/issues/" + rig.issue + "/checks"} {
+		report := readAt(path).Report
+		if report.RunID != 101 || report.RunAttempt != 1 || report.RunKind != "pull_request" || len(report.Tests) != 2 {
+			t.Fatalf("%s has wrong deciding report: %+v", path, report)
+		}
+		for _, test := range report.Tests {
+			switch test.TestID {
+			case "//:fresh-pass":
+				if test.Outcome == "pass" && test.Revision == initial.Version && test.Freshness == "fresh" {
+					continue
+				}
+			case "//:stale-fail":
+				if test.Outcome == "fail" && test.Revision == initial.Version-1 && test.Freshness == "stale" {
+					continue
+				}
+			}
+			t.Errorf("%s has wrong test outcome, revision or freshness: %+v", path, test)
+		}
+		if report.Tests[0].TestID == report.Tests[1].TestID {
+			t.Errorf("%s repeated a test: %+v", path, report.Tests)
+		}
+	}
+
+	mergedAt := formerSecond(20)
+	head := delivery.PullRequestHead{
+		Repo: ciJobRepository, Number: 70, HeadRef: "legion/work", HeadSHA: eachHeadH1, BaseRef: "main",
+		IssueKey: &rig.issue, AttributionSource: "title", AttributionComplete: true, State: "merged",
+		MergeCommitSHA: eachHeadMerged, MergedAt: &mergedAt, EventAt: &mergedAt, FromEvent: true,
+	}
+	if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, head); err != nil {
+		t.Fatal(err)
+	}
+	var staging string
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		insert into merge_bot_stagings (repo, id, group_id, base_sha, members, sha, commits)
+		values ($1, gen_random_uuid(), gen_random_uuid(), $2,
+			jsonb_build_array(jsonb_build_object('number', 70, 'head', $3::text)), $4, '[]')
+		returning id::text`, ciJobRepository, eachHeadH2, eachHeadH1, eachHeadMerged).Scan(&staging); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into merge_bot_staging_pushes (repo, staging, n, ref, reason, sent_at, run)
+		values ($1, $2::uuid, 1, 'automation/merge-bot/group', 'start', now(), 102)`, ciJobRepository, staging); err != nil {
+		t.Fatal(err)
+	}
+	readerTestReportKind(t, rig.database, eachHeadMerged, "legion/work", "group", 102,
+		readerReportBinding{rig.issue, "k1", "//:stale-fail", "fail", initial.Version - 1})
+	if staged := readAt(v1); staged.Report.RunID != 102 || staged.Report.RunKind != "group" {
+		t.Fatalf("report = %+v, want the staging report before main reports", staged.Report)
+	}
+	readerTestReportKind(t, rig.database, eachHeadMerged, "legion/work", "main", 99,
+		readerReportBinding{rig.issue, "k1", "//:fresh-pass", "pass", initial.Version})
+	merged := readAt(v1)
+	if merged.PassStands.Answer != "yes" || merged.Report.RunID != 99 || merged.Report.RunKind != "main" {
+		t.Fatalf("merged state = %+v, report %+v, want the main pass without a stale veto", merged.PassStands, merged.Report)
+	}
+	wantHistory := []reportedTest{{TestID: "//:stale-fail", Outcome: "fail", Revision: initial.Version - 1, Freshness: "stale"}}
+	if history := merged.Report.History; len(history) != 1 || history[0].RunID != 102 || !slices.Equal(history[0].Tests, wantHistory) {
+		t.Fatalf("merged report history = %+v, want the stale failure from run 102", history)
+	}
+}
+
+func TestALiveCheckIsNotProvedByAReportOfItsMergeCommit(t *testing.T) {
+	t.Parallel()
+	for _, subject := range []string{"production", "graph"} {
+		t.Run(subject, func(t *testing.T) {
+			rig := newAfterMergeRig(t)
+			issue := rig.issue(t, "A program that has not deployed",
+				ciCheckBlock("k1", `when="after_merge" subject="`+subject+`" program="renderer"`))
+			writeKnownMergeOnBase(t, rig.database, "acme/widgets", 70, headCommit, issue, "main", afterMergeM)
+			rig.github.carry("main", afterMergeC0, afterMergeM, afterMergeC1)
+			rig.github.hold(afterMergeM, afterMergeC1)
+			readerTestReportFor(t, rig.database, "ACME", "acme/widgets", afterMergeM, "legion/work", "main", 100,
+				readerReportBinding{issue, "k1", "//:code", "pass", 1})
+			response := recordResult(t, rig.handler, issue, resultBody("k1", "pass", afterMergeM, map[string]any{"role": "tester"}))
+			if response.Code != http.StatusCreated {
+				t.Fatalf("record a live agent result: %d %s", response.Code, response.Body)
+			}
+			recorded := decodeBody[checkResultRecorded](t, response).Result
+			if recorded.ID == "" || recorded.NotCounted != "" {
+				t.Fatalf("write reported the live result as suppressed: %+v", recorded)
+			}
+			check := checkOf(t, readResults(t, rig.handler, issue), "k1")
+			if check.PassStands.Reason != "no_deploy" || check.PassStands.Answer != "unknown" || check.Report != nil {
+				t.Fatalf("live check with no deploy = %+v, report %+v", check.PassStands, check.Report)
+			}
+			if !slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
+				return result.ID == recorded.ID && result.NotCounted == ""
+			}) {
+				t.Fatalf("live agent result omitted or suppressed by test declaration: %+v", check.Results)
+			}
+		})
+	}
+}
+
+func TestAHistoricalAgentResultNamesItsOwnDeclaringTests(t *testing.T) {
+	t.Parallel()
+	rig := newHeadRuleRig(t)
+	pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
+	old := eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH1)
+	readerTestReport(t, rig.database, eachHeadH1, "legion/work", 100, readerReportBinding{rig.issue, "k1", "//:former", "pass", 1})
+	pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH2, rig.issue, formerSecond(10))
+	readerTestReport(t, rig.database, eachHeadH2, "legion/work", 101, readerReportBinding{rig.issue, "k1", "//:current", "pass", 1})
+	check := checkOf(t, readResults(t, rig.handler, rig.issue), "k1")
+	if !slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
+		return result.ID == old && strings.Contains(result.NotCounted, "//:former") && !strings.Contains(result.NotCounted, "//:current")
+	}) {
+		t.Fatalf("former result %s must name its own declaring tests, got %+v", old, check.Results)
+	}
+}
+
+func TestAPrivateIssueUsesOnlyItsProjectsTestReports(t *testing.T) {
+	t.Parallel()
+	rig := newHeadRuleRig(t)
+	pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
+	readerTestReport(t, rig.database, eachHeadH1, "legion/work", 100, readerReportBinding{rig.issue, "k1", "//:own", "pass", 1})
+	readerTestReportFor(t, rig.database, "OTHER", ciJobRepository, eachHeadH1, "legion/work", "pull_request", 101,
+		readerReportBinding{rig.issue, "k1", "//:foreign", "fail", 1})
+	readerTestReportFor(t, rig.database, "OTHER", ciJobRepository, eachHeadH1, "legion/work", "pull_request", 102)
+	seedExec(t, rig.database, "now-private issue project", `update projects set owner = 'alice', visibility = 'private' where key = 'ACME'`)
+	check := checkOf(t, readResults(t, rig.handler, rig.issue), "k1")
+	if check.PassStands.Answer != "yes" || check.Report == nil || check.Report.RunID != 100 || len(check.Report.History) != 0 {
+		t.Fatalf("private issue uses a foreign declaration, veto, or history row: %+v, report %+v", check.PassStands, check.Report)
+	}
+}

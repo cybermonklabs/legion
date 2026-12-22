@@ -750,6 +750,14 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	if err != nil {
 		return computed, err
 	}
+	var reports testReportRead
+	if len(subjects) != 0 && slices.ContainsFunc(checks, mayUseTestReports) {
+		reportHeads, project, err := testReportHeadsForIssue(ctx, c.pool, issue, heads)
+		if err != nil {
+			return computed, err
+		}
+		reports = testReportRead{candidates: reportHeads, heads: heads, doc: doc, project: project}
+	}
 	placement := checkStatesPlacement{ownRepo: c.ownRepository(ctx, issue)}
 	for _, head := range heads {
 		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA})
@@ -817,6 +825,20 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			check := placed[scoped.BlockID]
 			read, proved := reads[index].cis[check.BlockID]
 			head.checks = append(head.checks, check.BlockID)
+			evidence, err := reports.decide(ctx, c.pool, check, reportTarget{
+				repo: subject.repo, commit: subject.head, exactFormer: !subject.current,
+			})
+			if err != nil {
+				return computed, err
+			}
+			if len(evidence.declared) != 0 {
+				state, ciCase := evidence.state(model.CheckBasis{})
+				head.states = append(head.states, checkStateAt{
+					check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
+					roles: nonNilStrings(state.Roles), results: []string{}, ciCase: ciCase,
+				})
+				continue
+			}
 			head.states = append(head.states, stateAtSubject(check, subject, read, proved, derived[check.BlockID][subject.head]))
 		}
 		computed.heads = append(computed.heads, head)

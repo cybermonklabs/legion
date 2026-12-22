@@ -3239,6 +3239,10 @@ export const dispatchToolSpecs = [
       "Production and graph checks count only results recorded for the current deploy of the " +
       "program they read. The output names that deploy and says why an excluded result counts " +
       "for nothing. The check's words must be unchanged and the result unretracted. " +
+      "For a check declared by tests, the output names the deciding CI run and attempt, " +
+      "each test's outcome and check revision, and whether that revision is fresh or stale. " +
+      "It prints Dispatch's reason if no report counts. Read `A pass stands:` for the check's " +
+      "answer; the individual outcomes do not decide it in the client. " +
       "A before_merge check with an open pull request prints `- <id> (before_merge). Compared " +
       "with the heads of <n> open pull requests. A pass stands: <answer>.`, where the answer is " +
       "`yes, from <roles>`; `no, as <k> of <h> heads read yes`; `not known, as <k> of <h> heads " +

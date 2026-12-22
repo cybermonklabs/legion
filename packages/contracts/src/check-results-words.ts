@@ -13,6 +13,24 @@ import type {
 // of a check CI proves, the one its CI run derived, by which `dispatch results`, the Verification
 // tab and the issue page each decide whether that run derived a result.
 
+type TestReport = NonNullable<CheckBlock["report"]>;
+
+const REPORT_RUN_KIND_WORDS: Readonly<Record<string, string>> = {
+  group: "merge group",
+  main: "main",
+  pull_request: "pull request",
+};
+
+export function testReportRunWords(report: TestReport): string | undefined {
+  if (report.run_id === 0) return undefined;
+  const kind = REPORT_RUN_KIND_WORDS[report.run_kind] ?? report.run_kind;
+  return `CI run ${report.run_id} attempt ${report.run_attempt} (${kind})`;
+}
+
+export function testReportTestWords(test: TestReport["tests"][number]): string {
+  return `${test.test_id}: ${test.outcome === "not_run" ? "not run" : test.outcome} (revision ${test.revision}, ${test.freshness})`;
+}
+
 /** What the id of a result Dispatch derives from a check's CI run begins with, before that check
  *  run's own id (`ciResultIDPrefix` in packages/envoy/internal/dispatch/api/results_ci.go). The
  *  id of a result a role recorded against the check never begins with it. */

@@ -153,14 +153,15 @@ type statesGitHub struct {
 	t   *testing.T
 	url string
 
-	mu        sync.Mutex
-	logged    []statesGitHubRequest
-	minted    int
-	reconcile map[string]time.Time
-	runs      map[string][]statesRun
-	pulls     map[statesPullKey]statesPull
-	window    *rankWindowGitHub
-	land      *statesLandGitHub
+	mu             sync.Mutex
+	logged         []statesGitHubRequest
+	minted         int
+	reconcile      map[string]time.Time
+	runs           map[string][]statesRun
+	pulls          map[statesPullKey]statesPull
+	reportIdentity map[string]map[string]any
+	window         *rankWindowGitHub
+	land           *statesLandGitHub
 }
 
 // startStatesGitHub starts the stand-in.
@@ -259,6 +260,8 @@ func (g *statesGitHub) makerLocked(token, path string) string {
 	case statesCIResultsListing.MatchString(path):
 		g.reconcile[token] = time.Now()
 		return statesMakerReconcile
+	case g.reportIdentity[path] != nil:
+		return statesMakerReportIdentity
 	case statesCIEvidence.MatchString(path):
 		return statesMakerSettlement
 	}
@@ -361,7 +364,7 @@ func (g *statesGitHub) summary(from time.Time) string {
 		return "no request"
 	}
 	var parts []string
-	for _, maker := range []string{statesMakerApp, statesMakerIntake, statesMakerReconcile, statesMakerDaemon, statesMakerSettlement, statesMakerNobody} {
+	for _, maker := range []string{statesMakerApp, statesMakerIntake, statesMakerReconcile, statesMakerDaemon, statesMakerReportIdentity, statesMakerSettlement, statesMakerNobody} {
 		if counts[maker] > 0 {
 			parts = append(parts, fmt.Sprintf("%s %d", maker, counts[maker]))
 		}
@@ -372,6 +375,14 @@ func (g *statesGitHub) summary(from time.Time) string {
 // answer is the stand-in's answer to a request of maker.
 func (g *statesGitHub) answer(maker, method, path string, body []byte) (int, any) {
 	switch maker {
+	case statesMakerReportIdentity:
+		if method == http.MethodGet {
+			g.mu.Lock()
+			answer := g.reportIdentity[path]
+			g.mu.Unlock()
+			return http.StatusOK, answer
+		}
+		return http.StatusMethodNotAllowed, map[string]any{"message": "Method not allowed"}
 	case statesMakerSettlement:
 		return http.StatusInternalServerError, map[string]any{"message": "the check states proof's stand-in answers every read attributable to state settlement 500"}
 	case statesMakerApp:
@@ -566,7 +577,11 @@ func (r *statesProof) checkStandInPullLifecycle() {
 // statesRepository is a repository as GitHub's REST answers it.
 func statesRepository(full string) map[string]any {
 	owner, name, _ := strings.Cut(full, "/")
-	return map[string]any{"full_name": full, "name": name, "owner": map[string]any{"login": owner}, "default_branch": "main"}
+	repo := map[string]any{"full_name": full, "name": name, "owner": map[string]any{"login": owner}, "default_branch": "main"}
+	if full == liveRepo {
+		repo["id"] = statesReportRepoID
+	}
+	return repo
 }
 
 // statesPullObject is pull as GitHub's REST answers a read of it: open on main at its head, from a

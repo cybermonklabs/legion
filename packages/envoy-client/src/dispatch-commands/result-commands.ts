@@ -140,8 +140,9 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
     recorded.role_notice === undefined || recorded.role_notice === ""
       ? ""
       : `\n\n${printableLine(recorded.role_notice)}`;
+  const notCounted = shown.not_counted ? `\n\nIt counts for nothing: ${shown.not_counted}` : "";
   const result: DispatchToolResult = {
-    text: `Recorded ${shown.verdict} for check ${shown.check_block_id} of ${shown.check_issue_key} at ${shown.commit_sha}, ${recorder} Result ${shown.id}.${notice}\n\nResult line:\n${printableLine(recorded.line)}\n\n${bodyNote(issue)}`,
+    text: `Recorded ${shown.verdict} for check ${shown.check_block_id} of ${shown.check_issue_key} at ${shown.commit_sha}, ${recorder} Result ${shown.id}.${notice}${notCounted}\n\nResult line:\n${printableLine(recorded.line)}\n\n${bodyNote(issue)}`,
     details: {
       issue,
       result: stored.id,

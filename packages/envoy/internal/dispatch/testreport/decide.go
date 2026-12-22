@@ -1,0 +1,282 @@
+package testreport
+
+import (
+	"context"
+	"fmt"
+)
+
+// Basis pins the commits and runs that can authorize a check. Its project and branch scope also limit vetoes.
+type Basis struct {
+	repository, commit, kind, project string
+	runID                             int64
+	attempt                           int
+	declarationOnly                   bool
+	branchApplies                     func(string) bool
+}
+
+func PullRequestHead(repository, head string) Basis {
+	return Basis{repository: repository, commit: head, kind: "pull_request"}
+}
+
+func Staging(repository, commit string, runID int64, attempt int) Basis {
+	return Basis{repository: repository, commit: commit, kind: "group", runID: runID, attempt: attempt}
+}
+
+func MainAt(repository, commit string) Basis {
+	return Basis{repository: repository, commit: commit, kind: "main"}
+}
+
+// StagingDeclarations selects the newest recorded attempt of one staging run for its inventory.
+// A caller needs the exact attempt, via Staging, to use the run as evidence in Decide.
+func StagingDeclarations(repository, commit string, runID int64) Basis {
+	return Basis{repository: repository, commit: commit, kind: "group", runID: runID, declarationOnly: true}
+}
+
+// WithBranchScope restricts accepted bindings to the check's current scope. The caller resolves
+// scope because it depends on the issue's entire set of checks, not just the check being read.
+func (basis Basis) WithBranchScope(applies func(branch string) bool) Basis {
+	basis.branchApplies = applies
+	return basis
+}
+
+// WithProject restricts the reports, including empty inventories, to one project.
+// An empty project leaves the basis unrestricted.
+func (basis Basis) WithProject(project string) Basis {
+	basis.project = project
+	return basis
+}
+
+func (basis Basis) matches(o Observation) bool {
+	return !basis.declarationOnly && o.RunKind == basis.kind &&
+		(basis.kind != "group" || (o.RunID == basis.runID && o.RunAttempt == basis.attempt))
+}
+
+type Test struct {
+	TestID    string `json:"test_id"`
+	Outcome   string `json:"outcome"`
+	Revision  int    `json:"revision"`
+	Freshness string `json:"freshness"`
+}
+
+type Answer struct {
+	State        string
+	RunID        int64
+	RunAttempt   int
+	RunKind      string
+	Tests        []Test
+	Reason       string
+	Observations []Observation
+}
+
+// Observation preserves reported outcomes, including stale or out-of-scope failures and both
+// payloads of a conflicted attempt. State describes its tests, not its authority to decide.
+type Observation struct {
+	ReportID        int64
+	RunID           int64
+	RunAttempt      int
+	RunKind         string
+	Branch          string
+	State           string
+	Tests           []Test
+	AttemptConflict bool
+	Applicable      bool
+}
+
+// The attempt probe ranges over the report headers, so a payload that omits the check or falls
+// outside its current scope can still contradict a payload that binds it.
+const observationsAt = `
+select r.id, r.run_id, r.run_attempt, r.run_kind, r.branch, r.project, lower(r.repository),
+       exists (select 1 from test_reports other
+               where other.project = r.project and lower(other.repository) = lower(r.repository)
+                 and other.run_id = r.run_id and other.run_attempt = r.run_attempt
+                 and other.payload_sha256 <> r.payload_sha256),
+       b.test_id, b.outcome, b.revision, b.branch
+from test_reports r
+left join test_report_bindings b on b.report_id = r.id and b.issue_key = $3 and b.block_id = $4
+where lower(r.repository) = lower($1) and r.commit_sha = $2
+  and ($5 = '' or r.project = $5)
+order by r.run_id desc, r.run_attempt desc, r.id desc, b.test_id, b.revision, b.outcome, b.branch`
+
+type attemptKey struct {
+	project, repository string
+	runID               int64
+	attempt             int
+}
+
+type observedReport struct {
+	Observation
+	key    attemptKey
+	scoped []Test
+}
+
+func readObservations(ctx context.Context, q Querier, issueKey, checkID string, revision int, basis Basis) ([]observedReport, error) {
+	rows, err := q.Query(ctx, observationsAt, basis.repository, basis.commit, issueKey, checkID, basis.project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var reports []observedReport
+	var current *observedReport
+	for rows.Next() {
+		var header Observation
+		var project, repository string
+		var testID, outcome, branch *string
+		var taggedRevision *int
+		if err := rows.Scan(&header.ReportID, &header.RunID, &header.RunAttempt, &header.RunKind, &header.Branch, &project, &repository,
+			&header.AttemptConflict, &testID, &outcome, &taggedRevision, &branch); err != nil {
+			return nil, err
+		}
+		if current == nil || current.ReportID != header.ReportID {
+			reports = append(reports, observedReport{Observation: header, key: attemptKey{project, repository, header.RunID, header.RunAttempt}})
+			current = &reports[len(reports)-1]
+		}
+		if testID == nil {
+			continue
+		}
+		test := Test{TestID: *testID, Outcome: *outcome, Revision: *taggedRevision, Freshness: "fresh"}
+		if test.Revision != revision {
+			test.Freshness = "stale"
+		}
+		current.Tests = appendTest(current.Tests, test)
+		if basis.branchApplies != nil && basis.branchApplies(*branch) {
+			current.scoped = appendTest(current.scoped, test)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if basis.branchApplies == nil {
+		for i := range reports {
+			reports[i].scoped = reports[i].Tests
+		}
+	}
+	return reports, nil
+}
+
+func appendTest(tests []Test, test Test) []Test {
+	if len(tests) == 0 || tests[len(tests)-1] != test {
+		return append(tests, test)
+	}
+	return tests
+}
+
+// Decide answers from one report at a time. The inventory belongs to the exact checkout, so
+// another report can expose a missing declaration, but only a single complete report can pass.
+func Decide(ctx context.Context, q Querier, issueKey, checkID string, revision int, basis Basis) (Answer, error) {
+	reports, err := readObservations(ctx, q, issueKey, checkID, revision, basis)
+	if err != nil {
+		return Answer{}, fmt.Errorf("read test reports at %s: %w", basis.commit, err)
+	}
+
+	expected := map[string]struct{}{}
+	conflictsWithCheck := map[attemptKey]struct{}{}
+	for _, r := range reports {
+		if basis.matches(r.Observation) {
+			for _, test := range r.scoped {
+				if test.Freshness == "fresh" {
+					expected[test.TestID] = struct{}{}
+				}
+			}
+		}
+		if r.AttemptConflict && len(r.Tests) != 0 {
+			conflictsWithCheck[r.key] = struct{}{}
+		}
+	}
+
+	var answer Answer
+	var failedAtRevision bool
+	for i := range reports {
+		r := &reports[i]
+		r.State, _ = testState(r.Tests, 0)
+		r.Applicable = len(r.scoped) != 0
+		if _, conflict := conflictsWithCheck[r.key]; len(r.Tests) != 0 || conflict {
+			answer.Observations = append(answer.Observations, r.Observation)
+		}
+		if !r.Applicable {
+			continue
+		}
+		state, freshFailure := testState(r.scoped, len(expected))
+		failedAtRevision = failedAtRevision || freshFailure
+		if !basis.matches(r.Observation) {
+			continue
+		}
+		reason := stateReason(state)
+		if r.AttemptConflict {
+			state, reason = "unknown", "different reports were received for the same run attempt"
+		}
+		if stateOrder(state) > stateOrder(answer.State) {
+			answer.State, answer.Reason = state, reason
+			answer.RunID, answer.RunAttempt, answer.RunKind = r.RunID, r.RunAttempt, r.RunKind
+			answer.Tests = r.scoped
+		}
+	}
+	if answer.State == "" {
+		answer.State, answer.Reason = "none", "no report in this basis declares the check"
+	}
+	if answer.State == "pass" && failedAtRevision {
+		answer.State, answer.Reason = "unknown", "an applicable report at the same commit failed the current check revision"
+	}
+	return answer, nil
+}
+
+func testState(tests []Test, expected int) (state string, freshFailure bool) {
+	var failure, stale, notRun bool
+	var previous string
+	var declared int
+	for _, test := range tests {
+		if declared == 0 || test.TestID != previous {
+			declared++
+			previous = test.TestID
+		}
+		switch test.Outcome {
+		case "fail":
+			failure = true
+			freshFailure = freshFailure || test.Freshness == "fresh"
+		case "not_run":
+			notRun = true
+		}
+		stale = stale || test.Freshness == "stale"
+	}
+	switch {
+	case declared == 0:
+		return "none", false
+	case failure:
+		return "fail", freshFailure
+	case stale:
+		return "stale", false
+	case notRun || declared < expected:
+		return "not_run", false
+	default:
+		return "pass", false
+	}
+}
+
+func stateOrder(state string) int {
+	switch state {
+	case "pass":
+		return 5
+	case "unknown":
+		return 4
+	case "fail":
+		return 3
+	case "stale":
+		return 2
+	case "not_run":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func stateReason(state string) string {
+	switch state {
+	case "fail":
+		return "at least one declaring test failed"
+	case "stale":
+		return "at least one test names a different check revision"
+	case "not_run":
+		return "at least one declaring test is missing or did not run"
+	default:
+		return ""
+	}
+}

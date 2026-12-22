@@ -629,15 +629,14 @@ func IsIssueEvent(typ string) bool {
 // the issue events (issueEventTypes), a document's reviews, versions and digests, an ask's open,
 // close, hand-back and edit, a comment on an ask, an issue's claim and release, and a change of
 // what Dispatch computes for an issue's checks: a check's state at a head, a result's record and
-// retraction, a pull request reaching the issue or leaving it, and a deploy. An event of any other
-// type is no fact.
+// retraction, an accepted test report, a pull request reaching or leaving the issue, and a deploy.
 var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"artifact.approved", "artifact.changes_requested", "artifact.version", "artifact.digest",
 	"ask.opened", "ask.answered", "ask.resolved", "ask.handed_back", "ask.edited",
 	"comment.created", "comment.answered",
 	"issue.claimed", "issue.released",
 	"check.state_changed",
-	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
+	"result.recorded", "result.retracted", "test_report.recorded", "issue.pull_request_attribution_changed", "deploy.recorded",
 })
 
 // decodeDispatchEvent decodes a checked Dispatch event of the daemon's project by its type, adding
@@ -992,6 +991,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			changed.Verdict = result.Verdict
 		}
 		return changed, nil
+	case "test_report.recorded":
+		return DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq}, nil
 	case "issue.pull_request_attribution_changed":
 		// A pull request reached the issue or left it, which can change the commits Dispatch
 		// compares each check's results with. Dispatch appends the event on each issue the move

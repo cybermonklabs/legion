@@ -74,7 +74,7 @@ describe("check.state_changed as Go writes it", () => {
     ).toBe(false);
   });
 
-  test("the schema reads each CI case of the two lists, and refuses any other", () => {
+  test("the schema reads job cases and refuses an unrecognized case", () => {
     const checkForm = fixture.check_form as Record<string, unknown>;
     for (const ciCase of ["", "success", "failure", "job_recorded", "not_completed", "absent"]) {
       expect(
@@ -87,6 +87,24 @@ describe("check.state_changed as Go writes it", () => {
         ci_case: "a_case_no_dispatch_writes",
       }).success
     ).toBe(false);
+  });
+
+  test("the schema reads exactly the five test report cases", () => {
+    for (const ciCase of [
+      "test_pass",
+      "test_fail",
+      "test_unknown",
+      "test_not_run",
+      "test_stale",
+      "test_skipped",
+    ]) {
+      expect(
+        CheckStateChangedEventPayloadSchema.safeParse({
+          ...(fixture.check_form as Record<string, unknown>),
+          ci_case: ciCase,
+        }).success
+      ).toBe(ciCase !== "test_skipped");
+    }
   });
 
   test("the schema reads a head of 40 or 64 lowercase hex digits, and refuses any other", () => {

@@ -1,0 +1,43 @@
+-- These tables are new and empty when indexed. Rolling back the binary leaves the evidence intact.
+create table test_reports (
+    id bigint generated always as identity primary key,
+    project text not null,
+    repository text not null,
+    repository_id bigint not null,
+    commit_sha text not null,
+    run_id bigint not null,
+    run_attempt integer not null,
+    run_kind text not null check (run_kind in ('pull_request', 'group', 'main')),
+    branch text not null default '',
+    payload_sha256 text not null,
+    receipt jsonb not null default '{}'::jsonb,
+    received_at timestamptz not null default now()
+);
+
+create unique index test_reports_payload on test_reports
+    (project, lower(repository), run_id, run_attempt, payload_sha256);
+create index test_reports_commit on test_reports (lower(repository), commit_sha);
+
+create table test_report_bindings (
+    report_id bigint not null references test_reports(id),
+    issue_key text not null,
+    block_id text not null,
+    revision integer not null,
+    test_id text not null,
+    outcome text not null check (outcome in ('pass', 'fail', 'not_run')),
+    branch text not null default '',
+    primary key (report_id, issue_key, block_id, test_id, revision, branch)
+);
+
+create index test_report_bindings_check on test_report_bindings (issue_key, block_id);
+
+create function test_report_is_immutable() returns trigger language plpgsql as $$
+begin
+    raise exception 'CI test reports and bindings are immutable: append a new report';
+end
+$$;
+
+create trigger test_reports_immutable before update or delete on test_reports
+    for each row execute function test_report_is_immutable();
+create trigger test_report_bindings_immutable before update or delete on test_report_bindings
+    for each row execute function test_report_is_immutable();

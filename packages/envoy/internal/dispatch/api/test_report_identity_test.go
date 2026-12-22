@@ -1,0 +1,384 @@
+package api
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
+)
+
+const (
+	testReportRoute   = "/api/v2/projects/ACME/test-reports"
+	testReportHead    = "1111111111111111111111111111111111111111"
+	testReportMerge   = "2222222222222222222222222222222222222222"
+	testReportStaging = "automation/merge-bot/019404f0-0000-7000-8000-000000000001/1"
+)
+
+type testReportRunFixture struct {
+	Commit     string
+	RunID      int64
+	RunAttempt int
+	RunKind    string
+	Branch     string
+
+	manual, unreadable, expired          bool
+	noEventArtifact                      bool
+	checkout                             string
+	attemptRepository, headRepository    int64
+	attemptRun, jobRun                   int64
+	attemptNumber, jobAttempt            int
+	workflow, tokenWorkflow, checkRunURL string
+}
+
+type testReportRig struct {
+	*brokerTokenRig
+	db     *store.Store
+	caller *brokerCaller
+	github *testReportGitHub
+	tokens uint64
+}
+
+func newTestReportRig(t *testing.T) *testReportRig {
+	t.Helper()
+	github := newTestReportGitHub(t)
+	rig := newBrokerTokenRigOn(t, testServerOptions{
+		app: &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)}, githubAPIBase: github.url,
+	})
+	if response := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "ACME", "name": "ACME"}); response.Code != http.StatusCreated {
+		t.Fatalf("create ACME: %d %s", response.Code, response.Body.String())
+	}
+	if response := rig.asPerson(t, http.MethodPut, "/api/v1/projects/ACME/default-repository", map[string]any{"repo": "acme/widgets"}); response.Code != http.StatusOK {
+		t.Fatalf("set default repository: %d %s", response.Code, response.Body.String())
+	}
+	return &testReportRig{brokerTokenRig: rig, db: rig.database, caller: newBrokerCaller(t), github: github}
+}
+
+func (rig *testReportRig) seedStaging(t *testing.T, run testReportRunFixture, numbers ...int) {
+	t.Helper()
+	members := make([]map[string]any, len(numbers))
+	for i, number := range numbers {
+		members[i] = map[string]any{"number": number, "head": run.Commit}
+	}
+	const id = "019404f0-0000-7000-8000-000000000001"
+	seedExec(t, rig.db, "staging", `insert into merge_bot_stagings (repo,id,group_id,base_sha,members,sha,commits)
+		values ('acme/widgets',$1,$1,$2,$3,$4,'[]')`, id, testReportMerge, members, run.Commit)
+	seedExec(t, rig.db, "staging run", `insert into merge_bot_staging_pushes (repo,staging,n,ref,reason,sent_at,run)
+		values ('acme/widgets',$1,1,$2,'first',now(),$3)`, id, run.Branch, run.RunID)
+}
+
+func (rig *testReportRig) post(t *testing.T, run testReportRunFixture, tests []testReportTest) *httptest.ResponseRecorder {
+	t.Helper()
+	if tests == nil {
+		tests = []testReportTest{}
+	}
+	return rig.postInput(t, run, testReportInput{Repository: "acme/widgets", Commit: run.Commit, RunID: run.RunID,
+		RunAttempt: run.RunAttempt, RunKind: run.RunKind, Tests: tests})
+}
+
+func TestATestReportIsTakenOnlyFromItsVerifiedRun(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		edit   func(*testReportRunFixture, *testReportInput)
+		status int
+		code   string
+	}{
+		{"verified pull request head", func(_ *testReportRunFixture, input *testReportInput) { input.Repository = "ACME/Widgets" }, 201, ""},
+		{"same repository name with another repository id", func(run *testReportRunFixture, _ *testReportInput) { run.attemptRepository = 45 }, 403, "REPOSITORY_NOT_THE_PROJECTS"},
+		{"fork head", func(run *testReportRunFixture, _ *testReportInput) { run.headRepository = 46 }, 403, "REPOSITORY_NOT_THE_PROJECTS"},
+		{"pull request merge commit", func(_ *testReportRunFixture, input *testReportInput) { input.Commit = testReportMerge }, 403, "COMMIT_NOT_THE_RUNS"},
+		{"request names another attempt", func(_ *testReportRunFixture, input *testReportInput) { input.RunAttempt++ }, 403, "CHECK_RUN_NOT_THE_RUNS"},
+		{"GitHub returns another run", func(run *testReportRunFixture, _ *testReportInput) { run.attemptRun = 79 }, 403, "CHECK_RUN_NOT_THE_RUNS"},
+		{"GitHub returns another attempt", func(run *testReportRunFixture, _ *testReportInput) { run.attemptNumber = 4 }, 403, "CHECK_RUN_NOT_THE_RUNS"},
+		{"job of another run", func(run *testReportRunFixture, _ *testReportInput) { run.jobRun = 79 }, 403, "CHECK_RUN_NOT_THE_RUNS"},
+		{"job of another attempt", func(run *testReportRunFixture, _ *testReportInput) { run.jobAttempt = 4 }, 403, "CHECK_RUN_NOT_THE_RUNS"},
+		{"job does not name the check run", func(run *testReportRunFixture, _ *testReportInput) {
+			run.checkRunURL = "https://api.github.test/repos/acme/widgets/check-runs/98"
+		}, 409, "CHECK_NOT_THIS_JOBS"},
+		{"token uses another workflow", func(run *testReportRunFixture, _ *testReportInput) { run.tokenWorkflow = ".github/workflows/lint.yaml" }, 409, "CHECK_NOT_THIS_JOBS"},
+		{"run uses another workflow", func(run *testReportRunFixture, _ *testReportInput) { run.workflow = ".github/workflows/lint.yaml" }, 409, "CHECK_NOT_THIS_JOBS"},
+		{"ordinary agent credential", nil, 403, "RESULTS_SCOPE_REQUIRED"},
+		{"missing credential", nil, 401, ""},
+		{"expired results credential", func(run *testReportRunFixture, _ *testReportInput) { run.expired = true }, 401, ""},
+		{"push is not a group", func(run *testReportRunFixture, input *testReportInput) {
+			run.RunKind, run.Branch, input.RunKind = "group", "some-push", "group"
+		}, 403, "CHECK_RUN_NOT_THE_RUNS"},
+		{"staging prefix without a staging record", func(run *testReportRunFixture, input *testReportInput) {
+			run.RunKind, run.Branch, input.RunKind = "group", testReportStaging, "group"
+		}, 403, "CHECK_RUN_NOT_THE_RUNS"},
+		{"main push", func(run *testReportRunFixture, input *testReportInput) {
+			run.RunKind, run.Branch, input.RunKind = "main", "main", "main"
+		}, 201, ""},
+		{"manual main lacks its event artifact", func(run *testReportRunFixture, input *testReportInput) {
+			run.RunKind, run.Branch, input.RunKind = "main", "main", "main"
+			run.manual, run.noEventArtifact = true, true
+		}, 503, "CHECK_RUN_UNREADABLE"},
+		{"manual main without a checkout override", func(run *testReportRunFixture, input *testReportInput) {
+			run.RunKind, run.Branch, input.RunKind = "main", "main", "main"
+			run.manual = true
+		}, 201, ""},
+		{"manual main checkout", func(run *testReportRunFixture, input *testReportInput) {
+			run.RunKind, run.Branch, input.RunKind = "main", "main", "main"
+			run.manual, run.checkout, input.Commit = true, testReportMerge, testReportMerge
+		}, 201, ""},
+		{"manual main rejects the run commit in place of its checkout", func(run *testReportRunFixture, input *testReportInput) {
+			run.RunKind, run.Branch, input.RunKind = "main", "main", "main"
+			run.manual, run.checkout = true, testReportMerge
+		}, 403, "COMMIT_NOT_THE_RUNS"},
+		{"GitHub unreadable", func(run *testReportRunFixture, _ *testReportInput) { run.unreadable = true }, 503, "CHECK_RUN_UNREADABLE"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newTestReportRig(t)
+			run := testReportRunFixture{Commit: testReportHead, RunID: 78, RunAttempt: 3, RunKind: "pull_request", Branch: "topic"}
+			input := testReportInput{Repository: "acme/widgets", Commit: run.Commit, RunID: run.RunID,
+				RunAttempt: run.RunAttempt, RunKind: run.RunKind, Tests: []testReportTest{}}
+			var response *httptest.ResponseRecorder
+			switch row.name {
+			case "ordinary agent credential":
+				named := liveNamedToken(rig.caller.jkt)
+				named.Projects = []string{"ACME"}
+				rig.broker.Says("ordinary-agent", named)
+				response = rig.serve(rig.caller.presenting(t, http.MethodPost, testReportRoute, "ordinary-agent", input))
+			case "missing credential":
+				response = rig.serve(brokerRequest(t, http.MethodPost, testReportRoute, input, "", ""))
+			default:
+				row.edit(&run, &input)
+				response = rig.postInput(t, run, input)
+			}
+			if response.Code != row.status || (row.code != "" && gateRefusalOf(response).Code != row.code) {
+				t.Fatalf("POST = %d %s, want %d %s", response.Code, response.Body.String(), row.status, row.code)
+			}
+			var count int
+			if err := rig.db.Pool.QueryRow(t.Context(), `select count(*) from test_reports`).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if row.status != http.StatusCreated {
+				if count != 0 {
+					t.Fatalf("a refused report stored %d rows", count)
+				}
+				return
+			}
+			var repository, commit string
+			var repositoryID int64
+			if err := rig.db.Pool.QueryRow(t.Context(), `select repository, repository_id, commit_sha from test_reports`).Scan(&repository, &repositoryID, &commit); err != nil {
+				t.Fatal(err)
+			}
+			if count != 1 || repository != "acme/widgets" || repositoryID != 44 || commit != input.Commit {
+				t.Fatalf("stored %d rows, last identity %s/%d at %s; want one acme/widgets/44 at %s", count, repository, repositoryID, commit, input.Commit)
+			}
+		})
+	}
+}
+
+func TestATestReportRefusesUndeclaredMembersAndNormalizesTestIDs(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	run := testReportRunFixture{Commit: testReportHead, RunID: 78, RunAttempt: 3, RunKind: "pull_request", Branch: "topic"}
+	for _, row := range []struct{ extra, tests string }{
+		{`,"job":"spoof"`, `[]`},
+		{"", `[{"test_id":"//pkg:test","outcome":"pass","checks":[],"job":"spoof"}]`},
+		{"", `[{"test_id":"//pkg:test","outcome":"pass","checks":[{"issue":"ACME-1","block":"k1","revision":1,"job":"spoof"}]}]`},
+		{"", `[{"test_id":"//pkg:test","outcome":"success","checks":[]}]`},
+		{"", `[{"test_id":"//pkg:test","outcome":"pass","checks":[{"issue":"ACME-1","block":"k1","revision":0}]}]`},
+		{"", `[{"test_id":"//pkg:test","outcome":"pass","checks":[]},{"test_id":"@@//pkg:test","outcome":"fail","checks":[]}]`},
+		{"", `[{"test_id":"//pkg:test","outcome":"pass","checks":[{"issue":"ACME-1","block":"k1","revision":1},{"issue":"ACME-1","block":"k1","revision":1}]}]`},
+	} {
+		body := fmt.Sprintf(`{"repository":"acme/widgets","commit":%q,"run_id":78,"run_attempt":3,"run_kind":"pull_request","tests":%s%s}`, run.Commit, row.tests, row.extra)
+		response := rig.postInput(t, run, json.RawMessage(body))
+		if response.Code != 400 || gateRefusalOf(response).Code != "RESULT_INPUT" {
+			t.Errorf("POST %s = %d %s, want 400 RESULT_INPUT", body, response.Code, response.Body.String())
+		}
+	}
+	response := rig.post(t, run, []testReportTest{{TestID: "@@//pkg:test", Outcome: "pass", Checks: []testReportCheck{{Issue: "ACME-999", Block: "missing", Revision: 1}}}})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("POST = %d %s", response.Code, response.Body.String())
+	}
+	receipt := decodeBody[testReportReceipt](t, response)
+	if len(receipt.Refused) != 1 || receipt.Refused[0].TestID != "//pkg:test" {
+		t.Fatalf("refused bindings = %+v, want one naming //pkg:test", receipt.Refused)
+	}
+}
+
+func TestAGroupTestReportRequiresTheExactStagingBinding(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	run := testReportRunFixture{Commit: testReportHead, RunID: 78, RunAttempt: 3, RunKind: "group", Branch: testReportStaging}
+	rig.seedStaging(t, run, 56, 57)
+	for _, wrong := range []testReportRunFixture{
+		{Commit: testReportMerge, RunID: 78, RunAttempt: 3, RunKind: "group", Branch: testReportStaging},
+		{Commit: testReportHead, RunID: 79, RunAttempt: 3, RunKind: "group", Branch: testReportStaging},
+		{Commit: testReportHead, RunID: 78, RunAttempt: 3, RunKind: "group", Branch: testReportStaging + "-other"},
+	} {
+		response := rig.post(t, wrong, nil)
+		if response.Code != http.StatusForbidden || gateRefusalOf(response).Code != "CHECK_RUN_NOT_THE_RUNS" {
+			t.Errorf("POST %+v = %d %s, want 403 CHECK_RUN_NOT_THE_RUNS", wrong, response.Code, response.Body.String())
+		}
+	}
+	if response := rig.post(t, run, nil); response.Code != http.StatusCreated {
+		t.Fatalf("POST with the exact staging binding = %d %s, want 201", response.Code, response.Body.String())
+	}
+	var count int
+	if err := rig.db.Pool.QueryRow(t.Context(), `select count(*) from test_reports`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("stored %d reports, want the one with the exact binding", count)
+	}
+}
+
+type testReportGitHub struct {
+	url string
+	run atomic.Pointer[testReportRunFixture]
+}
+
+func (run testReportRunFixture) event() (event, ref, sha string) {
+	switch {
+	case run.RunKind == "pull_request":
+		return "pull_request", "refs/pull/56/merge", testReportMerge
+	case run.manual:
+		return "workflow_dispatch", "refs/heads/" + run.Branch, run.Commit
+	default:
+		return "push", "refs/heads/" + run.Branch, run.Commit
+	}
+}
+
+func (rig *testReportRig) postInput(t *testing.T, run testReportRunFixture, input any) *httptest.ResponseRecorder {
+	t.Helper()
+	rig.github.run.Store(&run)
+	rig.tokens++
+	token := fmt.Sprintf("test-report-%d", rig.tokens)
+	rig.broker.Says(token, run.token(rig.caller.jkt, "ACME"))
+	return rig.serve(rig.caller.presenting(t, http.MethodPost, testReportRoute, token, input))
+}
+
+func (run testReportRunFixture) token(jkt, project string) ciphertoken.Introspection {
+	const workflow = ".github/workflows/ci.yaml"
+	refWorkflow := run.tokenWorkflow
+	if refWorkflow == "" {
+		refWorkflow = workflow
+	}
+	answer := resultsOnlyToken(jkt, project)
+	answer.CI.Repository = "acme/widgets"
+	answer.Session = "ci-results:acme/widgets/" + refWorkflow
+	answer.CI.WorkflowRef = "acme/widgets/" + refWorkflow + "@refs/heads/main"
+	answer.CI.EventName, answer.CI.Ref, answer.CI.SHA = run.event()
+	answer.CI.JobWorkflowSHA = testReportHead
+	answer.CI.RunID = strconv.FormatInt(run.RunID, 10)
+	answer.CI.RunAttempt = strconv.Itoa(run.RunAttempt)
+	if run.expired {
+		answer.ExpiresAt = 1
+	}
+	return answer
+}
+
+func newTestReportGitHub(t *testing.T) *testReportGitHub {
+	t.Helper()
+	g := &testReportGitHub{}
+	g.url = githubtest.Server(t, githubtest.Spec{Handle: g.mux(t).ServeHTTP})
+	return g
+}
+
+func (g *testReportGitHub) mux(t *testing.T) *http.ServeMux {
+	t.Helper()
+	const repo = "/repos/acme/widgets"
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+repo+"/installation", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","checks":"read","actions":"read"}}`)
+	})
+	mux.HandleFunc("POST /app/installations/77/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{"token":"ghs_fake_77","expires_at":"2099-01-01T00:00:00Z"}`)
+	})
+	mux.HandleFunc("GET "+repo, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"id":44,"full_name":"acme/widgets","default_branch":"main","owner":{"id":11}}`)
+	})
+	mux.HandleFunc("GET "+repo+"/actions/runs/{id}/attempts/{attempt}", func(w http.ResponseWriter, r *http.Request) {
+		run := g.run.Load()
+		if run == nil || r.PathValue("id") != strconv.FormatInt(run.RunID, 10) || r.PathValue("attempt") != strconv.Itoa(run.RunAttempt) {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if run.unreadable {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		event, _, _ := run.event()
+		workflow := run.workflow
+		if workflow == "" {
+			workflow = ".github/workflows/ci.yaml"
+		}
+		fmt.Fprintf(w, `{"id":%d,"run_attempt":%d,"event":%q,"path":%q,"head_branch":%q,"head_sha":%q,"repository":{"id":%d},"head_repository":{"id":%d}}`,
+			testReportFixtureValue(run.attemptRun, run.RunID), testReportFixtureValue(run.attemptNumber, run.RunAttempt), event, workflow, run.Branch, run.Commit,
+			testReportFixtureValue(run.attemptRepository, 44), testReportFixtureValue(run.headRepository, 44))
+	})
+	mux.HandleFunc("GET "+repo+"/check-runs/97", func(w http.ResponseWriter, r *http.Request) {
+		run := g.run.Load()
+		fmt.Fprintf(w, `{"id":97,"name":"report","head_sha":%q,"status":"in_progress"}`, run.Commit)
+	})
+	mux.HandleFunc("GET "+repo+"/actions/jobs/97", func(w http.ResponseWriter, r *http.Request) {
+		run := g.run.Load()
+		checkRunURL := run.checkRunURL
+		if checkRunURL == "" {
+			checkRunURL = "https://api.github.test" + repo + "/check-runs/97"
+		}
+		fmt.Fprintf(w, `{"id":97,"run_id":%d,"run_attempt":%d,"name":"report","head_sha":%q,"check_run_url":%q}`,
+			testReportFixtureValue(run.jobRun, run.RunID), testReportFixtureValue(run.jobAttempt, run.RunAttempt), run.Commit, checkRunURL)
+	})
+	mux.HandleFunc("GET "+repo+"/actions/runs/{id}/artifacts", func(w http.ResponseWriter, r *http.Request) {
+		run := g.run.Load()
+		if r.PathValue("id") != strconv.FormatInt(run.RunID, 10) || r.URL.Query().Get("name") != "event-fields" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if run.noEventArtifact {
+			fmt.Fprintln(w, `{"total_count":0,"artifacts":[]}`)
+			return
+		}
+		zipped := testReportEventArtifact(t, run)
+		fmt.Fprintf(w, `{"total_count":1,"artifacts":[{"id":91,"name":"event-fields","size_in_bytes":%d,"digest":"sha256:%x","workflow_run":{"id":%d}}]}`,
+			len(zipped), sha256.Sum256(zipped), run.RunID)
+	})
+	mux.HandleFunc("GET "+repo+"/actions/artifacts/91/zip", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/storage/91", http.StatusFound)
+	})
+	mux.HandleFunc("GET /storage/91", func(w http.ResponseWriter, r *http.Request) {
+		w.Write(testReportEventArtifact(t, g.run.Load()))
+	})
+	return mux
+}
+
+func testReportEventArtifact(t *testing.T, run *testReportRunFixture) []byte {
+	t.Helper()
+	event, ref, sha := run.event()
+	var buffer bytes.Buffer
+	writer := zip.NewWriter(&buffer)
+	entry, err := writer.Create("event-fields.json")
+	if err == nil {
+		_, err = fmt.Fprintf(entry, `{"event_name":%q,"ref":%q,"sha":%q,"inputs":{"commit":%q}}`, event, ref, sha, run.checkout)
+	}
+	if err != nil {
+		t.Error(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Error(err)
+	}
+	return buffer.Bytes()
+}
+
+func testReportFixtureValue[T ~int | ~int64](value, fallback T) T {
+	if value == 0 {
+		return fallback
+	}
+	return value
+}

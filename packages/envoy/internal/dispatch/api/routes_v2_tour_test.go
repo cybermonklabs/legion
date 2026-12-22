@@ -77,6 +77,8 @@ type tourStep struct {
 	// NoCredential is the 401 code the route answers a request with no credential, where it is
 	// not the identity layer's NO_IDENTITY; empty where it is.
 	NoCredential apicode.Code
+	// UndeclaredMember is the refusal of a body with an extra member, if the route does not ignore it.
+	UndeclaredMember apicode.Code
 	// ReplayMoves are the members a route whose Replay answers the resource afresh answers as they
 	// stand at the repeat rather than as its first answer gave them, which the replays subtest
 	// leaves out of its comparison: each a path of member names from the top, joined by dots, `*`
@@ -321,7 +323,12 @@ func TestV2RouteTour(t *testing.T) {
 					body = map[string]any{}
 				}
 				request.Body = withUndeclaredMember(t, body)
-				if response := tour.send(t, route, request, ""); response.Code != step.Status {
+				response := tour.send(t, route, request, "")
+				if want := step.UndeclaredMember; !want.IsZero() {
+					if code, _ := refusalOf(t, response); response.Code != want.Status() || code != want.Name() {
+						t.Fatalf("with an undeclared member: answered %d %s, want %d %s", response.Code, response.Body.String(), want.Status(), want.Name())
+					}
+				} else if response.Code != step.Status {
 					t.Fatalf("with a member the route does not declare: answered %d %s, want %d as without it",
 						response.Code, response.Body.String(), step.Status)
 				}

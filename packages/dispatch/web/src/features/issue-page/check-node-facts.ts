@@ -1,4 +1,8 @@
-import { derivedResult } from "@legion/contracts/check-results-words";
+import {
+  derivedResult,
+  testReportRunWords,
+  testReportTestWords,
+} from "@legion/contracts/check-results-words";
 
 import type { CheckBlock, CheckResult } from "../../api/types";
 import { resultRoleWords } from "./check-facts";
@@ -62,6 +66,16 @@ export function checkFacts(check: CheckBlock): NodeFact[] {
     facts.push({ draw: "text", name: "ci_check", value: check.ci.run });
     if (derivedResult(check.ci, check.results ?? []) === undefined) {
       facts.push({ draw: "text", name: "ci_unproved", value: check.ci.detail });
+    }
+  }
+  if (check.report !== undefined) {
+    const run = testReportRunWords(check.report);
+    if (run !== undefined) facts.push({ draw: "text", name: "test_report_run", value: run });
+    for (const test of check.report.tests) {
+      facts.push({ draw: "text", name: "test_report_tests", value: testReportTestWords(test) });
+    }
+    if (check.report.reason !== "") {
+      facts.push({ draw: "text", name: "test_report_reason", value: check.report.reason });
     }
   }
   facts.push({ draw: "text", name: "negative_control", value: check.negative_control });

@@ -146,6 +146,7 @@ var unchangingTypes = map[string]string{
 	"block.invalid":                             "the document's own version carries the change",
 	"result.recorded":                           "a result is not an issue, comment, message or ask",
 	"result.retracted":                          "a result is not an issue, comment, message or ask",
+	"test_report.recorded":                      "a test report changes no searchable text",
 	"check.state_changed":                       "a check's state is not an issue, comment, message or ask",
 	"deploy.recorded":                           "a deploy is not an issue, comment, message or ask",
 	"deploy.written":                            "a deploy is not an issue, comment, message or ask",

@@ -15,6 +15,7 @@ import {
   subjectPlace,
   subjectStateWords,
 } from "@legion/contracts";
+import { testReportRunWords, testReportTestWords } from "@legion/contracts/check-results-words";
 import { actorText } from "../actor-text";
 import { ESCAPED, hex } from "../runner-log";
 import { leftOutAt, orLeftOut } from "./as-of";
@@ -465,6 +466,15 @@ function ciCheckLines(
   ];
 }
 
+function reportLines(report: CheckBlock["report"]): string[] {
+  if (report === undefined) return [];
+  const run = testReportRunWords(report);
+  const lines = run === undefined ? [] : [`  ${run}`];
+  for (const test of report.tests) lines.push(`    ${testReportTestWords(test)}`);
+  if (report.reason !== "") lines.push(`  ${report.reason}`);
+  return lines;
+}
+
 function checkHeading(check: CheckBlock): string {
   const branches = (check.branches ?? []).join(" ");
   return `- ${check.block_id} (${check.when}${branches === "" ? "" : `, branches ${branches}`})`;
@@ -529,9 +539,12 @@ function checkLines(
           `  Program ${deploy.program} runs ${deploy.commit} since ${deploy.deployed_at}; a pass of this check must come from this deploy.`,
         ]),
     ...subjectLines(check),
+    ...reportLines(check.report),
     `  The check's words: ${check.text}`,
     ...(results.length === 0
-      ? ["  No result is recorded for this check."]
+      ? check.report === undefined
+        ? ["  No result is recorded for this check."]
+        : []
       : results.flatMap((result) => resultLines(check, result, brief, asOf))),
   ];
 }

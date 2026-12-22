@@ -914,6 +914,58 @@ test("a check the server gives no ci reads as an ordinary check", async () => {
   expect(screen.queryByTestId("verification-check-ci-unproved")).toBeNull();
 });
 
+test("a test report names its run, attempt and tests without inferring a pass", async () => {
+  const entry = check("c-report", [result({ not_counted: "CI declares this check" })], {
+    pass_stands: { answer: "no" },
+    version: 18,
+  });
+  const { getIssueResults, view } = renderTab(verification, [
+    {
+      ...entry,
+      report: {
+        run_id: 720,
+        run_attempt: 2,
+        run_kind: "pull_request",
+        tests: [
+          { test_id: "//widgets:unit", outcome: "fail", revision: 17, freshness: "stale" },
+          { test_id: "//widgets:smoke", outcome: "pass", revision: 18, freshness: "fresh" },
+        ],
+        reason: "",
+      },
+    } satisfies CheckBlock,
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  const card = await screen.findByTestId("verification-check");
+  expect(card.getAttribute("data-pass-stands")).toBe("no");
+  expect(card.textContent).toContain("CI run 720 attempt 2 (pull request)");
+  expect(card.textContent).toContain("//widgets:unit: fail (revision 17, stale)");
+  expect(card.textContent).toContain("//widgets:smoke: pass (revision 18, fresh)");
+  expect(card.textContent).toContain("CI declares this check");
+});
+
+test("a test report that cannot decide a check shows the server's reason", async () => {
+  const reason = "No accepted report tested this commit.";
+  const entry = check("c-unproved-report", [], { pass_stands: { answer: "no" } });
+  const { getIssueResults, view } = renderTab(verification, [
+    {
+      ...entry,
+      report: { run_id: 0, run_attempt: 0, run_kind: "", tests: [], reason },
+    } satisfies CheckBlock,
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  const card = await screen.findByTestId("verification-check");
+  expect(card.textContent).toContain(reason);
+  expect(card.textContent).not.toContain("CI run 0");
+});
+
 test("an issue with no Verification document shows the command that makes one", () => {
   const { getIssueResults, view } = renderTab(undefined, []);
   restore = () => {

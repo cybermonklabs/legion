@@ -1025,8 +1025,6 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		if !route.ApproveOnly || len(route.ApproveStates) > 0 {
 			codes = append(codes, apicode.ApproveOnlyToken)
 		}
-		// The limited-token gate answers a results token on every route that states neither
-		// ResultsScope (which no /api/v2 row states) nor CallerIntrospection (refuseLimitedToken).
 		if !route.ResultsScope {
 			codes = append(codes, apicode.ResultsOnlyToken)
 		}

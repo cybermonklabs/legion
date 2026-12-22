@@ -150,7 +150,7 @@ function checkState(check: CheckStateReads, standing: readonly CheckResult[]): C
  *  check of the code; `subject` is optional there, as here. `pass_stands` is declared required by
  *  the API types and is missing from what the deployed server sends, so it is optional here and
  *  the page reads a payload without it rather than throwing over the whole issue page. */
-export type CheckStateReads = Pick<CheckBlock, "results" | "when"> & {
+export type CheckStateReads = Pick<CheckBlock, "report" | "results" | "when"> & {
   readonly pass_stands?: CheckBlock["pass_stands"];
   readonly subject?: CheckBlock["subject"];
 };
@@ -167,6 +167,8 @@ export interface CheckStanding {
    *  which `checkStanding` reads as any check's: the newest result that stands. Absent where
    *  none stands. */
   readonly stands?: CheckResult;
+  /** The commit Dispatch names for a test-declared check's answer. */
+  readonly reportCommit?: string;
 }
 
 /**
@@ -223,6 +225,9 @@ export interface CheckStanding {
  * reads Could not read, whatever results it holds. Every other check is read as the rest of this
  * says.
  *
+ * **A test-declared check takes its state from `pass_stands`.** Each test's outcome is evidence,
+ * not the server's answer, and a recorded result does not decide a test-declared check.
+ *
  * **Otherwise, the latest evidence at the basis decides.** A check with no result that counts
  * for something reads No result, and one whose payload carries no `pass_stands` reads Could not
  * read, as `checkState` reads them. Else, where a result stands for something at the basis, the
@@ -237,6 +242,16 @@ export interface CheckStanding {
  */
 export function checkStanding(check: CheckStateReads): CheckStanding {
   if (check.pass_stands?.reason === "not_yet_due") return { state: "not-yet-due" };
+  if (check.report !== undefined) {
+    const answer = check.pass_stands;
+    if (answer === undefined) return { state: "unreadable" };
+    if (answer.answer === "unknown") return { state: "unmarked" };
+    if (answer.answer === "no" && answer.reason !== "fail") return { state: "no-result" };
+    return {
+      state: answer.answer === "yes" ? "passed" : "failed",
+      ...(answer.commit === undefined ? {} : { reportCommit: answer.commit }),
+    };
+  }
   if (readsTheLiveDeploy(check) && check.pass_stands?.reason !== "no_result") {
     return liveStanding(check);
   }
@@ -380,7 +395,9 @@ export function namedCommit(checks: readonly CheckStateReads[]): string | undefi
 export function stateAtCommit(standing: CheckStanding, commit: string | undefined): CheckState {
   if (commit === undefined) return standing.state;
   if (standing.state !== "passed" && standing.state !== "failed") return standing.state;
-  return standing.stands?.commit_sha === commit ? standing.state : "older";
+  return (standing.reportCommit ?? standing.stands?.commit_sha) === commit
+    ? standing.state
+    : "older";
 }
 
 /**

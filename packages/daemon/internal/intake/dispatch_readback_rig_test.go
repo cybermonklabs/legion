@@ -681,6 +681,26 @@ func checkStatePair(t *testing.T) capturedPair {
 	return pair
 }
 
+func testReportPair(t *testing.T) capturedPair {
+	t.Helper()
+	const subject = "notifications.dispatch.issue.ACME-1.test_report.recorded"
+	event := dispatchEventJSON(t, "test_report.recorded", map[string]any{
+		"kind": "system", "id": "dispatch-test-reports",
+	}, map[string]any{
+		"report_id": 4, "repository": "acme/widgets", "commit": "1111111111111111111111111111111111111111",
+		"run_id": 720, "run_attempt": 2, "run_kind": "main",
+	})
+	event = editedJSON(t, event, func(fields map[string]any) {
+		fields["issue_key"] = "ACME-1"
+	})
+	pair := pairOf(t, event, nil)
+	pair.envelope = editedJSON(t, envelopeJSON(t, pair.eventID(), "dispatch", string(event)), func(fields map[string]any) {
+		fields["topic"] = subject
+	})
+	pair.subject = subject
+	return pair
+}
+
 // pairOf is event, as Dispatch's feed answers it, and envelope, with the event's issue key, id and
 // sequence.
 func pairOf(t *testing.T, event, envelope []byte) capturedPair {

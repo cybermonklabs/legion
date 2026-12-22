@@ -1,0 +1,393 @@
+package api
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/testreport"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+)
+
+const testReportRecorded = "test_report.recorded"
+
+type testReportRecordedPayload struct {
+	ReportID   int64  `json:"report_id"`
+	Repository string `json:"repository"`
+	Commit     string `json:"commit"`
+	RunID      int64  `json:"run_id"`
+	RunAttempt int    `json:"run_attempt"`
+	RunKind    string `json:"run_kind"`
+}
+
+type testReportSubject struct {
+	issue string
+	head  delivery.AttributedHead
+}
+
+type testReportCheckSet struct {
+	blocks  map[string]displaymodel.CheckBlock
+	scope   checkapply.Doc
+	project string
+}
+
+type testReportSnapshot struct {
+	declarations map[string][]string
+	answers      map[string]testreport.Answer
+}
+
+func (s *server) storeTestReport(ctx context.Context, project string, identity testReportIdentity, input testReportInput) (testReportReceipt, error) {
+	for _, test := range input.Tests {
+		slices.SortFunc(test.Checks, func(a, b testReportCheck) int {
+			return cmp.Or(cmp.Compare(a.Issue, b.Issue), cmp.Compare(a.Block, b.Block), cmp.Compare(a.Revision, b.Revision))
+		})
+	}
+	slices.SortFunc(input.Tests, func(a, b testReportTest) int { return cmp.Compare(a.TestID, b.TestID) })
+	payload, err := json.Marshal(input)
+	if err != nil {
+		return testReportReceipt{}, err
+	}
+	report := testreport.Report{
+		Project: project, Repository: identity.Repository, RepositoryID: identity.RepositoryID,
+		Commit: identity.Commit, RunID: identity.RunID, RunAttempt: identity.RunAttempt, RunKind: identity.RunKind,
+		Branch: identity.Branch, PayloadSHA256: fmt.Sprintf("%x", sha256.Sum256(payload)),
+	}
+	answer := testReportReceipt{Refused: []testReportRefusal{}}
+	err = pgx.BeginFunc(ctx, s.deps.Store.Pool, func(tx pgx.Tx) error {
+		// Two reports for one repository can affect the same head even when they test different commits.
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('test-report:' || lower($1), 0))`, report.Repository); err != nil {
+			return err
+		}
+		replayedID, previous, err := testreport.ReplayReceipt(ctx, tx, report)
+		if err != nil {
+			return err
+		}
+		if replayedID != 0 {
+			if err := json.Unmarshal(previous, &answer); err != nil {
+				return fmt.Errorf("read receipt of test report %d: %w", replayedID, err)
+			}
+			answer.ReportID = replayedID
+			return nil
+		}
+		numbers, subjects, merged, err := testReportConsumers(ctx, tx, identity)
+		if err != nil {
+			return err
+		}
+		owners := make(map[string]struct{})
+		for _, test := range input.Tests {
+			for _, binding := range test.Checks {
+				owners[binding.Issue] = struct{}{}
+			}
+		}
+		for _, subject := range subjects {
+			owners[subject.issue] = struct{}{}
+		}
+		for _, issue := range merged {
+			owners[issue] = struct{}{}
+		}
+		locks := make([]store.Owner, 0, len(owners))
+		for issue := range owners {
+			locks = append(locks, store.IssueOwner(issue))
+		}
+		if err := store.LockOwners(ctx, tx, locks...); err != nil {
+			return err
+		}
+		checks := make(map[string]testReportCheckSet, len(owners))
+		for issue := range owners {
+			set, err := testReportChecks(ctx, tx, issue, project)
+			if err != nil {
+				return err
+			}
+			checks[issue] = set
+		}
+		bindings, err := s.testReportBindings(ctx, tx, identity, input.Tests, checks, &answer)
+		if err != nil {
+			return err
+		}
+		before, err := readTestReportEvidence(ctx, tx, subjects, checks)
+		if err != nil {
+			return err
+		}
+		report.Receipt, err = json.Marshal(answer)
+		if err != nil {
+			return err
+		}
+		id, inserted, err := testreport.Insert(ctx, tx, report, bindings)
+		if err != nil {
+			return err
+		}
+		answer.ReportID = id
+		if !inserted {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `select check_states_owe_pull_request($1, target.number)
+			from unnest($2::integer[]) as target(number)`, report.Repository, numbers); err != nil {
+			return err
+		}
+		after, err := readTestReportEvidence(ctx, tx, subjects, checks)
+		if err != nil {
+			return err
+		}
+		payload := testReportRecordedPayload{id, report.Repository, report.Commit, report.RunID, report.RunAttempt, report.RunKind}
+		actor := model.Actor{Kind: "system", ID: "test-report"}
+		emitted := make(map[[2]string]bool)
+		for i, subject := range subjects {
+			key := [2]string{subject.issue, subject.head.HeadSHA}
+			if emitted[key] || reflect.DeepEqual(before[i], after[i]) {
+				continue
+			}
+			payload.Commit = subject.head.HeadSHA
+			if _, err := s.appendEvent(ctx, tx, issueOwner(subject.issue).event(testReportRecorded, actor, payload)); err != nil {
+				return err
+			}
+			emitted[key] = true
+		}
+		payload.Commit = report.Commit
+		for _, issue := range merged {
+			if _, err := s.appendEvent(ctx, tx, issueOwner(issue).event(testReportRecorded, actor, payload)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return answer, err
+}
+
+func testReportConsumers(ctx context.Context, q queryer, identity testReportIdentity) ([]int, []testReportSubject, []string, error) {
+	rows, err := q.Query(ctx, `
+		select distinct h.number, h.head_sha, coalesce(h.head_ref, ''), coalesce(holder.issue, ''),
+			pull_request_head_in_repo(h.repo, h.number)
+		from pull_request_heads h
+		left join lateral check_states_head_holders(check_states_repo_spellings($1), h.number, true) as holder(issue) on true
+		where lower(h.repo) = any(check_states_repo_spellings($1)) and h.state = 'open'
+		and (h.head_sha = $2 or h.number = any($3::integer[]) or exists (
+			select 1 from pull_request_former_heads f
+			where lower(f.repo) = lower(h.repo) and f.number = h.number and f.head_sha = $2))
+		order by 1, 2, 3, 4`, identity.Repository, identity.Commit, identity.Members)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer rows.Close()
+	numbers := slices.Clone(identity.Members)
+	var subjects []testReportSubject
+	for rows.Next() {
+		var row testReportSubject
+		if err := rows.Scan(&row.head.Number, &row.head.HeadSHA, &row.head.HeadRef, &row.issue, &row.head.InRepo); err != nil {
+			return nil, nil, nil, err
+		}
+		row.head.Repo, row.head.Open = identity.Repository, true
+		numbers = append(numbers, row.head.Number)
+		if row.issue != "" {
+			subjects = append(subjects, row)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+	var merged []string
+	if identity.RunKind == "main" {
+		rows, err := q.Query(ctx, `select distinct holder.issue from pull_request_heads h
+			cross join lateral check_states_head_holders(check_states_repo_spellings($1), h.number, true) as holder(issue)
+			where lower(h.repo) = any(check_states_repo_spellings($1)) and h.state = 'merged' and h.merge_commit_sha = $2
+			order by holder.issue`, identity.Repository, identity.Commit)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		merged, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	slices.Sort(numbers)
+	return slices.Compact(numbers), subjects, merged, nil
+}
+
+func testReportChecks(ctx context.Context, q queryer, issue, project string) (testReportCheckSet, error) {
+	var issueProject string
+	var private bool
+	if err := q.QueryRow(ctx, `select p.key, p.visibility = 'private' from issues i join projects p on p.key = i.project_key
+		where i.key = $1 and (p.key = $2 or p.visibility <> 'private')`, issue, project).Scan(&issueProject, &private); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return testReportCheckSet{}, nil
+		}
+		return testReportCheckSet{}, err
+	}
+	artifact, held, err := verificationOf(ctx, q, issue)
+	if err != nil || !held {
+		return testReportCheckSet{}, err
+	}
+	// Read the document version and its block index through the same transaction, not the live room.
+	var stored versions.Stored
+	var settled bool
+	if err := q.QueryRow(ctx, `select coalesce(`+versions.TextOf("v")+`, ''), coalesce(`+versions.SchemaVersionOf("v")+`, 0),
+		exists (select 1 from document_indexed_versions d where d.artifact_id = v.artifact_id and d.version = v.number)
+		from artifact_versions v where v.artifact_id = $1 order by v.number desc limit 1`, artifact.ID).
+		Scan(&stored.Text, &stored.SchemaVersion, &settled); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return testReportCheckSet{}, nil
+		}
+		return testReportCheckSet{}, err
+	}
+	if !settled {
+		return testReportCheckSet{}, fmt.Errorf("verification document of %s is not indexed yet", issue)
+	}
+	tree, err := stored.Tree()
+	if err != nil {
+		return testReportCheckSet{}, err
+	}
+	var scope []displaymodel.CheckBlock
+	blocks := make(map[string]displaymodel.CheckBlock)
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type != "check" || node.ID() == "" {
+			return true
+		}
+		block := docs.CheckBlockOf(node)
+		if _, duplicate := blocks[block.BlockID]; duplicate {
+			return true
+		}
+		blocks[block.BlockID] = block
+		scope = append(scope, block)
+		return true
+	})
+	rows, err := q.Query(ctx, `select block_id, changed_version from document_blocks where artifact_id = $1 and type = 'check'`, artifact.ID)
+	if err != nil {
+		return testReportCheckSet{}, err
+	}
+	defer rows.Close()
+	indexed := make(map[string]displaymodel.CheckBlock, len(blocks))
+	for rows.Next() {
+		var id string
+		var revision int
+		if err := rows.Scan(&id, &revision); err != nil {
+			return testReportCheckSet{}, err
+		}
+		if block, ok := blocks[id]; ok {
+			block.Version = revision
+			indexed[id] = block
+		}
+	}
+	scopeProject := ""
+	if private {
+		scopeProject = issueProject
+	}
+	return testReportCheckSet{blocks: indexed, scope: reportCheckDoc(scope), project: scopeProject}, rows.Err()
+}
+
+func (s *server) testReportBindings(ctx context.Context, q queryer, identity testReportIdentity, tests []testReportTest,
+	checks map[string]testReportCheckSet, receipt *testReportReceipt) ([]testreport.Binding, error) {
+	var accepted []testreport.Binding
+	branches := make(map[string][]string)
+	for _, test := range tests {
+		for _, ref := range test.Checks {
+			set := checks[ref.Issue]
+			block, exists := set.blocks[ref.Block]
+			_, validRepo := checkapply.RepoScope(block.CIRepo)
+			if !exists || !validRepo || docs.CarriesCICheck(docs.CheckAttributesOfBlock(block)) {
+				receipt.Refused = append(receipt.Refused, testReportRefusal{Issue: ref.Issue, Block: ref.Block, TestID: test.TestID})
+				continue
+			}
+			refs, loaded := branches[ref.Issue]
+			if !loaded {
+				var err error
+				refs, err = s.testReportBranches(ctx, q, identity, ref.Issue)
+				if err != nil {
+					return nil, err
+				}
+				branches[ref.Issue] = refs
+			}
+			start := len(accepted)
+			for _, branch := range refs {
+				if testReportBranchScope(set.scope, ref.Block, identity.Repository)(branch) {
+					accepted = append(accepted, testreport.Binding{Issue: ref.Issue, Block: ref.Block, Revision: ref.Revision,
+						TestID: test.TestID, Outcome: test.Outcome, Branch: branch})
+				}
+			}
+			if len(accepted) == start {
+				receipt.Refused = append(receipt.Refused, testReportRefusal{Issue: ref.Issue, Block: ref.Block, TestID: test.TestID})
+			} else if ref.Revision != block.Version {
+				receipt.Stale = append(receipt.Stale, testReportStale{Issue: ref.Issue, Block: ref.Block, TestID: test.TestID,
+					Revision: ref.Revision, CurrentRevision: block.Version})
+			}
+		}
+	}
+	return accepted, nil
+}
+
+func (s *server) testReportBranches(ctx context.Context, q queryer, identity testReportIdentity, issue string) ([]string, error) {
+	if identity.RunKind == "pull_request" {
+		return []string{identity.Branch}, nil
+	}
+	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, issue, delivery.HeadAnswers{})
+	if err != nil {
+		return nil, err
+	}
+	var branches []string
+	if identity.RunKind == "main" {
+		rows, err := q.Query(ctx, `select number from pull_request_heads
+			where lower(repo) = any(check_states_repo_spellings($1)) and state = 'merged' and merge_commit_sha = $2`, identity.Repository, identity.Commit)
+		if err != nil {
+			return nil, err
+		}
+		identity.Members, err = pgx.CollectRows(rows, pgx.RowTo[int])
+		if err != nil {
+			return nil, err
+		}
+	}
+	for _, head := range heads {
+		if strings.EqualFold(head.Repo, identity.Repository) && slices.Contains(identity.Members, head.Number) {
+			branches = append(branches, head.ApplicabilityBranch())
+		}
+	}
+	if identity.RunKind == "main" && len(branches) == 0 {
+		branches = append(branches, identity.Branch)
+	}
+	slices.Sort(branches)
+	return slices.Compact(branches), nil
+}
+
+func readTestReportEvidence(ctx context.Context, q queryer, subjects []testReportSubject, checks map[string]testReportCheckSet) ([]testReportSnapshot, error) {
+	out := make([]testReportSnapshot, len(subjects))
+	for i, subject := range subjects {
+		set := checks[subject.issue]
+		if len(set.blocks) == 0 {
+			continue
+		}
+		head := subject.head
+		declared, err := lookupTestReportDeclaration(ctx, q, subject.issue, []delivery.AttributedHead{head})
+		if err != nil {
+			return nil, err
+		}
+		out[i] = testReportSnapshot{declarations: map[string][]string{}, answers: map[string]testreport.Answer{}}
+		for blockID, tests := range declared {
+			block, ok := set.blocks[blockID]
+			applies := testReportBranchScope(set.scope, blockID, head.Repo)
+			if !ok || readsTheLiveDeploy(block) || docs.CarriesCICheck(docs.CheckAttributesOfBlock(block)) || !applies(head.ApplicabilityBranch()) {
+				continue
+			}
+			basis := testreport.PullRequestHead(head.Repo, head.HeadSHA).WithBranchScope(applies).WithProject(set.project)
+			answer, err := testreport.Decide(ctx, q, subject.issue, blockID, block.Version, basis)
+			if err != nil {
+				return nil, err
+			}
+			out[i].declarations[blockID] = tests
+			answer.Observations = nil
+			out[i].answers[blockID] = answer
+		}
+	}
+	return out, nil
+}

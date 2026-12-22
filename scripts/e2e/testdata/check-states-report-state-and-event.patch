@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/api/check_states.go b/packages/envoy/internal/dispatch/api/check_states.go
+--- a/packages/envoy/internal/dispatch/api/check_states.go
++++ b/packages/envoy/internal/dispatch/api/check_states.go
+@@ -1511,5 +1511,8 @@
+ 
+ func upsertCheckState(ctx context.Context, tx pgx.Tx, issue string, key checkStateKey, artifact *string, state checkStateAt, seq int64) error {
++	if state.state == "yes" && state.ciCase == "test_pass" {
++		return nil
++	}
+ 	if _, err := tx.Exec(ctx, `
+ 		insert into check_states (issue_key, repo, head_sha, check_block_id, check_artifact_id, check_version, state,
+ 			reason, roles, ci_case, event_seq)

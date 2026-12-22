@@ -167,6 +167,11 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	if !ok {
 		return
 	}
+	reportNotice, err := s.resultTestReportNotice(r.Context(), request)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// The row keeps linkedCommitRepo, so the results read compares the result with the branches
 	// of that linked repository (comparisonReader, onNamedBranch), reads its pull requests
 	// through it (readThroughHead) and decides a `before_merge` result by it (commitStands):
@@ -197,6 +202,7 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	s.publish(r.Context(), written.event)
 	s.storeDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
 	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
+	written.result.NotCounted = reportNotice
 	WriteJSON(w, http.StatusCreated, checkResultRecorded{
 		// The check as the transaction that wrote the row saw it, which after a redo is not the
 		// one resolveCheck read: the line names the `when` the result was judged by.
@@ -867,8 +873,24 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 	if atCut {
 		checksAtTheCut(ctx, checks)
 	} else {
+		var reports testReportRead
+		if slices.ContainsFunc(checks, mayUseTestReports) {
+			heads, err := reader.attributedHeads(ctx, issueKey)
+			if err != nil {
+				return issueCheckResults{}, nil, 0, err
+			}
+			candidates, project, err := testReportHeadsForIssue(ctx, s.deps.Store.Pool, issueKey, heads)
+			if err != nil {
+				return issueCheckResults{}, nil, 0, err
+			}
+			if len(candidates) != 0 {
+				reports = testReportRead{candidates: candidates, heads: heads, doc: reportCheckDoc(checks), project: project}
+			}
+		}
 		for index := range checks {
-			reader.answer(ctx, &checks[index])
+			if err := reader.answer(ctx, &checks[index], reports); err != nil {
+				return issueCheckResults{}, nil, 0, err
+			}
 		}
 	}
 	body.Checks = checks

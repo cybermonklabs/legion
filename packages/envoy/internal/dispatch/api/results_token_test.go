@@ -1,10 +1,9 @@
 // results_token_test.go holds Dispatch to its results list: a results token - one the secrets
 // broker minted from a result entry for one CI run, the scope results alone beside the project
 // scope results, a person, one project and the run - reaches the routes whose declarations state
-// ResultsScope and the caller-introspection routes. Every other row of the table, every other
-// /api/v2 row among them, GET /ws/live and GET /ws/doc/{room} answer it 403 RESULTS_ONLY_TOKEN
-// before the route's handler, before the sign-in check and before its Idempotency-Key is read
-// (refuseLimitedToken). The walks send the read-only walks' probes (readOnlyWalkToken.probe) with
+// ResultsScope and the caller-introspection routes. Every other route and both sockets answer it
+// 403 RESULTS_ONLY_TOKEN before the handler, sign-in check and Idempotency-Key (refuseLimitedToken).
+// The walks send the read-only walks' probes (readOnlyWalkToken.probe) with
 // this token and this list (limitedToken); the read-only token is held to the read class instead
 // (read_only_token_test.go).
 package api
@@ -93,8 +92,9 @@ func resultsLimitedToken() limitedToken {
 		listed:  func(route apiRoute) bool { return route.ResultsScope || route.CallerIntrospection },
 		refusal: apicode.ResultsOnlyToken.Name(),
 		listAnswers: map[string]limitedAnswer{
-			"POST /api/v1/projects/{key}/results": {http.StatusBadRequest, "RESULT_INPUT"},
-			"GET /api/v2/openapi":                 {http.StatusOK, ""},
+			"POST /api/v1/projects/{key}/results":      {http.StatusBadRequest, "RESULT_INPUT"},
+			"POST /api/v2/projects/{key}/test-reports": {http.StatusBadRequest, "RESULT_INPUT"},
+			"GET /api/v2/openapi":                      {http.StatusOK, ""},
 		},
 		seed: func(t *testing.T, rig *brokerTokenRig) {
 			t.Helper()

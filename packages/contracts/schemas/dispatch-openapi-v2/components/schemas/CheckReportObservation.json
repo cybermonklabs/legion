@@ -1,0 +1,44 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "applicable": {
+      "type": "boolean"
+    },
+    "attempt_conflict": {
+      "type": "boolean"
+    },
+    "run_attempt": {
+      "type": "integer"
+    },
+    "run_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "run_kind": {
+      "enum": [
+        "pull_request",
+        "group",
+        "main"
+      ],
+      "type": "string"
+    },
+    "tests": {
+      "items": {
+        "$ref": "#/components/schemas/CheckReportTest"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "run_id",
+    "run_attempt",
+    "run_kind",
+    "tests",
+    "applicable",
+    "attempt_conflict"
+  ],
+  "type": "object"
+}

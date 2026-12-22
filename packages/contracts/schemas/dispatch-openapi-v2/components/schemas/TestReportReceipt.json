@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "refused": {
+      "items": {
+        "$ref": "#/components/schemas/TestReportRefusal"
+      },
+      "type": "array"
+    },
+    "report_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "stale": {
+      "items": {
+        "$ref": "#/components/schemas/TestReportStale"
+      },
+      "type": "array"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "report_id",
+    "refused"
+  ],
+  "type": "object"
+}

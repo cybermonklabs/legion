@@ -13,6 +13,7 @@ import {
   BROKER_REQUEST_REASON_MAX,
   CHECK_CI_CASES_ENDED,
   CHECK_CI_CASES_NOT_ENDED,
+  CHECK_CI_CASES_TEST_REPORT,
   CHECK_STATES_UNSETTLED,
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DEFAULT_ISSUE_PAGE_LIMIT,
@@ -833,6 +834,11 @@ const CheckCICaseJobRecorded = ${JSON.stringify(checkCICaseJobRecorded)}
 
 var CheckCICasesNotEnded = []string{
 ${CHECK_CI_CASES_NOT_ENDED.map((ciCase) => `\t${JSON.stringify(ciCase)},`).join("\n")}
+}
+
+// CheckCICasesTestReport are the cases Dispatch computes from accepted test reports.
+var CheckCICasesTestReport = []string{
+${CHECK_CI_CASES_TEST_REPORT.map((ciCase) => `\t${JSON.stringify(ciCase)},`).join("\n")}
 }
 
 // DispatchSignInScopes are the Dispatch scopes a person may approve for a Dispatch sign-in, in the

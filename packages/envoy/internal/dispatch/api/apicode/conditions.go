@@ -562,6 +562,15 @@ var (
 	PlanOfAnotherIssue               = Condition{"plan of another issue"}
 )
 
+var (
+	TestReportNeedsResultsToken  = Condition{"test report without a results token"}
+	TestReportCommitMismatch     = Condition{"test report commit differs from its verified checkout"}
+	TestReportRepositoryMismatch = Condition{"test report outside the project's repository"}
+	TestReportRunMismatch        = Condition{"test report outside its verified run or attempt"}
+	TestReportJobMismatch        = Condition{"test report not from a verified job of ci.yaml"}
+	TestReportGitHubUnreadable   = Condition{"GitHub did not answer a test report identity read"}
+)
+
 // The conditions of an ask's write: its reword, its answer, its decline and resolution, its
 // followers.
 var (

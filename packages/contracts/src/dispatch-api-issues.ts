@@ -494,6 +494,15 @@ export const CHECK_CI_CASES_NOT_ENDED = [
   "not_started",
 ] as const;
 
+/** The cases Dispatch computes from accepted test reports, not from a GitHub job conclusion. */
+export const CHECK_CI_CASES_TEST_REPORT = [
+  "test_pass",
+  "test_fail",
+  "test_unknown",
+  "test_not_run",
+  "test_stale",
+] as const;
+
 /** `check.state_changed`: the state of one `before_merge` check at one head, appended on the
  *  **check's** issue by the system actor `dispatch-check-states` each time that state changes. The
  *  head is open, or one an open pull request has left (a former head, which keeps its states while
@@ -505,8 +514,8 @@ export const CHECK_CI_CASES_NOT_ENDED = [
  *  with no check, a check removed). `check_artifact_id` is null where the issue has no
  *  Verification document. `reason` is why a state is not yes, and empty for yes; `roles` the
  *  roles whose pass counts there; `results` the ids of the results that decide the state;
- *  `ci_case` the `ci.case` of a check CI proves, one of `CHECK_CI_CASES_ENDED` and
- *  `CHECK_CI_CASES_NOT_ENDED`, and empty for every other check; `serial` counts the issue's
+ *  `ci_case` the case of a check CI proves, from the job or test report case lists, and empty
+ *  for every other check; `serial` counts the issue's
  *  `check.state_changed` events from 1, one counter across all its heads; and `quiet`, present
  *  and true only then, marks an event that tells a follower of no change it can act on, which
  *  reaches no follower of the issue as a card: a state a release that withheld the event stored
@@ -533,7 +542,12 @@ export const CheckStateChangedEventPayloadSchema = z
     reason: z.enum(["", "fail", "no_result", "pass_and_fail", "read_failed"]),
     roles: z.array(z.string()),
     results: z.array(z.string()),
-    ci_case: z.enum(["", ...CHECK_CI_CASES_ENDED, ...CHECK_CI_CASES_NOT_ENDED]),
+    ci_case: z.enum([
+      "",
+      ...CHECK_CI_CASES_ENDED,
+      ...CHECK_CI_CASES_NOT_ENDED,
+      ...CHECK_CI_CASES_TEST_REPORT,
+    ]),
     serial: z.number().int(),
     quiet: z.literal(true).optional(),
   })
