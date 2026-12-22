@@ -177,6 +177,9 @@ fast_flags="--test_timeout_filters=short,moderate --test_tag_filters=-external"
 #   cquery, as Bazel's, reads one expression and exits 2 for more than one argument that is not
 #         an option (Bazel: "unexpected token ... after query expression");
 #   build exits 1 when any of its targets is $STUB_FAILING_BUILD;
+#   build and run fail with a compile error where the directory they run in is $STUB_UNBUILDABLE,
+#         as Bazel's build of a tool fails in a tree whose packages do not compile; a run of
+#         bazel-cache or merge-bot-check first logs `run <target> in <directory>`;
 #   run //bazel/tools:publish_bun_checkout   prints that it published;
 #   run //tools/bazelci/cmd/bazel-cache -- verdict ... BEP
 #         runs $STUB_READER where the harness has the real reader, else prints
@@ -184,9 +187,7 @@ fast_flags="--test_timeout_filters=short,moderate --test_tag_filters=-external"
 #   run //tools/bazelci/cmd/bazel-cache -- daily ...
 #         prints `same <label>` for each --target and exits $STUB_DAILY_EXIT (0 by default);
 #   run //packages/envoy/cmd/merge-bot-check -- failed-targets ... --out FILE
-#         logs the directory it runs in, then, as Bazel's build of merge-bot-check fails in a tree
-#         whose packages do not compile, fails with a compile error where that directory is
-#         $STUB_UNBUILDABLE, and otherwise writes a version-1 file to FILE;
+#         writes a version-1 file to FILE;
 #   clean --expunge and shutdown   do nothing;
 #   query --query_file=FILE --output=label
 #         logs the query and answers from the `<word> <label> [<answer>]` lines of
@@ -223,6 +224,11 @@ shift
 case "$command" in
   shutdown | clean) ;;
   build)
+    if [ "$PWD" = "${STUB_UNBUILDABLE:-}" ]; then
+      echo "stand-in bazel: $*: a package it depends on does not compile" >&2
+      echo "ERROR: Build did NOT complete successfully" >&2
+      exit 1
+    fi
     if [ -n "${STUB_FAILING_BUILD:-}" ]; then
       for target in "$@"; do
         if [ "$target" = "$STUB_FAILING_BUILD" ]; then
@@ -340,6 +346,16 @@ case "$command" in
       esac
     done
     case "$target" in
+      //tools/bazelci/cmd/bazel-cache | //packages/envoy/cmd/merge-bot-check)
+        printf 'run %s in %s\n' "$target" "$PWD" >> "$STUB_LOG"
+        ;;
+    esac
+    if [ "$PWD" = "${STUB_UNBUILDABLE:-}" ]; then
+      echo "stand-in bazel: $target: a package it depends on does not compile" >&2
+      echo "ERROR: Build did NOT complete successfully" >&2
+      exit 1
+    fi
+    case "$target" in
       //tools/bazelci/cmd/runtime-inputs)
         rc=
         while [ "$#" -gt 0 ]; do
@@ -367,12 +383,6 @@ case "$command" in
         esac
         ;;
       //packages/envoy/cmd/merge-bot-check)
-        printf 'merge-bot-check run in %s\n' "$PWD" >> "$STUB_LOG"
-        if [ "$PWD" = "${STUB_UNBUILDABLE:-}" ]; then
-          echo "packages/envoy/internal/bus/nats.go:4017:9: undefined: envelopeMsgID" >&2
-          echo "ERROR: Build did NOT complete successfully" >&2
-          exit 1
-        fi
         file=
         while [ "$#" -gt 0 ]; do
           [ "$1" != --out ] || file=$2
@@ -1202,6 +1212,33 @@ check "verdict asks the reader about exactly the part" \
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/ci-targets/parts/test-arm64-1.txt --action-logs $temp/leg/ordinary/action-stderr $temp/leg/ordinary/bep.json")"
 check "keeps the judgment" "$(is "$(jq -r .outcome "$temp/leg/ordinary/verdict.json")" PASS)"
 check "a pull-request run owes no daily pair" "$(is "$(count "$calls" "/fresh/")" 0)"
+check "runs the reader built from the tree under test, which builds" \
+  "$(has "$calls" "run //tools/bazelci/cmd/bazel-cache in $root")"
+check "and makes no worktree of the base" "$(is "$(count "$git_calls" "worktree")" 0)"
+
+# A member that breaks a package the verdict reader depends on (tools/bazelci/bep or execlog) would
+# leave the leg no verdict, so no failed-target file, and the bot no cause. Where the reader does
+# not build from the tree under test, the leg builds it from the change base and judges with it.
+new_case "the verdict of a group whose tree does not build the verdict reader: the reader is built from the base"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg validate test-arm64 1
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+leg ordinary test-arm64 1
+leg evidence test-arm64 1 ordinary
+export STUB_UNBUILDABLE=$root
+leg verdict test-arm64 1
+check "verdict exits 0" "$(is "$status" 0)"
+check "verdict passes it" "$(contains "$out" "PASS, every label of its part PASS and complete")"
+check "keeps the judgment" "$(is "$(jq -r .outcome "$temp/leg/ordinary/verdict.json" 2> /dev/null)" PASS)"
+check "says the reader is built from the base" \
+  "$(contains "$out$err" "the verdict reader does not build from the tree under test, so it is built from the change base $base_sha")"
+check "builds it in a worktree of base.txt's commit" \
+  "$(contains "$git_calls" "^worktree add --quiet --detach $temp/base-tool\.[A-Za-z0-9]*/base $base_sha\$")"
+check "runs it there" "$(contains "$calls" "^run //tools/bazelci/cmd/bazel-cache in $temp/base-tool\.[A-Za-z0-9]*/base\$")"
+check "asks it about exactly the part" \
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/ci-targets/parts/test-arm64-1.txt --action-logs $temp/leg/ordinary/action-stderr $temp/leg/ordinary/bep.json")"
+check "then removes the worktree" "$(contains "$git_calls" "^worktree remove --force $temp/base-tool\.[A-Za-z0-9]*/base\$")"
 
 new_case "the ordinary run records the kernel's out-of-memory kill counts before and after Bazel"
 select_leg test-arm64 1 '["//:pass_test"]'
@@ -2683,7 +2720,7 @@ check "runs merge-bot-check failed-targets on the verdict" \
   "$(is "$([[ $calls == *"run --config=ci //packages/envoy/cmd/merge-bot-check -- failed-targets --verdict $temp/leg/ordinary/verdict.json"* ]] && echo yes)" yes)"
 check "builds it from base.txt's commit, in a worktree of its own" \
   "$(has "$git_calls" "worktree add --quiet --detach $temp/leg-failed-work/base $base_sha")"
-check "runs it there" "$(has "$calls" "merge-bot-check run in $temp/leg-failed-work/base")"
+check "runs it there" "$(has "$calls" "run //packages/envoy/cmd/merge-bot-check in $temp/leg-failed-work/base")"
 check "on the files of the checkout under test" "$(is "$([[ $calls == *"--workspace $root --out"* ]] && echo yes)" yes)"
 check "with the rules it read" "$(is "$([[ $calls == *"--rules $temp/leg-failed-work/rules.jsonl"* ]] && echo yes)" yes)"
 check "with the out-of-memory counts the ordinary run recorded" \
@@ -2711,8 +2748,8 @@ export STUB_UNBUILDABLE=$root
 leg failed-targets test-arm64 3
 check "exits 0" "$(is "$status" 0)"
 check "writes the file the step uploads" "$(is "$(test -s "$temp/leg-failed/failed-targets.json" && echo yes)" yes)"
-check "builds merge-bot-check in the base's worktree" "$(has "$calls" "merge-bot-check run in $temp/leg-failed-work/base")"
-check "  and not in the tree under test" "$(is "$(has "$calls" "merge-bot-check run in $root")" false)"
+check "builds merge-bot-check in the base's worktree" "$(has "$calls" "run //packages/envoy/cmd/merge-bot-check in $temp/leg-failed-work/base")"
+check "  and not in the tree under test" "$(is "$(has "$calls" "run //packages/envoy/cmd/merge-bot-check in $root")" false)"
 
 new_case "failed-targets with no change base fails by name, and builds nothing"
 event=merge_group ref=refs/heads/gh-readonly-queue/main/pr-1-abc
