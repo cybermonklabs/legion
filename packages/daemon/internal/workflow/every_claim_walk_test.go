@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole checks that a walk this package owns over
@@ -298,7 +299,7 @@ func retroEndSparesSecondClaim(t *testing.T) {
 	})
 	mark := lastOutboxID(t, rig.pool)
 	if res := rig.apply("retro-report", intake.RetroReport{Issue: child.Key, Claim: want, Generation: child.Generation,
-		PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}}); res.Refusal != nil {
+		PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}}); res.Refusal != nil {
 		t.Fatalf("the retro's report = %+v, want it taken", res.Refusal)
 	}
 	if row, found := runRetroOf(t, rig.pool, child.Key, child.Generation); !found || row.ended == nil || row.endedBy != record.RetroEndReport {
@@ -467,7 +468,7 @@ func beginLingerReachesSecondClaim(t *testing.T) {
 func lingerCloseReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	pool, engine, root, member, second := lingeringTreeOfTwoClaims(t)
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "outbox", LingerEventID(root.Key, root.Generation),
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "outbox", LingerEventID(root.Key, root.Generation),
 		intake.LingerExpired{Issue: root.Key, Generation: root.Generation}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the expiry of the linger of %s: %v", root.Key, err)
 	}
@@ -516,7 +517,7 @@ func suspendedOwnerReachesSecondClaim(t *testing.T) {
 			const key = "LEGION-208"
 			pool := migratedPool(t)
 			engine, id, fact := tc.seed(t, pool)
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", id, fact, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", id, fact, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply %s: %v", id, err)
 			}
 			second, own := walkSecondAgent(t, key, tc.role), claim.Token(treeRoleToken(t, key, tc.role))

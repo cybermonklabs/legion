@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The tests of a confirmation in doubt after a build from the store: after the daemon builds a
@@ -90,7 +91,7 @@ func refuseTheBusyTakeBack(h *harness, s *refusingStore, gated *gatedConn) {
 	s.refuseWhere(refuseDeliveryWrites)
 	gated.FailPrompt(busyRefusal())
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(h.t, "the machine's decisions in flight to end", h.m.Wait)
 	s.refuseWhere(nil)
 	gated.FailPrompt(nil)
 	for range 4 {
@@ -385,7 +386,7 @@ func TestARestoredDoubtGoesOutAgainWhenNoResultComes(t *testing.T) {
 		gated := gateConn(h)
 		doubt := confirmWhileTheSendWaits(h, gated, deliver)
 		gated.release <- struct{}{} // the send's acknowledgement lands: the prompt waits on its result
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		restartInTheTurn(h)
 		before := len(h.prompts())
 
@@ -402,7 +403,7 @@ func TestARestoredDoubtGoesOutAgainWhenNoResultComes(t *testing.T) {
 		gated := gateConn(h)
 		doubt := confirmWhileTheSendWaits(h, gated, deliver)
 		gated.release <- struct{}{}
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		// The turn ends before its prompt's result, so nothing retires it (resultPending).
 		h.mustQuiet(StreamTurnEnd{Claim: h.token})
 		if stored := h.store.load(h.token); stored.State != StateIdle {
@@ -1893,10 +1894,10 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		}
 
 		release()
-		if err := <-compacted; err != nil {
+		if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 			t.Fatalf("compact: %v", err)
 		}
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		// The claim is idle again, and a bound that has passed is due at once.
 		h.advance(boundSlack)
 
@@ -1991,7 +1992,7 @@ func toldWhileTheSendWaits(h *harness, deliver RequestDeliver) (string, EndedWor
 	wantStoredConfirmed(h, doubt)
 	h.wantEndedTold(true, doubt, "fixture: once the turn that started while the task's send waited confirmed it")
 	gated.release <- struct{}{} // the send's acknowledgement lands: the prompt waits on its result
-	h.m.Wait()
+	testwait.Returns(h.t, "the machine's decisions in flight to end", h.m.Wait)
 	for range 4 {
 		gated.release <- struct{}{}
 	}
@@ -2080,7 +2081,7 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 			doubt := confirmWhileTheSendWaits(h, gated, deliver)
 			h.wantAbandonedToldBy(doubt, "fixture: once the turn that started while the task's send waited confirmed it")
 			gated.release <- struct{}{} // the send's acknowledgement lands: the prompt waits on its result
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			for range 4 {
 				gated.release <- struct{}{}
 			}
@@ -2114,7 +2115,7 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 			gated := gateConn(h)
 			doubt := confirmWhileTheSendWaits(h, gated, RequestDeliver{Claim: testToken, Task: "the second task"})
 			gated.release <- struct{}{}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			for range 4 {
 				gated.release <- struct{}{}
 			}
@@ -2341,7 +2342,7 @@ func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
 		}
 
 		gated.release <- struct{}{}
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		h.conns.Register(h.token, h.conn)
 
 		// Acknowledged, the prompt waits on its result: its turn is the session's next, and a newer

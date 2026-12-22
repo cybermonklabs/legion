@@ -1,10 +1,11 @@
 package stream_test
 
-// The shim–listener integration test: the real `legion worker-shim` binary, built from
-// cmd/legion by this test, dials the real Listener — over a unix socket and over TCP — and
-// bridges a fake Oh My Pi, which is this test binary re-executed. Neither end is a stand-in: the
-// hello, its ack, the spawn that waits for the ack, the prompt and its turn, the shim's dedupe of a
-// repeated delivery, and the reconnect across a daemon restart all run through the code that ships.
+// The shim–listener integration test: the real `legion worker-shim` binary — under Bazel the
+// cmd/legion Bazel built (builtLegionEnv), elsewhere built from cmd/legion by this test — dials the
+// real Listener — over a unix socket and over TCP — and bridges a fake Oh My Pi, which is this test
+// binary re-executed. Neither end is a stand-in: the hello, its ack, the spawn that waits for the
+// ack, the prompt and its turn, the shim's dedupe of a repeated delivery, and the reconnect across a
+// daemon restart all run through the code that ships.
 
 import (
 	"bufio"
@@ -130,7 +131,7 @@ func TestACopyStartedAsTheFakeOMPRunsAsTheFake(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "omp.pid")
-	cmd := exec.Command(fakeOMPCopy(t), "-h")
+	cmd := exec.CommandContext(testwait.Context(t), fakeOMPCopy(t), "-h")
 	cmd.Env = append(os.Environ(), fakeOMPEnv+"=1", "FAKE_OMP_STDIN="+filepath.Join(dir, "stdin"), "FAKE_OMP_PID="+pidFile)
 	out, err := cmd.CombinedOutput()
 	published, readErr := os.ReadFile(pidFile)
@@ -154,7 +155,7 @@ func runRemovingTheBuiltLegion(m *testing.M) int {
 			os.RemoveAll(legionDir)
 		}
 	}()
-	return m.Run()
+	return testwait.Run(m)
 }
 
 // fakeOMP speaks the RPC frames the listener sends as Oh My Pi does — the negotiation answered, a
@@ -217,7 +218,14 @@ func fakeOMP() int {
 	return 0
 }
 
-// buildLegion builds cmd/legion once per test binary: the shim under test is the real command. A
+// builtLegionEnv names, under Bazel, the runfile of the cmd/legion Bazel built ($(rlocationpath)
+// of //packages/daemon/cmd/legion, which the target holds in its data): the tests run that binary
+// and build none, so they read no source and run no go. fixtureenv.Guard keeps it, as every
+// LEGION_TEST_* variable.
+const builtLegionEnv = "LEGION_TEST_BUILT_LEGION"
+
+// buildLegion is the real `legion` the tests run, the shim under test being the real command:
+// under Bazel the one builtLegionEnv names, and elsewhere cmd/legion built once per test binary. A
 // copy started as the fake OMP builds nothing (fakeOMPCopyRefusal): it runs no shim, and in a build
 // without TestMain no TestMain would remove what it built.
 func buildLegion(t *testing.T) string {
@@ -225,11 +233,19 @@ func buildLegion(t *testing.T) string {
 	if err := fakeOMPCopyRefusal(); err != nil {
 		t.Fatal(err)
 	}
+	if os.Getenv("TEST_SRCDIR") != "" {
+		runfile := os.Getenv(builtLegionEnv)
+		if runfile == "" {
+			t.Fatalf("%s must name the Bazel-built legion runfile", builtLegionEnv)
+		}
+		return builtLegion(t, runfile)
+	}
 	legionOnce.Do(func() {
 		if legionDir, legionErr = os.MkdirTemp("", "legion-it-bin"); legionErr != nil {
 			return
 		}
-		build := exec.Command("go", "build", "-o", filepath.Join(legionDir, "legion"),
+		// A build of cmd/legion from a cold cache takes minutes.
+		build := exec.CommandContext(testwait.Context(t, testwait.Span(15*time.Minute)), "go", "build", "-o", filepath.Join(legionDir, "legion"),
 			"github.com/sjawhar/legion/daemon/cmd/legion")
 		if build.Dir, legionErr = testcheckout.Find(); legionErr != nil {
 			return
@@ -243,6 +259,21 @@ func buildLegion(t *testing.T) string {
 		t.Fatal(legionErr)
 	}
 	return filepath.Join(legionDir, "legion")
+}
+
+// builtLegion is the executable runfile, a path from the runfiles root that TEST_SRCDIR names, as
+// builtLegionEnv gives it. It fails t where that is no executable file, rather than build one.
+func builtLegion(t *testing.T, runfile string) string {
+	t.Helper()
+	binary := filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(runfile))
+	info, err := os.Stat(binary)
+	if err != nil {
+		t.Fatalf("%s names %s: %v", builtLegionEnv, binary, err)
+	}
+	if !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+		t.Fatalf("%s names %s, which is no executable file (mode %s)", builtLegionEnv, binary, info.Mode())
+	}
+	return binary
 }
 
 // lockedBuffer collects one process's output or one listener's log while the test reads it.

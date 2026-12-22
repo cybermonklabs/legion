@@ -180,17 +180,28 @@ func (w *workflowRuntime) tickIdle(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			// The release of a pod no claim owns runs first, and outside the gate the idle
-			// release reads (workflowRuntime.listenerLive). That gate exists because an idle
-			// release suspends live claims, and such a claim comes back for a role or an agent
-			// message only while the Envoy listener reports those messages. This release
-			// suspends no claim and leaves none waiting for a message, and the two starts that
-			// build its pod again — an operator's retry and a start the daemon queues — read no
-			// listener, so nothing of that reasoning reaches it.
-			w.releaseUnownedPods(ctx)
-			w.releaseIdlePods(ctx)
+			w.idlePass(ctx)
 		}
 	}
+}
+
+// idlePass is one tick of both rules (tickIdle). While the project release holds every pod it
+// decides none: that release stops and deletes every pod of the project itself, and an idle release
+// started beside it would read workspaces and stop roles the project release has taken over. The
+// store refuses such a release as well (store.ReleaseIdleIssue), for a pass that read the mark just
+// before the release set it.
+func (w *workflowRuntime) idlePass(ctx context.Context) {
+	if w.releaseMark.held() {
+		return
+	}
+	// The release of a pod no claim owns runs first, and outside the gate the idle release reads
+	// (workflowRuntime.listenerLive). That gate exists because an idle release suspends live
+	// claims, and such a claim comes back for a role or an agent message only while the Envoy
+	// listener reports those messages. This release suspends no claim and leaves none waiting for
+	// a message, and the two starts that build its pod again — an operator's retry and a start the
+	// daemon queues — read no listener, so nothing of that reasoning reaches it.
+	w.releaseUnownedPods(ctx)
+	w.releaseIdlePods(ctx)
 }
 
 // releaseIdlePods decides each pod of the project in turn. One issue's failure is logged and the
@@ -505,14 +516,12 @@ func (w *workflowRuntime) recordHoldAndTell(ctx context.Context, issue string, h
 	})
 }
 
-// heldSuspensions is each claim of view whose suspension holds (pods.IdleClaim.SuspensionHolds), as
-// `<role> (<state>)`: those the operator suspended, and those the project's controller suspended.
 func heldSuspensions(view pods.IdleView) (byOperator, byController []string) {
 	for _, c := range view.Claims {
 		if !c.SuspensionHolds() {
 			continue
 		}
-		held := fmt.Sprintf("%s (%s)", c.Role, c.State)
+		held := roundClaimName(c.Role, c.Token) + " (" + string(c.State) + ")"
 		if c.SuspendedBy == supervise.SuspendedByController {
 			byController = append(byController, held)
 		} else {
@@ -728,8 +737,8 @@ func (w *workflowRuntime) runningPod(issue string) string {
 //
 // Every other value is a reason worth a row, the ones that are working as designed
 // (background_work, in_turn, check_look_open, delivery_waiting, reminder_due, awaiting_person,
-// repository, which is a pod the update round is about to replace) as much as the ones that are
-// not (image, unreported, unpushed_work, workspace_unread, overtaken, unauthorized): a
+// verifying, repository) as much as the ones that are not (image, unreported, unpushed_work,
+// workspace_unread, overtaken, unauthorized): a
 // deployment reads release's health from which of them it sees, so leaving the healthy ones out
 // would leave it unable to tell a pod kept for good reason from one never decided at all.
 // IdleHoldTreeNotLive is recorded too: it holds a pod of an issue the workflow has taken out only

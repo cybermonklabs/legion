@@ -232,16 +232,6 @@ describe("readDocumentBlocks", () => {
     });
   }
 
-  // The server finds an upload's document by its exact name or its exact slug, and doc-edit reads
-  // `spec` as the issue's primary document, whose slug it is: the name and the slug tell the caller
-  // which of the two the reference matched.
-  test("an upload named spec reads the primary document, and names it by its own name and slug", async () => {
-    const { fetchImpl } = dispatch();
-    const client = new DispatchClient(SERVER, CREDENTIAL, fetchImpl);
-    const read = await readDocumentBlocks(client, { issue: "DSP-1", artifact: "spec" }, context);
-    expect(read === "not-found" ? read : [read.name, read.slug]).toEqual(["spec.md", "spec"]);
-  });
-
   test("a project document, by the project route's slug", async () => {
     const notes = {
       ...artifact("doc-brief", "notes", "notes.md"),

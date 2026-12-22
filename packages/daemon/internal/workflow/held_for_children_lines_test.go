@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // heldParent is LEGION-208 held for its children on one line: the rig its record stands in and the
@@ -111,7 +112,7 @@ var errReaderRolledBack = errors.New("the reader's transaction is rolled back")
 func (h heldParent) rolledBack(t *testing.T, read func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error)) any {
 	t.Helper()
 	var got any
-	err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(h.r.pool), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.ForProject(h.r.pool), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = h.r.engine.OpenFact(ctx)
 		issue, err := h.r.engine.store.Issue(ctx, tx, "LEGION-208")
 		if err != nil {
@@ -269,7 +270,7 @@ func (r *retroRig) applying(fact intake.Fact) rigWrite {
 func (r *retroRig) written(t *testing.T, key string, writes ...rigWrite) string {
 	t.Helper()
 	var got string
-	err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(r.pool), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.ForProject(r.pool), func(ctx context.Context, tx pgx.Tx) error {
 		mark := lastOutboxID(t, tx)
 		refused := []string{}
 		for _, write := range writes {

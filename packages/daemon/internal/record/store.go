@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 const maxInt64 = uint64(^uint64(0) >> 1)
@@ -717,6 +718,9 @@ func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue, task
 
 // TaskActsOf reads the current task places in one statement.
 func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (map[string]map[string]RunningStep, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select i.key, `+pods.ActsColumn("i.key", "i.generation")+`
 		from issues i where i.project = $1 and exists (
 			select 1 from plan_tasks t where t.issue = i.key and t.generation = i.generation and t.running_kind <> ''
@@ -1075,6 +1079,9 @@ func (s *Postgres) MoveKeptClaims(ctx context.Context, tx pgx.Tx, from, to int64
 }
 
 func (s *Postgres) ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	trees, err := releasedTrees(ctx, tx, `with decisions as (
 		update parked_decisions set claimed_by = null where claimed_by = $1 returning issue
 	), approvals as (
@@ -1090,6 +1097,9 @@ func (s *Postgres) ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) 
 
 func (s *Postgres) ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string,
 	marks []DecisionMark) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	if len(marks) == 0 {
 		return nil, nil
 	}
@@ -1118,6 +1128,9 @@ func (s *Postgres) ReleaseHeldApproval(ctx context.Context, tx pgx.Tx, token cla
 }
 
 func (s *Postgres) HeldKeptRefs(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select ref from parked_decisions where held_by_claim = $1 and held_by_delivery = $2`,
 		string(token), delivery)
 	if err != nil {
@@ -1230,9 +1243,10 @@ func nullableText(text string) any {
 // answers true for. They are derived from that one rule over every state and source the supervise
 // package declares, which are every value the claims table's checks allow, so no statement spells
 // the rule again and a state or a source added there is read here with nothing added. So a claim
-// the idle release or a pause's stop suspended (supervise.SuspendedByReleased) holds its role, and
-// so does one launched again over the session it kept; a failed or a retired claim holds none, and
-// neither does one any other source suspended.
+// the idle release or a pause's stop suspended (supervise.SuspendedByReleased) holds its role, as
+// does one the project release stopped (supervise.SuspendedByProjectRelease), and so does one
+// launched again over the session it kept; a failed or a retired claim holds none, and neither
+// does one any other source suspended.
 var roleHoldingStates, roleHoldingSources = roleHoldingPairs()
 
 // joinRoles is plan.RolesThatRunTogether, read once: the roles whose pending starts of one plan
