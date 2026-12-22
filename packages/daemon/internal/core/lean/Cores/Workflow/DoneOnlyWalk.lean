@@ -569,6 +569,20 @@ theorem KeepsDone.queueAttestationRead {a x : Stepping} {s' : State} {t : Task} 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' kd_step
 
+/-- The settle's read of a task's head at its run (`queueAttestationReadAtRun`): its stepping is the input, or the
+input with the read emitted. -/
+theorem KeepsDone.queueAttestationReadAtRun {a x : Stepping} {s' : State} {t : Task} (h : KeepsDone a x) :
+    KeepsDone a (queueAttestationReadAtRun x s' t).1 := by
+  unfold Workflow.queueAttestationReadAtRun
+  generalize latestRunAt s'.runs t.id t.«at» = p
+  obtain ⟨run, ok⟩ := p
+  cases ok
+  · exact h
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split
+    · exact h
+    · exact KeepsDone.emit h
+
 theorem KeepsDone.readForward {a x : Stepping} {t : Task} {head : String} (h : KeepsDone a x) :
     KeepsDone a (readForward x t head) :=
   readForward_of (P := KeepsDone a) h (fun _ _ => KeepsDone.emit h) t head
@@ -591,6 +605,25 @@ theorem KeepsDone.rejoinAttester {a x : Stepping} {ti : Nat} {c : Bool} (h : Kee
     KeepsDone a (rejoinAttester x ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' kd_step
+
+/-- A stalled gate's tell writes a told record and a notice alone (`tellGateStalled`). -/
+theorem KeepsDone.tellGateStalled {a x : Stepping} {t : Task} (h : KeepsDone a x) :
+    KeepsDone a (tellGateStalled x t) := by
+  unfold Workflow.tellGateStalled Workflow.tellGateNotice
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · exact KeepsDone.emit (KeepsDone.mk h rfl rfl rfl)
+
+/-- A blocked join's tell of the work its head lacks writes a told record and a notice alone
+(`tellGateWorkStalled`). -/
+theorem KeepsDone.tellGateWorkStalled {a x : Stepping} {t : Task} (h : KeepsDone a x) :
+    KeepsDone a (tellGateWorkStalled x t) := by
+  unfold Workflow.tellGateWorkStalled Workflow.tellGateNotice
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · exact KeepsDone.emit (KeepsDone.mk h rfl rfl rfl)
 
 theorem KeepsDone.joinCarried {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (joinCarried x) := by
   ok_unfold [Workflow.joinCarried]
@@ -833,12 +866,16 @@ theorem KeepsDone.lackingStep {a p : Stepping} {s0 : State} {t : Task} (h : Keep
     · exact KeepsDone.waitVerifying h
     · exact KeepsDone.returnMoved h
   · split
-    · exact KeepsDone.rejoinAttester h
+    · split
+      · split
+        · exact KeepsDone.readForward (KeepsDone.tellGateStalled h)
+        · exact KeepsDone.tellGateStalled h
+      · exact KeepsDone.rejoinAttester h
     · split
       · exact KeepsDone.readForward h
       · exact h
 
-/-- The settle's last pass returns or rejoins tasks, and makes none done. -/
+/-- The settle's last pass returns or rejoins tasks, tells a stalled gate, or asks a forward read, and makes none done. -/
 theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (returnLacking x) := by
   rw [returnLacking_eq]
   split
@@ -1027,11 +1064,27 @@ theorem KeepsDone.releaseHeldRetro {a x : Stepping} (h : KeepsDone a x) : KeepsD
       rw [getD_default_of_le (by omega)] at hc
       exact hc (by decide)
 
-/-- One pass of the settle's loop (`SettleAttest.settleBody`): it leaves the stepping, rejoins a task, or moves on a
-task that runs. -/
+/-- The read the settle asks at a task's run (`queueAttestationReadAtRun`) moves no task: its stepping is the input,
+or the input with the read emitted. -/
+theorem DoneOnly.same_atRun (x : Stepping) (s : State) (T : Task) :
+    SettleFrame.Same x (queueAttestationReadAtRun x s T).1 := by
+  unfold Workflow.queueAttestationReadAtRun
+  generalize latestRunAt s.runs T.id T.«at» = p
+  obtain ⟨run, ok⟩ := p
+  cases ok
+  · exact SettleFrame.Same.refl _
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split
+    · exact SettleFrame.Same.refl _
+    · exact SettleFrame.same_emit _ _
+
+/-- One pass of the settle's loop (`SettleAttest.settleBody`): it leaves the stepping, rejoins a task, asks a task's
+ancestry read at its run, tells the architect a stalled gate or the work a blocked join lacks, or moves on a task that
+runs. -/
 theorem DoneOnly.settleBody_runs (settled : State) (t : Task) (st : Stepping) :
     ∃ y, SettleAttest.settleBody settled t st = ForInStep.yield y ∧
-      (y = st ∨ (∃ c, y = rejoinAttester st (taskIndex st.s.tasks t.id).1 c) ∨
+      (y = st ∨ (∃ carried, y = rejoinAttester st (taskIndex st.s.tasks t.id).1 carried) ∨
+        y = (queueAttestationReadAtRun st settled t).1 ∨ y = tellGateStalled st t ∨ y = tellGateWorkStalled st t ∨
         t.state = TaskRunning ∧ ∃ c e w, y = moveOn st (taskIndex st.s.tasks t.id).1 c e w) := by
   unfold SettleAttest.settleBody
   simp only [Id.run_pure, Id.run_bind, bind, pure]
@@ -1039,12 +1092,14 @@ theorem DoneOnly.settleBody_runs (settled : State) (t : Task) (st : Stepping) :
   all_goals first
     | exact ⟨_, rfl, Or.inl rfl⟩
     | exact ⟨_, rfl, Or.inr (Or.inl ⟨_, rfl⟩)⟩
-    | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, _, _, _, rfl⟩)⟩; simp_all)
+    | exact ⟨_, rfl, Or.inr (Or.inr (Or.inl rfl))⟩
+    | exact ⟨_, rfl, Or.inr (Or.inr (Or.inr (Or.inl rfl)))⟩
+    | exact ⟨_, rfl, Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))⟩
+    | (refine ⟨_, rfl, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨?_, _, _, _, rfl⟩))))⟩; simp_all)
 
-/-- One pass of the settle of the attestations: the finish, then each task of the stepping the finish left (`S`) rejoined, or
-moved on where it runs and waits for its attestation. A task that runs in `S` still runs at its move, since a pass of
-the loop writes only its own task but for tasks the finish makes done from passed (`SettleFrame.moveOn_frame`,
-`SettleFrame.rejoin_frame`): each move is of a task the gate of the walk did not make done. -/
+/-- One settle pass finishes passed tasks, then reads each remaining task. Reads and notices leave the task list
+unchanged; a rejoin or move changes only its own task, except for passed tasks made done by the finish. Thus a task
+that runs in the loop's snapshot still runs when moved, and the move cannot bypass the done gate. -/
 theorem KeepsDone.settlePass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (settlePass x) := by
   rw [SettleAttest.settlePass_eq]
   split
@@ -1086,10 +1141,13 @@ theorem KeepsDone.settlePass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a 
       · rw [hyu] at hp; exact absurd hp (by decide)
     obtain ⟨y', hb, hc⟩ := DoneOnly.settleBody_runs S.s t y
     refine ⟨y', hb, ?_⟩
-    rcases hc with rfl | ⟨b, rfl⟩ | ⟨hr, c, e, w, rfl⟩
+    rcases hc with rfl | ⟨b, rfl⟩ | rfl | rfl | rfl | ⟨hr, c, e, w, rfl⟩
     · exact ⟨hy, fun u hu hud =>
         hrun u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
     · exact ⟨KeepsDone.rejoinAttester hy, hother _ (SettleFrame.rejoin_frame y _ b).1⟩
+    · exact ⟨KeepsDone.queueAttestationReadAtRun hy, hother _ ((DoneOnly.same_atRun y S.s t).whole.frame _)⟩
+    · exact ⟨KeepsDone.tellGateStalled hy, hother _ ((SettleAttest.same_tellGate y t).whole.frame _)⟩
+    · exact ⟨KeepsDone.tellGateWorkStalled hy, hother _ ((SettleAttest.same_tellWork y t).whole.frame _)⟩
     · have hd : DoneBefore a.s (taskIndex y.s.tasks t.id).1
           (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default) :=
         fun hdn => absurd (hdn.symm.trans (hrun t ht htd hr)) (by decide)

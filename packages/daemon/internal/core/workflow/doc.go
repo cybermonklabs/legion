@@ -46,7 +46,8 @@
 //     that only its round's approval makes a pass) and its Report, the handoff record.
 //   - Told, by (Kind, Key): each message the attestation sends once already sent, from
 //     processed_events (record.Store.MarkProcessed) under the source the Kind names: an input's head
-//     told to the tasks that need it, and a rejection that returns nothing told to the reviewer.
+//     told to the tasks that need it, a rejection that returns nothing told to the reviewer, and a
+//     gate-stall notice to the architect, keyed by issue, generation, task and join attempt.
 //   - OutOfWorkflow: the issue is out of the workflow, record.InWorkflow false: its Dispatch status
 //     (issues.status) is one record.OutOfWorkflow names, or its phase is done.
 //   - PullRequest: the pull request the record holds for the task the event names (workflow's
@@ -403,10 +404,12 @@
 // nothing). A Settle emits the attestation settle's effects first; then, for each run it ends, in
 // OpenRuns' order, the withdrawal of the task still owed for that run and the run's end_step; then
 // the release of its held retro, as an entry emits it, or the retro-held notice of a hold that
-// still holds it; then each carried join. A SettleStart emits, for each run it ends, in OpenRuns'
-// order, the withdrawal of the task still owed for that run and the run's end_step, and nothing
-// else. A report whose key the runner spent never reaches Step: the runner answers it
-// HANDOFF_ALREADY_RECORDED itself. A merger's repeat its receipt says was taken is refused 409
+// still holds it; then each carried join; then the last pass's per-task return, rejoin, notice or
+// forward read, in task order. The preceding release of waits for a verifying emits no effects. A
+// SettleStart emits, for each run it ends, in OpenRuns' order, the withdrawal of the task still owed
+// for that run and the run's end_step, and nothing else. A report whose key the runner spent never
+// reaches Step: the runner answers it HANDOFF_ALREADY_RECORDED itself. A merger's repeat its receipt
+// says was taken is refused 409
 // HANDOFF_ALREADY_RECORDED by Step (rule 3), unspent.
 //
 // # Rules of Step
@@ -884,24 +887,27 @@
 //     JoinedHead stands, its pull request is open at another head, and Forward answers that a commit
 //     that is no merge of main leads there); its start carries its JoinedHead and, as Moved, the
 //     head the pull request moved to. If the read lacks an input, that reason takes precedence over
-//     a stale pass. Task and Place are its own, Input its id. Each task of that state that implements
-//     nothing, passed or waiting for attestation at the merge's gate, and cannot be read, whose pass
-//     went stale, or whose standing gate read lacks a required attestation head, its work not on main,
-//     is rejoined where its line has a step (rejoinAttester: back at its first attesting place, its owed
-//     tasks withdrawn as entry superseded, its Pass and JoinAttempt raised, its round cleared but for
-//     Completed and Verdict, its join asked). A gate rejoin captures the task head and compared inputs
-//     separately from its coverage. If a running task has the same captured head, generation and inputs
-//     after its join, the gate tells the architect once for that attempt instead of joining again. A
-//     moved pass takes precedence over this unchanged-snapshot notice and rejoins instead.
-//     Each iteration reads the state this pass began with to decide these cases. Where a task of that
-//     state verifies, an eligible return is held instead; rejoinAttester holds an eligible rejoin while
-//     a task verifies. A held passed task, or a running task waiting for attestation, waits for that
-//     verifying ("verifying"); the settle that finds none verifying restores its earlier wait and acts
-//     where it still would.
-//     Where neither the return nor the rejoin branch is taken, including where the line has no step
-//     to rejoin, a due forward read is asked (read_forward), once in a step for that task and head
-//     pair. It is due where the task's own pull request is open at a different head from the nonempty
-//     head its pass waits on, and no Forward answer names the pair. That head is its JoinedHead where
+//     a stale pass. Task and Place are its own, Input its id.
+//     Each task of that state that implements nothing, passed or waiting for attestation at the
+//     merge's gate, and cannot be read, whose pass went stale, or whose standing gate read lacks a
+//     required attestation head, its work not on main, is eligible to rejoin where its line has a
+//     step (rejoinAttester: back at its first attesting place, its owed tasks withdrawn as entry
+//     superseded, its Pass and JoinAttempt raised, its round cleared but for Completed and Verdict,
+//     its join asked). A gate rejoin captures the task head and compared inputs separately from the
+//     work it holds, and names the missing attestation heads. If a running task has the same
+//     captured head, generation and inputs after its join, the gate tells the architect once for
+//     that attempt instead of joining again. A moved pass takes precedence over this unchanged
+//     snapshot notice: the task rejoins instead.
+//     Each iteration reads the state this pass began with to decide these cases. Where a task of
+//     that state verifies, an eligible return is held instead; rejoinAttester holds an eligible
+//     rejoin while a task verifies, before the pass can send the gate-stall notice. A held passed
+//     task, or a running task waiting for attestation, waits for that verifying ("verifying"); the
+//     settle that finds none verifying restores its earlier wait and acts where it still would.
+//     The stall's tell also asks a due forward read. Where neither the return nor the rejoin branch
+//     is taken, including where the line has no step to rejoin, a due forward read is asked
+//     (read_forward), once in a step for that task and head pair. It is due where the task's open
+//     pull request has a different head from the nonempty head its pass waits on, and no Forward
+//     answer names the pair. That head is its JoinedHead where
 //     it passed or waits at the merge's gate; at a review waiting for attestation it is the review's
 //     approved head, where a person's approval has a report. A task whose work is on main stays:
 //     passed, it stands as on main (below), and the checks at verifying raise the defect; at the
@@ -911,7 +917,7 @@
 // members (the end of their runs at a linger, their joins, and the release of a held parent above
 // the issue) stays the engine's.
 //
-// A SettleStart at time t ends, as a Settle's second pass does, each run of OpenRuns that is over,
+// A SettleStart at time t ends, as a Settle's third pass does, each run of OpenRuns that is over,
 // where, before every other clause, a run of Starting's Task at Starting's Place, whatever its
 // Generation and whether or not RetroOpen, is over (the engine's runOver of a place starting
 // again). It runs no other pass of a Settle: no attestation settle, no release and no join.

@@ -16,8 +16,8 @@ does not model; with #9982 it writes the answer alone, so where the key names `j
 read of `joinedHead` found. A pass moves `joinedHead` to the pass's head and keeps `joinedInputs` (`passAttested`), so
 the key then names the older head; the copy's writer of a report's read, `keepAttestations`, writes no such key.
 
-`ReadFound s T` is the rule: a read of `T`'s own current head stands, and it found each input `T`'s join takes now and,
-where `T` implements or merges, the head at which each input was attested by an attester that does not read it.
+`ReadFound s T` is the rule: the read of `T`'s own current head found each current work input and, if `T` implements
+or merges, each required attestation head from the current plan. The join's captured inputs do not define that read.
 `finishAttested_reads_own_head` states it over every stepping, for `finishAttested`, the settle's finish and the only
 maker of done tasks that do not merge in any step (`done_only_through_attestation`, DoneOnlyStep.lean):
 every task it makes done reads `ReadFound` in its output. `gate_opens_on_own_head_read` states it for the merge's gate,
@@ -43,21 +43,18 @@ def attestationKey (a : Attestation) : String := s!"attestation:{a.task}:{a.atte
 
 /-- #9982's rule, of task `T` in state `s`: a read of `T`'s own current head stands — `T` has a joined head, the head
 of its last own pass, and its record names that head under `T`'s own key, which only the ancestry read of that head
-writes — and that read found every input `T`'s attesters need. Each input `T`'s join takes now (each need and
-implementation input at the head it passed at, and a need's work head, `joinInputs`) is `T`'s own head or is held under
-its key; and, where `T` implements or merges, for each passed attestation of an implementation input of `T` by an
-attester that does not read `T`, at the input's passed head, the head it read is `T`'s own or is held under its key. A
-task that does neither is not held to those heads: the first task that implements or merges on each path from it to
-the merge is held to each of them, as an attester that does not read the task reads none of the tasks that build on it
-(LEGION's ruling of 2026-12-18 08:34Z, #10082: "the attestation-head check applies only to a task that implements or
-merges", `containsAttestationHeads`). -/
+writes. Each current work input (each need and implementation input at the head it passed at, and a need's work
+head, `workInputs`) is `T`'s own head or is held under its key. If `T` implements or merges, it also holds the head at
+which each implementation input was attested at its current passed head by a step that still attests that input in
+the current plan and whose task does not read `T`. A task that neither implements nor merges passes that extra fence
+(`containsAttestationHeads`). -/
 def ReadFound (s : State) (T : Task) : Prop :=
   T.joinedHead ≠ "" ∧ headOf T.joinedInputs (ownKey T) = T.joinedHead ∧
-    (joinInputs s.tasks T).2 = true ∧
-    (∀ i ∈ (joinInputs s.tasks T).1, T.joinedHead = i.head ∨ headOf T.joinedInputs i.key = i.head) ∧
+    (workInputs s.tasks T).2 = true ∧
+    (∀ i ∈ (workInputs s.tasks T).1, T.joinedHead = i.head ∨ headOf T.joinedInputs i.key = i.head) ∧
     ((implements T || merges T) = true → ∀ a ∈ s.evidence, a.task ∈ implementationInputs s.tasks T →
       a.verdict = VerdictPass → reads s.tasks a.attester T.id = false → (taskOf s.tasks a.task).2 = true →
-      (taskOf s.tasks a.task).1.passedHead = a.sourceHead →
+      (taskOf s.tasks a.task).1.passedHead = a.sourceHead → attestationNamed s.tasks a = true →
       T.joinedHead = a.readHead ∨ headOf T.joinedInputs (attestationKey a) = a.readHead)
 
 /-- The statement over a finish `finish` (the copy's `finishAttested`, or a planted one): from every stepping, every
@@ -116,10 +113,10 @@ theorem forIn_early {α : Type} (l : List α) (f : α → Option Bool × Unit �
       exact Or.inl rfl
 
 theorem joinedCurrent_spec {tasks : List Task} {t : Task} (h : joinedCurrent tasks t = true) :
-    (joinInputs tasks t).2 = true ∧
-      ∀ i ∈ (joinInputs tasks t).1, t.joinedHead = i.head ∨ headOf t.joinedInputs i.key = i.head := by
+    (workInputs tasks t).2 = true ∧
+      ∀ i ∈ (workInputs tasks t).1, t.joinedHead = i.head ∨ headOf t.joinedInputs i.key = i.head := by
   unfold joinedCurrent at h
-  generalize joinInputs tasks t = p at h ⊢
+  generalize workInputs tasks t = p at h ⊢
   obtain ⟨inputs, ready⟩ := p
   cases ready
   · simp at h
@@ -143,20 +140,21 @@ theorem joinedCurrent_spec {tasks : List Task} {t : Task} (h : joinedCurrent tas
 /-- What `heldAttestationHeads`' loop refuses an attestation for: it reads the attestation (not its first or second
 `continue`) and the task's join holds neither the head it read as the task's own head nor under its key. -/
 def headBad (s : State) (t : Task) (a : Attestation) : Bool :=
-  !(!(implementationInputs s.tasks t).contains a.task || a.verdict != VerdictPass || reads s.tasks a.attester t.id) &&
+  !(!(implementationInputs s.tasks t).contains a.task || a.verdict != VerdictPass || reads s.tasks a.attester t.id ||
+    !attestationNamed s.tasks a) &&
     !(!(taskOf s.tasks a.task).2 || (taskOf s.tasks a.task).1.passedHead != a.sourceHead) &&
     (t.joinedHead != a.readHead && headOf t.joinedInputs (attestationKey a) != a.readHead)
 
 theorem heldAttestationHeads_spec {s : State} {t : Task} (h : heldAttestationHeads s t = true) :
     ∀ a ∈ s.evidence, a.task ∈ implementationInputs s.tasks t → a.verdict = VerdictPass →
       reads s.tasks a.attester t.id = false → (taskOf s.tasks a.task).2 = true →
-      (taskOf s.tasks a.task).1.passedHead = a.sourceHead →
+      (taskOf s.tasks a.task).1.passedHead = a.sourceHead → attestationNamed s.tasks a = true →
       t.joinedHead = a.readHead ∨ headOf t.joinedInputs (attestationKey a) = a.readHead := by
   unfold heldAttestationHeads at h
   simp only [Id.run_bind] at h
   rcases forIn_early s.evidence (fun a (_ : Option Bool × Unit) =>
         if (!(implementationInputs s.tasks t).contains a.task || a.verdict != VerdictPass ||
-            reads s.tasks a.attester t.id) = true then pure (ForInStep.yield (none, ()))
+            reads s.tasks a.attester t.id || !attestationNamed s.tasks a) = true then pure (ForInStep.yield (none, ()))
         else if (!(taskOf s.tasks a.task).2 || (taskOf s.tasks a.task).1.passedHead != a.sourceHead) = true then
           pure (ForInStep.yield (none, ()))
         else if (t.joinedHead != a.readHead &&
@@ -166,18 +164,18 @@ theorem heldAttestationHeads_spec {s : State} {t : Task} (h : heldAttestationHea
       (headBad s t) (fun a _ => by
         unfold headBad attestationKey
         generalize (!(implementationInputs s.tasks t).contains a.task || a.verdict != VerdictPass ||
-          reads s.tasks a.attester t.id) = c1
+          reads s.tasks a.attester t.id || !attestationNamed s.tasks a) = c1
         generalize (!(taskOf s.tasks a.task).2 || (taskOf s.tasks a.task).1.passedHead != a.sourceHead) = c2
         generalize (t.joinedHead != a.readHead &&
           headOf t.joinedInputs s!"attestation:{a.task}:{a.attester}:{a.position}" != a.readHead) = c3
         cases c1 <;> cases c2 <;> cases c3 <;> rfl) with hq | ⟨-, hall⟩
   · rw [hq] at h
     cases h
-  · intro a ha h1 h2 h3 h4 h5
+  · intro a ha h1 h2 h3 h4 h5 hn
     have hc : (implementationInputs s.tasks t).contains a.task = true := List.contains_iff_mem.mpr h1
     have := hall a ha
     unfold headBad at this
-    rw [hc, h2, h3, h4, h5] at this
+    rw [hc, h2, h3, h4, h5, hn] at this
     simp only [bne_self_eq_false, Bool.not_true, Bool.or_false, Bool.not_false, Bool.true_and,
       Bool.and_eq_false_iff, bne_eq_false_iff_eq] at this
     exact this
@@ -187,13 +185,12 @@ theorem containsAttestationHeads_spec {s : State} {t : Task} (h : containsAttest
     (hf : (implements t || merges t) = true) :
     ∀ a ∈ s.evidence, a.task ∈ implementationInputs s.tasks t → a.verdict = VerdictPass →
       reads s.tasks a.attester t.id = false → (taskOf s.tasks a.task).2 = true →
-      (taskOf s.tasks a.task).1.passedHead = a.sourceHead →
+      (taskOf s.tasks a.task).1.passedHead = a.sourceHead → attestationNamed s.tasks a = true →
       t.joinedHead = a.readHead ∨ headOf t.joinedInputs (attestationKey a) = a.readHead :=
   heldAttestationHeads_spec (by unfold containsAttestationHeads at h; simpa [hf] using h)
 
-/-- The gate of the settle and of the merge reads `ReadFound`: a task whose attestation is complete has a read of its
-own current head standing, which found each input its join takes now and, where it implements or merges, the head at
-which each input was attested by an attester that does not read it. -/
+/-- A task whose attestation is complete has a standing read of its own current head. That read found all current
+work inputs and, if the task implements or merges, all required attestation heads from the current plan. -/
 theorem readFound_of_complete {s : State} {T : Task} (h : AttestationComplete s T) : ReadFound s T := by
   obtain ⟨-, hjc, -, -, hcah, hphc⟩ := h
   obtain ⟨h1, h2⟩ := passedHeadCurrent_spec hphc
@@ -202,15 +199,10 @@ theorem readFound_of_complete {s : State} {T : Task} (h : AttestationComplete s 
 
 /-! ## What `ReadFound` reads -/
 
-theorem implementationInputs_needs {ts : List Task} {t u : Task} (h : t.needs = u.needs) :
-    implementationInputs ts t = implementationInputs ts u := by
-  unfold implementationInputs needsFuel
-  rw [h]
-
-theorem joinInputs_needs {ts : List Task} {t u : Task} (h : t.needs = u.needs) :
-    joinInputs ts t = joinInputs ts u := by
-  unfold joinInputs
-  rw [implementationInputs_needs h, h]
+theorem workInputs_needs {ts : List Task} {t u : Task} (h : t.needs = u.needs) :
+    workInputs ts t = workInputs ts u := by
+  unfold workInputs
+  rw [implementationInputs_congr_needs h, h]
 
 theorem visitReads_view {a b : List Task} (h : a.map view = b.map view) («to» : String) :
     ∀ (fuel : Nat) (id : String) (seen : List String),
@@ -242,9 +234,9 @@ theorem reads_view {a b : List Task} (h : a.map view = b.map view) («from» «t
 theorem ReadFound.congr {a b : State} {T U : Task} (hv : a.tasks.map view = b.tasks.map view)
     (he : a.evidence = b.evidence) (hid : T.id = U.id) (hn : T.needs = U.needs) (hj : T.joinedHead = U.joinedHead)
     (hi : T.joinedInputs = U.joinedInputs) (hl : T.line = U.line) (h : ReadFound a T) : ReadFound b U := by
-  have hJ : joinInputs b.tasks U = joinInputs a.tasks T := by rw [← joinInputs_needs hn, joinInputs_view hv]
+  have hJ : workInputs b.tasks U = workInputs a.tasks T := by rw [← workInputs_needs hn, workInputs_view hv]
   have hI : implementationInputs b.tasks U = implementationInputs a.tasks T := by
-    rw [← implementationInputs_needs hn, implementationInputs_view hv]
+    rw [← implementationInputs_congr_needs hn, implementationInputs_view hv]
   obtain ⟨h1, h2, h3, h4, h5⟩ := h
   refine ⟨hj ▸ h1, ?_, hJ ▸ h3, ?_, ?_⟩
   · unfold ownKey at h2 ⊢
@@ -252,7 +244,7 @@ theorem ReadFound.congr {a b : State} {T U : Task} (hv : a.tasks.map view = b.ta
     exact h2
   · rw [hJ, ← hj, ← hi]
     exact h4
-  · intro hf x hx hin hp hr hok hph
+  · intro hf x hx hin hp hr hok hph hNamed
     have hf' : (implements T || merges T) = true := by
       unfold implements merges at hf ⊢
       rw [hl]
@@ -261,7 +253,7 @@ theorem ReadFound.congr {a b : State} {T U : Task} (hv : a.tasks.map view = b.ta
     obtain ⟨-, -, -, hph', -⟩ := view_eq hvw
     rw [← hj, ← hi]
     exact h5 hf' x (he ▸ hx) (hI ▸ hin) hp (by rw [reads_view hv, hid]; exact hr) (hok'.trans hok)
-      (hph'.trans hph)
+      (hph'.trans hph) (by rw [SettleAttest.attestationNamed_view hv]; exact hNamed)
 
 theorem finished_fields (s : State) (T : Task) :
     (finished s T).id = T.id ∧ (finished s T).needs = T.needs ∧ (finished s T).joinedHead = T.joinedHead ∧
@@ -302,21 +294,16 @@ theorem finishInv_finishPass (st x : Stepping) (hx : FinishInv st x) : FinishInv
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega)] at hd
     exact absurd hd (by decide)
 
-/-- The copy's finish, the settle's (doc.go lines 651-652) and the merge's gate's: from every stepping, each task it
-makes done has a read of its own current head standing, which found each input its join takes now and, where it
-implements or merges, the head at which each input was attested by an attester that does not read it. A pass's carried
-inputs and a pull request merged at the head finish no task. -/
+/-- From every stepping, each task the finish makes done has a standing read of its own current head. The read found
+all current work inputs and, if the task implements or merges, all required attestation heads from the current plan.
+A pass's carried inputs and a pull request merged at the head finish no task. -/
 theorem finishAttested_reads_own_head : FinishesOnOwnHeadRead finishAttested := by
   intro st j hd hn
   unfold finishAttested at hd ⊢
   exact finishRounds_inv (FinishInv st) (finishInv_finishPass st) _ st (fun j hd hn => absurd hd hn) j hd hn
 
-/-- The merge's gate (doc.go lines 562-569), which attests the task that merges: where the copy's `mergeAttested` lets
-the task at `ti` through, that task, as the gate reads it after the finish, has a read of its own current head
-standing, which found each input its join takes now and, where it implements or merges, the head at which each input
-was attested by an attester that does not read it, or its own pull request merged to main: it stands as merged at
-its gate (LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104 and v105), the one case in which a
-merged pull request lets a task through the gate. -/
+/-- Where `mergeAttested` lets the task at `ti` through, the task as read after the finish has a standing read meeting
+`ReadFound`, or its work is already on main (`onMain`). -/
 theorem gate_opens_on_own_head_read (st : Stepping) (ti : Nat) (h : (mergeAttested st ti).1 = true) :
     onMain ((finishAttested st).s.tasks.getD ti default) = true ∨
       ReadFound (finishAttested st).s ((finishAttested st).s.tasks.getD ti default) :=

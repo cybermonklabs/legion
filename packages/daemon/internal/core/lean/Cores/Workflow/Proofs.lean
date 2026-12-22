@@ -119,9 +119,10 @@ event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.a
     no owed task but the run's closed, the gate's tells and reads, and `end_step` for the reporting
     run unless that task was already waiting for attestation; then the attestations settle. Once they settle,
     T still waits for its attestation, waits for a verifying that holds it, or is done, unless the settle
-    emitted something: every move the settle makes ends a run, every rejoin tells its attester, and while a
-    task verifies the settle moves no task but to wait for that verifying (`settle_soFarWait`). Where the
-    state the report read has distinct task ids, as the loader's contract keeps them, the verifying T waits
+    emitted something. A rejoin tells its attester, or, while a task verifies, holds the attester
+    (`settle_soFarWait`). When a reported, unrejected attester's work is stale on the same gate
+    snapshot, a queued read or blocked-join notice can replace the rejoin without writing any task.
+    If the input state has distinct task ids, as the loader's contract requires, the verifier T waits
     for is a task of the state the step leaves (`KeptFrom`). The preservation proof (`settle_soFar`)
     keeps that witness even if task IDs repeat. The separate movement frame requires distinct task IDs
     (`SettleFrame.settle_moves_false_dup` and `SettleFrame.settle_moves_coverage`). So a
@@ -5617,6 +5618,21 @@ theorem waits_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Not
     · exact waits_end hg _
     · exact hk rfl
 
+theorem waits_of_same {i : Nat} {a b : Stepping} (h : SettleFrame.Same a b) : WaitsAt i a b := by
+  obtain ⟨ht, -, -, l, he⟩ := h
+  exact ⟨l, he, fun _ hw => by rw [ht]; exact hw⟩
+
+theorem waits_atRun (i : Nat) (st : Stepping) (s : State) (T : Task) :
+    WaitsAt i st (queueAttestationReadAtRun st s T).1 :=
+  waits_of_same (SettleFrame.same_queueAtRun st s T)
+
+theorem waits_tellGateStalled (i : Nat) (st : Stepping) (T : Task) : WaitsAt i st (tellGateStalled st T) :=
+  waits_of_same (SettleFrame.same_tellGateStalled st T)
+
+theorem waits_tellGateWorkStalled (i : Nat) (st : Stepping) (T : Task) : WaitsAt i st (tellGateWorkStalled st T) :=
+  waits_of_same (SettleFrame.same_tellGateWorkStalled st T)
+
+set_option backward.split false in
 /-- One attestation pass preserves the wait shape of a kept task unless it emits. It does not need an input verifier
 for an existing `WaitVerifying` wait; `pass_soFar` carries that witness when supplied. -/
 theorem pass_soFarWait (i : Nat) (st : Stepping) (hK : KeptWait (st.s.tasks.getD i default)) :
@@ -5630,6 +5646,9 @@ theorem pass_soFarWait (i : Nat) (st : Stepping) (hK : KeptWait (st.s.tasks.getD
     intro _ x hx
     repeat' split
     all_goals first
+      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.step (waits_atRun i _ _ _))
+      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.step (waits_tellGateStalled i _ _))
+      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.step (waits_tellGateWorkStalled i _ _))
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.step (waits_rejoinAttester i _ _)⟩
       | exact ⟨_, rfl, hx.step (waits_moveOn i _ _ _ _ _)⟩
@@ -5681,6 +5700,25 @@ theorem keeps_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) {c : Bool} :
   · rw [clearRejoinedRound_eq]
     exact keeps_end (Grows.trans (grows_mootOwed _ _ _) (grows_with_tasks _ _)) _
 
+/-- Queueing a read or telling of a blocked join leaves the entire task list, including any verifier, intact. -/
+theorem keeps_of_same {i : Nat} {a b : Stepping} (h : SettleFrame.Same a b) : KeepsAt i a b := by
+  obtain ⟨ht, -, -, l, he⟩ := h
+  refine ⟨l, he, fun _ hk => ?_⟩
+  unfold Kept at hk ⊢
+  rw [ht]
+  exact hk
+
+theorem keeps_atRun (i : Nat) (st : Stepping) (s : State) (T : Task) :
+    KeepsAt i st (queueAttestationReadAtRun st s T).1 :=
+  keeps_of_same (SettleFrame.same_queueAtRun st s T)
+
+theorem keeps_tellGateStalled (i : Nat) (st : Stepping) (T : Task) : KeepsAt i st (tellGateStalled st T) :=
+  keeps_of_same (SettleFrame.same_tellGateStalled st T)
+
+theorem keeps_tellGateWorkStalled (i : Nat) (st : Stepping) (T : Task) :
+    KeepsAt i st (tellGateWorkStalled st T) :=
+  keeps_of_same (SettleFrame.same_tellGateWorkStalled st T)
+
 /-- A move on keeps task `i` kept: it emits an end effect, or is the pass of a task held at its gate
 (`keeps_passAttested`). -/
 theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) :
@@ -5707,7 +5745,8 @@ theorem KeepsAt.grows {i : Nat} {a b : Stepping} (h : KeepsAt i a b) : Grows a b
   obtain ⟨m, hm, -⟩ := h
   exact ⟨m, hm⟩
 
-/-- One pass of the settle of the attestations only appends effects. -/
+set_option backward.split false in
+/-- One pass only appends effects, including the read or stall notice it may emit instead of a gate rejoin. -/
 theorem pass_grows (st : Stepping) : Grows st (settlePass st) := by
   unfold settlePass
   dsimp only [Id.run, pure, bind]
@@ -5717,6 +5756,9 @@ theorem pass_grows (st : Stepping) : Grows st (settlePass st) := by
     intro _ x hx
     repeat' split
     all_goals first
+      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.trans (keeps_atRun 0 _ _ _).grows)
+      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.trans (keeps_tellGateStalled 0 _ _).grows)
+      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.trans (keeps_tellGateWorkStalled 0 _ _).grows)
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.trans (waits_rejoinAttester 0 _ _).grows⟩
       | exact ⟨_, rfl, hx.trans (waits_moveOn 0 _ _ _ _ _).grows⟩
@@ -5726,6 +5768,7 @@ theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) :=
   SettleRepeat.settle_rel (fun _ => True) (fun _ _ => trivial) Grows Grows.refl (fun _ _ _ => Grows.trans)
     (fun x _ => pass_grows x) st trivial
 
+set_option backward.split false in
 /-- One attestation pass preserves a kept task if it emits nothing. Each action preserves the claim at the index it
 actually writes, so the proof does not need to identify that index with the loop's position. -/
 theorem pass_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default) st.s) :
@@ -5739,6 +5782,9 @@ theorem pass_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i defau
     intro _ x hx
     repeat' split
     all_goals first
+      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.step (keeps_atRun i _ _ _))
+      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.step (keeps_tellGateStalled i _ _))
+      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.step (keeps_tellGateWorkStalled i _ _))
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.step (keeps_rejoinAttester i _ _)⟩
       | exact ⟨_, rfl, hx.step (keeps_moveOn i _ _ _ _ _)⟩
@@ -6391,6 +6437,39 @@ theorem Al.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Al 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' al_step
 
+/-- The read the settle queues emits the read or nothing. `Al.settlePass` handles the pair's first projection here. -/
+theorem Al.atRun_fst {st : Stepping} {s' : State} {t : Task} (h : Al L st) :
+    Al L (queueAttestationReadAtRun st s' t).1 := by
+  unfold queueAttestationReadAtRun
+  generalize latestRunAt s'.runs t.id t.«at» = p
+  obtain ⟨run, ok⟩ := p
+  cases ok
+  · exact h
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split
+    · exact h
+    · exact al_emit h
+
+/-- The tell of a stall at the merge's gate (`tellGateNotice`), whichever notice it is handed, writes a told record and
+emits that notice, or nothing where that record stands. -/
+theorem Al.tellGateNotice {st : Stepping} {t : Task} {n : Notice} (h : Al L st) : Al L (tellGateNotice st t n) := by
+  unfold Workflow.tellGateNotice
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · apply al_emit
+    unfold Al at h ⊢
+    exact h
+
+/-- The notice of a stall at the merge's gate (`tellGateStalled`): `tellGateNotice` with the stall's notice. -/
+theorem Al.tellGateStalled {st : Stepping} {t : Task} (h : Al L st) : Al L (tellGateStalled st t) :=
+  Al.tellGateNotice h
+
+/-- The notice of the work a blocked join lacks (`tellGateWorkStalled`): `tellGateNotice` with the notice of that
+work. -/
+theorem Al.tellGateWorkStalled {st : Stepping} {t : Task} (h : Al L st) : Al L (tellGateWorkStalled st t) :=
+  Al.tellGateNotice h
+
 theorem Al.keepAttestations {st : Stepping} {ti : Nat} {r : Report} {kept : List Attestation} (h : Al L st) :
     Al L (keepAttestations st ti r kept) := by
   ok_unfold [Workflow.keepAttestations]
@@ -6562,9 +6641,12 @@ theorem Al.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {
   ok_unfold [Workflow.settleRound]
   repeat' al_step
 
+/-- Number a pass's effects, including the blocked-join notices and the read returned by
+`queueAttestationReadAtRun`. -/
 theorem Al.settlePass {st : Stepping} (h : Al L st) : Al L (settlePass st) := by
   ok_unfold [Workflow.settlePass]
   repeat' al_step
+  all_goals exact Al.atRun_fst (by assumption)
 
 theorem Al.settleAttestations {st : Stepping} (h : Al L st) : Al L (settleAttestations st) :=
   SettleRepeat.settle_inv (Al L) (fun _ hx => Al.settlePass hx) st h

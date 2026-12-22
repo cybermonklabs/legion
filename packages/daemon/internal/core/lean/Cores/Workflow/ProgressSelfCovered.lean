@@ -235,10 +235,16 @@ inductive ModelledWrite : State → State → Prop
   | readAnswer (s : State) (i : Nat) (inputs : List Input) (digest compared : String) : i < s.tasks.length →
       Attesting (s.tasks.getD i default) → ReadDue s (s.tasks.getD i default) → ReadAnswerOK s i inputs →
       ModelledWrite s (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest compared))
-  | joinAnswer (s : State) (i : Nat) (head : String) (inputs : List Input) :
+  /-- An engine write to the state the join carrier's capture of the gate's inputs leaves
+  (`EngineWrite.captureGateJoin`, `capturedGateTask`). `SelfCovered` reads nothing the capture writes, so the
+  capture's premises are not copied here. -/
+  | captureGateJoin (s : State) (i : Nat) (head : String) (snapshot : GateSnapshot) :
+      EngineWrite s (withTask s i (capturedGateTask (s.tasks.getD i default) head snapshot)) [] [] →
+      ModelledWrite s (withTask s i (capturedGateTask (s.tasks.getD i default) head snapshot))
+  | joinAnswer (s : State) (i : Nat) (head : String) (inputs : List Input) (blocked : Bool) :
       (s.tasks.getD i default).wait = WaitJoin →
       ModelledWrite s
-        (withTask s i { (s.tasks.getD i default) with wait := "", joinedHead := head, joinedInputs := inputs })
+        (withTask s i (joinedTask (s.tasks.getD i default) head inputs blocked))
   | startRun (s : State) (r : OpenRun) : r.generation = s.generation →
       (∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place →
         t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∧
@@ -278,7 +284,8 @@ inductive ModelledWrite : State → State → Prop
 theorem ModelledWrite.write {s s' : State} (h : ModelledWrite s s') : ∃ Q R, EngineWrite s s' Q R := by
   cases h with
   | readAnswer i inputs digest compared h1 h2 h3 h4 => exact ⟨_, _, .readAnswer s i inputs digest compared h1 h2 h3 h4⟩
-  | joinAnswer i head inputs h1 => exact ⟨_, _, .joinAnswer s i head inputs h1⟩
+  | captureGateJoin i head snapshot h1 => exact ⟨_, _, h1⟩
+  | joinAnswer i head inputs blocked h1 => exact ⟨_, _, .joinAnswer s i head inputs blocked h1⟩
   | startRun r h1 h2 => exact ⟨_, _, .startRun s r h1 h2⟩
   | runEnd r h1 h2 => exact ⟨_, _, .runEnd s r h1 h2⟩
   | gitHub pr linked rows tasks h1 => exact ⟨_, _, .gitHub s pr linked rows tasks h1⟩
@@ -306,7 +313,10 @@ theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tas
     (h : SelfCovered s) : SelfCovered s' := by
   cases hw with
   | readAnswer i inputs => exact selfCovered_congr (s := s) rfl rfl (view_set (l := s.tasks) (i := i) rfl) h
-  | joinAnswer i head inputs => exact selfCovered_congr (s := s) rfl rfl (view_set (l := s.tasks) (i := i) rfl) h
+  | captureGateJoin i head snapshot =>
+    exact selfCovered_congr (s := s) rfl rfl (view_set (l := s.tasks) (i := i) rfl) h
+  | joinAnswer i head inputs blocked =>
+    exact selfCovered_congr (s := s) rfl rfl (view_set (l := s.tasks) (i := i) (by rw [joinedTask_eq]; rfl)) h
   | startRun => exact h
   | runEnd => exact h
   | gitHub pr linked rows tasks hg =>

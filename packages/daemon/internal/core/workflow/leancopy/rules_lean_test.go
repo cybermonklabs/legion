@@ -1686,6 +1686,9 @@ var r3cWorkflowSettleDetermined = leanlink.NewTheorems("../../lean", "Cores.Work
 	"Workflow.SettleDetermined.holdOut_writes",
 	"Workflow.SettleDetermined.oldMovesBody_of",
 	"Workflow.SettleDetermined.oldSettled_of",
+	"Workflow.SettleDetermined.old_refuses_copy_queue",
+	"Workflow.SettleDetermined.old_refuses_copy_unread",
+	"Workflow.SettleDetermined.old_refuses_copy_stall",
 	"Workflow.SettleDetermined.old_moves_not_determined",
 	"Workflow.SettleDetermined.old_solo_copy",
 	"Workflow.SettleDetermined.settle_moves_determines",
@@ -1852,6 +1855,18 @@ func TestLean_SettleDetermined_oldMovesBody_of(t *testing.T) {
 
 func TestLean_SettleDetermined_oldSettled_of(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.oldSettled_of")
+}
+
+func TestLean_SettleDetermined_old_refuses_copy_queue(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.old_refuses_copy_queue")
+}
+
+func TestLean_SettleDetermined_old_refuses_copy_unread(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.old_refuses_copy_unread")
+}
+
+func TestLean_SettleDetermined_old_refuses_copy_stall(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.old_refuses_copy_stall")
 }
 
 func TestLean_SettleDetermined_old_moves_not_determined(t *testing.T) {
@@ -2732,6 +2747,9 @@ func TestLean_Faults_LegacyWaitUnconverted_refutes_place0_cleared(t *testing.T) 
 var gateUnreadRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.GateUnreadRules",
 	"Workflow.GateUnreadRules.gate_attester_unread_rejoins",
 	"Workflow.GateUnreadRules.gate_attester_unread_joins",
+	"Workflow.GateUnreadRules.gate_lacking_rejoins",
+	"Workflow.GateUnreadRules.gate_lacking_joins",
+	"Workflow.GateUnreadRules.gate_lacking_stalls",
 	"Workflow.GateUnreadRules.rejoinsUnread_iff",
 	"Workflow.GateUnreadRules.rejoin_cases_disjoint",
 	"Workflow.GateUnreadRules.returnLacking_gate_frame",
@@ -2743,6 +2761,18 @@ func TestLean_GateUnreadRules_gate_attester_unread_rejoins(t *testing.T) {
 
 func TestLean_GateUnreadRules_gate_attester_unread_joins(t *testing.T) {
 	gateUnreadRules.Check(t, "Workflow.GateUnreadRules.gate_attester_unread_joins")
+}
+
+func TestLean_GateUnreadRules_gate_lacking_rejoins(t *testing.T) {
+	gateUnreadRules.Check(t, "Workflow.GateUnreadRules.gate_lacking_rejoins")
+}
+
+func TestLean_GateUnreadRules_gate_lacking_joins(t *testing.T) {
+	gateUnreadRules.Check(t, "Workflow.GateUnreadRules.gate_lacking_joins")
+}
+
+func TestLean_GateUnreadRules_gate_lacking_stalls(t *testing.T) {
+	gateUnreadRules.Check(t, "Workflow.GateUnreadRules.gate_lacking_stalls")
 }
 
 func TestLean_GateUnreadRules_rejoinsUnread_iff(t *testing.T) {

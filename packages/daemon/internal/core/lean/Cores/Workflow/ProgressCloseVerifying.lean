@@ -175,8 +175,9 @@ theorem settleInput_holds (s : State) («at» : Core.Time) (hs : Inv s) (hid : I
   exact settleFix_holds s «at» hs.1.1.1 j hw
 
 /-- **The settle's last pass where no task verifies** holds no task: it returns, rejoins or keeps each task
-(`returnLacking_tasks`), so each task is moved as `CloseMoved` says, and none waits for a verifying: a kept one waited
-for none (`settleInput_holds`), a returned one waits for nothing or its agent, a rejoined one for its join. -/
+(`returnLacking_tasks`; a task of its rejoin case that stalls at its merge's gate it keeps, and tells the stall), so
+each task is moved as `CloseMoved` says, and none waits for a verifying: a kept one waited for none
+(`settleInput_holds`), a returned one waits for nothing or its agent, a rejoined one for its join. -/
 theorem lastPass_unverified (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPositive (step s (NewSettle «at»)).2)
     (hv : aTaskVerifies (settleInput s «at»).s.tasks = false) (j : Nat) :
     CloseMoved ((settleInput s «at»).s.tasks.getD j default)
@@ -192,16 +193,22 @@ theorem lastPass_unverified (s : State) («at» : Core.Time) (hs : Inv s) (hid :
       rw [hA5 j h] at hv; exact absurd hv (by decide)
     cases hrl : returnsLacking A5.s (A5.s.tasks.getD j default)
     · cases hru : rejoinsUnread A5.s (A5.s.tasks.getD j default)
-      · rw [hK hrl hru]
+      · rw [hK hrl (fun h => absurd (h.symm.trans hru) (by decide))]
         exact ⟨Or.inl rfl, hX⟩
-      · obtain ⟨h1, h2⟩ := hJ hru hv
-        cases hok : (stepAt (A5.s.tasks.getD j default) (firstAttesting (A5.s.tasks.getD j default))).2
-        · rw [h2 hok]
+      · cases hst : (((A5.s.tasks.getD j default).state == TaskRunning &&
+            !passMoved A5.s (A5.s.tasks.getD j default)) &&
+            gateSnapshotSame A5.s (A5.s.tasks.getD j default))
+        · obtain ⟨h1, h2⟩ := hJ hru hv hst
+          cases hok : (stepAt (A5.s.tasks.getD j default) (firstAttesting (A5.s.tasks.getD j default))).2
+          · rw [h2 hok]
+            exact ⟨Or.inl rfl, hX⟩
+          · rw [h1 hok]
+            have hm := lastPassMoved_of_rejoined (A5.s.tasks.getD j default)
+            exact ⟨Or.inr ⟨hm.1, state_of_rejoinsUnread hru, Or.inl hm.2⟩,
+              fun h => absurd (show WaitJoin = WaitVerifying from h) (by decide)⟩
+        · -- no task verifying, the stall at the merge's gate is told and the task left as it was
+          rw [hK hrl (fun _ => ⟨hv, hst⟩)]
           exact ⟨Or.inl rfl, hX⟩
-        · rw [h1 hok]
-          have hm := lastPassMoved_of_rejoined (A5.s.tasks.getD j default)
-          exact ⟨Or.inr ⟨hm.1, state_of_rejoinsUnread hru, Or.inl hm.2⟩,
-            fun h => absurd (show WaitJoin = WaitVerifying from h) (by decide)⟩
     · have hm := lastPassMoved_of_returned (hR hrl hv)
       obtain ⟨w, hw', he⟩ := hR hrl hv
       refine ⟨Or.inr ⟨hm.1, state_of_returnsLacking hrl, Or.inl hm.2⟩, ?_⟩

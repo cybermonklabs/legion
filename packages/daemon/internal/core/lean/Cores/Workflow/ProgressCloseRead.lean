@@ -5,10 +5,11 @@ import Cores.Workflow.ProgressCloseLacking
 
 The close of a fact changes, after the settle's last pass reads its state, only the state, wait, place, count of
 returns or joins and retro notices of a task (`returnLacking`, `agentAvailable`). The readers of the attestation
-(`implementationInputs`, `reads`, `containsAttestationHeads`, `joinInputs`, `joinedCurrent`, `inputsDone`) read of the
-other tasks their ids, lines, needs and heads (`SameView`), and their states only through `stepsPassed` and `inputDone`.
-This file gives each reader's value on one state from its value on the other, and the readers' own facts the close's
-proof uses: when `joinInputs` is ready, and what `taskAttested` false names.
+(`implementationInputs`, `reads`, `containsAttestationHeads`, `workInputs`, `joinInputs`, `joinedCurrent`, `inputsDone`)
+read of the other tasks their ids, lines, needs and heads (`SameView`), and their states only through `stepsPassed` and
+`inputDone`; the join adds to the work inputs only the task's own gate snapshot (`joinInputs_of_workInputs`). This file
+gives each reader's value on one state from its value on the other, and the readers' own facts the close's proof uses:
+when the work inputs and the join are ready (`workInputs_ready`, `joinInputs_snd`), and what `taskAttested` false names.
 -/
 
 namespace Workflow
@@ -213,6 +214,12 @@ theorem reads_agree {a b : List Task} (h : ViewsAgree a b) («from» «to» : St
     rw [hv.2.2.1]
   rw [this, visitReads_agree h]
 
+theorem attestationNamed_agree {a b : List Task} (h : ViewsAgree a b) (e : Attestation) :
+    attestationNamed b e = attestationNamed a e := by
+  obtain ⟨hfound, hv⟩ := h.find e.attester
+  apply attestationNamed_congr e hfound hv.1 hv.2.1
+  rw [implementationInputs_agree h, implementationInputs_congr_needs hv.2.2.1]
+
 /-- `containsAttestationHeads` reads of the tasks only their views. -/
 theorem containsAttestationHeads_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (he : b.evidence = a.evidence)
     (t : Task) : containsAttestationHeads b t = containsAttestationHeads a t := by
@@ -222,7 +229,7 @@ theorem containsAttestationHeads_agree {a b : State} (h : ViewsAgree a.tasks b.t
   have hph : ∀ id, (Workflow.taskOf b.tasks id).1.passedHead = (Workflow.taskOf a.tasks id).1.passedHead :=
     fun id => (h.find id).2.2.2.2.1
   unfold containsAttestationHeads heldAttestationHeads
-  simp only [Id.run, hI, hR, hok, hph, he]
+  simp only [Id.run, hI, hR, hok, hph, he, attestationNamed_agree h]
 
 /-- `neededAttestationHeads` reads of the tasks only their views. -/
 theorem neededAttestationHeads_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (he : b.evidence = a.evidence)
@@ -233,10 +240,10 @@ theorem neededAttestationHeads_agree {a b : State} (h : ViewsAgree a.tasks b.tas
   have hph : ∀ id, (Workflow.taskOf b.tasks id).1.passedHead = (Workflow.taskOf a.tasks id).1.passedHead :=
     fun id => (h.find id).2.2.2.2.1
   unfold neededAttestationHeads
-  simp only [Id.run, hI, hR, hok, hph, he]
+  simp only [Id.run, hI, hR, hok, hph, he, attestationNamed_agree h]
 
-/-- `readInputs` reads the join and the heads at which the inputs were attested. -/
-theorem readInputs_congr {a b : State} {t : Task} (hj : joinInputs b.tasks t = joinInputs a.tasks t)
+/-- `readInputs` reads the current work inputs and the heads at which the inputs were attested. -/
+theorem readInputs_congr {a b : State} {t : Task} (hj : workInputs b.tasks t = workInputs a.tasks t)
     (hn : neededAttestationHeads b t = neededAttestationHeads a t) : readInputs b t = readInputs a t := by
   unfold readInputs
   simp only [Id.run, hj, hn]
@@ -246,6 +253,12 @@ theorem readStands_congr {a b : State} {t : Task} (h : readInputs b t = readInpu
     readStands b t = readStands a t := by
   unfold readStands
   rw [h]
+
+/-- `gateSnapshotSame` reads of the state only its generation and `readInputs`. -/
+theorem gateSnapshotSame_congr {a b : State} {t : Task} (hg : b.generation = a.generation)
+    (h : readInputs b t = readInputs a t) : gateSnapshotSame b t = gateSnapshotSame a t := by
+  unfold gateSnapshotSame
+  rw [hg, h]
 
 /-- A loop's value reads its body only on the list's elements. -/
 theorem forIn_congr_mem {α β : Type} (l : List α) (init : β) {f g : α → β → Id (ForInStep β)}
@@ -260,11 +273,11 @@ theorem forIn_congr_mem {α β : Type} (l : List α) (init : β) {f g : α → �
     | done b => rfl
     | yield b => exact ih b fun a ha => h a (List.mem_cons_of_mem _ ha)
 
-/-- `joinInputs` reads the task of each id it joins, but its wait, and the implementation inputs. -/
-theorem joinInputs_congr {a b : List Task} {t : Task} (h1 : implementationInputs a t = implementationInputs b t)
+/-- `workInputs` reads the task of each id it joins, but its wait, and the implementation inputs. -/
+theorem workInputs_congr {a b : List Task} {t : Task} (h1 : implementationInputs a t = implementationInputs b t)
     (h2 : ∀ id ∈ t.needs ++ implementationInputs b t, FoundAlike (Workflow.taskOf a id) (Workflow.taskOf b id)) :
-    joinInputs a t = joinInputs b t := by
-  unfold joinInputs
+    workInputs a t = workInputs b t := by
+  unfold workInputs
   rw [h1]
   simp only [Id.run]
   congr 1
@@ -277,7 +290,13 @@ theorem joinInputs_congr {a b : List Task} {t : Task} (h1 : implementationInputs
     obtain ⟨u, f⟩ := p
     rfl
 
-theorem joinedCurrent_congr {a b : List Task} {t : Task} (h : joinInputs a t = joinInputs b t) :
+/-- `joinInputs` reads of the tasks only the work inputs: it adds to them the task's own gate snapshot. -/
+theorem joinInputs_of_workInputs {a b : List Task} {t : Task} (h : workInputs a t = workInputs b t) :
+    joinInputs a t = joinInputs b t := by
+  unfold joinInputs
+  rw [h]
+
+theorem joinedCurrent_congr {a b : List Task} {t : Task} (h : workInputs a t = workInputs b t) :
     joinedCurrent a t = joinedCurrent b t := by
   unfold joinedCurrent
   simp only [Id.run, h]
@@ -298,12 +317,12 @@ theorem inputsDone_congr {a b : List Task} {t : Task}
       simp only [List.all_cons, hx.1, hx.done_eq, ih fun id hid => hl id (List.mem_cons_of_mem _ hid)]
   exact key _ h
 
-/-- `joinInputs` is ready where every id it joins names a task that passed at a head. -/
-theorem joinInputs_ready {tasks : List Task} {t : Task}
+/-- `workInputs` is ready where every id it joins names a task that passed at a head. -/
+theorem workInputs_ready {tasks : List Task} {t : Task}
     (h : ∀ id ∈ t.needs ++ implementationInputs tasks t, (Workflow.taskOf tasks id).2 = true ∧
       stepsPassed (Workflow.taskOf tasks id).1 = true ∧ (Workflow.taskOf tasks id).1.passedHead ≠ "") :
-    (joinInputs tasks t).2 = true := by
-  unfold joinInputs
+    (workInputs tasks t).2 = true := by
+  unfold workInputs
   simp only [Id.run]
   generalize t.needs ++ implementationInputs tasks t = L at h
   have key : ∀ (l : List String) (acc : List Input), (∀ id ∈ l, (Workflow.taskOf tasks id).2 = true ∧
@@ -337,6 +356,21 @@ theorem joinInputs_ready {tasks : List Task} {t : Task}
   rw [hout]
   rfl
 
+/-- The join is ready exactly where the work inputs are: the gate snapshot's attestation heads it adds never make it
+unready. -/
+theorem joinInputs_snd (tasks : List Task) (t : Task) : (joinInputs tasks t).2 = (workInputs tasks t).2 := by
+  unfold joinInputs
+  generalize workInputs tasks t = p
+  obtain ⟨inputs, ready⟩ := p
+  cases ready <;> first | rfl | simp
+
+/-- `joinInputs` is ready where every id it joins names a task that passed at a head. -/
+theorem joinInputs_ready {tasks : List Task} {t : Task}
+    (h : ∀ id ∈ t.needs ++ implementationInputs tasks t, (Workflow.taskOf tasks id).2 = true ∧
+      stepsPassed (Workflow.taskOf tasks id).1 = true ∧ (Workflow.taskOf tasks id).1.passedHead ≠ "") :
+    (joinInputs tasks t).2 = true :=
+  (joinInputs_snd tasks t).trans (workInputs_ready h)
+
 /-- A loop whose every step from an unanswered state holds `P` of its element and stays unanswered, or stops with a
 result, holds `P` of each element where it ends unanswered. -/
 theorem forIn_none_all {α R A : Type} (P : α → Prop) (f : α → Option R × A → Id (ForInStep (Option R × A)))
@@ -368,10 +402,10 @@ theorem forIn_some_val {α R A : Type} (v : R) (f : α → Option R × A → Id 
     · rw [he] at hn
       exact (Option.some.inj hn).symm
 
-/-- Where the join of `t` is ready, each task it joins passed. -/
-theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
+/-- Where the work inputs of `t` are ready, each task it joins passed. -/
+theorem workInputs_passed (tasks : List Task) (t : Task) (hr : (workInputs tasks t).2 = true) :
     ∀ id ∈ t.needs ++ implementationInputs tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
-  unfold joinInputs at hr
+  unfold workInputs at hr
   simp only [Id.run_bind] at hr
   revert hr
   generalize t.needs ++ implementationInputs tasks t = L

@@ -534,7 +534,7 @@ theorem stuck (reaches : Notice → Prop) :
       ¬ NextMove reaches planted2 (planted2.tasks.getD 1 default) := by
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩
   exact not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
 /-- Row 8's linked rule refutes guarantee 1 (`FactKeepsProgress`, `ProgressStated.lean`): the read's answer, one fact
 from the state the reviewer's report left, which keeps the invariant and `Kept`, leaves `c` with no next move. -/

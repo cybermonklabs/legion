@@ -918,16 +918,18 @@ theorem readForward_rows (st : Stepping) (t : Task) (head : String) :
     (readForward st t head).s.rows = st.s.rows :=
   readForward_of (P := fun x => x.s.rows = st.s.rows) rfl (fun _ _ => rfl) t head
 
-/-- One pass of `returnLacking`'s loop: the task `t` returned by `returnMoved` where the pass returns it and it has an
-implementing place, or held by `waitVerifying` when a task of `s0` verifies; else rejoined by `rejoinAttester` where
-its line is nonempty, which also holds the task while another verifies; else, where its pass waits for the read of
-whether only merges of main lead from its head to its pull request's head (`forwardWaits`), that read is asked
-(`readForward`). An empty line cannot be rejoined, so it may ask the read. -/
+/-- One pass of `returnLacking`'s loop returns work or holds it while a task verifies. It rejoins a task
+with a nonempty line, except that an unchanged, non-moved gate snapshot is told once instead, then asks
+any due forward read. Otherwise it asks that read where neither branch was taken, including an empty line. -/
 def lackingStep (s0 : State) (t : Task) (p : Stepping) : Stepping :=
   if (returnsLacking s0 t && lastImplementation (lackingTask p t) != 0) = true then
     if aTaskVerifies s0.tasks = true then waitVerifying p (taskIndex p.s.tasks t.id).1
     else returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
-  else if (rejoinsUnread s0 t && !(lackingTask p t).line.isEmpty) = true then rejoinAttester p (taskIndex p.s.tasks t.id).1
+  else if (rejoinsUnread s0 t && !(lackingTask p t).line.isEmpty) = true then
+    if (!aTaskVerifies s0.tasks && t.state == TaskRunning && !passMoved s0 t && gateSnapshotSame s0 t) = true then
+      if (forwardWaits s0 t).2 = true then readForward (tellGateStalled p t) t (forwardWaits s0 t).1
+      else tellGateStalled p t
+    else rejoinAttester p (taskIndex p.s.tasks t.id).1 false
   else if (forwardWaits s0 t).2 = true then readForward p t (forwardWaits s0 t).1
   else p
 
@@ -945,7 +947,9 @@ theorem returnLacking_eq (st : Stepping) :
       · rfl
       · rw [← returnInput_moved]
     · split
-      · rfl
+      · split
+        · split <;> rfl
+        · rfl
       · split <;> rfl
 
 /-- The return of the failed inputs, where some input failed and no task verifies, is their returns in turn after the

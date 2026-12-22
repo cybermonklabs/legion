@@ -17,13 +17,15 @@ attests, the owed starts, the open runs of the issue's generation, the held star
 finds for each, whether the set holds the issue's close), or the write gives what the task carries:
 
 - a read's answer (main's E1, `answeredTask`) writes the task's joined inputs and the inputs its read compared alone
-  (`keeps_readAnswer`);
+  (`keeps_readAnswer`); the join carrier's capture of the gate's inputs (`EngineWrite.captureGateJoin`,
+  `capturedGateTask`) writes the task's gate snapshot and joined head alone (`keeps_captureGateJoin`);
 - GitHub's state writes pull request fields and decisions alone: a task's merged pull request stays merged where it
   merged, and one open or closed stays in one of GitHub's three states. A task idle at its merge whose own pull request
   newly merges to main while no link holds the close is exempt (`mergeTakes`); every other one carries its merge
   (`carried_gitHub`, `ledger_gitHub`);
-- a join's answer and an engine move to a step exempt the task they leave to start (`Q`), and every other task of the
-  state stands as it stood (`ledger_withTask`);
+- a join's answer (`joinedTask`: the wait, the joined head and inputs, the gate snapshot's head, and whether the join
+  conflicted, which no clause of `Carried` reads) and an engine move to a step exempt the task they leave to start
+  (`Q`), and every other task of the state stands as it stood (`ledger_withTask`);
 - the start of a run opens the run its task, running idle at that step, carries (`OpenRunAt`, `ledger_startRun`);
 - the end of a run that is over leaves its idle task owed a new start there (`RunOver`, `ledger_runEnd`);
 - an engine move to finished leaves its task verifying or done, waiting for nothing (`ledger_engineMove`);
@@ -374,6 +376,13 @@ theorem keeps_readAnswer (s : State) (i : Nat) (inputs : List Input) (digest com
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, List.length_set, rel_set Same.refl ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩,
     rel_set SamePull.refl ⟨rfl, rfl⟩⟩
 
+/-- The join carrier's capture of the gate's inputs (`EngineWrite.captureGateJoin`, `capturedGateTask`) writes the
+task's gate snapshot and joined head alone. -/
+theorem keeps_captureGateJoin (s : State) (i : Nat) (head : String) (snapshot : GateSnapshot) :
+    Keeps s (withTask s i (capturedGateTask (s.tasks.getD i default) head snapshot)) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, List.length_set, rel_set Same.refl ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩,
+    rel_set SamePull.refl ⟨rfl, rfl⟩⟩
+
 /-- The running steps are read by no clause of `Carried`. -/
 theorem keeps_snapshot (s : State) (ra : List AgentOccupant) : Keeps s { s with runningAgents := ra } :=
   Keeps.same rfl rfl rfl rfl rfl rfl rfl rfl
@@ -603,12 +612,16 @@ theorem ledger_withTask {P E : List (String × Int64)} {s : State} {i : Nat} {x 
     exact carried_keeps (s := s) rfl rfl rfl rfl (run_kept (fun _ h0 => h0) rfl (Same.refl _)) rfl rfl
       hidx hfound (Same.refl _) (SamePull.refl _) (Ledger.carried hL (getD_mem hml) hn)
 
-/-- The answer of a join ends the task's wait for it and leaves its start owed: the task is exempt. -/
+/-- The answer of a join ends the task's wait for it and leaves its start owed: the task is exempt. The answer
+(`joinedTask`) writes the wait, the joined head and inputs, the gate snapshot's head and whether the join conflicted,
+and keeps every other field (`joinedTask_eq`). -/
 theorem ledger_joinAnswer {P : List (String × Int64)} {s : State} {i : Nat} {head : String} {inputs : List Input}
-    (hN : (s.tasks.map (·.id)).Nodup) (hj : (s.tasks.getD i default).wait = WaitJoin) (hL : Ledger P s) :
+    {blocked : Bool} (hN : (s.tasks.map (·.id)).Nodup) (hj : (s.tasks.getD i default).wait = WaitJoin)
+    (hL : Ledger P s) :
     Ledger ((P ++ [((s.tasks.getD i default).id, (s.tasks.getD i default).«at»)]).filter fun p =>
         p ∉ ([] : List (String × Int64)))
-      (withTask s i { (s.tasks.getD i default) with wait := "", joinedHead := head, joinedInputs := inputs }) := by
+      (withTask s i (joinedTask (s.tasks.getD i default) head inputs blocked)) := by
+  rw [joinedTask_eq]
   have hi : i < s.tasks.length := by
     rcases Nat.lt_or_ge i s.tasks.length with h | h
     · exact h
@@ -2054,7 +2067,9 @@ theorem writeKeeps : WriteKeeps := by
   cases hW with
   | readAnswer i inputs digest compared _ _ _ _ =>
     exact Writes.ledger_keeps (Writes.keeps_readAnswer _ i inputs digest compared) hnil hL
-  | joinAnswer i head inputs hj => exact Writes.ledger_joinAnswer hN hj hL
+  | captureGateJoin i head snapshot _ _ _ _ =>
+    exact Writes.ledger_keeps (Writes.keeps_captureGateJoin _ i head snapshot) hnil hL
+  | joinAnswer i head inputs blocked hj => exact Writes.ledger_joinAnswer hN hj hL
   | startRun r hg hrun => exact Writes.ledger_startRun hg hrun hL
   | runEnd r _ hover =>
     exact Writes.ledger_mono (fun x hx => (Writes.not_mem_append_filter hx).1) (Writes.ledger_runEnd hover hL)
@@ -2093,7 +2108,7 @@ theorem writeKeeps : WriteKeeps := by
 #guard_msgs in #print axioms Writes.ledger_gitHub
 /-- info: 'Workflow.Progress.Writes.heldStart_phase' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Writes.heldStart_phase
-/-- info: 'Workflow.Progress.Writes.closeAct_noMergeWaits' depends on axioms: [propext] -/
+/-- info: 'Workflow.Progress.Writes.closeAct_noMergeWaits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Writes.closeAct_noMergeWaits
 /-- info: 'Workflow.Progress.Writes.ledger_reviewHandler' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Writes.ledger_reviewHandler

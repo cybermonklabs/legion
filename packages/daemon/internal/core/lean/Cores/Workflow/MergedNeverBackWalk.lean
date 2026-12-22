@@ -759,6 +759,20 @@ theorem KeepsMerged.queueAttestationRead {a x : Stepping} {s' : State} {t : Task
   ok_unfold [Workflow.queueAttestationRead]
   repeat' km_step
 
+/-- The settle's read of a task's head at its run (`queueAttestationReadAtRun`): its stepping is the input, or the
+input with the read emitted. -/
+theorem KeepsMerged.queueAttestationReadAtRun {a x : Stepping} {s' : State} {t : Task} (h : KeepsMerged a x) :
+    KeepsMerged a (queueAttestationReadAtRun x s' t).1 := by
+  unfold Workflow.queueAttestationReadAtRun
+  generalize latestRunAt s'.runs t.id t.«at» = p
+  obtain ⟨run, ok⟩ := p
+  cases ok
+  · exact h
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split
+    · exact h
+    · exact KeepsMerged.emit h
+
 theorem KeepsMerged.readForward {a x : Stepping} {t : Task} {head : String} (h : KeepsMerged a x) :
     KeepsMerged a (readForward x t head) :=
   readForward_of (P := KeepsMerged a) h (fun _ _ => KeepsMerged.emit h) t head
@@ -1087,6 +1101,25 @@ theorem KeepsMerged.rejoinAttester {a x : Stepping} {ti : Nat} {c : Bool} (h : K
   repeat' km_step
   all_goals exact TaskOK.unmerged (h.task ti) hm rfl rfl rfl
 
+/-- A stalled gate's tell writes a told record and a notice alone (`tellGateStalled`). -/
+theorem KeepsMerged.tellGateStalled {a x : Stepping} {t : Task} (h : KeepsMerged a x) :
+    KeepsMerged a (tellGateStalled x t) := by
+  unfold Workflow.tellGateStalled Workflow.tellGateNotice
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · exact KeepsMerged.emit (KeepsMerged.mk h rfl)
+
+/-- A blocked join's tell of the work its head lacks writes a told record and a notice alone
+(`tellGateWorkStalled`). -/
+theorem KeepsMerged.tellGateWorkStalled {a x : Stepping} {t : Task} (h : KeepsMerged a x) :
+    KeepsMerged a (tellGateWorkStalled x t) := by
+  unfold Workflow.tellGateWorkStalled Workflow.tellGateNotice
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · exact KeepsMerged.emit (KeepsMerged.mk h rfl)
+
 /-- A task of the list, read back at its own id's index. -/
 theorem MergedNeverBack.getD_index_of_mem {l : List Task} (hN : (l.map (·.id)).Nodup) {t : Task} (ht : t ∈ l) :
     l.getD (taskIndex l t.id).1 default = t := by
@@ -1107,8 +1140,9 @@ theorem MergedNeverBack.onMain_at {x p : Stepping} (hp : KeepsMerged x p) {t : T
     rw [hp.index, e, hm] at this
     exact absurd this (by decide)
 
-/-- The settle's last pass returns or rejoins only tasks not on main. The loop reads each task as `x` holds it, so a
-pass keeps both `a` and `x` as references (`km_forIn2`): a task off main in `x` is off main where the pass writes it. -/
+/-- The settle's last pass returns or rejoins only tasks not on main, and tells a stalled gate (`tellGateStalled`)
+before any due forward read (`readForward`); neither writes a task. The loop reads each task as `x` holds it, so a pass
+keeps both `a` and `x` as references (`km_forIn2`): a task off main in `x` is off main where the pass writes it. -/
 theorem KeepsMerged.returnLacking {a x : Stepping} (h : KeepsMerged a x) : KeepsMerged a (returnLacking x) := by
   rw [returnLacking_eq]
   split
@@ -1130,16 +1164,21 @@ theorem KeepsMerged.returnLacking {a x : Stepping} (h : KeepsMerged a x) : Keeps
         have hm' := MergedNeverBack.onMain_at hq ht hm
         exact ⟨KeepsMerged.returnMoved hp hm', KeepsMerged.returnMoved hq hm'⟩
     · split
-      · rename_i _ hc
-        have hm : onMain t = false := by
-          have hu : rejoinsUnread x.s t = true := by
-            simp only [Bool.and_eq_true] at hc
-            exact hc.1
-          unfold rejoinsUnread at hu
-          simp only [Bool.and_eq_true, Bool.not_eq_true'] at hu
-          exact hu.1.1.1.2
-        have hm' := MergedNeverBack.onMain_at hq ht hm
-        exact ⟨KeepsMerged.rejoinAttester hp hm', KeepsMerged.rejoinAttester hq hm'⟩
+      · split
+        · split
+          · exact ⟨KeepsMerged.readForward (KeepsMerged.tellGateStalled hp),
+              KeepsMerged.readForward (KeepsMerged.tellGateStalled hq)⟩
+          · exact ⟨KeepsMerged.tellGateStalled hp, KeepsMerged.tellGateStalled hq⟩
+        · rename_i _ hc _
+          have hm : onMain t = false := by
+            have hu : rejoinsUnread x.s t = true := by
+              simp only [Bool.and_eq_true] at hc
+              exact hc.1
+            unfold rejoinsUnread at hu
+            simp only [Bool.and_eq_true, Bool.not_eq_true'] at hu
+            exact hu.1.1.1.2
+          have hm' := MergedNeverBack.onMain_at hq ht hm
+          exact ⟨KeepsMerged.rejoinAttester hp hm', KeepsMerged.rejoinAttester hq hm'⟩
       · split
         · exact ⟨KeepsMerged.readForward hp, KeepsMerged.readForward hq⟩
         · exact ⟨hp, hq⟩
@@ -1372,14 +1411,19 @@ theorem KeepsMerged.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before 
 
 /-! ### The settle of the attestations: a pass, again until a pass is quiet -/
 
-/-- The body of `settlePass`'s loop. No rejoin excludes a task whose work is on main. -/
+/-- The body of `settlePass`'s loop. No rejoin excludes a task whose work is on main. A wait before the first
+join can take a carried rejoin. If a task verifies, a stale wait takes the rejoin's verification hold before
+checking the gate snapshot. Otherwise, for a reported, non-rejected stale join with the same snapshot, ask for
+the ancestry read if the inputs are done and a run exists. If no read can be asked, rejoin if unblocked or tell
+the architect of the stall. If the read stands and the join is blocked, tell the architect what work is missing,
+unless the task's pass went stale (`passMoved`): that task rejoins, as an unblocked one does. -/
 def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
   if !implements t && ready &&
       (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
       !joinedCurrent settled.tasks t && t.«at» != 0 then
-    return .yield (rejoinAttester st ti)
+    return .yield (rejoinAttester st ti false)
   let (step, ok) := stepAt t t.«at»
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
     return .yield st
@@ -1390,7 +1434,19 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
   if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
-    return .yield (rejoinAttester st ti)
+    if aTaskVerifies st.s.tasks then
+      return .yield (rejoinAttester st ti false)
+    if !rejected && !unreported row && gateSnapshotSame settled t then
+      if !readStands settled t then
+        if inputsDone settled.tasks t then
+          let (next, queued) := queueAttestationReadAtRun st settled t
+          if queued then
+            return .yield next
+        if t.joinBlocked then
+          return .yield (tellGateStalled st t)
+      else if t.joinBlocked && !passMoved settled t then
+        return .yield (tellGateWorkStalled st t)
+    return .yield (rejoinAttester st ti false)
   if step.phase == Reviewing && !onMain t &&
       !(row.decision.state == DecisionApproved && carriedTo t row.decision.head &&
         (!row.decision.person || row.commit != "" || row.record != "")) then
@@ -1410,11 +1466,32 @@ theorem MergedNeverBack.settlePass_eq (st : Stepping) :
   unfold settlePass
   rfl
 
-/-- The loop leaves the stepping, rejoins an attester that implements nothing (a stale join, a rejected or stale
-attestation wait, or a wait before its first join), or moves on a task that runs at a step of its line. -/
+/-- `(!implements t && b) = true`: `t` implements nothing. -/
+theorem MergedNeverBack.implements_false_of_and {t : Task} {b : Bool} (h : (!implements t && b) = true) :
+    implements t = false := by
+  cases hi : implements t <;> simp_all
+
+/-- The read the settle asks at a task's run (`queueAttestationReadAtRun`) moves no task: its stepping is the input,
+or the input with the read emitted. -/
+theorem MergedNeverBack.same_atRun (x : Stepping) (s : State) (T : Task) :
+    SettleFrame.Same x (queueAttestationReadAtRun x s T).1 := by
+  unfold Workflow.queueAttestationReadAtRun
+  generalize latestRunAt s.runs T.id T.«at» = p
+  obtain ⟨run, ok⟩ := p
+  cases ok
+  · exact SettleFrame.Same.refl _
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split
+    · exact SettleFrame.Same.refl _
+    · exact SettleFrame.same_emit _ _
+
+/-- One pass leaves the stepping, rejoins an attester that implements nothing (including a carried first join),
+asks for a read at its run, tells the architect of a gate or missing-work stall, or moves a running task on at
+a step of its line. -/
 theorem MergedNeverBack.settleBody_cases (settled : State) (t : Task) (st : Stepping) :
     ∃ y, MergedNeverBack.settleBody settled t st = ForInStep.yield y ∧
-      (y = st ∨ (implements t = false ∧ ∃ c, y = rejoinAttester st (taskIndex st.s.tasks t.id).1 c) ∨
+      (y = st ∨ (implements t = false ∧ ∃ carried, y = rejoinAttester st (taskIndex st.s.tasks t.id).1 carried) ∨
+        y = (queueAttestationReadAtRun st settled t).1 ∨ y = tellGateStalled st t ∨ y = tellGateWorkStalled st t ∨
         t.state = TaskRunning ∧ (stepAt t t.«at»).2 = true ∧
           ∃ c e w, y = moveOn st (taskIndex st.s.tasks t.id).1 c e w) := by
   unfold MergedNeverBack.settleBody
@@ -1422,11 +1499,17 @@ theorem MergedNeverBack.settleBody_cases (settled : State) (t : Task) (st : Step
   repeat' split
   all_goals first
     | exact ⟨_, rfl, Or.inl rfl⟩
-    | (rename_i hc
-       refine ⟨_, rfl, Or.inr (Or.inl ⟨?_, _, rfl⟩)⟩
-       simp only [Bool.and_eq_true, Bool.not_eq_true'] at hc
-       first | exact hc.1.1.1.1 | exact hc.1.1 | exact hc.1 | (simp_all))
-    | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, ?_, _, _, _, rfl⟩)⟩ <;> simp_all)
+    | exact ⟨_, rfl, Or.inr (Or.inr (Or.inl rfl))⟩
+    | exact ⟨_, rfl, Or.inr (Or.inr (Or.inr (Or.inl rfl)))⟩
+    | exact ⟨_, rfl, Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))⟩
+    | (refine ⟨_, rfl, Or.inr (Or.inl ⟨?_, _, rfl⟩)⟩
+       first
+         | (rename_i hc
+            simp only [Bool.and_eq_true, Bool.not_eq_true'] at hc
+            first | exact hc.1.1.1.1 | exact hc.1.1 | exact hc.1)
+         | exact MergedNeverBack.implements_false_of_and ‹_›
+         | simp_all)
+    | (refine ⟨_, rfl, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨?_, ?_, _, _, _, rfl⟩))))⟩ <;> simp_all)
 
 /-- The pass's loop leaves a task that runs and waits for its join: none of its clauses reads it. -/
 theorem MergedNeverBack.body_joinWait (settled : State) (t : Task) (st : Stepping) (hr : t.state = TaskRunning)
@@ -1619,7 +1702,8 @@ theorem MergedNeverBack.joinWait_frame {x y : Stepping} {k i : Nat} (hfr : Settl
 done (`KeepsMerged.finishAttested`) and keeps a task that runs. At each task of the loop: one the reference rejoined in
 an earlier pass runs and waits for its join, so the loop leaves it (`body_joinWait`); otherwise a rejoin of a task off
 main is a return (`KeepsMerged.rejoinAttester`), a rejoin of one on main is rejoined in the reference too
-(`rejoin_onMain`), and a move reads a task that runs, so not one the reference holds on main and passed (`Low`). -/
+(`rejoin_onMain`). A read or notice leaves the reference and all task fields unchanged. A move reads a task that
+runs, so not one the reference holds on main and passed (`Low`). -/
 theorem MergedNeverBack.SettleInv.pass {a x : Stepping} (hL : ∀ u ∈ a.s.tasks, u.line.length < 2 ^ 62)
     (hI : MergedNeverBack.SettleInv a x) : MergedNeverBack.SettleInv a (settlePass x) := by
   rw [MergedNeverBack.settlePass_eq]
@@ -1729,7 +1813,7 @@ theorem MergedNeverBack.SettleInv.pass {a x : Stepping} (hL : ∀ u ∈ a.s.task
       exact h'
     obtain ⟨y', hb, hc⟩ := MergedNeverBack.settleBody_cases S.s t y
     refine ⟨y', hb, ?_⟩
-    rcases hc with rfl | ⟨_, carried, rfl⟩ | ⟨hrun, hok, c, e, w, rfl⟩
+    rcases hc with rfl | ⟨_, carried, rfl⟩ | rfl | rfl | rfl | ⟨hrun, hok, c, e, w, rfl⟩
     · exact hsame
     · cases hm : onMain (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
       · exact hkeep _ (KeepsMerged.rejoinAttester hy hm) (SettleFrame.rejoin_frame y _ carried).1
@@ -1756,6 +1840,9 @@ theorem MergedNeverBack.SettleInv.pass {a x : Stepping} (hL : ∀ u ∈ a.s.task
           simp only [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
         rw [e] at hi'
         exact hDmono i hi'
+    · exact hkeep _ (KeepsMerged.queueAttestationReadAtRun hy) ((MergedNeverBack.same_atRun y S.s t).whole.frame _)
+    · exact hkeep _ (KeepsMerged.tellGateStalled hy) ((SettleAttest.same_tellGate y t).whole.frame _)
+    · exact hkeep _ (KeepsMerged.tellGateWorkStalled hy) ((SettleAttest.same_tellWork y t).whole.frame _)
     · have hat' : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).«at» = t.«at» := hat t ht htd
       have hline : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).line = t.line := by
         have h1 := (hy.task (taskIndex y.s.tasks t.id).1).1.1

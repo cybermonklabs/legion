@@ -9,9 +9,8 @@ and holds the configuration named, and the issue does not progress there. Neithe
 pass of the settle handles them, and the close changes no task (`close_static`). Their states are the controls of
 `ProgressStalls.lean`.
 
-* `cx_mergeMissingAttestationHead`: the merge task, which implements nothing, holds in its read no head a tester read
-  (`MergeMissingAttestationHead`; `Stalls.mergeMissingHead_stalls`; `Witnesses/ReachMergeMissing.lean` reaches it by
-  facts).
+* `cx_mergeMissingAttestationHead`: the passed merge task holds in its read no head a tester read.
+  The gate-waiting route now rejoins (`Witnesses/ReachMergeMissing.route_rejoins`).
 * `cx_headsRecorded`: a need passed at no commit and with no pull request (`HeadsRecorded` false;
   `Stalls.headsUnrecorded_stalls`).
 

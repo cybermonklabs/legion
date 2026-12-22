@@ -2828,6 +2828,21 @@
       "test": "TestLean_SettleDetermined_oldSettled_of"
     },
     {
+      "name": "Workflow.SettleDetermined.old_refuses_copy_queue",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_old_refuses_copy_queue"
+    },
+    {
+      "name": "Workflow.SettleDetermined.old_refuses_copy_unread",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_old_refuses_copy_unread"
+    },
+    {
+      "name": "Workflow.SettleDetermined.old_refuses_copy_stall",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_old_refuses_copy_stall"
+    },
+    {
       "name": "Workflow.SettleDetermined.old_moves_not_determined",
       "module": "Cores.Workflow.SettleDetermined",
       "test": "TestLean_SettleDetermined_old_moves_not_determined"
@@ -6658,6 +6673,21 @@
       "test": "TestLean_GateUnreadRules_gate_attester_unread_joins"
     },
     {
+      "name": "Workflow.GateUnreadRules.gate_lacking_rejoins",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_gate_lacking_rejoins"
+    },
+    {
+      "name": "Workflow.GateUnreadRules.gate_lacking_joins",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_gate_lacking_joins"
+    },
+    {
+      "name": "Workflow.GateUnreadRules.gate_lacking_stalls",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_gate_lacking_stalls"
+    },
+    {
       "name": "Workflow.GateUnreadRules.rejoinsUnread_iff",
       "module": "Cores.Workflow.GateUnreadRules",
       "test": "TestLean_GateUnreadRules_rejoinsUnread_iff"
@@ -7044,17 +7074,17 @@
     },
     {
       "name": "Workflow.Progress.Close.settleInput_contract",
-      "module": "Cores.Workflow.ProgressCloseLacking",
+      "module": "Cores.Workflow.ProgressCloseFix",
       "test": "TestLean_Progress_Close_settleInput_contract"
     },
     {
       "name": "Workflow.Progress.Close.closeFact_eq",
-      "module": "Cores.Workflow.ProgressCloseLacking",
+      "module": "Cores.Workflow.ProgressCloseFix",
       "test": "TestLean_Progress_Close_closeFact_eq"
     },
     {
       "name": "Workflow.Progress.Close.settleFix_fixpoint",
-      "module": "Cores.Workflow.ProgressCloseLacking",
+      "module": "Cores.Workflow.ProgressCloseFix",
       "test": "TestLean_Progress_Close_settleFix_fixpoint"
     },
     {
@@ -7101,6 +7131,16 @@
       "name": "Workflow.Progress.Close.attestSettled_of_rel",
       "module": "Cores.Workflow.ProgressCloseSettle",
       "test": "TestLean_Progress_Close_attestSettled_of_rel"
+    },
+    {
+      "name": "Workflow.Progress.Close.attestationComplete_wait",
+      "module": "Cores.Workflow.ProgressCloseSettle",
+      "test": "TestLean_Progress_Close_attestationComplete_wait"
+    },
+    {
+      "name": "Workflow.Progress.Close.settle_holds_pending",
+      "module": "Cores.Workflow.ProgressCloseSettle",
+      "test": "TestLean_Progress_Close_settle_holds_pending"
     },
     {
       "name": "Workflow.Progress.Close.close_progress",
@@ -7868,6 +7908,11 @@
       "test": "TestLean_Progress_heldByVerifying_releases"
     },
     {
+      "name": "Workflow.Progress.pendingHold_releases",
+      "module": "Cores.Workflow.ProgressRelease",
+      "test": "TestLean_Progress_pendingHold_releases"
+    },
+    {
       "name": "Workflow.Progress.gitHubMerge_keepsNoConflict",
       "module": "Cores.Workflow.ProgressRelease",
       "test": "TestLean_Progress_gitHubMerge_keepsNoConflict"
@@ -8301,6 +8346,151 @@
       "name": "Workflow.Witnesses.ReachMergeMissing.route_stalls",
       "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
       "test": "TestLean_Witnesses_ReachMergeMissing_route_stalls"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.route_rejoins",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_route_rejoins"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.control_capture_before_enqueue",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_control_capture_before_enqueue"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.changed_attestation_keeps_current_work",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_changed_attestation_keeps_current_work"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.no_head_gate_notice",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_no_head_gate_notice"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.missing_heads_gate_notice",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_missing_heads_gate_notice"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.partial_read_gate_notice",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_partial_read_gate_notice"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.gate_moved_pass_precedes_notice",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_gate_moved_pass_precedes_notice"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.gate_moved_blocked_work_precedes_notice",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_gate_moved_blocked_work_precedes_notice"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.gate_rejoins_with_passed_need",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_gate_rejoins_with_passed_need"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.gate_rejoins_without_current_run",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_gate_rejoins_without_current_run"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.gate_reads_with_current_run",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_gate_reads_with_current_run"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.gate_already_queued_read_counts",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_gate_already_queued_read_counts"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.gate_unread_blocked_notifies_once",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_gate_unread_blocked_notifies_once"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.gate_rejoins_after_unread_gate_head_changes",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_gate_rejoins_after_unread_gate_head_changes"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.gate_rejoins_after_unread_gate_input_changes",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_gate_rejoins_after_unread_gate_input_changes"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.gate_rejoins_after_standing_work_read",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_gate_rejoins_after_standing_work_read"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.gate_work_blocked_names_input_once",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_gate_work_blocked_names_input_once"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.gate_rejoins_after_work_gate_head_changes",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_gate_rejoins_after_work_gate_head_changes"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.gate_rejoins_after_work_gate_input_changes",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_gate_rejoins_after_work_gate_input_changes"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.gate_covered_work_stays_quiet",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_gate_covered_work_stays_quiet"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.gate_work_and_attestation_stalls_share_notice_key",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_gate_work_and_attestation_stalls_share_notice_key"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.pending_hold_start_contract",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_pending_hold_start_contract"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.pending_hold_reached_by_close",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_pending_hold_reached_by_close"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.pending_hold_scoped",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_pending_hold_scoped"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.pending_hold_old_statement_false",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_pending_hold_old_statement_false"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.pending_hold_is_next_move",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_pending_hold_is_next_move"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.pending_hold_next_settle_records_wait",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_pending_hold_next_settle_records_wait"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.pending_hold_no_verifier_control",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_pending_hold_no_verifier_control"
+    },
+    {
+      "name": "Workflow.Witnesses.ReachMergeMissing.control_passed_split_breaks",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_control_passed_split_breaks"
     },
     {
       "name": "Workflow.Witnesses.ReachMergeMissing.acts1_ok",

@@ -496,6 +496,39 @@ theorem Rf.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Rf X G st) 
   ok_unfold [Workflow.rejoinAttester]
   repeat' rf_step
 
+/-- The tell of a stall at the merge's gate (`tellGateNotice`), whichever notice it is handed, writes a told record and
+that notice alone, or nothing where that record stands. -/
+theorem Rf.tellGateNotice {st : Stepping} {t : Task} {n : Notice} (h : Rf X G st) :
+    Rf X G (tellGateNotice st t n) := by
+  unfold Workflow.tellGateNotice
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · exact rf_emit h
+
+/-- The tell of a stall at the merge's gate (`tellGateStalled`): `tellGateNotice` with the stall's notice. -/
+theorem Rf.tellGateStalled {st : Stepping} {t : Task} (h : Rf X G st) : Rf X G (tellGateStalled st t) :=
+  Rf.tellGateNotice h
+
+/-- The tell of the work a blocked join lacks (`tellGateWorkStalled`): `tellGateNotice` with the notice of that
+work. -/
+theorem Rf.tellGateWorkStalled {st : Stepping} {t : Task} (h : Rf X G st) : Rf X G (tellGateWorkStalled st t) :=
+  Rf.tellGateNotice h
+
+/-- The settle's read of a task's head at its run (`queueAttestationReadAtRun`): its stepping is the input, or the
+input with the read emitted. -/
+theorem Rf.queueAttestationReadAtRun {st : Stepping} {s' : State} {t : Task} (h : Rf X G st) :
+    Rf X G (queueAttestationReadAtRun st s' t).1 := by
+  unfold Workflow.queueAttestationReadAtRun
+  generalize latestRunAt s'.runs t.id t.«at» = p
+  obtain ⟨run, ok⟩ := p
+  cases ok
+  · exact h
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split
+    · exact h
+    · exact rf_emit h
+
 theorem Rf.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : String} {n : Notice}
     (h : Rf X G st) : Rf X G (takeMerge st t line claim n) := by
   ok_unfold [Workflow.takeMerge]
@@ -561,9 +594,11 @@ theorem Rf.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {
   ok_unfold [Workflow.settleRound]
   repeat' rf_step
 
+/-- One pass of the settle opens no run; its read at a task's run uses the frame for the pair's stepping. -/
 theorem Rf.settlePass {st : Stepping} (h : Rf X G st) : Rf X G (settlePass st) := by
   ok_unfold [Workflow.settlePass]
   repeat' rf_step
+  all_goals exact Rf.queueAttestationReadAtRun (by assumption)
 
 /-- The settle of the attestations, its pass repeated until a pass changes nothing, opens no run, as each pass. -/
 theorem Rf.settleAttestations {st : Stepping} (h : Rf X G st) : Rf X G (settleAttestations st) :=
@@ -588,8 +623,8 @@ theorem Rf.releaseVerifying {st : Stepping} (h : Rf X G st) : Rf X G (releaseVer
   ok_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' rf_step
 
-/-- The settle's last pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`, and writes
-no open run. -/
+/-- The return pass opens no run, whether it returns or rejoins a task, holds it for a verifying task, tells
+the architect of a stalled gate, or asks a forward read. -/
 theorem Rf.returnLacking {st : Stepping} (h : Rf X G st) : Rf X G (returnLacking st) := by
   rw [returnLacking_eq]
   split
@@ -602,7 +637,11 @@ theorem Rf.returnLacking {st : Stepping} (h : Rf X G st) : Rf X G (returnLacking
       · rw [← returnInput_moved]
         exact Rf.returnInput hy
     · split
-      · exact Rf.rejoinAttester hy
+      · split
+        · split
+          · exact Rf.readForward (Rf.tellGateStalled hy)
+          · exact Rf.tellGateStalled hy
+        · exact Rf.rejoinAttester hy
       · split
         · exact Rf.readForward hy
         · exact hy

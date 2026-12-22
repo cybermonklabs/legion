@@ -100,6 +100,7 @@ theorem waits_frame {x y : Stepping} {n m : Nat} (hF : Frame n x y) (hmn : m ≠
   · rw [← e]; exact hw
   · rw [e] at hw; exact absurd hw (by show ("" : String) ≠ WaitVerifying; decide)
 
+set_option backward.split false in
 /-- **A wait for a verifying one pass of the settle leaves** was there before it, or a task verifies once the pass is
 done (LEGION's rule). -/
 theorem settlePass_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {j : Nat}
@@ -201,11 +202,23 @@ theorem settlePass_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {
           refine verifies_frame hF h fun hnv => ?_
           rw [hxr] at hnv
           exact absurd hnv (by decide)
+    -- The queued read and the two stall notices move no task (`SettleFrame.Same`): the tasks are `x`'s.
+    have hsame (y : Stepping) (hxy : SettleFrame.Same x y) :
+        Inv st (finishAttested st).s.tasks (n + 1) y ∧ ∀ k, (y.s.tasks.getD k default).wait = WaitVerifying →
+          (st.s.tasks.getD k default).wait = WaitVerifying ∨ aTaskVerifies y.s.tasks = true := by
+      refine ⟨hxI.same_step hxy, fun k hk => ?_⟩
+      rw [hxy.1] at hk ⊢
+      exact hxQ k hk
     repeat' split
     all_goals refine ⟨_, rfl, ?_⟩
     all_goals first
       | with_reducible exact ⟨hxI.skip, hxQ⟩
       | with_reducible exact ⟨rejoin_step hxI (fun _ _ _ _ => hS n), hrej _⟩
+      | with_reducible exact hsame _ (SettleFrame.same_queueAtRun x (finishAttested st).s
+          ((finishAttested st).s.tasks.getD n default))
+      | with_reducible exact hsame _ (SettleFrame.same_tellGateStalled x ((finishAttested st).s.tasks.getD n default))
+      | with_reducible exact hsame _ (SettleFrame.same_tellGateWorkStalled x
+          ((finishAttested st).s.tasks.getD n default))
       | with_reducible exact ⟨move_step hxI hS hxl hxN hr hwt _ _ _ (endingOf_task _ _ _ _ _), hmove _ _ _⟩
 
 /-- A task verifies after a part of the settle where one did before it, where the part keeps the tasks' ids and leaves

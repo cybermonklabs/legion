@@ -58,10 +58,10 @@ theorem no_origin : ¬ DoneOrigin midCase 0 := by
     subst h1
     exact absurd hg (by decide +kernel)
 
-/-- `AttestRule`'s last clause refuses `midOut`'s `x`. -/
+/-- `AttestRule`'s done-origin clause refuses `midOut`'s `x`. -/
 theorem rule_refuses (m : List Effect) (h : AttestRule midCase 0 (midOut.s.tasks.getD 0 default) m) : False := by
   unfold AttestRule at h
-  obtain ⟨-, -, -, -, -, -, h7⟩ := h
+  obtain ⟨-, -, -, -, -, -, h7, -⟩ := h
   exact no_origin (h7 (by decide +kernel) (by decide +kernel))
 
 /-- `midOut` fails the rule of `x`, so the first pass of a `Settle` and `settle_moves`' statement with it. -/
