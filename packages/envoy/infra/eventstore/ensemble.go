@@ -27,8 +27,9 @@ const (
 
 // keeperXML is KeeperConfigDir's KeeperConfigFile.
 var keeperXML = template.Must(template.New(KeeperConfigFile).Funcs(template.FuncMap{"inc": func(i int) int { return i + 1 }}).Parse(`<!--
-  One ClickHouse Keeper server of the event store's ensemble of {{len .Members}}. Every server reads
-  this file; each takes its Raft id from {{.ServerIDEnv}}, its place in raft_configuration.
+  One ClickHouse Keeper server of the event store's ensemble of {{len .Members}}.
+  Every server reads this file, and each takes its Raft id, its place in raft_configuration, from
+  {{.ServerIDEnv}}.
   The logs go to the console alone, where a reader of the cluster's logs looks.
 -->
 <clickhouse>
