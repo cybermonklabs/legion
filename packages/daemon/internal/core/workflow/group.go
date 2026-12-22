@@ -967,11 +967,39 @@ func (st *stepping) returnGroup(ti int, reports []memberReport) {
 	handoff := carriedReport(carried)
 	reason := rejectionOf(reports)
 	ended, worked := st.endGroupRuns(t, reports, failedOwn(reports, carried), earliest)
+	st.mootFallbackReturnWaits(t)
 	t.GroupTaken, t.GroupReturnTo = nil, 0
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.carry = groupReportsOf(reports)
 	st.returnWork(ti, earliest, handoff, reason, ended, worked)
 	st.carry = nil
+}
+
+// returnWork can hold the original head for inputs the failed member did not attest.
+// Only an owe that survives that hold could collide with a wait the mark clear revives.
+func (st *stepping) mootFallbackReturnWaits(t Task) {
+	if !st.s.Attests || implements(t) || len(st.s.AgentWaiters) == 0 || len(st.s.Owed) == 0 {
+		return
+	}
+	head, ok := stepAt(t, t.At)
+	if !ok {
+		return
+	}
+	idle := t
+	idle.GroupTaken, idle.Wait = nil, ""
+	collides := func(w AgentWaiter) bool {
+		return w.Task == t.ID && w.Generation == st.s.Generation && w.Episode != 0 && tookReport(t, w.Place) &&
+			slices.ContainsFunc(st.s.Owed, func(o Owed) bool {
+				return o.Task == w.Task && o.Place == w.Place &&
+					(t.Wait == WaitAttestation || o.Place != t.At || o.Role != head.Role)
+			}) && invalidAgentWaitAt(st.s, idle, w) == ""
+	}
+	if slices.ContainsFunc(st.s.AgentWaiters, collides) {
+		entry, _ := entryRun(st.s.Runs, t.ID, t.At, head.Role)
+		if len(failedInputs(st.s, t, t.At, entry.Entry)) != 0 {
+			st.mootAgentWaits(collides, core.EntrySuperseded)
+		}
+	}
 }
 
 // A return may carry a passing member's handoff when a GitHub rejection has no
