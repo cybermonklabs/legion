@@ -347,11 +347,12 @@ _ROW_PROGRAMS_ENV = dict(
 # server (LEGION_TEST_NATS_URLS) the two stream cases of controller-start-omp.test.ts need and fail
 # under GITHUB_ACTIONS without. Its inputs leave out the daemon's and Envoy's Go and the rig's
 # programs, so a change to those alone serves it from the cache.
+# Prepare the shared loader cache before the first worker starts its own Oh My Pi.
 bun_test(
     name = "bun_test_plugin",
     srcs = _PLUGIN_TESTS,
-    before = _LANES_BEFORE + "\n",
-    bun_args = ["--parallel=12", "--update-timings"],
+    before = _LANES_BEFORE + "\nbun packages/pi-legion/test/prewarm-omp.ts extensions\n",
+    bun_args = ["--parallel=16", "--update-timings"],
     data = _PLUGIN_DATA,
     deadline = 300,
     git_index = "objects",
@@ -416,10 +417,11 @@ bun_test(
 # (controller-p0-services.ts), which nats_jetstream does, so no row starts a container. Its rig runs
 # Bazel's builds of the rig's programs (_RIG_BINARIES), which it keys by the tree's label-texts key
 # (SKILL_SCENARIOS_PREBUILT_KEY, in the copy's git index).
+# Prepare native modules under the operator's home before the controller profile links them.
 bun_test(
     name = "bun_test_controller_p0",
     srcs = _CONTROLLER_P0_TESTS,
-    before = _LANES_BEFORE + "\n",
+    before = _LANES_BEFORE + "\nbun packages/pi-legion/test/prewarm-omp.ts natives\n",
     bun_args = _CONTROLLER_P0_TESTS,
     data = _GO_DATA + _RIG_BINARIES.values(),
     deadline = 300,
