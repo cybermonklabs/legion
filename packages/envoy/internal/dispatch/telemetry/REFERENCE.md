@@ -1815,7 +1815,7 @@ One row for each repository, source and record, filled by `events.pull_request_p
 
 ### events.pull_request_prerequisites
 
-Each wait of a pull request for another, from the first record that holds it to the first later record of its repository and source that does not, in the records' order, or to no end while it stays. A wait ends no earlier than the pass of the last record that holds it, so a record stamped by a clock that runs behind ends it at that pass rather than before it began.
+Each wait of a pull request for another, from the first record that holds it to the first later record of its repository and source that does not, in the records' order, or to no end while it stays. A wait ends no earlier than the latest pass of the records that hold it, from its start to its end, so a record stamped by a clock that runs behind, or a run of them, ends it at that pass rather than before it began: no wait ends before it starts.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -1824,7 +1824,7 @@ Each wait of a pull request for another, from the first record that holds it to 
 | `pull_request` | `UInt64` | The waiting pull request: the layer a group leaves out, or the upper layer that lends its rank. |
 | `prerequisite` | `UInt64` | The pull request it waits for: the layer below, or the lower layer it lends to. |
 | `from_at` | `DateTime64(6, 'UTC')` | The pass of the record that started the wait. |
-| `to_at` | `Nullable(DateTime64(6, 'UTC'))` | The pass of the first later record without it, or of the last record that holds it where that is later; NULL while it stays. |
+| `to_at` | `Nullable(DateTime64(6, 'UTC'))` | The pass of the first later record without it, or the latest pass of the records that hold it where that is later; NULL while it stays. |
 | `open` | `UInt8` | 1 while it stays. |
 | `added_event_id` | `UInt64` | The record that started it. |
 | `removed_event_id` | `UInt64` | The record that ended it; 0 while it stays. |
