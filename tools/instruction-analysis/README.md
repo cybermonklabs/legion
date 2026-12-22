@@ -18,8 +18,9 @@ Each row has `host`, `session_id`, `seq`, `raw_line`, `ts`, and `kind`.
 Set `kind` to `assistant` for agent prose or `tool_result` for a completed tool response, with `text` in both cases.
 To compare a claim and tool result, give both the same `turn_id` from their source; do not derive it from their proximity. Set `revision` when the source identifies the revision.
 On a tool result, give the complete `command` or its lowercase hexadecimal SHA-256 `command_digest`. With a digest, set `direct_command: true` only if the result belongs to one command, not to a shell wrapper. Give `category` such as `test` or `build` and `test_target` only when the call identifies a single target.
-Keep `input_line`, the original invocation line, on results when repeated calls could finish out of order. Record an unfinished call as `kind: tool_call` with its command identity and `input_line`; give the call and its result the same `call_id` when available.
-A tool result may have an integer `exit_code`, a `count_metric` for unlabeled numeric output, and `expected_failure: true` for a known negative test. A running command has no completed exit code.
+A shell wrapper exported with a digest and `direct_command: false` may also give a `command_prefix_digest`: the lowercase SHA-256 digest of an exact initial command separated from the rest by shell syntax. It identifies a possible invocation, not the inner command's exit status.
+Keep `input_line`, the original invocation line, on results when repeated calls could finish out of order. Record an unfinished call as `kind: tool_call` with its command identity and `input_line`. A result with the same `call_id` and compatible command identity can use the call's `input_line` if the result omits it.
+A tool result may have an integer `exit_code`, a `count_metric` for unlabeled numeric output from a raw or digest-backed command, and `expected_failure: true` for a known negative test. A running command has no completed exit code.
 Set `kind` to `dispatch` and give the numeric `event_id` for a Dispatch event delivered to the session.
 Use a `session` row for a session with no checkable turns.
 
@@ -30,8 +31,8 @@ The fallback reads Dispatch comments and ask answers from the exact owner identi
 Only a subsequent delivery to the session can count as a Dispatch correction.
 The report marks this fallback's corrected share as Dispatch-only; it does not count typed corrections.
 
-The checker compares a success assertion with the latest result for the command or test target it explicitly names in the same turn. It excludes results from a different revision and known negative controls. An ambiguous control can leave the run unknown, even when it is described in a separate clause or an earlier message in the same turn.
-A count or equation must identify every source command. If a quoted source could be part of the claim but is not bound to it, the run is unknown. The results must identify the same metric and, for an equation, supply the operands.
+The checker compares a success assertion with the latest result for the command or test target it explicitly names in the same turn. It excludes results from a different revision and known negative controls. A control plan identifies the next matching invocation in the turn, or the next command invocation if the plan does not name one. A report that does not identify its control can leave other claims in the message unknown. If a later shell command may have rerun the named command, the run is unknown; the shell's exit status does not establish the inner command's exit status.
+A count or equation must name its sources in a complete list next to the claim, for example `from` one quoted command `and from` another. An explicit continuation in the next clause or sentence leaves the run unknown, even after a period. Unrelated quotes in other sentences do not count as sources. The results must identify the same metric and, for an equation, supply the operands. Conditional statements are not claims. A value correction that names commands must name the same sources as the claim.
 Missing turn, run, or metric identity is counted separately as `UNKNOWN`, never as a confirmed or disproved claim.
 `claims.jsonl` lists flags with their source locations and correction references, without transcript text.
 `summary.json` gives the count and corrected share per kind and overall, along with source coverage and the number of claims that had comparable evidence.

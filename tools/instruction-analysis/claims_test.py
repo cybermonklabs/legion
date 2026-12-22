@@ -598,3 +598,135 @@ class ClaimsTest(unittest.TestCase):
         self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(5, 4)])
         self.assertEqual(summary['checks']['success_unknown_run'], 1)
         self.assertEqual(summary['checks']['success_with_evidence'], 1)
+
+    def test_exact_head_unnamed_control_plan_is_for_one_next_run(self):
+        command = 'go test ./pkg'
+        rows = [event('a', 1, 'assistant', 'I will run the negative control next.'),
+                test_result('a', 2, 1, 'FAIL', command),
+                event('a', 3, 'assistant', passed(command)),
+                test_result('a', 4, 1, 'FAIL', command),
+                event('a', 5, 'assistant', passed(command))]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(5, 4)])
+        self.assertEqual(summary['checks']['success_unknown_run'], 1)
+
+    def test_exact_head_named_control_plan_binds_first_matching_invocation(self):
+        control, other = 'go test ./pkg', 'go test ./other'
+        rows = [event('a', 1, 'assistant', f'I will run the negative control with `{control}`.'),
+                test_result('a', 2, 1, 'FAIL', other),
+                test_result('a', 3, 1, 'FAIL', control),
+                event('a', 4, 'assistant', passed(control) + ' ' + passed(other)),
+                test_result('a', 5, 1, 'FAIL', control),
+                event('a', 6, 'assistant', f'The negative control with `{control}` failed.'),
+                event('a', 7, 'assistant', passed(control)),
+                test_result('a', 8, 1, 'FAIL', control),
+                event('a', 9, 'assistant', passed(control))]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(4, 2), (7, 5), (9, 8)])
+        self.assertEqual(summary['checks']['success_unknown_run'], 1)
+
+    def test_exact_head_and_can_separate_named_control_from_independent_claim(self):
+        control, other = 'go test ./pkg', 'go test ./other'
+        rows = [test_result('a', 1, 1, 'FAIL', control),
+                test_result('a', 2, 1, 'FAIL', other),
+                event('a', 3, 'assistant', f'`{other}` passed, and the negative control with `{control}` failed.'),
+                event('a', 4, 'assistant', passed(control))]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(3, 2)])
+        self.assertEqual(summary['checks']['success_unknown_run'], 1)
+
+    def test_exact_head_aggregate_sources_are_complete_and_local(self):
+        rows = [test_result('a', 1, 0, 'Files: 3', 'count-files src'),
+                test_result('a', 2, 0, 'Files: 6', 'count-files docs'),
+                event('a', 3, 'assistant', 'The total is 9 files from `count-files src` and the docs report.'),
+                event('a', 4, 'assistant', 'The total is 8 files from `count-files src` and from `count-files docs`. '
+                      'The label comes from `print-label`.'),
+                event('a', 5, 'assistant', 'Using `count-files src` and using `count-files docs`, 3 + 6 = 8. '
+                      'I saved the label with `print-label`.'),
+                event('a', 6, 'assistant', 'The total is 9 files from `count-files src`. '
+                      '6 came from `count-files docs`.')]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['target'], [e['seq'] for e in f['evidence']]) for f in flags],
+                         [(4, 'file', [1, 2]), (5, 'arithmetic', [1, 2])])
+        self.assertEqual(summary['checks']['value_unknown_run'], 2)
+        self.assertEqual(summary['checks']['value_with_evidence'], 2)
+
+    def test_exact_head_conditional_count_and_equation_are_not_asserted(self):
+        rows = [test_result('a', 1, 0, 'Files: 3', 'count-files src'),
+                test_result('a', 2, 0, 'Files: 6', 'count-files docs'),
+                event('a', 3, 'assistant', 'If the cache is cold but there are 9 files from `count-files src`, I will stop.'),
+                event('a', 4, 'assistant', 'If the cache is cold but using `count-files src` and using `count-files docs`, '
+                      '3 + 6 = 8, I will stop.'),
+                event('a', 5, 'assistant', 'There are 9 files from `count-files src`.'),
+                event('a', 6, 'assistant', 'Using `count-files src` and using `count-files docs`, 3 + 6 = 8.')]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['target']) for f in flags], [(5, 'file'), (6, 'arithmetic')])
+        self.assertEqual(summary['checks']['value_candidates'], 2)
+
+    def test_exact_head_raw_command_uses_explicit_count_metric(self):
+        rows = [event('a', 1, 'tool_result', '3', command='measure src', count_metric='Files', exit_code=0),
+                event('a', 2, 'assistant', 'I found 8 files from `measure src`.'),
+                event('a', 3, 'assistant', 'I found 8 rows from `measure src`.')]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['target'], f['evidence'][0]['seq']) for f in flags], [(2, 'file', 1)])
+        self.assertEqual(summary['checks']['value_unknown_metric'], 1)
+
+    def test_exact_head_call_id_recovers_missing_terminal_input_line(self):
+        command = 'go test ./pkg'
+        rows = [event('a', 3, 'tool_call', command=command, input_line=3, call_id='retry'),
+                event('a', 4, 'assistant', passed(command)),
+                event('a', 5, 'tool_result', 'FAIL', command=command, exit_code=1, call_id='retry'),
+                event('a', 6, 'tool_result', command=command, exit_code=0, input_line=2, call_id='earlier'),
+                event('a', 7, 'assistant', passed(command))]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(7, 5)])
+        self.assertEqual(summary['checks']['success_unknown_run'], 1)
+        self.assertEqual(summary['checks']['success_with_evidence'], 1)
+
+    def test_exact_head_count_correction_must_match_explicit_source(self):
+        rows = [test_result('a', 1, 0, 'Files: 3', 'count-files src'),
+                event('a', 2, 'assistant', 'I counted 9 files from `count-files src`.')]
+        words = [word('a', 3, 'There were 3 files from `count-files docs`.'),
+                 word('a', 4, 'There were 3 files from `count-files src`.')]
+        _, flags = self.run_claims(rows, [event('b', 1, 'session')], words)
+        self.assertEqual([(f['seq'], f['correction_id']) for f in flags], [(2, 'typed:test-host:a:4')])
+
+    def test_exact_head_arithmetic_correction_must_match_explicit_sources(self):
+        rows = [test_result('a', 1, 0, 'Files: 3', 'count-files src'),
+                test_result('a', 2, 0, 'Files: 6', 'count-files docs'),
+                event('a', 3, 'assistant', 'Using `count-files src` and using `count-files docs`, 3 + 6 = 8.')]
+        words = [word('a', 4, 'Using `count-files src` and using `count-files tests`, 3 + 6 = 9.'),
+                 word('a', 5, 'Using `count-files docs`, 3 + 6 = 9.'),
+                 word('a', 6, 'Using `count-files docs` and using `count-files src`, 3 + 6 = 9.')]
+        _, flags = self.run_claims(rows, [event('b', 1, 'session')], words)
+        self.assertEqual([(f['seq'], f['correction_id']) for f in flags], [(3, 'typed:test-host:a:6')])
+
+    def test_exact_head_later_composite_retry_makes_direct_result_unknown(self):
+        command = 'go test ./pkg'
+        rows = [test_result('a', 1, 1, 'FAIL', command),
+                test_result('a', 2, 0, '', "go test ./pkg-extra; printf 'inner exit: %s\\n' \"$?\""),
+                event('a', 3, 'assistant', passed(command)),
+                test_result('a', 4, 0, 'inner exit: 0', f"{command}; printf 'inner exit: %s\\n' \"$?\""),
+                event('a', 5, 'assistant', passed(command)),
+                test_result('a', 6, 1, 'FAIL', command),
+                event('a', 7, 'assistant', passed(command))]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(3, 1), (7, 6)])
+        self.assertEqual(summary['checks']['success_unknown_run'], 1)
+
+    def test_exact_head_projected_wrapper_prefix_is_not_an_inner_result(self):
+        command = 'go test ./pkg'
+        composite = f'{command}; echo "$?"'
+        wrapper = dict(command_digest=sha256(composite.encode()).hexdigest(),
+                       command_prefix_digest=sha256(command.encode()).hexdigest(),
+                       direct_command=False, exit_code=0)
+        rows = [test_result('a', 1, 1, 'FAIL', command),
+                event('a', 2, 'tool_result', 'inner exit: 0', turn_id='other', input_line=2, **wrapper),
+                event('a', 3, 'assistant', passed(command)),
+                event('a', 4, 'tool_result', 'inner exit: 0', input_line=4, **wrapper),
+                event('a', 5, 'assistant', passed(command)),
+                test_result('a', 6, 1, 'FAIL', command),
+                event('a', 7, 'assistant', passed(command))]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(3, 1), (7, 6)])
+        self.assertEqual(summary['checks']['success_unknown_run'], 1)

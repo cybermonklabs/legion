@@ -1,7 +1,7 @@
 """Check recorded assertions against earlier tool results in the same session."""
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
@@ -59,10 +59,20 @@ NEGATES_CORRECTION = re.compile(r'\b(?:no|not|never)\s+(?:[\w-]+\s+){0,3}$', re.
 DENIAL_INTRO = re.compile(r'^\s*(?:[-*]\s+)?no\s*[,;:—–-]\s*', re.I)
 UNCERTAIN = re.compile(r'\b(?:guess|estimate|about|around|approximately|roughly|at least|at most|between)\s*$', re.I)
 QUOTED = re.compile(r'`([^`\n]+)`')
-BOUND_QUOTED = re.compile(r'\b(?:for|with|using|from)\s+`([^`\n]+)`', re.I)
-CONTRAST = re.compile(r'`[^`\n]*`|(?P<split>(?:,\s*|\s+)(?:but|whereas|while)\s+)', re.I)
-CONTROL_JOIN = re.compile(r'\band\s+(?:(?:the|a)\s+)?(?:negative (?:control|test)|regression control)\b', re.I)
+SOURCE = r'(?:for|with|using|from)'
+BOUND_QUOTED = re.compile(rf'\b{SOURCE}\s+`([^`\n]+)`', re.I)
+SOURCE_LIST = rf'{BOUND_QUOTED.pattern}(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+){BOUND_QUOTED.pattern})*'
+SOURCES_BEFORE = re.compile(rf'^\s*(?:[-*]\s+)?{SOURCE_LIST}(?:\s*,)?\s+(?:I\s+)?$', re.I)
+SOURCES_AFTER = re.compile(rf'(?:\s*,)?\s+{SOURCE_LIST}\s*[.!;]?\s*$', re.I)
+SOURCE_END = re.compile(r'\s*[.!;]?\s*$')
+SOURCE_CONTINUATION = re.compile(
+    rf'^\s*(?:(?:and|also|plus)\s+{SOURCE}\b|(?:the rest|(?:(?:another|the remaining)\s+)?'
+    rf'{N}(?:\s+{METRIC})?)\s+(?:(?:came|comes?|was|were|is|are)\s+)?{SOURCE}\b)', re.I)
+CONTROL_SUBJECT = r'(?:(?:the|a)\s+)?(?:negative (?:control|test)|regression control)\b'
+CONTRAST = re.compile(
+    rf'`[^`\n]*`|(?P<split>(?:,\s*|\s+)(?:(?:but|whereas|while)\s+|and\s+(?={CONTROL_SUBJECT})))', re.I)
 CONTROL_OUTCOME = re.compile(r'\b(?:failed|passed|exited)\b', re.I)
+CONTROL_PLAN = re.compile(r"\b(?:will|going to|plan to|next)\b|[’']ll\b", re.I)
 DENIES_SUCCESS = re.compile(
     rf'\b(?P<subject>{SUBJECTS})\s+(?:(?:actually|still|has|have|had)\s+)*'
     r"(?:fail(?:ed|s)?\b|(?:did not|didn['’]t|does not|never) (?:pass|run)\b|(?:was|were) not run\b)", re.I)
@@ -80,10 +90,29 @@ def clause_at(sentence, position):
     return sentence[start:], position - start
 
 
-def named_value_sources(clause, quoted):
-    named = tuple(dict.fromkeys(BOUND_QUOTED.findall(clause)))
-    # A partial list can turn a correct aggregate into a contradiction.
-    return named if set(named) == quoted else ()
+def conditional_at(sentence, position):
+    return CONDITIONAL.search(QUOTED.sub('', sentence[:position]))
+
+
+def following_clause(sentence, end, next_sentence):
+    if boundary := CONTRAST.match(sentence, end):
+        return sentence[boundary.end():]
+    return next_sentence
+
+
+def named_value_sources(clause, start, end, following):
+    # Only accept complete lists next to the assertion. The following fragment
+    # can explicitly continue a list without making every other quote relevant.
+    if SOURCE_CONTINUATION.match(following) or SOURCES_AFTER.fullmatch(' ' + following):
+        return ()
+    suffix = clause[end:]
+    after = SOURCES_AFTER.fullmatch(suffix)
+    if not after and not SOURCE_END.fullmatch(suffix):
+        return ()
+    lists = (SOURCES_BEFORE.fullmatch(clause[:start]), after)
+    named = tuple(dict.fromkeys(
+        name for sources in lists if sources for name in BOUND_QUOTED.findall(sources[0])))
+    return named if set(named) == set(QUOTED.findall(clause)) else ()
 
 
 def instant(value):
@@ -120,6 +149,29 @@ def direct_words(command):
         return words if words and '=' not in words[0] and Path(words[0]).name not in WRAPPERS else []
     except ValueError:
         return []
+
+
+SHELL_BOUNDARY = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|[0-9]*>&[0-9]+|(?P<split>[;&|\n]+)""")
+
+
+def possible_inner_refs(command):
+    # Index literal shell segments only as possible invocations, never as outcomes.
+    start = 0
+    for boundary in SHELL_BOUNDARY.finditer(command):
+        if not boundary['split']:
+            continue
+        yield from simple_segment_refs(command[start:boundary.start()])
+        start = boundary.end()
+    if start:
+        yield from simple_segment_refs(command[start:])
+
+
+def simple_segment_refs(segment):
+    command = re.sub(r'(?:\s+[012]?>&[012])+$', '', segment.strip())
+    if words := direct_words(command):
+        yield command_ref(command)
+        if target := singular_test_target(words):
+            yield target
 
 
 def singular_test_target(words):
@@ -236,11 +288,21 @@ class Result:
     input_line: int | None
     call_id: str
     turn: str
+    terminal: bool
     revision: str
     direct: bool
     test_target: str
+    inner_refs: tuple
     expected_failure: bool
     values: tuple
+
+    @property
+    def exact_refs(self):
+        return self.digest, self.test_target
+
+    @property
+    def invocation(self):
+        return self.digest, self.call_id or self.input_line or self.where.raw_line
 
     @classmethod
     def from_row(cls, row):
@@ -254,7 +316,7 @@ class Result:
                 raise ValueError('command_digest must be a lowercase SHA-256 digest')
         projected = row.get('category')
         category = projected if projected in CATEGORIES else command_category(command or tool)
-        counted = count_category(command) if command else metric((row.get('count_metric') or '').lower())
+        counted = metric((row.get('count_metric') or '').lower()) or count_category(command)
         code = row.get('exit_code')
         if code is not None and type(code) is not int:
             raise ValueError('exit_code must be an integer or null')
@@ -269,6 +331,12 @@ class Result:
                 failed = None
         words = direct_words(command)
         direct = bool(words) and row.get('direct_command') is not False if command else row.get('direct_command') is True
+        inner_refs = tuple(possible_inner_refs(command)) if command and not direct else ()
+        if not command and digest and row.get('direct_command') is False and 'command_prefix_digest' in row:
+            prefix = row['command_prefix_digest']
+            if not isinstance(prefix, str) or not re.fullmatch(r'[0-9a-f]{64}', prefix):
+                raise ValueError('command_prefix_digest must be a lowercase SHA-256 digest')
+            inner_refs = (prefix,)
         target = row.get('test_target') or singular_test_target(words)
         if not TEST_TARGET.fullmatch(target) or target.endswith('/...'):
             target = ''
@@ -276,9 +344,25 @@ class Result:
         if type(line) is not int or not 0 < line <= row['raw_line']:
             line = None
         return cls(Location.at(row), digest, category, counted, failed, line, row.get('call_id') or '',
-                   row.get('turn_id') or '', row.get('revision') or '', direct, target,
+                   row.get('turn_id') or '', terminal, row.get('revision') or '', direct, target,
+                   inner_refs,
                    row.get('expected_failure') is True or bool(EXPECTED_FAILURE.search(text)),
                    tuple(values(text)) if failed is False else ())
+
+
+@dataclass
+class ControlPlan:
+    after: int
+    refs: frozenset
+    first: Result | None = None
+    reported: bool = False
+
+    def observe(self, result):
+        if not any(result.exact_refs) or (self.refs and not self.refs.intersection(result.exact_refs)):
+            return
+        line = result.input_line or result.where.raw_line
+        if line > self.after and (self.first is None or line < (self.first.input_line or self.first.where.raw_line)):
+            self.first = result
 
 
 @dataclass
@@ -307,23 +391,50 @@ class Evidence:
         self.latest = {}
         self.seen = set()
         self.ambiguous = set()
-        self.control_refs = set()
+        self.inner_lines = {}
+        self.pending = {}
+        self.control_plans = defaultdict(list)
         self.control_results = set()
 
     def add(self, result):
-        for ref in (result.digest, result.test_target):
+        call_key = result.turn, result.call_id
+        if result.call_id:
+            if result.terminal:
+                if previous := self.pending.pop(call_key, None):
+                    if (previous.digest == result.digest
+                            and (not result.test_target or not previous.test_target or result.test_target == previous.test_target)
+                            and (previous.input_line is None or result.input_line in (None, previous.input_line))):
+                        result = replace(result, input_line=result.input_line or previous.input_line,
+                                         test_target=result.test_target or previous.test_target,
+                                         inner_refs=result.inner_refs or previous.inner_refs,
+                                         expected_failure=result.expected_failure or previous.expected_failure)
+                    else:
+                        self.ambiguous.update((result.turn, ref) for ref in
+                                              (*previous.exact_refs, *result.exact_refs) if ref)
+            else:
+                self.pending[call_key] = result
+        for plan in self.control_plans.get(result.turn, ()):
+            plan.observe(result)
+        for ref in result.inner_refs:
+            key = result.turn, ref
+            line = result.input_line or result.where.raw_line
+            self.inner_lines[key] = max(self.inner_lines.get(key, 0), line)
+        for ref in result.exact_refs:
             if not ref:
                 continue
             key = result.turn, ref
             self.seen.add(ref)
             last = self.latest.get(key)
             if last is not None:
-                if last.input_line is None or result.input_line is None:
+                if result.call_id and result.call_id == last.call_id:
+                    if (result.digest != last.digest or (last.input_line is not None
+                            and result.input_line not in (None, last.input_line))):
+                        self.ambiguous.add(key)
+                elif last.input_line is None or result.input_line is None:
                     self.ambiguous.add(key)
                 elif result.input_line < last.input_line:
                     continue
-                elif result.input_line == last.input_line and (
-                        not result.call_id or result.call_id != last.call_id):
+                elif result.input_line == last.input_line:
                     self.ambiguous.add(key)
             self.latest[key] = result
 
@@ -350,50 +461,61 @@ class Evidence:
                 return unknown('run')
             if not result.direct or result.expected_failure or result.failed is None:
                 return unknown('run')
-            if result.where in self.control_results or any(
-                    (result.turn, ref) in self.control_refs for ref in (result.digest, result.test_target) if ref):
+            # A shell result cannot resolve an inner command. Only a provably
+            # later direct invocation can put that possible retry behind it.
+            inner_line = max(self.inner_lines.get(key, 0), self.inner_lines.get((result.turn, result.digest), 0))
+            if inner_line and (result.input_line is None or inner_line >= result.input_line):
+                return unknown('run')
+            if (result.turn, result.invocation) in self.control_results or any(
+                    plan.first and plan.first.invocation == result.invocation
+                    for plan in self.control_plans.get(result.turn, ())):
                 return unknown('run')
             results.append(result)
         return results
 
-    def record_controls(self, sentences, turn):
+    def record_controls(self, sentences, turn, line):
         unbound_control = False
         for sentence in sentences:
-            for control in EXPECTED_FAILURE.finditer(sentence):
+            clauses = set()
+            text = QUOTED.sub(lambda match: ' ' * len(match[0]), sentence)
+            for control in EXPECTED_FAILURE.finditer(text):
                 clause, offset = clause_at(sentence, control.start())
-                prefix = clause[:offset + len(control[0])]
-                if join := CONTROL_JOIN.search(prefix):
-                    clause = clause[join.start():]
-                reported = bool(CONTROL_OUTCOME.search(clause) and not CONDITIONAL.search(clause))
+                start = control.start() - offset
+                if start in clauses:
+                    continue
+                clauses.add(start)
+                words = QUOTED.sub('', clause)
                 names = QUOTED.findall(clause)
-                if not names:
+                refs = frozenset(ref for name in names for ref in (command_ref(name), name))
+                latest = [self.latest[turn, ref] for ref in refs if (turn, ref) in self.latest]
+                if not latest:
                     unbound_control = True
-                for name in names:
-                    refs = ((turn, command_ref(name)), (turn, name))
-                    latest = [self.latest[ref] for ref in refs if ref in self.latest]
-                    if reported and latest and all(result.failed is not None for result in latest):
-                        self.control_results.update(result.where for result in latest)
-                    elif turn:
-                        self.control_refs.update(refs)
-                    if not latest:
-                        unbound_control = True
+                if not turn or sentence.endswith('?'):
+                    continue
+                if CONTROL_OUTCOME.search(words) and not CONDITIONAL.search(words) and not conditional_at(sentence, start):
+                    if plan := next((plan for plan in reversed(self.control_plans.get(turn, ()))
+                                     if not plan.reported and (refs.intersection(plan.refs)
+                                         or (plan.first and refs.intersection(plan.first.exact_refs)))), None):
+                        plan.reported = True
+                    else:
+                        self.control_results.update((turn, result.invocation) for result in latest)
+                elif CONTROL_PLAN.search(words):
+                    self.control_plans[turn].append(ControlPlan(line, refs))
         return unbound_control
 
     def claims(self, row, at, checked):
         where = Location.at(row)
         sentences = tuple(prose(row['text']))
-        unbound_control = self.record_controls(sentences, row.get('turn_id'))
-        message_quotes = {name for sentence in sentences for name in QUOTED.findall(sentence)}
-        for sentence in sentences:
+        unbound_control = self.record_controls(sentences, row.get('turn_id'), where.raw_line)
+        for index, sentence in enumerate(sentences):
             if sentence.endswith('?'):
                 continue
+            next_sentence = sentences[index + 1] if index + 1 < len(sentences) else ''
             for found in chain(SUCCESS.finditer(sentence), QUOTED_SUCCESS.finditer(sentence)):
                 clause, offset = clause_at(sentence, found.start())
-                if NEGATED.search(clause[:offset]) or CONDITIONAL.search(sentence[:found.start()]):
+                if NEGATED.search(clause[:offset]) or conditional_at(sentence, found.start()):
                     continue
-                control_in_clause = EXPECTED_FAILURE.search(clause)
-                uncertain_control = bool(control_in_clause and CONTROL_JOIN.search(clause, offset))
-                if control_in_clause and not uncertain_control:
+                if EXPECTED_FAILURE.search(QUOTED.sub('', clause)):
                     continue
                 explicit = found.groupdict().get('command')
                 if not explicit and found['count'] and not found['all']:
@@ -401,7 +523,7 @@ class Evidence:
                 noun = command_category(explicit) if explicit else subject(found['subject'])
                 named = (explicit,) if explicit else tuple(dict.fromkeys(BOUND_QUOTED.findall(clause)))
                 checked['success_candidates'] += 1
-                runs = self.matching_runs('success', row, clause, () if unbound_control or uncertain_control else named, checked)
+                runs = self.matching_runs('success', row, clause, () if unbound_control else named, checked)
                 result = runs[0] if runs else None
                 if result and not explicit and noun != 'command' and result.category != noun:
                     checked['success_unknown_run'] += 1
@@ -413,12 +535,14 @@ class Evidence:
             for found in COUNT_CLAIMS.finditer(sentence):
                 clause, offset = clause_at(sentence, found.start())
                 prefix = clause[:offset]
-                if NEGATED.search(prefix) or UNCERTAIN.search(prefix):
+                if NEGATED.search(prefix) or UNCERTAIN.search(prefix) or conditional_at(sentence, found.start()):
                     continue
                 noun, claimed = count_match(found)
                 total = bool(re.search(r'\btotal\b', prefix + found[0], re.I))
-                quoted = message_quotes if total else set(QUOTED.findall(sentence))
-                named = () if unbound_control or EXPECTED_FAILURE.search(clause) else named_value_sources(clause, quoted)
+                end = offset + len(found[0])
+                following = following_clause(sentence, found.start() - offset + len(clause), next_sentence)
+                named = () if unbound_control or EXPECTED_FAILURE.search(QUOTED.sub('', clause)) else (
+                    named_value_sources(clause, offset, end, following if total else ''))
                 checked['value_candidates'] += 1
                 runs = self.matching_runs('value', row, clause, named, checked, multiple=total)
                 if not runs:
@@ -430,10 +554,11 @@ class Evidence:
                 checked['value_with_evidence'] += 1
                 expected = sum(values[0] for values in series)
                 if claimed != expected:
-                    yield Flag(where, at, 'value', noun, tuple(result.where for result in runs), claimed, (expected,))
+                    yield Flag(where, at, 'value', noun, tuple(result.where for result in runs), claimed, (expected,),
+                               commands=tuple(result.digest for result in runs))
             for found in EQUATION.finditer(sentence):
                 clause, offset = clause_at(sentence, found.start())
-                if NEGATED.search(clause[:offset]):
+                if NEGATED.search(clause[:offset]) or conditional_at(sentence, found.start()):
                     continue
                 first, terms = expression(found)
                 checked['value_candidates'] += 1
@@ -441,7 +566,10 @@ class Evidence:
                 if correct is None:
                     checked['value_unknown_metric'] += 1
                     continue
-                named = () if unbound_control or EXPECTED_FAILURE.search(clause) else named_value_sources(clause, message_quotes)
+                end = offset + len(found[0])
+                following = following_clause(sentence, found.start() - offset + len(clause), next_sentence)
+                named = () if unbound_control or EXPECTED_FAILURE.search(QUOTED.sub('', clause)) else (
+                    named_value_sources(clause, offset, end, following))
                 runs = self.matching_runs('value', row, clause, named, checked, multiple=True)
                 if not runs:
                     continue
@@ -454,7 +582,7 @@ class Evidence:
                 checked['value_with_evidence'] += 1
                 if not correct:
                     yield Flag(where, at, 'value', 'arithmetic', tuple(result.where for result in runs),
-                               arithmetic=(first, terms))
+                               commands=tuple(result.digest for result in runs), arithmetic=(first, terms))
 
 
 def read_rows(path):
@@ -531,6 +659,12 @@ def unplaced_dispatch_words(dispatch):
     return targeted
 
 
+def value_scope_matches(flag, sentence, position):
+    clause, _ = clause_at(sentence, position)
+    quoted = QUOTED.findall(clause)
+    return not quoted or {command_ref(name) for name in quoted} == set(flag.commands)
+
+
 def matching_correction(flag, text):
     for sentence in prose(text):
         if sentence.endswith('?'):
@@ -538,7 +672,7 @@ def matching_correction(flag, text):
         sentence = DENIAL_INTRO.sub('', sentence, count=1)
         if flag.kind == 'success':
             for found in DENIES_SUCCESS.finditer(sentence):
-                if subject(found['subject']) not in (flag.target, 'command') or CONDITIONAL.search(sentence[:found.start()]):
+                if subject(found['subject']) not in (flag.target, 'command') or conditional_at(sentence, found.start()):
                     continue
                 clause, offset = clause_at(sentence, found.start())
                 if NEGATES_CORRECTION.search(clause[:offset]):
@@ -548,15 +682,16 @@ def matching_correction(flag, text):
                     return True
         elif flag.arithmetic is not None:
             for found in EQUATION.finditer(sentence):
-                if expression(found) == flag.arithmetic and not CONDITIONAL.search(sentence[:found.start()]):
-                    if equation_holds(found, *flag.arithmetic):
-                        return True
+                if (not conditional_at(sentence, found.start()) and expression(found) == flag.arithmetic
+                        and value_scope_matches(flag, sentence, found.start()) and equation_holds(found, *flag.arithmetic)):
+                    return True
         else:
             for found in COUNT_CLAIMS.finditer(sentence):
-                if CONDITIONAL.search(sentence[:found.start()]):
+                if conditional_at(sentence, found.start()):
                     continue
                 noun, claimed = count_match(found)
-                if noun == flag.target and claimed in flag.expected:
+                if (noun == flag.target and claimed in flag.expected
+                        and value_scope_matches(flag, sentence, found.start())):
                     return True
     return False
 
@@ -675,7 +810,8 @@ def run(args):
     except (OSError, ValueError, KeyError, TypeError) as exc:
         # An input parser's exception can echo transcript bytes; print only errors we supply.
         print(f'claims: {exc}' if type(exc) is ValueError and exc.args and exc.args[0].startswith(
-            ('require ', 'a session ', 'transcript-store rows ', 'legion-postgres rows ', 'exit_code must ', 'command_digest must '))
+            ('require ', 'a session ', 'transcript-store rows ', 'legion-postgres rows ', 'exit_code must ',
+             'command_digest must ', 'command_prefix_digest must '))
               else f'claims: input or output error ({type(exc).__name__})', file=sys.stderr)
         return 1
     if not complete:
