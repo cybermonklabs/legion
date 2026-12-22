@@ -98,7 +98,7 @@ const pollMs = 250;
 
 /** Mirrors delivery.AttributionRuleVersion in packages/envoy/internal/dispatch/delivery/attribution.go.
  *  Raise this version when that constant increases. */
-const attributionRuleVersion = 14;
+const attributionRuleVersion = 16;
 
 const person = "alice";
 const session = "verification-results-e2e";
