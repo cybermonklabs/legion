@@ -200,11 +200,12 @@ func (p pinned) query(ctx context.Context, sql string, arguments ...any) (pgx.Ro
 // place, and a refusal of that open, which names the database's address and never the URL's password
 // (pgdsn.ConnectError), ends the call, for the caller's own retry. Every driver call of the repair is
 // in this body, which TestNoStatementRunsOutsideTheHelper counts as the helper's.
-func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinned) error, closeWithCallDeadline ...bool) error {
+func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinned) error) error {
 	// Normally use a separate short deadline to let pgx send Terminate. The evidence writer
-	// opts out because it must finish before the worker shim's existing shutdown deadline.
+	// closes its private socket first so worker shutdown cannot wait on database traffic.
 	drop := func() {
-		if len(closeWithCallDeadline) != 0 && closeWithCallDeadline[0] {
+		if conn.abortTransport {
+			closeEvidenceTransport(conn.c.PgConn().Conn())
 			_ = conn.c.Close(ctx)
 			return
 		}
@@ -556,12 +557,16 @@ type Conn struct {
 	c              *pgx.Conn
 	closed         bool
 	openingVersion openingVersion
+	abortTransport bool // set only on a private evidence connection
 }
 
 // Close closes the connection, its caller's to call once it has done with it. It is final: a call
 // of the package on the Conn is then refused, and opens no new connection.
 func (c *Conn) Close(ctx context.Context) error {
 	c.closed = true
+	if c.abortTransport {
+		closeEvidenceTransport(c.c.PgConn().Conn())
+	}
 	return c.c.Close(ctx)
 }
 
@@ -593,21 +598,30 @@ func Connect(ctx context.Context, dsnFile string) (*Conn, error) {
 // whatever the mode (BeginTx sends TxOptions.BeginQuery through Exec with no arguments).
 const execMode = pgx.QueryExecModeDescribeExec
 
-// ConnectURL opens the session database at dsn, a URL ReadDSN read, and is the one place the
-// package builds a Conn: inTransaction opens another connection only in place of one that ended,
-// from this one's configuration, inside the same Conn, so with the same execMode. A refusal names
-// the database's address, never the URL's password (pgdsn.ConnectError).
+type sessionClosePolicy uint8
+
+const abortEvidenceSocket sessionClosePolicy = 1
+
+// ConnectURL opens the session database at dsn, a URL ReadDSN read. A refusal names the
+// database's address, never the URL's password (pgdsn.ConnectError).
 func ConnectURL(ctx context.Context, dsn string) (*Conn, error) {
+	return connectSessionURL(ctx, dsn, 0)
+}
+
+// connectSessionURL is the only constructor for Conn. inTransaction can reopen the physical
+// connection using its configuration; the holder keeps the original close policy.
+func connectSessionURL(ctx context.Context, dsn string, closePolicy sessionClosePolicy) (*Conn, error) {
 	config, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		return nil, pgdsn.ConnectError(dsnFileSetting, dsn, err)
 	}
 	config.DefaultQueryExecMode = execMode
+	abortTransport := closePolicy == abortEvidenceSocket
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(dsnFileSetting, dsn, err)
 	}
-	return &Conn{c: conn}, nil
+	return &Conn{c: conn, abortTransport: abortTransport}, nil
 }
 
 // dsnFileSetting is how a refusal names where the session database's URL comes from: the file

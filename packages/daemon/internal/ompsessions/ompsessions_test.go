@@ -2,7 +2,11 @@ package ompsessions
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +23,48 @@ const sessionPath = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-w
 const session = `{"type":"session","version":3,"id":"0001","cwd":"/legion/workspaces/sjawhar/legion/legion-654"}
 {"type":"message","id":"a1","message":{"role":"user","content":"remember the nonce — BETA"}}
 `
+
+func TestSessionEvidenceClosesTransportWithoutWaitingForTLSAlert(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	config := httptest.NewUnstartedServer(nil)
+	config.StartTLS()
+	defer config.Close()
+	clientSocket, serverSocket := net.Pipe()
+	defer clientSocket.Close()
+	defer serverSocket.Close()
+	clientConfig := config.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	clientConfig.ServerName = config.Certificate().DNSNames[0]
+	clientConfig.MaxVersion = tls.VersionTLS12
+	serverConfig := config.TLS.Clone()
+	serverConfig.MaxVersion = tls.VersionTLS12
+	client := tls.Client(clientSocket, clientConfig)
+	server := tls.Server(serverSocket, serverConfig)
+	peer := make(chan error, 1)
+	go func() { peer <- server.HandshakeContext(ctx) }()
+	if err := client.HandshakeContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-peer; err != nil {
+		t.Fatal(err)
+	}
+	// The peer deliberately stops reading after the actual TLS handshake. With a normal
+	// TLS Close the close-notify alert stalls on the unbuffered socket.
+	if err := client.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan struct{})
+	go func() {
+		closeEvidenceTransport(client)
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("closing the private evidence connection waited for a TLS close-notify alert")
+	}
+}
 
 func connect(t *testing.T) *Conn {
 	t.Helper()

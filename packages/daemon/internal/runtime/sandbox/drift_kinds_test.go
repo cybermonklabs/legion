@@ -97,6 +97,11 @@ func facetCases() map[string]facetCase {
 			o.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour,
 				ExchangeAudience: testExchangeAudience}
 		}, kind: runtime.DriftExchangeIdentityServed},
+		"the exchange identity required for session evidence": {before: enrolled, now: func(o *Options) {
+			o.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets",
+				TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
+			o.CaptureSessionEvidence = true
+		}, kind: runtime.DriftExchangeIdentity},
 		// The same pod under a deployment that trades every role's Dispatch credential through the
 		// broker and names no transition token: a launch into it is refused until a round replaces
 		// it, so the drift breaks.

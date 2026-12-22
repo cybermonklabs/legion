@@ -600,10 +600,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// one word `--resume=<id>` and needs no l.omp.resume. A launch that resumes by id, with no id
 	// Oh My Pi can read as one, is refused here, before anything of the pod is touched, and a
 	// launch that trades nothing resumes by its file as before (ompResumeRefusal).
-	if !l.trades(r) {
-		if r.captureSessionEvidence && !l.runsClaude() {
-			return runtime.Locator{}, r.awaitingPodRound(&l, pod, "capture_session_evidence needs a named Oh My Pi session")
-		}
+	trades := l.trades(r)
+	if r.evidenceAwaitsPodRound(trades) && !l.runsClaude() {
+		return runtime.Locator{}, r.awaitingPodRound(&l, pod, "capture_session_evidence needs a named Oh My Pi session")
+	}
+	if !trades {
 		l.omp = ompInputs{}
 	}
 	if err := l.ompResumeRefusal(); err != nil {
@@ -1153,14 +1154,16 @@ func (r *Runtime) dispatchCredential(l *launch, pod *corev1.Pod) error {
 
 // awaitsPodRound is whether a launch into a pod that trades as trades says (tradesIn) is refused
 // until the pod's update round replaces it: the pod carries no identity the exchange trades, and
-// its role would then hold no credential it needs, for Dispatch where the deployment sets
-// dispatch_token_broker and names no dispatch_token_transition_file (dispatchAwaitsPodRound), or
-// for the listener where the daemon holds no Envoy bearer (listenerAwaitsPodRound). It is the one
-// statement of that condition. dispatchCredential and listenerCredential refuse a launch on its
-// two parts, and PodDrift marks a drift of the pod's exchange identity as one that breaks the pod
-// on it, read of the live pod for the claim's role, so the refusal and the mark cannot come apart.
+// its role would hold no required Dispatch or Envoy credential, or opted-in Oh My Pi evidence
+// could not be tied to its native session. Each launch gate uses its own condition here.
+// PodDrift uses their union to open a replacement round for the same live pod.
 func (r *Runtime) awaitsPodRound(trades bool) bool {
-	return r.dispatchAwaitsPodRound(trades) || r.listenerAwaitsPodRound(trades)
+	return r.dispatchAwaitsPodRound(trades) || r.listenerAwaitsPodRound(trades) ||
+		r.evidenceAwaitsPodRound(trades)
+}
+
+func (r *Runtime) evidenceAwaitsPodRound(trades bool) bool {
+	return r.captureSessionEvidence && !trades
 }
 
 // dispatchAwaitsPodRound is awaitsPodRound's Dispatch part: the deployment sets

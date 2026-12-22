@@ -2,7 +2,9 @@ package ompsessions
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"net"
 
 	"github.com/google/uuid"
 )
@@ -39,7 +41,11 @@ func OpenEvidence(ctx context.Context, dsnFile, session string, prompt []byte) (
 	if err != nil {
 		return nil, errors.New("cannot choose its evidence launch ID")
 	}
-	conn, err := Connect(ctx, dsnFile)
+	dsn, err := ReadDSN(dsnFile)
+	if err != nil {
+		return nil, errors.New("cannot read its evidence database URL")
+	}
+	conn, err := connectSessionURL(ctx, dsn, abortEvidenceSocket)
 	if err != nil {
 		return nil, errors.New("cannot connect to its evidence database")
 	}
@@ -65,7 +71,7 @@ func OpenEvidence(ctx context.Context, dsnFile, session string, prompt []byte) (
 			}
 		}
 		return e.insert(ctx, tx, "composed_prompt", prompt)
-	}, true)
+	})
 	if err != nil {
 		_ = e.Close(ctx)
 		return nil, errors.New("cannot persist its composed prompt in the evidence database")
@@ -85,7 +91,7 @@ func (e *Evidence) AgentEnd(ctx context.Context, raw []byte) error {
 	e.sequence++
 	if err := inTransaction(ctx, e.conn, false, func(tx pinned) error {
 		return e.insert(ctx, tx, "agent_end", raw)
-	}, true); err != nil {
+	}); err != nil {
 		// A database statement error can quote parameter values. Never expose evidence in logs.
 		return errors.New("cannot persist its agent_end in the evidence database")
 	}
@@ -94,3 +100,14 @@ func (e *Evidence) AgentEnd(ctx context.Context, raw []byte) error {
 
 // Close releases the writer's session database connection.
 func (e *Evidence) Close(ctx context.Context) error { return e.conn.Close(ctx) }
+
+// Close the actual socket first. An ordinary TLS Close attempts a close-notify write and
+// installs its own longer deadline, even when the caller already canceled its context.
+func closeEvidenceTransport(transport net.Conn) {
+	if tlsTransport, ok := transport.(*tls.Conn); ok {
+		transport = tlsTransport.NetConn()
+	}
+	if transport != nil {
+		_ = transport.Close()
+	}
+}

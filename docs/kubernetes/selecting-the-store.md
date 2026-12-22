@@ -350,7 +350,8 @@ So a change to the pods' model route (`runtime.kubernetes.pod`, `provider_keys`)
 ## Recording staging session evidence
 
 On a staging deployment with `session_store: postgres` and `agent_secrets.exchange_audience`, set `runtime.kubernetes.capture_session_evidence: true`.
-Use a worker image that includes the evidence writer before you enable it.
+Set the staging worker image to a version that includes the evidence writer, then replace or release every live issue pod before you enable capture.
+An image update does not replace kept pods, and an earlier worker binary refuses the evidence flag.
 The setting defaults to `false`.
 Leave it off in production: the prompt and turn records can contain private data.
 

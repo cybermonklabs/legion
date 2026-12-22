@@ -36,7 +36,7 @@ const connName = "Conn"
 
 // constructorName is the one function that builds a Conn. The helper opens a new connection only in
 // place of one that ended, inside the Conn it was handed, and builds none.
-const constructorName = "ConnectURL"
+const constructorName = "connectSessionURL"
 
 // connMethods are the methods of Conn that may reach its connection: they close it, and say
 // whether it is closed, and run no statement.
@@ -277,6 +277,11 @@ func statementsOutside(fset *token.FileSet, files []*ast.File, info *types.Info,
 		}
 		key, name := declaringType(method, selection)
 		if slices.Contains(allowedDriverMethods, key+"."+method.Name()) {
+			continue
+		}
+		// Conn's private close path may take the underlying socket only to abort it.
+		if key+"."+method.Name() == "github.com/jackc/pgx/v5/pgconn.PgConn.Conn" &&
+			inAny(connMethodBodies, selector.Pos()) {
 			continue
 		}
 		if inAny(bodies, selector.Pos()) {
