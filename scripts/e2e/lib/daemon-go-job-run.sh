@@ -185,16 +185,24 @@ daemon_go_main() {
       pg_stat) database=(DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL) ;;
       *) echo "step $n names a database the Job does not run: $(jq -c '.database' <<<"$step")" >&2; return 3 ;;
     esac
+    local stderr_log="$out/step-$n.stderr.log"
+    if ! jq -r '.ordinary_without_bazel[]? |
+      "daemon-go-job: \(.): patch-only Go package with no Bazel BUILD. Using ordinary PostgreSQL."' \
+      <<<"$step" >"$stderr_log"; then
+      echo "step $n: could not write its error log" >&2
+      return 3
+    fi
+    if [ -s "$stderr_log" ]; then cat "$stderr_log" >&2; fi
     # A test can print a framing byte itself; the shared process identity remains trusted.
     set +e
-    env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM "${database[@]}" go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
+    env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM "${database[@]}" go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>>"$stderr_log" | tee "$out/step-$n.log"
     local -a statuses=("${PIPESTATUS[@]}")
     set -e
     [ "${statuses[1]}" -eq 0 ] || { echo "step $n: could not write its log" >&2; return 3; }
     status=${statuses[0]}
     step_codes+=("$status")
     gcloud storage cp "$out/step-$n.log" "$destination/step-$n.log"
-    gcloud storage cp "$out/step-$n.stderr.log" "$destination/step-$n.stderr.log"
+    gcloud storage cp "$stderr_log" "$destination/step-$n.stderr.log"
     daemon_go_results "$out/step-$n.log" "$names" "$module" > "$out/step-$n.verdict" || return 3
     while IFS=$'\t' read -r name result where; do
       printf -v row '%s\t%s\t%s\t%s' "$n" "$name" "$result" "$where"

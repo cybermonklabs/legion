@@ -61,10 +61,37 @@ def resolve(root, steps):
     return steps
 
 
-def query(steps):
+def patch_only_packages(root, paths, source, ref):
+    """Find Go packages introduced by the patch that have no Bazel package."""
+    added = set()
+    for path in paths:
+        if not path or any(os.path.lexists(root / path / build) for build in ("BUILD", "BUILD.bazel")):
+            continue
+        result = subprocess.run(
+            ["git", "-C", str(source), "--literal-pathspecs",
+             "ls-tree", "-rz", "--name-only", ref, "--", path],
+            stdout=subprocess.PIPE, check=False,
+        )
+        if result.returncode:
+            sys.exit(f"cannot check Go package //{path} in base commit {ref}")
+        parent = os.fsencode(path)
+        for entry in result.stdout.split(b"\0"):
+            directory, _, basename = entry.rpartition(b"/")
+            if directory == parent and (basename.endswith(b".go") or basename in (b"BUILD", b"BUILD.bazel")):
+                break
+        else:
+            added.add(path)
+    return added
+
+
+def query(root, steps, source, ref, has_patch):
     paths = set().union(*(step["packages"] for step in steps))
-    labels = " ".join(f'"//{path}:*"' for path in sorted(paths))
-    return f'kind("test rule$", set({labels})) + {SERVER}'
+    patch_only = patch_only_packages(root, paths, source, ref) if has_patch else set()
+    for step in steps:
+        for path in patch_only.intersection(step["packages"]):
+            step["packages"][path]["probe_without_build"] = True
+    labels = " ".join(f'"//{path}:*"' for path in sorted(paths - patch_only))
+    return f'kind("test rule$", set({labels})) + {SERVER}' if labels else SERVER
 
 
 def attribute(name, attrs, field, key):
@@ -188,9 +215,13 @@ def route(root, steps, rules, command, race):
     cache = {}
     for step in steps:
         packages = step["packages"]
+        ordinary_without_bazel = set()
         for pkg, metadata in packages.items():
-            if pkg not in pg_stat:
+            if pkg in pg_stat:
+                continue
+            if not metadata.get("probe_without_build"):
                 sys.exit(f"Bazel returned no test rules for Go package {metadata['spec']!r} (//{pkg}:*)")
+            ordinary_without_bazel.add(metadata["path"])
         # One package needs no census: the Go Job already detects missing names there. For
         # several packages a test absent from one is not missing if another owns it.
         ownership = (test_census(root / step["dir"], packages, race, cache)
@@ -202,7 +233,7 @@ def route(root, steps, rules, command, race):
             ordinary_tests, stat_tests = [], []
             for name in step["tests"]:
                 if name in ownership[pkg]:
-                    (stat_tests if name in pg_stat[pkg] else ordinary_tests).append(name)
+                    (stat_tests if name in pg_stat.get(pkg, ()) else ordinary_tests).append(name)
             for stat, tests in ((False, ordinary_tests), (True, stat_tests)):
                 if tests:
                     groups.setdefault((stat, tuple(tests)), []).append(metadata["path"])
@@ -212,6 +243,8 @@ def route(root, steps, rules, command, race):
             result = dict(dir=step["dir"], packages=packages, tests=list(tests))
             if stat:
                 result["database"] = "pg_stat"
+            if probes := [package for package in packages if package in ordinary_without_bazel]:
+                result["ordinary_without_bazel"] = probes
             routed.append(result)
     return dict(steps=routed, postgres_settings=ordinary,
                 postgres_pg_stat_settings=[f"{key}={value}" for key, value in combined.items()])
@@ -219,10 +252,12 @@ def route(root, steps, rules, command, race):
 
 mode, *args = sys.argv[1:]
 if mode == "query":
-    root, step_file, resolved_file = args
-    steps = resolve(Path(root).resolve(), json.loads(Path(step_file).read_text()))
+    root, step_file, resolved_file, source, ref, patched = args
+    root = Path(root).resolve()
+    steps = resolve(root, json.loads(Path(step_file).read_text()))
+    expression = query(root, steps, source, ref, patched == "true")
     Path(resolved_file).write_text(json.dumps(steps))
-    print(query(steps))
+    print(expression)
 else:
     root, step_file, rule_file, command, race = args
     with open(rule_file) as rules:

@@ -2432,7 +2432,13 @@ const admitPackage = "packages/daemon/internal/admit";
 const admitBuild = `${admitPackage}/BUILD.bazel`;
 const admitPattern = "^(TestSecond|TestThird)$$";
 
-function routeFixture(dir: string, repo: string, packages: string, tests = "TestSecond") {
+function routeFixture(
+  dir: string,
+  repo: string,
+  packages: string,
+  tests = "TestSecond",
+  patch?: string
+) {
   const bin = join(dir, "bin");
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
@@ -2443,6 +2449,7 @@ function routeFixture(dir: string, repo: string, packages: string, tests = "Test
     [
       "--ref",
       "HEAD",
+      ...(patch ? ["--patch", patch] : []),
       "--step",
       `packages/daemon:${packages}:${tests}`,
       "--session",
@@ -2456,6 +2463,131 @@ function routeFixture(dir: string, repo: string, packages: string, tests = "Test
     { LEGION_BUILD_JOB_SETTINGS: validSettings(dir), PATH: `${bin}:${process.env.PATH}` }
   );
 }
+
+test.each([false, true])("routing a patch-only Go package (with invalid BUILD: %s)", (hasBuild) => {
+  const dir = scratch();
+  const probe = "packages/daemon/internal/mergeprobe";
+  const repo = checkout(
+    dir,
+    {
+      [admitBuild]: "",
+      [`${admitPackage}/admit_test.go`]:
+        'package admit\nimport "testing"\nfunc TestSecond(*testing.T) {}\n',
+    },
+    "x86_64",
+    { [admitPackage]: admitPattern }
+  );
+  const patch = join(dir, "probe.patch");
+  writeFileSync(
+    patch,
+    `diff --git a/${probe}/probe_test.go b/${probe}/probe_test.go
+new file mode 100644
+--- /dev/null
++++ b/${probe}/probe_test.go
+@@ -0,0 +1,3 @@
++package mergeprobe
++import "testing"
++func TestStage7NativeShard(*testing.T) {}
+${
+  hasBuild
+    ? `diff --git a/${probe}/BUILD.bazel b/${probe}/BUILD.bazel
+new file mode 100644
+--- /dev/null
++++ b/${probe}/BUILD.bazel
+@@ -0,0 +1 @@
++not_a_bazel_rule()
+`
+    : ""
+}`
+  );
+  const bazel = join(dir, "client-bin", "bazel");
+  copyFileSync(bazel, `${bazel}-fixture`);
+  writeFileSync(
+    bazel,
+    `#!/bin/bash
+for arg; do
+  case "$arg" in --query_file=*) query=$(cat "\${arg#*=}");; esac
+done
+if [[ $query == *'//${probe}:*'* ]]; then
+  if [ -f '${probe}/BUILD.bazel' ]; then
+    echo 'Bazel: not_a_bazel_rule is not defined' >&2
+  else
+    echo 'Bazel: no such package ${probe}' >&2
+  fi
+  exit 2
+fi
+exec "$0-fixture" "$@"
+`,
+    { mode: 0o755 }
+  );
+  const result = routeFixture(
+    dir,
+    repo,
+    "./internal/admit,./internal/mergeprobe",
+    "TestSecond,TestStage7NativeShard",
+    patch
+  );
+  if (hasBuild) {
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr.toString()).toContain("Go package ./internal/mergeprobe");
+    expect(result.stderr.toString()).toContain("not_a_bazel_rule is not defined");
+    expect(existsSync(join(dir, "route/config.json"))).toBe(false);
+    return;
+  }
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(JSON.parse(readFileSync(join(dir, "route/config.json"), "utf8")).steps).toEqual([
+    {
+      dir: "packages/daemon",
+      packages: ["./internal/mergeprobe"],
+      tests: ["TestStage7NativeShard"],
+      ordinary_without_bazel: ["./internal/mergeprobe"],
+    },
+    {
+      dir: "packages/daemon",
+      packages: ["./internal/admit"],
+      tests: ["TestSecond"],
+      database: "pg_stat",
+    },
+  ]);
+});
+
+test("routing uses the evaluated database attribute from the patch", () => {
+  const dir = scratch();
+  const repo = checkout(dir, { [admitBuild]: "# ordinary server\n" });
+  const patch = join(dir, "routing.patch");
+  writeFileSync(
+    patch,
+    `diff --git a/${admitBuild} b/${admitBuild}
+--- a/${admitBuild}
++++ b/${admitBuild}
+@@ -1 +1 @@
+-# ordinary server
++# pg_stat server
+`
+  );
+  const bazel = join(dir, "client-bin", "bazel");
+  copyFileSync(bazel, `${bazel}-fixture`);
+  writeFileSync(
+    bazel,
+    `#!/bin/bash
+"$0-fixture" "$@" || exit
+if [ "$(cat '${admitBuild}')" = '# pg_stat server' ]; then
+  printf '%s\\n' '{"rule":{"name":"//${admitPackage}:patched_test","attribute":[{"name":"env","stringDictValue":[{"key":"DISPATCH_TEST_DATABASE_URL_FROM","value":"DISPATCH_PG_STAT_DATABASE_URL"}]},{"name":"args","stringListValue":["-test.run","^(TestSecond)$$"]}]}}'
+fi
+`,
+    { mode: 0o755 }
+  );
+  const result = routeFixture(dir, repo, "./internal/admit", "TestSecond", patch);
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(JSON.parse(readFileSync(join(dir, "route/config.json"), "utf8")).steps).toEqual([
+    {
+      dir: "packages/daemon",
+      packages: ["./internal/admit"],
+      tests: ["TestSecond"],
+      database: "pg_stat",
+    },
+  ]);
+});
 
 test("routing resolves a Go import path to its Bazel package", () => {
   const dir = scratch();

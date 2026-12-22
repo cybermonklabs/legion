@@ -159,7 +159,8 @@ if [ "$query_root" != "$root" ]; then
 fi
 printf '%s\n' "$step_json" > "$work/requested.json"
 python3 "$here/lib/daemon-go-job-bazel.py" query "$query_root" "$work/requested.json" \
-  "$work/resolved.json" > "$work/bazel.query" || refuse 'cannot resolve the requested Go packages'
+  "$work/resolved.json" "$root" "$ref" "${patch:+true}" > "$work/bazel.query" ||
+  refuse 'cannot resolve the requested Go packages'
 (
   cd "$query_root"
   "$bazel" "${query_flags[@]}" query --query_file="$work/bazel.query" \
