@@ -1762,26 +1762,6 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 	})
 }
 
-// queryLeft runs statement on tx, a search transaction (beginSearchScan), under a
-// statement_timeout of what is left until deadline, the end of the transaction's bound that read
-// is given (searchRead), and hands its rows to read. The transaction's settings bound each
-// statement to the whole bound, so a second long statement would otherwise run that much past the
-// first's; under what is left, the statements of a transaction end within its bound together.
-func queryLeft(ctx context.Context, tx pgx.Tx, deadline time.Time, read func(pgx.Rows) error, statement string, arguments ...any) error {
-	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(deadline))); err != nil {
-		return err
-	}
-	rows, err := tx.Query(ctx, statement, arguments...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	if err := read(rows); err != nil {
-		return err
-	}
-	return rows.Err()
-}
-
 // searchQueryMeaningBody extends searchQueryBody with a second list per kind, ranked by cosine distance
 // to the query's own embedding ($9, a pgvector literal) against embeddings.embedding
 // (0072_embeddings_core.up.sql), rather than ts_rank_cd. Each kind's meaning candidates are their
@@ -2152,13 +2132,13 @@ const (
 
 // searchWalkDeadline is when a walk's transaction ends, on Postgres's clock, which its gates
 // measure the time left against (searchMeaningCandidates): the end of the statements' bound that a
-// search transaction records in dispatch.search_deadline, in milliseconds since the epoch; else the
-// transaction's start plus its transaction_timeout, past which Postgres ends the session; else its
-// start plus searchTransactionEnd, so a transaction that names no end of its own is held to the
-// server's and not let through. A pooled session keeps the parameter, empty, past the transaction
-// that set it, so an empty value names no deadline.
+// search transaction records (searchDeadlineSetting), the end its long statements run to
+// (searchStatementLeft); else the transaction's start plus its transaction_timeout, past which
+// Postgres ends the session; else its start plus searchTransactionEnd, so a transaction that names
+// no end of its own is held to the server's and not let through. A pooled session keeps the
+// parameter, empty, past the transaction that set it, so an empty value names no deadline.
 var searchWalkDeadline = `coalesce(
-    to_timestamp(nullif(current_setting('dispatch.search_deadline', true), '')::numeric / 1000),
+    to_timestamp(nullif(current_setting('` + searchDeadlineParameter + `', true), '')::numeric / 1000),
     transaction_timestamp() + nullif(current_setting('transaction_timeout')::interval, interval '0'),
     transaction_timestamp() + interval '` + strconv.FormatInt(searchTransactionEnd.Milliseconds(), 10) + ` milliseconds')`
 

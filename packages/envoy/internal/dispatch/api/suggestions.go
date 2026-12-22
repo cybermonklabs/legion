@@ -839,9 +839,9 @@ func (s *server) relatedKeywordSearch(
 // runs the same arms, and searchMeaningScan, which that transaction sets, is what either of them
 // needs of the index scan (searchMeaningScan says what each setting is for). beginSearchScan
 // sets the bound the server holds on the transaction (searchStatementBound) ahead of those
-// settings, each of the search's two statements runs under what is left of it (relatedMeaningRead),
-// and relatedMeaningStage, the caller, reports a statement that bound ends as the meaning search
-// not answering.
+// settings, with the record of its end (searchDeadlineSetting), each of the search's two
+// statements runs to that end (relatedMeaningRead), and relatedMeaningStage, the caller, reports a
+// statement that bound ends as the meaning search not answering.
 func (s *server) relatedMeaningSearch(
 	ctx context.Context, project string, viewer model.Viewer, picked relatedTerms, vector []float32, excluded []string,
 ) (displaymodel.SearchResponse, error) {
@@ -850,12 +850,12 @@ func (s *server) relatedMeaningSearch(
 		return displaymodel.SearchResponse{}, err
 	}
 	var response displaymodel.SearchResponse
-	err = s.beginMeaningScan(ctx, func(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
+	err = s.beginMeaningScan(ctx, func(ctx context.Context, tx pgx.Tx, _ time.Time) error {
 		// The flag is read only where it can change the statement, as search reads it
 		// (runMeaningSearch): a check naming no project runs the unscoped one either way.
 		filled := project != "" && s.embeddingProjectKeysFilled(ctx, tx)
 		var err error
-		response, err = relatedMeaningRead(ctx, tx, deadline, relatedMeaningStatementFor(statements, project, filled), project, viewer, picked, excluded,
+		response, err = relatedMeaningRead(ctx, tx, relatedMeaningStatementFor(statements, project, filled), project, viewer, picked, excluded,
 			embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
 		return err
 	})
@@ -865,11 +865,12 @@ func (s *server) relatedMeaningSearch(
 // relatedMeaningRead runs statement, a meaning search's, on tx, its REPEATABLE READ transaction
 // (beginSearchScan), with the parameters relatedSearch binds, meaning the meaning statement's
 // three: the walks first, then the keyword CTEs and the page over the walks' rows (relatedWalks),
-// each under what is left of the transaction's bound, deadline (queryLeft). The two read one
-// snapshot, so the page reads every row as the walks did, and a row written between them is in
-// neither. A walk past its gate (searchMeaningWalkCalls) ends the walks as the bound does.
+// each to the end of the transaction's bound, the deadline it records, which the walks' gates read
+// too (queryWithin, searchWalkDeadline). The two read one snapshot, so the page reads every row as
+// the walks did, and a row written between them is in neither. A walk past its gate
+// (searchMeaningWalkCalls) ends the walks as the bound does.
 func relatedMeaningRead(
-	ctx context.Context, tx pgx.Tx, deadline time.Time, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
+	ctx context.Context, tx pgx.Tx, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
 	excluded []string, meaning ...any,
 ) (displaymodel.SearchResponse, error) {
 	plain, err := relatedArguments(ctx, project, viewer, picked, nil, meaning...)
@@ -877,7 +878,7 @@ func relatedMeaningRead(
 		return displaymodel.SearchResponse{}, err
 	}
 	var walked []byte
-	if err := queryLeft(ctx, tx, deadline, func(rows pgx.Rows) error {
+	if err := queryWithin(ctx, tx, searchStatementLeft, func(rows pgx.Rows) error {
 		_, err := pgx.ForEachRow(rows, []any{&walked}, func() error { return nil })
 		return err
 	}, statement.walks.text, statement.walks.arguments(plain)...); err != nil {
@@ -891,7 +892,7 @@ func relatedMeaningRead(
 		query = statement.excluding
 	}
 	var response displaymodel.SearchResponse
-	err = queryLeft(ctx, tx, deadline, func(rows pgx.Rows) (err error) {
+	err = queryWithin(ctx, tx, searchStatementLeft, func(rows pgx.Rows) (err error) {
 		response, err = scanRelatedRows(rows, picked)
 		return err
 	}, query, append(arguments, walked)...)
