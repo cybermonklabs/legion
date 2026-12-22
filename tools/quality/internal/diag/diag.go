@@ -4,8 +4,6 @@ package diag
 import (
 	"bytes"
 	"cmp"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -89,22 +87,8 @@ func sorted(findings []Finding) []Finding {
 	return out
 }
 
-// AnchorAt is the text of line line of the file path under root, with surrounding white space
-// trimmed: the anchor of a finding a tool placed on that line. Line 0 gives "" and reads no file;
-// a line past the file's end gives "".
-func AnchorAt(root, path string, line int) (string, error) {
-	if line <= 0 {
-		return "", nil
-	}
-	content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
-	if err != nil {
-		return "", err
-	}
-	return AnchorIn(content, line), nil
-}
-
-// AnchorIn is AnchorAt over a file's content already read, for a caller that anchors many
-// findings of one file.
+// AnchorIn is line's text in content with surrounding whitespace trimmed.
+// Line 0 or a line past the file's end gives "".
 func AnchorIn(content []byte, line int) string {
 	if line <= 0 {
 		return ""
