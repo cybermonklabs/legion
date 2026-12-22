@@ -44,7 +44,7 @@ func TestTheContainmentRenderKeepsDispatchsInboxSubscribe(t *testing.T) {
 	createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
 	dispatch := static(t, r.s.url, rigDispatch, r.hub.seeds[rigDispatch])
 	require.Equal(t, natslayout.ClientsAccount, r.s.account(t, dispatch.Conn))
-	got := answers(t, dispatch.Conn, "$JS.API.STREAM.INFO."+bus.Stream, nil)
+	got := answered(t, dispatch.Conn, "$JS.API.STREAM.INFO."+bus.Stream, nil)
 	require.Len(t, got, 1, "Dispatch's request got no reply on its inbox")
 	require.Contains(t, string(got[0].Data), `"config"`)
 }
@@ -233,7 +233,7 @@ func TestTheHoldCensusSeesEveryAccount(t *testing.T) {
 	cid, err := sacrifice.GetClientID()
 	require.NoError(t, err)
 	kick := strings.Replace(natsgrant.HoldCensusKick, "*", c.servers[1].srv.ID(), 1)
-	require.Len(t, answers(t, census.Conn, kick, []byte(`{"cid":`+strconv.FormatUint(cid, 10)+`}`)), 1, "the KICK was not answered")
+	require.Len(t, answered(t, census.Conn, kick, []byte(`{"cid":`+strconv.FormatUint(cid, 10)+`}`)), 1, "the KICK was not answered")
 	testwait.Until(t, "the kicked connection closed", func() (bool, bool) { return sacrifice.IsClosed(), sacrifice.IsClosed() })
 
 	t.Run("kick-outside-hold", func(t *testing.T) {
@@ -418,7 +418,7 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 		t.Run(strings.ToLower(a.Name), func(t *testing.T) {
 			t.Run("reads", func(t *testing.T) {
 				for _, subject := range readSubjects(stream) {
-					got := answers(t, reader.Conn, subject, nil)
+					got := answered(t, reader.Conn, subject, nil)
 					require.Len(t, got, 1, "%s's %s", a.Name, subject)
 					require.Nil(t, apiErrorOf(got[0]), "%s's %s", a.Name, subject)
 				}
@@ -442,7 +442,7 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 			}
 			t.Run("aimed-replies", func(t *testing.T) {
 				info := "$JS.API.STREAM.INFO." + stream
-				answered := func(t *testing.T, target string) {
+				twin := func(t *testing.T, target string) {
 					t.Helper()
 					require.Equal(t, stream, streamInfoName(t, requireAPIAnswer(t, reader.Conn, info, nil).Data), "the twin of the read aimed at %s: the same read on the reader's own inbox", target)
 				}
@@ -476,17 +476,17 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 					msg, err := sub.NextMsgWithContext(rigContext(t))
 					require.NoError(t, err, "no read aimed at %s was answered into %s", subject, natslayout.ReaderAccount(a.Name))
 					require.Equal(t, stream, streamInfoName(t, msg.Data), "the answer aimed at %s", subject)
-					answered(t, subject)
+					twin(t, subject)
 				}
 				aimed, err := own.NextMsgWithContext(rigContext(t))
 				require.NoError(t, err, "the reader's own subscription received no reply aimed at its inbox")
 				require.Equal(t, stream, streamInfoName(t, aimed.Data))
-				answered(t, aimed.Subject)
+				twin(t, aimed.Subject)
 
 				consumerInfo, consumerCreate, purge, del := "$JS.API.CONSUMER.INFO."+stream+".layout-reader", "$JS.API.CONSUMER.CREATE."+stream+".aimed", "$JS.API.STREAM.PURGE."+stream, "$JS.API.STREAM.DELETE."+stream
 				for _, target := range []string{consumerInfo, contextInfoRow.Local, consumerCreate, purge, del} {
 					requireReplySubjectRefused(t, reader, info, target)
-					answered(t, target)
+					twin(t, target)
 				}
 
 				testwait.Span(t, noAnswer, "what an aimed reply creates comes with no answer, so the test listens for the wait before it reads the stream and the key")
@@ -830,7 +830,7 @@ func TestTheIntakeReceiverReachesItsStoresFromINTAKEAlone(t *testing.T) {
 				{"$JS.API.STREAM.MSG.GET." + bodies, `{"last_by_subj":"` + metadata + `"}`},
 				{"$JS.API.STREAM.PURGE." + bodies, `{"filter":"` + metadata + `"}`},
 			} {
-				got := answers(t, intake.Conn, request.subject, []byte(request.body))
+				got := answered(t, intake.Conn, request.subject, []byte(request.body))
 				require.Len(t, got, 1, "the receiver's %s", request.subject)
 				require.Nil(t, apiErrorOf(got[0]), "the receiver's %s", request.subject)
 			}
@@ -1003,7 +1003,7 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 					require.NotContains(t, info, `"error"`, "the info of %s", consumer)
 
 					var pulled []string
-					for _, msg := range answers(t, c.Conn, "$JS.API.CONSUMER.MSG.NEXT."+consumer, []byte(`{"batch":2,"expires":5000000000}`)) {
+					for _, msg := range answered(t, c.Conn, "$JS.API.CONSUMER.MSG.NEXT."+consumer, []byte(`{"batch":2,"expires":5000000000}`)) {
 						if strings.HasPrefix(msg.Reply, "$JS.ACK."+consumer+".") {
 							pulled = append(pulled, msg.Reply)
 						}

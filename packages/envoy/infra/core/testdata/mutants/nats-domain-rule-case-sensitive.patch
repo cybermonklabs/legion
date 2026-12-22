@@ -1,0 +1,15 @@
+# nats-domain-rule-case-sensitive: the chart's domain rule matches the merge keys nats-server reads, jetstream and domain, by their exact case, though nats-server reads them without regard to case, so a merge that spells either with a capital sets a domain the rule does not see.
+# package: ./infra/core/
+# must fail: TestTheChartValuesRefuseAJetStreamDomain/jetstream-merge-mixed-case-domain
+# must fail: TestTheChartValuesRefuseAJetStreamDomain/config-merge-mixed-case-jetstream
+--- a/packages/envoy/infra/core/chart_domain.go
++++ b/packages/envoy/infra/core/chart_domain.go
+@@ -81,7 +81,7 @@
+ func serverKeys(block map[string]any, key string) []string {
+ 	var keys []string
+ 	for _, k := range slices.Sorted(maps.Keys(block)) {
+-		if strings.EqualFold(k, key) {
++		if k == key {
+ 			keys = append(keys, k)
+ 		}
+ 	}

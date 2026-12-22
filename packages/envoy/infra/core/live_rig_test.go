@@ -496,11 +496,12 @@ func rigJetStream(t *testing.T, conn *natsgo.Conn) jetstream.JetStream {
 // request gets none at all, so the wait is only how long the test listens.
 const noAnswer = 750 * time.Millisecond
 
-// answers counts the answers conn's request on subject with body gets on its own inbox until
-// noAnswer has passed, a no-responders status counting as none.
-func answers(t *testing.T, conn *natsgo.Conn, subject string, body []byte) []*natsgo.Msg {
+// answered is every answer conn's request on subject with body gets on its own inbox until noAnswer
+// has passed, a no-responders status counting as none, and fails the test where it gets none: each
+// caller needs an answer, so silence never reads as an empty list of answers.
+func answered(t *testing.T, conn *natsgo.Conn, subject string, body []byte) []*natsgo.Msg {
 	t.Helper()
-	inbox := conn.NewInbox() // not NewRespInbox, for jsRequest's reason
+	inbox := conn.NewInbox() // not NewRespInbox, for jsExchange's reason
 	sub, err := conn.SubscribeSync(inbox)
 	require.NoError(t, err)
 	defer func() { _ = sub.Unsubscribe() }()
@@ -512,6 +513,7 @@ func answers(t *testing.T, conn *natsgo.Conn, subject string, body []byte) []*na
 		msg, err := sub.NextMsg(time.Until(end))
 		switch {
 		case errors.Is(err, natsgo.ErrTimeout):
+			require.NotEmpty(t, got, "no answer to %s within %s", subject, noAnswer)
 			return got
 		case errors.Is(err, natsgo.ErrNoResponders):
 			continue

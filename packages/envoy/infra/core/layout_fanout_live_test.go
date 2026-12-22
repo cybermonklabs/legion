@@ -137,7 +137,7 @@ func TestTheReadinessGetAnswersOnceInClientsAndRole(t *testing.T) {
 			for _, account := range []string{natslayout.ClientsAccount, natslayout.RoleAccount} {
 				t.Run(strings.ToLower(account), func(t *testing.T) {
 					c := connectStatic(t, s.url, readers[account])
-					got := answers(t, c.Conn, readinessGet, nil)
+					got := answered(t, c.Conn, readinessGet, nil)
 					require.Len(t, got, 1, "the readiness get was not answered exactly once")
 					require.Equal(t, "ready", string(got[0].Data))
 				})
@@ -335,7 +335,7 @@ func TestAFanoutAccountClientReadsItsBuckets(t *testing.T) {
 	}
 	c := run(t, nil)
 	for _, b := range buckets {
-		got := answers(t, c.Conn, "$JS.API.STREAM.INFO."+b, nil)
+		got := answered(t, c.Conn, "$JS.API.STREAM.INFO."+b, nil)
 		require.Len(t, got, 1, "%s's info", b)
 		require.NotContains(t, string(got[0].Data), `"error"`, "%s's info", b)
 	}
@@ -353,8 +353,7 @@ func TestAFanoutAccountClientReadsItsBuckets(t *testing.T) {
 				}
 			}
 		})
-		got := answers(t, c.Conn, "$JS.API.STREAM.INFO."+buckets[0], nil)
-		require.NotEmpty(t, got)
+		got := answered(t, c.Conn, "$JS.API.STREAM.INFO."+buckets[0], nil)
 		var refused bool
 		for _, msg := range got {
 			refused = refused || strings.Contains(string(msg.Data), `"err_code":10039`)
@@ -389,7 +388,7 @@ func TestTheFanoutLivenessGetCrossesAlone(t *testing.T) {
 	require.NoError(t, err)
 	c := static(t, s.url, reader.name, reader.seed)
 	t.Run("liveness", func(t *testing.T) {
-		got := answers(t, c.Conn, "$JS.API.STREAM.MSG.GET."+liveness, []byte(`{"last_by_subj":"$KV.`+topology.FanoutLivenessBucket+`.node-a"}`))
+		got := answered(t, c.Conn, "$JS.API.STREAM.MSG.GET."+liveness, []byte(`{"last_by_subj":"$KV.`+topology.FanoutLivenessBucket+`.node-a"}`))
 		require.Len(t, got, 1)
 		var answer struct {
 			Message struct {
@@ -458,7 +457,7 @@ func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 			return got
 		}
 		t.Run(r.Durable, func(t *testing.T) {
-			pulled := answers(t, f.Conn, "$JS.API.CONSUMER.MSG.NEXT."+consumer, []byte(`{"batch":1,"no_wait":true}`))
+			pulled := answered(t, f.Conn, "$JS.API.CONSUMER.MSG.NEXT."+consumer, []byte(`{"batch":1,"no_wait":true}`))
 			require.Len(t, pulled, 1, "FANOUT's pull of %s", consumer)
 			require.Equal(t, "stored", string(pulled[0].Data), "FANOUT's pull of %s", consumer)
 			require.EqualValues(t, 1, info(t).Delivered.Stream, "FANOUT's pull of %s delivered nothing", consumer)

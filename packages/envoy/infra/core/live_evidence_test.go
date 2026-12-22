@@ -74,12 +74,26 @@ func requireAuthorizationViolation(t *testing.T, err error, what string) {
 	require.ErrorIs(t, err, natsgo.ErrAuthorization, "%s was not refused by the server's authorization violation", what)
 }
 
-// jsRequest sends conn's request on subject with body and returns its first answer, or the
+// jsRequest is jsExchange, failing the test where JetStream answers with its error 10039, JetStream
+// not enabled for the requesting account: that answer comes from no store, so no caller of
+// jsRequest takes it as JetStream's answer. requireAPIError, which names the one error it needs,
+// reads that error through jsExchange.
+func jsRequest(t *testing.T, conn *natsgo.Conn, subject string, body []byte) (*natsgo.Msg, error) {
+	t.Helper()
+	msg, err := jsExchange(t, conn, subject, body)
+	var apiErr *jetstream.APIError
+	if errors.As(err, &apiErr) && apiErr.ErrorCode == apiErrorCode(natsserver.JSNotEnabledForAccountErr) {
+		require.Failf(t, "JetStream is not enabled for the requesting account", "%s was answered %s", subject, msg.Data)
+	}
+	return msg, err
+}
+
+// jsExchange sends conn's request on subject with body and returns its first answer, or the
 // server's refusal as the error: its permissions violation of the request's publish, read once the
 // flush after it returns; its no-responders status (natsgo.ErrNoResponders), which it sends where
 // no subscription of conn's account takes the subject or the import that takes it delivers it
 // nowhere; or JetStream's API error (*jetstream.APIError), beside the answer that carries it.
-func jsRequest(t *testing.T, conn *natsgo.Conn, subject string, body []byte) (*natsgo.Msg, error) {
+func jsExchange(t *testing.T, conn *natsgo.Conn, subject string, body []byte) (*natsgo.Msg, error) {
 	t.Helper()
 	// Not conn.NewRespInbox: a pull's delivery, whose subject the server rewrites to the stream's,
 	// would also reach conn's response handler under that prefix, which hands a message with no
@@ -145,7 +159,7 @@ func requireRefusedBeside(t *testing.T, conn *natsgo.Conn, subject string, body 
 // error id, such as natsserver.JSNotEnabledForAccountErr.
 func requireAPIError(t *testing.T, conn *natsgo.Conn, subject string, body []byte, id natsserver.ErrorIdentifier) {
 	t.Helper()
-	_, err := jsRequest(t, conn, subject, body)
+	_, err := jsExchange(t, conn, subject, body)
 	var apiErr *jetstream.APIError
 	require.ErrorAs(t, err, &apiErr, "%s was not refused by a JetStream API error", subject)
 	require.Equal(t, apiErrorCode(id), apiErr.ErrorCode, "%s's JetStream API error", subject)

@@ -1,0 +1,14 @@
+# nats-live-needed-answer-silent: FANOUT imports no stream info of the presence bucket, so a fan-out client's info request on that bucket crosses no import and goes unanswered.
+# package: ./infra/core/
+# must fail: TestTheReviewedFanoutGrantReadsItsBuckets/reviewed-grant
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -374,7 +374,7 @@
+ 	// FANOUT: its readers' streams' info and each provisioned reader's reset, info and pull, with no
+ 	// create; its liveness get; its streamed takeover read of its state; the mailbox stream's
+ 	// stored-message delete; and its wakes.
+-	for _, bucket := range []string{native.PresenceBucket, native.PositionsBucket} {
++	for _, bucket := range []string{native.PositionsBucket} {
+ 		b.service(holder(kvStream+bucket), FanoutAccount, jsAPI+"STREAM.INFO."+kvStream+bucket, Response{})
+ 	}
+ 	for _, reader := range in.FanoutReaders {

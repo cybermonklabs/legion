@@ -47,8 +47,7 @@ func completesFirstRequest(t *testing.T, store, conn *natsgo.Conn, kind string) 
 // included, which shows the request reached it.
 func requireAnswered(t *testing.T, conn *natsgo.Conn, subject string) {
 	t.Helper()
-	got := answers(t, conn, subject, []byte("{}"))
-	require.NotEmpty(t, got, "no answer to %s", subject)
+	answered(t, conn, subject, []byte("{}"))
 }
 
 // With no step tag, Cipher's real decisions place every callout kind, the operator in each phase,

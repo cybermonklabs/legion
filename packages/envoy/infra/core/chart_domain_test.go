@@ -35,8 +35,10 @@ func chartConfig(values map[string]any) map[string]any {
 // The flow-control deny names the domain token nats-server writes for no domain, so the chart's
 // values may set no JetStream domain where the bundled chart takes one: a merge into the jetstream
 // block or into the whole configuration that names a domain is refused naming its path and the
-// domain, and a patch, or a merge the rule cannot read, either of which could set one, is refused
-// too. Ordinary values pass.
+// domain, whatever the case of the keys nats-server reads there, since it reads each key of its
+// configuration without regard to case (server/opts.go, processConfigFileLine and parseJetStream);
+// and a patch, or a merge the rule cannot read, either of which could set one, is refused too.
+// Ordinary values pass.
 func TestTheChartValuesRefuseAJetStreamDomain(t *testing.T) {
 	t.Parallel()
 	require.NoError(t, core.ChartJetStreamDomainRefusal(ordinaryChartValues()), "ordinary values")
@@ -55,6 +57,12 @@ func TestTheChartValuesRefuseAJetStreamDomain(t *testing.T) {
 		{"whole-config-domain-merge", func(config map[string]any) {
 			config["merge"] = map[string]any{"jetstream": map[string]any{"enabled": true, "domain": "edge", "max_file_store": "9Gi"}}
 		}, []string{"config.merge.jetstream.domain", `"edge"`}},
+		{"jetstream-merge-mixed-case-domain", func(config map[string]any) {
+			config["jetstream"].(map[string]any)["merge"] = map[string]any{"Domain": "hub"}
+		}, []string{"config.jetstream.merge.Domain", `"hub"`}},
+		{"config-merge-mixed-case-jetstream", func(config map[string]any) {
+			config["merge"] = map[string]any{"$include": "auth.conf", "JetStream": map[string]any{"DOMAIN": "hub"}}
+		}, []string{"config.merge.JetStream.DOMAIN", `"hub"`}},
 		{"jetstream-patch", func(config map[string]any) {
 			config["jetstream"].(map[string]any)["patch"] = []any{map[string]any{"op": "add", "path": "/domain", "value": "hub"}}
 		}, []string{"config.jetstream.patch"}},

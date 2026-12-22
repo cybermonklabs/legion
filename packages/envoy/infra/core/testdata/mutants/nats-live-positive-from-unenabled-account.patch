@@ -1,0 +1,23 @@
+# nats-live-positive-from-unenabled-account: at the containment cut CLIENTS imports Dispatch's two reads of the control store from SERVING, an account with no JetStream that takes no account-information import, so Dispatch's stream info of the control store ends in SERVING, where JetStream answers its error 10039 and not the store's info.
+# package: ./infra/core/
+# must fail: TestDispatchReadsTheControlStoreThroughCLIENTS/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -234,7 +234,7 @@
+ 	}
+ 
+ 	info := jsAPI + "INFO"
+-	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount} {
++	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, IntakeAccount} {
+ 		b.service(JetStreamAccount, account, info, readResponse)
+ 	}
+ 
+@@ -266,7 +266,7 @@
+ 		}
+ 		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
+ 		for _, read := range natsgrant.DispatchControlReads() {
+-			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
++			b.service(ServingAccount, ClientsAccount, read, Response{})
+ 		}
+ 	}
+ 	for _, family := range clientsFamilies() {

@@ -187,7 +187,7 @@ func TestTheReleaseRenderRestoresEveryHeldGrant(t *testing.T) {
 	t.Run("daemon", func(t *testing.T) {
 		t.Parallel()
 		daemon := static(t, s.url, rigDaemon, h.seeds[rigDaemon])
-		require.NotEmpty(t, answers(t, daemon.Conn, heldDaemonCreate, consumerCreate("held-daemon-created")), "the release render did not answer the daemon")
+		answered(t, daemon.Conn, heldDaemonCreate, consumerCreate("held-daemon-created"))
 		require.True(t, consumerExists(t, released.stream, "held-daemon-created"), "the daemon's consumer create made no consumer")
 		acked(t, daemon, "held-daemon")
 	})
@@ -206,7 +206,7 @@ func TestTheReleaseRenderRestoresEveryHeldGrant(t *testing.T) {
 		t.Parallel()
 		released.pending(t, explicitDaemonDurable)
 		daemon := static(t, s.url, rigExplicitDaemon, h.seeds[rigExplicitDaemon])
-		require.NotEmpty(t, answers(t, daemon.Conn, heldDelete, nil), "the release render did not answer the explicit daemon's delete")
+		answered(t, daemon.Conn, heldDelete, nil)
 		require.False(t, consumerExists(t, released.stream, explicitDaemonDurable), "the explicit daemon's delete left its consumer")
 		acked(t, daemon, "held-explicit-daemon")
 	})

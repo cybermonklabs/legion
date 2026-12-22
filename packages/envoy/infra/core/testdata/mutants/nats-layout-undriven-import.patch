@@ -1,0 +1,13 @@
+# nats-layout-undriven-import: at the first hold CLIENTS imports fan-out's state keys from JETSTREAM, a crossing no test sends across, so a client of CLIENTS could write the readiness key that fan-out alone writes.
+# package: ./infra/core/
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/first-hold/clients/imports-driven
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -250,6 +250,7 @@
+ 		b.service(JetStreamAccount, ClientsAccount, jsAPI+">", streamedResponse)
+ 		b.service(JetStreamAccount, ClientsAccount, jsAck+">", Response{})
+ 		b.service(JetStreamAccount, ClientsAccount, jsFlow+">", Response{})
++		b.service(JetStreamAccount, ClientsAccount, kvKeys+topology.FanoutStateBucket+".>", Response{})
+ 	} else {
+ 		for _, subject := range []string{info, jsAPI + "STREAM.NAMES", jsAPI + "STREAM.LIST"} {
+ 			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)

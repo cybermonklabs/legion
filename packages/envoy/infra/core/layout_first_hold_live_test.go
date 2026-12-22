@@ -80,7 +80,7 @@ func TestTodaysOperationsWorkThroughCLIENTS(t *testing.T) {
 	require.NoError(t, err, "Dispatch's stored publish")
 	_, err = stream.Info(ctx)
 	require.NoError(t, err, "the listener's stream info")
-	got := answers(t, clients[rigDaemon].Conn, "$JS.API.STREAM.MSG.GET."+bus.Stream, []byte(`{"last_by_subj":"notifications.agent.p1.s1"}`))
+	got := answered(t, clients[rigDaemon].Conn, "$JS.API.STREAM.MSG.GET."+bus.Stream, []byte(`{"last_by_subj":"notifications.agent.p1.s1"}`))
 	require.Len(t, got, 1, "the daemon's stored-message get")
 	require.Contains(t, string(got[0].Data), `"message"`)
 
@@ -108,8 +108,8 @@ func TestTodaysOperationsWorkThroughCLIENTS(t *testing.T) {
 		_, err = kv.Put(ctx, bucket.key, []byte("written"))
 		require.NoError(t, err, "%s's key write to %s", bucket.writer, bucket.name)
 	}
-	answered := requireAPIAnswer(t, operator.Conn, "$JS.API.STREAM.INFO."+bus.Stream, nil)
-	require.Equal(t, bus.Stream, streamInfoName(t, answered.Data), "the released operator's stream info")
+	info := requireAPIAnswer(t, operator.Conn, "$JS.API.STREAM.INFO."+bus.Stream, nil)
+	require.Equal(t, bus.Stream, streamInfoName(t, info.Data), "the released operator's stream info")
 
 	lane := "notifications.role.p1.layout"
 	sub, err := clients[rigListenerHost].SubscribeSync(lane)
@@ -550,7 +550,7 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 	c := static(t, r.s.url, nonWriter.name, nonWriter.seed)
 	everything := static(t, r.s.url, creator.name, creator.seed)
 
-	pulled := answers(t, c.Conn, "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+".layout-acks", []byte(`{"batch":`+strconv.Itoa(len(aimedTargets)+1)+`,"no_wait":true}`))
+	pulled := answered(t, c.Conn, "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+".layout-acks", []byte(`{"batch":`+strconv.Itoa(len(aimedTargets)+1)+`,"no_wait":true}`))
 	var acks []string
 	for _, msg := range pulled {
 		if strings.HasPrefix(msg.Reply, "$JS.ACK.") {
@@ -1173,14 +1173,18 @@ func requireStepDownAnswer(t *testing.T, conn *natsgo.Conn, subject string) {
 // consumer, so those take no such row (anyTarget). On each stream an account's imports name, each of
 // beyondOperations the account may not send there (declaredMutation) comes back as the server's
 // no-responders status, its sentinel read first, while the store side's own same request changes
-// it. A JetStream answer aimed at a route-exclusion subject, which a fixture stream captures in the
-// account the family table captures it in, a captured family, another caller's inbox or an
-// imported service subject changes nothing, aimed through CLIENTS' API import and through an
-// answered import of each other account with no JetStream, while each same request is answered on
-// its requester's own inbox and an answer the capture account aims at the route-exclusion subject
-// is stored there. At nats-server v2.15.4 an answer that returns through a service import is stored
-// neither through a service import nor through a stream export of the subject it is aimed at, so
-// the aimed rows guard that server behaviour.
+// it. Each other import of such an account, outside $JS.API. and $JS.ACK. (but the server's own
+// from the system account), carries a send of importSend's sources: a test-only user of one account
+// publishes it and one of the account across the import receives it; an import that carries no
+// such send fails the account's imports-driven row. A JetStream answer aimed at a route-exclusion
+// subject, which a fixture stream captures in the account the family table captures it in, a
+// captured family, another caller's inbox or an imported service subject changes nothing, aimed
+// through CLIENTS' API import and through an answered import of each other account with no
+// JetStream, while each same request is answered on its requester's own inbox and an answer the
+// capture account aims at the route-exclusion subject is stored there. At nats-server v2.15.4 an
+// answer that returns through a service import is stored neither through a service import nor
+// through a stream export of the subject it is aimed at, so the aimed rows guard that server
+// behaviour.
 // clickhouse-api: a test-only CLICKHOUSE principal allowed the whole API has a stream delete in the
 // store account come back as the server's no-responders status and the stream keeps its sentinel,
 // while the store account's own same request deletes a twin. The other caller sits in the
@@ -1209,6 +1213,11 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 					probes[a.Name] = &rigStatic{name: "fixture-import-probe-" + strings.ToLower(a.Name), account: a.Name, grant: natsgrant.Permissions{Publish: []string{"$JS.API.>", "$JS.ACK.>"}, Subscribe: []string{"_INBOX.>"}}}
 					added = append(added, probes[a.Name])
 				}
+			}
+			drivers := map[string]*rigStatic{}
+			for _, a := range l.Accounts {
+				drivers[a.Name] = &rigStatic{name: "fixture-import-driver-" + strings.ToLower(a.Name), account: a.Name, grant: natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}}
+				added = append(added, drivers[a.Name])
 			}
 			r := startStepRig(t, step, nil, "", append(added, requester, victim, apiPrincipal)...)
 			streams := map[string]jetstream.Stream{}
@@ -1253,10 +1262,20 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 				probeConns[account] = c
 				operations := importOperations(string(step), account)
 				var named []string
+				var outside []natsserver.ExtImport
 				for _, imp := range accountz.Account.Imports {
 					subject := string(imp.Subject)
 					if imp.LocalSubject != "" {
 						subject = string(imp.LocalSubject)
+					}
+					// An import from the system account is the server's own (each account's
+					// connection and statistics requests and its user's info), which no layout
+					// declares.
+					if !strings.HasPrefix(subject, "$JS.API.") && !strings.HasPrefix(subject, "$JS.ACK.") {
+						if imp.Account != natslayout.SystemAccount {
+							outside = append(outside, imp)
+						}
+						continue
 					}
 					if _, anyConsumer := anyTarget(account, "ACK"); imp.Type == jwt.Service && strings.HasPrefix(subject, "$JS.ACK.") && !anyConsumer {
 						if stream := strings.Split(subject, ".")[2]; stream != "*" && stream != ">" {
@@ -1414,6 +1433,34 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 						})
 					}
 				}
+				t.Run(strings.ToLower(account)+"/imports-driven", func(t *testing.T) {
+					var undriven []string
+					conns := map[string]*rigClient{}
+					conn := func(u *rigStatic) *rigClient {
+						if conns[u.name] == nil {
+							conns[u.name] = static(t, r.s.url, u.name, u.seed)
+						}
+						return conns[u.name]
+					}
+					for _, imp := range outside {
+						local := string(imp.Subject)
+						if imp.LocalSubject != "" {
+							local = string(imp.LocalSubject)
+						}
+						send := importSend(t, string(step), account, imp.Type, local)
+						if send == "" {
+							undriven = append(undriven, fmt.Sprintf("%s %s from %s", imp.Type, local, imp.Account))
+							continue
+						}
+						require.Equal(t, string(imp.Subject), local, "%s renames its %s import of %s, which the drive does not map", account, imp.Type, imp.Subject)
+						from, to := drivers[account], drivers[imp.Account]
+						if imp.Type == jwt.Stream {
+							from, to = to, from
+						}
+						requireCrosses(t, conn(from), conn(to), send)
+					}
+					require.Empty(t, undriven, "%s's imports outside $JS.API. and $JS.ACK. that carry no send of the test's sources", account)
+				})
 				for _, stream := range named {
 					for _, beyond := range beyondOperations {
 						if declaredMutation(string(step), account, beyond.operation, stream, holderOf(t, l, stream)) {
@@ -1522,6 +1569,63 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 			})
 		})
 	}
+}
+
+// importSend is a send that account's import of local, of kind, carries at step, from sources apart
+// from the declaration, "" where none does. A stream import carries a delivery under the inbox
+// prefix it names, and a flow-control service import a reply on the stream it names, each its
+// subject's instance. Any other service import carries one of: a stored publish or key write the
+// reviewed rows have one of importKinds send from account and cross; a subject the family table's
+// writers publish from account (writerSubjects); and in CLIENTS a family the notification stream
+// carries (bus.StreamCarriedSubjects), a session's request on catch-up's session subject, and the
+// listener's lease and last-seen key writes, which its grant allows and no reviewed row lists.
+func importSend(t *testing.T, step, account string, kind jwt.ExportType, local string) string {
+	t.Helper()
+	if kind == jwt.Stream {
+		if strings.HasPrefix(local, natsgo.InboxPrefix) || strings.HasPrefix(local, natsgrant.ReplyRoot+".") {
+			return instance(local)
+		}
+		return ""
+	}
+	if strings.HasPrefix(local, "$JS.FC.") {
+		return instance(local)
+	}
+	var sends []string
+	for _, op := range reviewed.SupportedOperations() {
+		stored := op.Operation == reviewed.OperationStoredPublish || op.Operation == reviewed.OperationKVPut
+		if stored && op.Crosses && op.AppliesTo(step) && slices.Contains(importKinds(step, account), op.Kind) {
+			sends = append(sends, op.Subject)
+		}
+	}
+	for _, f := range reviewed.Families() {
+		sends = append(sends, writerSubjects(t, step, f, account)...)
+	}
+	if account == natslayout.ClientsAccount {
+		for _, carried := range bus.StreamCarriedSubjects() {
+			sends = append(sends, instance(carried))
+		}
+		sends = append(sends, native.CatchupPrefix+"p1.session.s1",
+			"$KV."+bus.ListenerStateBucket+"."+bus.ListenerLeaseKey(rigListener), "$KV."+bus.LastSeenBucket+"."+bus.LastSeenPrefix+"s1")
+	}
+	if i := slices.IndexFunc(sends, func(send string) bool { return natsserver.SubjectMatchesFilter(send, local) }); i >= 0 {
+		return sends[i]
+	}
+	return ""
+}
+
+// requireCrosses publishes subject from sender and requires receiver, a connection of the account
+// across an import, to receive it.
+func requireCrosses(t *testing.T, sender, receiver *rigClient, subject string) {
+	t.Helper()
+	sub, err := receiver.SubscribeSync(subject)
+	require.NoError(t, err)
+	defer func() { _ = sub.Unsubscribe() }()
+	require.NoError(t, receiver.Flush())
+	require.NoError(t, sender.Publish(subject, []byte("driven")))
+	require.NoError(t, sender.Flush())
+	msg, err := sub.NextMsg(testwait.UntilGiveUp(t))
+	require.NoError(t, err, "%s did not cross into %s's account", subject, receiver.Opts.Name)
+	require.Equal(t, "driven", string(msg.Data))
 }
 
 // operatorUserIn connects as the operator user of account, admitted only in a hold.

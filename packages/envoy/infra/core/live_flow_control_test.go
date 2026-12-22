@@ -419,11 +419,11 @@ func TestTheEpochRequestsCrossUnderTheirAlias(t *testing.T) {
 		c := static(t, s.url, asker.name, asker.seed)
 		for _, row := range []natslayout.ContextService{contextInfoRow, contextResetRow} {
 			require.True(t, strings.HasPrefix(row.Local, epochAPI+"."), "the fixture row %s crosses under no envoyctx alias", row.Subject)
-			got := answers(t, c.Conn, row.Local, nil)
+			got := answered(t, c.Conn, row.Local, nil)
 			require.Len(t, got, 1, "the request on the alias %s", row.Local)
 			requireTheExportersAnswer(t, got[0])
 		}
-		got := answers(t, c.Conn, contextInfoRow.Subject, nil)
+		got := answered(t, c.Conn, contextInfoRow.Subject, nil)
 		require.Len(t, got, 1, "the epoch consumer's info asked under its own name in Notifications")
 		a := readEpochAnswer(t, got[0])
 		require.NotNil(t, a.Error, "Notifications answered its own request with STORE's info: %s", got[0].Data)
@@ -442,7 +442,7 @@ func TestTheEpochRequestsCrossUnderTheirAlias(t *testing.T) {
 		}
 		_, s := startContextRig(t, sameName, false, store, asker)
 		createEpoch(t, static(t, s.url, store.name, store.seed).Conn)
-		got := answers(t, static(t, s.url, asker.name, asker.seed).Conn, contextInfoRow.Subject, nil)
+		got := answered(t, static(t, s.url, asker.name, asker.seed).Conn, contextInfoRow.Subject, nil)
 		require.Len(t, got, 2, "the epoch consumer's info imported under its own name")
 		var exporters, notFound int
 		for _, msg := range got {

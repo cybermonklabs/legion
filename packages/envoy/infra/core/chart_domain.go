@@ -12,10 +12,10 @@ import (
 // domain token nats-server v2.15.4 writes for a server with no domain (_), so a server with any
 // domain would write a form no deny names (natsgrant.FlowControlDenyForms). The bundled chart takes
 // a domain from a merge into the jetstream block (config.jetstream.merge) and from a merge into the
-// whole configuration (config.merge's jetstream); a patch of either (config.patch,
-// config.jetstream.patch), a merge that is no map, and a template key ($tpl…) in a merge could set
-// one too, and no value the hubs give uses them, so each is refused as one the rule cannot read.
-// Values with no config pass.
+// whole configuration (config.merge's jetstream), whose keys nats-server reads without regard to
+// case; a patch of either (config.patch, config.jetstream.patch), a merge that is no map, and a
+// template key ($tpl…) in a merge could set one too, and no value the hubs give uses them, so each
+// is refused as one the rule cannot read. Values with no config pass.
 func ChartJetStreamDomainRefusal(values map[string]any) error {
 	config, err := chartBlock(values, "config", "config")
 	if err != nil || config == nil {
@@ -41,16 +41,22 @@ func ChartJetStreamDomainRefusal(values map[string]any) error {
 	if err != nil {
 		return err
 	}
-	mergedJetstream, err := chartBlock(configMerge, "jetstream", "config.merge.jetstream")
-	if err != nil {
-		return err
-	}
-	for _, merge := range []struct {
+	type merge struct {
 		block map[string]any
 		path  string
-	}{{jetstreamMerge, "config.jetstream.merge"}, {mergedJetstream, "config.merge.jetstream"}} {
-		if domain, ok := merge.block["domain"]; ok {
-			return fmt.Errorf("%s.domain sets the JetStream domain %q, which the flow-control deny does not name: the hub's servers set no domain", merge.path, fmt.Sprint(domain))
+	}
+	merges := []merge{{jetstreamMerge, "config.jetstream.merge"}}
+	for _, key := range serverKeys(configMerge, "jetstream") {
+		path := "config.merge." + key
+		merged, err := chartBlock(configMerge, key, path)
+		if err != nil {
+			return err
+		}
+		merges = append(merges, merge{merged, path})
+	}
+	for _, m := range merges {
+		if keys := serverKeys(m.block, "domain"); len(keys) > 0 {
+			return fmt.Errorf("%s.%s sets the JetStream domain %q, which the flow-control deny does not name: the hub's servers set no domain", m.path, keys[0], fmt.Sprint(m.block[keys[0]]))
 		}
 	}
 	return nil
@@ -68,6 +74,18 @@ func chartBlock(block map[string]any, key, path string) (map[string]any, error) 
 		return nil, fmt.Errorf("%s is %T, which the JetStream domain rule cannot read; give a map", path, value)
 	}
 	return fields, nil
+}
+
+// serverKeys are block's keys that nats-server reads as key, which it compares without regard to
+// case, sorted.
+func serverKeys(block map[string]any, key string) []string {
+	var keys []string
+	for _, k := range slices.Sorted(maps.Keys(block)) {
+		if strings.EqualFold(k, key) {
+			keys = append(keys, k)
+		}
+	}
+	return keys
 }
 
 // chartMerge is block's merge (chartBlock), refused when one of its keys is a template, whose

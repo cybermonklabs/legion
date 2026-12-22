@@ -141,7 +141,7 @@ func TestNoCutWriterWritesAFamilyThroughTheContextAlias(t *testing.T) {
 	t.Run("twin", func(t *testing.T) {
 		c := static(t, s.url, requester.name, requester.seed)
 		for _, alias := range aliases {
-			got := answers(t, c.Conn, alias, nil)
+			got := answered(t, c.Conn, alias, nil)
 			require.Len(t, got, 1, "the request on the alias %s", alias)
 			requireTheExportersAnswer(t, got[0])
 		}
@@ -279,7 +279,7 @@ func TestTheReviewedFanoutGrantReadsItsBuckets(t *testing.T) {
 	t.Run("reviewed-grant", func(t *testing.T) {
 		c := reader(t, nil)
 		for _, b := range buckets {
-			got := answers(t, c.Conn, "$JS.API.STREAM.INFO."+b, nil)
+			got := answered(t, c.Conn, "$JS.API.STREAM.INFO."+b, nil)
 			require.Len(t, got, 1, "%s's info", b)
 			require.Nil(t, apiErrorOf(got[0]), "%s's info: %s", b, got[0].Data)
 			require.Equal(t, b, streamInfoName(t, got[0].Data))
@@ -292,7 +292,7 @@ func TestTheReviewedFanoutGrantReadsItsBuckets(t *testing.T) {
 			a.ServiceImports = slices.DeleteFunc(a.ServiceImports, func(i natslayout.ServiceImport) bool { return i.Subject == "$JS.API.INFO" })
 			require.Less(t, len(a.ServiceImports), before, "FANOUT imports no $JS.API.INFO")
 		})
-		got := answers(t, c.Conn, "$JS.API.STREAM.INFO."+buckets[0], nil)
+		got := answered(t, c.Conn, "$JS.API.STREAM.INFO."+buckets[0], nil)
 		require.True(t, slices.ContainsFunc(got, func(msg *natsgo.Msg) bool {
 			apiErr := apiErrorOf(msg)
 			return apiErr != nil && apiErr.ErrorCode == apiErrorCode(natsserver.JSNotEnabledForAccountErr)
