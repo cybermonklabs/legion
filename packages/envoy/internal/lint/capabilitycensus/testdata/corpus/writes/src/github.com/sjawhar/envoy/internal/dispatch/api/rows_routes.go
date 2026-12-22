@@ -12,8 +12,16 @@ func (s *server) handleSteps(w http.ResponseWriter, r *http.Request) {
 	s.storeStepTree(r.Context(), r.URL.Path)
 }
 
-// handleComments serves POST /api/v2/writes/comments.
-func (s *server) handleComments(w http.ResponseWriter, r *http.Request) {}
+// handleComments serves POST /api/v2/writes/comments: it stores the comment's display trees, marks
+// the comments it answers seen and audits it, and answers a write that came too late.
+func (s *server) handleComments(w http.ResponseWriter, r *http.Request) {
+	s.storeCommentTree(r.Context(), r.URL.Path)
+	s.storeCommentTreeRows(r.Context(), r.URL.Path)
+	s.markCommentsSeen(r.Context(), "comments", r.URL.Path)
+	s.auditComment(r.Context(), r.URL.Path)
+	_ = s.gateCommentKey(answerNoComment)
+	s.answerCommentLate(w, r)
+}
 
 // handleDrafts serves POST /api/v2/writes/drafts: it stores the draft's display tree, detached from
 // the request.

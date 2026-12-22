@@ -1961,12 +1961,46 @@ route POST /api/v2/messages/{id}/replies graphstore.QueueWrite	graphstore.pointe
 route POST /api/v2/messages/{id}/replies graphstore.QueueWrite	graphstore.pointerEnds.breach 400 INVALID_POINTER	1
 route POST /api/v2/messages/{id}/replies graphstore.QueueWrite	graphstore.pointerEnds.check 400 INVALID_POINTER	1
 route POST /api/v2/messages/{id}/replies graphstore.QueueWrite	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	a function literal in architecture.Importer.resolve writes architecture_sources	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	a function literal in architecture.Importer.touch writes architecture_sources	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	a function literal in store.ensureTextTreePartitionInTx writes unread	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	a function literal in store.guardedDropTextTreePartition writes unread	3
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	a function literal in store.withTextTreePartitionKey writes unread	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	architecture.DeleteOrphanComponentFacts writes component_facts	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	architecture.Importer.project writes architecture_snapshots	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	architecture.Importer.project writes architecture_sources	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	architecture.Importer.project writes component_depends	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	architecture.Importer.project writes components	2
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	architecture.Importer.recordFailure writes architecture_sources	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	architecture.recordComponentFacts writes component_facts	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	caller api.server.syncArchitectureV2	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	events.Broker.QueueAppendWithLogins writes unread	2
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	events.lockEventOwner writes unread	2
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	store.QueueLockOwner writes unread	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	store.WriteBatch.Send writes unread	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	texttrees.Table.storeTrees writes text_trees	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	a function literal in architecture.Importer.resolve writes architecture_sources	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	a function literal in architecture.Importer.touch writes architecture_sources	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	a function literal in store.ensureTextTreePartitionInTx writes unread	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	a function literal in store.guardedDropTextTreePartition writes unread	3
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	a function literal in store.withTextTreePartitionKey writes unread	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	architecture.DeleteOrphanComponentFacts writes component_facts	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	architecture.Importer.project writes architecture_snapshots	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	architecture.Importer.project writes architecture_sources	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	architecture.Importer.project writes component_depends	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	architecture.Importer.project writes components	2
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	architecture.Importer.recordFailure writes architecture_sources	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	architecture.recordComponentFacts writes component_facts	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	caller api.server.syncProjectSources	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	events.Broker.QueueAppendWithLogins writes unread	2
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	events.lockEventOwner writes unread	2
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	store.QueueLockOwner writes unread	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	store.WriteBatch.Send writes unread	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	texttrees.Table.storeTrees writes text_trees	1
 route POST /api/v2/projects/{key}/artifacts api.SpecForm.approvedSpecTexts	api.SpecForm.approvedSpecTexts 404 VERSION_NOT_FOUND	1
 route POST /api/v2/projects/{key}/artifacts api.SpecForm.approvedSpecTexts	caller api.specFormJudge.approvedUnder	1
 route POST /api/v2/projects/{key}/artifacts api.specFormMarkdown	api.specFormMarkdown 404 VERSION_NOT_FOUND	1
@@ -2156,6 +2190,7 @@ walk api.drainingWriter.begin	caller api.drainingWriter.WriteHeader	1
 walk api.judgedDisplayExact	caller a function literal in api.displayTreeReader.resolve	1
 walk api.judgedDisplayExact	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 walk api.judgedDisplayExact	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+walk api.mentionSender.serve	store.lockOwnersAt writes unread	4
 walk api.missingAskAnswer	api.missingAskAnswer 404 ASK_NOT_FOUND	2
 walk api.missingAskAnswer	api.missingAskAnswer 404 THREAD_NOT_FOUND	1
 walk api.missingAskAnswer	api.missingAskAnswer a code it cannot read	1
@@ -2195,10 +2230,21 @@ walk api.server.checkBlockAttributes	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	
 walk api.server.checkBlockAttributes	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 walk api.server.checkBlockAttributes	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 walk api.server.keyedWrites	a function literal in api.markRequestKeyCommitted 409 KEY_IN_FLIGHT	1
+walk api.server.keyedWrites	a function literal in api.replayRecovered a code it cannot read	1
 walk api.server.keyedWrites	a function literal in api.server.keyedWrites 400 REQUEST_BODY_UNREADABLE	1
+walk api.server.keyedWrites	a function literal in api.server.keyedWrites a code it cannot read	2
+walk api.server.keyedWrites	a function literal in package api 404 ASK_NOT_FOUND	2
+walk api.server.keyedWrites	a function literal in package api 404 RESULT_NOT_FOUND	1
+walk api.server.keyedWrites	api.missingCommentV2 404 COMMENT_NOT_FOUND	1
+walk api.server.keyedWrites	api.missingMessageV2 404 MESSAGE_NOT_FOUND	1
+walk api.server.keyedWrites	api.missingResultV2 404 RESULT_NOT_FOUND	1
+walk api.server.keyedWrites	api.missingRowV1 404 NOT_FOUND	1
 walk api.server.keyedWrites	api.requestKeyHeader 400 KEY_INVALID	1
+walk api.server.keyedWrites	api.server.answerFromKeyAlone a code it cannot read	1
 walk api.server.keyedWrites	api.server.answerHeldKey 422 KEY_REUSED	1
+walk api.server.keyedWrites	api.server.claimRequestKey 404 NOT_FOUND	1
 walk api.server.keyedWrites	api.server.refuseAnswerNotKept ANSWER_NOT_KEPT (status from its call)	2
+walk api.server.keyedWrites	api.server.replayStoredAnswer a code it cannot read	1
 walk api.server.keyedWrites	api.server.writeKeyCommitted 409 KEY_COMMITTED	1
 walk api.server.keyedWrites	api.server.writeKeyFreed 409 KEY_IN_FLIGHT	1
 walk api.server.keyedWrites	api.server.writeKeyInFlight 409 KEY_IN_FLIGHT	1
@@ -2339,7 +2385,28 @@ walk api.server.queueIssueComment	graphstore.pointerEnds.check 400 INVALID_POINT
 walk api.server.queueIssueComment	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
 walk api.server.queueIssueComment	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 walk api.server.queueIssueComment	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+walk api.server.readThroughPullRequests	a function literal in delivery.writeHeadAttributionAndLinkRead writes unread	1
 walk api.server.readThroughPullRequests	caller api.server.recordCheckResultFrom	1
+walk api.server.readThroughPullRequests	delivery.Attributor.HeadAttributedTo writes unread	1
+walk api.server.readThroughPullRequests	delivery.Attributor.oweWindowReads writes pull_request_link_reads	1
+walk api.server.readThroughPullRequests	delivery.Attributor.resolveAttributionCandidates writes unread	2
+walk api.server.readThroughPullRequests	delivery.claimEffect writes applied_deliveries	2
+walk api.server.readThroughPullRequests	delivery.endCommitPullReads writes commit_pull_reads	1
+walk api.server.readThroughPullRequests	delivery.leaveHeadsUnread writes pull_request_heads	1
+walk api.server.readThroughPullRequests	delivery.rekeyAndDropHead writes check_states_rekey_former_heads()	1
+walk api.server.readThroughPullRequests	delivery.rekeyAndDropHead writes pull_request_heads	1
+walk api.server.readThroughPullRequests	delivery.upsertHeadRow writes pull_request_heads	1
+walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes delivery_pull_requests	1
+walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes pull_request_heads	1
+walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes pull_request_link_reads	1
+walk api.server.readThroughPullRequests	delivery.writeBranchCommit writes branch_commits	1
+walk api.server.readThroughPullRequests	delivery.writeHeadLifetime writes pull_request_former_heads	2
+walk api.server.readThroughPullRequests	delivery.writeHeadLifetime writes pull_request_heads	1
+walk api.server.readThroughPullRequests	events.Broker.QueueAppendWithLogins writes unread	2
+walk api.server.readThroughPullRequests	events.lockEventOwner writes unread	2
+walk api.server.readThroughPullRequests	store.QueueLockOwner writes unread	1
+walk api.server.readThroughPullRequests	store.WriteBatch.Send writes unread	1
+walk api.server.readThroughPullRequests	store.lockOwnersAt writes unread	3
 walk api.server.refuseChangedLogin	a function literal in api.server.refuseChangedLogin 409 LOGIN_CHANGED	1
 walk api.server.refuseChangedLogin	caller api.server.refuseChangedLoginLayer	1
 walk api.server.storeDisplayTreesIn	caller api.server.storeBodyDisplayTrees	1
@@ -2391,6 +2458,42 @@ walk docs.LoggedError	caller docs.settlementReconciliation.withholdAnswersWithou
 walk docs.LoggedError	caller docs.skipUnreadableSettlement	2
 walk docs.LoggedError	caller docs.skipUnreadableVersion	1
 walk docs.LoggedError	caller docs.versionTree	1
+walk docs.Service.scheduleSettleAfterLocked	a function literal in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
+walk docs.Service.scheduleSettleAfterLocked	api.SpecForm.approvedSpecTexts 404 VERSION_NOT_FOUND	1
+walk docs.Service.scheduleSettleAfterLocked	api.specFormMarkdown 404 VERSION_NOT_FOUND	1
+walk docs.Service.scheduleSettleAfterLocked	api.specFormResult.refusal 409 SPEC_FORM	1
+walk docs.Service.scheduleSettleAfterLocked	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
+walk docs.Service.scheduleSettleAfterLocked	docs.Service.flushThrough 409 ISSUE_CLOSED	1
+walk docs.Service.scheduleSettleAfterLocked	docs.askBlockChildren 400 ASK_BLOCK_TEXT	1
+walk docs.Service.scheduleSettleAfterLocked	docs.documentSchemaError 409 DOC_SCHEMA	1
+walk docs.Service.scheduleSettleAfterLocked	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
+walk docs.Service.scheduleSettleAfterLocked	docs.editedOptionList 400 ASK_BLOCK_TEXT	3
+walk docs.Service.scheduleSettleAfterLocked	docs.gateAppend 409 ISSUE_CLOSED	1
+walk docs.Service.scheduleSettleAfterLocked	docs.itemCapRefusal 413 REQUEST_TOO_LARGE	1
+walk docs.Service.scheduleSettleAfterLocked	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
+walk docs.Service.scheduleSettleAfterLocked	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
+walk docs.Service.scheduleSettleAfterLocked	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1
+walk docs.Service.scheduleSettleAfterLocked	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
+walk docs.Service.scheduleSettleAfterLocked	docs.newerContent 409 DOC_NEWER_CONTENT	1
+walk docs.Service.scheduleSettleAfterLocked	docs.questionBlocks 400 ASK_BLOCK_TEXT	1
+walk docs.Service.scheduleSettleAfterLocked	docs.questionMarkdownBlocks 400 ASK_BLOCK_TEXT	1
+walk docs.Service.scheduleSettleAfterLocked	docs.refuseDroppedAnsweredAsks 409 ANSWERED_ASK_KEPT	1
+walk docs.Service.scheduleSettleAfterLocked	docs.refuseNonParagraphs 400 ASK_BLOCK_TEXT	2
+walk docs.Service.scheduleSettleAfterLocked	docs.renderTreeError 409 DOC_SCHEMA	1
+walk docs.Service.scheduleSettleAfterLocked	docs.restoreOptionItems 400 ASK_BLOCK_TEXT	2
+walk docs.Service.scheduleSettleAfterLocked	docs.weigh 413 REQUEST_TOO_LARGE	2
+walk docs.Service.scheduleSettleAfterLocked	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
+walk docs.Service.scheduleSettleAfterLocked	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
+walk docs.Service.scheduleSettleAfterLocked	graphstore.notInvokedBefore 400 INVALID_POINTER	1
+walk docs.Service.scheduleSettleAfterLocked	graphstore.pointerCheck.decide 400 VISIBILITY_WIDER_THAN_PARENT	1
+walk docs.Service.scheduleSettleAfterLocked	graphstore.pointerEnds.acrossProjects 400 INVALID_POINTER	1
+walk docs.Service.scheduleSettleAfterLocked	graphstore.pointerEnds.breach 400 INVALID_POINTER	1
+walk docs.Service.scheduleSettleAfterLocked	graphstore.pointerEnds.check 400 INVALID_POINTER	1
+walk docs.Service.scheduleSettleAfterLocked	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
+walk docs.Service.scheduleSettleAfterLocked	pmdoc.Unmark 404 TARGET_NOT_FOUND	1
+walk docs.Service.scheduleSettleAfterLocked	pmdoc.WriteBudget.RefusePlainText 413 REQUEST_TOO_LARGE	1
+walk docs.Service.scheduleSettleAfterLocked	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+walk docs.Service.scheduleSettleAfterLocked	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 writer api.refuseMissingScope	api.refuseMissingScope 403 OAUTH_SCOPE_REQUIRED	1
 writer api.server.refusePriorityWrite	api.server.refusePriorityWrite 400 RANK_INPUT	1
 writer api.server.refusePriorityWrite	api.server.refusePriorityWrite 404 PRIORITY_NOT_FOUND	1
@@ -2431,12 +2534,13 @@ writer api.server.writeHandlerError	api.server.writeHandlerError 409 ISSUE_CLOSE
 writer api.server.writeHandlerError	api.server.writeHandlerError 409 PARENT_STATUS_CONFLICT	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 409 POINTER_ALREADY_ASSERTED	2
 writer api.server.writeHandlerError	api.server.writeHandlerError 409 POSSIBLE_DUPLICATE	1
+writer api.server.writeHandlerError	api.server.writeHandlerError 409 PRECONDITION_FAILED	2
 writer api.server.writeHandlerError	api.server.writeHandlerError 409 SPEC_FORM	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 409 SUPERTAG_NOT_HELD	2
 writer api.server.writeHandlerError	api.server.writeHandlerError 410 ARTIFACT_DELETED	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 413 REQUEST_TOO_LARGE	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 429 EDIT_QUEUE_FULL	2
-writer api.server.writeHandlerError	api.server.writeHandlerError a code it cannot read	5
+writer api.server.writeHandlerError	api.server.writeHandlerError a code it cannot read	2
 writer api.server.writeHandlerError	api.writeAmbiguousID 409 ID_AMBIGUOUS	1
 writer api.server.writeHandlerError	api.writeAmbiguousTarget 409 TARGET_AMBIGUOUS	1
 writer api.server.writeSessionGroupError	api.server.writeSessionGroupError 400 SESSION_GROUP_INPUT	1
@@ -2446,7 +2550,7 @@ writer api.server.writeSessionGroupError	api.server.writeSessionGroupError 409 S
 writer api.server.writeSessionGroupError	api.server.writeSessionGroupError 409 SESSION_IN_GROUP	1
 writer api.server.writeStatusChangeRefusal	api.server.writeStatusChangeRefusal 409 PARENT_STATUS_CONFLICT	1
 writer api.server.writeUploadDocumentError	api.preconditionBody 409 PRECONDITION_FAILED	1
-writer api.server.writeUploadDocumentError	api.server.writeUploadDocumentError 409 PRECONDITION_FAILED	1
+writer api.server.writeUploadDocumentError	api.server.writeUploadDocumentError 409 PRECONDITION_FAILED	2
 writer api.server.writeUploadNoTokenError	api.server.writeUploadNoTokenError 409 PRECONDITION_FAILED	1
 writer api.server.writeV2DecodeError	api.server.writeV2DecodeError 400 QUERY_KEY_UNKNOWN	1
 writer api.writeError	api.writeError a code it cannot read	1

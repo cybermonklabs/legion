@@ -26,6 +26,7 @@ type Deps struct {
 	Events         *events.Broker
 	Files          files.Store
 	Mail           Mailer
+	Trees          *commentTrees
 }
 
 // serverDeps are the server's dependencies.

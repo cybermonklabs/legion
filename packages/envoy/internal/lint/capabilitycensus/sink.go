@@ -1058,7 +1058,7 @@ func (r *reader) writtenStatus(n *node, v value) ([]code, []forward) {
 		if _, answers := r.sinkTable.answerers[v.name]; answers && len(v.of) == 2 {
 			return r.writtenCode(n, v.of[0], statusFrom(v.of[1]))
 		}
-		return r.returnedStatus(n, v.call)
+		return r.returnedStatus(n, v.call, v.number)
 	case program.ReadField:
 		if r.replayed[v.name] {
 			return nil, nil
@@ -1075,10 +1075,11 @@ func (r *reader) writtenStatus(n *node, v value) ([]code, []forward) {
 	return []code{unreadable}, nil
 }
 
-// returnedStatus is what n writes off the status c, a call of a function of package api, returns:
-// each of that function's returns, read as a status, a parameter of its read at the call. A call
-// of any other function, and one met again on the same path, is a status the census cannot read.
-func (r *reader) returnedStatus(n *node, c *call) ([]code, []forward) {
+// returnedStatus is what n writes off the status c, a call of a function of package api, returns
+// as its result index: each of that function's returns there, read as a status, a parameter of its
+// read at the call. A call of any other function, and one met again on the same path, is a status
+// the census cannot read.
+func (r *reader) returnedStatus(n *node, c *call, index int) ([]code, []forward) {
 	callees := r.followed(c)
 	if len(callees) != 1 || !callees[0].api || r.statusFollowing[c] {
 		return []code{unreadable}, nil
@@ -1088,7 +1089,7 @@ func (r *reader) returnedStatus(n *node, c *call) ([]code, []forward) {
 	callee := callees[0]
 	var codes []code
 	var forwards []forward
-	for _, origin := range r.sinkOf(callee).StatusReturns(0) {
+	for _, origin := range r.sinkOf(callee).StatusReturns(index) {
 		more, passed := r.writtenStatus(callee, r.origin(callee, origin))
 		codes = unionCodes(codes, more)
 		for _, f := range passed {

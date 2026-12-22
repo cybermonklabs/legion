@@ -701,6 +701,15 @@ var corpusRows = []corpusRow{
 	{task: "r3-corpus", kind: "writes", form: "admitted-docs-read", check: ckAdmitted},
 	{task: "r3-corpus", kind: "writes", form: "admitted-outbound-read", check: ckAdmitted},
 	{task: "r3-corpus", kind: "writes", form: "admitted-call-read", check: ckAdmitted},
+	// What a stop holds: beneath a Drops stop, only the writes its own path hands a helper, a Deps
+	// field's method's write, and a write of a table its code builds at run time as one it cannot
+	// read; beneath a walk stop, the refusal of a layer its function returns, and the refusal of a
+	// status a helper returns as its second result.
+	{task: "r3-writes", kind: "writes", form: "admitted-drops-param-at-call", check: ckAdmitted},
+	{task: "r3-writes", kind: "writes", form: "admitted-drops-deps-call", check: ckAdmitted},
+	{task: "r3-writes", kind: "writes", form: "admitted-drops-runtime-table", check: ckAdmitted},
+	{task: "r3-writes", kind: "writes", form: "admitted-walk-stop-wrapper", check: ckAdmitted},
+	{task: "r3-writes", kind: "writes", form: "admitted-walk-stop-status-result", check: ckAdmitted},
 	// unread: a rule on a handler's own path that the census cannot read, and a call on a write's
 	// or a judge's walk that it cannot follow; each route of the tree plants one form.
 	{task: "r3-closed", kind: "unread", form: "ow30-func-from-map", check: ckAdmitted},
@@ -1048,6 +1057,16 @@ var corpusTables = map[string]corpusTable{
 				reason: "the display tree is a cache the next read builds again: the store drops its failure, and the write answers on"},
 			"api.server.runStepHook": {kind: corpusHolds,
 				reason: "a hook a deployment registers for a step's route answers no refusal of the write"},
+			"api.server.storeCommentTree": {kind: corpusDrops, dropsToday: "own",
+				reason: "the display tree is a cache the next read builds again: the store runs detached from the request and drops its failure"},
+			"api.server.storeCommentTreeRows": {kind: corpusDrops, dropsToday: "own",
+				reason: "the display tree is a cache the next read builds again: the store drops its failure, and the write answers on"},
+			"api.server.markCommentsSeen": {kind: corpusDrops, dropsToday: "own",
+				reason: "the seen mark is a hint the next read sets again: the mark drops its failure, and the write answers on"},
+			"api.server.gateCommentKey": {kind: corpusHolds,
+				reason: "the layer judges the request's Idempotency-Key, which no step sends"},
+			"api.server.answerCommentLate": {kind: corpusHolds,
+				reason: "a write comes too late only after the issue's close, which no step of the comment's write makes"},
 		},
 		docsReads: map[string]string{
 			"docs.Service.ReadDocument": "it reads the document's current body and writes nothing",

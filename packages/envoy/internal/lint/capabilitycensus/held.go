@@ -372,10 +372,19 @@ func (r *run) heldBy(stop heldStop) map[string]int {
 	w := r.walkFrom(stop.route)
 	w.pinning = true
 	maps.Copy(w.converted, r.routeTypes)
-	for _, n := range stop.nodes {
+	// The walk stops at a literal a walk stop's function declares (run.stopped), and such a literal,
+	// a wrapper the function returns among them, is beneath the stop all the same.
+	var enter func(n *node)
+	enter = func(n *node) {
 		if !w.visited[n] {
 			w.enter(n)
 		}
+		for _, literal := range n.literals {
+			enter(literal)
+		}
+	}
+	for _, n := range stop.nodes {
+		enter(n)
 	}
 	var reaches func(*node, made) bool
 	if stop.reads {

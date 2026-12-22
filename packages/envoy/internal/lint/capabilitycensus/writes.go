@@ -57,7 +57,11 @@ import (
 // The same reader runs beneath each Drops stop, off any transaction, and reports nothing there:
 // each write it finds, and each statement whose SQL it cannot read, is an item of the stop's
 // holdings ("<function> writes <table>", "<function> writes unread"), since such a write can make
-// a row that a later insert meets as 23505.
+// a row that a later insert meets as 23505. There it reads a parameter at the calls it came
+// through, as on the capability route's walk, so a helper beneath the stop runs only what the
+// stop's own path hands it; it follows a call of a Deps field as any other call, since Census.Calls
+// judges only the capability route's own; and a statement whose table its code builds at run time
+// writes a table it cannot read (runtimeTable).
 
 const (
 	checkWrites = "writes"
@@ -592,11 +596,10 @@ func (w *writesWalk) edge(callee *node, site writeSite) {
 
 // arrive keeps site, a reached call that runs callee with its arguments, as an edge the walk came
 // into callee through, where a call through a parameter of callee runs what site passes there
-// (walk.argumentAt), and enters that at each such call the walk met before. Beneath a Drops stop
-// a parameter is read at every call of its function instead (paramUse).
+// (walk.argumentAt), and enters that at each such call the walk met before.
 func (w *writesWalk) arrive(callee *node, site writeSite) {
 	c := writeCall(site)
-	if w.drops || c == nil {
+	if c == nil {
 		return
 	}
 	e := edge{caller: site.caller, call: c, callee: callee}
@@ -701,7 +704,7 @@ func (w *writesWalk) readCall(n *node, x *ast.CallExpr, site *program.CallSite, 
 			}
 		}
 	}
-	if field, form, ok := w.depsCall(x); ok {
+	if field, form, ok := w.depsCall(x); ok && !w.drops {
 		forms["deps "+form]++
 		w.depsRule(n, x, field, SiteKey{Function: n.name, Form: form, Ordinal: forms["deps "+form]})
 		return
@@ -1115,16 +1118,8 @@ func (w *writesWalk) throughCall(n *node, at place, call writeSite, arity int) {
 
 // paramUse enters what key, a parameter that c, a call of n's at site, runs through, is passed at
 // each call the walk came into key's function through (walk.paramCallees), and keeps the use for
-// each such call the walk meets later (arrive). Beneath a Drops stop it enters what every call of
-// that function the program holds passes there (reader.paramFuncs).
+// each such call the walk meets later (arrive).
 func (w *writesWalk) paramUse(n *node, c *call, site writeSite, key paramKey, arity int) {
-	if w.drops {
-		got := w.c.paramFuncs(key.fn, key.param, map[any]bool{})
-		for _, fn := range got.fns {
-			w.edge(fn, shifted(fn, site, arity))
-		}
-		return
-	}
 	w.uses[key.fn] = append(w.uses[key.fn], writeUse{n: n, c: c, site: site, index: key.param, arity: arity})
 	for _, fn := range w.reach.paramCallees(n, c, key) {
 		w.edge(fn, shifted(fn, site, arity))
@@ -2107,7 +2102,11 @@ func (w *writesWalk) judgeStatement(statement writeStatement, at reading) {
 func (w *writesWalk) judgeText(statement writeStatement, at reading, text string) {
 	switch {
 	case w.drops:
-		if keyedwrite.Writes(text) {
+		switch {
+		case !keyedwrite.Writes(text):
+		case runtimeTable(at.fn, text):
+			w.items[heldName(at.fn)+" writes unread"]++
+		default:
 			for _, table := range writtenTables(text) {
 				w.items[heldName(at.fn)+" writes "+table]++
 			}
@@ -2125,7 +2124,7 @@ func (w *writesWalk) judgeText(statement writeStatement, at reading, text string
 	case at.onTx:
 	case keyedwrite.Writes(text):
 		table, columns := writeColumns(text)
-		if !w.admits(statement, at, table, columns) {
+		if runtimeTable(at.fn, text) || !w.admits(statement, at, table, columns) {
 			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", a write off the check's read-only transaction: the capability route writes nothing, so read on the check's "+
 				"transaction, or move the write out of the judge's path; only the caller resolution's writes Census.Resolution names pass, reached from the handler alone")
 		}
@@ -2133,6 +2132,24 @@ func (w *writesWalk) judgeText(statement writeStatement, at reading, text string
 	default:
 		w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", which is neither a read nor a write the census reads: the capability route reads alone")
 	}
+}
+
+// runtimeTable reports whether text, a statement fn's code sends, writes a table that code builds
+// at run time (program.Function.RuntimeWrites): the fold reads a part that has no text as nothing,
+// so the word after such a table (an update's alias, a delete's where) would read as the table.
+// A write is matched by its verb and the text after its table up to the first part built at run
+// time.
+func runtimeTable(fn *node, text string) bool {
+	if fn == nil || fn.fn == nil {
+		return false
+	}
+	for _, write := range fn.fn.Function.RuntimeWrites {
+		rest, _, _ := strings.Cut(write.Rest, "{")
+		if strings.Contains(text, sqltext.Collapse(write.Verb+" "+rest)) {
+			return true
+		}
+	}
+	return false
 }
 
 // unread judges a reading of statement whose SQL the census cannot read: only an entry of

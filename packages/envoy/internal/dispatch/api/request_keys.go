@@ -942,7 +942,7 @@ func bodyDigest(digest io.Writer, contentType string) (target io.Writer, flush f
 	if mediaType, parameters, err := mime.ParseMediaType(contentType); err == nil &&
 		strings.HasPrefix(mediaType, "multipart/") && parameters["boundary"] != "" {
 		mask := &boundaryMask{w: digest, boundary: []byte(parameters["boundary"])}
-		return mask, mask.flush
+		return mask, func() { mask.flush() }
 	}
 	return digest, func() {}
 }
