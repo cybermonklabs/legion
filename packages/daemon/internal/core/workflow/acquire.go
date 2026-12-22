@@ -73,6 +73,8 @@ const (
 type AcquireDecision struct {
 	Outcome AcquireOutcome
 	Holder  string
+	// ExistingWork distinguishes an AcquireChildren refusal of a takeover from one of a take-in.
+	ExistingWork bool
 }
 
 // Acquire decides a take-in or a takeover. A started claim holds the issue whether its agent is
@@ -121,7 +123,7 @@ func Acquire(r AcquireRequest) AcquireDecision {
 	}
 	switch {
 	case len(r.Children) > 0 && !r.IncludeChildren:
-		return AcquireDecision{Outcome: AcquireChildren, Holder: strings.Join(r.Children, ", ")}
+		return AcquireDecision{Outcome: AcquireChildren, Holder: strings.Join(r.Children, ", "), ExistingWork: existing}
 	case existing:
 		return AcquireDecision{Outcome: AcquireTakeOver}
 	case r.Parent == "":

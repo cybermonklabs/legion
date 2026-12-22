@@ -116,7 +116,7 @@ func acquireRows() []acquireRow {
 		}, want: AcquireDecision{Outcome: AcquireChildren, Holder: "ACME-3, ACME-4"}},
 		{name: "a takeover's open children need include_children too", edit: func(r *AcquireRequest) {
 			r.PlannedBy, r.Children = []string{issue}, []string{"ACME-3"}
-		}, want: AcquireDecision{Outcome: AcquireChildren, Holder: "ACME-3"}},
+		}, want: AcquireDecision{Outcome: AcquireChildren, Holder: "ACME-3", ExistingWork: true}},
 		{name: "include_children takes them in", edit: func(r *AcquireRequest) {
 			r.Children, r.IncludeChildren = []string{"ACME-3"}, true
 		}, want: AcquireDecision{Outcome: AcquireTake}},
