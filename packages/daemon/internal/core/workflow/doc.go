@@ -494,9 +494,10 @@
 //     unspent.
 //     c. at ends with no handoff record, or entry was raised by a move back, or r.Commit is ""
 //     or is not PullRequest.Head: where entry's task runs at entry's place and waits for nothing,
-//     and, for a joined member, a running row names its claim agent and its agent is free,
-//     owe_entry of entry to r.Claim, with its open unless Owed already holds that claim, task,
-//     place and entry. Otherwise nothing is owed. Then refuse 409 HANDOFF_STALE_ENTRY; unspent.
+//     and, for a joined member, a running row names its claim agent, its agent is free, and its
+//     place has no current owned wait, owe_entry of entry to r.Claim, with its open unless Owed
+//     already holds that claim, task, place and entry. Otherwise nothing is owed. Then refuse
+//     409 HANDOFF_STALE_ENTRY; unspent.
 //     Otherwise the report goes on.
 //  9. reported is the phase of r's run: the first run, in Runs' order, of r.Claim and r.Role at
 //     r.Entry where r.Entry is above 0, else the first run of r.Claim of the highest entry; the

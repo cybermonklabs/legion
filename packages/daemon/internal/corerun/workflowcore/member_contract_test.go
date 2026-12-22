@@ -2,8 +2,10 @@ package workflowcore_test
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -11,9 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func joinedContractRig(t *testing.T) *rig {
@@ -246,6 +252,192 @@ func TestAStaleJoinedReportDoesNotReoweTheLeadsAgent(t *testing.T) {
 			})
 			if tc.reowe != resent || (!tc.reowe && len(after.Owed) != 0) || (tc.reowe && len(after.Owed) != 1) {
 				t.Fatalf("stale report effects = %+v, kept owes = %+v; want re-owe only for the distinct-agent control", effects, after.Owed)
+			}
+		})
+	}
+}
+
+func TestAStaleJoinedSuffixReportDoesNotReoweBesideItsOwnedWait(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                 string
+		wait, removeReserved bool
+	}{
+		{name: "older claim still owns the wait", wait: true, removeReserved: true},
+		{name: "still-valid wait", wait: true},
+		{name: "no member wait", removeReserved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, phase.Implementing, nil)
+			records := record.NewStore()
+			const implementer = "legion-legion-legion-208-implementer"
+			const checker = "legion-legion-legion-208-checker"
+			const lint = "legion-legion-legion-208-lint"
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				if err := putContractPlan(ctx, tx, false,
+					contractTask{id: "a", roles: []string{"planner", "implementer"}},
+					contractTask{id: "b", roles: []string{"tester"}},
+					contractTask{id: "c", roles: []string{"implementer"}},
+					contractTask{id: "z", needs: []string{"a", "b", "c", "default"}, roles: []string{"planner"}}); err != nil {
+					return err
+				}
+				if err := standTask(ctx, tx, "default", record.TaskPlace{}, record.TaskDone); err != nil {
+					return err
+				}
+				seeded, err := records.OpenRuns(ctx, tx, []string{issueKey})
+				if err != nil {
+					return err
+				}
+				for _, run := range seeded {
+					if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+						return err
+					}
+				}
+				// A return can stand at the last member of a join. "checker" is its
+				// retained agent name, not the role of the step.
+				for _, task := range []string{"a", "b", "c"} {
+					place := 1
+					if task == "a" {
+						place = 2
+					}
+					if err := standTask(ctx, tx, task, contractStep(place), record.TaskRunning); err != nil {
+						return err
+					}
+				}
+				if _, err := tx.Exec(ctx, `update plan_steps set together = true, agent = 'checker', agent_key = 'owner-test'
+					where issue = $1 and generation = 7 and task = 'a' and position = 2`, issueKey); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `update plan_steps set agent = 'lint', agent_key = 'lint'
+					where issue = $1 and generation = 7 and task in ('b', 'c')`, issueKey); err != nil {
+					return err
+				}
+				holder, err := recordtest.TaskOf(ctx, tx, records, issueKey, 7, "b")
+				if err != nil {
+					return err
+				}
+				_, err = records.StartRun(ctx, tx, holder, contractStep(1), record.RunStart{
+					Claim: lint, StartedAt: epoch, Entry: record.RunEntry{Entry: 1, Task: "Check.", Given: "Check."},
+					Record: func(ref record.StepRef) record.StepRecord {
+						return record.StepRecord{ID: engine.StepID(issueKey, 7, ref.Place(), ref.Starts()), Task: "b", Step: 1,
+							Kind: record.PlaceStep, Role: "tester", Agent: lint, Generation: 7, StartedAt: &epoch}
+					},
+				})
+				if err != nil {
+					return err
+				}
+				waiter, err := recordtest.TaskOf(ctx, tx, records, issueKey, 7, "c")
+				if err != nil {
+					return err
+				}
+				prior := epoch.Add(-2 * time.Hour)
+				run, err := records.StartRun(ctx, tx, waiter, contractStep(1), record.RunStart{
+					Claim: implementer, StartedAt: prior, Entry: record.RunEntry{Entry: 1, Task: "Prior work.", Given: "Prior work."},
+					Record: func(ref record.StepRef) record.StepRecord {
+						return record.StepRecord{ID: engine.StepID(issueKey, 7, ref.Place(), ref.Starts()), Task: "c", Step: 1,
+							Kind: record.PlaceStep, Role: "implementer", Agent: implementer, Generation: 7, StartedAt: &prior}
+					},
+				})
+				if err != nil {
+					return err
+				}
+				_, _, err = records.EndRun(ctx, tx, run.Ref, "")
+				return err
+			})
+			r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "Old work.", Given: "Old work."})
+			r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 2, Task: "Current work.", Given: "Current work."})
+
+			flowOf := func(reserved bool) *engine.Engine {
+				roles := plan.BuiltinRoles()
+				if reserved {
+					roles["checker"] = plan.RoleDef{Name: "checker", Type: plan.TypeTesting}
+				}
+				return engine.New(records, engine.Config{Project: "LEGION", Clock: r.clock.Now,
+					Deployment: plan.Deployment{Roles: roles}}, slog.New(slog.DiscardHandler), workflowtest.Core)
+			}
+			old := flowOf(true)
+			oldAdapter := workflowcore.New(records, old)
+			oldEvents := workflowcore.NewEvents(workflowcore.Runner(r.facts, oldAdapter).WithClock(r.clock), oldAdapter)
+			await := func(task string, place int) {
+				t.Helper()
+				if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.facts, func(ctx context.Context, tx pgx.Tx) error {
+					ctx = old.OpenFact(ctx)
+					got, err := oldEvents.Start(ctx, tx, issueKey, "wait:"+task, task, []record.TaskPlace{contractStep(place)},
+						false, "Resume the standing step.", record.WaitedStart{})
+					if err != nil {
+						return err
+					}
+					if !slices.Equal(got, []record.StartAnswer{record.StartWaits}) {
+						t.Fatalf("the old deployment answered %s's start with %v, want a wait", task, got)
+					}
+					return old.SettleFact(ctx, tx)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// c waits behind b on lint. Its queued implementer claim holds a back
+			// without taking over the reporting claim's historical run.
+			await("c", 1)
+			if tc.wait {
+				r.clock.Advance(time.Second)
+				await("a", 2)
+			}
+			flow := flowOf(!tc.removeReserved)
+			adapter := workflowcore.New(records, flow)
+			report := workflow.Report{Key: "stale-joined-suffix", Claim: implementer, Role: workflow.Implementer, Task: "a",
+				Generation: 7, Serving: 7, Entry: 1, Commit: "old", Body: `{"head":"old"}`, Record: "rec-old", Version: 1, Session: "ses-implementer"}
+			event := workflow.NewReport(0, report)
+			var before workflow.State
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := flow.OpenUncountedRuns(ctx, tx); err != nil {
+					return err
+				}
+				reportRun, ok, err := records.RunOfClaim(ctx, tx, issueKey, 7, implementer)
+				if err != nil {
+					return err
+				}
+				if !ok || reportRun.Ref.Place() != contractStep(2).StepPlace("a") || reportRun.Entry.Entry != 2 {
+					t.Fatalf("the report route picked %+v, want a/2's historical entry 2", reportRun)
+				}
+				kept, err := keptOf(ctx, tx)
+				if err != nil {
+					return err
+				}
+				before, err = adapter.Load(flow.OpenFact(ctx), tx, issueKey, event, kept)
+				return err
+			})
+			wantClaim, wantClaimAgent := implementer, "implementer"
+			if tc.removeReserved {
+				wantClaim, wantClaimAgent = checker, "checker"
+			}
+			task := before.Tasks[0]
+			if task.ID != "a" || task.At != 2 || !task.Line[1].Together || task.Line[1].Claim != wantClaim ||
+				!slices.Contains(before.RunningAgents, workflow.AgentOccupant{Task: "a", Place: 2, Agent: "checker", ClaimAgent: wantClaimAgent}) ||
+				slices.ContainsFunc(before.AgentWaiters, func(w workflow.AgentWaiter) bool {
+					return w.Task == "a" && w.Place == 2 && w.Generation == before.Generation && w.Episode != 0 && w.Claim == implementer
+				}) != tc.wait {
+				t.Fatalf("load did not preserve the tail and its expected retained starts: task = %+v, occupants = %+v, waits = %+v",
+					task, before.RunningAgents, before.AgentWaiters)
+			}
+			if !slices.ContainsFunc(before.AgentWaiters, func(w workflow.AgentWaiter) bool {
+				return w.Task == "c" && w.Place == 1 && w.Generation == before.Generation && w.Episode != 0 && w.Claim == implementer
+			}) {
+				t.Fatalf("the load lost the independent wait of c: %+v", before.AgentWaiters)
+			}
+			runner := workflowcore.Runner(r.facts, adapter).WithClock(r.clock)
+			got, err := runner.Apply(t.Context(), issueKey, report.Key, workflowcore.Event(issueKey, event))
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer := workflowcore.AnswerOf(got)
+			if answer.Refusal == nil || answer.Refusal.Code != "HANDOFF_STALE_ENTRY" {
+				t.Fatalf("report = %+v, want the stale-entry refusal", answer)
+			}
+			resent := slices.ContainsFunc(workflowEffects(got.Effects), func(e workflow.Effect) bool {
+				return e.Kind == workflow.EffectOweEntry && e.Owe.Task == "a" && e.Owe.Place == 2 && e.Owe.Entry == 2
+			})
+			if resent == tc.wait {
+				t.Fatalf("resend = %t for member with owned wait = %t, effects = %+v", resent, tc.wait, got.Effects)
 			}
 		})
 	}
