@@ -1,22 +1,11 @@
 #!/usr/bin/env bash
-# The tests and run targets of the daemon cores' Lean copies (cores.bzl, lean_cores), run under
-# with-tools.sh with the declared lean, lake and go first on PATH; LEANCORES is leancores, which
-# reads the entries and the runs, and FUZZ_BINARY, for entry and fuzz, the test binary of the
-# entry's fuzz package built with coverage instrumentation (cores.bzl's lean_fuzz_binary), which
-# every fuzz run runs. A run target's launcher (compare.sh) gives it the variables `bazel test`
-# gives a test: TEST_SRCDIR, TEST_TMPDIR, TEST_TIMEOUT and TEST_UNDECLARED_OUTPUTS_DIR.
+# Run the daemon cores' Lean comparisons under the declared Lean, Lake and Go tools.
+# LEANCORES reads the entries and verdicts. Only the explicit fuzz command uses FUZZ_BINARY,
+# the coverage-instrumented Go test binary. compare.sh supplies the test environment for bazel run.
 #
-# entry, harness, fixed-seed, seeded and fuzz run the Go test binaries lean_go_tests built with the
-# tag leancopy, each linked with its entry's archive. Each runs from its package's directory of a
-# copy of the runfiles tree in real, writable files, which holds the Lake project with the build of
-# each of the entry's modules (their lean_module targets), so the `lake build` each TestLean_ test
-# runs (leanlink's Theorems) finds every module built and writes only in the copy. go tool
-# test2json reads each binary's -test.v=test2json output into the events go test -json gives.
-# - entry: the entry's limit is the target's deadline; the binaries run, and the entry's fuzz target
-#   (go.fuzz) fuzzes for 60 s with no failure beside them; `leancores verdict` holds the run to the
-#   entry (each test it names passed by a pass event of its own with no fail or skip, so a
-#   TestLean_ test whose function is gone fails; each package passed a test; every package is one
-#   of go.packages and every pattern has a package); and the run ends within the limit.
+# The Go binaries run from a writable copy of their runfiles, with the entry's Lean archive linked.
+# - entry: run the named tests with fixed seeds and require a pass for each file in the checked-in
+#   fuzz corpus, without generating new inputs.
 # - harness: the binaries run, and `leancores verdict` holds them to the harness's go.packages.
 # - fixed-seed: the fixed-seed test: the binaries but their TestLean_ tests over the seeds from
 #   <base> to <base>+<count>-1 (LEANCOPY_SEED, LEANCOPY_COUNT), which must all agree, with every
@@ -103,6 +92,28 @@ for binary in "${binaries[@]}"; do
 done
 chmod -R u+w "$root"
 
+corpus=()
+if [ "$mode" != harness ]; then
+  corpus_dir=$root/_main/$fuzz_package/testdata/fuzz/$fuzz_target
+  # An entry may declare corpus files here instead of adding data to the Go package's own test.
+  replay_dir=$root/_main/$lean_package/replay/$id
+  shopt -s nullglob
+  if [ -d "$replay_dir" ]; then
+    mkdir -p "$corpus_dir"
+    for input in "$replay_dir/"*; do
+      destination=$corpus_dir/${input##*/}
+      if [[ -e $destination || -L $destination ]]; then
+        printf 'FAIL: duplicate replay filename %s: %s and %s\n' "${input##*/}" "$input" "$destination" >&2
+        exit 1
+      fi
+      cp -- "$input" "$destination"
+    done
+  fi
+  corpus=("$corpus_dir/"*)
+  shopt -u nullglob
+  ((${#corpus[@]})) || { echo "FAIL: no checked-in replay corpus for $fuzz_package/$fuzz_target" >&2; exit 1; }
+fi
+
 # Each binary at once, as go test runs packages at once; a TestLean_ test's lake build waits on
 # another's lock in the one project copy. The run's own environment, but for the runfiles root the
 # binary changes to its package's directory of (TEST_SRCDIR, as Bazel runs it), and no report of
@@ -121,7 +132,9 @@ run_binary() { # <binary> <index of the binary of its package> <output name> <ar
   shift 3
   (
     cd "$root/_main/${packages[$index]}"
-    env -u XML_OUTPUT_FILE -u RUNFILES_MANIFEST_FILE TEST_SRCDIR="$root" RUNFILES_DIR="$root" LEGION_LEAN_EXPECTED=1 \
+    env -u XML_OUTPUT_FILE -u RUNFILES_MANIFEST_FILE -u LEANCOPY_SEED -u LEANCOPY_DURATION \
+      -u LEANCOPY_COUNT -u LEANCOPY_FAILURES -u LEANCOMPARE_PLANT \
+      TEST_SRCDIR="$root" RUNFILES_DIR="$root" LEGION_LEAN_EXPECTED=1 \
       GO_TEST_RUN_FROM_BAZEL=1 GO_TEST_WRAP=0 "${run_env[@]}" "$TEST_SRCDIR/$binary" \
       -test.timeout="${remaining}s" "$@" > "$events/$name.out" 2>&1
   ) || status=$?
@@ -131,6 +144,10 @@ fuzz_index=
 for index in "${!binaries[@]}"; do
   [ "${packages[$index]}" != "$fuzz_package" ] || fuzz_index=$index
 done
+if [ "$mode" != harness ] && [ -z "$fuzz_index" ]; then
+  echo "FAIL: entry $id names $fuzz_target in $fuzz_package, and its target runs no binary of that package" >&2
+  exit 1
+fi
 fuzz() { # <fuzz time> <workers>: the entry's fuzz target, in the binary built with coverage
   # instrumentation (FUZZ_BINARY, cores.bzl's lean_fuzz_binary), from its package's directory.
   # The workers are given, and GOMAXPROCS with them: by default the engine starts a worker, each a
@@ -139,6 +156,9 @@ fuzz() { # <fuzz time> <workers>: the entry's fuzz target, in the binary built w
   # stalled the 30 minutes' run at 28).
   local time=$1 workers=$2
   local run_env=("GOMAXPROCS=$workers")
+  if [ -n "${LEANCOMPARE_PLANT:-}" ]; then
+    run_env+=("LEANCOMPARE_PLANT=$LEANCOMPARE_PLANT")
+  fi
   run_binary "${FUZZ_BINARY:?cores.bzl names the instrumented fuzz binary in FUZZ_BINARY}" "$fuzz_index" fuzz \
     -test.run '^$' -test.fuzz "^$fuzz_target\$" -test.fuzztime "$time" -test.parallel "$workers" \
     -test.fuzzcachedir "$TEST_TMPDIR/fuzzcache"
@@ -148,33 +168,29 @@ mkdir -p "$outputs"
 case $mode in
   entry | harness)
     for index in "${!binaries[@]}"; do run "$index" "$index" -test.v=test2json & done
-    # The entry's fuzz target for 60 s, beside the tests, as ci-job-lean-cores' ci depth fuzzed it,
-    # with two workers, so the tests keep the cores (with a worker for every CPU Go counted,
-    # step_daemon_test's checks took 279 s of their 300, from 191).
-    [ "$mode" != entry ] || [ -z "$fuzz_index" ] || fuzz 60s 2 &
     ;;
   fixed-seed | seeded)
-    # The fixed seeds, or seeds of this run's own: a failing seed is printed and kept, so it runs
-    # again by hand, and becomes a fixed seed as cores.bzl says. A count, where given, runs that
-    # many seeds instead of running for a time, which is how the leancompare line's range runs again.
     if [ "$mode" = fixed-seed ]; then
-      export LEANCOPY_SEED=$fixed_base LEANCOPY_COUNT=$fixed_count
+      seed=$fixed_base count=$fixed_count
     else
-      export LEANCOPY_SEED=${LEANCOPY_SEED:-$(date +%s)}
+      seed=${LEANCOPY_SEED:-$(date +%s)} count=${LEANCOPY_COUNT:-}
     fi
-    # The Go tests refuse LEANCOPY_COUNT beside LEANCOPY_DURATION, so a count unsets a duration the
-    # caller's environment holds.
-    if [ -n "${LEANCOPY_COUNT:-}" ]; then unset LEANCOPY_DURATION; else export LEANCOPY_DURATION=${LEANCOPY_DURATION:-20m}; fi
-    # The Go tests append to the file: one an earlier run left in the same outputs directory
-    # (LEANCOMPARE_OUTPUTS given twice) would count as this run's differences.
-    export LEANCOPY_FAILURES=$outputs/failures.txt
-    rm -f "$LEANCOPY_FAILURES"
-    echo "LEANCOPY_SEED=$LEANCOPY_SEED LEANCOPY_COUNT=${LEANCOPY_COUNT:-} LEANCOPY_DURATION=${LEANCOPY_DURATION:-}"
+    failures=$outputs/failures.txt
+    rm -f "$failures"
+    run_env=("LEANCOPY_SEED=$seed" "LEANCOPY_FAILURES=$failures")
+    if [ -n "$count" ]; then
+      run_env+=("LEANCOPY_COUNT=$count")
+    else
+      run_env+=("LEANCOPY_DURATION=${LEANCOPY_DURATION:-20m}")
+    fi
+    if [ "$mode" = seeded ] && [ -n "${LEANCOMPARE_PLANT:-}" ]; then
+      run_env+=("LEANCOMPARE_PLANT=$LEANCOMPARE_PLANT")
+    fi
+    printf '%s\n' "${run_env[@]}"
     for index in "${!binaries[@]}"; do run "$index" "$index" -test.v=test2json -test.skip '^TestLean_' & done
     ;;
-  # Four workers on any machine. Each worker loads the Lean runtime. One worker per reported
-  # CPU can exhaust memory and stall the run.
-  fuzz) [ -z "$fuzz_index" ] || fuzz "${LEANCOMPARE_FUZZTIME:-30m}" 4 & ;;
+  # Each worker starts its own Lean runtime. Do not size the pool from the host CPU count.
+  fuzz) fuzz "${LEANCOMPARE_FUZZTIME:-30m}" 4 ;;
 esac
 wait
 
@@ -195,25 +211,37 @@ for index in "${!binaries[@]}"; do
   fi
 done
 
-if [ "$mode" = entry ] || [ "$mode" = fuzz ]; then
-  if [ -z "$fuzz_index" ]; then
-    echo "FAIL: entry $id fuzzes $fuzz_target in $fuzz_package, and its target runs no binary of that package" >&2
-    failed=1
-  else
-    echo "=== $fuzz_package -fuzz ^$fuzz_target\$"
-    cat "$events/fuzz.out"
-    read -r status < "$events/fuzz.status"
-    if ((status != 0)); then
-      echo "FAIL: $fuzz_target exited $status" >&2
-      # The engine writes a failing input it found under testdata/fuzz; a failing f.Add entry gets none.
-      cp -R "$root/_main/$fuzz_package/testdata/fuzz/$fuzz_target" "$outputs/" 2> /dev/null || true
-      failed=1
+if [ "$mode" = fuzz ]; then
+  read -r status < "$events/fuzz.status"
+  if ((status != 0)); then
+    declare -A checked_in=()
+    for input in "${corpus[@]}"; do checked_in["$input"]=1; done
+    new_inputs=()
+    for input in "$corpus_dir/"*; do
+      if [ -f "$input" ] && [ -z "${checked_in[$input]+x}" ]; then
+        new_inputs+=("$input")
+      fi
+    done
+    if ((${#new_inputs[@]})); then
+      mkdir -p "$outputs/$fuzz_target"
+      cp "${new_inputs[@]}" "$outputs/$fuzz_target/"
+    else
+      echo "No new reproducer was written; see the fuzz output for the error." >&2
     fi
+    echo "FAIL: $fuzz_target exited $status" >&2
+    failed=1
   fi
+  echo "=== $fuzz_package -fuzz ^$fuzz_target\$"
+  cat "$events/fuzz.out"
 fi
 
 if [ "$mode" = entry ] || [ "$mode" = harness ]; then
-  "$leancores" verdict "$entry" "$all" "${packages[@]}" || failed=1
+  replay=()
+  if [ "$mode" = entry ]; then
+    replay=(--replay)
+    for input in "${corpus[@]}"; do replay+=("${input##*/}"); done
+  fi
+  "$leancores" verdict "$entry" "$all" "${packages[@]}" "${replay[@]}" || failed=1
 fi
 if [ "$mode" = entry ]; then
   elapsed=$(($(date +%s) - start))
@@ -257,11 +285,11 @@ report() {
 case $mode in
   fixed-seed | seeded)
     read -r first count < <(seeds_of) || true
-    first=${first:-$LEANCOPY_SEED} count=${count:-0}
-    found=$(differences_in "$LEANCOPY_FAILURES")
+    first=${first:-$seed} count=${count:-0}
+    found=$(differences_in "$failures")
     for seed in $found; do echo "difference at seed $seed (LEANCOPY_SEED=$seed LEANCOPY_COUNT=1 runs it again)" >&2; done
     if [ "$mode" = fixed-seed ]; then
-      if ((count != fixed_count)); then
+      if ((count != fixed_count || first != fixed_base)); then
         echo "FAIL: $id: the seed comparison reported $count seeds from $first, not the $fixed_count from $fixed_base this test fixes" >&2
         failed=1
       fi
