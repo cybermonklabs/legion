@@ -317,6 +317,7 @@ of a branch; this repository's tests run them on fixture settings alone.
 their Cedar conversion without changing policy or starting a listener.
 Run it from the released image as the broker that will serve the converted credentials.
 It uses that broker's store, database, group and project readers, but not its NATS or sign-in files.
+Set `BROKER_POLICY_GATE_PERSONS` to `group:<email>` or, without a directory account, `records`.
 See [The policy gates](https://cybermonklabs.github.io/legion/broker/operate/#the-policy-gates)
 for the flags, report and exit codes.
 

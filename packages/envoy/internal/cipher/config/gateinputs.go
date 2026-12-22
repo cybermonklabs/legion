@@ -1,7 +1,6 @@
 package config
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -24,7 +23,6 @@ type GateInputs struct {
 	KMSAppSecrets      map[string]string
 	DirectoryAccount   string
 	DirectoryURL       string
-	SignInDomain       string
 	Persons            string
 	PersonRosterGroups map[string]string
 	Legacy             LegacyGitHubInputs
@@ -46,8 +44,10 @@ func LoadGateInputs(getenv func(string) string) (GateInputs, error) {
 		ProfilesFile:     getenv(profilesFileSetting),
 		DirectoryAccount: strings.TrimSpace(getenv("BROKER_DIRECTORY_ACCOUNT")),
 		DirectoryURL:     strings.TrimRight(strings.TrimSpace(getenv("BROKER_DIRECTORY_URL")), "/"),
-		SignInDomain:     strings.TrimSpace(getenv(signInDomainSetting)),
-		Persons:          cmp.Or(strings.TrimSpace(getenv("BROKER_POLICY_GATE_PERSONS")), "directory"),
+		Persons:          strings.TrimSpace(getenv("BROKER_POLICY_GATE_PERSONS")),
+	}
+	if err := validateGatePersons(in.Persons, in.DirectoryAccount); err != nil {
+		return GateInputs{}, err
 	}
 	if in.DirectoryURL != "" && !signInIssuerOK(in.DirectoryURL) {
 		return GateInputs{}, errors.New("BROKER_DIRECTORY_URL must be an absolute https URL, or http to a loopback host")
@@ -123,11 +123,10 @@ func gateAPIAccounts(value string) ([]apiAccountEntry, error) {
 	return parseAPIAccounts(setting, forms.String(), boot.Settings{})
 }
 
-// ValidateGatePersons checks the selected source after the flag has taken precedence over the setting.
-func ValidateGatePersons(persons, directoryAccount string) error {
+func validateGatePersons(persons, directoryAccount string) error {
 	switch persons {
-	case "directory":
-		return nil
+	case "":
+		return errors.New("BROKER_POLICY_GATE_PERSONS is required: set group:<email> or records")
 	case "records":
 		if directoryAccount != "" {
 			return errors.New("records persons source may not be used with BROKER_DIRECTORY_ACCOUNT set")
@@ -137,6 +136,6 @@ func ValidateGatePersons(persons, directoryAccount string) error {
 		if policy.ValidGroupOwner(persons) {
 			return nil
 		}
-		return fmt.Errorf("persons source must be directory, group:<email>, or records, got %q", persons)
+		return fmt.Errorf("BROKER_POLICY_GATE_PERSONS must name group:<email> or records, got %q", persons)
 	}
 }

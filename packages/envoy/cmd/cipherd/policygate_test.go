@@ -35,13 +35,52 @@ const gateFixtureAccount = "google:dispatch@fixture-project.iam.gserviceaccount.
 func TestPolicyGateUsage(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
-	for _, args := range [][]string{{"policy"}, {"policy", "gate", "other"}, {"policy", "gate", "github-apps", "--bad"}, {"policy", "gate", "github-apps", "extra"}} {
+	for _, args := range [][]string{{"policy"}, {"policy", "gate", "other"}, {"policy", "gate", "github-apps", "--bad"}, {"policy", "gate", "github-apps", "--persons", "records"}, {"policy", "gate", "github-apps", "extra"}} {
 		if code, out, errs := runBinary(t, binary, nil, args...); code != 2 || !strings.Contains(errs, "policy gate github-apps") || out != "" {
 			t.Errorf("%v = %d, stdout %q, stderr %q", args, code, out, errs)
 		}
 	}
 	if code, out, errs := runBinary(t, binary, nil, "policy", "gate", "github-apps", "--help"); code != 0 || !strings.Contains(errs, "--controls") {
 		t.Errorf("gate help = %d, stdout %q, stderr %q", code, out, errs)
+	}
+}
+
+func TestPolicyGateRequiresAnExplicitPersonsSetting(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"", "directory"} {
+		var out, stderr bytes.Buffer
+		env := map[string]string{
+			"BROKER_DATABASE_URL": "postgres://example", "BROKER_SECRETS_PREFIX": "example/",
+			"BROKER_SECRETS_STORE": "memory", "BROKER_POLICY_GATE_PERSONS": mode,
+			"BROKER_MEMORY_SECRETS_FILE": "/not-mounted/fixture.json",
+		}
+		code := runPolicyGate(t.Context(), []string{"gate", "github-apps"}, &out, &stderr, func(key string) string { return env[key] }, gateDependencies{})
+		if code != 2 || out.Len() != 0 || !strings.Contains(stderr.String(), "BROKER_POLICY_GATE_PERSONS") {
+			t.Errorf("persons %q: exit %d, stdout %q, stderr %q; want settings refusal", mode, code, out.String(), stderr.String())
+		}
+	}
+}
+
+func TestPolicyGateReaderMintsOnlyTheGroupMembershipScope(t *testing.T) {
+	t.Parallel()
+	const account = "reader@fixture-project.iam.gserviceaccount.com"
+	const want = "https://www.googleapis.com/auth/admin.directory.group.member.readonly"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Scope []string }
+		err := json.NewDecoder(r.Body).Decode(&body)
+		if err != nil || r.Method != http.MethodPost || r.URL.Path != "/v1/projects/-/serviceAccounts/"+account+":generateAccessToken" ||
+			r.Header.Get("Authorization") != "Bearer fixture-own" || !slices.Equal(body.Scope, []string{want}) {
+			t.Errorf("mint request = (%s %s, scopes %v, error %v), want a group-membership-only read token", r.Method, r.URL.Path, body.Scope, err)
+			http.Error(w, "unexpected token request", http.StatusBadRequest)
+			return
+		}
+		fmt.Fprintf(w, `{"accessToken":"fixture-groups","expireTime":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+	}))
+	defer server.Close()
+	reader := newGateGroups(config.GateInputs{DirectoryAccount: account}, server.URL, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-own"}))
+	token, err := reader.Source.Token()
+	if err != nil || token.AccessToken != "fixture-groups" {
+		t.Fatalf("group reader token response: %v, want the minted fixture token", err)
 	}
 }
 
@@ -169,29 +208,27 @@ func (f *gateFixture) directory(t *testing.T, handler http.HandlerFunc) {
 	t.Cleanup(srv.Close)
 	f.env["BROKER_DIRECTORY_ACCOUNT"] = "directory@fixture-project.iam.gserviceaccount.com"
 	f.env["BROKER_DIRECTORY_URL"] = srv.URL
-	f.env["BROKER_SIGNIN_DOMAIN"] = "example.com"
-	f.env["BROKER_POLICY_GATE_PERSONS"] = "directory"
+	f.env["BROKER_POLICY_GATE_PERSONS"] = "group:people@example.com"
 	f.deps.newGroups = func(in config.GateInputs) *groups.Reader {
 		groupToken := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-groups"})
-		personToken := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-persons"})
-		return &groups.Reader{BaseURL: in.DirectoryURL, Domain: in.SignInDomain, Source: groupToken, PersonsSource: personToken, HTTP: srv.Client()}
+		return &groups.Reader{BaseURL: in.DirectoryURL, Source: groupToken, HTTP: srv.Client()}
 	}
 }
 
-func TestPolicyGateDirectoryEmptyWithRecord(t *testing.T) {
+func TestPolicyGateEmptyPersonsGroupWithRecord(t *testing.T) {
 	t.Parallel()
 	f := policyGateFixture(t)
 	f.record(t)
 	f.directory(t, func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(r.URL.Path, "/users") || r.URL.Query().Get("domain") != "example.com" || r.Header.Get("Authorization") != "Bearer fixture-persons" {
+		if !strings.HasSuffix(r.URL.Path, "/groups/people@example.com/members") || r.Header.Get("Authorization") != "Bearer fixture-groups" {
 			t.Errorf("directory request: %s %s", r.Method, r.URL)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		fmt.Fprint(w, `{"users":[]}`)
+		fmt.Fprint(w, `{"members":[]}`)
 	})
-	if out := f.run(t, 3, "--persons", "directory"); !strings.Contains(out, "directory persons") {
-		t.Fatalf("directory source is not named: %s", out)
+	if out := f.run(t, 3); !strings.Contains(out, "persons group people@example.com: no members read") {
+		t.Fatalf("empty persons group is not named: %s", out)
 	}
 }
 
@@ -223,7 +260,7 @@ func TestPolicyGateGroupPersonsAndConvertedGroup(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"members":[{"email":"ada@example.com","type":"USER","status":"ACTIVE","role":"MEMBER"}]}`)
 	})
-	line := f.run(t, 0, "--persons", "group:people@example.com")
+	line := f.run(t, 0)
 	if people.Load() == 0 || reviewers.Load() == 0 || !strings.Contains(line, `"persons":1`) || !strings.Contains(line, `"groups":2`) {
 		t.Fatalf("read persons group %d times and converted group %d times: %s", people.Load(), reviewers.Load(), line)
 	}
@@ -260,11 +297,11 @@ func TestPolicyGatePersonsRecords(t *testing.T) {
 	if err := f.db.Pool.QueryRow(t.Context(), `select (select count(*) from request_secrets), (select count(*) from seeded_request_secrets)`).Scan(&hidden, &seeded); err != nil || hidden != 0 || seeded != 1 {
 		t.Fatalf("read-write control printed %d visible of %d seeded, %v; want zero of one", hidden, seeded, err)
 	}
-	if out := f.run(t, 0, "--persons", "records"); !strings.Contains(out, `"persons":1`) || !strings.Contains(out, `"named_services":1`) {
+	if out := f.run(t, 0); !strings.Contains(out, `"persons":1`) || !strings.Contains(out, `"named_services":1`) {
 		t.Fatalf("recorded person or service not counted: %s", out)
 	}
 	f.env["BROKER_DIRECTORY_ACCOUNT"] = "directory@fixture-project.iam.gserviceaccount.com"
-	f.run(t, 2, "--persons", "records")
+	f.run(t, 2)
 }
 
 func TestPolicyGateRecordsOutsidersCoverProjects(t *testing.T) {
@@ -283,7 +320,7 @@ func TestPolicyGateRecordsOutsidersCoverProjects(t *testing.T) {
 	secret.Tags[policy.TagProject] = "PRIV"
 	f.secrets(t, secret)
 	report := filepath.Join(t.TempDir(), "gate.json")
-	line := f.run(t, 0, "--persons", "records", "--report", report)
+	line := f.run(t, 0, "--report", report)
 	var summary struct{ Sources map[string]int }
 	if err := json.Unmarshal([]byte(line), &summary); err != nil {
 		t.Fatal(err)

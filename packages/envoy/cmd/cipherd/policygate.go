@@ -33,12 +33,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"golang.org/x/oauth2"
 )
 
-// BROKER_POLICY_GATE_PERSONS: where the GitHub App equivalence gate reads people.
-// Use directory (the default), group:<email>, or records without a directory account.
-// The gate's --persons flag overrides this setting.
-const policyGateForm = "policy gate github-apps [--controls] [--persons directory|group:<email>|records] [--report <file>]"
+// BROKER_POLICY_GATE_PERSONS: required source of people for the GitHub App equivalence gate.
+// Use group:<email>, or records without a directory account.
+const policyGateForm = "policy gate github-apps [--controls] [--report <file>]"
 const policyGateTermination = "/dev/termination-log"
 
 type gateDependencies struct {
@@ -52,7 +52,6 @@ func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer,
 	flags.SetOutput(stderr)
 	flags.Usage = func() { fmt.Fprintln(stderr, "broker: usage: envoy-broker "+policyGateForm) }
 	controls := flags.Bool("controls", false, "run the fault controls")
-	persons := flags.String("persons", "", "select the source of persons")
 	reportFile := flags.String("report", "", "write the full report to this file")
 	if len(args) < 2 || args[0] != "gate" || args[1] != "github-apps" {
 		flags.Usage()
@@ -70,7 +69,7 @@ func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer,
 	}
 	emptyFlag := false
 	flags.Visit(func(f *flag.Flag) {
-		if (f.Name == "persons" || f.Name == "report") && f.Value.String() == "" {
+		if f.Name == "report" && f.Value.String() == "" {
 			emptyFlag = true
 		}
 	})
@@ -80,11 +79,6 @@ func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer,
 	}
 	cfg, err := config.LoadGateInputs(getenv)
 	if err != nil {
-		fmt.Fprintf(stderr, "policy gate: %v\n", err)
-		return 2
-	}
-	cfg.Persons = cmp.Or(*persons, cfg.Persons)
-	if err := config.ValidateGatePersons(cfg.Persons, cfg.DirectoryAccount); err != nil {
 		fmt.Fprintf(stderr, "policy gate: %v\n", err)
 		return 2
 	}
@@ -180,7 +174,9 @@ func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool
 	if cfg.DirectoryAccount != "" {
 		newReader := deps.newGroups
 		if newReader == nil {
-			newReader = newGateGroups
+			newReader = func(cfg config.GateInputs) *groups.Reader {
+				return newGateGroups(cfg, "", &secrets.OwnGoogleCredential{})
+			}
 		}
 		directory = newReader(cfg)
 		directory.Start(groupCtx)
@@ -250,29 +246,13 @@ func openGateSecrets(ctx context.Context, cfg config.GateInputs, getenv func(str
 	return backend.OpenStore(ctx, settings, secretstore.OpenEnv{Log: slog.Default(), Now: time.Now})
 }
 
-func newGateGroups(cfg config.GateInputs) *groups.Reader {
-	reader := newGroupReader(config.Config{DirectoryURL: cfg.DirectoryURL, DirectoryAccount: cfg.DirectoryAccount}, "", &secrets.OwnGoogleCredential{})
-	reader.Domain = cfg.SignInDomain
-	reader.PersonsSource = groups.NewTokenSource(groups.TokenOptions{Account: cfg.DirectoryAccount, Scopes: []string{groups.PersonsScope}, Default: &secrets.OwnGoogleCredential{}})
-	return reader
+func newGateGroups(cfg config.GateInputs, iamURL string, own oauth2.TokenSource) *groups.Reader {
+	return newGroupReader(config.Config{DirectoryURL: cfg.DirectoryURL, DirectoryAccount: cfg.DirectoryAccount}, iamURL, own)
 }
 
 func gatePersons(ctx context.Context, mode string, reader *groups.Reader, recorded []string) ([]string, string, error) {
 	if mode == "records" {
 		return recorded, "", nil
-	}
-	if mode == "directory" {
-		if reader == nil {
-			return nil, "", errors.New("directory persons: no directory account")
-		}
-		people, err := reader.Persons(ctx)
-		if err != nil {
-			return nil, "", fmt.Errorf("directory persons: %w", err)
-		}
-		if len(people) == 0 {
-			return nil, "", errors.New("directory persons: no users returned")
-		}
-		return people, "", nil
 	}
 	group := strings.TrimPrefix(mode, record.GroupPrefix)
 	if reader == nil {

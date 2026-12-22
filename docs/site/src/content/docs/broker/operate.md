@@ -3116,12 +3116,12 @@ For a profile with no repository list, it samples repositories with a metadata-o
 Its report compares which Apps would serve requests, which Apps each principal can reach, and how policy decides requests for named profiles.
 
 ```sh
-envoy-broker policy gate github-apps --controls --persons group:people@example.com --report gate.json
+BROKER_POLICY_GATE_PERSONS=group:people@example.com envoy-broker policy gate github-apps --controls --report gate.json
 ```
 
-`--persons` overrides `BROKER_POLICY_GATE_PERSONS`.
-The default, `directory`, lists active users in the sign-in domain.
-Use `group:<email>` to read the members of a group that covers those people.
+`BROKER_POLICY_GATE_PERSONS` is required.
+Use `group:<email>` to read the members of a group that covers the people in the deployment.
+The gate uses the broker's existing group member reader and does not list directory users.
 Use `records` only without a directory account; the gate then compares the people named by settings, policy and records, plus outsiders.
 `--controls` injects faults into copies of the conversion and checks that each fault changes a compared answer.
 
@@ -3130,7 +3130,7 @@ The full report goes to `--report`, or to standard output when no file is named.
 It lists cases where more than one App can serve a request; an unchanged ambiguous answer is not a grant change.
 
 Exit 0 means no blocking difference; exit 1 means a difference or a missed control; exit 2 means invalid arguments or settings; exit 3 means a required input could not be read.
-An empty group or directory listing is reported as unknown.
+An unread or empty group is reported as unknown.
 Missing sources do not block a gate on a database with no stored decisions or live grants.
 A gate that reads another policy configuration at the same profile generation, or a lower generation than the committed head, exits 3.
 At a higher generation it reports the changed configuration members and uses its own configuration.

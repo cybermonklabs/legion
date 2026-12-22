@@ -1,8 +1,6 @@
 package config_test
 
 import (
-	"encoding/json"
-	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -25,6 +23,7 @@ func gateEnv() map[string]string {
 		"BROKER_SECRETS_PREFIX":      "example/agent-secrets/",
 		"BROKER_SECRETS_STORE":       "memory",
 		"BROKER_MEMORY_SECRETS_FILE": "/not-mounted/memory.json",
+		"BROKER_POLICY_GATE_PERSONS": "records",
 	}
 }
 
@@ -40,7 +39,7 @@ func TestLoadGateInputsReadsOnlyGateSettings(t *testing.T) {
 	})
 	allowed := append(config.PolicySettings(),
 		"BROKER_DATABASE_URL", "BROKER_PROFILES_FILE", "BROKER_KMS_APP_SECRETS", "BROKER_DIRECTORY_ACCOUNT",
-		"BROKER_DIRECTORY_URL", "BROKER_SIGNIN_DOMAIN", "BROKER_POLICY_GATE_PERSONS", "BROKER_PERSON_ROSTER_GROUPS",
+		"BROKER_DIRECTORY_URL", "BROKER_POLICY_GATE_PERSONS", "BROKER_PERSON_ROSTER_GROUPS",
 		"BROKER_API_ACCOUNTS", "BROKER_GITHUB_APP_OPERATIONS", "BROKER_GITHUB_APP_REPOSITORIES",
 	)
 	var seen []string
@@ -62,17 +61,18 @@ func TestLoadGateInputsReadsOnlyGateSettings(t *testing.T) {
 	if got := in.Configuration.RegisteredServices; !slices.Equal(got, []string{"vm-worker", "worker"}) {
 		t.Errorf("registered services = %v, want vm-worker and worker", got)
 	}
-	if in.Database.DatabaseURL != "postgres://example" || in.ProfilesFile != "/not-mounted/profiles.json" || in.Persons != "directory" {
-		t.Errorf("database URL, profiles, persons = (%q, %q, %q), want the configured paths and default directory mode", in.Database.DatabaseURL, in.ProfilesFile, in.Persons)
+	if in.Database.DatabaseURL != "postgres://example" || in.ProfilesFile != "/not-mounted/profiles.json" || in.Persons != "records" {
+		t.Errorf("database URL, profiles, persons = (%q, %q, %q), want the configured paths and records mode", in.Database.DatabaseURL, in.ProfilesFile, in.Persons)
 	}
 }
 
 func TestGateStoreOpenConfigReadsRuntimeSettingsSeparately(t *testing.T) {
 	values := map[string]string{
-		"BROKER_DATABASE_URL":      "postgres://example",
-		"BROKER_SECRETS_STORE":     "onepassword",
-		"BROKER_SECRETS_PREFIX":    "example-",
-		"BROKER_ONEPASSWORD_VAULT": "abcdefghijklmnopqrstuvwxyz",
+		"BROKER_DATABASE_URL":        "postgres://example",
+		"BROKER_SECRETS_STORE":       "onepassword",
+		"BROKER_SECRETS_PREFIX":      "example-",
+		"BROKER_ONEPASSWORD_VAULT":   "abcdefghijklmnopqrstuvwxyz",
+		"BROKER_POLICY_GATE_PERSONS": "records",
 	}
 	getenv := func(key string) string { return values[key] }
 	in, err := config.LoadGateInputs(getenv)
@@ -98,7 +98,6 @@ func TestLoadGateInputsParsesExistingAuthoritySettings(t *testing.T) {
 		"BROKER_KMS_APP_SECRETS":             "github.widget=" + version,
 		"BROKER_DIRECTORY_ACCOUNT":           " reader@fixture-project.iam.gserviceaccount.com ",
 		"BROKER_DIRECTORY_URL":               " http://127.0.0.1:12345/// ",
-		"BROKER_SIGNIN_DOMAIN":               " example.com ",
 		"BROKER_PERSON_ROSTER_GROUPS":        "engineering=engineers@example.com",
 		"BROKER_POLICY_GATE_PERSONS":         "group:people@example.com",
 		"BROKER_API_ACCOUNTS":                "dispatch=" + google + " dispatch=" + pod + "=central,edge",
@@ -111,8 +110,8 @@ func TestLoadGateInputsParsesExistingAuthoritySettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if in.DirectoryAccount != "reader@fixture-project.iam.gserviceaccount.com" || in.DirectoryURL != "http://127.0.0.1:12345" || in.SignInDomain != "example.com" || in.Persons != "group:people@example.com" {
-		t.Errorf("directory = (%q, %q, %q), persons = %q", in.DirectoryAccount, in.DirectoryURL, in.SignInDomain, in.Persons)
+	if in.DirectoryAccount != "reader@fixture-project.iam.gserviceaccount.com" || in.DirectoryURL != "http://127.0.0.1:12345" || in.Persons != "group:people@example.com" {
+		t.Errorf("directory = (%q, %q), persons = %q", in.DirectoryAccount, in.DirectoryURL, in.Persons)
 	}
 	if !maps.Equal(in.KMSAppSecrets, map[string]string{"github.widget": version}) {
 		t.Errorf("KMS bindings = %v", in.KMSAppSecrets)
@@ -158,84 +157,10 @@ func TestLoadGateInputsRejectsInvalidAuthority(t *testing.T) {
 }
 
 func TestGatePersonsRejectsRecordsWithADirectory(t *testing.T) {
-	const account = "reader@fixture-project.iam.gserviceaccount.com"
-	if err := config.ValidateGatePersons("records", account); err == nil || !strings.Contains(err.Error(), "BROKER_DIRECTORY_ACCOUNT") {
+	values := gateEnv()
+	values["BROKER_DIRECTORY_ACCOUNT"] = "reader@fixture-project.iam.gserviceaccount.com"
+	if _, err := config.LoadGateInputs(func(key string) string { return values[key] }); err == nil || !strings.Contains(err.Error(), "BROKER_DIRECTORY_ACCOUNT") {
 		t.Errorf("records with a directory = %v, want refusal naming the account setting", err)
-	}
-	for _, mode := range []string{"directory", "group:people@example.com"} {
-		if err := config.ValidateGatePersons(mode, account); err != nil {
-			t.Errorf("%s with a directory: %v", mode, err)
-		}
-	}
-	if err := config.ValidateGatePersons("records", ""); err != nil {
-		t.Errorf("records without a directory: %v", err)
-	}
-}
-
-func TestDirectoryPersonsReadsTheBasicProjectionWithItsOwnScope(t *testing.T) {
-	const account = "reader@fixture-project.iam.gserviceaccount.com"
-	const scope = "https://www.googleapis.com/auth/admin.directory.user.readonly"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/projects/-/serviceAccounts/" + account + ":generateAccessToken":
-			var body struct{ Scope []string }
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !slices.Equal(body.Scope, []string{scope}) || r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer fixture-own" {
-				t.Errorf("mint request = (%s, %s, %v, %v), want the reader token with the users-only scope", r.Method, r.Header.Get("Authorization"), body.Scope, err)
-				http.Error(w, "wrong mint input", http.StatusBadRequest)
-				return
-			}
-			fmt.Fprintf(w, `{"accessToken":"fixture-users","expireTime":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
-		case "/admin/directory/v1/users":
-			q := r.URL.Query()
-			if r.Method != http.MethodGet || q.Get("domain") != "example.com" || q.Get("projection") != "basic" || r.Header.Get("Authorization") != "Bearer fixture-users" {
-				t.Errorf("users request = (%s, %v, %s), want a basic read of example.com using the reader token", r.Method, q, r.Header.Get("Authorization"))
-				http.Error(w, "wrong users input", http.StatusBadRequest)
-				return
-			}
-			switch q.Get("pageToken") {
-			case "":
-				io.WriteString(w, `{"kind":"admin#directory#users","users":[{"primaryEmail":"Zoe@Example.com"},{"primaryEmail":"held@example.com","suspended":true}],"nextPageToken":"next+/="}`)
-			case "next+/=":
-				io.WriteString(w, `{"kind":"admin#directory#users","users":[{"primaryEmail":"ada@example.com"},{"primaryEmail":"zoe@example.com"}]}`)
-			default:
-				http.Error(w, "wrong page", http.StatusBadRequest)
-			}
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	reader := groups.Reader{
-		BaseURL: server.URL,
-		Domain:  "example.com",
-		HTTP:    server.Client(),
-		Source:  oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "wrong-group-token"}),
-		PersonsSource: groups.NewTokenSource(groups.TokenOptions{
-			Account: account, Scopes: []string{groups.PersonsScope}, IAMCredentialsURL: server.URL, HTTP: server.Client(),
-			Default: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-own"}),
-		}),
-	}
-	got, err := reader.Persons(t.Context())
-	if err != nil || !slices.Equal(got, []string{"ada@example.com", "zoe@example.com"}) {
-		t.Fatalf("Persons = (%v, %v), want the unique active primary emails from both pages", got, err)
-	}
-}
-
-func TestDirectoryPersonsDiscardsAnIncompleteList(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("pageToken") == "" {
-			io.WriteString(w, `{"users":[{"primaryEmail":"ada@example.com"}],"nextPageToken":"next"}`)
-			return
-		}
-		http.Error(w, "directory page unavailable", http.StatusServiceUnavailable)
-	}))
-	defer server.Close()
-	reader := groups.Reader{
-		BaseURL: server.URL, Domain: "example.com", HTTP: server.Client(),
-		PersonsSource: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-users"}),
-	}
-	if got, err := reader.Persons(t.Context()); len(got) != 0 || err == nil {
-		t.Errorf("Persons = (%v, %v), want an error and no partial roster", got, err)
 	}
 }
 

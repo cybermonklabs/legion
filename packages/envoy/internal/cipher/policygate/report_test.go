@@ -18,7 +18,7 @@ import (
 )
 
 func TestPolicyGateSummaryIsCanonicalAndReportsUnknown(t *testing.T) {
-	r := Report{Sources: map[string]Count{"z": 1, "a": 2}, Unknown: []string{"directory persons"}}
+	r := Report{Sources: map[string]Count{"z": 1, "a": 2}, Unknown: []string{"persons group people@example.com"}}
 	if got := r.ExitCode(); got != 3 {
 		t.Fatalf("exit = %d, want 3", got)
 	}
@@ -30,7 +30,7 @@ func TestPolicyGateSummaryIsCanonicalAndReportsUnknown(t *testing.T) {
 	if err := json.Unmarshal(b, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(b, []byte(`"sources":{"a":2,"z":1}`)) || bytes.ContainsRune(b, '\n') || !strings.Contains(string(b), `"unknown":["directory persons"]`) {
+	if !bytes.Contains(b, []byte(`"sources":{"a":2,"z":1}`)) || bytes.ContainsRune(b, '\n') || !strings.Contains(string(b), `"unknown":["persons group people@example.com"]`) {
 		t.Fatalf("summary lost source evidence or is not canonical: %s", b)
 	}
 	r.AllowUnknown = true
