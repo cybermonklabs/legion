@@ -55,9 +55,9 @@ func (t connectionTerm) String() string {
 // them, while up to as many old pods as the replicas are still in their grace period, each holding
 // its connections until its server stops; maxUnavailable lets an old pod go sooner, never more of
 // them. A Recreate roll starts no new pod until every old pod has gone, so it runs the replicas pods
-// alone. The migrate Job runs beside the earlier build's pods, and its pod can still be holding
-// connections while the roll runs, so the roll counts it in every rule; a migrateJobConnections of
-// 0, as without migrateStep, adds no term.
+// alone. The migrate Job runs beside the earlier build's pods before the roll, and can run beside a
+// roll that an earlier apply left unfinished, so the roll counts it in every rule; a
+// migrateJobConnections of 0, as without migrateStep, adds no term.
 func dispatchServerProcesses(replicas int, replaceUnderHold bool, migrateJobConnections int) []connectionTerm {
 	strategy := dispatchStrategyFor(replicas)
 	if replaceUnderHold {

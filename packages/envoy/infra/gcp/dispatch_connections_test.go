@@ -30,8 +30,9 @@ func TestDispatchConnectionsPerPodIsTheServers(t *testing.T) {
 // dispatchConnectionsPerPod (TestDispatchConnectionsPerPodIsTheServers), and the README's block
 // and sentences, written by hand, would otherwise go on stating the old account. The block is run
 // through newDispatchConnectionBudget at the baseline's 2 rolled replicas, and again with the
-// migrate Job and roles.server and maxConnections one dispatchConnectionsPerPod higher, so a block
-// whose account does not fit its own instance fails here too.
+// migrate Job and roles.server and maxConnections one dispatchConnectionsPerPod higher, where a
+// roles.server one connection lower is refused, so a block whose account does not fit its own
+// instance fails here too.
 func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 	t.Parallel()
 	readme, err := os.ReadFile("../README.md")
