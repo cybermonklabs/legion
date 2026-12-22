@@ -66,15 +66,13 @@ func shutGate(root string) map[record.DesignStep]record.DesignGate {
 // parked tree, a root whose label is off, a root whose Dispatch chain reaches another live root,
 // a member of a tree whose root waits on a person, a parent that holds a phase start while a child
 // of it is open (awaiting_children), a member under a shut design gate, a child an unfinished
-// Dispatch link holds, a parent whose own children are still open, an issue beneath an accepted
-// ancestor, a parent held before its retro for the issue beneath it, a task stopped in its merge,
-// an issue in merging that nothing holds, a merged issue in verifying whose close waits, which
-// reads close_waits (record.HeldCloseWaits), and an issue none of the others is true of — and the
-// rows are read from the projected state, which is where a reader meets them. Under the daemon's
-// own rule the issue in merging and the task stopped there keep a row and stand in active; under
-// a rule that keeps no slot past the review the same two hold none and read at_work and
-// task_stopped (record.HeldAtWork, record.HeldTaskStopped), so the two projections together read
-// every word.
+// Dispatch link holds, a parent whose own children are still open, a parent held before its
+// retro for the issue beneath it, a task stopped in its merge, an issue in merging that nothing
+// holds, a merged issue in verifying whose close waits (record.HeldCloseWaits), and an issue
+// none of the others is true of. Under the daemon's own rule the issue in merging and the task
+// stopped there keep a row and stand in active; under a rule that keeps no slot past the review
+// they read at_work and task_stopped (record.HeldAtWork, record.HeldTaskStopped). The ready child
+// beneath the merging issue stands in the waiting line under both rules.
 //
 // Five controls stand beside them, each an issue that must take no held row: a slot holder, a
 // root a person answered, which waits in the line on no row since a person's wait reserves none,
@@ -121,15 +119,11 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	gatedMember := treeMember("LEGION-161", "LEGION-160", "LEGION-160", "todo", phase.Admitted)
 	// A running tree under an open gate: its root waits for the one open child Dispatch shows
 	// under it, so the admission pass has taken its slot back for that wait and marked it
-	// (admit.releaseSlotsForWaits, record.Issue.ReleasedForWaitAt), and its members carry four of
-	// the words: LEGION-171 dispatch_blocker, LEGION-173 accepted_ancestor, LEGION-174 unclassified
-	// and LEGION-176 close_waits. LEGION-172 stands in merging: under the daemon's own rule it keeps
-	// its row there and stands in active, and under a rule that keeps none past the review it holds
-	// none and reads at_work. The daemon has accepted it (record.Accepted), so LEGION-173 cannot
-	// start while LEGION-172 stands there, whatever row it holds. LEGION-174 is at work in
-	// implementing, a phase that keeps a slot, but holds no row and is not in the line. LEGION-175
-	// is at work with a slot. LEGION-176, merged and waiting in verifying for its close, holds no
-	// slot under either tested rule and reads close_waits (record.HeldCloseWaits).
+	// (record.Issue.ReleasedForWaitAt). The merging member, LEGION-172, holds an active slot
+	// under the daemon's rule and reads at_work under the rule that keeps no slot past review.
+	// The ready child beneath it, LEGION-173, waits for admission under either rule. The
+	// implementing member with no slot is unclassified, and the one with a slot is active.
+	// The verifying member reads close_waits under both rules.
 	openRoot := treeRoot("LEGION-170", "todo", phase.Admitted)
 	openRoot.ReleasedForWaitAt = &releasedAt
 	blockedChild := treeMember("LEGION-171", "LEGION-170", "LEGION-170", "todo", phase.Admitted)
@@ -215,7 +209,6 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		{Issue: "LEGION-151", Reason: record.HeldRootAwaitingPerson, HeldBy: []string{"LEGION-150"}},
 		{Issue: "LEGION-161", Reason: record.HeldDesignGate, HeldBy: []string{"LEGION-160"}},
 		{Issue: "LEGION-171", Reason: record.HeldDispatchBlocker, HeldBy: []string{"LEGION-900"}},
-		{Issue: "LEGION-173", Reason: record.HeldAcceptedAncestor, HeldBy: []string{"LEGION-172"}},
 		{Issue: "LEGION-174", Reason: record.HeldUnclassified},
 		{Issue: "LEGION-176", Reason: record.HeldCloseWaits},
 		{Issue: "LEGION-181", Reason: record.HeldChildrenFirst, HeldBy: []string{"LEGION-182"}},
@@ -226,10 +219,8 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		t.Fatalf("admission.held = %#v, want %#v", got.Admission.Held, wantHeld)
 	}
 
-	// LEGION-172, the accepted ancestor in merging, and LEGION-197, stopped in its merge, keep
-	// their rows under the daemon's own rule and stand in active. Neither root that waits on a
-	// person holds a row. LEGION-185, the root of the tree whose sub-parent waits on its open
-	// child, holds no slot either: it stands at admitted, waiting in the line for one.
+	// The merging member and the stopped merge keep their rows under the daemon's own rule.
+	// Neither root that waits on a person nor the root waiting for its first slot holds a row.
 	wantActive := []string{"LEGION-160", "LEGION-172", "LEGION-175", "LEGION-196", "LEGION-197"}
 	if !reflect.DeepEqual(got.Admission.Active, wantActive) {
 		t.Fatalf("admission.active = %#v, want %#v: every issue holding a slot row, the roots a hold keeps out of the line among them, and neither root that gave its slot back for a wait or waits on a person",
@@ -237,8 +228,8 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	}
 	// The root at admitted waiting for its first slot comes first; then the two roots that gave
 	// their slot back for a wait and the root a person answered, the work that came back, oldest
-	// first; the root waiting for its tree to be opened starts after them.
-	wantWaiting := []string{"LEGION-185", "LEGION-170", "LEGION-180", "LEGION-190", "LEGION-130"}
+	// first; the root awaiting promotion and the ready child follow them.
+	wantWaiting := []string{"LEGION-185", "LEGION-170", "LEGION-180", "LEGION-190", "LEGION-130", beneathMerging.Key}
 	if !reflect.DeepEqual(got.Admission.Waiting, wantWaiting) {
 		t.Fatalf("admission.waiting = %#v, want %#v", got.Admission.Waiting, wantWaiting)
 	}
@@ -255,7 +246,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		t.Fatalf("Project under %q: %v", slotlessPastReview().Name, err)
 	}
 	wantPastReview := slices.Clone(wantHeld)
-	wantPastReview = slices.Insert(wantPastReview, slices.IndexFunc(wantPastReview, func(row api.HeldIssue) bool { return row.Issue == "LEGION-173" }),
+	wantPastReview = slices.Insert(wantPastReview, slices.IndexFunc(wantPastReview, func(row api.HeldIssue) bool { return row.Issue == unplaced.Key }),
 		api.HeldIssue{Issue: "LEGION-172", Reason: record.HeldAtWork})
 	wantPastReview = append(wantPastReview, api.HeldIssue{Issue: "LEGION-197", Reason: record.HeldTaskStopped})
 	if !reflect.DeepEqual(pastReview.Admission.Held, wantPastReview) {
@@ -300,12 +291,8 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 			}
 		}
 
-		// heldBy is absent where no issue holds the one that waits — a root whose label is off, a
-		// task that was stopped, an issue the pass names nowhere — which is a nil slice the wire
-		// form then omits, and not an empty array. at_work and close_waits are beside them: the
-		// accepted ancestor in merging reads at_work and nothing holds it (record.HeldAtWork), and
-		// the merged issue in verifying reads close_waits and nothing holds it either
-		// (record.HeldCloseWaits).
+		// heldBy is nil, not an empty array, for reasons that name no blocking issue.
+		// The wire answer omits it in those cases.
 		for _, row := range state.Admission.Held {
 			wire, err := json.Marshal(row)
 			if err != nil {
@@ -450,10 +437,7 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldRootAwaitingPerson, HeldBy: []string{"LEGION-1"}},
 		},
 		{
-			// dispatch_blocker before accepted_ancestor: both hold the child at admitted, and the
-			// link is the nearer wait, which a person can end by closing the issue it names. The
-			// ancestor stands in merging, an accepted phase (record.Accepted).
-			name: "a child a link holds under an accepted ancestor",
+			name: "a Dispatch link holds a child whose parent is merging",
 			store: projectionStore{
 				issues: []record.Issue{openRoot,
 					treeMember("LEGION-2", "LEGION-1", "LEGION-1", "needs_review", phase.Merging),

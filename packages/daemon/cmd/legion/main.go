@@ -864,8 +864,7 @@ func blockedSummary(blocked []api.BlockedIssue) string {
 // heldAdmissionSummary is the one line an operator reads for the issues the daemon's own record
 // holds in the workflow that stand in neither the active set nor the waiting line
 // (api.Admission.Held): how many, and how many of each word for why, in the ladder's own order
-// (record.HeldReasons), so two readings of one state print one line. A word no row carries is
-// left out.
+// (record.HeldReasons), followed by any reasons outside the current ladder in lexical order.
 //
 // The prefix names the admission list because `legion state` prints a second held line below
 // this one, the lifecycle rows the daemon holds behind their issues' running ones
@@ -881,10 +880,17 @@ func heldAdmissionSummary(held []api.HeldIssue) string {
 		counts[issue.Reason]++
 	}
 	words := make([]string, 0, len(counts))
+	add := func(reason record.HeldReason, count int) {
+		words = append(words, fmt.Sprintf("%s %d", reason, count))
+	}
 	for _, reason := range record.HeldReasons {
-		if count := counts[reason]; count > 0 {
-			words = append(words, fmt.Sprintf("%s %d", reason, count))
+		if count, ok := counts[reason]; ok {
+			add(reason, count)
+			delete(counts, reason)
 		}
+	}
+	for _, reason := range slices.Sorted(maps.Keys(counts)) {
+		add(reason, counts[reason])
 	}
 	noun := "issues"
 	if len(held) == 1 {

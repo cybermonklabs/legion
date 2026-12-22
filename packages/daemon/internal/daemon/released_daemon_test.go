@@ -193,11 +193,8 @@ github_apps:
 			t.Fatalf("append released-daemon configuration: write %v, close %v", writeErr, closeErr)
 		}
 	}
-	tmuxPath, err := hosttool.Path("tmux")
-	if err != nil {
-		t.Fatal(err)
-	}
-	env := archivedDaemonEnv(home, r.cfg.StateDir, tmuxOnlyDir(t, tmuxPath), p.baseLegion, wrapper, proxy, ca)
+	tmuxLinkDir, tmuxPath := hosttool.LinkDir(t, "tmux")
+	env := archivedDaemonEnv(home, r.cfg.StateDir, tmuxLinkDir, p.baseLegion, wrapper, proxy, ca)
 	if p.dispatchTokenBroker {
 		env = sharedScratchBroker().withDaemonIdentity(env)
 	}
@@ -285,17 +282,6 @@ func archivedDaemonEnv(home, stateDir, tmuxDir, legion, wrapper, proxy, ca strin
 		"LEGION_LISTEN_FD=3", "TMUX_TMPDIR="+home, "TMUX=", "OMP_PROFILE=", "PI_PROFILE=",
 		"HTTPS_PROXY="+proxy, "HTTP_PROXY="+proxy, "ALL_PROXY=", "https_proxy="+proxy, "http_proxy=", "all_proxy=", "NO_PROXY=127.0.0.0/8,localhost,::1", "no_proxy=",
 		"SSL_CERT_FILE="+ca, "GIT_SSL_CAINFO="+ca)
-}
-
-// Older daemon builds ignore LEGION_TMUX_PATH, so their PATH must bypass mise shims under the
-// test's HOME while keeping the daemon's launcher directory first.
-func tmuxOnlyDir(t *testing.T, program string) string {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.Symlink(program, filepath.Join(dir, "tmux")); err != nil {
-		t.Fatal(err)
-	}
-	return dir
 }
 
 // standinOMP is the `omp` an archived executable's tmux runtime launches under home: the

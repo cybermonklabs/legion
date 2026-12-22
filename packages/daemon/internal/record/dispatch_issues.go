@@ -319,8 +319,8 @@ func (s *Postgres) HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent st
 // This filters candidates without the reads the pass needs to judge them. A tree no longer live,
 // a root's linger (NeedsSlot), a catch-up hold held only in memory, or a held parent's unfinished
 // work or resting roots can leave a candidate waiting: one project read in that fact ends nothing.
-// It can miss a child held under an accepted ancestor (withoutHeldUnderAccepted), an open child
-// of a run at retro or merging that is not held, or an admitted run whose design gate is closed.
+// It can miss a run at retro or merging whose open child does not hold it, or an admitted run
+// whose design gate is closed.
 // Such a run takes its row back without a free slot at the next owed pass, one rest later.
 func (s *Postgres) WaitsEndedBy(ctx context.Context, tx pgx.Tx, project string, keys []string, keepsSlotIn []phase.Phase) ([]string, error) {
 	if len(keys) == 0 {
