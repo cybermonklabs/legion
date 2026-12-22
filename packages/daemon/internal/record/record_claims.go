@@ -455,7 +455,7 @@ func (a ArchitectAuthority) Above(ctx context.Context, store Store, tx pgx.Tx, i
 	if key == issue.Key {
 		return isManagingArchitect(*issue, tree), nil
 	}
-	if issue.Parent == nil || issue.Key == tree {
+	if issue.Parent == nil || issue.IsManagingRoot() {
 		return false, nil
 	}
 	parents, err := store.AncestorsOf(ctx, tx, issue.Project, []string{*issue.Parent})

@@ -2019,7 +2019,7 @@ func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stack
 	if checksProduction {
 		reason += stackedCheckClause(issue.DefaultBranch, path)
 	}
-	return reason + " " + mergeEndingOf(pr.Base, claim.IsTreeRoot(issue.Key, issue.Tree)).words()
+	return reason + " " + mergeEndingOf(pr.Base, claim.IsTreeRoot(issue.Key, issue.LifecycleTree())).words()
 }
 
 // stackedBaseMergeClause is the sentence that the change reaches defaultBranch only with the merge

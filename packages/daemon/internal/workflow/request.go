@@ -69,6 +69,8 @@ func (e *Engine) requestRefusal(ctx context.Context, tx pgx.Tx, fact intake.Fact
 			return intake.IssueNotOwned(call.Operation, issue.Key, call.By), nil
 		}
 	}
+	// For an environment-root operation, require its managing root's architect even when
+	// management moved. closeRootRefusal checks lifecycle eligibility separately.
 	if claim.IsTreeRoot(issue.Key, issue.Tree) && (call.Operation == "close_root" || call.Operation == "register_gate") && !authority.OfManagingRoot() {
 		return intake.IssueNotOwned(call.Operation, issue.Key, call.By), nil
 	}

@@ -462,7 +462,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 //
 // A move that stands writes its own log line, which names the architect's issue.
 func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue record.Issue, managing string, fact intake.DispatchIssue) (bool, error) {
-	if !record.OutOfWorkflow(fact.Status) || claim.IsTreeRoot(issue.Key, managing) {
+	if !record.OutOfWorkflow(fact.Status) || issue.IsManagingRoot() {
 		return false, nil
 	}
 	if fact.Status == record.DoneStatus {

@@ -1859,10 +1859,10 @@ func requestLeftOpen(request record.Defect) string {
 
 // closesByChecks says whether issue, a child, closes by its checks and not by its owning
 // architect's done: the work of its current generation merged (mergedThisGeneration), so its
-// checks or a person close it (D16, door 7). A root is answered false: its own architect closes it
-// through close_root, which asks the same rule.
+// checks or a person close it (D16, door 7). Only a managing root is exempt; an unjoined former
+// root is a child for management authority.
 func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if issue.IsManagingRoot() {
 		return false, nil
 	}
 	return e.mergedThisGeneration(ctx, tx, issue)

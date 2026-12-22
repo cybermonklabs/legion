@@ -45,7 +45,7 @@ const joinMergeWords = "This change is on no base of the issue, so do not end th
 type mergeEnding int
 
 const (
-	// endChild: a child's architect ends it with its own status write (endChildWords).
+	// endChild: Legion or a person closes the child (endChildWords).
 	endChild mergeEnding = iota
 	// endRoot: a person closes the root (endRootWords).
 	endRoot

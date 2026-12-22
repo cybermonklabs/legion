@@ -190,6 +190,36 @@ func TestManagingArchitectsDoneCanCloseAnUnjoinedFormerRoot(t *testing.T) {
 	rig.seedRoot(phase.Implementing, "in_progress")
 	rig.seedChild(waitChild, phase.Implementing, "in_progress")
 	seedArchitectClaim(t, rig.pool, waitRoot)
+	keepFormerRootEnvironment(t, rig)
+	before := rig.statusWrites(waitChild, "in_progress")
+	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild,
+		Parent: waitRoot, Rank: "V", ActorSession: "session-architect"})
+	if got := rig.issue(waitChild).Phase; got != phase.Done || rig.statusWrites(waitChild, "in_progress") != before {
+		t.Fatalf("the managing architect's done left its former root in phase %s or queued a status set-back", got)
+	}
+}
+
+func TestManagingArchitectsDoneIsSetBackOnAnUnjoinedFormerRootThatMerged(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Implementing, "in_progress")
+	rig.seedChild(waitChild, phase.Merging, "retro")
+	seedArchitectClaim(t, rig.pool, waitRoot)
+	rig.mergeChild()
+	rig.stands(waitChild, phase.Verifying, "testing")
+	keepFormerRootEnvironment(t, rig)
+
+	before := rig.statusWrites(waitChild, "testing")
+	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild,
+		Parent: waitRoot, Rank: "V", ActorSession: "session-architect"})
+	rig.stands(waitChild, phase.Verifying, "testing")
+	if got := rig.statusWrites(waitChild, "testing"); got != before+1 {
+		t.Fatalf("testing status writes after the manager's done = %d, want one set-back in addition to %d", got, before)
+	}
+}
+
+func keepFormerRootEnvironment(t *testing.T, rig *waitRig) {
+	t.Helper()
 	ctx := t.Context()
 	tx, err := rig.pool.Begin(ctx)
 	if err != nil {
@@ -206,12 +236,6 @@ func TestManagingArchitectsDoneCanCloseAnUnjoinedFormerRoot(t *testing.T) {
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
-	}
-	before := rig.statusWrites(waitChild, "in_progress")
-	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild,
-		Parent: waitRoot, Rank: "V", ActorSession: "session-architect"})
-	if got := rig.issue(waitChild).Phase; got != phase.Done || rig.statusWrites(waitChild, "in_progress") != before {
-		t.Fatalf("the managing architect's done left its former root in phase %s or queued a status set-back", got)
 	}
 }
 

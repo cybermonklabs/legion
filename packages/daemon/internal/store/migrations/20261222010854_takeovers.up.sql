@@ -1,5 +1,7 @@
 -- The earlier daemon cannot honor a transferred manager or recover a pending takeover.
--- Stop the daemons before running the way back. If it refuses, keep the current release.
+-- The outbox holds rows for every project that shares the database. Stop every daemon that
+-- uses it before running this migration or its way back. Restart all of them on the same
+-- release. If the way back refuses, keep the current release.
 --
 -- begin;
 -- do $$ begin

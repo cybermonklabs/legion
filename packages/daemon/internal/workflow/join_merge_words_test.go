@@ -92,6 +92,35 @@ func TestAMergeIntoAJoinBranchTellsTheArchitectNotToEndTheIssue(t *testing.T) {
 	}
 }
 
+func TestStackedMergeAdviceUsesTheUnjoinedFormerRootsLifecycle(t *testing.T) {
+	t.Parallel()
+	issue := record.Issue{
+		Key: "ACME-0", Tree: "ACME-0", Managing: "ACME-1", DefaultBranch: "main", Phase: phase.Merging,
+	}
+	for _, tc := range []struct {
+		name            string
+		moved           bool
+		base, want, not string
+	}{
+		{"a new parent", true, "legion/ACME-1", record.EndChildRule, endRootWords},
+		{"the same parent", false, "legion/ACME-1", endRootWords, record.EndChildRule},
+		{"a join branch", true, "legion/ACME-1.join", joinMergeWords, record.EndChildRule},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := issue
+			issue.ManagedAway = tc.moved
+			pr := record.PullRequest{Issue: issue.Key, Number: 42, Branch: "legion/ACME-0", Base: tc.base}
+			notice := otherIssueBaseReason(issue, &pr, stackedCheckPath{}, false)
+			retro := retroStackedMergeTask(issue, Standing{phase: phase.Merging}, "legion/ACME-1/architect", tc.base)
+			for surface, text := range map[string]string{"notice": notice, "retro": retro} {
+				if !strings.Contains(text, tc.want) || strings.Contains(text, tc.not) {
+					t.Errorf("%s ending = %q, want %q without %q", surface, text, tc.want, tc.not)
+				}
+			}
+		})
+	}
+}
+
 // The notice of a merge into the head's own join names the other join a later merge of that head
 // stranded the change on, with and without production checks, and still tells the architect not to
 // end the issue. The fault it catches is a notice that says no check opens without saying where the

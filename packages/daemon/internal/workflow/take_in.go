@@ -84,7 +84,7 @@ func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn) (record
 		if err != nil {
 			return record.TakeIn{}, nil, err
 		}
-		if f.Architect != rootClaim || root.ManagingTree() != root.Key || !supervise.HoldsRole(architect.State, architect.SuspendedBy) {
+		if f.Architect != rootClaim || !root.IsManagingRoot() || !supervise.HoldsRole(architect.State, architect.SuspendedBy) {
 			return record.TakeIn{}, &intake.Refusal{Status: 403, Code: "TAKE_IN_NOT_PERMITTED", Message: "only the receiving root's architect can take over an issue that keeps its parent"}, nil
 		}
 	}

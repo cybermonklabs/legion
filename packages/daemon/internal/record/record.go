@@ -383,6 +383,11 @@ func (i Issue) ManagingTree() string {
 	return i.Tree
 }
 
+// IsManagingRoot identifies the root for management authority, even before the environment joins.
+func (i Issue) IsManagingRoot() bool {
+	return claim.IsTreeRoot(i.Key, i.ManagingTree())
+}
+
 // LifecycleTree identifies the root whose stop, linger and close govern this issue.
 // A takeover that keeps the parent leaves the issue in its environment tree's lifecycle.
 func (i Issue) LifecycleTree() string {

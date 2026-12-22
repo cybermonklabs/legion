@@ -579,26 +579,17 @@ func retroMergedTask(stood record.Issue, at Standing) string {
 		"and the issue waits in verifying until the terms of its close are met, its checks among them. The retro moves the issue nowhere and holds no close.")
 }
 
-// retroStackedMergeTask is the task of the retro beside the merge of stood's issue (retroTask)
-// where its pull request already merged, into base, another Legion issue's branch or a join branch
-// (record.MergedInMerging, record.PullRequest.MergedIntoIssueBase): no merger starts, the issue is
-// not closed and stays in merging until a person writes done, for a root (claim.IsTreeRoot), whose
-// close `close_root` refuses once its phase has started, as otherIssueBaseReason tells its
-// architect, or until a person or its architect writes done, for a child; and the retro moves it
-// nowhere. After a merge into a join branch the change is on no base, so the retro tells no one to
-// write done and says so instead (joinMergeWords). The issue never reaches a next change, so the
-// retro sends its findings to the tree's root architect on topic (findingsClause).
+// retroStackedMergeTask reports a merge into another issue's branch without closing the issue
+// or changing its phase. The close advice uses the same lifecycle rule as the merge notice.
+// A merge into a join branch puts the change on no base and must not prompt a close.
 func retroStackedMergeTask(stood record.Issue, at Standing, topic, base string) string {
-	if claim.JoinedBranch(base) != base {
+	ending := mergeEndingOf(base, claim.IsTreeRoot(stood.Key, stood.LifecycleTree()))
+	if ending == noEndJoin {
 		return retroTask(stood, at, findingsClause(topic), " This issue is not closed: its pull request merged into the join branch `"+base+"`. "+
-			joinMergeWords+" The retro moves the issue nowhere.")
+			ending.words()+" The retro moves the issue nowhere.")
 	}
-	closer := "a person or its architect writes done."
-	if claim.IsTreeRoot(stood.Key, stood.Tree) {
-		closer = "a person writes done: `close_root` refuses it once its phase has started."
-	}
-	return retroTask(stood, at, findingsClause(topic), " This issue is not closed: its pull request merged into another issue's branch, "+
-		"and it stays in merging until "+closer+" The retro moves the issue nowhere.")
+	return retroTask(stood, at, findingsClause(topic), " This issue is not closed: its pull request merged into another issue's branch. "+
+		"The issue stays in merging. "+ending.words()+" The retro moves the issue nowhere.")
 }
 
 // retroTask is the task of a retro of no phase, after the close of stood's issue or beside its
