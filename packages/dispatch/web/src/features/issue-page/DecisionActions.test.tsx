@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, settle } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName } from "../../__tests__/held-press";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
@@ -404,6 +405,49 @@ test("Keep keeps the focus while its Keep is out, held rather than disabled, and
     stopFocusFixup();
     unmount();
     keepDecision.mockRestore();
+  }
+});
+
+// Guard: Keep puts the focus on the decision's own row at its press (`keepFocusOnRow`), before its
+// write goes out, so how that write ends decides nothing: a Keep that lands with no answer to give
+// (`KEY_COMMITTED`) leaves the focus on the row through the read after it.
+test("guard: Keep pressed by keyboard puts the focus on the decision's row at its press, and a landing with no answer leaves it there", async () => {
+  const keepDecision = spyOn(api, "keepDecision").mockRejectedValue(
+    new ApiError(409, { code: "KEY_COMMITTED", error: "already made" })
+  );
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const text = spyDocumentText(DOCUMENT_TEXT);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["decisions", KEY], read);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <main>
+        <div data-node-row="" tabIndex={-1}>
+          <DecisionActions document={document_} isClosed={false} nodeReference={REFERENCE} />
+        </div>
+      </main>
+    </QueryClientProvider>
+  );
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    const user = userEvent.setup();
+    const row = view.container.querySelector<HTMLElement>("[data-node-row]");
+    if (row === null) throw new Error("the page drew no decision row");
+    const keep = await screen.findByRole("button", { name: CONTROL_LABELS.keep_decision });
+    act(() => keep.focus());
+    await user.keyboard("{Enter}");
+    expect(focusedName(row, "the decision's row")).toBe("the decision's row");
+    await waitFor(() => expect(keepDecision).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(decisions.mock.calls.length).toBeGreaterThan(0));
+    await afterFrameAndTasks();
+    expect(focusedName(row, "the decision's row")).toBe("the decision's row");
+  } finally {
+    stopFocusFixup();
+    view.unmount();
+    client.clear();
+    keepDecision.mockRestore();
+    decisions.mockRestore();
+    text.mockRestore();
   }
 });
 

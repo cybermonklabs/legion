@@ -1141,6 +1141,34 @@ for (const [what, answered, column] of [
   });
 }
 
+// Guard: the board's claim lives with its move and the read the move ends with, not with the
+// press (`moveFocus`), so a move the reader stopped, which may have been made, is still claimed
+// as its card goes back and as the read after it draws the card where the move put it: the focus
+// follows the card both times.
+test("guard: a keyboard move the reader stopped, drawn made by the read after it, keeps the focus on its card", async () => {
+  jest.useFakeTimers();
+  const down = new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed to fetch"));
+  const patchIssue = answerIssuePatches().mockRejectedValue(down);
+  const list = [...keyboardIssues];
+  const { cleanup, queryClient } = renderBoard({}, undefined, list);
+  try {
+    const user = userOnFakeClock();
+    await tick(100);
+    const board = screen.getByRole("region", { name: "Project board" });
+    act(() => within(board).getByRole("article", { name: "CORE-2 Bravo" }).focus());
+    await user.keyboard("{Shift>}L{/Shift}");
+    expect(boardFocus()).toBe("CORE-2 Bravo in in_progress");
+    list[1] = { ...keyboardIssues[1], status: "in_progress" } as IssueSummary;
+    await stopTheLateWrite(queryClient);
+    await tick(1_000);
+    expect(boardFocus()).toBe("CORE-2 Bravo in in_progress");
+  } finally {
+    realClock();
+    cleanup();
+    patchIssue.mockRestore();
+  }
+});
+
 // A choice of the rule's question writes the status, and the card's place goes as a PATCH of its
 // own. That PATCH refused leaves the status Dispatch wrote, so the read that follows draws the
 // card in its new column, and the focus is on the card there. The refusal and that read are held
@@ -1502,6 +1530,86 @@ test("clearing an own P2 on the board keeps P2 pending until the answer says it 
     patchIssue.mockRestore();
   }
 });
+
+/** CORE-1 at its own P0, with no issue above it to inherit from. */
+const ownP0 = issue({ key: "CORE-1", priority: 0, status: "todo" });
+
+/** A pick of CORE-1's priority from its card on the Board with lanes: the priority it picks from
+ *  and how its write ends, in words, then the row it picks and that ending. */
+const lanePicks = [
+  ["Unset of an own P2", "lands with Dispatch's answer", "Unset", "answer"],
+  [
+    "Unset of an own P2",
+    "lands with no answer, drawn by the read the landing starts",
+    "Unset",
+    "unanswered",
+  ],
+  ["Unset of an own P2", "may have been made, drawn by the read after it", "Unset", "stopped"],
+  [
+    "P3 of an own P0",
+    "may have been made, put back and then drawn by the read after it",
+    "P3",
+    "stopped",
+  ],
+] as const;
+
+// The card is drawn in the lane of the priority it works at, so what draws the pick moves it to
+// another lane and draws its trigger anew there: an Unset of an own P2 inheriting P0 at the
+// pick's landing, long after the press; a P3 of an own P0 at the press, back to P0 as the pick
+// the reader stopped is put back, and to P3 again once the read after it draws it made. The pick
+// is the reader's while its write is out and through the read that draws it, so the focus follows
+// the card's own trigger each time.
+test.each(lanePicks)(
+  "with lanes on, a pick of %s that %s hands the focus to the moved card's own Priority trigger in the lane it ends in",
+  async (_from, _ending, picked, ending) => {
+    jest.useFakeTimers();
+    const save = Promise.withResolvers<Issue>();
+    // A write the reader stops is tried until then: each attempt here fails on the network.
+    const down = new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"));
+    const patchIssue = answerIssuePatches().mockImplementation(() =>
+      ending === "stopped" ? Promise.reject(down) : save.promise
+    );
+    const unset = picked === "Unset";
+    const list = [unset ? ownP2Child : ownP0];
+    const { cleanup, queryClient } = renderBoard({}, undefined, list, "/projects/CORE", true);
+    try {
+      const user = userOnFakeClock();
+      await tick(100);
+      const before = screen.getByRole("region", { name: unset ? "P2 lane" : "P0 lane" });
+      const trigger = within(before).getByRole("button", {
+        name: pickNamed("Priority of CORE-1"),
+      });
+      act(() => trigger.focus());
+      await user.keyboard("{Enter}");
+      await user.keyboard(picked);
+      await user.keyboard("{Enter}");
+      expect(patchIssue).toHaveBeenCalledWith(
+        "CORE-1",
+        { priority: unset ? null : 3 },
+        keyedAttempt
+      );
+      list[0] = unset ? priorityChild : { ...ownP0, priority: 3, resolved_priority: 3 };
+      if (ending === "stopped") {
+        await stopTheLateWrite(queryClient);
+      } else {
+        await tick(2_000);
+        await act(async () => {
+          if (ending === "answer") save.resolve({ ...patched, ...inheritedP0 });
+          else save.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "made" }));
+        });
+        await tick(1_000);
+      }
+      const after = screen.getByRole("region", { name: unset ? "P0 lane" : "P3 lane" });
+      const moved = within(after).getByRole("button", { name: pickNamed("Priority of CORE-1") });
+      expect(trigger).not.toBeInTheDocument();
+      expect(document.activeElement === moved, `Focus was ${boardFocus()}`).toBe(true);
+    } finally {
+      realClock();
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  }
+);
 
 test("a resolved-priority event moves the board card to P1 with its source and sends no write", async () => {
   const patchIssue = answerIssuePatches();

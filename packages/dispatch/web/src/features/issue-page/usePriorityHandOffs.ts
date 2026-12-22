@@ -5,6 +5,7 @@ import type { Issue, IssueDetails, UpdateIssueInput } from "../../api/types";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { priorityTriggerName } from "../priorities/IssuePriorityLine";
 import type { KeyedPress } from "../writes/useKeyedWrite";
+import { endingLeftOpen } from "../writes/write-store";
 import { firstUsable } from "./usable-control";
 
 /** The priority line's write as the mutation cache holds it (`IssuePriorityLine`): the press its
@@ -41,16 +42,18 @@ function sameMembers<T>(a: readonly T[], b: readonly T[], same: (x: T, y: T) => 
  * it states: a write to another issue, made on that issue's page, can send the same set and be
  * answered the same revision, a change made elsewhere after it landed draws a newer revision, and
  * a priority an issue above it gains or loses moves the line with neither the issue's own set nor
- * its revision changed. A write still out, or one Dispatch gave no answer for (`null`: a write it
- * made and kept no answer for), cannot be told by issue, since its press carries no more than the
- * set and the revision, so it is matched on the set alone. The line's own `aria-disabled` cannot
- * tell, since the write and the read it sets off as it settles can end while the line is still
- * drawn in its old place, the issue Details draws being drawn after them. A write Dispatch refused
- * (409 ADVANCES_REVISION) or that failed moves nothing once it has ended: the read it sets off as
- * it settles draws the set another session saved, and an event read that lands while the write is
- * out and draws another set moves nothing either. While the write is out, which includes the
- * reread after a refusal, a read that draws the very set it sent is handed on, since the line
- * cannot tell that set from its own write's.
+ * its revision changed. A write still out, one Dispatch gave no answer for (`null`: a write it
+ * made and kept no answer for), or one that ended leaving open whether it was made
+ * (`endingLeftOpen`: stopped, or refused after an attempt that may have landed unseen) cannot be
+ * told by issue, since its press carries no more than the set and the revision, so it is matched
+ * on the set alone. The line's own `aria-disabled` cannot tell, since the write and the read it
+ * sets off as it settles can end while the line is still drawn in its old place, the issue Details
+ * draws being drawn after them. A write Dispatch refused with its verdict (409
+ * ADVANCES_REVISION) moves nothing once it has ended: the read it sets off as it settles draws the
+ * set another session saved, and an event read that lands while the write is out and draws
+ * another set moves nothing either. While the write is out, which includes the reread after a
+ * refusal, a read that draws the very set it sent is handed on, since the line cannot tell that
+ * set from its own write's.
  *
  * Out of the place beside Add the focus goes to the Advances row's picker trigger, "Edit
  * priorities": the trigger beside Add is where the focus is once an add lands, as the picker gives
@@ -99,6 +102,7 @@ export function usePriorityHandOffs(
     const sameSet = sent !== undefined && sameMembers(sent, own, (x, y) => x === y);
     if (newest === undefined || !sameSet) return false;
     if (newest.state.status === "pending") return true;
+    if (newest.state.status === "error") return endingLeftOpen({ refusal: newest.state.error });
     // Dispatch answers the PATCH with the issue it wrote, named by its key, whose revision is that
     // of the set saved and whose priorities are every one it advanced then, inherited ones
     // included.

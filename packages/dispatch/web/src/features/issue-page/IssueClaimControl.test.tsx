@@ -5,7 +5,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { realClock } from "../../__tests__/fake-clock";
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { statesOf } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -13,12 +13,14 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type { ClaimHolderLiveness, Issue, IssueClaim, IssueDetails } from "../../api/types";
+import { ACTION_BOUND_MS } from "../../components/focus-place";
 import { pageFailedText, pageHeaderControl } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
 import { runningAgent } from "../credentials/agent-fixture";
 import { stateForIssue } from "../issue/pins";
 import { MarginProvider } from "../margin/margin-context";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { IssueClaimControl, RELEASE_FAILED } from "./IssueClaimControl";
 import {
@@ -296,6 +298,101 @@ test("a release the reader stopped says in Details that it may have been made, n
     expect(await screen.findByText(CONTROL_LABELS.none)).toBeDefined();
   } finally {
     realClock();
+    view.unmount();
+    view.client.clear();
+    release.mockRestore();
+    agents.mockRestore();
+    subscribers.mockRestore();
+  }
+});
+
+// A release the reader stopped may have been made, so the press that sent it still answers the
+// claim's going up to the bound after its end: the read that finds the claim gone 2 s later takes
+// the claim's box away with the focus on Release, and the focus goes to the row's None, not to the
+// page's body.
+test("a release the reader stopped, read made after it, hands Release's focus to the row's None", async () => {
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
+  );
+  const release = spyOn(api, "releaseIssueClaim").mockRejectedValue(
+    new NetworkError("/api/v1/issues/CORE-1/claim", new TypeError("Failed to fetch"))
+  );
+  const view = claimRow({ ...base, claim });
+  const stopBlurring = emulateChromiumFocusFixup();
+  try {
+    const control = await screen.findByRole("button", { name: "Release the claim on CORE-1" });
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    act(() => control.focus());
+    await user.keyboard("{Enter}");
+    await tick(SEND_DEADLINE_MS + 1_000);
+    const [late] = writesOf(view.client).rows();
+    expect(late?.status).toBe("late");
+    act(() => {
+      writesOf(view.client).stop(late?.id ?? 0);
+    });
+    await tick(2_000);
+    expect(screen.getByRole("alert")).toBeDefined();
+    expect(document.activeElement).toBe(control);
+
+    view.drawClaim(null);
+    const none = screen.getByText(CONTROL_LABELS.none);
+    await tick(100);
+    expect(document.activeElement === none, `Focus was ${document.activeElement?.tagName}`).toBe(
+      true
+    );
+  } finally {
+    realClock();
+    stopBlurring();
+    view.unmount();
+    view.client.clear();
+    release.mockRestore();
+    agents.mockRestore();
+    subscribers.mockRestore();
+  }
+});
+
+// The press that sent a release the reader stopped answers the claim's going only up to the bound
+// after the stop (`openEndingBound`): a read that finds the claim gone later than that is no
+// answer of the reader's press, so the claim's box goes with the focus on Release and the focus
+// stays on the page's body, as it does for any change the reader did not make.
+test("guard: a release the reader stopped, read made past the bound after it, leaves Release's focus on the page's body", async () => {
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
+  );
+  const release = spyOn(api, "releaseIssueClaim").mockRejectedValue(
+    new NetworkError("/api/v1/issues/CORE-1/claim", new TypeError("Failed to fetch"))
+  );
+  const view = claimRow({ ...base, claim });
+  const stopBlurring = emulateChromiumFocusFixup();
+  try {
+    const control = await screen.findByRole("button", { name: "Release the claim on CORE-1" });
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    act(() => control.focus());
+    await user.keyboard("{Enter}");
+    await tick(SEND_DEADLINE_MS + 1_000);
+    const [late] = writesOf(view.client).rows();
+    expect(late?.status).toBe("late");
+    act(() => {
+      writesOf(view.client).stop(late?.id ?? 0);
+    });
+    await tick(ACTION_BOUND_MS + 1_000);
+    expect(screen.getByRole("alert")).toBeDefined();
+    expect(document.activeElement).toBe(control);
+
+    view.drawClaim(null);
+    expect(screen.getByText(CONTROL_LABELS.none)).toBeDefined();
+    await tick(100);
+    expect(
+      document.activeElement === document.body,
+      `Focus was ${document.activeElement?.tagName}`
+    ).toBe(true);
+  } finally {
+    realClock();
+    stopBlurring();
     view.unmount();
     view.client.clear();
     release.mockRestore();

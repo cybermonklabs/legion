@@ -17,9 +17,16 @@ import { optionNames, pick, pickNamed } from "../../__tests__/list-picks";
 import { statesOf } from "../../__tests__/registry-states";
 import { endWindowScroll, installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
+import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, issuePatchRequest, REQUEST_DEADLINE_MS } from "../../api/client";
+import {
+  ApiError,
+  api,
+  issuePatchRequest,
+  NetworkError,
+  REQUEST_DEADLINE_MS,
+} from "../../api/client";
 import { boardMoveMutationKey, projectIssuesQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, CreateIssueInput, Issue, IssueDetails, IssueSummary } from "../../api/types";
@@ -37,7 +44,12 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readSelectedIssues } from "../search/bar-scope";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
-import { SendExpiredError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import {
+  SEND_DEADLINE_MS,
+  SendExpiredError,
+  SendStoppedError,
+  stoppedWriteNote,
+} from "../writes/keyed-write";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { IssuesTable } from "./IssuesTable";
 import { issuePageOf } from "./issue-page-fixture";
@@ -2631,6 +2643,53 @@ test("Rename epic hands the focus on once its write lands", async () => {
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Epic actions ▾" }));
 });
 
+// The rename is begun in its dialog, and the dialog's close moves that press to Epic actions
+// (`useDialog`). The write follows the press there: out past the press's bound, it keeps the press
+// live, so its late landing, whose redraw takes that Epic actions away with its heading's old
+// title, hands the focus to the heading's new Epic actions.
+test("Rename epic submitted in its dialog hands the focus on when its write lands past the press's bound", async () => {
+  jest.useFakeTimers();
+  try {
+    const saved = Promise.withResolvers<Issue>();
+    const patch = answerIssuePatches().mockImplementation(() => saved.promise);
+    const stopFixup = emulateChromiumFocusFixup();
+    restores.push(() => patch.mockRestore(), stopFixup);
+    const rows = [
+      issue("CORE-1", { labels: ["epic"], title: "Platform" }),
+      issue("CORE-2", { parent: "CORE-1" }),
+    ];
+    table(rows, "?group=epic", { inMain: true });
+    const user = userOnFakeClock();
+    await tick(100);
+    const actions = screen.getByRole("button", { name: "Epic actions ▾" });
+    act(() => actions.focus());
+    await user.keyboard("{Enter}");
+    act(() => screen.getByRole("button", { name: "Rename" }).focus());
+    await user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "Rename the epic" });
+    const name = within(dialog).getByRole("textbox", { name: "Name" });
+    act(() => name.focus());
+    await user.clear(name);
+    await user.type(name, "Payments");
+    await user.keyboard("{Enter}");
+    expect(patch).toHaveBeenCalledWith("CORE-1", { title: "Payments" }, expect.anything());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(actions);
+    await tick(SEND_DEADLINE_MS + REQUEST_DEADLINE_MS + 10_000, 5_000);
+    rows[0] = issue("CORE-1", { labels: ["epic"], title: "Payments" });
+    await act(async () => saved.resolve({ ...savedIssue("CORE-1"), ...rows[0] }));
+    await tick(2_000);
+    expect(screen.getByRole("link", { name: "CORE-1 · Payments" })).toBeInTheDocument();
+    expect(actions).not.toBeInTheDocument();
+    expect(
+      document.activeElement === screen.getByRole("button", { name: "Epic actions ▾" }),
+      `Focus was ${focusedName()}`
+    ).toBe(true);
+  } finally {
+    realClock();
+  }
+});
+
 test("leaving the table clears what the bar says it will act on", async () => {
   const user = userEvent.setup();
   const { view } = table([issue("CORE-1")]);
@@ -4034,6 +4093,118 @@ test("a row's Start next stays held until the list read again takes it away, and
   await afterFrameAndTasks();
   expect(moved().contains(document.activeElement)).toBe(true);
   expect(screen.getByTestId("issues-table-scroll")).not.toHaveFocus();
+});
+
+// A row's Start next whose first attempt got no answer, and whose attempt after it Dispatch
+// refused, ended without Dispatch's verdict (`refusedByDispatch` is false): the first may have
+// landed unseen. The List's hold through the list read again has its own bound, the request
+// deadline (`useReadBound`), and the read lands past it, so Start next is let go then. The read
+// still lands inside the press's bound from the write's end, so its taking Start next away, as it
+// draws CORE-2 started next, is the reader's doing: the focus goes on in the row rather than to
+// the page's body.
+test("a row's Start next refused after an unanswered attempt, whose list read again lands past the request deadline, is let go at that deadline, and its row keeps the focus when the read takes Start next away", async () => {
+  const send = spyOn(api, "send")
+    .mockRejectedValueOnce(new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed")))
+    .mockRejectedValueOnce(new ApiError(403, { error: "Rank refused", code: "FORBIDDEN" }));
+  restores.push(() => send.mockRestore());
+  const { listing } = table(
+    [
+      issue("CORE-1", { labels: ["legion"], rank: "B" }),
+      issue("CORE-2", { labels: ["legion"], rank: "C" }),
+    ],
+    "",
+    { inMain: true }
+  );
+  const row = await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
+  const startNext = within(row).getByRole("button", { name: "Start next" });
+  // The read after the write, held until the test answers it with CORE-2 at the queue's head.
+  const reread = Promise.withResolvers<IssueSummary[]>();
+  const reads = listing.mock.calls.length;
+  listing.mockImplementation(() => reread.promise);
+  jest.useFakeTimers();
+  try {
+    const user = userOnFakeClock();
+    act(() => startNext.focus());
+    await user.keyboard("{Enter}");
+    // The retry after the unanswered attempt waits the first backoff (`FIRST_BACKOFF_MS`), a
+    // second; the refusal ends the write then.
+    await tick(1_000);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(listing.mock.calls.length).toBeGreaterThan(reads);
+    expect(startNext).toHaveFocus();
+
+    await tick(REQUEST_DEADLINE_MS);
+    expect(startNext, "Start next is still held past the request deadline").not.toHaveAttribute(
+      "aria-disabled"
+    );
+    expect(startNext).toHaveFocus();
+
+    // Ten seconds on: past the request deadline, inside the press's bound from the write's end.
+    await tick(10_000);
+    await act(async () =>
+      reread.resolve([
+        issue("CORE-1", { labels: ["legion"], rank: "B" }),
+        issue("CORE-2", { labels: ["legion"], rank: "A" }),
+      ])
+    );
+    await tick(100);
+    const moved = screen.getByRole("row", { name: "CORE-2 Work CORE-2" });
+    expect(within(moved).queryByRole("button", { name: "Start next" })).toBeNull();
+    expect(
+      document.activeElement ===
+        within(moved).getByRole("button", { name: pickNamed("Priority of CORE-2") }),
+      `Focus was ${focusedName()}`
+    ).toBe(true);
+  } finally {
+    realClock();
+  }
+});
+
+// The counterpart of a refusal that is Dispatch's verdict (below): a row's Start next refused after
+// an attempt that got no answer may have changed the list, so the action holds its controls
+// through the list read again (`perform`'s `mayHaveChanged`) - Start next stays held while that
+// read is out - and lets them go once it answers, here with the queue unchanged.
+test("a row's Start next refused after an unanswered attempt stays held while the list read again is out, and is free once it answers", async () => {
+  const user = userEvent.setup();
+  const send = spyOn(api, "send")
+    .mockRejectedValueOnce(new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed")))
+    .mockRejectedValueOnce(new ApiError(403, { error: "Rank refused", code: "FORBIDDEN" }));
+  restores.push(() => send.mockRestore());
+  const { listing } = table([
+    issue("CORE-1", { labels: ["legion"], rank: "B" }),
+    issue("CORE-2", { labels: ["legion"], rank: "C" }),
+  ]);
+  const row = await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
+  const startNext = within(row).getByRole("button", { name: "Start next" });
+  // The read after the refusal, held until the test answers it with the queue unchanged.
+  const reread = Promise.withResolvers<IssueSummary[]>();
+  const reads = listing.mock.calls.length;
+  listing.mockImplementation(() => reread.promise);
+  act(() => startNext.focus());
+  await user.keyboard("{Enter}");
+  expect((await screen.findByRole("alert", {}, { timeout: 5_000 })).textContent).toContain(
+    "Rank refused"
+  );
+  await waitFor(() => expect(listing.mock.calls.length).toBeGreaterThan(reads));
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(startNext, "Start next was let go while the list read again is out").toHaveAttribute(
+    "aria-disabled",
+    "true"
+  );
+
+  await act(async () =>
+    reread.resolve([
+      issue("CORE-1", { labels: ["legion"], rank: "B" }),
+      issue("CORE-2", { labels: ["legion"], rank: "C" }),
+    ])
+  );
+  await waitFor(() =>
+    expect(
+      within(screen.getByRole("row", { name: "CORE-2 Work CORE-2" })).getByRole("button", {
+        name: "Start next",
+      })
+    ).not.toHaveAttribute("aria-disabled")
+  );
 });
 
 // A row's Start next whose write Dispatch refuses changed nothing, so the list read again after it
@@ -5743,6 +5914,95 @@ test("the List sorts an inherited P0 with its own P0s, above P2", async () => {
   await screen.findByRole("row", { name: "ACME-2 Work ACME-2" });
   expect(listedKeys(), "List sorted by Priority").toEqual(["ACME-1", "ACME-2", "ACME-3"]);
 });
+
+/** A pick from CORE-1's own Priority in the List sorted by priority that sorts CORE-1 last, past
+ *  the forty rows at P2: Unset, which sorts as no priority, or P3, and how its write ends, by what
+ *  draws CORE-1 there. */
+const sortedPicks = (["Unset", "P3"] as const).flatMap((picked) =>
+  (
+    [
+      ["lands with Dispatch's answer", "answer"],
+      ["lands with no answer, drawn by the read the landing starts", "unanswered"],
+      ["may have been made, drawn by the read after it", "stopped"],
+    ] as const
+  ).map(([words, ending]) => [picked, words, ending] as const)
+);
+
+// Sorted by priority, CORE-1 at its own P1 heads the List, and the pick sorts it past the forty
+// rows at P2, out of the window the table draws: P3 as the pick is shown, Unset as what draws it
+// lands. The focus follows the row: the table scrolls to it and its own Priority trigger takes the
+// focus, not the trigger now at its old place and not the body. The box holds `scrollTo` as a
+// browser's smooth scroll does, so the row is drawn once the case scrolls the box where the table
+// asked.
+test.each(sortedPicks)(
+  "in the List sorted by priority, a pick of %s on the first row that %s hands the focus to that row's own Priority trigger past the drawn window",
+  async (picked, _ending, ending) => {
+    sizeVirtualRows();
+    jest.useFakeTimers();
+    try {
+      const save = Promise.withResolvers<Issue>();
+      // A write the reader stops is tried until then: each attempt here fails.
+      const down = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
+      const patchIssue = answerIssuePatches().mockImplementation(() =>
+        ending === "stopped" ? Promise.reject(down) : save.promise
+      );
+      restores.push(() => patchIssue.mockRestore());
+      const rows = [
+        issue("CORE-1", { priority: 1 }),
+        ...Array.from({ length: 40 }, (_, index) => issue(`CORE-${index + 2}`, { priority: 2 })),
+      ];
+      const { client } = table(rows, "?sort=priority,key", { inMain: true });
+      const user = userOnFakeClock();
+      await tick(100);
+      const box = tableBox();
+      if (box === null) throw new Error("The List drew no box for its rows");
+      // happy-dom lays nothing out: the box scrolls as far as its 41 rows of 64 px reach.
+      Object.defineProperty(box, "scrollHeight", { configurable: true, value: rows.length * 64 });
+      const scrolledTo: number[] = [];
+      const scrollToSpy = spyOn(box, "scrollTo").mockImplementation(
+        (options?: ScrollToOptions | number, y?: number) => {
+          const top = typeof options === "number" ? y : options?.top;
+          if (top !== undefined) scrolledTo.push(top);
+        }
+      );
+      restores.push(() => scrollToSpy.mockRestore());
+      expect(listedKeys()[0]).toBe("CORE-1");
+      const priority = (key: string) =>
+        within(screen.getByRole("row", { name: `${key} Work ${key}` })).getByRole("button", {
+          name: pickNamed(`Priority of ${key}`),
+        });
+      act(() => priority("CORE-1").focus());
+      await user.keyboard("{Enter}");
+      await user.keyboard(picked);
+      await user.keyboard("{Enter}");
+      const level = picked === "Unset" ? null : 3;
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: level }, expect.anything());
+      rows[0] = issue("CORE-1", level === null ? {} : { priority: level });
+      if (ending === "stopped") {
+        await stopTheLateWrite(client);
+      } else {
+        await tick(2_000);
+        await act(async () => {
+          if (ending === "answer") {
+            save.resolve({ ...savedIssue("CORE-1"), priority: level, resolved_priority: level });
+          } else save.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "made" }));
+        });
+        await tick(1_000);
+      }
+      expect(screen.queryByRole("row", { name: "CORE-1 Work CORE-1" })).toBeNull();
+      // The box's end, where CORE-1 now stands last: the table asks the box to scroll there.
+      const end = rows.length * 64 - 600;
+      scrollListBoxTo(box, end);
+      await tick(100);
+      expect(document.activeElement === priority("CORE-1"), `Focus was ${focusedName()}`).toBe(
+        true
+      );
+      expect(scrolledTo.at(-1)).toBe(end);
+    } finally {
+      realClock();
+    }
+  }
+);
 
 test("a scoped table lists the issues the server answers for the priority, over every project, its first page while its whole read is out", async () => {
   const { listing, pages } = table(
@@ -7679,23 +7939,22 @@ async function startNextOfOneSlowWrite(
   }
 }
 
-// One write longer than the bound still ends its press at the bound, counted from that write: the
-// bar's Start next over one issue whose write takes 70 s holds its press through the write, and
-// at 60 s the press counts that hold no longer and ends a frame and a task later. So the bar's
-// going once the write lands is no doing of the press's, and nothing lands the focus: it stays on
-// the body, where the bar's Start next dropped it as it went with the bar.
-test("the bar's Start next whose one write takes 70 s ends its press 60 s after that write began", async () => {
+// The press follows its write: the bar's Start next over one issue whose write takes 70 s keeps
+// its press live while that write is out, past the bound that would count from the press or the
+// write's start, so the bar's going once the write lands is the press's doing, and the bar's
+// hand-off lands the focus on the mark of the row marked last.
+test("the bar's Start next whose one write takes 70 s keeps its press until that write lands, and its landing hands the focus on", async () => {
   expect(await startNextOfOneSlowWrite()).toEqual({
-    after: false,
+    after: true,
     before: true,
-    landed: "the body",
+    landed: "Select CORE-5",
   });
 });
 
-// Only a write the action itself begins counts the press's bound again. Another write of the
-// page's, sent through the same writes 50 s after the press while the action's one write is still
-// out, is none of the action's: the press still ends 60 s after the action's write began.
-test("another write of the page's while the bar's Start next is out does not count the press's bound again", async () => {
+// Another write of the page's, sent through the same writes 50 s after the press while the
+// action's one write is still out, is none of the action's and moves nothing of its press's life:
+// the press is still the reader's when the action's write lands, so the landing hands the focus on.
+test("another write of the page's while the bar's Start next is out does not move its press's life, so its landing still hands the focus on", async () => {
   const otherWrite = (client: QueryClient) =>
     void writesOf(client)
       .run({
@@ -7709,9 +7968,9 @@ test("another write of the page's while the bar's Start next is out does not cou
       })
       .catch(() => undefined);
   expect(await startNextOfOneSlowWrite(otherWrite)).toEqual({
-    after: false,
+    after: true,
     before: true,
-    landed: "the body",
+    landed: "Select CORE-5",
   });
 });
 
@@ -7756,6 +8015,75 @@ test("a row's mark clicked as another row's Start next is answered is not kept l
     expect({ after, clicked }).toEqual({
       after: { armed: false, markLossIsTheReaders: false },
       clicked: true,
+    });
+  } finally {
+    realClock();
+  }
+});
+
+// Each write of a List action is made under the press the action began under (`perform`), not the
+// press armed as that write goes out. The reader presses the bar's Start next over two issues and
+// clicks CORE-1's mark, outside the bar, as its first step is answered, in the same task: the
+// click is the reader's next act, which ends the Start next's press, and the second step goes out
+// under that ended press, so it keeps nothing live. The mark's press ends a frame and a task after
+// its click, as a press alone does. So a live update that then takes CORE-1 away with the focus
+// on its mark, while the second step is still out, is no doing of the reader's, and the focus
+// stays on the page's body. A write made under the press armed as it went out, the mark's, would
+// keep the mark's press live while that write is out, and the List would pull the focus from the
+// lost mark to a control of its own.
+test("guard: a row's mark clicked as the bar's Start next's first step is answered is not kept live by its second step's write, so a live update that takes that row away leaves the focus on the body", async () => {
+  const answers: ((saved: Issue) => void)[] = [];
+  const send = spyOn(api, "send").mockImplementation(() => {
+    const answer = Promise.withResolvers<Issue>();
+    answers.push(answer.resolve);
+    return answer.promise as never;
+  });
+  restores.push(() => send.mockRestore());
+  const rows = ["CORE-1", "CORE-2", "CORE-3", "CORE-4"].map((key, index) =>
+    issue(key, { labels: ["legion"], rank: String(index).padStart(3, "0") })
+  );
+  const { client, listing } = table(rows, "", { inMain: true });
+  await screen.findByRole("row", { name: "CORE-4 Work CORE-4" });
+  const marking = userEvent.setup();
+  for (const key of ["CORE-3", "CORE-4"])
+    await marking.click(screen.getByRole("checkbox", { name: `Select ${key}` }));
+  const mark = screen.getByRole("checkbox", { name: "Select CORE-1" });
+  act(() =>
+    within(screen.getByRole("toolbar", { name: "Selected issues" }))
+      .getByRole("button", { name: /^Start next$/ })
+      .focus()
+  );
+  jest.useFakeTimers();
+  try {
+    await userOnFakeClock().keyboard("{Enter}");
+    await tick(0);
+    expect(send).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      mark.focus();
+      mark.click();
+      answers[0]?.(savedIssue("CORE-4"));
+    });
+    const clicked = causedByReader(mark);
+    const sent = send.mock.calls.length;
+    await tick(0);
+    await tick(0);
+    const after = { armed: pressArmed(), markLossIsTheReaders: causedByReader(mark) };
+    listing.mockImplementation(async () => rows.filter((row) => row.key !== "CORE-1"));
+    await act(async () => void client.invalidateQueries({ queryKey: ["issues"] }));
+    await tick(0);
+    await tick(0);
+    expect({
+      after,
+      clicked,
+      focus: focusedName(),
+      markDrawn: mark.isConnected,
+      sent,
+    }).toEqual({
+      after: { armed: false, markLossIsTheReaders: false },
+      clicked: true,
+      focus: "the body",
+      markDrawn: false,
+      sent: 2,
     });
   } finally {
     realClock();

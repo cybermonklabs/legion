@@ -1,6 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import type { FilterFn, RowSelectionState } from "@tanstack/react-table";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type FocusEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { userStateQuery } from "../../api/queries";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import {
@@ -12,7 +21,15 @@ import {
   useDataTable,
 } from "../../components/DataTable";
 import type { FilterChip } from "../../components/filter-chips";
-import { ARM_ON_PRESS, armHandOff, useFocusPlace } from "../../components/focus-place";
+import {
+  ARM_ON_PRESS,
+  armHandOff,
+  causedByReader,
+  focusedOutOfSight,
+  pressOfWrite,
+  useFocusPlace,
+  type WritePress,
+} from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import type { PagerOptions } from "../../components/Pager";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
@@ -31,8 +48,10 @@ import {
   focusVisibleRing,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { PRIORITY_TRIGGER_SELECTOR } from "../issue/PriorityControl";
 import { setSelectedIssues } from "../search/bar-scope";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
+import { pressStillReaders } from "../writes/write-store";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { EpicNameDialog } from "./EpicNameDialog";
 import { useIssueFilters } from "./issue-filters";
@@ -477,6 +496,43 @@ export function IssuesTable({
     },
     () => null
   );
+  // A pick in a row's Priority that sorts the row out of the window the table draws takes the
+  // row's trigger off the page with it, and the table's own hand-off then walks the focus back
+  // from the row's old place (`DataTable`). The focus follows the row instead, as it does a row
+  // that moves inside the window: the table draws the row where it sorts now and its own trigger
+  // takes the focus (`focusRow`). Only a loss the reader's live press caused counts
+  // (`causedByReader`), or a later draw of the same pick while its press is still the reader's
+  // (`pressStillReaders`) - a level pick the reader stopped, put back and then read made, takes
+  // the trigger the focus followed it to away again, and that trigger is no place of the press's -
+  // and none of a trigger they had scrolled out of their sight or moved the focus off. The trigger
+  // is kept once it has left the page until this commit reads it, past the focus the table's
+  // hand-off gave another control before.
+  const focusedPriority = useRef<{ element: Element; key: string } | null>(null);
+  /** The press whose pick the focus last followed, with that row's key (`focusRow` below). */
+  const priorityPick = useRef<{ key: string; press: WritePress } | null>(null);
+  const notePriorityFocus = (event: FocusEvent) => {
+    if (focusedPriority.current?.element.isConnected === false) return;
+    const { target } = event;
+    const key = target.matches(PRIORITY_TRIGGER_SELECTOR)
+      ? target.closest(`[${ISSUE_ROW_ATTRIBUTE}]`)?.getAttribute(ISSUE_ROW_ATTRIBUTE)
+      : undefined;
+    focusedPriority.current = key == null ? null : { element: target, key };
+  };
+  const notePriorityLeft = (event: FocusEvent) => {
+    if (event.relatedTarget !== null && event.target === focusedPriority.current?.element) {
+      focusedPriority.current = null;
+    }
+  };
+  useLayoutEffect(() => {
+    const lost = focusedPriority.current;
+    if (lost === null || lost.element.isConnected) return;
+    focusedPriority.current = null;
+    const pick = priorityPick.current;
+    const samePick = pick?.key === lost.key && pressStillReaders(pick.press);
+    if ((!causedByReader(lost.element) && !samePick) || focusedOutOfSight()) return;
+    if (!samePick) priorityPick.current = { key: lost.key, press: pressOfWrite() };
+    model.focusRow(lost.key, PRIORITY_TRIGGER_SELECTOR);
+  });
 
   // The keys the table lists under the filters and the search it is showing, in row order. A key
   // it no longer lists drops out of the selection - another filter, another project - so a row
@@ -651,7 +707,9 @@ export function IssuesTable({
       className="space-y-3 sm:pb-[max(6rem,var(--selection-bar-top,0px))]"
       {...TABLE_FRAME_MARK}
       {...ARM_ON_PRESS}
+      onBlurCapture={notePriorityLeft}
       onFocus={noteFocus}
+      onFocusCapture={notePriorityFocus}
       ref={sectionRef}
     >
       <div className="space-y-3" ref={attachAbove}>

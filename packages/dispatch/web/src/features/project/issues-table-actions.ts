@@ -29,7 +29,12 @@ import {
   isParentStatusConflict,
   optionInput,
 } from "../issue/parent-status/useParentStatusMove";
-import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import {
+  refusedByDispatch,
+  retriesUnderItsKey,
+  SendStoppedError,
+  stoppedWriteNote,
+} from "../writes/keyed-write";
 import { plainWrite, useWrites } from "../writes/write-store";
 import { IN_WORK_STATUSES, statusText } from "./board-model";
 import type { TableAction } from "./issues-table-action-storage";
@@ -223,8 +228,11 @@ export function useIssueTableActions({
   // with nothing more written, rather than wait on a dialog nobody can see.
   useEffect(() => () => answering.current?.(false), []);
   // The press the action in hand began under (`perform`), else null: each write the action
-  // begins counts that press's bound from there (`actionWriteBegins`), so the press stays live
-  // while its action writes, however many writes it makes.
+  // begins counts that press's bound from there (`actionWriteBegins`), and is made under it, so
+  // the press stays live while its action writes, however many writes it makes, and through what
+  // each write's end leaves open. `request` names it (`WriteSpec.press`), since a write it sends
+  // can go out after the reader has pressed again; New epic's create goes out in the task in which
+  // `perform` read the press, under the press armed then.
   const actionPress = useRef<WritePress>(null);
   // The project a write of this table may name, which a scoped table has none of: the epic
   // actions are withheld rather than sent against a listing that belongs to no project.
@@ -250,6 +258,7 @@ export function useIssueTableActions({
       key,
       label,
       presentation: "indicator",
+      press: actionPress.current,
       request: value,
       target: `issue:${issue}`,
     });
@@ -370,15 +379,16 @@ export function useIssueTableActions({
     setMoved(new Set());
     setTaking(new Set(sends));
     // Whether the action may have changed what the list draws: it answered what it changed, or a
-    // write landed while it ran, or ended without Dispatch's verdict (the reader stopped it) and
-    // so may have landed. A write Dispatch refused (`ApiError`) changed nothing.
+    // write landed while it ran, or ended without Dispatch's verdict - the reader stopped it, or
+    // Dispatch refused it after an attempt that may have landed unseen - and so may have landed.
+    // A write Dispatch refused with its verdict (`refusedByDispatch`) changed nothing.
     let mayHaveChanged = false;
     // Whether the action answered what it changed. Only such an action clears the selection.
     let answered = false;
     const unwatch = writes.onOutcome((outcome) => {
       if (
         outcome.kind === "landed" ||
-        (outcome.kind === "refused" && !(outcome.refusal instanceof ApiError))
+        (outcome.kind === "refused" && !refusedByDispatch(outcome.refusal))
       )
         mayHaveChanged = true;
     });

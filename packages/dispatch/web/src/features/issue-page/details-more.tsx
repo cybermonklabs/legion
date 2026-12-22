@@ -14,6 +14,7 @@ import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router
 
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageRowBorder } from "../../theme/classes";
@@ -26,6 +27,7 @@ import { useKeymap } from "../shell/keymap";
 import { focusIsLoose, isPageMainFocus } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../shell/ViewportAnchor";
+import { pressStillReaders } from "../writes/write-store";
 import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
 import { useListPages } from "./details-leaves";
@@ -157,13 +159,17 @@ const PeopleRows = memo(function PeopleRows({
   // Safari's pointer press in the row puts it (`focusIsLoose`). The Confirm dialog is drawn inside
   // the row, so its round trip keeps the watch, and its give-back names the Unsubscribe again.
   // Then each agent's Unsubscribe as the last drawing left it, with the session it is of; and the
-  // session whose Unsubscribe the reader pressed and confirmed, until that Unsubscribe leaves the
-  // page or its write fails, which took nothing away.
+  // session whose Unsubscribe the reader pressed and confirmed, with the press its write was made
+  // under, until that Unsubscribe leaves the page or its write fails while that press is no longer
+  // the reader's (`pressStillReaders`): one Dispatch refused with its verdict took nothing away,
+  // and one that may have been made is still theirs through the read that would draw it.
   const focusInRow = useLeavingWatch<Element>();
   const unsubscribes = useRef<
     readonly { readonly control: HTMLButtonElement; readonly session: string | undefined }[]
   >([]);
-  const unsubscribing = useRef<string | null>(null);
+  const unsubscribing = useRef<{ readonly press: WritePress; readonly session: string } | null>(
+    null
+  );
   useLayoutEffect(() => {
     const before = unsubscribes.current;
     const now = drawnUnsubscribes();
@@ -173,11 +179,11 @@ const PeopleRows = memo(function PeopleRows({
     }));
     const pressed = unsubscribing.current;
     if (pressed === null) return;
-    if (subscribers.unsubscribe.isError) {
+    if (subscribers.unsubscribe.isError && !pressStillReaders(pressed.press)) {
       unsubscribing.current = null;
       return;
     }
-    const at = before.findIndex(({ session }) => session === pressed);
+    const at = before.findIndex(({ session }) => session === pressed.session);
     const gone = before[at]?.control;
     if (gone === undefined || gone.isConnected) return;
     // A press belongs to the Unsubscribe it was made on: once that leaves, with the focus or not,
@@ -219,7 +225,7 @@ const PeopleRows = memo(function PeopleRows({
           <>
             <SubscribedAgents
               onUnsubscribe={(sessionId) => {
-                unsubscribing.current = sessionId;
+                unsubscribing.current = { press: pressOfWrite(), session: sessionId };
                 subscribers.unsubscribe.mutate(sessionId);
               }}
               ownerLabel={issue.key}

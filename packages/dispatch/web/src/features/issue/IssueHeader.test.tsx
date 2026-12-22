@@ -1,4 +1,4 @@
-import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import {
   hashKey,
   QueryClient,
@@ -14,7 +14,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
-import { settle } from "../../__tests__/fake-clock";
+import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName, pressHeld } from "../../__tests__/held-press";
 import { pressAsInputMethod, pressInputMethodKey } from "../../__tests__/input-method-keys";
@@ -22,8 +22,10 @@ import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-detai
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
-import { answerIssuePatches } from "../../__tests__/send-answers";
-import { ApiError, api, type WriteBounds } from "../../api/client";
+import { signedInClient } from "../../__tests__/reloaded-write";
+import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -39,7 +41,11 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { patchAnswer, sessionClaim } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
+import { ApprovalSteps } from "./ApprovalSteps";
 import { dueDateControlName } from "./DueDateControl";
+import type { StepEntry } from "./gated-steps";
 import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
 import { IssueHeader } from "./IssueHeader";
 import {
@@ -778,6 +784,136 @@ test("Unsubscribe hands the focus on once its write lands", async () => {
   }
 });
 
+/** The planner, the one agent subscribed to the issue in the rows below. */
+const planner: Subscriber = {
+  last_seen: 1,
+  live: false,
+  removable: true,
+  session_id: "0123456789abcdef",
+  title: "Planner",
+  topics: [],
+};
+
+/** Opens the header's Subscribers in Details with `user`'s pointer, and answers its Unsubscribe. */
+async function openSubscribers(user: UserEvent): Promise<HTMLElement> {
+  const details = screen.getByRole("button", { name: "Details" });
+  if (details.getAttribute("aria-expanded") === "false") await user.click(details);
+  await user.click(await screen.findByRole("button", { name: "Subscribers: 1" }));
+  return screen.getByRole("button", { name: "Unsubscribe" });
+}
+
+// An Unsubscribe the reader stopped may have been made, so the header reads the agents again at
+// that ending as it does at a landing, and the press stays the reader's through that read: the
+// read that draws the planner gone takes Unsubscribe away, and the focus goes on, as after a
+// landing, with no later read of anyone else's needed.
+test("an Unsubscribe the reader stopped is read again, and the read that draws the agent gone hands the focus on", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
+    new NetworkError("/api/v1/issues/CORE-1/subscribers", new TypeError("Failed to fetch"))
+  );
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const view = renderHeader(
+    client,
+    <main>
+      <Header state={unpinnedState} />
+    </main>,
+    [planner]
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const opener = await openSubscribers(view.user);
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    act(() =>
+      within(view.q.getByRole("dialog", { name: "Unsubscribe" }))
+        .getByRole("button", { name: "Confirm" })
+        .focus()
+    );
+    await user.keyboard("{Enter}");
+    expect(unsubscribe).toHaveBeenCalled();
+    expect(document.activeElement).toBe(opener);
+    await tick(SEND_DEADLINE_MS + 1_000);
+    view.subscribers.mockResolvedValue([]);
+    const [late] = writesOf(client).rows();
+    expect(late?.status).toBe("late");
+    act(() => {
+      writesOf(client).stop(late?.id ?? 0);
+    });
+    await tick(2_000);
+    expect(
+      document.activeElement === view.q.queryByRole("link", { name: "Add one in Settings" }),
+      `Focus was ${document.activeElement?.tagName}`
+    ).toBe(true);
+    expect(opener).not.toBeInTheDocument();
+  } finally {
+    realClock();
+    stopFixup();
+    view.unmount();
+    client.clear();
+    unsubscribe.mockRestore();
+    agents.mockRestore();
+  }
+});
+
+// The unsubscribe's Retry goes at its press, and the shared hand-off walks the focus back onto
+// Unsubscribe, held while the write it sent again is out. The read its landing starts draws the
+// planner gone and takes Unsubscribe away too: the press follows its walk-back landing and hands
+// the focus on again from there, not to the page's body.
+test("the unsubscribe's Retry, walked back onto Unsubscribe, hands the focus on when its landing's read takes Unsubscribe away", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const saved = Promise.withResolvers<void>();
+  const read = Promise.withResolvers<Subscriber[]>();
+  const unsubscribe = spyOn(api, "unsubscribeIssueSession")
+    .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "not yours" }))
+    .mockReturnValueOnce(saved.promise);
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const view = renderHeader(
+    client,
+    <main>
+      <Header state={unpinnedState} />
+    </main>,
+    [planner]
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const opener = await openSubscribers(view.user);
+    act(() => opener.focus());
+    await view.user.keyboard("{Enter}");
+    const dialog = within(await view.q.findByRole("dialog", { name: "Unsubscribe" }));
+    act(() => dialog.getByRole("button", { name: "Confirm" }).focus());
+    await view.user.keyboard("{Enter}");
+    const retry = await view.q.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await view.user.keyboard("{Enter}");
+    await waitFor(() => expect(unsubscribe).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    expect(retry).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(opener);
+    view.subscribers.mockReturnValue(read.promise);
+    await act(async () => saved.resolve());
+    await afterFrameAndTasks();
+    await act(async () => read.resolve([]));
+    await afterFrameAndTasks();
+    expect(opener).not.toBeInTheDocument();
+    expect(
+      document.activeElement === view.q.queryByRole("link", { name: "Add one in Settings" }),
+      `Focus was ${document.activeElement?.tagName}`
+    ).toBe(true);
+  } finally {
+    await act(async () => {
+      saved.resolve();
+      read.resolve([]);
+    });
+    stopFixup();
+    view.unmount();
+    client.clear();
+    unsubscribe.mockRestore();
+    agents.mockRestore();
+  }
+});
+
 test("a choice of the parent-status question hands the focus on once its write lands", async () => {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -842,6 +978,185 @@ test("a choice of the parent-status question hands the focus on once its write l
     view.unmount();
     stopFixup();
     requests.mockRestore();
+  }
+});
+
+// The choice's status change lands with no answer to give (Dispatch answers its key
+// `KEY_COMMITTED`), so nothing names the issue it changed: the issue is read again, and that read,
+// which draws the issue done, takes Close issue away. The press stays the reader's through that
+// read, so the focus goes on as after a landing with an answer, not to the page's body.
+test("a choice of the parent-status question that lands with no answer hands the focus on once the read after it draws the issue done", async () => {
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const conflict = fixtureRefusal("conflict");
+  const shown: IssueDetails = {
+    ...issue,
+    children:
+      conflict.issues?.map((child) => ({
+        ...child,
+        active_at: issue.updated_at,
+        blockers: [],
+        external_links: [],
+        relation: undefined,
+        subtree_done: child.status === "done" ? 1 : 0,
+        subtree_total: 1,
+      })) ?? [],
+  };
+  let drawn = shown;
+  const reread = Promise.withResolvers<void>();
+  const saved = Promise.withResolvers<StatusChangeAnswer>();
+  const requests = answerStatusChanges().mockImplementation(async (_key, input) => {
+    if (!input.dry_run) return saved.promise;
+    if (!input.include_children && !input.unlink_children) throw conflict;
+    return fixtureAnswer("dry-run");
+  });
+  function Page() {
+    const { data } = useQuery({
+      initialData: shown,
+      queryFn: async () => {
+        if (drawn !== shown) await reread.promise;
+        return drawn;
+      },
+      queryKey: ["issue", issue.key],
+    });
+    return (
+      <main>
+        <Header shown={data} state={unpinnedState} />
+      </main>
+    );
+  }
+  const view = renderHeader(client, <Page />);
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const opener = view.q.getByRole("button", { name: "Close issue" });
+    act(() => opener.focus());
+    await view.user.keyboard("{Enter}");
+    const dialog = within(await view.q.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
+    const choice = dialog.getByRole("button", { name: "Move them with it" });
+    await waitFor(() => expect(choice).toBeEnabled());
+    act(() => choice.focus());
+    await view.user.keyboard("{Enter}");
+    await waitFor(() => expect(choice).toHaveTextContent("Saving…"));
+    await afterFrameAndTasks();
+    drawn = { ...shown, closed_at: issue.updated_at, last_seq: 2, status: "done" };
+    await act(async () =>
+      saved.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }))
+    );
+    // The read the landing starts answers a moment later, past a frame and a task.
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    await act(async () => reread.resolve());
+    await afterFrameAndTasks();
+    expect(view.q.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(opener).not.toBeInTheDocument();
+    expect(
+      document.activeElement === view.q.getByRole("button", { name: "Details" }),
+      `Focus was ${document.activeElement?.tagName}`
+    ).toBe(true);
+  } finally {
+    await act(async () => {
+      saved.resolve(fixtureAnswer("dry-run"));
+      reread.resolve();
+    });
+    view.unmount();
+    stopFixup();
+    requests.mockRestore();
+  }
+});
+
+/** The issue's spec, awaiting approval, or approved, as the header's steps draw it. */
+function specStep(state: "approved" | "awaiting"): StepEntry {
+  return {
+    document: {
+      created_at: "2026-09-09T00:00:00Z",
+      created_by: { id: "alice", kind: "user" },
+      id: "artifact-spec",
+      issue_key: issue.key,
+      kind: "doc",
+      name: "spec.md",
+      primary: true,
+      project: "CORE",
+      ref_key: `${issue.key}/spec.md`,
+      session_id: null,
+      slug: "spec-md",
+      versions: [],
+      approval: { carries_version: null, latest_version: 1, state },
+    },
+    label: "Spec",
+    step: "spec",
+  };
+}
+
+// Approve in the header's steps (`ApprovalSteps`, as `IssueHeader` draws them), its review landed
+// past the write deadline: the read the landing starts, which draws the spec approved and takes
+// Approve away, is part of the write, so the press stays the reader's through it, however late,
+// and the focus goes on rather than to the page's body.
+test("Approve in the header's steps, landed past the write deadline, hands the focus on when its read takes Approve away", async () => {
+  jest.useFakeTimers();
+  const client = signedInClient();
+  let state: "approved" | "awaiting" = "awaiting";
+  const reread = Promise.withResolvers<void>();
+  const review = Promise.withResolvers<unknown>();
+  const reviews = answerRoute("POST", "/api/v1/artifacts/*/reviews").mockImplementation(
+    () => review.promise
+  );
+  function Steps() {
+    const { data } = useQuery({
+      queryFn: async () => {
+        if (state === "approved") await reread.promise;
+        return [specStep(state)];
+      },
+      queryKey: ["issue", issue.key],
+    });
+    return (
+      <main>
+        <button type="button">Back</button>
+        {data === undefined ? null : (
+          <ApprovalSteps entries={data} primaryArtifactId="artifact-spec" />
+        )}
+      </main>
+    );
+  }
+  const view = render(<Steps />, {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <MarginProvider>{children}</MarginProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    ),
+  });
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const user = userOnFakeClock();
+    await tick(100);
+    const approve = screen.getByRole("button", { name: "Approve" });
+    act(() => approve.focus());
+    await user.keyboard("{Enter}");
+    expect(reviews).toHaveBeenCalled();
+    expect(approve).toHaveAttribute("aria-disabled", "true");
+    await tick(SEND_DEADLINE_MS + 10_000, 5_000);
+    state = "approved";
+    await act(async () => review.resolve({ id: "review-1", state: "approved" }));
+    await tick(2_000);
+    await act(async () => reread.resolve());
+    await tick(100);
+    expect(approve).not.toBeInTheDocument();
+    expect(
+      document.activeElement === screen.queryByRole("button", { name: "Request changes" }),
+      `Focus was ${document.activeElement?.textContent || document.activeElement?.tagName}`
+    ).toBe(true);
+  } finally {
+    await act(async () => {
+      review.resolve({});
+      reread.resolve();
+    });
+    realClock();
+    stopFixup();
+    view.unmount();
+    client.clear();
+    reviews.mockRestore();
   }
 });
 

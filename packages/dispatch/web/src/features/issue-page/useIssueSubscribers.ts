@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 
 import { api } from "../../api/client";
+import { readWithinBound } from "../../api/read-bound";
 import type { Subscriber } from "../../api/types";
 import { useCachedAgentText } from "../refs/AgentName";
 import { standsFailed } from "../refs/reference-target";
@@ -51,9 +52,8 @@ export function useIssueSubscribers(issueKey: string): IssueSubscribers {
     inline: true,
     label: (sessionId) =>
       `${agentText.sessionText(sessionId, rows.find((row) => row.session_id === sessionId)?.title)} ${CONTROL_LABELS.unsubscribed_from} ${issueKey}`,
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["subscribers", issueKey] });
-    },
+    reread: () =>
+      readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", issueKey] })),
   });
   return {
     counted: subscribers.data !== undefined,

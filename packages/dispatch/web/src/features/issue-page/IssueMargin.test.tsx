@@ -4538,6 +4538,63 @@ test("the last priority removed with no answer hands the focus from its picker's
   }
 });
 
+// The reader's removal of the last priority ends without Dispatch's verdict: its first attempt got
+// no answer, and Dispatch refused the attempt after it, so the first may have landed unseen. The
+// read that then draws the issue holding the set the write sent moves the line back beside Add,
+// and the focus the picker's trigger held goes on to the add control beside Add, as after a
+// removal that landed, rather than to the page's body.
+test("the last priority removed by a write that may have been made hands the focus from its picker's trigger to the add control beside Add when a read draws the row gone", async () => {
+  const user = userEvent.setup();
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  const priorities = spyOn(api, "listPriorities").mockResolvedValue(oneLivePriority);
+  getIssue.mockResolvedValue(advancingEvals(4));
+  patchIssue
+    .mockRejectedValueOnce(
+      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+    )
+    .mockRejectedValueOnce(advancesRefusal());
+  const { queryClient, unmount } = renderDetails();
+  try {
+    const trigger = await waitFor(advancesRowTrigger);
+    await toggleEvals(user, trigger);
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+    await waitFor(() =>
+      expect(
+        queryClient.getMutationCache().getAll().at(-1)?.state.status,
+        "the removal ended without Dispatch's verdict"
+      ).toBe("error")
+    );
+    await waitFor(() =>
+      expect(
+        trigger,
+        "the trigger still refuses a press after its write ended"
+      ).not.toHaveAttribute("aria-disabled")
+    );
+    expect(document.activeElement, "the trigger lost the focus before the row left").toBe(trigger);
+
+    drawIssue(getIssue, queryClient, { ...advancesOnly, advances_revision: 5 });
+    await waitFor(() =>
+      expect(
+        screen.queryByText(PROPERTY_LABELS.advances, {
+          exact: true,
+          selector: "[data-page-chrome]",
+        }),
+        "the issue advances nothing, and Details still draws the Advances row"
+      ).toBeNull()
+    );
+    await settleFocus();
+    const add = screen.getByRole("button", { name: addPriorityControlName("CORE-1") });
+    expect(
+      document.activeElement === add,
+      `Focus was ${document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.tagName}`
+    ).toBe(true);
+  } finally {
+    unmount();
+    priorities.mockRestore();
+    restore();
+  }
+});
+
 // After the reader's removal of the last priority has landed, other sessions add a priority and
 // take it away again, with the focus on the Advances row's picker trigger: the row leaves, and the
 // issue holds the set the reader's write sent, but at a newer revision than Dispatch answered that

@@ -11,9 +11,18 @@ import {
   surfaceBg,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
+import { endingLeftOpen, openEndingBound } from "../writes/write-store";
 import { usePriorityWrites } from "./priority-writes";
 
 const NEW_PRIORITY_LABEL = "New priority";
+
+/** `false`, once the bound after a write's end that left open whether it was made has passed
+ *  (`openEndingBound`): until then the write is the reader's, through the read that would draw it. */
+function noLandingPastBound(): Promise<boolean> {
+  const { promise, resolve } = Promise.withResolvers<boolean>();
+  window.setTimeout(() => resolve(false), openEndingBound() - Date.now());
+  return promise;
+}
 
 /** Each button here, at the size of the toolbar it stands by (`controlPadding`'s `toolbar`), so
  *  each is the size of the controls it stands beside: from 1280 px up the one height of a
@@ -126,12 +135,12 @@ export function useNewPriority({
         onAdd={(named) => {
           // The press's own promise, which TanStack settles for every press: a `mutate`'s own
           // callbacks run for the newest press alone, and only while this button is drawn. Read
-          // as whether the write landed, so a refusal reaches no page as an unhandled rejection,
-          // as `mutate` swallows it; the shell's pending-writes line follows the write as for a
-          // `mutate` (`useKeyedWrite`).
+          // as whether the write is the reader's to land, so a refusal reaches no page as an
+          // unhandled rejection, as `mutate` swallows it; the shell's pending-writes line follows
+          // the write as for a `mutate` (`useKeyedWrite`).
           const landed = add.mutateAsync({ title: named }).then(
             () => true,
-            () => false
+            (refusal: unknown) => (endingLeftOpen({ refusal }) ? noLandingPastBound() : false)
           );
           close();
           onAdd?.(landed);
@@ -156,11 +165,13 @@ export function NewPriority({
   onGone,
 }: {
   /** Called once for each Add that sends a priority, after the focus is back on New priority,
-   *  with whether that press's write lands: a promise that resolves `true` once Dispatch takes
-   *  it, and `false` once Dispatch refuses it or it ends with no verdict (the reader's Stop
-   *  trying, a spent key, or a refusal after an unanswered attempt), which owes no landing
-   *  either, though Dispatch may still land it; it never rejects. It settles for every press, the
-   *  newest or not, whether or not this New priority is still drawn. */
+   *  with whether that press's write is the reader's to land: a promise that resolves `true` once
+   *  Dispatch takes it, and `false` once Dispatch refuses it with its verdict, which owes no
+   *  landing; for a write that ended leaving open whether it was made (`endingLeftOpen`: the
+   *  reader's Stop trying, a spent key, a refusal after an unanswered attempt), which Dispatch may
+   *  hold, it resolves `false` only once the press's bound from that end has passed, so the read
+   *  that would draw it comes first. It never rejects. It settles for every press, the newest or
+   *  not, whether or not this New priority is still drawn. */
   onAdd?: (landed: Promise<boolean>) => void;
   /** Called as this New priority leaves the page, with whether the keyboard focus was on its
    *  button or in its form at that moment: read in a layout effect's cleanup, which React runs

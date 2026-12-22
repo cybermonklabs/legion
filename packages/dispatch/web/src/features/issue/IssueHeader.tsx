@@ -191,7 +191,7 @@ export function IssueHeader({
     inline: true,
     label: (sessionId) =>
       `${agentText.sessionText(sessionId, subscriberList.find((row) => row.session_id === sessionId)?.title)} unsubscribed from ${issue.key}`,
-    onSuccess: () =>
+    reread: () =>
       readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", issue.key] })),
   });
   const releaseClaim = useKeyedWrite({

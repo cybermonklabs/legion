@@ -23,7 +23,12 @@ import { useOpenedGroups } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
 import { ControlRow } from "../../components/ControlRow";
 import { EmptyState } from "../../components/EmptyState";
-import { causedByReader, useFocusLossOwner } from "../../components/focus-place";
+import {
+  causedByReader,
+  pressOfWrite,
+  useFocusLossOwner,
+  type WritePress,
+} from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { MultiSelect } from "../../components/MultiSelect";
 import { Pill, StatusPill } from "../../components/Pill";
@@ -61,6 +66,7 @@ import { buildDispatchReference } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusOnDocument } from "../shell/roving";
 import { useUserPreference } from "../shell/userPreference";
+import { pressStillReaders } from "../writes/write-store";
 import {
   announceMove,
   type BoardFocus,
@@ -648,6 +654,10 @@ export function IssueBoard({
    *  reader's pick (`causedByReader`, armed at the pick by `MultiSelect`) hands the focus to that
    *  copy (`readPriorityLoss`). */
   const focusedPriority = useRef<{ element: Element; key: string } | null>(null);
+  /** The press whose pick last handed the focus to a copy of a card's trigger, with that card's
+   *  key: a later draw of the same pick - the read after a pick that may have been made, or its
+   *  put-back - takes that copy away in turn, and the copy is no place of that press's. */
+  const priorityPick = useRef<{ key: string; press: WritePress } | null>(null);
   /** The key of the card the latest move's press moved. An earlier move of another card,
    *  answered after it, takes no focus, since the focus belongs to the card the reader pressed
    *  last; an earlier move of that same card still does. */
@@ -674,7 +684,10 @@ export function IssueBoard({
   const readPriorityLoss = (): boolean => {
     const lost = focusedPriority.current;
     if (lost === null || lost.element.isConnected || !focusOnDocument()) return false;
-    if (!causedByReader(lost.element)) return false;
+    const pick = priorityPick.current;
+    const samePick = pick?.key === lost.key && pressStillReaders(pick.press);
+    if (!causedByReader(lost.element) && !samePick) return false;
+    if (!samePick) priorityPick.current = { key: lost.key, press: pressOfWrite() };
     focusedPriority.current = null;
     const trigger = boardNode(`[data-board-card="${lost.key}"]`)?.querySelector<HTMLElement>(
       PRIORITY_TRIGGER_SELECTOR

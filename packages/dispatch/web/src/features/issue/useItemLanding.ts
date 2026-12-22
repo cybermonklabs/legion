@@ -23,7 +23,8 @@ export type ItemRoute = Extract<IssueRoute, { id: string }>;
  * - `turn` — the item has no document; the Conversation focuses its turn.
  * - `missing` — the id names nothing openable: the server rejected it as malformed (400) or has
  *   no such item (404). Either way retrying cannot help; the link is dead.
- * - `unavailable` — the lookup itself failed; the reader can retry it.
+ * - `unavailable` — the lookup itself failed; the reader can retry it, and `retrying` says the
+ *   lookup sent again is out.
  */
 export type ItemLanding =
   | { kind: "pending" }
@@ -32,7 +33,7 @@ export type ItemLanding =
   | { kind: "ambiguous"; candidates: readonly IDCandidate[] }
   | { kind: "turn" }
   | { kind: "missing" }
-  | { kind: "unavailable"; retry: () => void };
+  | { kind: "unavailable"; retry: () => void; retrying: boolean };
 
 export function isItemRoute(route: IssueRoute): route is ItemRoute {
   return route.kind === "ask" || route.kind === "comment" || route.kind === "message";
@@ -100,7 +101,11 @@ export function useItemLanding(
         (resolution.error.status === 404 || resolution.error.status === 400);
       return dead
         ? { kind: "missing" }
-        : { kind: "unavailable", retry: () => void resolution.refetch() };
+        : {
+            kind: "unavailable",
+            retry: () => void resolution.refetch(),
+            retrying: resolution.isFetching,
+          };
     }
     // The answer named one item: the address is rewritten to its whole id, and the page lands
     // again on the route that id makes, which reads the item as any whole-id address does.
@@ -144,7 +149,9 @@ export function useItemLanding(
   if (query.isError) {
     const dead =
       query.error instanceof ApiError && (query.error.status === 404 || query.error.status === 400);
-    return dead ? { kind: "missing" } : { kind: "unavailable", retry: () => void query.refetch() };
+    return dead
+      ? { kind: "missing" }
+      : { kind: "unavailable", retry: () => void query.refetch(), retrying: query.isFetching };
   }
 
   if (item === undefined) {

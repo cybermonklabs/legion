@@ -1,4 +1,4 @@
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 
 import { apiErrorMessage } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
@@ -8,6 +8,7 @@ import { pageHeaderControl } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
 import { ClaimChip } from "../issue/ClaimChip";
 import { stoppedNote, useRefusalOfSubject } from "../writes/useKeyedWrite";
+import { endingLeftOpen, openEndingBound } from "../writes/write-store";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -32,14 +33,15 @@ export const RELEASE_FAILED = "Could not release this claim.";
  * press of Retry took the line away: its release landed while the claim it was pressed on is
  * still drawn. The claim's box hands its focus to the None the row reads then where the release
  * the reader pressed, by Release or by Retry, took the claim away: the claim is read gone while
- * that release is out or once it has landed. A read that finds the claim gone while the reader's
- * release is out - the release's own event, which can arrive before its answer, or a release
- * made elsewhere meanwhile - reached what the press asked for, so the row takes it for the
- * answer. A press whose release failed answers nothing, and nor does one whose claim another
- * session replaced before the claim went: the issue claimed again holds another claim, which
- * that press did not ask to release. So a release made in another session while no release of
- * the reader's is out, or a claim taken again there, hands nothing on; nor does None, which only
- * a claim made in another session takes away.
+ * that release is out, once it has landed, or once it ended leaving open whether it was made. A
+ * read that finds the claim gone while the reader's release is out - the release's own event,
+ * which can arrive before its answer, or a release made elsewhere meanwhile - reached what the
+ * press asked for, so the row takes it for the answer. A press whose release Dispatch refused
+ * with its verdict answers nothing, and nor does one whose claim another session replaced before
+ * the claim went: the issue claimed again holds another claim, which that press did not ask to
+ * release. So a release made in another session while no release of the reader's is out, or a
+ * claim taken again there, hands nothing on; nor does None, which only a claim made in another
+ * session takes away.
  *
  * A release's failure is about the claim it was pressed on, and the row says it only while that
  * claim is still the issue's: Dispatch releases whichever claim the issue holds, so once the claim
@@ -74,9 +76,24 @@ export function IssueClaimControl({
   const releaseControl = useRef<HTMLButtonElement>(null);
   const none = useRef<HTMLSpanElement>(null);
   // The reader's press of Release or Retry, noted as it sends the release and forgotten as that
-  // release fails, or as the claim's box leaves the page, with the focus or not
-  // (`useFocusHandOff`'s `pressed`), so a later loss no press caused moves nothing.
-  const released = useRef(false);
+  // release fails with Dispatch's verdict, or as the claim's box leaves the page, with the focus
+  // or not (`useFocusHandOff`'s `pressed`), so a later loss no press caused moves nothing. A
+  // release that ended leaving open whether it was made (`endingLeftOpen`) may be drawn made by a
+  // later read, whose taking the claim away is the press's answer, up to the bound after that end
+  // (`openEndingBound`, `openUntil`). No press of the shared hand-off is armed in Details to read
+  // instead (`pressStillReaders`).
+  const pressed = useRef(false);
+  const openUntil = useRef<number | undefined>(undefined);
+  const released = useRef<RefObject<boolean>>({
+    get current() {
+      const until = openUntil.current;
+      return pressed.current && (until === undefined || Date.now() <= until);
+    },
+    set current(press: boolean) {
+      pressed.current = press;
+      openUntil.current = undefined;
+    },
+  }).current;
   // A claim drawn in place of the one the release was pressed on is another session's: the claim's
   // going after it is no answer of the reader's press.
   useLayoutEffect(() => {
@@ -96,8 +113,9 @@ export function IssueClaimControl({
     press.guard(() => {
       released.current = true;
       releaseClaim.mutate(issue.key, {
-        onError: () => {
-          released.current = false;
+        onError: (refusal) => {
+          if (endingLeftOpen({ refusal })) openUntil.current = openEndingBound();
+          else released.current = false;
         },
         onSettled: () => press.release(),
       });

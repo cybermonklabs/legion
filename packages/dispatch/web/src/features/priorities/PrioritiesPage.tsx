@@ -198,10 +198,12 @@ export function PrioritiesPage(): ReactNode {
   // priority (`NewPriority`), and the read that brings the priority takes the state away with
   // that button as the table takes its place.
   // Each press takes its own share back once its write ends without landing, as that press's own
-  // promise says (`NewPriority`'s `onAdd`): Dispatch refused it, or it ended with no verdict (the
-  // reader's Stop trying, a spent key, or a refusal after an unanswered attempt), which owes no
-  // landing either, though Dispatch may still land it. That promise settles for every press, the
-  // newest or not, so a refusal of a later press leaves the share an earlier press still owes.
+  // promise says (`NewPriority`'s `onAdd`): Dispatch refused it with its verdict, which owes no
+  // landing; or it ended leaving open whether it was made (the reader's Stop trying, a spent key,
+  // or a refusal after an unanswered attempt), which owes the landing through the read that would
+  // draw it, up to the press's bound from that end, and no longer. That promise settles for every
+  // press, the newest or not, so a refusal of a later press leaves the share an earlier press
+  // still owes.
   // The read that brings a priority ends every share as it takes the empty state away, and lands
   // on the order panel's New priority action, or More when the bar holds it there, with no
   // scroll of the engine's own (`landWhole`), only where a share was owed, the empty state's New

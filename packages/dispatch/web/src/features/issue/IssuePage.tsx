@@ -127,7 +127,11 @@ function ItemLandingFailure({
         Couldn&apos;t load this {noun.toLowerCase()}
       </h1>
       <div className="mt-2">
-        <QueryError message={`Couldn't load this ${noun.toLowerCase()}.`} onRetry={landing.retry} />
+        <QueryError
+          message={`Couldn't load this ${noun.toLowerCase()}.`}
+          onRetry={landing.retry}
+          retrying={landing.retrying}
+        />
       </div>
     </section>
   );
@@ -572,6 +576,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           void issue.refetch();
           void state.refetch();
         }}
+        retrying={issue.isFetching || state.isFetching}
       />
     );
   }
