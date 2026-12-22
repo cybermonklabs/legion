@@ -494,6 +494,9 @@ func (s *Postgres) DropOutboxRow(ctx context.Context, tx pgx.Tx, row OutboxRow) 
 }
 
 func (s *Postgres) DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) error {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return err
+	}
 	if err := lockNoticeRows(ctx, tx, rows); err != nil {
 		return err
 	}

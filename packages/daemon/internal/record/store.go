@@ -877,6 +877,9 @@ func KeptClaimTrees(ctx context.Context, tx pgx.Tx, row int64) ([]string, error)
 // was granted. Without it the second composer would read a claim the first has not committed as
 // no claim, name the decision too, and two tellings would name it.
 func (s *Postgres) UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, KeptApproval, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, KeptApproval{}, err
+	}
 	if err := LockKept(ctx, tx, KeptSet{Trees: []string{tree}}); err != nil {
 		return nil, KeptApproval{}, err
 	}

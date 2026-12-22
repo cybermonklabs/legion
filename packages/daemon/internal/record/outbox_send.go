@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // NoticeEndedSource is a logical telling's terminal end, not successful delivery and not one of
@@ -63,6 +64,9 @@ func NoticeSendState(ctx context.Context, tx pgx.Tx, id int64) (OutboxSendState,
 // logical end and current floor. It takes no lock across the following external request.
 func (s *Postgres) OutboxSendState(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (OutboxSendState, error) {
 	var state OutboxSendState
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return state, err
+	}
 	err := tx.QueryRow(ctx, `select $2::text <> '' and `+heldUnder("$2")+`,
 		o.kind='notice' and exists(select 1 from processed_events where source=$3
 			and event_id=$4 || coalesce((o.payload->>'resend_of')::bigint, o.id)),
