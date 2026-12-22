@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -79,6 +81,162 @@ func TestCommandReviewAndReversalAreOwnerScopedAndReplaySafe(t *testing.T) {
 		t.Fatalf("repeated Undo changed its receipt: first %s; again %s", undo.Body, again.Body)
 	}
 	w.unchanged(t, reversed)
+}
+
+func TestKeyedCommandReplayChecksProjectVisibility(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{"plan-review", "reversal"} {
+		t.Run(route, func(t *testing.T) {
+			const (
+				project = "VAULT"
+				prior   = "Private chart marker before review"
+				changed = "Private chart marker after review"
+				key     = "private-command-replay"
+			)
+			w := newCommandWitness(t)
+			issue := createTestIssue(t, w.bob, project, prior)
+			seedExec(t, w.db, "make the target private", `update projects set owner=$1, visibility='private' where key=$2`,
+				commandWitnessBob, project)
+			seedMember(t, w.db, w.server.deps, commandWitnessAlice, "full", project)
+
+			path, client := w.propose(t, "Rename the chart", e4Rename(t, issue, changed))
+			plan := w.readPlan(t, path)
+			var body any = map[string]any{
+				"decision": "approve", "plan": plan.Number, "version": plan.Version, "rows": []commandTick{{Row: 0, Tick: true}},
+			}
+			if route == "reversal" {
+				requireCommandStatus(t, "approve the real edit", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+				applyCommandRows(t, client, plan.Run, []int{0})
+				e4IssueTitle(t, w.bob, issue, "", changed)
+				// The private project's owner makes a later edit, so the real receipt names its writer.
+				requireCommandStatus(t, "edit the applied title", dispatchRequest(t, w.bob, http.MethodPatch,
+					"/api/v2/issues/"+issue, map[string]string{"title": "Private chart marker from later edit"}, ""), http.StatusOK)
+				body = nil
+			}
+			send := func(t *testing.T, caller http.Handler) *httptest.ResponseRecorder {
+				t.Helper()
+				return keyedRequest(t, caller, http.MethodPut, path+"/"+route, body, "", key)
+			}
+			first := send(t, w.alice)
+			requireCommandStatus(t, "first keyed write with live project access", first, http.StatusOK)
+			if first.Header().Get(contracts.IdempotencyKeyHeader) != key || replayed(first) {
+				t.Fatal("first write must use the request key without replaying")
+			}
+			if route == "plan-review" {
+				approved := decodeBody[goingplan.Plan](t, first)
+				if approved.State != "approved" || len(approved.Rows) != 1 || approved.Rows[0].Item != issue ||
+					!bytes.Contains(approved.Rows[0].Before, []byte(prior)) || !bytes.Contains(approved.Rows[0].After, []byte(changed)) {
+					t.Fatalf("approval did not return the private target and both title markers: %s", first.Body)
+				}
+			} else {
+				undo := decodeBody[goingplan.Undo](t, first)
+				if len(undo.Lines) != 1 || undo.Lines[0].Row != 0 || len(undo.Lines[0].Fields) != 1 {
+					t.Fatalf("first reversal did not return a receipt for the landed row: %s", first.Body)
+				}
+				field := undo.Lines[0].Fields[0]
+				if field.Field != "title" || field.OK || field.By == nil || field.By.ID != commandWitnessBob {
+					t.Fatalf("receipt did not name the later writer of the private title: %s", first.Body)
+				}
+			}
+
+			snapshot := func(t *testing.T) string {
+				t.Helper()
+				var state string
+				err := w.db.Pool.QueryRow(t.Context(), `select jsonb_build_array(
+					(select to_jsonb(i) from issues i where key=$2),
+					(select count(*) from events where issue_key=$2),
+					(select state from going_runs where id=$1::uuid),
+					(select jsonb_agg(p order by p.plan) from going_plans p where run_id=$1::uuid),
+					(select jsonb_agg(r order by r.plan, r.row) from going_plan_rows r where run_id=$1::uuid),
+					(select count(*) from going_run_events where run_id=$1::uuid),
+					(select jsonb_agg(l order by l.plan, l.row) from going_plan_landings l where run_id=$1::uuid)
+				)::text`, plan.Run, issue).Scan(&state)
+				if err != nil {
+					t.Fatalf("read the issue, plan, effects and events: %v", err)
+				}
+				return state
+			}
+			before := snapshot(t)
+			checkNoPrivateData := func(t *testing.T, res *httptest.ResponseRecorder) {
+				t.Helper()
+				for _, marker := range []string{issue, prior, changed, commandWitnessBob} {
+					if bytes.Contains(res.Body.Bytes(), []byte(marker)) {
+						t.Errorf("response disclosed private data %q: HTTP %d (replayed=%t)", marker, res.Code, replayed(res))
+					}
+				}
+			}
+			t.Run("forged_cookie", func(t *testing.T) {
+				forged := *w.aliceCookie
+				at := strings.LastIndexByte(forged.Value, '.') + 1
+				digit := "0"
+				if forged.Value[at] == '0' {
+					digit = "1"
+				}
+				forged.Value = forged.Value[:at] + digit + forged.Value[at+1:]
+				caller := http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+					req.AddCookie(&forged)
+					w.handler.ServeHTTP(rw, req.WithContext(t.Context()))
+				})
+				res := send(t, caller)
+				requireCommandStatus(t, "forged cookie with unchanged project access", res, http.StatusUnauthorized)
+				checkNoPrivateData(t, res)
+				if replayed(res) {
+					t.Fatal("the forged cookie reached the kept answer")
+				}
+			})
+			t.Run("unchanged_project_access", func(t *testing.T) {
+				again := send(t, w.alice)
+				requireCommandStatus(t, "same owner and key before revocation", again, http.StatusOK)
+				if !replayed(again) || !bytes.Equal(again.Body.Bytes(), first.Body.Bytes()) {
+					t.Fatalf("the unrevoked owner did not replay the saved answer: %s", again.Body)
+				}
+			})
+			t.Run("project_access_revoked", func(t *testing.T) {
+				tag, err := w.db.Pool.Exec(t.Context(), `delete from project_access
+					where project_key=$1 and principal_kind='person' and principal=$2`, project, commandWitnessAlice)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("remove only the run owner's project access: %s (%v)", tag, err)
+				}
+				hidden := dispatchRequest(t, w.alice, http.MethodGet, path+"/plan", nil, "")
+				requireCommandStatus(t, "the canonical plan read hides the private target", hidden, http.StatusNotFound)
+				checkNoPrivateData(t, hidden)
+				if code, _ := refusalOf(t, hidden); code != apicode.GoingPlanNotFound.Name() {
+					t.Fatalf("the canonical plan read returned the wrong refusal: %s", hidden.Body)
+				}
+				run := dispatchRequest(t, w.alice, http.MethodGet, path, nil, "")
+				requireCommandStatus(t, "the same cookie still reads its own run", run, http.StatusOK)
+				checkNoPrivateData(t, run)
+				owned := decodeBody[goingRunWithPlan](t, run)
+				if owned.Run.ID != plan.Run || owned.Plan != nil {
+					t.Fatalf("the signed-in owner must still see the run without its private plan: %s", run.Body)
+				}
+				if route == "reversal" {
+					live := reverseCommand(w.alice, path)
+					requireCommandStatus(t, "the unkeyed reversal hides the saved receipt", live, http.StatusOK)
+					if undo := decodeBody[goingplan.Undo](t, live); undo.Run != plan.Run || len(undo.Lines) != 0 {
+						t.Fatalf("unkeyed reversal did not hide the private receipt: %s", live.Body)
+					}
+				}
+
+				again := send(t, w.alice)
+				checkNoPrivateData(t, again)
+				switch again.Code {
+				case http.StatusForbidden, http.StatusNotFound:
+				case http.StatusOK:
+					if route == "plan-review" {
+						t.Errorf("revoked plan review replay succeeded: HTTP %d (replayed=%t)", again.Code, replayed(again))
+					} else if undo := decodeBody[goingplan.Undo](t, again); undo.Run != plan.Run || len(undo.Lines) != 0 {
+						t.Errorf("revoked reversal replay did not hide the private receipt: HTTP %d (replayed=%t)", again.Code, replayed(again))
+					}
+				default:
+					t.Errorf("revoked replay did not give an access refusal: HTTP %d %s", again.Code, again.Body)
+				}
+			})
+			if after := snapshot(t); after != before {
+				t.Errorf("replays changed the issue, plan, effects or events:\nbefore %s\nafter  %s", before, after)
+			}
+		})
+	}
 }
 
 func TestCommandRejectionDoesNotReleaseRows(t *testing.T) {
