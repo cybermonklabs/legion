@@ -737,8 +737,8 @@ func (r *rig) noticesFor(session, kind string) []rigNotice {
 	return notices
 }
 
-// heldClaim is token as the operator's claim listing shows it now, and false while the daemon holds
-// no claim of it: the controller's claim is the daemon's own, made at its keeper's first launch.
+// heldClaim finds token in the operator's inventory, which omits retired claims from closed trees.
+// Use r.d.claim to read one of those claims by token.
 func (r *rig) heldClaim(token claim.Token) (api.OperatorClaim, bool) {
 	for _, held := range r.d.claims() {
 		if held.Token == token {
