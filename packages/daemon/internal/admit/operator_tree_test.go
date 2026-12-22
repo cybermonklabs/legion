@@ -23,21 +23,28 @@ import (
 // tree: no suspend, no IssueSuspend, no linger close. A person's backlog keeps the root in the
 // workflow (R36 of dispatch://INFRA-3570/spec) and queues no backlog stop either, since nothing of
 // the workflow's runs under that key to stop, and a stop would end the operator's sessions and
-// suspend its pod. Set back to todo with the label, the root waits again behind the operator's
-// lifetime: re-admitted at the next generation after a leave, at its own generation after the
-// backlog.
+// suspend its pod. A person's backlog of the root's Dispatch parent is the same backlog to the root,
+// which Dispatch's event of the root carries as its ancestor bit (intake.DispatchIssue
+// .AncestorInBacklog); the engine records that bit before any handler can consume the event
+// (workflow's observeAncestorInBacklog), and the stop it would queue there spares the operator's
+// tree too. Set back to todo with the label, or shown with its parent out of backlog, the root
+// waits again behind the operator's lifetime: re-admitted at the next generation after a leave, at
+// its own generation after the backlog.
 func TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, actor, status string
 		// leaves is whether the move takes the root out of the workflow, and generation the one it
-		// waits at once set back to todo.
-		leaves     bool
-		generation uint64
+		// waits at once set back to todo. ancestor is whether the move is a backlog of the root's
+		// Dispatch parent, which Dispatch shows on the root as its ancestor bit, and not a move of
+		// the root's own status.
+		leaves, ancestor bool
+		generation       uint64
 	}{
 		{name: "a person's icebox", status: "icebox", leaves: true, generation: 2},
 		{name: "an outside session's in_progress", actor: "ses-outsider", status: "in_progress", leaves: true, generation: 2},
 		{name: "a person's backlog", status: "backlog", generation: 1},
+		{name: "a person's backlog of its Dispatch parent", status: "todo", ancestor: true, generation: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -49,8 +56,16 @@ func TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone(t 
 				t.Fatal(err)
 			}
 
-			apply(t, pool, admission, "moved", intake.DispatchIssue{Key: "LEGION-OPS", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: tc.status, Title: "LEGION-OPS", Rank: "B", HandedOver: true, ActorSession: tc.actor}, engine)
+			inBacklog, outOfBacklog := true, false
+			moved := intake.DispatchIssue{Key: "LEGION-OPS", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: tc.status, Title: "LEGION-OPS", Rank: "B", HandedOver: true, ActorSession: tc.actor}
+			if tc.ancestor {
+				moved.AncestorInBacklog = &inBacklog
+			}
+			apply(t, pool, admission, "moved", moved, engine)
 			got := issue(t, pool, "LEGION-OPS")
+			if tc.ancestor && !got.AncestorInBacklog {
+				t.Fatalf("fixture: LEGION-OPS after its parent's backlog = %#v, want the ancestor bit recorded; this case proves nothing of that backlog", got)
+			}
 			if tc.leaves && (got.Phase != phase.Done || got.LingerUntil != nil || got.Status != tc.status) {
 				t.Fatalf("LEGION-OPS after the %s = %#v, want it out of the workflow at phase done, not lingering", tc.status, got)
 			}
@@ -76,9 +91,14 @@ func TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone(t 
 			}
 
 			// The running tree finishes, freeing its slot; then the root is set back to todo with the
-			// label: it waits again, behind the operator's lifetime, and starts nothing.
+			// label, or Dispatch shows its parent out of backlog: it waits again, behind the operator's
+			// lifetime, and starts nothing.
 			apply(t, pool, admission, "first-done", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-1", Rank: "A", HandedOver: true}, engine)
-			apply(t, pool, admission, "queued-again", intake.DispatchIssue{Key: "LEGION-OPS", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "LEGION-OPS", Rank: "B", HandedOver: true}, engine)
+			queued := intake.DispatchIssue{Key: "LEGION-OPS", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "LEGION-OPS", Rank: "B", HandedOver: true}
+			if tc.ancestor {
+				queued.AncestorInBacklog = &outOfBacklog
+			}
+			apply(t, pool, admission, "queued-again", queued, engine)
 			if got := issue(t, pool, "LEGION-OPS"); got.Phase != phase.Admitted || got.Generation != tc.generation {
 				t.Fatalf("LEGION-OPS set back to todo = %#v, want it admitted at generation %d", got, tc.generation)
 			}

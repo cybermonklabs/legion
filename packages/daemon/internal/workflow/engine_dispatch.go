@@ -634,18 +634,19 @@ func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue recor
 }
 
 // observeAncestorInBacklog records the ancestor bit fact carries (intake.DispatchIssue
-// .AncestorInBacklog) where fact is newer than issue's record, and queues the issue's backlog stop
-// where the bit says an ancestor entered backlog and no stop episode of the issue is open: the
-// write ObserveBacklog makes for the bit and the stop it decides, under its rule that a fact at a
-// status out of the workflow stops nothing. dispatchIssue runs it before every handler that can
-// consume a fact without reaching ObserveBacklog — a next change's own todo write
-// (ownNextChangeWrite) and a stale hand-over's todo (rejectStaleHandover). Dispatch sends the bit
-// on the event of the change that set it and on no later event of the issue, so a fact consumed
-// there would move the record's sequence past the bit and lose it, and the issue would run on
-// under an ancestor in backlog. A fact the record has applied already carries a bit no newer than
-// the record's, so it records nothing. It answers issue as the record now holds it, so
-// ObserveBacklog, reached by a fact nothing consumes, finds the bit and the stop's episode written
-// and decides no stop a second time.
+// .AncestorInBacklog) where fact is newer than issue's record, and, where the bit says an ancestor
+// entered backlog and no stop episode of the issue is open, asks decideBacklogStop for the issue's
+// backlog stop: the write ObserveBacklog makes for the bit and the one decision of the stop it
+// makes, under its rule that a fact at a status out of the workflow stops nothing. So an issue out
+// of the workflow, and a root whose key the operator's tree holds, is stopped here no more than
+// there. dispatchIssue runs it before every handler that can consume a fact without reaching
+// ObserveBacklog — a next change's own todo write (ownNextChangeWrite) and a stale hand-over's todo
+// (rejectStaleHandover). Dispatch sends the bit on the event of the change that set it and on no
+// later event of the issue, so a fact consumed there would move the record's sequence past the bit
+// and lose it, and the issue would run on under an ancestor in backlog. A fact the record has
+// applied already carries a bit no newer than the record's, so it records nothing. It answers issue
+// as the record now holds it, so ObserveBacklog, reached by a fact nothing consumes, finds the bit
+// written, and the stop's episode where a stop was queued, and queues no second stop.
 func (e *Engine) observeAncestorInBacklog(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue) (*record.Issue, error) {
 	if fact.AncestorInBacklog == nil || *fact.AncestorInBacklog == issue.AncestorInBacklog || issue.Outdates(record.EventSeq, fact.Seq) {
 		return issue, nil
@@ -655,7 +656,7 @@ func (e *Engine) observeAncestorInBacklog(ctx context.Context, tx pgx.Tx, issue 
 		return nil, err
 	}
 	if ancestor && issue.BacklogAt == nil && (fact.Status == "backlog" || !record.OutOfWorkflow(fact.Status)) {
-		if err := e.stopForBacklog(ctx, tx, *issue); err != nil {
+		if err := e.decideBacklogStop(ctx, tx, *issue); err != nil {
 			return nil, err
 		}
 	}
