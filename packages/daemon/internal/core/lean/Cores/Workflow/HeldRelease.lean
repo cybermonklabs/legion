@@ -27,8 +27,8 @@ each hand-off, then the hand-on. A start handed in the settle still waits behind
 (`startBusy` reads every wait of the current generation that is not stale, `Step.lean`'s `agentBusyUnder`), so it
 overtakes none of them.
 
-- `agent_available_none_ready`: an agent-available fact of the state's generation, over an issue that does not linger
-  and a state that keeps the loader's contracts (`LoadContract`), leaves no held start that may start (`StartReady`):
+- `agent_available_none_ready`: an agent-available fact of the state's generation, over a state that keeps the
+  loader's contracts (`LoadContract`), leaves no held start that may start (`StartReady`):
   no held start waits for an agent that no running step holds while no earlier held start waits for it.
 - `close_releases_held` (`ReleasesHeld closeFact`): at the close of every fact whose hand-offs leave such a record, no
   held start is left that may start.
@@ -105,11 +105,10 @@ def LoadContract (s : State) : Prop := WaitersRunNothing s ∧ HeldStartsOwned s
 
 instance (s : State) : Decidable (LoadContract s) := by unfold LoadContract; infer_instance
 
-/-- The guarantee over a close: at the close of every fact whose hand-offs leave a record of an issue that does not
-linger and that keeps the loader's contracts, no held start is left that may start. -/
+/-- At the close of every fact whose hand-offs keep the loader's contracts, no held start is left that may start. -/
 def ReleasesHeld (close : State → Core.Time → (State → State) → List Owe → State × List Effect) : Prop :=
   ∀ (s : State) («at» : Core.Time) (mid : State → State) (hs : List Owe),
-    (handed s «at» mid hs).1.lingers = false → LoadContract (handed s «at» mid hs).1 →
+    LoadContract (handed s «at» mid hs).1 →
       ∀ j, ¬ StartReady (close s «at» mid hs).1 j
 
 /-! ## The tasks a start leaves -/
@@ -483,30 +482,28 @@ theorem pass_none_ready :
 
 /-! ## The guarantee -/
 
-/-- **An agent-available fact leaves no held start that may start.** Of the state's generation, over an issue that does
-not linger and a state that keeps the loader's contracts: no held start waits for an agent that no running step
-holds while no earlier held start of the generation waits for it. -/
-theorem agent_available_none_ready (s : State) («at» : Core.Time) (hl : s.lingers = false) (hC : LoadContract s) :
+/-- An agent-available fact of the state's generation leaves no held start that may start if the loader's contracts hold. -/
+theorem agent_available_none_ready (s : State) («at» : Core.Time) (hC : LoadContract s) :
     ∀ j, ¬ StartReady (step s (NewAgentAvailable «at» s.generation)).1 j := by
-  have hp := (agent_available s (NewAgentAvailable «at» s.generation) rfl rfl).2 hl
+  have hp := agent_available s (NewAgentAvailable «at» s.generation) rfl rfl
   obtain ⟨hW, hO⟩ := hC
   refine pass_none_ready _ 0 _ _ hp (by omega) (fun k hk => absurd hk (Nat.not_lt_zero k)) ?_ hW
   exact fun w hw => hO w (List.filter_sublist.subset hw)
 
 /-- **At a fact's close no held start is left that may start** (`ReleasesHeld`): the hand-on runs after every
 hand-off of the close, over the record they leave. -/
-theorem close_releases_held : ReleasesHeld closeFact := fun _ «at» _ _ hl hC =>
-  agent_available_none_ready _ «at» hl hC
+theorem close_releases_held : ReleasesHeld closeFact := fun _ «at» _ _ hC =>
+  agent_available_none_ready _ «at» hC
 
 /-- The close starts the first held start that may start in the queue the hand-on reconciles from the record the
 hand-offs leave: its `Close` `started` is among the close's effects. -/
 theorem close_starts_earliest (s : State) («at» : Core.Time) (mid : State → State) (hs : List Owe)
-    (hl : (handed s «at» mid hs).1.lingers = false) (j : Nat)
+    (j : Nat)
     (hj : StartReady (reconciled (handed s «at» mid hs).1 «at»).s j)
     (hfirst : ∀ k < j, ¬ StartReady (reconciled (handed s «at» mid hs).1 «at»).s k) :
     startedClose (reconciled (handed s «at» mid hs).1 «at») j ∈ (closeFact s «at» mid hs).2 := by
-  have hp := (agent_available (handed s «at» mid hs).1
-    (NewAgentAvailable «at» (handed s «at» mid hs).1.generation) rfl rfl).2 hl
+  have hp := agent_available (handed s «at» mid hs).1
+    (NewAgentAvailable «at» (handed s «at» mid hs).1.generation) rfl rfl
   exact List.mem_append_right _ (startPass_reaches _ 0 _ _ j hp (Nat.zero_le j)
     (by rw [Nat.zero_add]; exact ready_lt hj) (fun k _ hk => hfirst k hk) hj)
 
@@ -574,7 +571,7 @@ theorem fixed_starts_a :
     before.agentWaiters.map (fun w => (w.task, w.episode)) = [("a", 1)] ∧
     (handed before 300 startU [uStart]).1.agentWaiters.map (·.task) = ["a", "u"] ∧
     (handed before 300 startU [uStart]).1.runningAgents = [] ∧
-    (handed before 300 startU [uStart]).1.lingers = false ∧ LoadContract (handed before 300 startU [uStart]).1 ∧
+    LoadContract (handed before 300 startU [uStart]).1 ∧
     startsEpisode (closeFact before 300 startU [uStart]).2 1 = true ∧
     ((closeFact before 300 startU [uStart]).2.filter (·.kind == EffectOweTask)).map (·.owe.task) = ["a"] ∧
     (closeFact before 300 startU [uStart]).1.agentWaiters.map (·.task) = ["u"] := by
@@ -582,7 +579,7 @@ theorem fixed_starts_a :
 
 /-- The same case by the theorem: no held start is left that may start. -/
 theorem fixed_releases : ∀ j, ¬ StartReady (closeFact before 300 startU [uStart]).1 j :=
-  close_releases_held before 300 startU [uStart] (by decide +kernel) (by decide +kernel)
+  close_releases_held before 300 startU [uStart] (by decide +kernel)
 
 /-! ## The axioms check -/
 

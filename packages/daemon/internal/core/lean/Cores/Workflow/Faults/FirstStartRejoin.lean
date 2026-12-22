@@ -44,7 +44,7 @@ def firstStartCase (head : String) : State :=
 
 /-- The copy's `settleAttestations` with its first rejoin clause as before the decision: no `t.«at» != 0`. -/
 def oldSettleAttestations (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests then
     return st
   let mut st := finishAttested st
   let settled := st.s

@@ -60,7 +60,7 @@ def bodySkip (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Steppi
 
 /-- Today's settle of the attestations (first-start-guard 225183f7). -/
 def skipSettle (st : Stepping) : Stepping :=
-  if (!st.s.attests || st.s.lingers) = true then st
+  if !st.s.attests then st
   else Id.run (forIn (finishAttested st).s.tasks (finishAttested st) (bodySkip (finishAttested st).s))
 
 def testStep : LineStep :=
@@ -115,11 +115,11 @@ def fieldsSettle (st : Stepping) : Stepping :=
 
 /-- ClassifyB's state: `b` is on main, the stale-join rejoin takes it, and `a` is not attested. -/
 theorem facts :
-    (classB.s.tasks.map (·.id)).Nodup ∧ classB.s.attests = true ∧ classB.s.lingers = false ∧
+    (classB.s.tasks.map (·.id)).Nodup ∧ classB.s.attests = true ∧
       onMain (classB.s.tasks.getD 1 default) = true ∧ RejoinsIdle classB.s (classB.s.tasks.getD 1 default) ∧
       (stepAt (classB.s.tasks.getD 1 default) (firstAttesting (classB.s.tasks.getD 1 default))).2 = true ∧
       taskAttested classState "a" = false ∧ Rows.Contract classState := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   all_goals first
     | (unfold Rows.Contract Rows.ImplementsAtSteps; decide +kernel)
     | decide +kernel
@@ -163,8 +163,8 @@ theorem fields_id : ((fieldsSettle classB).s.tasks.getD 1 default).id ≠ bTask.
 it passed. -/
 theorem refutes_skip : ¬ RejoinsOnMain skipSettle := by
   intro h
-  obtain ⟨hN, ha, hl, hm, hR, hok, -, -⟩ := facts
-  have hs := (h classB hN ha hl 1 (by decide) hm hR hok (by decide +kernel)).2.2.2.2.2.2.1
+  obtain ⟨hN, ha, hm, hR, hok, -, -⟩ := facts
+  have hs := (h classB hN ha 1 (by decide) hm hR hok (by decide +kernel)).2.2.2.2.2.2.1
   rw [skip_leaves] at hs
   exact absurd hs (by decide)
 
@@ -172,8 +172,8 @@ theorem refutes_skip : ¬ RejoinsOnMain skipSettle := by
 `controls`). -/
 theorem refutes_fields : ¬ RejoinsOnMain fieldsSettle := by
   intro h
-  obtain ⟨hN, ha, hl, hm, hR, hok, -, -⟩ := facts
-  have hid := (h classB hN ha hl 1 (by decide) hm hR hok (by decide +kernel)).1
+  obtain ⟨hN, ha, hm, hR, hok, -, -⟩ := facts
+  have hid := (h classB hN ha 1 (by decide) hm hR hok (by decide +kernel)).1
   exact fields_id hid
 
 /-- info: 'Workflow.Faults.OnMainStaleJoinSkips.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/

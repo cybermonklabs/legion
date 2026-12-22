@@ -54,7 +54,7 @@ theorem skip_fails_settle_passes :
     releaseVerifying_of_none _ (by decide +kernel)] at hA
   obtain ⟨hK, -, -, -, hid, m, -, -, hr⟩ := hA
   have hAc : A = settlePass { s := SettleFrame.soloCase.s, effects := [], «at» := 300 } :=
-    chain_is_the_copy (by decide) rfl rfl (hr rfl rfl).2
+    chain_is_the_copy (by decide) rfl (hr rfl).2
   have hAw : (A.s.tasks.getD 0 default).wait = "" := by
     rw [hAc]
     decide +kernel
@@ -65,10 +65,9 @@ theorem skip_fails_settle_passes :
     rfl
   have hB' : B = _ := hB
   have hBt : B.s.tasks = A.s.tasks := by rw [hB']
-  have hBl : B.s.lingers = false := by rw [hB']; exact hK.2.2.2.1
   have hBlen : B.s.tasks.length = 1 := by rw [hBt, hAl]
   have hDw : (D.s.tasks.getD 0 default).wait = "" := by
-    rw [hD.2 hBl]
+    rw [hD]
     show ((B.s.tasks.map joinedTask).getD 0 default).wait = ""
     rw [getD_map_task _ _ (by rw [hBlen]; decide), joinedTask_wait, hBt]
     exact hAw

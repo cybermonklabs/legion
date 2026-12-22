@@ -69,7 +69,7 @@ var s6Cases = leanlink.NewTheorems("../../lean", "Cores.Workflow.S6Cases",
 	"Workflow.S6Cases.not_the_role_refused", "Workflow.S6Cases.no_row_refused", "Workflow.S6Cases.return_to_planning",
 	"Workflow.S6Cases.merger_carries_defects", "Workflow.S6Cases.stale_generation_refused",
 	"Workflow.S6Cases.retry_owes_entry", "Workflow.S6Cases.retry_other_claim_refused",
-	"Workflow.S6Cases.retry_lingering_refused", "Workflow.S6Cases.retry_holds_fresh",
+	"Workflow.S6Cases.retry_holds_fresh",
 	"Workflow.S6Cases.retry_enters_unentered", "Workflow.S6Cases.worker_lost_owes", "Workflow.S6Cases.worker_lost_stops",
 	"Workflow.S6Cases.worker_lost_stops_hours_later", "Workflow.S6Cases.worker_lost_reowes_other_step",
 	"Workflow.S6Cases.worker_lost_reowes_other_entry",
@@ -122,9 +122,6 @@ func TestLean_S6Cases_moved_back_terminal_wait_names_reason(t *testing.T) {
 }
 func TestLean_S6Cases_retry_other_claim_refused(t *testing.T) {
 	s6Cases.Check(t, "Workflow.S6Cases.retry_other_claim_refused")
-}
-func TestLean_S6Cases_retry_lingering_refused(t *testing.T) {
-	s6Cases.Check(t, "Workflow.S6Cases.retry_lingering_refused")
 }
 func TestLean_S6Cases_retry_holds_fresh(t *testing.T) {
 	s6Cases.Check(t, "Workflow.S6Cases.retry_holds_fresh")

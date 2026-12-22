@@ -13,7 +13,6 @@ not attest, unless the case says otherwise.
 - `beneath_refuses` and `open_child_refuses`: actual included work holds the sign-off, so `Settle` changes nothing.
 - `repeat_changes_nothing`: a second `Settle` after the move changes nothing: the sign-off of place 3 is no longer read.
 - `unsigned_stays`: with no sign-off, nothing moves.
-- `lingering_stays`: in a tree that lingers, nothing moves.
 - `last_step_done`: an acceptance that is the last place of a line with no retro and no merge leaves the task done.
 - `held_stays`: a task held at its acceptance is left.
 - `acceptance_first_moves`: an acceptance that is the task's first step moves the task on, with no report.
@@ -66,11 +65,6 @@ theorem repeat_changes_nothing :
 def unsignedState : State := { signedState with rows := [reviewRow] }
 
 theorem unsigned_stays : step unsignedState (NewSettle 300) = (unsignedState, []) := by decide +kernel
-
-/-- In a tree that lingers, nothing moves. -/
-def lingeringState : State := { signedState with lingers := true }
-
-theorem lingering_stays : step lingeringState (NewSettle 300) = (lingeringState, []) := by decide +kernel
 
 /-- A line whose last place is the owner's acceptance, with no retro and no merge. -/
 def lastState : State := { signedState with
@@ -170,8 +164,6 @@ theorem attesting_moves_silently :
 #guard_msgs in #print axioms repeat_changes_nothing
 /-- info: 'Workflow.SignOffCases.unsigned_stays' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms unsigned_stays
-/-- info: 'Workflow.SignOffCases.lingering_stays' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms lingering_stays
 /-- info: 'Workflow.SignOffCases.last_step_done' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms last_step_done
 /-- info: 'Workflow.SignOffCases.held_stays' depends on axioms: [propext, Classical.choice, Quot.sound] -/

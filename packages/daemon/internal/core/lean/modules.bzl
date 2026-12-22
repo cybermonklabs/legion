@@ -1064,9 +1064,6 @@ MODULES = {
     "Cores.Workflow.Faults.HoldCutover": [
         "Cores.Workflow.Step",
     ],
-    "Cores.Workflow.Faults.HoldLinger": [
-        "Cores.Workflow.StagedLinger",
-    ],
     "Cores.Workflow.Faults.InferredRecorded": [
         "Cores.Workflow.Proofs",
     ],
@@ -1458,6 +1455,7 @@ MODULES = {
         "Cores.Workflow.Faults.Compare",
         "Cores.Workflow.ParentStatus",
         "Cores.Workflow.Step",
+        "Cores.Workflow.TreeClose",
     ],
     "Cores.Workflow.LoadedPlan": [
         "Cores.Workflow.Types",
@@ -1518,10 +1516,10 @@ MODULES = {
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.Witnesses.OwnHeadRead",
     ],
-    "Cores.Workflow.ParentStatus": [],
     "Cores.Workflow.OwnPullChange": [
         "Cores.Workflow.Step",
     ],
+    "Cores.Workflow.ParentStatus": [],
     "Cores.Workflow.Progress": [
         "Cores.Workflow.Fact",
         "Cores.Workflow.Rows.Inputs",
@@ -1953,9 +1951,6 @@ MODULES = {
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.SignOffRest",
     ],
-    "Cores.Workflow.StagedLinger": [
-        "Cores.Workflow.Step",
-    ],
     "Cores.Workflow.StartAgentExclusive": [
         "Cores.Workflow.C5Queue",
         "Cores.Workflow.StartOneDecider",
@@ -2020,6 +2015,7 @@ MODULES = {
     "Cores.Workflow.Tree": [
         "Cores.Workflow.Stepping",
     ],
+    "Cores.Workflow.TreeClose": [],
     "Cores.Workflow.Types": [
         "Cores.Core",
     ],
@@ -2275,7 +2271,6 @@ ENTRIES = {
             "Cores.Workflow.Faults.HandOffOpensRun",
             "Cores.Workflow.Faults.HeldReleaseEarly",
             "Cores.Workflow.Faults.HoldCutover",
-            "Cores.Workflow.Faults.HoldLinger",
             "Cores.Workflow.Faults.MergeTakenOffMain",
             "Cores.Workflow.Faults.MergedSentBack",
             "Cores.Workflow.Faults.OnMainStaleJoinSkips",

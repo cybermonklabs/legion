@@ -19,7 +19,7 @@ open Workflow Workflow.LackingRules Workflow.Rows Workflow.Witnesses.OwnHeadRead
 
 /-- The return pass of passed tasks alone. -/
 def passedOnlyPass (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests then
     return st
   let s0 := st.s
   let mut st := st

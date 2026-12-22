@@ -15,15 +15,13 @@ open Workflow
 /-! ## The move back -/
 
 /-- What a move back that nothing refuses reads of the task at `ti` it moves to `target`: a task of the input that runs
-at a step of its line, of the requester's role, whose work is not on main, in a tree that does not linger, moved to an
-earlier place of its line. -/
+at a step of its line, of the requester's role, whose work is not on main, moved to an earlier place of its line. -/
 structure Moves (s : State) (b : Backward) (ti : Nat) (target : Int64) : Prop where
   index : ti < s.tasks.length
   onLine : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).2 = true
   running : (s.tasks.getD ti default).state = TaskRunning
   role : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.role = b.role
   notOnMain : onMain (s.tasks.getD ti default) = false
-  lingers : s.lingers = false
   pos : 0 < target
   earlier : target < (s.tasks.getD ti default).«at»
 
@@ -60,7 +58,7 @@ theorem guard_applied {s : State} {b : Backward} {ti ti' : Nat} {target target' 
     (h : backwardGuard s b ti target two = .applied ti' target') :
     ti' = ti ∧ target' = target ∧
       (backwardRoles (s.tasks.getD ti default) (actStanding (s.tasks.getD ti default))).contains b.role = true ∧
-      onMain (s.tasks.getD ti default) = false ∧ s.lingers = false ∧ target ≠ 0 := by
+      onMain (s.tasks.getD ti default) = false ∧ target ≠ 0 := by
   unfold backwardGuard at h
   dsimp only at h
   split at h
@@ -79,15 +77,12 @@ theorem guard_applied {s : State} {b : Backward} {ti ti' : Nat} {target target' 
   rename_i h5
   split at h
   · exact absurd h (by simp)
-  rename_i h6
-  split at h
-  · exact absurd h (by simp)
   split at h
   · exact absurd h (by simp)
   simp only [BackwardJudged.applied.injEq] at h
   have hc : (backwardRoles (s.tasks.getD ti default) (actStanding (s.tasks.getD ti default))).contains b.role = true := by
     simpa using h4
-  refine ⟨h.1.symm, h.2.symm, hc, by simpa using h5, by simpa using h6, ?_⟩
+  refine ⟨h.1.symm, h.2.symm, hc, by simpa using h5, ?_⟩
   intro h0
   have hmem : b.role ∈ backwardRoles (s.tasks.getD ti default) (actStanding (s.tasks.getD ti default)) := by
     simpa using hc
@@ -142,17 +137,17 @@ theorem returnFits_bounds {t : Task} {n : Int64} (h : backwardReturnFits t n = t
   exact h.2
 
 /-- A move back nothing refuses moves a task of the input at a step of its line, of the requester's role, not on main,
-in a tree that does not linger, to an earlier place of its line. -/
+to an earlier place of its line. -/
 theorem backwardJudge_applied {s : State} {b : Backward} {ti : Nat} {target : Int64}
     (h : backwardJudge s b = .applied ti target) : Moves s b ti target := by
   have fin : ∀ tg two, backwardGuard s b (backwardScope s b).1 tg two = .applied ti target →
       (tg ≠ 0 → 0 < tg ∧ tg < (s.tasks.getD (backwardScope s b).1 default).«at») → Moves s b ti target := by
     intro tg two hg hb
-    obtain ⟨hti, htg, hc, hm, hl, h0⟩ := guard_applied hg
+    obtain ⟨hti, htg, hc, hm, h0⟩ := guard_applied hg
     subst hti
     subst htg
     obtain ⟨hon, hrun, hrole⟩ := roles_contains hc
-    exact ⟨index_of_onLine hon, hon, hrun, hrole, hm, hl, (hb h0).1, (hb h0).2⟩
+    exact ⟨index_of_onLine hon, hon, hrun, hrole, hm, (hb h0).1, (hb h0).2⟩
   unfold backwardJudge at h
   dsimp only at h
   split at h
@@ -203,8 +198,6 @@ theorem retryJudge_rehold {s : State} {at_ : Core.Time} {r : Retry} {ti : Nat} {
   split at h
   · exact absurd h (by simp)
   rename_i h1
-  split at h
-  · exact absurd h (by simp)
   split at h
   · exact absurd h (by simp)
   split at h
@@ -279,8 +272,6 @@ theorem retryJudge_enter {s : State} {at_ : Core.Time} {r : Retry} {ti : Nat} {f
   split at h
   · exact absurd h (by simp)
   split at h
-  · exact absurd h (by simp)
-  split at h
   · split at h <;> exact absurd h (by simp)
   split at h
   · exact absurd h (by simp)
@@ -319,8 +310,6 @@ theorem retryJudge_awaitChildren {s : State} {at_ : Core.Time} {r : Retry} {ti :
   split at h
   · exact absurd h (by simp)
   rename_i h1
-  split at h
-  · exact absurd h (by simp)
   split at h
   · exact absurd h (by simp)
   split at h

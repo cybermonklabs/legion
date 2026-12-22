@@ -56,9 +56,8 @@ event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.a
    run ends; else the task stands at its next place, which is entered (R9 "opens the next step's
    task, or ends the task at its last step"), and the move's holds (doc.go "A move holds the start")
    are stated with it:
-   - at its retro, held for children (`held_for_children`) while an issue beneath it is in the
-     workflow, a root rests on its approval or a child is open: nothing owed, the owner told the step
-     finished and, once per hold, `retro-held`;
+   - at a terminal hold, awaiting children while an issue beneath it or an open child holds completion: nothing is
+     owed, the owner is told the step finished, and the child wait is registered;
    - before a start, awaiting children while the issue's own tree has open children: the wait
      written, `await_children` and `awaiting-children` in place of the phase-finished notice;
    - at the owner's acceptance: a run of its role and claim with no entry, nothing owed;
@@ -197,17 +196,13 @@ event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.a
 
 A held start (doc.go "A held start", INFRA-6532 R7) is started by its own work point (`start_point`)
 or by an agent-available fact of the state's generation (`agent_available`), which first withdraws
-each stale held start (`staleWait`, `reconciled`). Where the issue does not
-linger, the step is the starting pass (`StartPass`): in turn, each held start the event names whose
+each stale held start (`staleWait`, `reconciled`). In the starting pass (`StartPass`), each held start the event names whose
 agent is free (`StartReady`, read through `AgentWaitRules`' `staleWait` and `WaitReady`, as the busy case
 reads `AgentBusy`) is closed `started`, its wait dropped and its task's wait cleared, and
-then (`StartFrom`) either the retro's hold holds the task (held for children, the retro-held notice
-once per hold, nothing owed) or the task's place is entered from the wait's owe as in clause 7's
-ready cases, with the task's told record reset where a retro hold could apply and the owe marked
-`fromAgentWait`; every other held start is passed over. Each start's effects take the next ids, so the effect
-counter ends past each of them (`StartOutput`), and where the state knows its running agents the started step's agent
-is put in (`startedAgents`), or, for a hold, the held retro's implementer (`heldRetroAgents`). `start_point_coverage`
-starts one and passes over it while its agent is busy.
+then (`StartFrom`) either the terminal hold registers a child wait or the task's place is entered from the wait's
+owe, marked `fromAgentWait`; every other held start is passed over. Each start's effects take the next ids
+(`StartOutput`). Starting an owed step puts its agent in the known running agents (`startedAgents`).
+`start_point_coverage` starts one and passes over it while its agent is busy.
 
 In clauses 18 to 21, where the tasks' ids are distinct, the settle of the attestations (`settle_moves_frame`,
 `ProofsSettle.lean`) is stated too (`SettleFacts`): it only appends effects, and each task is as the
@@ -425,7 +420,6 @@ marked spent adds (r.Key, r.Body) to Applied ...; an unspent one does not"):
 - rule 10 (doc.go:465-469), neither current nor left its phase: 409 HANDOFF_NOT_CURRENT_PHASE, spent;
 - the acceptance report guard (INFRA-3570 S4), the report would write an acceptance's row (`WritesAcceptance`): 409
   ACCEPTANCE_IS_SIGN_OFF, spent;
-- rule 11 (doc.go:472), Lingers: 409 TREE_LINGERING, spent;
 - rule 13 (doc.go:475-477): 409 RETURN_REFUSED, spent;
 - rule 14a (doc.go:483-486): 409 HANDOFF_HEAD_MERGED_FORWARD, spent;
 - rule 14c (doc.go:497-510): 409 and the code rule 14c names (`AttestRules.attestCode`), unspent;
@@ -440,20 +434,18 @@ def InvalidOutcome (s : State) (r : Report) (out : State × List Effect) : Prop 
     (Case.task s r).state = TaskPassed → RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
   (Judged s r → ¬ Current s r → ¬ Left s r → RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
   (Judged s r → Current s r ∨ Left s r → WritesAcceptance s r → RefusedSpent s r "ACCEPTANCE_IS_SIGN_OFF" out) ∧
-  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → s.lingers = true →
-    RefusedSpent s r "TREE_LINGERING" out) ∧
-  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → s.lingers = false → ReturnRefused s r →
+  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → ReturnRefused s r →
     RefusedSpent s r "RETURN_REFUSED" out) ∧
-  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → s.lingers = false → ¬ ReturnRefused s r →
+  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → ¬ ReturnRefused s r →
     ForwardFenced s r → RefusedSpent s r "HANDOFF_HEAD_MERGED_FORWARD" out) ∧
-  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → s.lingers = false → ¬ ReturnRefused s r →
+  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → ¬ ReturnRefused s r →
     ¬ ForwardFenced s r → AttestationRefused s r →
     Refused s 409 (AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r
       (Case.current s r) (Case.late s r)) out) ∧
-  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → s.lingers = false → ¬ ReturnRefused s r →
+  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → ¬ ReturnRefused s r →
     ¬ ForwardFenced s r → ¬ AttestationRefused s r → BodyMismatch s r →
     Refused s 400 (if Takes s r then "HANDOFF_REPORT_REQUIRED" else "HANDOFF_REPORT_UNEXPECTED") out) ∧
-  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → s.lingers = false → ¬ ReturnRefused s r →
+  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → ¬ ReturnRefused s r →
     ¬ ForwardFenced s r → ¬ AttestationRefused s r → ¬ BodyMismatch s r → RatingMismatch s r →
     Refused s 400 (if EndsRetro s r then "PLAN_RATING_REQUIRED" else "PLAN_RATING_UNEXPECTED") out)
 
@@ -661,14 +653,13 @@ theorem heldBefore_iff_holdPoint (t : Task) : (heldBefore t).2 = true ↔ HoldPo
 /--
 An entry (doc.go "To enter a place", and "A move holds the start"): from the stepping `B`, `T'` is put at index `i`
 and its place `T'.at` entered, moved back or not, carrying `c`, with `reason`, and the step left is told by the
-notice `ended` when that has a kind. `suffix` is the effects that follow the entry. Where no hold applies, the start
-works on `waiting`: `T'` with its retro hold's told record reset where a retro hold could apply. Its start is fresh
-where `startFresh` (`enter`'s `fresh`).
+notice `ended` when that has a kind. `suffix` is the effects that follow the entry. Its start is fresh where
+`startFresh` (`enter`'s `fresh`).
 
 Each case states the whole output (`EntryOutput`): every field of the state not named is `B`'s, the effects are
 numbered from `B`'s last effect id one after another (doc.go:16-18), and the running agents are `B`'s with `T'`'s
 occupant left (`leftAgents`, doc.go:114-118 and 397), then, at a ready entry, its step's agent put in
-(`startedAgents`), or, held at its retro, the agent of its last implementing step (`heldRetroAgents`). The children's
+(`startedAgents`). The children's
 keys are each open child's, once (`childKeys`). An entry into the owner's acceptance first clears the completion of
 each row of `T'` at that place and role, the sign-off of an earlier visit (`cleared`; INFRA-6532 S4, the visit guard;
 Go's `enter`, the copy's `clearSignOff`). So the two cases that keep the rows, the wait on open children and the
@@ -988,14 +979,13 @@ def Names (point : Option WorkPoint) (s : State) (j : Nat) : Prop :=
 
 /--
 The start of the held start `j` from the stepping `B` (doc.go "A held start", INFRA-6532 R7): the start closed
-`started`, the wait dropped and its task's wait cleared, no phase told. Then either the retro's hold holds the task
-(held for children, the retro-held notice where that hold was not told yet, nothing owed), or the task's place is
-entered from the wait's owe: the reviewer's decision there that no person made cleared, the tasks owed there
+`started`, the wait dropped and its task's wait cleared, no phase told. Then either the terminal hold registers a
+child wait and owes no task, or the task's place is entered from the wait's owe: a review decision not made by a
+person is cleared, tasks owed there are
 withdrawn as `entry superseded`, then the merge taken, or nothing more where the merge is in the issue's base, or the
 task owed to the wait's claim with the wait's report, reason and failure (`fromAgentWait`), and where the pull request
-merged outside the issue's base, the close's hold told. The ready task is `waiting`: its told record reset where a
-retro hold could apply. The effect counter ends past the start's effects (`StartOutput`); the running agents gain the
-held retro's implementer (`heldRetroAgents`) or the owed step's agent (`startedAgents`), and are kept at a merge.
+merged outside the issue's base, the close's hold told. The effect counter ends past the start's effects
+(`StartOutput`); the running agents gain the owed step's agent (`startedAgents`) and are kept at a merge.
 -/
 def StartFrom (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop :=
   let w := B.s.agentWaiters.getD j default
@@ -1141,12 +1131,12 @@ def RepeatsReceipt : Prop :=
 /-- Group 1, rule 14a: rules 10 to 13 and the acceptance report guard pass a current report, and the merge forward's
 fence refuses it. -/
 def Fenced : Prop :=
-  Judged s r ∧ Current s r ∧ ¬ WritesAcceptance s r ∧ s.lingers = false ∧ ¬ ReturnRefused s r ∧ ForwardFenced s r
+  Judged s r ∧ Current s r ∧ ¬ WritesAcceptance s r ∧ ¬ ReturnRefused s r ∧ ForwardFenced s r
 
 /-- Group 1, rule 14c: rules 10 to 14a and the acceptance report guard pass, and the inputs the step attests refuse the
 report. -/
 def AttestRefused : Prop :=
-  Judged s r ∧ (Current s r ∨ Left s r) ∧ ¬ WritesAcceptance s r ∧ s.lingers = false ∧ ¬ ReturnRefused s r ∧
+  Judged s r ∧ (Current s r ∨ Left s r) ∧ ¬ WritesAcceptance s r ∧ ¬ ReturnRefused s r ∧
     ¬ ForwardFenced s r ∧ AttestationRefused s r
 
 instance : Decidable (Valid s r) := by unfold Valid; infer_instance
@@ -1431,7 +1421,7 @@ theorem clause5b {s : State} {t : Core.Time} {r : Report} (h : StaleEntryBehind 
 
 theorem clause_fenced {s : State} {t : Core.Time} {r : Report} (h : Fenced s r) :
     RefusedSpent s r "HANDOFF_HEAD_MERGED_FORWARD" (report s t r) := by
-  obtain ⟨hJ, hc, hnw, hl, hRet, hF⟩ := h
+  obtain ⟨hJ, hc, hnw, hRet, hF⟩ := h
   have hnw' : writesAcceptance s (Case.task s r) (Case.row s r) = false := by
     simpa only [WritesAcceptance, Bool.not_eq_true] using hnw
   have f0 := Fresh.bools hJ.1.1.1.1
@@ -1446,7 +1436,7 @@ theorem clause_fenced {s : State} {t : Core.Time} {r : Report} (h : Fenced s r) 
   have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = true := by
     simpa only [ForwardFenced, fc] using hF
   have hrep : ∃ w, report s t r = refuseSpent { s, effects := [], «at» := t } r "HANDOFF_HEAD_MERGED_FORWARD" w := by
-    navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hnw', hl, hF']
+    navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hnw', hF']
     exact ⟨_, rfl⟩
   obtain ⟨w, hw'⟩ := hrep
   rw [hw']
@@ -1455,7 +1445,7 @@ theorem clause_fenced {s : State} {t : Core.Time} {r : Report} (h : Fenced s r) 
 theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : AttestRefused s r) :
     Refused s 409 (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r)
       (Case.late s r)).2.1 (report s t r) := by
-  obtain ⟨hJ, hcl, hnw, hl, hRet, hF, hAt⟩ := h
+  obtain ⟨hJ, hcl, hnw, hRet, hF, hAt⟩ := h
   have hnw' : writesAcceptance s (Case.task s r) (Case.row s r) = false := by
     simpa only [WritesAcceptance, Bool.not_eq_true] using hnw
   have f0 := Fresh.bools hJ.1.1.1.1
@@ -1478,8 +1468,7 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
           (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true
           (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.2 := by
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hnw', hl, hF',
-        hAt']
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hnw', hF', hAt']
     rw [hrep]
     simp only [Case.late, fc, Bool.true_and]
     exact refused_refuse s t _ _ _
@@ -1495,21 +1484,19 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
     have hrep : report s t r = refuse { s, effects := [], «at» := t } 409
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.2 := by
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf, hnw', hl,
-        hF', hAt']
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hnw', hF', hAt']
     rw [hrep]
     simp only [Case.late, fc, Bool.false_and]
     exact refused_refuse s t _ _ _
 
 /-- Clause 6 (clause 10 of the statement): an invalid report gets the refusal the first rule that answers it names. -/
 theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : InvalidOutcome s r (report s t r) := by
+  have notWrite (h : ¬ WritesAcceptance s r) : writesAcceptance s (Case.task s r) (Case.row s r) = false := by
+    simpa only [WritesAcceptance, Bool.not_eq_true] using h
   refine ⟨fun hS ha => ?_, fun hS ha hf => ?_, fun hS ha hf hp => ?_, fun hJ hc hlf => ?_,
-    fun hJ hcl hwa => ?_, fun hJ hcl hnw hl => ?_, fun hJ hcl hnw hl hRet => ?_, fun hJ hcl hnw hl hRet hF => ?_,
-    fun hJ hcl hnw hl hRet hF hAt => ?_, fun hJ hcl hnw hl hRet hF hAt hB => ?_,
-    fun hJ hcl hnw hl hRet hF hAt hB hRat => ?_⟩
-  -- past the acceptance report guard, its fact goes with Lingers to each reading of `report`
-  all_goals try (replace hl := And.intro hl (show writesAcceptance s (Case.task s r) (Case.row s r) = false by
-    simpa only [WritesAcceptance, Bool.not_eq_true] using hnw))
+    fun hJ hcl hwa => ?_, fun hJ hcl hnw hRet => ?_, fun hJ hcl hnw hRet hF => ?_,
+    fun hJ hcl hnw hRet hF hAt => ?_, fun hJ hcl hnw hRet hF hAt hB => ?_,
+    fun hJ hcl hnw hRet hF hAt hB hRat => ?_⟩
   -- rule 4: the architect
   · have f0 := Fresh.bools hS.1
     navigate [↓ite_serves hS, f0, beq_iff_eq.mpr ha]
@@ -1547,22 +1534,9 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
       have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hwa']
       exact refused_spent s t r _ _
-  -- rule 11: the tree lingers
-  · have f0 := Fresh.bools hJ.1.1.1.1
-    obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
-    have fwk := OfTheWorker.bool hJ.1
-    simp only [Case.worker] at fwk
-    have fe := hJ.entry_bools
-    by_cases hc : Current s r
-    · have fc : Case.current s r = true := hc
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl]
-      exact refused_spent s t r _ _
-    · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
-      have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hl]
-      exact refused_spent s t r _ _
   -- rule 13: the return refused
   · have f0 := Fresh.bools hJ.1.1.1.1
+    have hnw' := notWrite hnw
     obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
     have fwk := OfTheWorker.bool hJ.1
     simp only [Case.worker] at fwk
@@ -1572,24 +1546,25 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
     · have fc : Case.current s r = true := hc
       have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
       rw [hsite] at hw
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl, hp, hw]
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hnw', hp, hw]
       exact refused_spent s t r _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
       have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
       have hsite : site s r = stepOfRole (Case.task s r) r.role := by
         simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
       rw [hsite] at hw
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hl, hp, hw]
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hnw', hp, hw]
       exact refused_spent s t r _ _
   -- rule 14a: the merge forward's fence, which reads only a current report
   · by_cases hc : Current s r
-    · exact clause_fenced ⟨hJ, hc, hnw, hl.1, hRet, hF⟩
+    · exact clause_fenced ⟨hJ, hc, hnw, hRet, hF⟩
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
       simp [ForwardFenced, fc, mergedForwardRefusal] at hF
   -- rule 14c: the inputs the step attests
-  · exact AttestRules.attestationOf_code _ _ _ _ _ _ _ ▸ clause_attestRefused ⟨hJ, hcl, hnw, hl.1, hRet, hF, hAt⟩
+  · exact AttestRules.attestationOf_code _ _ _ _ _ _ _ ▸ clause_attestRefused ⟨hJ, hcl, hnw, hRet, hF, hAt⟩
   -- rule 15: the report's body
   · have f0 := Fresh.bools hJ.1.1.1.1
+    have hnw' := notWrite hnw
     obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
     have fwk := OfTheWorker.bool hJ.1
     simp only [Case.worker] at fwk
@@ -1610,7 +1585,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
             r.body == "") = true := by
           rw [takes_bool.mpr hT]; simpa only [Bool.true_and, beq_iff_eq] using hb
         simp only [hT, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl,
+        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hnw',
           hF', hAt', hb']
         exact refused_refuse s t _ _ _
       · have hb1 : ((handoffOf (Case.reported s r)).fst != "" && (handoffOf (Case.reported s r)).snd == r.role &&
@@ -1619,7 +1594,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
             r.body != "") = true := by
           rw [takes_false hT]; simpa only [Bool.not_false, Bool.true_and, bne_iff_ne] using hb
         simp only [hT, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl,
+        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hnw',
           hF', hAt', hb1, hb2]
         exact refused_refuse s t _ _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
@@ -1638,7 +1613,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
             r.body == "") = true := by
           rw [takes_bool.mpr hT]; simpa only [Bool.true_and, beq_iff_eq] using hb
         simp only [hT, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl,
+        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hnw',
           hF', hAt', hb']
         exact refused_refuse s t _ _ _
       · have hb1 : ((handoffOf (Case.reported s r)).fst != "" && (handoffOf (Case.reported s r)).snd == r.role &&
@@ -1647,11 +1622,12 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
             r.body != "") = true := by
           rw [takes_false hT]; simpa only [Bool.not_false, Bool.true_and, bne_iff_ne] using hb
         simp only [hT, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl,
+        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hnw',
           hF', hAt', hb1, hb2]
         exact refused_refuse s t _ _ _
   -- rule 16: the plan's rating
   · have f0 := Fresh.bools hJ.1.1.1.1
+    have hnw' := notWrite hnw
     obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
     have fwk := OfTheWorker.bool hJ.1
     simp only [Case.worker] at fwk
@@ -1676,7 +1652,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
           simp only [Bool.and_eq_true, beq_iff_eq] at hr
           exact hr.1.1
         simp only [hE, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl,
+        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hnw',
           hF', hAt', hb1, hb2, hr]
         exact refused_refuse s t _ _ _
       · have hE : ¬ EndsRetro s r := by
@@ -1684,7 +1660,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
           simp only [Bool.and_eq_true, Bool.not_eq_true', beq_eq_false_iff_ne, bne_iff_ne] at hr2
           exact hr2.1 h.2
         simp only [hE, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl,
+        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hnw',
           hF', hAt', hb1, hb2, hr1, hr2]
         exact refused_refuse s t _ _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
@@ -1702,7 +1678,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
       have hrr := rating_bools hRat
       simp only [fc, Bool.true_and, Bool.false_and, Bool.not_false, Bool.false_eq_true, false_or, true_and] at hrr
       simp only [hE, ↓reduceIte]
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl,
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hnw',
         hF', hAt', hb1, hb2, hrr]
       exact refused_refuse s t _ _ _
 
@@ -2476,8 +2452,8 @@ theorem enterReady_at (st : Stepping) (t : Task) (step : LineStep) (claim : Stri
     simp only [emit_eq, tellEnded_spec]
 
 theorem enterReady_agent_at (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
-    (c : Handoff) (reason : String) (n : Notice) (failed : FailedInput) :
-    (enterReady st t step claim mb c reason n true failed).«at» = st.«at» := by
+    (c : Handoff) (reason : String) (n : Notice) (failed : FailedInput) (fresh : Bool := false) :
+    (enterReady st t step claim mb c reason n true failed fresh).«at» = st.«at» := by
   cases ht : (step.phase == Merging && takesMergeAtMove st.s t)
   · cases hmb : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase)
     · rw [enterReady_agent_owe st t step claim mb c reason n failed ht hmb]
@@ -2832,9 +2808,8 @@ namespace SignOffVisit
 /-- No task stands signed off. -/
 def NoSigned (s : State) : Prop := ∀ k, k < s.tasks.length → signedOff s (s.tasks.getD k default) = false
 
-/-- The owner's sign-off pass has nothing to move: the tree lingers, a hold on the acceptance holds, or no task stands
-signed off. -/
-def SignIdle (s : State) : Prop := (s.lingers || signOffHeld s) = true ∨ NoSigned s
+/-- The owner's sign-off pass has nothing to move: a hold blocks acceptance, or no task stands signed off. -/
+def SignIdle (s : State) : Prop := signOffHeld s = true ∨ NoSigned s
 
 instance (s : State) : Decidable (NoSigned s) := by unfold NoSigned; infer_instance
 
@@ -2894,11 +2869,11 @@ theorem rowAt_cleared (id : String) (n : Int64) (role : String) : ∀ rows : Lis
     · simp only [hx, Bool.false_eq_true, ↓reduceIte]
       exact ih
 
-/-- `SignIdle` reads the linger, the holds, the tasks and the rows alone. -/
-theorem signIdle_of {a b : State} (hl : b.lingers = a.lingers) (hh : signOffHeld b = signOffHeld a)
+/-- `SignIdle` reads the holds, the tasks and the rows alone. -/
+theorem signIdle_of {a b : State} (hh : signOffHeld b = signOffHeld a)
     (ht : b.tasks = a.tasks) (hr : b.rows = a.rows) (h : SignIdle a) : SignIdle b := by
   unfold SignIdle NoSigned at *
-  rw [hl, hh, ht]
+  rw [hh, ht]
   rcases h with h | h
   · exact Or.inl h
   · exact Or.inr fun k hk => by rw [signedOff_rows hr]; exact h k hk
@@ -2976,18 +2951,18 @@ theorem id_ne_of_nodup {l : List Task} (hN : (l.map (·.id)).Nodup) {k j : Nat} 
   rw [he, h2] at h1
   exact (Prod.mk.inj h1).1.symm
 
-/-- The sign-off pass has nothing to move after a step from `s` that keeps the linger, the holds and the tasks' ids,
+/-- The sign-off pass has nothing to move after a step from `s` that keeps the holds and the tasks' ids,
 leaves every task but the one at `i` as it was, writes the rows of that task's id alone, and leaves that task not signed
 off: where the ids are distinct, a task signed off after it was signed off before. -/
 theorem signIdle_step {s X : State} {i : Nat} (hN : (s.tasks.map (·.id)).Nodup) (hi : i < s.tasks.length)
-    (hl : X.lingers = s.lingers) (hh : signOffHeld X = signOffHeld s)
+    (hh : signOffHeld X = signOffHeld s)
     (hids : X.tasks.map (·.id) = s.tasks.map (·.id))
     (hk : ∀ k, k ≠ i → X.tasks.getD k default = s.tasks.getD k default)
     (hrows : ∀ id, id ≠ (s.tasks.getD i default).id → ∀ p role, rowAt X.rows id p role = rowAt s.rows id p role)
     (hX : signedOff X (X.tasks.getD i default) = false) (h : SignIdle s) : SignIdle X := by
   rcases h with h | h
   · left
-    rw [hl, hh]
+    rw [hh]
     exact h
   · right
     intro k hkX
@@ -2998,21 +2973,20 @@ theorem signIdle_step {s X : State} {i : Nat} (hN : (s.tasks.map (·.id)).Nodup)
     · rw [hk k hki, signedOff_eq, hrows _ (id_ne_of_nodup hN hks hi hki), ← signedOff_eq]
       exact h k hks
 
-/-- An entry keeps the linger and the holds on the acceptance, and writes the task at its index alone, with the
-entered task's id. -/
+/-- An entry keeps the holds on the acceptance, and writes the task at its index alone, with the entered task's id. -/
 theorem entry_frame {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
     (h : Entry B i T' mb c reason ended suffix s' effs) :
-    s'.lingers = B.s.lingers ∧ signOffHeld s' = signOffHeld B.s ∧
+    signOffHeld s' = signOffHeld B.s ∧
       ∃ u : Task, u.id = T'.id ∧ s'.tasks = B.s.tasks.set i u := by
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
-      EntryOutput next last ra pre suf s' effs → next.lingers = B.s.lingers → signOffHeld next = signOffHeld B.s →
+      EntryOutput next last ra pre suf s' effs → signOffHeld next = signOffHeld B.s →
       (∃ u : Task, u.id = T'.id ∧ next.tasks = B.s.tasks.set i u) →
-      s'.lingers = B.s.lingers ∧ signOffHeld s' = signOffHeld B.s ∧
+      signOffHeld s' = signOffHeld B.s ∧
         ∃ u : Task, u.id = T'.id ∧ s'.tasks = B.s.tasks.set i u := by
-    intro next last ra pre suf ho hl hh ht
+    intro next last ra pre suf ho hh ht
     rw [ho.1]
-    exact ⟨hl, hh, ht⟩
+    exact ⟨hh, ht⟩
   have hwid : T'.id = T'.id := rfl
   have byP : ∀ {P Q R G : Prop}, (P → Q) → (¬ P → R) → (Q → G) → (R → G) → G :=
     fun h1 h2 hq hr => (Classical.em _).elim (fun p => hq (h1 p)) (fun p => hr (h2 p))
@@ -3027,18 +3001,18 @@ theorem entry_frame {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
   cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · exact hout (h3 hh hc ha) rfl rfl ⟨_, by rfl, rfl⟩
+      · exact hout (h3 hh hc ha) rfl ⟨_, by rfl, rfl⟩
       · refine byP (h4 hh hc ha)
           (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
-          (fun ho => hout ho rfl rfl ⟨_, by exact hwid, rfl⟩) (fun hr => ?_)
+          (fun ho => hout ho rfl ⟨_, by exact hwid, rfl⟩) (fun hr => ?_)
         obtain ⟨i5, i6, i7⟩ := hr
-        refine byB i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => hout ho rfl rfl ⟨_, by exact hwid, rfl⟩)
+        refine byB i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => hout ho rfl ⟨_, by exact hwid, rfl⟩)
           (fun hr => ?_)
         obtain ⟨j6, j7⟩ := hr
-        exact byB j6 j7 (fun ho => hout ho rfl rfl ⟨_, by exact hwid, rfl⟩)
-          (fun ho => hout ho rfl rfl ⟨_, by exact hwid, rfl⟩)
-    · exact hout (h2 hh hc) rfl rfl ⟨_, by rfl, rfl⟩
-  · exact hout (h1 hh) rfl rfl ⟨_, rfl, rfl⟩
+        exact byB j6 j7 (fun ho => hout ho rfl ⟨_, by exact hwid, rfl⟩)
+          (fun ho => hout ho rfl ⟨_, by exact hwid, rfl⟩)
+    · exact hout (h2 hh hc) rfl ⟨_, by rfl, rfl⟩
+  · exact hout (h1 hh) rfl ⟨_, rfl, rfl⟩
 
 end SignOffVisit
 
@@ -3109,7 +3083,7 @@ theorem settle_off_idle {st : Stepping} (h : st.s.attests = false) (hI : SignOff
     rcases hI with hI | hI
     · exact SignOffRest.settleSignOffs_idle st hI
     · exact SignOffRest.settleSignOffs_none st hI
-  exact SettleRepeat.settle_of_round_eq (by rw [SettleRepeat.attestRound_eq, hS, SettleFrame.pass_idle st (Or.inl h)])
+  exact SettleRepeat.settle_of_round_eq (by rw [SettleRepeat.attestRound_eq, hS, SettleFrame.pass_idle st h])
 
 theorem settleStep_off {st : Stepping} (h : st.s.attests = false) (hI : SignOffVisit.SignIdle st.s) :
     report.settleStep st = (st.s, st.effects) := by
@@ -3134,7 +3108,7 @@ theorem finish_eq (E : Stepping) (endE : Effect) (h : E.s.attests = false) (hI :
   have hatt : (readStep s t r (rateStep s t r (emit E endE).2)).s.attests = false := by
     rw [h4]; exact h
   unfold finish
-  rw [settleStep_off hatt (by rw [h4]; exact SignOffVisit.signIdle_of rfl rfl rfl rfl hI)]
+  rw [settleStep_off hatt (by rw [h4]; exact SignOffVisit.signIdle_of rfl rfl rfl hI)]
   refine ⟨⟨L2, ?_⟩, ?_⟩
   · rw [h4, (emit_unId _ _).2.1]
   · rw [h5, (emit_unId _ _).1]
@@ -3215,7 +3189,7 @@ theorem finish_app (E : Stepping) (endE : Effect) (h : E.s.attests = false) (hI 
     rw [h4]; exact h
   obtain ⟨l2, e2, m2⟩ := tail_app (s := s) (t := t) (r := r) (emit E endE).2
   unfold finish
-  rw [settleStep_off hatt (by rw [h4]; exact SignOffVisit.signIdle_of rfl rfl rfl rfl hI)]
+  rw [settleStep_off hatt (by rw [h4]; exact SignOffVisit.signIdle_of rfl rfl rfl hI)]
   refine ⟨[{ endE with id := E.s.lastEffect + 1 }] ++ l2, ?_, ?_⟩
   · show (readStep s t r (rateStep s t r (emit E endE).2)).effects = _
     rw [e2]
@@ -3853,15 +3827,15 @@ theorem takenRows_key (id : String) (p : Int64) (role : String)
 write is of `Case.row`'s key alone, and the acceptance report guard (`writesAcceptance`, which a taken report passes)
 says that key's place is no acceptance on its task's line, so no task's acceptance row changes. -/
 theorem signIdle_written (hT : Taken s r) (hN : (s.tasks.map (·.id)).Nodup) (hI : SignOffVisit.SignIdle s)
-    {X : State} (hl : X.lingers = s.lingers) (hh : signOffHeld X = signOffHeld s) (ht : X.tasks = s.tasks)
+    {X : State} (hh : signOffHeld X = signOffHeld s) (ht : X.tasks = s.tasks)
     (hrows : ∀ id p role, ¬ (id = (Case.row s r).task ∧ p = (Case.row s r).place ∧ role = (Case.row s r).role) →
       rowAt X.rows id p role = rowAt s.rows id p role) :
     SignOffVisit.SignIdle X := by
-  have hw : writesAcceptance s (Case.task s r) (Case.row s r) = false := (RefusedLater.bools hT.2).1.2
+  have hw : writesAcceptance s (Case.task s r) (Case.row s r) = false := (RefusedLater.bools hT.2).1
   obtain ⟨hlt, -⟩ := taskIndex_found_proof (OfTask.bools hT.1.1.1).2.1
   rcases hI with hI | hI
   · left
-    rw [hl, hh]
+    rw [hh]
     exact hI
   · right
     intro k hk
@@ -3899,16 +3873,16 @@ theorem signIdle_written (hT : Taken s r) (hN : (s.tasks.map (·.id)).Nodup) (hI
     · rw [SignOffVisit.signedOff_eq, hrows _ _ _ hkey, ← SignOffVisit.signedOff_eq]
       exact hI k hk
 
-/-- The sign-off pass has nothing to move after a step that keeps the linger, the holds and the tasks, and writes rows of
+/-- The sign-off pass has nothing to move after a step that keeps the holds and the tasks, and writes rows of
 the reported task's id alone, where it had nothing in `s`, the ids are distinct and the reported task stands at a step
 that is not its owner's acceptance. -/
 theorem signIdle_stays (hv : Valid s r) (hN : (s.tasks.map (·.id)).Nodup) (hI : SignOffVisit.SignIdle s)
     (hacc : (stepAt (Case.task s r) (Case.task s r).«at»).1.phase ≠ Accepting) {X : State}
-    (hl : X.lingers = s.lingers) (hh : signOffHeld X = signOffHeld s) (ht : X.tasks = s.tasks)
+    (hh : signOffHeld X = signOffHeld s) (ht : X.tasks = s.tasks)
     (hrows : ∀ id, id ≠ (Case.task s r).id → ∀ p role, rowAt X.rows id p role = rowAt s.rows id p role) :
     SignOffVisit.SignIdle X := by
   obtain ⟨hlt, -⟩ := hv.found
-  refine SignOffVisit.signIdle_step (i := Case.index s r) hN hlt hl hh (by rw [ht]) (fun k _ => by rw [ht]) hrows ?_
+  refine SignOffVisit.signIdle_step (i := Case.index s r) hN hlt hh (by rw [ht]) (fun k _ => by rw [ht]) hrows ?_
     hI
   rw [ht]
   exact SignOffVisit.signedOff_of_phase hacc
@@ -3918,7 +3892,7 @@ theorem signIdle_taken0 (hv : Valid s r) (hN : (s.tasks.map (·.id)).Nodup) (hI 
     (hstep : (stepAt (Case.task s r) (Case.task s r).«at»).2 = true)
     (hacc : (stepAt (Case.task s r) (Case.task s r).«at»).1.phase ≠ Accepting) :
     SignOffVisit.SignIdle (taken0 s t r).s :=
-  signIdle_stays hv hN hI hacc rfl rfl rfl (fun _ hid p role => takenRows_other hv hstep hid p role)
+  signIdle_stays hv hN hI hacc rfl rfl (fun _ hid p role => takenRows_other hv hstep hid p role)
 
 /-- After an entry from a stepping that is rule 17's taken state but for its owed tasks and effects, the sign-off pass
 has nothing to move where it had nothing in `s` and the ids are distinct: the entry writes the entered task alone and
@@ -3928,12 +3902,12 @@ theorem signIdle_entered {B : Stepping} {T' : Task} {mb : Bool} {c : Handoff} {r
     (hv : Valid s r) (hstep : (stepAt (Case.task s r) (Case.task s r).«at»).2 = true)
     (hN : (s.tasks.map (·.id)).Nodup) (hI : SignOffVisit.SignIdle s)
     (h : Entry B (Case.index s r) T' mb c reason ended suffix s' effs)
-    (hBl : B.s.lingers = s.lingers) (hBh : signOffHeld B.s = signOffHeld s) (hBt : B.s.tasks = s.tasks)
+    (hBh : signOffHeld B.s = signOffHeld s) (hBt : B.s.tasks = s.tasks)
     (hBr : B.s.rows = takenRows s t r) (hid : T'.id = (Case.task s r).id) : SignOffVisit.SignIdle s' := by
   obtain ⟨hlt, -⟩ := hv.found
-  obtain ⟨hl, hh, u, hu, ht⟩ := SignOffVisit.entry_frame h
+  obtain ⟨hh, u, hu, ht⟩ := SignOffVisit.entry_frame h
   have hltB : Case.index s r < B.s.tasks.length := by rw [hBt]; exact hlt
-  refine SignOffVisit.signIdle_step (i := Case.index s r) hN hlt (hl.trans hBl) (hh.trans hBh) ?_ ?_ ?_
+  refine SignOffVisit.signIdle_step (i := Case.index s r) hN hlt (hh.trans hBh) ?_ ?_ ?_
     (SignOffVisit.entry_not_signed h hltB) hI
   · rw [ht, hBt]
     exact map_id_set (by rw [hu, hid])
@@ -3949,8 +3923,8 @@ theorem signIdle_entered {B : Stepping} {T' : Task} {mb : Bool} {c : Handoff} {r
     · rw [e, SettleAttest.rowOf_map_fix f hkey (fun x hx => hfix x (by rw [hx, hid]; exact hid'))]
 
 /-- Clause 7: a valid passing report moves its task on, where the ids are distinct and no task stands signed off before
-it (or a hold or the linger holds the sign-off pass): the move leaves its task not signed off, so the settle's sign-off
-pass has nothing to move. -/
+it (or a hold blocks sign-off): the move leaves its task not signed off, so the settle's sign-off pass has nothing
+to move. -/
 theorem clause7 (hv : Valid s r) (ha : s.attests = false) (hN : (s.tasks.map (·.id)).Nodup)
     (hI : SignOffVisit.SignIdle s) (hp : Passing s t r) :
     TakenBase s t r (report s t r).1 ∧ Advances s t r (report s t r).1 (report s t r).2 := by
@@ -3967,7 +3941,7 @@ theorem clause7 (hv : Valid s r) (ha : s.attests = false) (hN : (s.tasks.map (·
     rw [forgetRunningAgent_spec] at hm
     have hr := report_finish0 hm hv
     obtain ⟨⟨L, hL⟩, rest, hrest, hmap⟩ := finish_of hr (by exact ha) (by
-      refine SignOffVisit.signIdle_step (i := Case.index s r) hN hlt rfl rfl ?_ ?_ ?_ ?_ hI
+      refine SignOffVisit.signIdle_step (i := Case.index s r) hN hlt rfl ?_ ?_ ?_ ?_ hI
       · show (s.tasks.set (Case.index s r) _).map (·.id) = _
         exact map_id_set rfl
       · intro k hk
@@ -4000,7 +3974,7 @@ theorem clause7 (hv : Valid s r) (ha : s.attests = false) (hN : (s.tasks.map (·
       (by show (taskIndex s.tasks (Case.task s r).id).1 = _; rw [hti]) hlt false ""
       { (default : Effect) with kind := EffectEndStep, step := { worked s t r with result := ResultPassed } }
     have hr' := hr.trans (settleStep_pre (by exact h3.trans ha)
-      (signIdle_entered hv hstep hN hI he rfl rfl rfl rfl rfl))
+      (signIdle_entered hv hstep hN hI he rfl rfl rfl rfl))
     rw [hr']
     exact ⟨⟨h1, h2⟩, fun h => absurd h hd, fun _ => he⟩
 
@@ -4078,7 +4052,7 @@ theorem report_tail {st : Stepping} (h : afterTaken s t r = readStep s t r (rate
   obtain ⟨l, e, m⟩ := tail_app (s := s) (t := t) (r := r) st
   have hatt : (readStep s t r (rateStep s t r st)).s.attests = false := by rw [h4]; exact ha
   rw [report_afterTaken hv.1, h,
-    settleStep_off hatt (by rw [h4]; exact SignOffVisit.signIdle_of rfl rfl rfl rfl hI)]
+    settleStep_off hatt (by rw [h4]; exact SignOffVisit.signIdle_of rfl rfl rfl hI)]
   exact ⟨⟨L, h4⟩, l, e, m⟩
 
 theorem emitted_length (mk : Owed → Effect) : ∀ (last : Core.EffectID) (l : List Owed),
@@ -4094,7 +4068,7 @@ theorem lastAfter_eq : ∀ (last : Core.EffectID) (l : List Owed), lastAfter las
     rfl
 
 /-- Clause 8: a valid failed report returns its task's work, where the ids are distinct and no task stands signed off
-before it (or a hold or the linger holds the sign-off pass): the return leaves its task not signed off. -/
+before it (or a hold blocks sign-off): the return leaves its task not signed off. -/
 theorem clause8 (hv : Valid s r) (ha : s.attests = false) (hN : (s.tasks.map (·.id)).Nodup)
     (hI : SignOffVisit.SignIdle s) (hf : Failed s t r) :
     TakenBase s t r (report s t r).1 ∧ Returns s t r (report s t r).1 (report s t r).2 := by
@@ -4116,7 +4090,7 @@ theorem clause8 (hv : Valid s r) (ha : s.attests = false) (hN : (s.tasks.map (·
       (by show (taskIndex s.tasks (returned s r).id).1 = _; rw [hid, hti]) hlt true (returnReason s t r)
       (endStepOf { worked s t r with result := ResultFailed, returnedTo := target s r })
     have hr' := hr.trans (settleStep_pre (by exact h3.trans ha)
-      (signIdle_entered hv hstep hN hI he rfl rfl rfl rfl hid))
+      (signIdle_entered hv hstep hN hI he rfl rfl rfl hid))
     rw [hr']
     exact ⟨⟨h1, h2⟩, he⟩
   · rw [hB] at hr ⊢
@@ -4125,7 +4099,7 @@ theorem clause8 (hv : Valid s r) (ha : s.attests = false) (hN : (s.tasks.map (·
       (by show (taskIndex s.tasks (returned s r).id).1 = _; rw [hid, hti]) hlt true (returnReason s t r)
       (endStepOf { worked s t r with result := ResultFailed, returnedTo := target s r })
     have hr' := hr.trans (settleStep_pre (by exact h3.trans ha)
-      (signIdle_entered hv hstep hN hI he rfl rfl rfl rfl hid))
+      (signIdle_entered hv hstep hN hI he rfl rfl rfl hid))
     rw [hr']
     exact ⟨⟨h1, h2⟩, he⟩
 
@@ -4167,7 +4141,7 @@ theorem stays_of {notices : List Effect} (hv : Valid s r) (ha : s.attests = fals
   obtain ⟨⟨L1, h1⟩, -, -⟩ := emitAll_eq (taken0 s t r) notices
   obtain ⟨l1, e1, m1⟩ := emitAll_app (taken0 s t r) notices
   obtain ⟨⟨L, hL⟩, l, hl1, hl2⟩ := report_tail h hv (by rw [h1]; exact ha)
-    (by rw [h1]; exact SignOffVisit.signIdle_of rfl rfl rfl rfl hI)
+    (by rw [h1]; exact SignOffVisit.signIdle_of rfl rfl rfl hI)
   rw [h1] at hL
   rw [hL]
   refine ⟨⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, ?_, L, rfl⟩
@@ -4177,7 +4151,7 @@ theorem stays_of {notices : List Effect} (hv : Valid s r) (ha : s.attests = fals
   rfl
 
 /-- Group 5: a held implementation moves nothing and tells the owner the pull request is at another head, where the ids
-are distinct and no task stands signed off before it (or a hold or the linger holds the sign-off pass). -/
+are distinct and no task stands signed off before it (or a hold blocks sign-off). -/
 theorem clause_held (hv : Valid s r) (ha : s.attests = false) (hN : (s.tasks.map (·.id)).Nodup)
     (hI : SignOffVisit.SignIdle s) (hh : HeldImplementation s r) :
     TakenBase s t r (report s t r).1 ∧ Stays s t r (report s t r).1 (report s t r).2 [missingNotice s r] := by
@@ -4195,8 +4169,8 @@ theorem clause_held (hv : Valid s r) (ha : s.attests = false) (hN : (s.tasks.map
 
 /-- A valid report that neither passes, fails, is held nor is stuck moves nothing (rule 17, "any other
 phase moves nothing", an implementation the pull request lets not move, a verdict neither pass nor fail,
-an open round); where the ids are distinct and no task stands signed off before it (or a hold or the linger holds the
-sign-off pass). The acceptance report guard refuses a report that would complete an acceptance's row, so rule 17's
+an open round); where the ids are distinct and no task stands signed off before it (or a hold blocks sign-off).
+The acceptance report guard refuses a report that would complete an acceptance's row, so rule 17's
 write signs off no task (`signIdle_written`). -/
 theorem clause_still (hv : Valid s r) (ha : s.attests = false) (hN : (s.tasks.map (·.id)).Nodup)
     (hSI : SignOffVisit.SignIdle s) (hs : Still s t r) :
@@ -4211,7 +4185,7 @@ theorem clause_still (hv : Valid s r) (ha : s.attests = false) (hN : (s.tasks.ma
   have hpr : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by simp [hP, hR]
   have hret : (Case.stands s r == Retro) = false := by simp [hR]
   refine stays_of hv ha hret
-    (signIdle_written hv.1 hN hSI rfl rfl rfl (fun id p role hk => takenRows_key id p role hk)) ?_
+    (signIdle_written hv.1 hN hSI rfl rfl (fun id p role hk => takenRows_key id p role hk)) ?_
   by_cases hI : Case.stands s r = Implementing
   · rw [roundOf_nil (by rw [hI]; decide)]
     have hlm : appliesImplementation s.pullRequest = false := by
@@ -4268,7 +4242,7 @@ theorem stays_told_of {X : Stepping} (hv : Valid s r) (ha : s.attests = false)
   obtain ⟨l1, e1, m1⟩ := emitAll_app X (roundOf s t r)
   have hXa : (emitAll X (roundOf s t r)).s.attests = false := by rw [h1, hs]; exact ha
   obtain ⟨⟨L, hL⟩, l, hl1, hl2⟩ := report_tail h hv hXa
-    (by rw [h1, hs]; exact SignOffVisit.signIdle_of rfl rfl rfl rfl hI)
+    (by rw [h1, hs]; exact SignOffVisit.signIdle_of rfl rfl rfl hI)
   rw [h1, hs] at hL
   rw [hL]
   refine ⟨⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, ⟨msgs, ?_, hm⟩, L, told, rfl⟩
@@ -4279,8 +4253,8 @@ theorem stays_told_of {X : Stepping} (hv : Valid s r) (ha : s.attests = false)
 
 /-- LEGION's rule of 2026-12-17 22:52Z and its decision (iii) of 22:48Z, on a plan that does not attest: the rejected
 review round of a task whose own pull request merged to main moves nothing, the reviewer is told (`tellRejection`),
-and the round opens (23:07Z); where the ids are distinct and no task stands signed off before it (or a hold or the
-linger holds the sign-off pass). -/
+and the round opens (23:07Z); where the ids are distinct and no task stands signed off before it (or a hold blocks
+sign-off). -/
 theorem clause_mergedRejected (hv : Valid s r) (ha : s.attests = false) (hN : (s.tasks.map (·.id)).Nodup)
     (hI : SignOffVisit.SignIdle s) (hm : MergedRejected s t r) :
     TakenBase s t r (report s t r).1 ∧ StaysTold s t r (report s t r).1 (report s t r).2 := by
@@ -4322,7 +4296,7 @@ theorem afterTaken_left (hc : Case.current s r = false) :
 
 
 /-- Group 4 and a report that left its phase, on a plan that does not attest; where the ids are distinct and no task
-stands signed off before it (or a hold or the linger holds the sign-off pass). The acceptance report guard refuses a
+stands signed off before it (or a hold blocks sign-off). The acceptance report guard refuses a
 report that would complete an acceptance's row, its task's or, through the role's highest-entry run, another task's, so
 rule 17's write signs off no task (`signIdle_written`). -/
 theorem clause_left (hT : Taken s r) (hnc : ¬ Current s r) (ha : s.attests = false)
@@ -4331,7 +4305,7 @@ theorem clause_left (hT : Taken s r) (hnc : ¬ Current s r) (ha : s.attests = fa
     (¬ MergerCompletes s r → LeftOutcome s t r (report s t r).1 (report s t r).2) := by
   have hc : Case.current s r = false := Bool.eq_false_iff.mpr hnc
   have hI0 : SignOffVisit.SignIdle (taken0 s t r).s :=
-    signIdle_written hT hN hI rfl rfl rfl (fun id p role hk => takenRows_key id p role hk)
+    signIdle_written hT hN hI rfl rfl (fun id p role hk => takenRows_key id p role hk)
   rw [report_afterTaken hT, afterTaken_left hc, takenSt_left hc]
   dsimp only
   refine ⟨fun hm => ?_, fun hm => ?_⟩
@@ -4340,11 +4314,11 @@ theorem clause_left (hT : Taken s r) (hnc : ¬ Current s r) (ha : s.attests = fa
     simp only [hm', ↓reduceIte, mergerCompleted]
     by_cases hrec : ((completedRow s t r).record != "") = true
     · simp only [hrec, ↓reduceIte]
-      rw [settleStep_off (by exact ha) (by exact SignOffVisit.signIdle_of rfl rfl rfl rfl hI0)]
+      rw [settleStep_off (by exact ha) (by exact SignOffVisit.signIdle_of rfl rfl rfl hI0)]
       refine ⟨⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, ⟨_, rfl⟩, ?_⟩
       simp [Same, reportStep, hrec, emit_eq, unId, taken0]
     · simp only [hrec, Bool.false_eq_true, ↓reduceIte]
-      rw [settleStep_off (by exact ha) (by exact SignOffVisit.signIdle_of rfl rfl rfl rfl hI0)]
+      rw [settleStep_off (by exact ha) (by exact SignOffVisit.signIdle_of rfl rfl rfl hI0)]
       refine ⟨⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, ⟨_, rfl⟩, ?_⟩
       simp [Same, reportStep, hrec, emit_eq, unId, taken0]
   · have hm' : (r.role == Merger && Case.stands s r == Verifying && s.mergerOwed) = false := by
@@ -4355,11 +4329,11 @@ theorem clause_left (hT : Taken s r) (hnc : ¬ Current s r) (ha : s.attests = fa
     simp only [hm', Bool.false_eq_true, ↓reduceIte]
     by_cases hrec : ((completedRow s t r).record != "") = true
     · simp only [hrec, ↓reduceIte]
-      rw [settleStep_off (by exact ha) (by exact SignOffVisit.signIdle_of rfl rfl rfl rfl hI0)]
+      rw [settleStep_off (by exact ha) (by exact SignOffVisit.signIdle_of rfl rfl rfl hI0)]
       refine ⟨⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, ⟨_, rfl⟩, ?_⟩
       simp [Same, reportStep, hrec, emit_eq, unId, taken0]
     · simp only [hrec, Bool.false_eq_true, ↓reduceIte]
-      rw [settleStep_off (by exact ha) (by exact SignOffVisit.signIdle_of rfl rfl rfl rfl hI0)]
+      rw [settleStep_off (by exact ha) (by exact SignOffVisit.signIdle_of rfl rfl rfl hI0)]
       refine ⟨⟨rfl, rfl⟩, rfl, rfl, rfl, rfl, rfl, ⟨_, rfl⟩, ?_⟩
       simp [Same, reportStep, hrec, taken0]
 
@@ -4711,8 +4685,8 @@ section
 variable {s : State} {t : Core.Time} {r : Report}
 
 /-- Group 2: a valid reviewer's completion whose round is stuck, on a plan that does not attest: the stuck tells, then
-the round (LEGION 2026-12-17 23:07Z); where the ids are distinct and no task stands signed off before it (or a hold or
-the linger holds the sign-off pass). -/
+the round (LEGION 2026-12-17 23:07Z); where the ids are distinct and no task stands signed off before it (or a hold
+blocks sign-off). -/
 theorem clause_stuck (hv : Valid s r) (ha : s.attests = false) (hN : (s.tasks.map (·.id)).Nodup)
     (hI : SignOffVisit.SignIdle s) (hs : Stuck s t r) :
     StuckOutcome s t r (report s t r).1 (report s t r).2 := by
@@ -4759,7 +4733,7 @@ theorem clause_stuck (hv : Valid s r) (ha : s.attests = false) (hN : (s.tasks.ma
   obtain ⟨l1, e1, m1⟩ := emitAll_app Y (roundOf s t r)
   obtain ⟨⟨L, hL⟩, l2, e2, m2⟩ := report_tail hm' hv (by rw [h1]; exact hA.trans ha) (by
     rw [h1, hYs]
-    refine signIdle_stays hv hN hI (by rw [hst.2]; decide) rfl rfl rfl (fun id hid p role => ?_)
+    refine signIdle_stays hv hN hI (by rw [hst.2]; decide) rfl rfl (fun id hid p role => ?_)
     show rowAt rows id p role = _
     rcases hrows with hr | ⟨d, -, hr⟩
     · rw [hr]
@@ -5221,7 +5195,7 @@ section
 variable {s : State} {t : Core.Time} {r : Report}
 
 /-- Group 3: a deferred technical read, on a plan that does not attest; where the ids are distinct and no task stands
-signed off before it (or a hold or the linger holds the sign-off pass). -/
+signed off before it (or a hold blocks sign-off). -/
 theorem clause_defer (hv : Valid s r) (ha : s.attests = false) (hN : (s.tasks.map (·.id)).Nodup)
     (hI : SignOffVisit.SignIdle s) (hd : DeferredRound s t r) :
     DeferOutcome s t r (report s t r).1 (report s t r).2 := by
@@ -5271,7 +5245,7 @@ theorem clause_defer (hv : Valid s r) (ha : s.attests = false) (hN : (s.tasks.ma
   have hst' := stands_step h (by decide) (by decide) (by decide) (by decide) (by decide)
   have hI0 := signIdle_taken0 (t := t) hv hN hI hst'.1 (by rw [hst'.2]; decide)
   obtain ⟨⟨L, hL⟩, l2, e2, m2⟩ := report_tail hm' hv (by rw [h1]; exact ha)
-    (by rw [h1]; exact SignOffVisit.signIdle_of rfl rfl rfl rfl hI0)
+    (by rw [h1]; exact SignOffVisit.signIdle_of rfl rfl rfl hI0)
   have hst : ¬ (Case.current s r = true ∧ Case.stands s r = StepPhase) := by
     rintro ⟨-, h'⟩; rw [h] at h'; exact absurd h' (by decide)
   rw [hL, h1]
@@ -6311,6 +6285,19 @@ theorem waits_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Not
     · exact waits_end hg _
     · exact hk rfl
 
+/-- Marking an accepted place changes no task and preserves the number of effects the move added. -/
+theorem WaitsAt.acceptedMove {i : Nat} {a b : Stepping} (h : WaitsAt i a b) (p : Phase) (t : Task) :
+    WaitsAt i a (Workflow.acceptedMove p t a.effects.length b) := by
+  obtain ⟨m, hm, hk⟩ := h
+  obtain ⟨m', em, hmu⟩ := acceptedMove_append (p := p) (t := t) hm (Nat.le_refl _)
+  refine ⟨m', em, fun h0 hK => ?_⟩
+  have hm0 : m = [] := by
+    have := congrArg List.length hmu
+    simp only [List.length_map, h0, List.length_nil] at this
+    exact List.eq_nil_of_length_eq_zero this.symm
+  rw [acceptedMove_s]
+  exact hk hm0 hK
+
 /-- One attestation pass preserves the wait shape of a kept task unless it emits. It does not need an input verifier
 for an existing `WaitVerifying` wait; `pass_soFar` carries that witness when supplied. -/
 theorem pass_soFarWait (i : Nat) (st : Stepping) (hK : KeptWait (st.s.tasks.getD i default)) :
@@ -6327,6 +6314,7 @@ theorem pass_soFarWait (i : Nat) (st : Stepping) (hK : KeptWait (st.s.tasks.getD
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.step (waits_rejoinAttester i _ _)⟩
       | exact ⟨_, rfl, hx.step (waits_moveOn i _ _ _ _ _)⟩
+      | exact ⟨_, rfl, hx.step ((waits_moveOn i _ _ _ _ _).acceptedMove _ _)⟩
 
 /-- A held gate pass keeps task `i` kept. It preserves the verifier even if it writes that task's wait. -/
 theorem keeps_passAttested (i : Nat) (st : Stepping) (ti : Nat) (hh : (passAttested st ti).1 = true) :
@@ -6483,6 +6471,21 @@ theorem signOffs_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i d
     · exact ⟨_, rfl, hx⟩
     · exact ⟨_, rfl, hx.step ((keeps_moveOn i _ _ _ _ _).acceptedMove _ _)⟩
 
+/-- The sign-off pass preserves the wait shape of a kept task unless it emits. -/
+theorem signOffs_soFarWait (i : Nat) (st : Stepping) (hK : KeptWait (st.s.tasks.getD i default)) :
+    SoFarWait i st (settleSignOffs st) := by
+  have h00 : SoFarWait i st st := ⟨[], by simp, Or.inr hK⟩
+  unfold settleSignOffs
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h00
+  · rw [Std.Legacy.Range.forIn_eq_forIn_range']
+    refine forIn_yields (SoFarWait i st) _ ?_ _ _ h00
+    intro _ x hx
+    split
+    · exact ⟨_, rfl, hx⟩
+    · exact ⟨_, rfl, hx.step ((waits_moveOn i _ _ _ _ _).acceptedMove _ _)⟩
+
 /-- A step `f` that only appends effects and keeps a task as `SoFar` says, from a stepping that kept it so, keeps it so
 from the stepping before. -/
 theorem SoFar.after {i : Nat} {st x : Stepping} (f : Stepping → Stepping) (hg : ∀ y, Grows y (f y))
@@ -6537,7 +6540,8 @@ for an existing verifying wait is supplied and must be preserved. -/
 theorem settle_soFarWait (i : Nat) (st : Stepping) (hK : KeptWait (st.s.tasks.getD i default)) :
     SoFarWait i st (settleAttestations st) :=
   SettleRepeat.settle_inv (SoFarWait i st)
-    (fun x hx => hx.then (pass_grows x) (fun h => pass_soFarWait i x h)) st ⟨[], by simp, Or.inr hK⟩
+    (fun x hx => (hx.then (signOffs_grows x) (signOffs_soFarWait i x)).then (pass_grows _) (pass_soFarWait i _))
+    st ⟨[], by simp, Or.inr hK⟩
 
 
 theorem passRecorded_line (st : Stepping) (ti : Nat) :
@@ -6846,7 +6850,7 @@ theorem al_ite {a b : Stepping} {c : Prop} [Decidable c] (ha : Al L a) (hb : Al 
   · exact hb
 
 theorem al_update {x : Stepping} {tree : String} {generation : Int64}
-    {lingers mergerOwed : Bool} {receipts : List MergerReceipt} {attests : Bool} {evidence : List Attestation}
+    {mergerOwed : Bool} {receipts : List MergerReceipt} {attests : Bool} {evidence : List Attestation}
     {told : List Told} {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task}
     {runs : List Run} {rows : List Row} {applied : List Applied} {owed : List Owed} {planRoles : List String}
     {outOfWorkflow : Bool} {issue owner ownArchitect : String} {childrenWait : ChildrenWait}
@@ -6854,13 +6858,13 @@ theorem al_update {x : Stepping} {tree : String} {generation : Int64}
     {explicitPlan : Bool}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
     {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant}
-    {openRuns : List OpenRun} {mergeCannotLand : Bool} {openStep : StepEntry} {lostWorkers : List LostWorker}
+    {openRuns : List OpenRun} {openStep : StepEntry} {lostWorkers : List LostWorker}
     {awaitingPerson : Bool} {ownState : String}
     {at' : Core.Time} (h : Al L x) :
-    Al L ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
+    Al L ⟨⟨issue, tree, generation, owner, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, x.s.lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, mergeCannotLand, openStep, lostWorkers,
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, openStep, lostWorkers,
       awaitingPerson, ownState⟩,
       x.effects, at'⟩ :=
   h
@@ -8375,8 +8379,8 @@ The return of the failed input `id` from the stepping `B`, for the attesting tas
 request, `revocable`) or has no implementing place stays as it is. Else it leaves its place for its last implementing
 place (`LeavesFor`: to another place, each start still owed to it at its own is mooted no longer wanted, LEGION
 2026-12-19 04:37:14Z), moves there, running, its wait cleared and its pass count raised, and that place is entered
-moved back with no notice told (`Entry`, whose cases are the owe, the agent wait, the children wait, the retro hold
-and the merge). Of that entry's effects only the last `owe_task` or `await_agent` of the input changes, to carry why
+moved back with no notice told (`Entry`, whose cases include owing the task, waiting for an agent or children, and
+merging). Of that entry's effects only the last `owe_task` or `await_agent` of the input changes, to carry why
 it failed (`FailureMark`). The allocator and the agent waits are left to the effects.
 -/
 def InputReturn (B : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String)
@@ -9277,9 +9281,8 @@ end
 
 /-- A clause's two outcomes, without excluding either kind of plan. On a plan that does not attest the outcome is the
 report's move alone, where the settle after it has no sign-off to move: the tasks' ids are distinct (the plan's builder
-refuses a repeated id, WF-1/PG-C1) and, before the report, no task stands signed off, or the linger or a hold on the
-acceptance holds the owner's sign-off pass (`SignOffVisit.SignIdle`). A report's settle runs that pass, which moves each
-task signed off (INFRA-6532 S4). -/
+refuses a repeated id, WF-1/PG-C1) and, before the report, no task stands signed off or a hold blocks acceptance
+(`SignOffVisit.SignIdle`). A report's settle runs that pass, which moves each task signed off (INFRA-6532 S4). -/
 def PlanCases (s : State) (plain attesting : Prop) : Prop :=
   (s.attests = false → (s.tasks.map (·.id)).Nodup → SignOffVisit.SignIdle s → plain) ∧ (s.attests = true → attesting)
 
@@ -9748,7 +9751,7 @@ theorem valid_report_advances_coverage_6 :
     Invalid { at_ 1 with tasks := (at_ 1).tasks.map ({ · with state := TaskPassed }) } planner ∧
     Invalid { at_ 3 with rows := [{ (default : Row) with task := "a", place := 1, role := Planner, completed := 50 }] }
       planner ∧
-    Invalid { at_ 1 with lingers := true } planner ∧
+    Valid (at_ 1) planner ∧
     Invalid { at_ 3 with tasks := (at_ 3).tasks.map ({ · with state := TaskDone }) } (tester VerdictFail) ∧
     Invalid (at_ 3) { tester VerdictFail with returnTo := 3 } ∧
     Invalid (at_ 1) { planner with body := "" } ∧
@@ -10221,7 +10224,7 @@ theorem starts (B : Stepping) (j : Nat)
     let st2 : Stepping := { st1 with s.tasks := putTask st1.s.tasks ti { T with wait := "" } }
     let H := holdsStart st2 { T with wait := "" } w.start.movedBack w.start.report default w.start.reason
     let S := if H.1 = true then H.2
-      else enterReady H.2 { T with wait := "" } step w.claim w.start.movedBack w.start.report
+      else enterReady H.2 (H.2.s.tasks.getD ti default) step w.claim w.start.movedBack w.start.report
         w.start.reason default true w.start.failed w.start.fresh
     StartFrom B j S.s S.effects := by
   intro w ti T step close st1 st2 H S
@@ -10239,9 +10242,10 @@ theorem starts (B : Stepping) (j : Nat)
   · have hH : H = (false, st2) := holdsStart_none (hrh.trans hr) (childrenHold_default st2 W)
     have hS : S = enterReady st2 W step w.claim w.start.movedBack w.start.report w.start.reason
         default true w.start.failed w.start.fresh := by
+      have hw : st2.s.tasks.getD ti default = W := getD_set_self_proof hlt
       show (if H.1 = true then _ else _) = _
       rw [hH]
-      rfl
+      simp only [Bool.false_eq_true, ↓reduceIte, hw]
     refine ⟨fun h => absurd h (by simpa only [hr] using Bool.false_ne_true),
       fun _ ht => ?_, fun _ ht hm => ?_, fun _ ht hm => ?_⟩
     · rw [enterReady_agent_take _ _ _ _ _ _ _ _ _ ht, takeMerge_eq, tellEnded_spec] at hS
@@ -10432,7 +10436,7 @@ macro "start_hf" pt:term "," gen:term : tactic => `(tactic| (
       refine ⟨_, rfl, ?_⟩
       split at hst
       · refine ⟨(StartFrom.frame hst).2.2.trans hgB, ?_, Or.inl ⟨hready.1, hready.2, ?_, rfl⟩⟩
-        · rw [rememberHeldRetroAgent_at, holdsStart_at]
+        · rw [holdsStart_at]
           exact haB
         · rw [← haB]
           exact hst
@@ -10469,32 +10473,22 @@ theorem step_agent_available {s : State} {e : Event} (hk : e.kind = EventAgentAv
   unfold step
   simp only [h1, h2, h3, h4, Bool.false_eq_true, ↓reduceIte]
 
-/-- A start's work point (doc.go "A held start", INFRA-6532 R7): where the issue lingers the step does nothing; else
-it is the starting pass over the held starts from the state as it is, naming only the work point's start. -/
+/-- A start's work point runs the starting pass over the held starts, naming only the work point's start. -/
 theorem start_point (s : State) (e : Event) (hk : e.kind = EventWorkPoint) (hp : e.point.kind = "start") :
-    (s.lingers = true → step s e = (s, [])) ∧
-    (s.lingers = false → StartPass (some e.point) s.agentWaiters.length 0 { s, effects := [], «at» := e.«at» }
-      { s := (step s e).1, effects := (step s e).2, «at» := e.«at» }) := by
+    StartPass (some e.point) s.agentWaiters.length 0 { s, effects := [], «at» := e.«at» }
+      { s := (step s e).1, effects := (step s e).2, «at» := e.«at» } := by
   rw [step_start_point hk hp]
   unfold agentAvailable
   simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, Option.isNone_some]
-  cases hl : s.lingers
-  · simp only [Bool.false_eq_true, ↓reduceIte]
-    refine ⟨fun h => absurd h (by decide), fun _ => ?_⟩
-    refine startPass_loop (some e.point) s.generation e.«at» _ ?hf s.agentWaiters
-      ({ s, effects := [], «at» := e.«at» }, 0) rfl rfl
-    start_hf (some e.point), s.generation
-  · simp only [↓reduceIte]
-    exact ⟨fun _ => rfl, fun h => absurd h (by decide)⟩
+  refine startPass_loop (some e.point) s.generation e.«at» _ ?hf s.agentWaiters
+    ({ s, effects := [], «at» := e.«at» }, 0) rfl
+  start_hf (some e.point), s.generation
 
-/-- An agent-available fact of the state's generation (doc.go "AgentAvailable reconciles retained starts", INFRA-6532
-R7): the stale held starts withdrawn (`reconciled`); then, where the issue does not linger, the starting pass over
-the held starts left, naming every one. -/
+/-- `agent_wait.go:223`: reconcile stale held starts, then run the starting pass over all remaining held starts. -/
 theorem agent_available (s : State) (e : Event) (hk : e.kind = EventAgentAvailable)
     (hg : e.agentGeneration = s.generation) :
-    (s.lingers = true → step s e = ((reconciled s e.«at»).s, (reconciled s e.«at»).effects)) ∧
-    (s.lingers = false → StartPass none (reconciled s e.«at»).s.agentWaiters.length 0 (reconciled s e.«at»)
-      { s := (step s e).1, effects := (step s e).2, «at» := e.«at» }) := by
+    StartPass none (reconciled s e.«at»).s.agentWaiters.length 0 (reconciled s e.«at»)
+      { s := (step s e).1, effects := (step s e).2, «at» := e.«at» } := by
   rw [step_agent_available hk]
   unfold agentAvailable
   have hg' : (e.agentGeneration != s.generation) = false := by rw [hg]; exact bne_self_eq_false _
@@ -10502,16 +10496,9 @@ theorem agent_available (s : State) (e : Event) (hk : e.kind = EventAgentAvailab
   rw [reconcile_eq s e.«at» _ ?hrec]
   case hrec => intro a q i; rfl
   simp only [id_bind]
-  have hrl : (reconciled s e.«at»).s.lingers = s.lingers := rfl
-  rw [hrl]
-  cases hl : s.lingers
-  · simp only [Bool.false_eq_true, ↓reduceIte]
-    refine ⟨fun h => absurd h (by decide), fun _ => ?_⟩
-    refine startPass_loop none e.agentGeneration e.«at» _ ?hf (reconciled s e.«at»).s.agentWaiters
-      (reconciled s e.«at», 0) hg.symm rfl
-    start_hf none, e.agentGeneration
-  · simp only [↓reduceIte]
-    exact ⟨fun _ => rfl, fun h => absurd h (by decide)⟩
+  refine startPass_loop none e.agentGeneration e.«at» _ ?hf (reconciled s e.«at»).s.agentWaiters
+    (reconciled s e.«at», 0) hg.symm
+  start_hf none, e.agentGeneration
 
 section Coverage
 
@@ -10755,10 +10742,6 @@ info: 'Workflow.valid_report_advances_coverage_27' depends on axioms: [propext, 
 #guard_msgs in #print axioms rememberRunningAgent_agents
 /-- info: 'Workflow.rememberRunningAgent_started' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rememberRunningAgent_started
-/-- info: 'Workflow.rememberHeldRetroAgent_agents' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rememberHeldRetroAgent_agents
-/-- info: 'Workflow.heldRetroAgents_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms heldRetroAgents_congr
 /-- info: 'Workflow.StartOutput.intro' does not depend on any axioms -/
 #guard_msgs in #print axioms StartOutput.intro
 /-- info: 'Workflow.stale_reads_the_first_task' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -11016,10 +10999,9 @@ def EndsRetro : Prop := Current s r ∧ stands s r = Retro
 /-- Rule 16 refuses r (doc.go:516-517). -/
 def RatingMismatch : Prop := EndsRetro s r ∧ r.rating = 0 ∧ r.mustRate = true ∨ ¬ EndsRetro s r ∧ r.rating ≠ 0
 
-/-- Rules 10 to 16 refuse r, with the acceptance report guard between rules 10 and 11; rule 12 is no rule, since no task
-stops (doc.go:473-474). -/
+/-- Rules 10 to 16 refuse r, including the acceptance report guard after rule 10. -/
 def RefusedLater : Prop :=
-  ¬ Current s r ∧ ¬ Left s r ∨ WritesAcceptance s r ∨ s.lingers = true ∨ ReturnRefused s r ∨ ForwardFenced s r ∨
+  ¬ Current s r ∧ ¬ Left s r ∨ WritesAcceptance s r ∨ ReturnRefused s r ∨ ForwardFenced s r ∨
   AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r
 
 /-- An invalid report: rules 4 to 6, or, past rule 8, rules 10 to 16. -/
@@ -11151,11 +11133,11 @@ def RepeatsReceipt : Prop :=
 
 /-- Rule 14a's case. -/
 def Fenced : Prop :=
-  Judged s r ∧ Current s r ∧ ¬ WritesAcceptance s r ∧ s.lingers = false ∧ ¬ ReturnRefused s r ∧ ForwardFenced s r
+  Judged s r ∧ Current s r ∧ ¬ WritesAcceptance s r ∧ ¬ ReturnRefused s r ∧ ForwardFenced s r
 
 /-- Rule 14c's case. -/
 def AttestRefused : Prop :=
-  Judged s r ∧ (Current s r ∨ Left s r) ∧ ¬ WritesAcceptance s r ∧ s.lingers = false ∧ ¬ ReturnRefused s r ∧
+  Judged s r ∧ (Current s r ∨ Left s r) ∧ ¬ WritesAcceptance s r ∧ ¬ ReturnRefused s r ∧
     ¬ ForwardFenced s r ∧ AttestationRefused s r
 
 /-- Rule 17 (doc.go:536-538): implementing, GitHubUnread, and the pull request open at another head. -/
@@ -11189,18 +11171,16 @@ def InvalidOutcome (out : State × List Effect) : Prop :=
     RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
   (Judged s r → ¬ Current s r → ¬ Left s r → RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
   (Judged s r → Current s r ∨ Left s r → WritesAcceptance s r → RefusedSpent s r "ACCEPTANCE_IS_SIGN_OFF" out) ∧
-  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → s.lingers = true →
-    RefusedSpent s r "TREE_LINGERING" out) ∧
-  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → s.lingers = false → ReturnRefused s r →
+  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → ReturnRefused s r →
     RefusedSpent s r "RETURN_REFUSED" out) ∧
-  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → s.lingers = false → ¬ ReturnRefused s r →
+  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → ¬ ReturnRefused s r →
     ForwardFenced s r → RefusedSpent s r "HANDOFF_HEAD_MERGED_FORWARD" out) ∧
-  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → s.lingers = false → ¬ ReturnRefused s r →
+  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → ¬ ReturnRefused s r →
     ¬ ForwardFenced s r → AttestationRefused s r → Refused s 409 (attestCode s r) out) ∧
-  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → s.lingers = false → ¬ ReturnRefused s r →
+  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → ¬ ReturnRefused s r →
     ¬ ForwardFenced s r → ¬ AttestationRefused s r → BodyMismatch s r →
     Refused s 400 (if Takes s r then "HANDOFF_REPORT_REQUIRED" else "HANDOFF_REPORT_UNEXPECTED") out) ∧
-  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → s.lingers = false → ¬ ReturnRefused s r →
+  (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → ¬ ReturnRefused s r →
     ¬ ForwardFenced s r → ¬ AttestationRefused s r → ¬ BodyMismatch s r → RatingMismatch s r →
     Refused s 400 (if EndsRetro s r then "PLAN_RATING_REQUIRED" else "PLAN_RATING_UNEXPECTED") out)
 

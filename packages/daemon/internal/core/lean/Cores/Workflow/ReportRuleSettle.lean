@@ -66,7 +66,7 @@ theorem passes_alone_miss :
     (∀ y, Acceptance.Settle.MovesBody signedAtAcceptance y → y = signedAtAcceptance) ∧
       settleAttestations signedAtAcceptance ≠ signedAtAcceptance := by
   obtain ⟨ha, -, hat⟩ := signed_at_acceptance_moves
-  refine ⟨fun y hy => hy.1 (Or.inl ha), fun h => ?_⟩
+  refine ⟨fun y hy => hy.1 ha, fun h => ?_⟩
   rw [h] at hat
   exact absurd hat (by decide)
 

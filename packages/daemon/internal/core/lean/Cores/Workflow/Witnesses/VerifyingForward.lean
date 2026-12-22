@@ -281,7 +281,6 @@ and due-read premises hold, but the held return has not emitted that read. -/
 theorem old_due_read_was_asked_refuted :
     Rows.Contract heldStart.s ∧
     (returnLacking heldStart).s.attests = heldStart.s.attests ∧
-    (returnLacking heldStart).s.lingers = heldStart.s.lingers ∧
     heldX ∈ (returnLacking heldStart).s.tasks ∧
     (forwardWaits (returnLacking heldStart).s heldX).2 = true ∧
     (returnLacking heldStart).effects.any (fun e => e.kind == EffectReadForward &&

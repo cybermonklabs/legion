@@ -103,7 +103,6 @@ theorem inv_two_held_starts :
       Workflow.staleWait s2 w = "" ∧ Workflow.staleWait s2 u = "") ∧
       HeldRelease.LoadContract s2 ∧
       ∀ («at» : Core.Time) (mid : State → State) (hs : List Owe),
-        (HeldRelease.handed s2 «at» mid hs).1.lingers = false →
         HeldRelease.LoadContract (HeldRelease.handed s2 «at» mid hs).1 →
         ∀ j, ¬ StartReady (HeldRelease.closeFact s2 «at» mid hs).1 j := by
   have hI : Inv s2 := by inv_dec (fun _ => 0)

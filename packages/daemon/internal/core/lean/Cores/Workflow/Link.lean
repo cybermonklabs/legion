@@ -4,6 +4,7 @@ import Cores.Workflow.Fact
 import Cores.Workflow.Faults.Compare
 import Cores.Workflow.ChildStart
 import Cores.Workflow.ParentStatus
+import Cores.Workflow.TreeClose
 
 /-!
 # `Workflow.Link`: the exports Go's `internal/core/workflow/leancopy` links
@@ -106,6 +107,20 @@ def incompleteSubtreeBytes (kind : UInt32) (b : ByteArray) : Option ByteArray :=
     | 1 => some ParentStatusFaults.ignoresIncompleteSubtree
     | _ => none
   pure (encode (incomplete childDone subtreeDone.toInt subtreeTotal.toInt))
+
+/-- Kind 0 reads the two tree-close inputs; kind 1 reads whether the child's tree is live. -/
+@[export cores_workflow_tree_close]
+def treeCloseBytes (kind : UInt32) (b : ByteArray) : Option ByteArray := do
+  let (flag, bs) ← Wire.get (α := Bool) b.data.toList
+  match kind with
+  | 0 =>
+    let (checkOpen, bs) ← Wire.get (α := Bool) bs
+    guard bs.isEmpty
+    pure (encode (treeCloseOf flag checkOpen))
+  | 1 =>
+    guard bs.isEmpty
+    pure (encode (childRequestOf flag))
+  | _ => none
 
 /-- The type numbers of `leancopy`'s `KindState` to `KindReadForward`. -/
 @[export cores_workflow_roundtrip]

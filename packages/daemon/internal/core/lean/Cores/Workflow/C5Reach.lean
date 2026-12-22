@@ -198,8 +198,8 @@ theorem report_takenAt_left {s : State} {t : Core.Time} {r : Report} (h : Taken 
   simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc, l1,
-    l3, l4, l5, l6, l8, fwk, hlf]
+    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc,
+    l1, l3, l4, l5, l6, l8, fwk, hlf]
   repeat' (with_reducible apply finishesAt_ite)
   all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
   all_goals repeat' reach_at_step
@@ -241,7 +241,7 @@ theorem places_set {l : List Task} {i : Nat} {x : Task} (h : (l.getD i default).
 /-- What a `Pre` stepping keeps of the input: each task's id, place, line, state and wait, and the plan's
 settings. -/
 def Kept (s : State) (st : Stepping) : Prop :=
-  Places st.s.tasks = Places s.tasks ∧ st.s.attests = s.attests ∧ st.s.lingers = s.lingers
+  Places st.s.tasks = Places s.tasks ∧ st.s.attests = s.attests
 
 theorem keepAttestations_kept {s : State} {st : Stepping} (h : Kept s st) (ti : Nat) (r : Report)
     (kept : List Attestation) : Kept s (keepAttestations st ti r kept) := by

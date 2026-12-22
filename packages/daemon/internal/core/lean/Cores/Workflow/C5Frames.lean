@@ -161,7 +161,7 @@ def PullRequestPlaceCandidate (s : State) (p : PullRequestEvent) (task : String)
 /-- A task that runs and waits for its attestation, or for a verifying whose end a `Settle` releases first
 (`releaseVerifying`, LEGION's ruling (a)), can move on to the place after its own. -/
 def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64) : Prop :=
-  s.attests = true ∧ s.lingers = false ∧
+  s.attests = true ∧
     ∃ target ∈ s.tasks, target.id = task ∧ target.state = TaskRunning ∧
       (target.wait = WaitAttestation ∨ target.wait = WaitVerifying) ∧ place = target.«at» + 1
 
@@ -211,12 +211,12 @@ def RetryEntry (s : State) (task : String) (place : Int64) : Prop :=
 /-- A sign-off moves a task on from its owner's acceptance (`settleSignOffs`, which every round of the attestation
 settle runs first, `attestRound`; Go's `settleAttestations`, `core/workflow/attest.go:1053-1061`, calls `settleSignOffs`
 at the start of each round, and a taken report, a `Settle` and the sign-off event each end in that settle,
-`step.go:212, 227, 262`, `settle.go:37`, `signoff.go:31`): on a plan whose tree does not linger, the place after an
-acceptance on the line of a task of the input. Which tasks it moves, the sign-off rule fixes
+`step.go:212, 227, 262`, `settle.go:37`, `signoff.go:31`): the place after an acceptance on the line of a task
+of the input. Which tasks it moves, the sign-off rule fixes
 (`SignOffRules.SignOffsSettled`, read by the settle statement `SettlePassesAt` and the sign-off event's statement
 `SignOffEvent.SignOffApplied`). -/
 def SignOffEntry (s : State) (task : String) (place : Int64) : Prop :=
-  s.lingers = false ∧ ∃ t ∈ s.tasks, t.id = task ∧ (stepAt t (place - 1)).1.phase = Accepting
+  ∃ t ∈ s.tasks, t.id = task ∧ (stepAt t (place - 1)).1.phase = Accepting
 
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's own moves and returns, its returned inputs, the tasks its settle moves on and the sign-offs that settle's
@@ -243,7 +243,7 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
 /-- The event runs a settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
 `settlePass` and a `Settle`'s `returnLacking` call): a taken report, a `Settle`, or a sign-off (INFRA-6532 S4: the
 sign-off event runs the attestation settle, `settleAttestations`, whose every round runs the sign-off pass and the
-attestation pass), where the plan attests and does not linger, of a task that implements nothing, at its first
+attestation pass), on an attesting plan, of a task that implements nothing, at its first
 attesting step. It reads none of the pass's guards (ready inputs, a current join, rejected work), so it is
 exact only together with the settle statement `SettlePassesAt` (`SettlePasses.lean`) at a `Settle` of a state whose
 task ids are distinct, where it fixes the whole answer, the sign-off event's statement
@@ -252,7 +252,7 @@ taken report's cases (no theorem fixes a taken report's answer whole, as `AccWf.
 for a `Settle`). -/
 def JoinedByEvent (s : State) (e : Event) (task : String) : Prop :=
   (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨ e.kind = EventSignOff) ∧
-    s.attests = true ∧ s.lingers = false ∧
+    s.attests = true ∧
     ∃ t ∈ s.tasks, t.id = task ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true
 
 /-! ## The task of an id -/

@@ -44,24 +44,24 @@ def passWith (guard : State → Bool) (move : Stepping → Nat → Task → Row 
 
 /-- A hold does not refuse the sign-off. -/
 def pastHold : Stepping → Stepping :=
-  passWith (fun s => s.lingers) fun st ti t row entry =>
+  passWith (fun _ => false) fun st ti t row entry =>
     moveOn st ti (acceptedReport st.s t) default (endingOf st.s t Accepting row entry).2
 
 /-- The move carries the acceptance's own row. -/
 def acceptanceReport : Stepping → Stepping :=
-  passWith (fun s => s.lingers || signOffHeld s) fun st ti t row entry =>
+  passWith signOffHeld fun st ti t row entry =>
     moveOn st ti { word := "", version := row.version, role := row.role, session := row.session, head := row.commit,
                    verdict := row.verdict, summary := row.summary, body := row.report } default
       (endingOf st.s t Accepting row entry).2
 
 /-- The move tells the owner phase-finished. -/
 def tellsEnd : Stepping → Stepping :=
-  passWith (fun s => s.lingers || signOffHeld s) fun st ti t row entry =>
+  passWith signOffHeld fun st ti t row entry =>
     moveOn st ti (acceptedReport st.s t) (endingOf st.s t Accepting row entry).1 (endingOf st.s t Accepting row entry).2
 
 /-- A plan that attests is left. -/
 def attestingLeft : Stepping → Stepping :=
-  passWith (fun s => s.attests || s.lingers || signOffHeld s) fun st ti t row entry =>
+  passWith (fun s => s.attests || signOffHeld s) fun st ti t row entry =>
     moveOn st ti (acceptedReport st.s t) default (endingOf st.s t Accepting row entry).2
 
 /-- `beneathState` as the sign-off pass reaches it in a `Settle` at 300. -/

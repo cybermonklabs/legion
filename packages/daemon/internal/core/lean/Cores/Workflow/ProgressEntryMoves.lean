@@ -129,7 +129,7 @@ theorem enter_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P 
   have hc := (invAt_iff.mp hI).1
   have hN := hc.contract.nodup
   have hti : taskIndex st.s.tasks t.id = (i, true) := by rw [← ht]; exact C5Frames.taskIndex_nodup hN hi
-  obtain ⟨-, hbn, hoc, -⟩ := hc.noHolds
+  obtain ⟨hbn, hoc, -⟩ := hc.noHolds
   have hF : Keeps P (clearSignOff (forgetRunningAgent st t.id) t) :=
     (forgetRunningAgent_keeps (Or.inr hI) t.id).fr (fr_clearSignOff _ t)
   have hFt : (clearSignOff (forgetRunningAgent st t.id) t).s.tasks = st.s.tasks := by
@@ -265,7 +265,7 @@ theorem waitAttestation_keepsQ {P Q : List (String × Int64)} {st : Stepping} (h
     refine putTask_keeps h2 (by rw [hmt]; exact hi) _ (by rw [hmt, hT]) (by rw [hmt, hT]) (by rw [hmt, hT]) ?_ ?_ ?_
       ?_ ?_
     · intro _
-      refine ⟨?_, ?_, ?_⟩ <;> (dsimp only; rw [hrun]; decide)
+      constructor <;> dsimp only <;> rw [hrun] <;> decide
     · intro hs
       dsimp only at hs
       rw [hrun] at hs
@@ -473,7 +473,7 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
       refine putTask_keeps (forgetRunningAgent_keeps (Or.inr hIB) T'.id) (by rw [hFt]; exact hiL) _
         (by rw [hgetF]) (by rw [hgetF]) (by rw [hgetF]) ?_ ?_ ?_ ?_ ?_
       · intro _
-        refine ⟨?_, ?_, ?_⟩ <;> dsimp only <;>
+        constructor <;> dsimp only <;>
           rcases doneState_cases B.s T' with ⟨hd, -⟩ | hd <;> rw [hd] <;> decide
       · exact fun _ => ⟨hend, hlen0⟩
       · intro _ o ho hid
@@ -510,7 +510,7 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
         refine putTask_keeps hL hiL _ (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_ ?_
           (Or.inl ⟨List.mem_cons_self, by dsimp only; rw [hw']; decide⟩)
         · intro _
-          refine ⟨?_, ?_, ?_⟩ <;>
+          constructor <;>
             (dsimp only; rw [hst', hrunT.1]; decide)
         · exact always_of_ne (by dsimp only; rw [hst', hrunT.1]; decide)
         · intro _ _ _ _
@@ -732,7 +732,7 @@ theorem inputTail_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
       (fun _ _ _ _ => Or.inl ⟨⟨hrun, hw⟩, hstep⟩) (fun x hx _ => List.mem_cons_of_mem _ hx)
       (Or.inl ⟨List.mem_cons_self, by rw [hw]; decide⟩)
     intro _
-    exact ⟨by rw [hrun]; decide, by rw [hrun]; decide, by rw [hrun]; decide⟩
+    constructor <;> rw [hrun] <;> decide
   refine enter_keeps hK1 (by simpa [putTask] using hk) (getD_putTask_self hk input) hrun hw hstep
     List.mem_cons_self ?_ true carried "" default
   intro x hx hne
@@ -997,7 +997,7 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
       refine putTask_keeps hLv hiL _ (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_
         (fun x hx _ => List.mem_cons_of_mem _ hx) (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
       · intro _
-        refine ⟨?_, ?_, ?_⟩ <;> (dsimp only; rw [hT.1]; decide)
+        constructor <;> dsimp only <;> rw [hT.1] <;> decide
       · exact always_of_ne (by dsimp only; rw [hT.1]; decide)
       · intro _ _ _ _
         exact Or.inl ⟨⟨hT.1, rfl⟩, htarget⟩
@@ -1018,14 +1018,8 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
 
 /-! ## The axioms check -/
 
-/-- info: 'Workflow.ProgressEntry.grows_holdRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_holdRetro
 /-- info: 'Workflow.ProgressEntry.grows_awaitChildren' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms grows_awaitChildren
-/--
-info: 'Workflow.ProgressEntry.grows_rememberHeldRetroAgent' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms grows_rememberHeldRetroAgent
 /-- info: 'Workflow.ProgressEntry.grows_holdsStart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms grows_holdsStart
 /-- info: 'Workflow.ProgressEntry.grows_enterRest' depends on axioms: [propext, Classical.choice, Quot.sound] -/

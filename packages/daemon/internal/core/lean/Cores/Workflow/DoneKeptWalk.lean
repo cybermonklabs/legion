@@ -844,9 +844,8 @@ theorem KeepsPast.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c :
   unfold Workflow.applyOnMain
   exact KeepsPast.put hm rfl rfl (TaskPast.congr (hm.task ti) rfl rfl rfl)
 
-theorem attests_of_guard {s : State} (h : ¬ ((!s.attests || s.lingers) = true)) : s.attests = true := by
-  simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at h
-  simpa using h.1
+theorem attests_of_guard {s : State} (h : ¬ ((!s.attests) = true)) : s.attests = true := by
+  simpa using h
 
 theorem KeepsPast.settlePass {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (settlePass x) := by
   ok_unfold [Workflow.settlePass]

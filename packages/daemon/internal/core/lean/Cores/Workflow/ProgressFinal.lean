@@ -36,7 +36,7 @@ theorem fact_keeps_inv_step : FactKeepsInv step :=
     ProgressRequests.eventKeeps_backward ProgressRequests.eventKeeps_retry ProgressRequests.eventKeeps_workerLost
     ProgressSignOff.eventKeeps_signOff
 
-/-- Guarantee 1 over every fact. `Holds.holds_refutes` shows why the staged linger branch is not proved. -/
+/-- Guarantee 1 over every fact. `Holds.holds_refutes` exhibits the child-input hold that prevents a proof. -/
 theorem fact_keeps_progress_step : FactKeepsProgress step := by
   intro reaches s acts tm mid post h hk hF hR
   by_cases hH : AtWrites NoHolds s acts mid post
@@ -55,11 +55,11 @@ theorem fact_keeps_progress_step : FactKeepsProgress step := by
       -- p-after-cutover's "OwesApart's owed half" with PR-9 (the re-admission as a workflow-core event). Reached by:
       -- `Workflow.ProgressEventsFindings.apart_stalls` (ProgressEventsFindings.lean)
       sorry
-  · -- The staged linger can leave a planning task with no next move after its run ends.
+  · -- A terminal child-input hold leaves the task without a next move.
     -- `Workflow.Progress.Holds.holds_stalls` exhibits the admitted fact.
     sorry
 
-/-- Guarantee 1 over every run. `Holds.staged_linger_refutes_run` exhibits its staged exception. -/
+/-- Guarantee 1 over every run. `Holds.staged_linger_refutes_run` exhibits the child-input hold counterexample. -/
 theorem run_keeps_progress_step : RunKeepsProgress step :=
   run_keeps_progress_of fact_keeps_progress_step
 

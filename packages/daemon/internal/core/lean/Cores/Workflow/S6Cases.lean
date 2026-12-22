@@ -194,11 +194,6 @@ theorem retry_other_claim_refused :
       [stepMovedWords Tester "L-7" "t" "u"] := by
   decide +kernel
 
-/-- `hold_test.go:309` `TestARetryInALingeringTreeKeepsTheHoldAndItsReason`: a lingering tree restarts nothing. -/
-theorem retry_lingering_refused :
-    (retryAt { at_ 3 with lingers := true } testerRetry).2.map (·.refuse.code) = ["TREE_LINGERING"] := by
-  decide +kernel
-
 /-- Task `a` holding its implementer start for its busy agent (`StartHandedOff.busy_waits`). -/
 def heldA : State := (step StartHandedOff.busy StartHandedOff.handOff).1
 

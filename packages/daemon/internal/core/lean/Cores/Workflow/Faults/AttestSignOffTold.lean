@@ -21,7 +21,7 @@ open SignOffRules SettlePasses Acceptance.Settle
 
 /-- `settlePass` with the move's notice read by `endingOf`. -/
 def settleAttestationsTold (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests then
     return st
   let mut st := finishAttested st
   let settled := st.s

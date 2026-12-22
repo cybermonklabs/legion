@@ -169,7 +169,6 @@
       "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
       "Cores.Workflow.SignOffRest",
       "Cores.Workflow.Faults.SignOffStaleVisit",
-      "Cores.Workflow.Faults.HoldLinger",
       "Cores.Workflow.Faults.HoldCutover",
       "Cores.Workflow.MigratedTerminal",
       "Cores.Workflow.Faults.AcceptanceReport"
@@ -2585,11 +2584,6 @@
       "test": "TestLean_PullRequestRules_covers_not_own"
     },
     {
-      "name": "Workflow.PullRequestRules.covers_lingers",
-      "module": "Cores.Workflow.PullRequestRules",
-      "test": "TestLean_PullRequestRules_covers_lingers"
-    },
-    {
       "name": "Workflow.PullRequestRules.covers_missing",
       "module": "Cores.Workflow.PullRequestRules",
       "test": "TestLean_PullRequestRules_covers_missing"
@@ -3075,11 +3069,6 @@
       "test": "TestLean_SettleDetermined_free_generation"
     },
     {
-      "name": "Workflow.SettleDetermined.free_lingers",
-      "module": "Cores.Workflow.SettleDetermined",
-      "test": "TestLean_SettleDetermined_free_lingers"
-    },
-    {
       "name": "Workflow.SettleDetermined.free_outOfWorkflow",
       "module": "Cores.Workflow.SettleDetermined",
       "test": "TestLean_SettleDetermined_free_outOfWorkflow"
@@ -3088,11 +3077,6 @@
       "name": "Workflow.SettleDetermined.free_openRuns",
       "module": "Cores.Workflow.SettleDetermined",
       "test": "TestLean_SettleDetermined_free_openRuns"
-    },
-    {
-      "name": "Workflow.SettleDetermined.free_mergeCannotLand",
-      "module": "Cores.Workflow.SettleDetermined",
-      "test": "TestLean_SettleDetermined_free_mergeCannotLand"
     },
     {
       "name": "Workflow.SettleDetermined.free_runs_owed",
@@ -6140,11 +6124,6 @@
       "test": "TestLean_S6Cases_retry_other_claim_refused"
     },
     {
-      "name": "Workflow.S6Cases.retry_lingering_refused",
-      "module": "Cores.Workflow.S6Cases",
-      "test": "TestLean_S6Cases_retry_lingering_refused"
-    },
-    {
       "name": "Workflow.S6Cases.retry_holds_fresh",
       "module": "Cores.Workflow.S6Cases",
       "test": "TestLean_S6Cases_retry_holds_fresh"
@@ -6363,11 +6342,6 @@
       "name": "Workflow.SignOffCases.unsigned_stays",
       "module": "Cores.Workflow.SignOffCases",
       "test": "TestLean_SignOffCases_unsigned_stays"
-    },
-    {
-      "name": "Workflow.SignOffCases.lingering_stays",
-      "module": "Cores.Workflow.SignOffCases",
-      "test": "TestLean_SignOffCases_lingering_stays"
     },
     {
       "name": "Workflow.SignOffCases.last_step_done",
@@ -6613,11 +6587,6 @@
       "name": "Workflow.SignOffEventCases.first_step_moves",
       "module": "Cores.Workflow.SignOffEventCases",
       "test": "TestLean_SignOffEventCases_first_step_moves"
-    },
-    {
-      "name": "Workflow.SignOffEventCases.lingering_writes_row",
-      "module": "Cores.Workflow.SignOffEventCases",
-      "test": "TestLean_SignOffEventCases_lingering_writes_row"
     },
     {
       "name": "Workflow.SignOffEventCases.attesting_writes_row",
@@ -8500,11 +8469,6 @@
       "test": "TestLean_Progress_Holds_planning_impl_control"
     },
     {
-      "name": "Workflow.Progress.Holds.lingers_cx",
-      "module": "Cores.Workflow.ProgressHolds",
-      "test": "TestLean_Progress_Holds_lingers_cx"
-    },
-    {
       "name": "Workflow.Progress.Holds.planning_retro_control",
       "module": "Cores.Workflow.ProgressHolds",
       "test": "TestLean_Progress_Holds_planning_retro_control"
@@ -8583,16 +8547,6 @@
       "name": "Workflow.Progress.Holds.staged_linger_refutes_run",
       "module": "Cores.Workflow.ProgressHolds",
       "test": "TestLean_Progress_Holds_staged_linger_refutes_run"
-    },
-    {
-      "name": "Workflow.Faults.HoldLinger.staged_report_outcome",
-      "module": "Cores.Workflow.Faults.HoldLinger",
-      "test": "TestLean_Faults_HoldLinger_staged_report_outcome"
-    },
-    {
-      "name": "Workflow.Faults.HoldLinger.staged_late_report_after_leave",
-      "module": "Cores.Workflow.Faults.HoldLinger",
-      "test": "TestLean_Faults_HoldLinger_staged_late_report_after_leave"
     },
     {
       "name": "Workflow.Progress.kept_empty",

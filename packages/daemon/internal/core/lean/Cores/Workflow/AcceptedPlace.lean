@@ -83,12 +83,12 @@ theorem movedStep_names {st : Stepping} {k : Nat} {X Y : Stepping} (h : MovedSte
 (`settleSignOffs`), each task signed off when the pass reaches it is moved by a move whose starts name the step the
 owner accepted. The moves of the attestation pass that each round of the settle runs with it are the attestation
 pass's, named by `movedStep_names` (INFRA-6532 S4). -/
-theorem copy_signOffs_name (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (hl : st.s.lingers = false)
+theorem copy_signOffs_name (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
     (hh : ¬ AcceptanceHeld st.s) :
     ∃ X : Nat → Stepping, X 0 = st ∧ X st.s.tasks.length = settleSignOffs st ∧
       ∀ k < st.s.tasks.length, SignedOff (X k).s ((X k).s.tasks.getD k default) →
         SignOffNames (X k) (X (k + 1)) ((X k).s.tasks.getD k default) := by
-  obtain ⟨X, h0, hn, hX, -, -⟩ := SignOffRules.signOffs_soFar st hN hl hh
+  obtain ⟨X, h0, hn, hX, -, -⟩ := SignOffRules.signOffs_soFar st hN hh
   have hlen : ∀ m, m ≤ st.s.tasks.length → (X m).s.tasks.length = st.s.tasks.length := by
     intro m
     induction m with
@@ -102,14 +102,14 @@ theorem copy_signOffs_name (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
 pass (`settlePass`), each task that moves on by the rule out of an owner's acceptance, where the merge's gate lets it
 through, is moved by a move whose starts name the place before the acceptance. -/
 theorem copy_attestation_moves_name (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
-    (ha : st.s.attests = true) (hl : st.s.lingers = false) :
+    (ha : st.s.attests = true) :
     ∃ X : Nat → Stepping, X (finishedTasks st.s).length = settlePass st ∧
       ∀ k < (finishedTasks st.s).length, SettleAttest.MovesOn st.s (st.s.tasks.getD k default) →
         (¬ GateRead (st.s.tasks.getD k default) ∨ GateOpensAt (X k) k) →
         (stepAt (st.s.tasks.getD k default) (st.s.tasks.getD k default).«at»).1.phase = Accepting →
         StartsName (X (k + 1)).effects (X k).effects.length (st.s.tasks.getD k default).id
           ((st.s.tasks.getD k default).«at» - 1) := by
-  obtain ⟨X, -, -, -, hend, hs, -⟩ := settle_chain st hN ha hl
+  obtain ⟨X, -, -, -, hend, hs, -⟩ := settle_chain st hN ha
   exact ⟨X, hend, fun k hk hm hg hph => movedStep_names ((hs k hk).2.1 hm) hg hph⟩
 
 /-- info: 'Workflow.AcceptedPlace.markAccepted_names' depends on axioms: [propext, Quot.sound] -/

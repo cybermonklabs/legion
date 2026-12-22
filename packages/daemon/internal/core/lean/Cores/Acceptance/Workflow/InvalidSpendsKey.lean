@@ -53,11 +53,11 @@ theorem broken_other {s : State} {e : Event} (h : ¬ (s = at_ 1 ∧ e = e0)) : b
 theorem planted : broken (at_ 1) e0 = spentOut (at_ 1) e0 := by
   simp only [broken, and_self, ↓reduceIte]
 
-/-- Rule 15's case, as clause 10's rule 15 arm reads it: judged, current, no acceptance row written, the tree not
-lingering, no return, fence or attestation refusing it first, and the body the reported phase asks missing. -/
+/-- Rule 15's case: judged, current, no acceptance row written, no return, fence or attestation refusing it first,
+and the body the reported phase asks missing. -/
 theorem rule15_case :
     Judged (at_ 1) r0 ∧ (Current (at_ 1) r0 ∨ Left (at_ 1) r0) ∧ ¬ WritesAcceptance (at_ 1) r0 ∧
-    (at_ 1).lingers = false ∧ ¬ ReturnRefused (at_ 1) r0 ∧ ¬ ForwardFenced (at_ 1) r0 ∧
+    ¬ ReturnRefused (at_ 1) r0 ∧ ¬ ForwardFenced (at_ 1) r0 ∧
     ¬ AttestationRefused (at_ 1) r0 ∧ BodyMismatch (at_ 1) r0 := by
   decide +kernel
 
@@ -69,9 +69,9 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   unfold ValidReportAdvancesAt at hc
   rw [show NewReport 200 r0 = e0 from rfl, planted] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, c10, -⟩ := hc
-  obtain ⟨hJ, hcl, hnw, hl, hRet, hF, hAt, hB⟩ := rule15_case
-  obtain ⟨-, -, -, -, -, -, -, -, -, h15, -⟩ := c10 case_facts.1
-  have hr := (h15 hJ hcl hnw hl hRet hF hAt hB).1
+  obtain ⟨hJ, hcl, hnw, hRet, hF, hAt, hB⟩ := rule15_case
+  obtain ⟨-, -, -, -, -, -, -, -, h15, -⟩ := c10 case_facts.1
+  have hr := (h15 hJ hcl hnw hRet hF hAt hB).1
   have ha : (spentOut (at_ 1) e0).1.applied = (at_ 1).applied := by rw [hr]
   exact case_facts.2.2.2.2.2 ha
 

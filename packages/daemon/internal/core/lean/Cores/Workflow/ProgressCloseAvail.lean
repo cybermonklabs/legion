@@ -75,22 +75,22 @@ theorem runsHeld_beforeWait (runs : List Run) :
     RunsHeld runs (runs.map fun run => { run with beforeWait := true }) :=
   runsHeld_of_mem fun _ hx => ⟨_, List.mem_map_of_mem hx, rfl, rfl⟩
 
-/-- `b` keeps `a`'s Attests, Lingers, Evidence, Beneath, OpenChildren, Generation, PullRequest,
+/-- `b` keeps `a`'s Attests, Evidence, Beneath, OpenChildren, Generation, PullRequest,
 OutOfWorkflow, CloseHeld, and the selected plan's owner bit. It holds a run at every task and place `a` holds one. -/
 def Fields (a b : Stepping) : Prop :=
-  b.s.attests = a.s.attests ∧ b.s.lingers = a.s.lingers ∧ b.s.evidence = a.s.evidence ∧
+  b.s.attests = a.s.attests ∧ b.s.evidence = a.s.evidence ∧
     b.s.beneath = a.s.beneath ∧ b.s.openChildren = a.s.openChildren ∧
     b.s.generation = a.s.generation ∧ b.s.pullRequest = a.s.pullRequest ∧
     b.s.outOfWorkflow = a.s.outOfWorkflow ∧ b.s.closeHeld = a.s.closeHeld ∧ RunsHeld a.s.runs b.s.runs ∧
     b.s.explicitPlan = a.s.explicitPlan
 
 theorem Fields.refl (a : Stepping) : Fields a a :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, rfl⟩
 
 theorem Fields.trans {a b c : Stepping} (h1 : Fields a b) (h2 : Fields b c) : Fields a c := by
-  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11⟩ := h1
-  obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11⟩ := h2
-  exact ⟨b1.trans a1, b2.trans a2, b3.trans a3, b4.trans a4, b5.trans a5, b6.trans a6, b7.trans a7, b8.trans a8,
+  obtain ⟨a1, a3, a4, a5, a6, a7, a8, a9, a10, a11⟩ := h1
+  obtain ⟨b1, b3, b4, b5, b6, b7, b8, b9, b10, b11⟩ := h2
+  exact ⟨b1.trans a1, b3.trans a3, b4.trans a4, b5.trans a5, b6.trans a6, b7.trans a7, b8.trans a8,
     b9.trans a9, a10.trans b10, b11.trans a11⟩
 
 def FieldsP (a : Stepping) (p : Bool × Stepping) : Prop := Fields a p.2
@@ -119,14 +119,14 @@ theorem fields_update {x : Stepping} {issue tree owner : String} {mergerOwed : B
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {linked : List PullRequest} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
-    {mergeCannotLand : Bool} {openStep : StepEntry} {lostWorkers : List LostWorker} {awaitingPerson : Bool}
+    {openStep : StepEntry} {lostWorkers : List LostWorker} {awaitingPerson : Bool}
     {ownState : String} {effects : List Effect} {at_ : Core.Time}
     (h : Fields a x) :
-    Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
+    Fields a ⟨⟨issue, tree, x.s.generation, owner, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, x.s.runs, rows, applied, owed, lastEffect, planRoles,
       x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.explicitPlan, x.s.openChildren, x.s.beneath,
       linked, x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns,
-      mergeCannotLand, openStep, lostWorkers, awaitingPerson, ownState⟩, effects, at_⟩ :=
+      openStep, lostWorkers, awaitingPerson, ownState⟩, effects, at_⟩ :=
   h
 
 theorem fields_update_runs {x : Stepping} {issue tree owner : String} {mergerOwed : Bool}
@@ -135,16 +135,16 @@ theorem fields_update_runs {x : Stepping} {issue tree owner : String} {mergerOwe
     {planRoles : List String} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {linked : List PullRequest} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
-    {mergeCannotLand : Bool} {openStep : StepEntry} {lostWorkers : List LostWorker} {awaitingPerson : Bool}
+    {openStep : StepEntry} {lostWorkers : List LostWorker} {awaitingPerson : Bool}
     {ownState : String} {effects : List Effect} {at_ : Core.Time}
     (hr : RunsHeld x.s.runs runs) (h : Fields a x) :
-    Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
+    Fields a ⟨⟨issue, tree, x.s.generation, owner, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles,
       x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.explicitPlan, x.s.openChildren, x.s.beneath,
       linked, x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns,
-      mergeCannotLand, openStep, lostWorkers, awaitingPerson, ownState⟩, effects, at_⟩ := by
-  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11⟩ := h
-  exact ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10.trans hr, a11⟩
+      openStep, lostWorkers, awaitingPerson, ownState⟩, effects, at_⟩ := by
+  obtain ⟨a1, a3, a4, a5, a6, a7, a8, a9, a10, a11⟩ := h
+  exact ⟨a1, a3, a4, a5, a6, a7, a8, a9, a10.trans hr, a11⟩
 
 theorem fields_mk {x : Stepping} {effects : List Effect} {at_ : Core.Time} (h : Fields a x) :
     Fields a ⟨x.s, effects, at_⟩ := h
@@ -444,18 +444,18 @@ theorem Fields.returnLacking {st : Stepping} (h : Fields a st) : Fields a (retur
 
 /-! ## `returnLacking`, the settle's last pass -/
 
-/-- **What the settle's last pass keeps.** `returnLacking` writes neither Evidence, Attests, Lingers, Beneath,
+/-- **What the settle's last pass keeps.** `returnLacking` writes neither Evidence, Attests, Beneath,
 OpenChildren nor Generation, and every task and place that held a run still holds one: it steps by `returnInput`
 (an `enter`, whose runs change only by `putRun` and `awaitChildren`'s `beforeWait` mark) and by `rejoinAttester`. -/
 theorem returnLacking_keeps (st : Stepping) :
     let out := returnLacking st
-    out.s.evidence = st.s.evidence ∧ out.s.attests = st.s.attests ∧ out.s.lingers = st.s.lingers ∧
+    out.s.evidence = st.s.evidence ∧ out.s.attests = st.s.attests ∧
       out.s.beneath = st.s.beneath ∧ out.s.openChildren = st.s.openChildren ∧
       out.s.generation = st.s.generation ∧
       (∀ id p, (latestRunAt st.s.runs id p).2 = true → (latestRunAt out.s.runs id p).2 = true) := by
   intro out
-  obtain ⟨h1, h2, h3, h4, h5, h6, -, -, -, h10, -⟩ := Fields.returnLacking (Fields.refl st)
-  exact ⟨h3, h1, h2, h4, h5, h6, h10⟩
+  obtain ⟨h1, h3, h4, h5, h6, -, -, -, h10, -⟩ := Fields.returnLacking (Fields.refl st)
+  exact ⟨h3, h1, h4, h5, h6, h10⟩
 
 /-! ## What `holdsStart` and `enterReady` write of the tasks at a release -/
 
@@ -711,8 +711,8 @@ theorem inv2_releaseFree {st0 st : Stepping} {i : Nat} (hb : st0.s.beneath = [])
       exact absurd (hwait.symm.trans h1) wait_ne
     · have h1 : (st.s.tasks.getD (heldIdx st i) default).wait = "" := by rw [hy]
       exact absurd (hwait.symm.trans h1) wait_ne
-  have hb' : st.s.beneath = [] := hF.2.2.2.1.trans hb
-  have hc' : st.s.openChildren = [] := hF.2.2.2.2.1.trans hc
+  have hb' : st.s.beneath = [] := hF.2.2.1.trans hb
+  have hc' : st.s.openChildren = [] := hF.2.2.2.1.trans hc
   obtain ⟨Z, hZ, hZc, hrows⟩ := releaseFree_tasks (i := i) hb' hc' hf
   have hZid : (st.s.tasks.getD (heldIdx st i) default).id = Z.id := by
     rcases hZc with rfl | ⟨rfl, -⟩ <;> rfl
@@ -774,8 +774,8 @@ theorem start_loop {st0 : Stepping} (hb : st0.s.beneath = []) (hc : st0.s.openCh
   · rename_i hg
     simp only [Bool.or_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, Bool.not_eq_true', not_or, Decidable.not_not,
       Bool.not_eq_false] at hg
-    have hb' : (released b.1 b.2).s.beneath = [] := h0.1.2.2.2.1.trans hb
-    have hc' : (released b.1 b.2).s.openChildren = [] := h0.1.2.2.2.2.1.trans hc
+    have hb' : (released b.1 b.2).s.beneath = [] := h0.1.2.2.1.trans hb
+    have hc' : (released b.1 b.2).s.openChildren = [] := h0.1.2.2.2.1.trans hc
     split
     · rename_i hh
       rw [(holdsStart_free _ _ _ _ _ hb' hc').1] at hh
@@ -827,12 +827,8 @@ theorem agentAvailable_inv (s : State) (at_ : Core.Time) (g : Int64) (hb : s.ben
   split
   · exact ⟨_, rfl, h0⟩
   · split
-    · split
-      · exact ⟨_, rfl, moot_loop _ _ h0⟩
-      · exact ⟨_, rfl, hstart _ _ (moot_loop _ _ h0)⟩
-    · split
-      · exact ⟨_, rfl, h0⟩
-      · exact ⟨_, rfl, hstart _ _ h0⟩
+    · exact ⟨_, rfl, hstart _ _ (moot_loop _ _ h0)⟩
+    · exact ⟨_, rfl, hstart _ _ h0⟩
 
 theorem agentAvailable_inv_fields (s : State) (at_ : Core.Time) (g : Int64) :
     ∃ st : Stepping, agentAvailable s at_ g none = (st.s, st.effects) ∧ Fields { s, effects := [], «at» := at_ } st := by
@@ -843,12 +839,8 @@ theorem agentAvailable_inv_fields (s : State) (at_ : Core.Time) (g : Int64) :
   split
   · exact ⟨_, rfl, h0⟩
   · split
-    · split
-      · exact ⟨_, rfl, moot_loop_fields _ _ h0⟩
-      · exact ⟨_, rfl, hstart _ _ (moot_loop_fields _ _ h0)⟩
-    · split
-      · exact ⟨_, rfl, h0⟩
-      · exact ⟨_, rfl, hstart _ _ h0⟩
+    · exact ⟨_, rfl, hstart _ _ (moot_loop_fields _ _ h0)⟩
+    · exact ⟨_, rfl, hstart _ _ h0⟩
 
 /-! ## The statements -/
 
@@ -871,21 +863,21 @@ theorem agentAvailable_frame (s : State) (at_ : Core.Time) (g : Int64)
     show (agentAvailable s at_ g none).1 = st.s
     rw [hst]
   rw [hout]
-  exact ⟨SettleFrame.length_of_ids hI, hT, hF.2.2.2.2.2.2.2.2.2.1, hR⟩
+  exact ⟨SettleFrame.length_of_ids hI, hT, hF.2.2.2.2.2.2.2.2.1, hR⟩
 
 /-- **What the close's `AgentAvailable` keeps of the state.** -/
 theorem agentAvailable_fields (s : State) (at_ : Core.Time) (g : Int64) :
     let out := (agentAvailable s at_ g none).1
-    out.attests = s.attests ∧ out.lingers = s.lingers ∧ out.evidence = s.evidence ∧ out.beneath = s.beneath ∧
+    out.attests = s.attests ∧ out.evidence = s.evidence ∧ out.beneath = s.beneath ∧
       out.openChildren = s.openChildren ∧ out.generation = s.generation ∧
       out.pullRequest = s.pullRequest ∧ out.outOfWorkflow = s.outOfWorkflow ∧ out.closeHeld = s.closeHeld := by
   intro out
-  obtain ⟨st, hst, h1, h2, h3, h4, h5, h6, h7, h8, h9, -⟩ := agentAvailable_inv_fields s at_ g
+  obtain ⟨st, hst, h1, h3, h4, h5, h6, h7, h8, h9, -⟩ := agentAvailable_inv_fields s at_ g
   have hout : out = st.s := by
     show (agentAvailable s at_ g none).1 = st.s
     rw [hst]
   rw [hout]
-  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩
+  exact ⟨h1, h3, h4, h5, h6, h7, h8, h9⟩
 
 /-! ## Controls: the release is reached in both its forms, and a tree hold breaks the frame -/
 

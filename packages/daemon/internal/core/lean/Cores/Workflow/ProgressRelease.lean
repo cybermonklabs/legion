@@ -412,11 +412,11 @@ theorem waitsOn_releases {s : State} {t u : Task} (hu : Finished u = true) : ¬ 
   cases h <;> simp_all
 
 /-- **M6 for a task that has not started** (`needsWait`): once the need is done the case's premise fails for it, and
-once every need is done, in a tree that does not linger, the task's case is M9 (`startReady`). -/
+once every need is done, the task's case is M9 (`startReady`). -/
 theorem needsWait_releases {s : State} {t u : Task} (hu : NeedDone s u) :
-    ¬ ¬ NeedDone s u ∧ ∀ (reaches : Notice → Prop), s.lingers = false → Unstarted t →
+    ¬ ¬ NeedDone s u ∧ ∀ (reaches : Notice → Prop), Unstarted t →
       (∀ n ∈ t.needs, ∃ v ∈ s.tasks, v.id = n ∧ NeedDone s v) → NextMove reaches s t :=
-  ⟨fun h => h hu, fun _ hl ht hn => NextMove.startReady hl ht hn⟩
+  ⟨fun h => h hu, fun _ ht hn => NextMove.startReady ht hn⟩
 
 /-! ## M7 -/
 
@@ -486,7 +486,7 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
   have hstepT : (stepAt t t.«at»).2 = true := hstep
   have hhead' : (rowAt s.rows (s.tasks.getD i default).id (s.tasks.getD i default).«at»
       (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).1.role).commit = pr.head := hhead
-  obtain ⟨⟨⟨hN, -, -⟩, -⟩, ⟨hl, -⟩, -, -⟩ := hI
+  have hN := hI.1.1.1
   have hmem : t ∈ s.tasks := getD_mem_of_lt hi
   have hti : taskIndex s.tasks t.id = (i, true) := by
     obtain ⟨hf, hlt, hid⟩ := Workflow.taskIndex_found (List.mem_map_of_mem (f := (·.id)) hmem)
@@ -521,7 +521,7 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
       rw [hown]
       simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, ownEvent, hti, hstand', bne_self_eq_false, hsp',
         Bool.and_false, Bool.false_or, hcl, hmg, Bool.or_false, stepRow, hhead', hc, Bool.false_and, beq_self_eq_true,
-        hl, Bool.not_false, hlets, Bool.and_self, Id.run_pure, Id.run_bind]
+        hlets, Id.run_pure, Id.run_bind]
       rfl
     case wtask => exact endingOf_task _ _ _ _ _
     case frame =>

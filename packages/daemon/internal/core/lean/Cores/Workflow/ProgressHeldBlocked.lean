@@ -45,7 +45,7 @@ structure Base (x : State) : Prop where
   unheld : ∀ u ∈ x.tasks, u.state ≠ TaskAwaitingChildren
 
 theorem base_of_inv {x : State} (hI : Inv x) : Base x := by
-  obtain ⟨⟨⟨hN, -, -⟩, hk, -⟩, ⟨-, hb, hc, hu⟩, -, -⟩ := hI
+  obtain ⟨⟨⟨hN, -, -⟩, hk, -⟩, ⟨hb, hc, hu⟩, -, -⟩ := hI
   exact ⟨hN, hk, hb, hc, fun v hv => (hu v hv).2⟩
 
 /-- The held start at index `m` of `s`, where it is of the generation, the core's, valid, and its task runs, has a
@@ -416,7 +416,7 @@ end HeldBlockedProof
 open HeldBlockedProof Release in
 theorem agentAvailable_blocked (x : State) (at_ : Core.Time) (hI : Inv x) :
     HeldBlocked (agentAvailable x at_ x.generation none).1 := by
-  rw [agentAvailable_iter x at_ hI.2.1.1]
+  rw [agentAvailable_iter x at_]
   obtain ⟨e, he⟩ := moot_result x ({ s := x, effects := [], «at» := at_ }, 0) rfl rfl
   exact heldBlocked_of_bInv (base_of_inv hI)
     (bInv_iter (base_of_inv hI) (bInv_zero hI (_, 0) ⟨e, he⟩ rfl) _ (Nat.le_refl _))

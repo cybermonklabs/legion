@@ -83,7 +83,7 @@ theorem keeps_keepAttestations {st : Stepping} (h : ProgressEntry.Keeps P st) (t
       hb.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)
   split
   · exact hX'
-  · refine hX'.frame ⟨?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · refine hX'.frame ⟨?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
       (ProgressEntry.grows_of_eq rfl rfl)
     show (X.s.tasks.set ti _).map view = X.s.tasks.map view
     rw [List.map_set]

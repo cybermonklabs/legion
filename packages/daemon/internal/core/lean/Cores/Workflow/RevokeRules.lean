@@ -62,7 +62,7 @@ theorem returnAttested_claims (st : Stepping) (ti : Nat) (c : Handoff) (ha : st.
   (returnAttested_answers st ti c).2.1 ha himp hin hf
 
 theorem onMain_refused {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) (hcl : Current s r ∨ Left s r)
-    (hnw : ¬ WritesAcceptance s r) (hl : s.lingers = false) (hR : ¬ ReturnRefused s r) (hF : ¬ ForwardFenced s r)
+    (hnw : ¬ WritesAcceptance s r) (hR : ¬ ReturnRefused s r) (hF : ¬ ForwardFenced s r)
     (hc : AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r)
       (Case.late s r) = "FAILED_INPUTS_ON_MAIN") :
     Refused s 409 "FAILED_INPUTS_ON_MAIN" (report s t r) := by
@@ -70,7 +70,7 @@ theorem onMain_refused {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r
     unfold AttestationRefused
     rw [hc]
     decide
-  have h := clause_attestRefused (t := t) ⟨hJ, hcl, hnw, hl, hR, hF, hA⟩
+  have h := clause_attestRefused (t := t) ⟨hJ, hcl, hnw, hR, hF, hA⟩
   rwa [AttestRules.attestationOf_code, hc] at h
 
 theorem doneState_passed (s : State) (t : Task) (ha : s.attests = true) (hm : merges t = false) :
@@ -90,13 +90,9 @@ theorem entry_keeps {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
     EntryKeeps T' (s'.tasks.getD i default) := by
   have hw : ∀ X : Task, EntryKeeps T' X → EntryKeeps T' ((B.s.tasks.set i X).getD i default) := fun X hX => by
     rw [Workflow.getD_set_self hi]; exact hX
-  have hwait : EntryKeeps T' (if HoldPoint T' then { T' with retroHeldTold := [] } else T') := by
-    unfold EntryKeeps; split <;> exact ⟨rfl, rfl, Or.inl rfl⟩
-  have hbusy : EntryKeeps T' { (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with wait := WaitAgent } := by
-    unfold EntryKeeps; split <;> exact ⟨rfl, rfl, Or.inr rfl⟩
-  have hverify :
-      EntryKeeps T' { (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with state := TaskVerifying } := by
-    unfold EntryKeeps; split <;> exact ⟨rfl, rfl, Or.inl rfl⟩
+  have hwait : EntryKeeps T' T' := ⟨rfl, rfl, Or.inl rfl⟩
+  have hbusy : EntryKeeps T' { T' with wait := WaitAgent } := ⟨rfl, rfl, Or.inr rfl⟩
+  have hverify : EntryKeeps T' { T' with state := TaskVerifying } := ⟨rfl, rfl, Or.inl rfl⟩
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
     fun ho => by rw [ho.1]
@@ -117,7 +113,7 @@ theorem entry_keeps {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
         exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait) (fun ho => by rw [hout ho]; exact hw _ hwait)
     · rw [hout (h2 hh hc)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
   · rw [hout (h1 hh)]
-    split <;> exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
+    exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
 
 /-- An entry writes no task but the entered one. -/
 theorem entry_others {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
@@ -146,7 +142,7 @@ theorem entry_others {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hando
         exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _) (fun ho => by rw [hout ho]; exact hw _)
     · rw [hout (h2 hh hc)]; exact hw _
   · rw [hout (h1 hh)]
-    split <;> exact hw _
+    exact hw _
 
 theorem passRecorded_pass (st : Stepping) (j : Nat) :
     (SettleFrame.passRecorded st j).1.pass = (st.s.tasks.getD j default).pass := by
@@ -427,7 +423,7 @@ theorem entry_owedAt_other {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c :
         exact by_bool j6 j7 (fun ho => filt [] (by simp) ho (List.append_nil _).symm)
           (fun ho => filt _ (fun o ho' => by rw [List.mem_singleton.1 ho']) ho rfl)
     · exact same (h2 hh hc) rfl
-  · exact same (h1 hh) (by split <;> rfl)
+  · exact same (h1 hh) rfl
 
 /-- An entry at a step that is no hold point, no acceptance and no merge leaves the entered task with its id, line and
 place, in its state or waiting for its children, and its start owed there (the ready case, `OwedAt`) or held, waiting
@@ -449,7 +445,6 @@ theorem entry_started {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
     fun X ho hn => by
       rw [ho.1]
       exact (congrArg (fun l : List Task => l.getD i default) hn).trans (Workflow.getD_set_self hi)
-  have hw : (if HoldPoint T' then { T' with retroHeldTold := [] } else T') = T' := ite_eq_right hhp
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
@@ -461,7 +456,7 @@ theorem entry_started {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
   · refine by_prop (h4 hh hc hacc)
       (fun hb => And.intro (h5 hh hc hacc hb) (And.intro (h6 hh hc hacc hb) (h7 hh hc hacc hb)))
       (fun ho => ?_) (fun hr => ?_)
-    · rw [hget _ ho rfl, hw]
+    · rw [hget _ ho rfl]
       exact ⟨rfl, rfl, rfl, Or.inl rfl, Or.inr (Or.inl rfl)⟩
     · obtain ⟨i5, i6, i7⟩ := hr
       refine by_bool (fun ht => And.intro ht (i5 ht)) (fun ht => And.intro (i6 ht) (i7 ht)) (fun hq => ?_)
@@ -470,7 +465,7 @@ theorem entry_started {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
       · obtain ⟨j6, j7⟩ := hr
         refine by_bool (fun ht => And.intro ht (j6 ht)) j7 (fun hq => ?_) (fun ho => ?_)
         · exact absurd hq.1 (by simp [hmer])
-        · rw [hget _ ho rfl, hw]
+        · rw [hget _ ho rfl]
           refine ⟨rfl, rfl, rfl, Or.inl rfl, Or.inl ?_⟩
           unfold OwedAt
           rw [hout ho]

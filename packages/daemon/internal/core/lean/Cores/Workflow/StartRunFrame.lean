@@ -80,7 +80,7 @@ theorem rf_ite {a b : Stepping} {c : Prop} [Decidable c] (ha : Rf X G a) (hb : R
   · exact hb
 
 /-- A write of a stepping that keeps its open runs and its generation, whatever else it writes. -/
-theorem rf_update {x : Stepping} {issue tree owner : String} {lingers mergerOwed : Bool}
+theorem rf_update {x : Stepping} {issue tree owner : String} {mergerOwed : Bool}
     {receipts : List MergerReceipt} {attests : Bool} {evidence : List Attestation} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
@@ -88,13 +88,13 @@ theorem rf_update {x : Stepping} {issue tree owner : String} {lingers mergerOwed
     {explicitPlan : Bool}
     {openChildren : List OpenChild} {beneath : List String} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
-    {runningAgents : List AgentOccupant} {mergeCannotLand : Bool} {openStep : StepEntry} {effects : List Effect}
+    {runningAgents : List AgentOccupant} {openStep : StepEntry} {effects : List Effect}
     {lostWorkers : List LostWorker} {awaitingPerson : Bool} {ownState : String} {at' : Core.Time}
     (h : Rf X G x) :
-    Rf X G ⟨⟨issue, tree, x.s.generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
+    Rf X G ⟨⟨issue, tree, x.s.generation, owner, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, mergeCannotLand, openStep, lostWorkers,
+      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, openStep, lostWorkers,
       awaitingPerson, ownState⟩, effects, at'⟩ :=
   h
 
@@ -728,17 +728,12 @@ theorem agentAvailable_runsKept (s : State) (t : Core.Time) (generation : Int64)
   · exact runsKept_same s
   · simp only [id_bind, id_pure, id_run]
     split
-    · split
-      · refine runsKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1) h0 ?_)
-        rf_pass
-      · refine runsKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1)
-          (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1) h0 ?_) ?_)
-        · rf_pass
-        · rf_pass
-    · split
-      · exact runsKept_fst rfl h0
-      · refine runsKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1) h0 ?_)
-        rf_pass
+    · refine runsKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1)
+        (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1) h0 ?_) ?_)
+      · rf_pass
+      · rf_pass
+    · refine runsKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1) h0 ?_)
+      rf_pass
 
 theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept s (awaitAgent s t start) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t

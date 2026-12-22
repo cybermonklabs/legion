@@ -96,3 +96,44 @@ func TestIncompleteSubtreeAgreesWithLean(t *testing.T) {
 		}
 	})
 }
+
+func TestTreeCloseAgreesWithLean(t *testing.T) {
+	for _, retroOpen := range []bool{false, true} {
+		for _, checkOpen := range []bool{false, true} {
+			var w leancodec.Writer
+			w.Bool(retroOpen)
+			w.Bool(checkOpen)
+			out, err := treeCloseCopy.RoundTrip(0, w.Bytes())
+			if err != nil {
+				t.Fatalf("retro open=%t, check open=%t: %v", retroOpen, checkOpen, err)
+			}
+			r := leancodec.NewReader(out)
+			got := workflow.TreeClose(r.String())
+			if err := r.Done(); err != nil {
+				t.Fatalf("retro open=%t, check open=%t: %v", retroOpen, checkOpen, err)
+			}
+			if want := workflow.TreeCloseOf(retroOpen, checkOpen); got != want {
+				t.Errorf("retro open=%t, check open=%t: Lean %q, Go %q", retroOpen, checkOpen, got, want)
+			}
+		}
+	}
+}
+
+func TestChildRequestAgreesWithLean(t *testing.T) {
+	for _, treeLive := range []bool{false, true} {
+		var w leancodec.Writer
+		w.Bool(treeLive)
+		out, err := treeCloseCopy.RoundTrip(1, w.Bytes())
+		if err != nil {
+			t.Fatalf("tree live=%t: %v", treeLive, err)
+		}
+		r := leancodec.NewReader(out)
+		got := workflow.ChildRequest(r.String())
+		if err := r.Done(); err != nil {
+			t.Fatalf("tree live=%t: %v", treeLive, err)
+		}
+		if want := workflow.ChildRequestOf(treeLive); got != want {
+			t.Errorf("tree live=%t: Lean %q, Go %q", treeLive, got, want)
+		}
+	}
+}

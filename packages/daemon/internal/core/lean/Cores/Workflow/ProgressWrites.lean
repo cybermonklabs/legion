@@ -923,7 +923,7 @@ theorem mem_withTask {s : State} {i : Nat} {t : Task} (hi : i < s.tasks.length) 
 theorem not_noHolds_of_mem {s : State} {t : Task} (ht : t ∈ s.tasks)
     (h : t.state = TaskHeld ∨ t.state = TaskAwaitingChildren) : ¬ NoHolds s := by
   intro hn
-  obtain ⟨h1, h2⟩ := hn.2.2.2 t ht
+  obtain ⟨h1, h2⟩ := hn.2.2 t ht
   exact h.elim h1 h2
 
 /-! ## The review handler and the settle of a review round

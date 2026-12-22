@@ -22,7 +22,7 @@ reads:
 * `closeFact_eq`: the close as the last pass of the settle (`returnLacking`) of the state the passes before it leave,
   then the acts `mid`, then `agentAvailable` at the settled state's generation, then the acts `post`;
 * `settleInput_contract`: the state `returnLacking` reads keeps the rows' contract (`Rows.Contract`: distinct ids, steps
-  of the type implementation at step places, bounded lines), the plan's attests and the tree's lingers of the input;
+  of the type implementation at step places, bounded lines) and the plan's attests setting;
 * `returnLacking_tasks`: what `returnLacking` leaves of each task: one it returns (`returnsLacking`) stands at its last
   implementation step, running, waiting for nothing or its agent, its count of returns raised, every other field kept
   (`Rows.returnInput_exact`); one it rejoins (`rejoinsUnread`) stands rejoined where its first attesting place is a
@@ -71,8 +71,6 @@ theorem joinCarried_ids (st : Stepping) : (joinCarried st).s.tasks.map (·.id) =
   let P : Stepping → Prop := fun b => b.s.tasks.map (·.id) = st.s.tasks.map (·.id)
   unfold Workflow.joinCarried
   dsimp only [Id.run, pure, bind]
-  split
-  · rfl
   refine forIn_range_inv P rfl fun ti b hb => ?_
   dsimp only [Id.run, pure, bind]
   generalize stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» = q
@@ -102,14 +100,11 @@ theorem ok_settleFix (s : State) («at» : Core.Time) :
   have h0 : Ok s (NewSettle «at») s.applied { s, effects := [], «at» := «at» } :=
     ok_initAt «at» (by rw [he]; decide)
   have h := Ok.settleAttestations (Ok.releaseVerifying h0) (Or.inr (Or.inl he)) fun hd =>
-    ⟨releaseVerifying_ids _, fun ha hl i hi hr hw => by
+    ⟨releaseVerifying_ids _, fun ha i hi hr hw => by
       have ha' : (releaseVerifying { s, effects := [], «at» := «at» }).s.attests = true := by
         rw [releaseVerifying_eq]
         split <;> exact ha
-      have hl' : (releaseVerifying { s, effects := [], «at» := «at» }).s.lingers = false := by
-        rw [releaseVerifying_eq]
-        split <;> exact hl
-      exact (settleOK_released (t := «at») he hd).2 ha' hl' _ (WaitsFrame.getD_mem hi) hr hw⟩
+      exact (settleOK_released (t := «at») he hd).2 ha' _ (WaitsFrame.getD_mem hi) hr hw⟩
   ⟨h.1, fun hd => (h.2 hd).1⟩
 
 /-- The settle of the attestations meets the contract of the event (`Ok`). -/
@@ -117,11 +112,11 @@ theorem ok_settleAttestationsFix (s : State) («at» : Core.Time) :
     Ok s (NewSettle «at») s.applied (settleAttestations (releaseVerifying { s, effects := [], «at» := «at» })) :=
   (ok_settleFix s «at»).1
 
-/-- The state the settle's last pass reads keeps the input's ids, a line of an input task on each task, the plan's
-attests and the tree's lingers. -/
+/-- The state the settle's last pass reads keeps the input's ids, a line of an input task on each task and the plan's
+attests setting. -/
 theorem settleInput_keeps (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
     (settleInput s «at»).s.tasks.map (·.id) = s.tasks.map (·.id) ∧ C5Frames.LinesFrom s (settleInput s «at»).s.tasks ∧
-      (settleInput s «at»).s.attests = s.attests ∧ (settleInput s «at»).s.lingers = s.lingers := by
+      (settleInput s «at»).s.attests = s.attests := by
   have he : (NewSettle «at»).kind = EventSettle := rfl
   obtain ⟨h1, hids1⟩ := ok_settleFix s «at»
   have h2 := Ok.endOverRuns (starting := none) h1 (Or.inl he)
@@ -358,14 +353,14 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
   rw [returnLacking_eq]
   split
   · rename_i hg
-    simp only [Bool.or_eq_true, Bool.not_eq_true'] at hg
+    simp only [Bool.not_eq_true'] at hg
     refine ⟨rfl, fun j hj => ⟨fun hr _ => ?_, fun hu _ => ?_, fun _ _ => rfl, fun _ _ => SettleAttest.RowsOf.refl _ _⟩⟩
     · exfalso
       unfold returnsLacking at hr
-      rcases hg with hg | hg <;> simp [hg] at hr
+      simp [hg] at hr
     · exfalso
       unfold rejoinsUnread at hu
-      rcases hg with hg | hg <;> simp [hg] at hu
+      simp [hg] at hu
   · refine hfin _ (SettleFrame.forIn_pos st.s.tasks st _ P ⟨hc, rfl, fun j _ => ⟨fun h => absurd h (Nat.not_lt_zero _),
       fun h => absurd h (Nat.not_lt_zero _), fun _ => rfl, fun _ => SettleAttest.RowsOf.refl _ _⟩⟩ ?_)
     intro n hn x hx
@@ -621,8 +616,7 @@ theorem returnLacking_tasks_verifying (st : Stepping) (hc : Rows.Contract st.s) 
 /-! ## The settle of the attestations, read where one more pass changes nothing -/
 
 theorem settleFix_keeps (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
-    (settleFix s «at»).s.tasks.map (·.id) = s.tasks.map (·.id) ∧ (settleFix s «at»).s.attests = s.attests ∧
-      (settleFix s «at»).s.lingers = s.lingers :=
+    (settleFix s «at»).s.tasks.map (·.id) = s.tasks.map (·.id) ∧ (settleFix s «at»).s.attests = s.attests :=
   ⟨(ok_settleFix s «at»).2 hN, (ok_settleFix s «at»).1.settings⟩
 
 /-- **One more pass of the settle changes nothing of the settle's stepping**: the settle repeats its pass until a pass
@@ -727,7 +721,7 @@ and a task the rule moves on would move unless its merge's gate is read and shut
 Only the task that merges can read a gate (`GateRead`, `hM`), so before it the pass moves no task. At that task the
 stepping is the finish of `Z`, which makes no task done, so the gate is read on `Z` itself. -/
 theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.attests = true)
-    (hl : Z.s.lingers = false) (hfix : settlePass Z = Z)
+    (hfix : settlePass Z = Z)
     (hM : ∀ t ∈ Z.s.tasks, ∀ u ∈ Z.s.tasks, merges t = true → merges u = true → t.id = u.id)
     (j : Nat) (hj : j < Z.s.tasks.length) :
     ((Z.s.tasks.getD j default).state = TaskPassed →
@@ -739,7 +733,7 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
       (SettleAttest.MovesOn Z.s (Z.s.tasks.getD j default) →
         SettleAttest.GateRead (Z.s.tasks.getD j default) ∧
           ¬ SettleAttest.GateOpen Z.s (Z.s.tasks.getD j default)) := by
-  obtain ⟨m, -, hR⟩ := SettleAttest.settle_rule Z hN ha hl
+  obtain ⟨m, -, hR⟩ := SettleAttest.settle_rule Z hN ha
   have hout : ∀ k, (settlePass Z).s.tasks.getD k default = Z.s.tasks.getD k default := fun k => by
     rw [hfix]
   -- no task the rule rejoins at its first attesting place; while a task verifies, its hold is already recorded
@@ -801,7 +795,7 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
         rw [hout] at h5
         exact (h5 (by rw [h])).symm
     -- before `j` the pass moves no task: only `j`'s task merges, so only its gate is read
-    have hL := SettleAttest.settle_loop Z hN ha hl
+    have hL := SettleAttest.settle_loop Z hN ha
     have hlenF : (finishAttested Z).s.tasks.length = Z.s.tasks.length := by
       rw [SettleAttest.finishAttested_tasks, hfin]
     have hstay : ∀ k, k ≤ j → SettleAttest.settleAt Z k = finishAttested Z := by
@@ -869,23 +863,19 @@ theorem step_settle_effects (s : State) («at» : Core.Time) :
   simp [step, NewSettle, settle, settleInput, EventSettle, EventReport, EventDelivered, EventPullRequest,
     EventAgentAvailable, EventAwaitAgent]
 
-/-- **The state the settle's last pass reads, from the settle's stepping** (`settleFix`): the run end
-keeps every task, and the join of the carried joins writes only a task's `joinUnqueued` (`joinedTask`);
-the rows, the evidence, the plan's attests, the tree's lingers and whether the issue is out of the workflow are the
-stepping's. -/
+/-- The state the last settle pass reads keeps the rows, evidence, attests setting, and
+out-of-workflow flag. The carried join writes only each task's `joinUnqueued` (`joinedTask`). -/
 theorem settleInput_fix (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPositive (step s (NewSettle «at»)).2) :
     (settleInput s «at»).s.tasks = (settleFix s «at»).s.tasks.map SettleKeeps.joinedTask ∧
       (settleInput s «at»).s.rows = (settleFix s «at»).s.rows ∧
       (settleInput s «at»).s.evidence = (settleFix s «at»).s.evidence ∧
       (settleInput s «at»).s.attests = (settleFix s «at»).s.attests ∧
-      (settleInput s «at»).s.lingers = (settleFix s «at»).s.lingers ∧
       (settleInput s «at»).s.outOfWorkflow = (settleFix s «at»).s.outOfWorkflow := by
-  have hl : (settleFix s «at»).s.lingers = false := (settleFix_keeps s «at» hs.1.1.1).2.2.trans hs.2.1.1
   have hE := ProgressSettle.endOverRuns_eq (settleFix s «at») none
-  obtain ⟨-, hJ⟩ := SettleKeeps.joinedAgain_joinCarried (endOverRuns (settleFix s «at») none)
+  have hJ := SettleKeeps.joinedAgain_joinCarried (endOverRuns (settleFix s «at») none)
   have he : settleInput s «at» = joinCarried (endOverRuns (settleFix s «at») none) := rfl
-  rw [he, hJ (by rw [hE]; exact hl), hE]
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  rw [he, hJ, hE]
+  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- A task the carried joins wrote is the settle's stepping's of the same view, running and waiting for its join. -/
 theorem joinedTask_cases (t : Task) :

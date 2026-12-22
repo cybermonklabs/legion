@@ -69,16 +69,13 @@ theorem old_holds : ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup
 the passes leave the tester's owed task owed, and the plant owes nothing. -/
 theorem refutes : ¬ SettlePassesAt plant := by
   intro h
-  obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h startState junk rfl (by decide)
+  obtain ⟨R, A, B, D, hR0, hA, hB, hD, hS⟩ := h startState junk rfl (by decide)
   rw [show R = releaseVerifying { s := startState, effects := [], «at» := 300 } from hR0,
     releaseVerifying_of_none _ (by decide +kernel)] at hA
-  have hK := hA.kept
-  have hA0 : A = { s := startState, effects := [], «at» := 300 } := hA.idle (Or.inr ⟨rfl, by decide +kernel⟩)
+  have hA0 : A = { s := startState, effects := [], «at» := 300 } := hA.idle ⟨rfl, by decide +kernel⟩
   subst hA0
-  have hfin : ∀ k, k < startState.tasks.length → ¬ HeldAtRetro (startState.tasks.getD k default) := by
-    decide +kernel
-  obtain ⟨-, hDo⟩ := later_effects hK rfl hB hC hD hfin
-  have hDa : D.s.attests = false := (later_attests hK rfl hB hC hD hfin).trans rfl
+  obtain ⟨-, hDo⟩ := later_effects hB hD
+  have hDa : D.s.attests = false := (later_attests hB hD).trans rfl
   rw [returnLacking_not_attests hDa, plant_at] at hS
   have ho : ([] : List Owed) = D.s.owed := congrArg (fun p => p.1.owed) hS
   rw [hDo] at ho

@@ -139,7 +139,7 @@ theorem apart_no_progress (reaches : Notice → Prop) :
       | exact absurd (hph.symm.trans ‹phaseAt idleTask = Reviewing›) (by decide)
   | mergeQueued hm => exact absurd (hph.symm.trans hm.2.1) (by decide)
   | needsWait hu _ _ _ _ => exact absurd hu.2.2 (by kdecide)
-  | startReady _ hu _ => exact absurd hu.2.2 (by kdecide)
+  | startReady hu _ => exact absurd hu.2.2 (by kdecide)
   | heldByVerifying hv _ => exact absurd hv (by kdecide)
 
 /-- **The `OwesApart` split's control** (`fact_keeps_progress_step`, `ProgressFinal.lean`; the SHARED row

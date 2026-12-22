@@ -164,10 +164,6 @@ theorem retryJudge_run {s : State} {at_ : Core.Time} {r : Retry} {o : Owe} {lost
   split at h
   · simp at h
   split at h
-  · simp at h
-  split at h
-  · simp at h
-  split at h
   · split at h <;> simp at h
   split at h
   · simp at h
@@ -374,7 +370,7 @@ theorem restartOut_keeps {P : List (String × Int64)} {s : State} {at_ : Core.Ti
   | stopped o lost limit =>
     rw [S6Judge.restartOut_stopped_eq] at hp ⊢
     exact (ProgressEntry.emit_keeps (h0.fr (fr_keepLost _ (some lost))) _).invAt hp
-  | awaitChildren ti reason => exact absurd (ProgressEntry.invAt_iff.mp h).1.noHolds.2.2.1 hf
+  | awaitChildren ti reason => exact absurd (ProgressEntry.invAt_iff.mp h).1.noHolds.2.1 hf
 
 /-- **A retry keeps the invariant within a fact** (`restartOut_keeps`, `retryJudge_fits`). -/
 theorem eventKeeps_retry : EventKeeps step EventRetry := by

@@ -50,7 +50,7 @@ theorem lw_ite {a b : Stepping} {c : Prop} [Decidable c] (ha : Lw W a) (hb : Lw 
   · exact hb
 
 /-- A write of a stepping that keeps its kept points, whatever else it writes. -/
-theorem lw_update {x : Stepping} {issue tree owner : String} {generation : Int64} {lingers mergerOwed : Bool}
+theorem lw_update {x : Stepping} {issue tree owner : String} {generation : Int64} {mergerOwed : Bool}
     {receipts : List MergerReceipt} {attests : Bool} {evidence : List Attestation} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
@@ -58,13 +58,13 @@ theorem lw_update {x : Stepping} {issue tree owner : String} {generation : Int64
     {explicitPlan : Bool}
     {openChildren : List OpenChild} {beneath : List String} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
-    {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {mergeCannotLand : Bool}
+    {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
     {openStep : StepEntry} {awaitingPerson : Bool} {ownState : String} {effects : List Effect} {at' : Core.Time}
     (h : Lw W x) :
-    Lw W ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
+    Lw W ⟨⟨issue, tree, generation, owner, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, linked, closeHeld,
-      entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, mergeCannotLand, openStep,
+      entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, openStep,
       x.s.lostWorkers, awaitingPerson, ownState⟩,
       effects, at'⟩ :=
   h
@@ -693,17 +693,12 @@ theorem agentAvailable_lwKept (s : State) (t : Core.Time) (generation : Int64) (
   · exact lwKept_same s
   · simp only [id_bind, id_pure, id_run]
     split
-    · split
-      · refine lwKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Lw s.lostWorkers b.1) h0 ?_)
-        lw_pass
-      · refine lwKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Lw s.lostWorkers b.1)
-          (forIn_inv (fun b : Stepping × Nat => Lw s.lostWorkers b.1) h0 ?_) ?_)
-        · lw_pass
-        · lw_pass
-    · split
-      · exact lwKept_fst rfl h0
-      · refine lwKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Lw s.lostWorkers b.1) h0 ?_)
-        lw_pass
+    · refine lwKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Lw s.lostWorkers b.1)
+        (forIn_inv (fun b : Stepping × Nat => Lw s.lostWorkers b.1) h0 ?_) ?_)
+      · lw_pass
+      · lw_pass
+    · refine lwKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Lw s.lostWorkers b.1) h0 ?_)
+      lw_pass
 
 theorem awaitAgent_lwKept (s : State) (t : Core.Time) (start : Owe) : LwKept s (awaitAgent s t start) := by
   have h0 : Lw s.lostWorkers { s, effects := [], «at» := t } := lw_init s t

@@ -57,10 +57,7 @@ theorem settle_fixed {f : StepFn} (hf : SettlePassesAt f) (s : State) (e : Event
   have hB2 : B' = _ := hB'
   have hBB : B' = B := hB2.trans hB1.symm
   subst hBB
-  have hDD : D' = D := by
-    cases hl : B'.s.lingers
-    · exact (hD'.2 hl).trans (hD.2 hl).symm
-    · exact (hD'.1 hl).trans (hD.1 hl).symm
+  have hDD : D' = D := hD'.trans hD.symm
   subst hDD
   rw [hfo, hso]
 
@@ -92,7 +89,7 @@ theorem joinsRunning_withdraws :
   refine ⟨by decide +kernel, by decide +kernel, ?_, ?_, ?_⟩
   · unfold joinsRunning; rw [planted]; decide +kernel
   · unfold joinsRunning; rw [planted]; decide +kernel
-  · exact ⟨Or.inr (Or.inl rfl), rfl, rfl, joinState.tasks.getD 0 default, by decide +kernel, rfl, by decide +kernel,
+  · exact ⟨Or.inr (Or.inl rfl), rfl, joinState.tasks.getD 0 default, by decide +kernel, rfl, by decide +kernel,
       by decide +kernel⟩
 
 theorem refutes_join_running : ¬ SettlePassesAt joinsRunning := by

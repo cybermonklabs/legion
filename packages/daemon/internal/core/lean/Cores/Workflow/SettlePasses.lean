@@ -109,48 +109,34 @@ theorem AttestationsRepeated.still {st A : Stepping} (h : AttestationsRepeated s
     rw [h0] at h1 hne
     exact hne (hs _ h1)
 
-/-- Where the tree lingers, or the plan does not attest and no task stands signed off, `AttestationsRepeated` names
-its input: the round's sign-off pass moves nothing there (a lingering tree holds every sign-off), and its pass of the
-attestations changes nothing, so the chain has no round. -/
+/-- If the plan does not attest and no task stands signed off, the round moves nothing. -/
 theorem AttestationsRepeated.idle {st A : Stepping} (h : AttestationsRepeated st A)
-    (hi : st.s.lingers = true ∨
-      (st.s.attests = false ∧
-        ∀ k < st.s.tasks.length, ¬ SignOffRules.SignedOff st.s (st.s.tasks.getD k default))) :
+    (hi : st.s.attests = false ∧
+      ∀ k < st.s.tasks.length, ¬ SignOffRules.SignedOff st.s (st.s.tasks.getD k default)) :
     A = st := by
   refine h.still fun y hy => ?_
   obtain ⟨-, -, P, hS, hP⟩ := hy
-  have hP0 : P = st := by
-    rcases hi with hl | ⟨-, hn⟩
-    · exact hS.1 (Or.inl hl)
-    · exact SignOffRules.signOffs_none hS hn
+  have hP0 : P = st := SignOffRules.signOffs_none hS hi.2
   rw [hP0] at hP
-  rcases hi with hl | ⟨ha, -⟩
-  · exact hP.2.1 (Or.inr hl)
-  · exact hP.2.1 (Or.inl ha)
+  exact hP.2.1 hi.1
 
 /-- `AttestationsRepeated` ends at a stepping its round leaves. -/
 theorem AttestationsRepeated.last {st A : Stepping} (h : AttestationsRepeated st A) : RoundSettled A A := by
   obtain ⟨-, -, -, -, -, -, h⟩ := h
   exact h
 
-/-- `settle_moves`' relation fixes its output: two outputs of one input are one. Where the plan does not attest or the
-tree lingers the relation names the input; elsewhere the chain of the pass's steps fixes the output
-(`SettleAttest.chain_determines`). -/
+/-- The relation names the input on a plan that does not attest; otherwise the chain fixes the output. -/
 theorem moves_determines {st A A' : Stepping} (hA : Acceptance.Settle.MovesBody st A)
     (hA' : Acceptance.Settle.MovesBody st A') : A = A' := by
-  by_cases h : st.s.attests = false ∨ st.s.lingers = true
+  by_cases h : st.s.attests = false
   · exact (hA.1 h).trans (hA'.1 h).symm
   · have ha : st.s.attests = true := by
       cases hx : st.s.attests
-      · exact absurd (Or.inl hx) h
+      · exact absurd hx h
       · rfl
-    have hl : st.s.lingers = false := by
-      cases hx : st.s.lingers
-      · rfl
-      · exact absurd (Or.inr hx) h
     obtain ⟨-, -, -, -, _m, -, -, hr⟩ := hA
     obtain ⟨-, -, -, -, _m', -, -, hr'⟩ := hA'
-    exact SettleAttest.chain_determines (hr ha hl).2 (hr' ha hl).2
+    exact SettleAttest.chain_determines (hr ha).2 (hr' ha).2
 
 /-- Where the tasks' ids are distinct, `AttestationsSettled` names the copy's pass: its pass's relation fixes the
 output (`moves_determines`), and the copy's pass meets it (`settle_moves`). -/
@@ -203,7 +189,7 @@ rule makes it done. -/
 theorem identity_does_not_settle :
     ¬ AttestationsSettled SettleAttest.completeCase SettleAttest.completeCase := by
   rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-  have hA := ((hr rfl rfl).1 0 (by decide)).1 rfl (by decide +kernel)
+  have hA := ((hr rfl).1 0 (by decide)).1 rfl (by decide +kernel)
   have h1 := congrArg Task.state hA
   exact absurd h1 (by decide)
 
@@ -314,13 +300,11 @@ theorem entry_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
   · exact (hout (h1 hh)).trans (by split <;> rfl)
 
 /-- The later passes append the run ends and carried joins, in that order. -/
-theorem later_effects {st A B D : Stepping} (hK : SettleKeeps.Kept st A) (hl : st.s.lingers = false)
-    (hB : RunsEnded none A B) (hD : JoinedAgain B D) :
+theorem later_effects {A B D : Stepping} (hB : RunsEnded none A B) (hD : JoinedAgain B D) :
     D.effects = A.effects ++ (runEnds A.s A.effects none).1 ++ numbered B.s.lastEffect (carriedJoins A.s.tasks) ∧
       D.s.owed = (runEnds A.s A.effects none).2.1 := by
   have hBt : B.s.tasks = A.s.tasks := by rw [hB]
-  have hBl : B.s.lingers = false := by rw [hB]; exact hK.2.2.2.1.trans hl
-  rw [hD.2 hBl]
+  rw [hD]
   refine ⟨?_, ?_⟩
   · show B.effects ++ numbered B.s.lastEffect (carriedJoins B.s.tasks) = _
     rw [hBt]
@@ -329,11 +313,9 @@ theorem later_effects {st A B D : Stepping} (hK : SettleKeeps.Kept st A) (hl : s
     rw [hB]
 
 /-- The later passes keep whether the plan attests as the first pass left it. -/
-theorem later_attests {st A B D : Stepping} (hK : SettleKeeps.Kept st A) (hl : st.s.lingers = false)
-    (hB : RunsEnded none A B) (hD : JoinedAgain B D) :
+theorem later_attests {A B D : Stepping} (hB : RunsEnded none A B) (hD : JoinedAgain B D) :
     D.s.attests = A.s.attests := by
-  have hBl : B.s.lingers = false := by rw [hB]; exact hK.2.2.2.1.trans hl
-  rw [hD.2 hBl]
+  rw [hD]
   show B.s.attests = A.s.attests
   rw [hB]
 
@@ -364,7 +346,7 @@ doc.go "A Settle at time t": where no task verifies, each task that waits for a 
 the hold (`VerifyingReleased`); then the attestations settle (`AttestationsRepeated`: its round, the owner's sign-off
 pass, `SignOffRules.SignOffsSettled`, then its pass, `AttestationsSettled`, what `settle_moves` states, keeping the
 event's time, `OpenRuns` and the settings, repeated until a round changes nothing); then each open run that is over
-ends, in `OpenRuns`' order (`RunsEnded`); then each carried join is made again where Lingers is false
+ends, in `OpenRuns`' order (`RunsEnded`); then each carried join is made again
 (`JoinedAgain`); then each task whose own head's read lacks an input, and each
 task that implements, passed or at the merge's gate, no run of which stands at its place in the current generation
 (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), returns to its last implementation step, and each such passed
