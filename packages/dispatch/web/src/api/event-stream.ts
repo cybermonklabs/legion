@@ -120,7 +120,7 @@ export async function readEventStream(
   signal.addEventListener("abort", stop, { once: true });
   try {
     while (!draftEnded && !signal.aborted) {
-      let piece;
+      let piece: Awaited<ReturnType<typeof reader.read>>;
       try {
         piece = await reader.read();
       } catch (error) {
