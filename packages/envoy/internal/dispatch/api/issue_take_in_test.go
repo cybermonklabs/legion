@@ -900,7 +900,6 @@ func TestIssueSubsetClaimChecksTheDaemonSourceAndTree(t *testing.T) {
 	open := rig.issue(t, []string{"legion"}, composition, "in_progress")
 	outside := rig.issue(t, []string{"legion"}, "", "in_progress")
 	done := rig.issue(t, nil, composition, "done")
-	alreadyManaged := rig.issue(t, nil, tree, "in_progress")
 	send := issueTakeInKeyedDaemon(t, rig)
 	architect := rig.provenSession(t, childStatusArchitect)
 	for _, row := range []struct {
@@ -912,7 +911,6 @@ func TestIssueSubsetClaimChecksTheDaemonSourceAndTree(t *testing.T) {
 		{"not daemon", open, childStatusArchitect, "TAKE_IN_NOT_PERMITTED", "proven project daemon", http.StatusForbidden, true},
 		{"done", done, childStatusArchitect, "ISSUE_CLOSED", "", http.StatusConflict, false},
 		{"not architect", open, oldTakeInArchitect, "TAKE_IN_NOT_PERMITTED", "architect role", http.StatusForbidden, false},
-		{"already managed", alreadyManaged, childStatusArchitect, "TAKE_IN_NOT_PERMITTED", "already manages", http.StatusForbidden, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			path := "/api/v2/issues/" + row.source + "/take-in"

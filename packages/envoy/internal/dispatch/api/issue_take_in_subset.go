@@ -54,9 +54,8 @@ func (s *server) claimIssueSubset(ctx context.Context, key, tree string, writer 
 		return issueTakeInAnswer{}, fmt.Errorf("find the subset claim's issue owners: %w", err)
 	}
 	var source subsetClaimSource
-	if err := lockIssueOwnersAndRead(ctx, tx, key, owners, `select project_key, status, parent_key,
-		coalesce((select tree from issue_managers where issue_key = $1), '') from issues where key = $1 for no key update`,
-		&source.project, &source.status, &source.parent, &source.manager); err != nil {
+	if err := lockIssueOwnersAndRead(ctx, tx, key, owners, `select project_key, status from issues where key = $1 for no key update`,
+		&source.project, &source.status); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return issueTakeInAnswer{}, errorf(apicode.IssueNotFound, "no issue %s", key)
 		}
@@ -163,8 +162,7 @@ func (s *server) refuseIssueTakeInKey(w http.ResponseWriter, r *http.Request, er
 }
 
 type subsetClaimSource struct {
-	project, status, manager string
-	parent                   *string
+	project, status string
 }
 
 var subsetClaimOwnersSQL = `with candidates as (
@@ -206,17 +204,6 @@ func checkSubsetClaim(ctx context.Context, q queryer, key string, source subsetC
 	}
 	if !architect {
 		return errorf(apicode.TakeInNotPermitted, "session %s does not hold the current architect role on an issue in Legion tree %s", session, tree)
-	}
-	manager := source.manager
-	if manager == "" {
-		sourceScope, err := readChildStatusScope(ctx, q, key, source.parent, nil, "")
-		if err != nil {
-			return err
-		}
-		manager = sourceScope.root
-	}
-	if manager == tree {
-		return errorf(apicode.TakeInNotPermitted, "Legion tree %s already manages %s", tree, key)
 	}
 	var sameComposition bool
 	if err := q.QueryRow(ctx, subsetCompositionSQL, key, tree, source.project).Scan(&sameComposition); err != nil {

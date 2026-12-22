@@ -23,7 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"A missing acknowledgement returns 409 TAKE_IN_HELD; running workers keep their roles. " +
 			"For kind subset, leave parent unset or null. Send the source generation (an integer of at least 1) and a nonempty list of distinct IDs in block_ids. " +
 			"The source and the receiving root must share a top ancestor within their project. " +
-			"The session must hold architect on an issue in the receiving tree, and the receiving tree must not already manage the source. " +
+			"The session must hold architect on an issue in the receiving tree. " +
 			"A block held in that generation by another operation returns 409 TAKE_IN_HELD and names its tree and operation. Dispatch reserves all requested blocks or none. " +
 			"For all kinds, send tree as the reserved Legion root. A mismatched root or a session without the required role returns 403 TAKE_IN_NOT_PERMITTED. " +
 			"For take_in and takeover, send expected_parent as the parent you read, or null if there was none. A changed parent or management revision returns 409 ISSUE_CHANGED. " +
