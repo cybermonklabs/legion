@@ -30,49 +30,6 @@ namespace Workflow
 
 open SettleAttest
 
-/-- `settle_moves`' conclusion, one pass of the settle, with the stepping `A` in place of the copy's `settlePass st`. -/
-def SettleMovesTo (st A : Stepping) : Prop :=
-  ((st.s.attests = false ∨ st.s.lingers = true) → A = st) ∧
-  A.s.applied = st.s.applied ∧ A.s.movedAt = st.s.movedAt ∧ A.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
-  ∃ m, A.effects = st.effects ++ m ∧
-    (∀ j, A.s.tasks.getD j default = st.s.tasks.getD j default ∨
-         A.s.tasks.getD j default = { st.s.tasks.getD j default with state := TaskDone, wait := "" } ∨
-         (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
-          ((A.s.tasks.getD j default).wait = WaitAttestation ∨
-           ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                    (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
-         (holdable (st.s.tasks.getD j default) = true ∧
-          A.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
-    (st.s.attests = true → st.s.lingers = false →
-      (∀ j, j < st.s.tasks.length → AttestRule st j (A.s.tasks.getD j default) m) ∧
-      SettleChain st A)
-
-/-- A chain of passes alone from `st`: each the pass of the one before it (`SettleMovesTo`) and each changing
-something, at most one more than the tasks, ending at `A`, where one more pass changes nothing. Passes alone do not
-reach the settle of the attestations, whose round runs the owner's sign-off pass first (`passes_alone_miss`), so
-`SettlesRule` reads the round rule. -/
-def SettleRepeatsTo (st A : Stepping) : Prop :=
-  ∃ (k : Nat) (X : Nat → Stepping), k ≤ st.s.tasks.length + 1 ∧ X 0 = st ∧ X k = A ∧
-    (∀ i, i < k → SettleMovesTo (X i) (X (i + 1)) ∧ X (i + 1) ≠ X i) ∧ SettleMovesTo A A
-
-/-- Where the tasks' ids are distinct, `SettleMovesTo` holds of the copy's pass and of nothing else: its chain fixes
-the pass (`SettleAttest.chain_determines`). -/
-theorem settleMovesTo_iff {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) :
-    SettleMovesTo st A ↔ A = settlePass st := by
-  refine ⟨fun h => ?_, fun h => by subst h; exact settle_moves st hN⟩
-  by_cases hi : st.s.attests = false ∨ st.s.lingers = true
-  · exact (h.1 hi).trans ((settle_moves st hN).1 hi).symm
-  · have ha : st.s.attests = true := by
-      cases hx : st.s.attests
-      · exact absurd (Or.inl hx) hi
-      · rfl
-    have hl : st.s.lingers = false := by
-      cases hx : st.s.lingers
-      · rfl
-      · exact absurd (Or.inr hx) hi
-    obtain ⟨-, -, -, -, _m, -, -, hr⟩ := h
-    exact chain_is_the_copy hN ha hl (hr ha hl).2
-
 /-- The settle of the attestations as doc.go's "To settle the attestations" states it, the round repeated until a round
 changes nothing:
 `out` is the state and effects of a stepping `A` that, where the tasks' ids are distinct, the settle reaches
@@ -285,5 +242,3 @@ end Workflow
 #guard_msgs in #print axioms Workflow.validReportAdvancesRuleSettle_of
 /-- info: 'Workflow.valid_report_advances_rule_settle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.valid_report_advances_rule_settle
-/-- info: 'Workflow.settleMovesTo_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.settleMovesTo_iff
