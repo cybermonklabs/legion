@@ -251,10 +251,11 @@ instance : Wire Forward where
 /-- Task's wire puts the presence-encoded attestation targets between `Forward` and `EndedUnmerged`. -/
 instance : Wire Task where
   put x rest := Wire.put x.id <| Wire.put x.line <| Wire.put x.at <| Wire.put x.state <|
-    Wire.put x.pass <| Wire.put x.ownersRetro <| Wire.put x.retroHeldTold <|
+    Wire.put x.pass <| Wire.put x.ownersRetro <| Wire.put x.skipsMerge <| Wire.put x.retroHeldTold <|
     Wire.put x.needs <| Wire.put x.passedHead <| Wire.put x.joinedHead <| Wire.put x.joinedInputs <|
     Wire.put x.joinAttempt <| Wire.put x.wait <| Wire.put x.joinBlocked <| Wire.put x.joinUnqueued <|
     Wire.put x.pullState <| Wire.put x.pullHead <| Wire.put x.pullMergeForward <| Wire.put x.pullMergedIntoIssueBase <|
+    Wire.put x.ownWork <| Wire.put x.ownWorkKnown <|
     Wire.put x.agentHeldByChildren <| Wire.put x.retroHeldMovedBack <| Wire.put x.passedHeadOnMain <|
     Wire.put x.readCompared <| Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber <|
     Wire.put x.forward <| Wire.put x.attestationTargets <| Wire.put x.endedUnmerged rest
@@ -265,6 +266,7 @@ instance : Wire Task where
     let (state, bs) ← Wire.get (α := TaskState) bs
     let (pass, bs) ← Wire.get (α := Int64) bs
     let (ownersRetro, bs) ← Wire.get (α := Bool) bs
+    let (skipsMerge, bs) ← Wire.get (α := Bool) bs
     let (retroHeldTold, bs) ← Wire.get (α := List String) bs
     let (needs, bs) ← Wire.get (α := List String) bs
     let (passedHead, bs) ← Wire.get (α := String) bs
@@ -278,6 +280,8 @@ instance : Wire Task where
     let (pullHead, bs) ← Wire.get (α := String) bs
     let (pullMergeForward, bs) ← Wire.get (α := MergeForward) bs
     let (pullMergedIntoIssueBase, bs) ← Wire.get (α := Bool) bs
+    let (ownWork, bs) ← Wire.get (α := Bool) bs
+    let (ownWorkKnown, bs) ← Wire.get (α := Bool) bs
     let (agentHeldByChildren, bs) ← Wire.get (α := Bool) bs
     let (retroHeldMovedBack, bs) ← Wire.get (α := Bool) bs
     let (passedHeadOnMain, bs) ← Wire.get (α := Bool) bs
@@ -288,9 +292,10 @@ instance : Wire Task where
     let (forward, bs) ← Wire.get (α := Forward) bs
     let (attestationTargets, bs) ← Wire.get (α := Option (List String)) bs
     let (endedUnmerged, bs) ← Wire.get (α := Bool) bs
-    pure (⟨id, line, at_, state, pass, ownersRetro, retroHeldTold, needs, passedHead,
+    pure (⟨id, line, at_, state, pass, ownersRetro, skipsMerge, retroHeldTold, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
-      pullMergedIntoIssueBase, agentHeldByChildren, retroHeldMovedBack, passedHeadOnMain, endedUnmerged, readCompared,
+      pullMergedIntoIssueBase, ownWork, ownWorkKnown, agentHeldByChildren, retroHeldMovedBack, passedHeadOnMain,
+      endedUnmerged, readCompared,
       readComparedKnown, pullRepo, pullNumber, attestationTargets, forward⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
@@ -1116,11 +1121,13 @@ instance : Mark Forward where
 instance : Mark Task where
   mark p x := ⟨Mark.mark (p + 1) x.id, Mark.mark (p + 2) x.line, Mark.mark (p + 3) x.at,
     Mark.mark (p + 4) x.state, Mark.mark (p + 5) x.pass,
-    Mark.mark (p + 6) x.ownersRetro, Mark.mark (p + 7) x.retroHeldTold, Mark.mark (p + 8) x.needs,
+    Mark.mark (p + 6) x.ownersRetro, Mark.mark (p + 30) x.skipsMerge,
+    Mark.mark (p + 7) x.retroHeldTold, Mark.mark (p + 8) x.needs,
     Mark.mark (p + 9) x.passedHead, Mark.mark (p + 10) x.joinedHead,
     Mark.mark (p + 11) x.joinedInputs, Mark.mark (p + 12) x.joinAttempt, Mark.mark (p + 13) x.wait,
     Mark.mark (p + 14) x.joinBlocked, Mark.mark (p + 15) x.joinUnqueued, Mark.mark (p + 16) x.pullState,
     Mark.mark (p + 17) x.pullHead, Mark.mark (p + 18) x.pullMergeForward, Mark.mark (p + 19) x.pullMergedIntoIssueBase,
+    Mark.mark (p + 31) x.ownWork, Mark.mark (p + 32) x.ownWorkKnown,
     Mark.mark (p + 20) x.agentHeldByChildren, Mark.mark (p + 21) x.retroHeldMovedBack,
     Mark.mark (p + 22) x.passedHeadOnMain, Mark.mark (p + 29) x.endedUnmerged, Mark.mark (p + 23) x.readCompared,
     Mark.mark (p + 24) x.readComparedKnown, Mark.mark (p + 25) x.pullRepo, Mark.mark (p + 26) x.pullNumber,

@@ -175,11 +175,12 @@ func (g *codecGen) restingRoot() workflow.RestingRoot {
 
 func (g *codecGen) task() workflow.Task {
 	return workflow.Task{ID: g.text(), Line: codecList(g, (*codecGen).lineStep), At: g.num(),
-		State: workflow.TaskState(g.text()), Pass: g.num(), OwnersRetro: g.flag(),
+		State: workflow.TaskState(g.text()), Pass: g.num(), OwnersRetro: g.flag(), SkipsMerge: g.flag(),
 		RetroHeldTold: codecList(g, (*codecGen).text), Needs: codecList(g, (*codecGen).text),
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
-		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
+		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(),
+		OwnWork: g.flag(), OwnWorkKnown: g.flag(), AgentHeldByChildren: g.flag(),
 		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(),
 		ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
 		PullRepo: g.text(), PullNumber: g.num(), Forward: g.forward(),
@@ -392,6 +393,24 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			leancopy.GetPullRequest, leancopy.MarkPullRequest)},
 		{"Task", codecRoundTrip(leancopy.KindTask, (*codecGen).task, leancopy.PutTask, leancopy.GetTask,
 			leancopy.MarkTask)},
+		{"TaskOwnWork", func() error {
+			return leancodec.RoundTrip(leancopy.Copy, leancopy.KindTask, []workflow.Task{
+				{ID: "unknown", AgentHeldByChildren: true},
+				{ID: "workless", PullMergedIntoIssueBase: true, OwnWorkKnown: true},
+				{ID: "working", OwnWork: true, OwnWorkKnown: true},
+			}, leancopy.PutTask, leancopy.GetTask, leancopy.MarkTask)
+		}},
+		{"TaskSkipsMerge", func() error {
+			return leancodec.RoundTrip(leancopy.Copy, leancopy.KindTask, []workflow.Task{
+				{ID: "ordinary", OwnersRetro: true, RetroHeldTold: []string{"owner"}},
+				{ID: "branch-only", SkipsMerge: true, Needs: []string{"ordinary"}},
+			}, leancopy.PutTask, leancopy.GetTask, leancopy.MarkTask)
+		}},
+		{"VerifyUnmerged", func() error {
+			return leancodec.RoundTrip(leancopy.Copy, leancopy.KindEffect,
+				[]workflow.Effect{{Kind: workflow.EffectVerifyUnmerged, ID: 1}},
+				leancopy.PutEffect, leancopy.GetEffect, leancopy.MarkEffect)
+		}},
 		{"LineStep", codecRoundTrip(leancopy.KindLineStep, (*codecGen).lineStep, leancopy.PutLineStep,
 			leancopy.GetLineStep, leancopy.MarkLineStep)},
 		{"Run", codecRoundTrip(leancopy.KindRun, (*codecGen).run, leancopy.PutRun, leancopy.GetRun, leancopy.MarkRun)},

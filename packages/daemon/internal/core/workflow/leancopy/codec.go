@@ -648,6 +648,7 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.String(string(t.State))
 	w.Int64(t.Pass)
 	w.Bool(t.OwnersRetro)
+	w.Bool(t.SkipsMerge)
 	leancodec.List(w, t.RetroHeldTold, (*leancodec.Writer).String)
 	leancodec.List(w, t.Needs, (*leancodec.Writer).String)
 	w.String(t.PassedHead)
@@ -661,6 +662,8 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.String(t.PullHead)
 	PutMergeForward(w, t.PullMergeForward)
 	w.Bool(t.PullMergedIntoIssueBase)
+	w.Bool(t.OwnWork)
+	w.Bool(t.OwnWorkKnown)
 	w.Bool(t.AgentHeldByChildren)
 	w.Bool(t.RetroHeldMovedBack)
 	w.Bool(t.PassedHeadOnMain)
@@ -678,13 +681,14 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 
 func GetTask(r *leancodec.Reader) workflow.Task {
 	t := workflow.Task{ID: r.String(), Line: leancodec.ReadList(r, GetLineStep), At: r.Int64(),
-		State: workflow.TaskState(r.String()), Pass: r.Int64(), OwnersRetro: r.Bool(),
+		State: workflow.TaskState(r.String()), Pass: r.Int64(), OwnersRetro: r.Bool(), SkipsMerge: r.Bool(),
 		RetroHeldTold: leancodec.ReadList(r, (*leancodec.Reader).String),
 		Needs:         leancodec.ReadList(r, (*leancodec.Reader).String), PassedHead: r.String(), JoinedHead: r.String(),
 		JoinedInputs: leancodec.ReadList(r, GetInput), JoinAttempt: r.Int64(), Wait: r.String(), JoinBlocked: r.Bool(),
 		JoinUnqueued: r.Bool(),
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
-		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), RetroHeldMovedBack: r.Bool(),
+		PullMergedIntoIssueBase: r.Bool(), OwnWork: r.Bool(), OwnWorkKnown: r.Bool(),
+		AgentHeldByChildren: r.Bool(), RetroHeldMovedBack: r.Bool(),
 		PassedHeadOnMain: r.Bool(), ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool(),
 		PullRepo: r.String(), PullNumber: r.Int64(), Forward: GetForward(r)}
 	if r.Bool() {
@@ -706,6 +710,7 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		At: leancodec.MarkInt64(at+3, t.At), State: workflow.TaskState(leancodec.MarkString(at+4, string(t.State))),
 		Pass:          leancodec.MarkInt64(at+5, t.Pass),
 		OwnersRetro:   leancodec.MarkBool(at+6, t.OwnersRetro),
+		SkipsMerge:    leancodec.MarkBool(at+30, t.SkipsMerge),
 		RetroHeldTold: leancodec.MarkList(at+7, t.RetroHeldTold, leancodec.MarkString),
 		Needs:         leancodec.MarkList(at+8, t.Needs, leancodec.MarkString),
 		PassedHead:    leancodec.MarkString(at+9, t.PassedHead), JoinedHead: leancodec.MarkString(at+10, t.JoinedHead),
@@ -715,6 +720,8 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		PullState: leancodec.MarkString(at+16, t.PullState), PullHead: leancodec.MarkString(at+17, t.PullHead),
 		PullMergeForward:        MarkMergeForward(at+18, t.PullMergeForward),
 		PullMergedIntoIssueBase: leancodec.MarkBool(at+19, t.PullMergedIntoIssueBase),
+		OwnWork:                 leancodec.MarkBool(at+31, t.OwnWork),
+		OwnWorkKnown:            leancodec.MarkBool(at+32, t.OwnWorkKnown),
 		AgentHeldByChildren:     leancodec.MarkBool(at+20, t.AgentHeldByChildren),
 		RetroHeldMovedBack:      leancodec.MarkBool(at+21, t.RetroHeldMovedBack),
 		PassedHeadOnMain:        leancodec.MarkBool(at+22, t.PassedHeadOnMain),

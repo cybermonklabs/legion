@@ -196,13 +196,44 @@ theorem carriedUnmerged_passed {u : Task} (h : carriedUnmerged u = true) : steps
   simp only [Bool.and_eq_true] at h
   exact h.2
 
-/-- Go's `joinIds` omits carried needs that ended unmerged. -/
-def joinIds (tasks : List Task) (t : Task) : List String :=
-  (t.needs ++ implementationInputs tasks t).filter fun id => !carriedUnmerged (taskOf tasks id).1
+/-- Go's `ownWork` (`workflow/attest.go:459–472`). Pure inputs without the record fact
+count an implementation or no planned steps as work; retro and merge alone are not planned steps. -/
+private def ownWork (t : Task) : Bool :=
+  if t.ownWorkKnown then t.ownWork
+  else t.line.any (·.implements) || !t.line.any (fun step => step.phase != Retro && step.phase != Merging)
 
-def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
+/-- Go's `taskwork.Graph` (`taskwork/graph.go:23–62`): inspect dependencies using the
+last task with each id. Missing dependencies and cycles count as work. -/
+private def hasWorkNeeds (tasks : List Task) : Nat → List String → List String → List String → Bool × List String
+  | 0, _, done, needs => (!needs.isEmpty, done)
+  | fuel + 1, visiting, done, needs => Id.run do
+    let mut done := done
+    for id in needs do
+      if done.contains id then continue
+      if visiting.contains id then return (true, done)
+      let some u := tasks.find? (fun u => u.id == id) | return (true, done)
+      if ownWork u then return (true, done)
+      let (work, checked) := hasWorkNeeds tasks fuel (id :: visiting) done u.needs
+      if work then return (true, checked)
+      done := id :: checked
+    return (false, done)
+
+/-- Go's `noWork`: neither the task nor its transitive needs have work. -/
+def noWork (tasks : List Task) (t : Task) : Bool :=
+  !(ownWork t || (hasWorkNeeds tasks.reverse tasks.length [] [] t.needs).1)
+
+/-- Go skips a passed no-work need regardless of the head its report named. -/
+def joinsAsNothing (tasks : List Task) (u : Task) : Bool :=
+  carriedUnmerged u || stepsPassed u && noWork tasks u
+
+def joinIds (tasks : List Task) (t : Task) : List String :=
+  (t.needs ++ implementationInputs tasks t).filter fun id =>
+    let (u, found) := taskOf tasks id
+    !found || !joinsAsNothing tasks u
+
+def joinInputsAt (tasks : List Task) (t : Task) (ids : List String) : List Input × Bool := Id.run do
   let mut inputs : List Input := []
-  for id in joinIds tasks t do
+  for id in ids do
     let (need, ok) := taskOf tasks id
     if !ok || need.passedHead == "" || !stepsPassed need &&
         (!inputPassed need || !taskAttestsInput { (default : State) with attests := true, tasks } t id) then
@@ -211,6 +242,9 @@ def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
     if t.needs.contains id && need.joinedHead != "" && need.joinedHead != need.passedHead then
       inputs := putInput inputs { key := "work:" ++ id, head := need.joinedHead }
   return (inputs, true)
+
+def joinInputs (tasks : List Task) (t : Task) : List Input × Bool :=
+  joinInputsAt tasks t (joinIds tasks t)
 
 /-- Go's `completionInputs`: the inputs a completion of `t`'s step at `place` reads. A task that implements reads its
 joined inputs but the keys of what was read of them: an attestation head (`attestation:`), the head its own read covered
@@ -388,6 +422,12 @@ def TypeImplementation : String := "implementation"
 def TypeTesting : String := "testing"
 def TypeReview : String := "review"
 
+/-- Go's failed test/review arm (`workflow/step.go:268–274`): on a workless task
+without an explicit return, the failed report still moves to the next step. -/
+def failedWorklessTestMovesOn (s : State) (t : Task) (stands : Phase) (r : Report) : Bool :=
+  let typ := (stepAt t t.«at»).1.type
+  r.returnTo == 0 && (stands == Testing || typ == TypeTesting || typ == TypeReview) && noWork s.tasks t
+
 /-- Go's `mergedForward`. `review` is whether the reporting step, the step the task stands at, is of the
 type review. -/
 structure MergedForward where
@@ -490,9 +530,14 @@ def attestationReport (task : String) (inputs failed : List String) (fails : Boo
     return (inputs, "", "")
   return (failed, "", "")
 
+/-- Go's `reportDecidesReview` (`review.go`): a report decides a review without a pull request
+only when the task has no work or expressly skips merging. -/
+def reportDecidesReview (s : State) (t : Task) : Bool :=
+  s.pullRequest.state == "" && s.pullRequest.head == "" && (t.skipsMerge || noWork s.tasks t)
+
 /-- The attestations a report at `t`'s attesting place keeps, one per input the step attests, of the run `entry` and
-`t`'s join attempt, read at the report's commit: `fail` for each input it fails, else `read` for a reviewer's approval,
-else `pass`. -/
+`t`'s join attempt, read at the report's commit: `fail` for each input it fails, `read` for an
+ordinary review, or `pass` for a passing branch review and other passes. -/
 def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : List Attestation := Id.run do
   let inputs := attestedInputs s t t.«at»
   let fails := r.verdict == VerdictFail ||
@@ -500,9 +545,10 @@ def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Repor
   let failed := (attestationReport t.id inputs r.failedTasks fails).1
   let expected := (completionInputs s t t.«at»).1
   let mut kept : List Attestation := []
+  let branchReviewPass := r.role == Reviewer && r.verdict == VerdictPass && r.record != "" && reportDecidesReview s t
   for id in inputs do
     let mut verdict := VerdictPass
-    if r.role == Reviewer && !fails then
+    if r.role == Reviewer && !fails && !branchReviewPass then
       verdict := VerdictRead
     if failed.contains id then
       verdict := VerdictFail
@@ -551,7 +597,7 @@ yet, the implementer's row records it, `t` stays in implementing, and the pull r
 request to the commit it reports moves `t` on (`report`, `pullRequestEvent`). A completion at a merged pull request's
 head applies (`appliesImplementation`). -/
 def implementsOnSettledPullRequest (s : State) (t : Task) (r : Report) : Bool :=
-  implementationCompletion t (standing t) r.verdict &&
+  !t.skipsMerge && implementationCompletion t (standing t) r.verdict &&
     (s.pullRequest.state == PullRequestClosed ||
       s.pullRequest.state == PullRequestMerged && s.pullRequest.head != r.commit)
 
@@ -1060,7 +1106,7 @@ def finishAttested (st : Stepping) : Stepping :=
   finishRounds (st.s.tasks.length + 1) st
 
 def doneState (s : State) (t : Task) : TaskState :=
-  if s.attests && !merges t then TaskPassed else TaskDone
+  if s.attests && !merges t && !noWork s.tasks t then TaskPassed else TaskDone
 
 /-- The merge gate and whether its ancestry read is due (`workflow/attest.go`,
 `MergeGateJudgement`). Direct inputs can allow a read before transitive inputs are ready. -/

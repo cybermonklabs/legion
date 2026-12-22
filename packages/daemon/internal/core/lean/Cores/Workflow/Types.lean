@@ -241,6 +241,7 @@ structure Task where
   state : TaskState
   pass : Int64
   ownersRetro : Bool
+  skipsMerge : Bool := false
   retroHeldTold : List String
   needs : List String
   passedHead : String
@@ -254,6 +255,8 @@ structure Task where
   pullHead : String
   pullMergeForward : MergeForward
   pullMergedIntoIssueBase : Bool := false
+  ownWork : Bool := false
+  ownWorkKnown : Bool := false
   agentHeldByChildren : Bool := false
   /-- The task, held for its children before its retro, was held by a move back out of merging: the hold sets it from
   its move's `movedBack` (`holdsStart`), each later tell of the same hold reads it (`retroHeldWords`), and the release
@@ -760,6 +763,8 @@ def EffectPost : EffectKind := "post"
 def EffectRoleMessage : EffectKind := "role_message"
 def EffectJudgeClose : EffectKind := "judge_close"
 def EffectReadMergeState : EffectKind := "read_merge_state"
+/-- Go's payload-free effect for entering the issue's check wait without a merge. -/
+def EffectVerifyUnmerged : EffectKind := "verify_unmerged"
 def EffectTakeMerge : EffectKind := "take_merge"
 def EffectTellCloseHolds : EffectKind := "tell_close_holds"
 def EffectAwaitAgent : EffectKind := "await_agent"

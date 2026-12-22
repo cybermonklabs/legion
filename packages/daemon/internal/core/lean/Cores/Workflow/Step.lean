@@ -974,13 +974,20 @@ def settleRounds : Nat → Stepping → Stepping
 
 /-- Go's `settleAttestations`: the round (`attestRound`: the owner's sign-off pass, then the attestation pass) repeated,
 reaching a fixpoint in at most one round more than the task count (`SettleFixpoint.settle_bound_rounds`) and returning early
-when a round changes nothing. A task a round's own moves made finishable, rejoinable or releasable is settled in the
-same settle, a sign-off's move, which records the accepted step's head and can leave a task that needs it with a join
-no longer current, is followed by the pass that joins that task again (CHECK's S4OnMain witness of 2026-12-20 11:55Z,
-`Witnesses/SignOffSettleUnfixed.lean`), and the settle's result is a fixpoint of the round
-(`SettleFixpoint.settle_fixpoint`), also where the bound is reached right after a round that changed something. -/
+when a round changes nothing. Deferred verification runs once after these rounds. -/
+def canVerifyUnmerged (s : State) : Bool :=
+  s.ownState == "" && !s.lingers && !s.tasks.isEmpty &&
+    s.tasks.all (fun t => t.id != "" && t.state == TaskDone && !merges t) &&
+    (s.tasks.any (·.skipsMerge) || s.tasks.all (noWork s.tasks))
+
+/-- Go's `verifyUnmerged` (`attest.go:1253–1274`) enters the issue check wait once per issue. -/
+def verifyUnmerged (st : Stepping) : Stepping :=
+  if canVerifyUnmerged st.s then
+    (emit { st with s.ownState := Verifying } { (default : Effect) with kind := EffectVerifyUnmerged }).2
+  else st
+
 def settleAttestations (st : Stepping) : Stepping :=
-  settleRounds (st.s.tasks.length + 1) st
+  verifyUnmerged (settleRounds (st.s.tasks.length + 1) st)
 
 /-- LEGION's rulings of 2026-12-18 16:29Z and 17:48Z (INFRA-3570): a held completion's pull request that can change no
 more and does not hold its commit (closed without merging, or merged, into any branch, at another head) ends the hold
@@ -1274,8 +1281,10 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if stands == Planning || stands == Retro then
     st := moveOn st ti carried ended worked
   else if implementationCompletion t stands r.verdict then
-    if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t row pr
+    if t.skipsMerge then
+      st := moveOn st ti carried ended worked
+    else if pr.state == PullRequestOpen && pr.head != r.commit then
+      st := tellPullRequestAtAnotherHead st t row pr r.gitHubUnread
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
@@ -1284,7 +1293,17 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
+      if failedWorklessTestMovesOn s t stands r then
+        st := moveOn st ti carried ended { worked with result := ResultFailed }
+      else
+        st := returnWork st ti r.returnTo carried "" ended worked
+  else if stands == Reviewing && reportDecidesReview s t && row.record != "" &&
+      (row.verdict == VerdictPass || row.verdict == VerdictFail) then
+    if row.verdict == VerdictFail && !noWork s.tasks t then
       st := returnWork st ti r.returnTo carried "" ended worked
+    else
+      let outcome := if row.verdict == VerdictFail then { worked with result := ResultFailed } else worked
+      st := moveOn st ti carried ended outcome
   else if stands == Reviewing then
     st := settleRound st ti row before «at» carried ended worked
   if stands == Retro && r.rating != 0 then

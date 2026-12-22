@@ -116,6 +116,7 @@
         "State": "running",
         "Pass": 1,
         "OwnersRetro": true,
+        "SkipsMerge": false,
         "RetroHeldTold": null,
         "Needs": null,
         "PassedHead": "",

@@ -3788,7 +3788,153 @@ func stepCases() []stepCase {
 	}
 	implPass := caseReport("implementer", workflow.Implementer, 1, "", "implemented", caseImplBody)
 
+	branchReview := caseReviewing(workflow.ReviewDecision{}, workflow.PullRequest{}, true)
+	branchReview.Attests = true
+	branchReview.Tasks[0].SkipsMerge = true
+	branchReview.Tasks[0].Line = branchReview.Tasks[0].Line[:4]
+	branchReview.Tasks[0].Line[3].Attests = true
+	branchReview.Tasks[0].PassedHead, branchReview.Tasks[0].JoinedHead = "h2", "h2"
+	workingWithoutSkip := branchReview
+	workingWithoutSkip.Tasks = slices.Clone(branchReview.Tasks)
+	workingWithoutSkip.Tasks[0].SkipsMerge = false
+	reviewWithPR := branchReview
+	reviewWithPR.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7}
+	returnReview := branchReview
+	returnReview.Attests = false
+	noWorkReview := workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner, Attests: true,
+		Tasks: []workflow.Task{{ID: "a", At: 1, State: workflow.TaskRunning,
+			Line: []workflow.LineStep{{Phase: workflow.Reviewing, Role: workflow.Reviewer,
+				Claim: genClaim(workflow.Reviewer), Attests: true}}}},
+		Runs: []workflow.Run{caseRun("a", 1, workflow.Reviewer, 1)}}
+	reviewPass, reviewFail := caseReviewer(), caseReviewer()
+	reviewPass.Verdict = workflow.VerdictPass
+	reviewFail.Verdict = workflow.VerdictFail
+	workReviewFail := reviewFail
+	workReviewFail.ReturnTo = 2
+	finishedWork := workflow.State{Issue: genIssue, Tree: genTree, Generation: 3,
+		Tasks: []workflow.Task{{ID: "a", State: workflow.TaskDone, At: 1,
+			Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Implements: true}}}}}
+	finishedSkip := finishedWork
+	finishedSkip.Tasks = slices.Clone(finishedWork.Tasks)
+	finishedSkip.Tasks[0].SkipsMerge = true
+	checkVerify := func(want bool) func(*testing.T, []workflow.State, [][]workflow.Effect) {
+		return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			t.Helper()
+			if (states[0].OwnState == "verifying") != want ||
+				slices.Contains(kinds(effects[0]), workflow.EffectVerifyUnmerged) != want ||
+				slices.Contains(kinds(effects[1]), workflow.EffectVerifyUnmerged) {
+				t.Fatalf("want first settle verifying=%t and no repeat; got %q and %v, %v",
+					want, states[0].OwnState, kinds(effects[0]), kinds(effects[1]))
+			}
+		}
+	}
+
+	worklessTest := workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner,
+		Tasks: []workflow.Task{{ID: "a", At: 2, State: workflow.TaskRunning, OwnWorkKnown: true,
+			Line: []workflow.LineStep{
+				{Phase: workflow.Planning, Role: workflow.Planner, Claim: genClaim(workflow.Planner)},
+				{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester)},
+				{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer)},
+			}}},
+		Runs: []workflow.Run{caseRun("a", 2, workflow.Tester, 1)}}
+	explicitTestReturn := testerFail
+	explicitTestReturn.ReturnTo = 1
+
 	cases := []stepCase{
+		{
+			name: "workless_failed_test_hands_report_to_the_next_step", start: worklessTest,
+			events: []workflow.Event{workflow.NewReport(200, testerFail)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if a := states[0].Tasks[0]; a.At != 3 || a.Pass != 0 {
+					t.Fatalf("failed workless test should move to review without a return: %+v", a)
+				}
+				if !slices.ContainsFunc(effects[0], func(f workflow.Effect) bool {
+					return f.Kind == workflow.EffectEndStep && f.Step.Result == workflow.ResultFailed && f.Step.ReturnedTo == 0
+				}) || !slices.ContainsFunc(effects[0], func(f workflow.Effect) bool {
+					return f.Kind == workflow.EffectOweTask && f.Owe.Report.Body == testerFail.Body &&
+						f.Owe.Report.Record == testerFail.Record
+				}) {
+					t.Fatalf("want failed end and report carried to review, got %+v", effects[0])
+				}
+			},
+		},
+		{
+			name: "workless_failed_test_honors_explicit_return", start: worklessTest,
+			events: []workflow.Event{workflow.NewReport(200, explicitTestReturn)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if a := states[0].Tasks[0]; a.At != 1 || a.Pass != 1 {
+					t.Fatalf("explicit test failure should return to planning: %+v", a)
+				}
+				if !slices.ContainsFunc(effects[0], func(f workflow.Effect) bool {
+					return f.Kind == workflow.EffectEndStep && f.Step.Result == workflow.ResultFailed && f.Step.ReturnedTo == 1
+				}) {
+					t.Fatalf("want failed end returned to planning, got %+v", effects[0])
+				}
+			},
+		},
+		{
+			name: "completed_work_with_an_explicit_skip_verifies_once", start: finishedSkip,
+			events: []workflow.Event{workflow.NewSettle(200), workflow.NewSettle(300)}, check: checkVerify(true),
+		},
+		{
+			name: "completed_work_without_merge_intent_does_not_verify", start: finishedWork,
+			events: []workflow.Event{workflow.NewSettle(200), workflow.NewSettle(300)}, check: checkVerify(false),
+		},
+		{
+			name: "branch_review_pass_attests_work_without_a_pull_request", start: branchReview,
+			events: []workflow.Event{workflow.NewReport(200, reviewPass)},
+			check: func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
+				if !slices.ContainsFunc(states[0].Evidence, func(a workflow.Attestation) bool {
+					return a.Task == "a" && a.Verdict == workflow.VerdictPass
+				}) {
+					t.Fatalf("branch review did not attest its own work: %+v", states[0].Evidence)
+				}
+			},
+		},
+		{
+			name: "ordinary_review_without_a_pull_request_does_not_attest_a_pass", start: workingWithoutSkip,
+			events: []workflow.Event{workflow.NewReport(200, reviewPass)},
+			check: func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
+				if states[0].Tasks[0].State != workflow.TaskRunning ||
+					!slices.ContainsFunc(states[0].Evidence, func(a workflow.Attestation) bool {
+						return a.Task == "a" && a.Verdict == workflow.VerdictRead
+					}) {
+					t.Fatalf("ordinary review must stay running and record a read: %+v", states[0])
+				}
+			},
+		},
+		{
+			name: "workless_failed_review_moves_on_without_attesting", start: noWorkReview,
+			events: []workflow.Event{workflow.NewReport(200, reviewFail)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				s := states[0]
+				if s.Tasks[0].State != workflow.TaskDone || len(s.Evidence) != 0 ||
+					!slices.Contains(kinds(effects[0]), workflow.EffectVerifyUnmerged) {
+					t.Fatalf("workless review did not finish without attestations: state=%+v effects=%v", s, kinds(effects[0]))
+				}
+			},
+		},
+		{
+			name: "a_pull_request_keeps_a_review_in_the_normal_round", start: reviewWithPR,
+			events: []workflow.Event{workflow.NewReport(200, reviewPass)},
+			check: func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
+				if !slices.ContainsFunc(states[0].Evidence, func(a workflow.Attestation) bool {
+					return a.Task == "a" && a.Verdict == workflow.VerdictRead
+				}) {
+					t.Fatalf("pull request review did not record an ordinary read: %+v", states[0].Evidence)
+				}
+			},
+		},
+		{
+			name: "working_failed_branch_review_returns_to_implementation", start: returnReview,
+			events: []workflow.Event{workflow.NewReport(200, workReviewFail)},
+			check: func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
+				a := states[0].Tasks[0]
+				if a.At != 2 || a.Pass != 1 || a.State != workflow.TaskRunning {
+					t.Fatalf("failed branch review did not return the work: %+v", a)
+				}
+			},
+		},
 		{
 			name: "merge_and_retro_held_by_child", start: treeMerge, events: []workflow.Event{workflow.NewReport(200, testerPass)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
@@ -6131,12 +6277,12 @@ func lostRolePair(bWait string) workflow.State {
 		LastEffect: 9}
 }
 
-// otherPlaceTesting is Faults/OtherPlaceReport.lean's testingAt: task a at its testing place at of `other tester`, the
-// other role's run of entry 1 at place 1 and the tester's at place 2.
+// otherPlaceTesting is Faults/OtherPlaceReport.lean's testingAt: task a at place at of `other tester`, with both
+// runs at entry 1. Declare work so the current report control returns it instead of advancing.
 func otherPlaceTesting(at int64) workflow.State {
 	return workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner,
 		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2"}, MovedAt: 100,
-		Tasks: []workflow.Task{{ID: "a", At: at, State: workflow.TaskRunning, Line: []workflow.LineStep{
+		Tasks: []workflow.Task{{ID: "a", At: at, State: workflow.TaskRunning, OwnWork: true, OwnWorkKnown: true, Line: []workflow.LineStep{
 			{Phase: workflow.Testing, Role: "other", Claim: genClaim("other"), Type: workflow.TypeTesting},
 			{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Type: workflow.TypeTesting}}}},
 		Runs: []workflow.Run{caseRun("a", 1, "other", 1), caseRun("a", 2, workflow.Tester, 1)}}
@@ -6175,12 +6321,12 @@ func testedOnceAt2() workflow.State {
 			Verdict: workflow.VerdictPass, Completed: 90}}}
 }
 
-// otherOnlyAt is task a at place at of its one testing step, the role other's, with that role's run of entry 1: the
-// tester has no place on a's line.
+// otherOnlyAt is task a at its one testing step, the role other's, with that role's run of entry 1. The
+// tester has no place on a's line. Declare work so the current report control returns it instead of advancing.
 func otherOnlyAt(at int64) workflow.State {
 	return workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner,
 		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2"}, MovedAt: 100,
-		Tasks: []workflow.Task{{ID: "a", At: at, State: workflow.TaskRunning, Line: []workflow.LineStep{
+		Tasks: []workflow.Task{{ID: "a", At: at, State: workflow.TaskRunning, OwnWork: true, OwnWorkKnown: true, Line: []workflow.LineStep{
 			{Phase: workflow.Testing, Role: "other", Claim: genClaim("other")}}}},
 		Runs: []workflow.Run{caseRun("a", 1, "other", 1)}}
 }
@@ -7138,6 +7284,9 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 	closedCustomPull, otherHeadCustomPull := ordered(3), ordered(3)
 	closedCustomPull.PullRequest = workflow.PullRequest{State: workflow.PullRequestClosed, Repo: "o/r", Number: 7}
 	otherHeadCustomPull.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Head: "old", Repo: "o/r", Number: 7}
+	skipClosedCustom := ordered(3)
+	skipClosedCustom.Tasks[0].SkipsMerge = true
+	skipClosedCustom.PullRequest = closedCustomPull.PullRequest
 	customNonImplementation := ordered(3)
 	customNonImplementation.Tasks[0].Line[2].Implements = false
 	customNonImplementation.PullRequest = closedCustomPull.PullRequest
@@ -7217,6 +7366,7 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 		{"custom implementation without an own pull request holds", noCustomPull, custom, 3, "", "", customAsOrdinary},
 		{"custom implementation refuses its closed pull request", closedCustomPull, custom, 3, "HANDOFF_NO_PULL_REQUEST", "", nil},
 		{"custom implementation refuses its merged pull request at another head", otherHeadCustomPull, custom, 3, "HANDOFF_NO_PULL_REQUEST", "", nil},
+		{"custom implementation that skips merging advances despite a closed pull request", skipClosedCustom, custom, 4, "", "", nil},
 		{"custom non-implementation passes despite a closed pull request", customNonImplementation, custom, 4, "", "", nil},
 		{"custom implementation takes a matching own head", ordered(3), custom, 4, "", "", nil},
 		{"custom implementation names the wrong own head despite a matching linked head", staleCustom, customUnread, 3, "", "", nil},
