@@ -574,6 +574,8 @@ type StoredPlan struct {
 	RetroBesideMerge bool
 	// TaskAttestations selects the run's completion rules, never a plan version's.
 	TaskAttestations bool
+
+	readmittedBranches map[string]string
 }
 
 // TaskOf is the task of p whose id is id, and whether p holds one: a nil plan, of a generation with
@@ -651,6 +653,94 @@ func OwnersRetro(steps []PlanStep) bool {
 	return len(steps) > 0 && !implements(steps)
 }
 
+type taskBranchNames struct {
+	issue, bare                string
+	assigned, legacy, reserved string
+	readmitted                 map[string]string
+	ambiguous                  bool
+}
+
+func (p StoredPlan) taskBranchNames(issue string) taskBranchNames {
+	names := taskBranchNames{issue: issue, bare: claim.IssueBranch(issue), readmitted: p.readmittedBranches}
+	for i := range p.Tasks {
+		task := &p.Tasks[i]
+		names.observe(task.Task, task.Branch, !task.unstarted())
+	}
+	return names
+}
+
+func (n *taskBranchNames) observe(task, branch string, started bool) {
+	if branch != "" {
+		if branch == n.bare && n.assigned == "" {
+			n.assigned = task
+		}
+		return
+	}
+	if started {
+		n.ambiguous = n.legacy != ""
+		n.legacy = task
+	}
+	if n.readmitted[task] == n.bare {
+		n.reserved = task
+	}
+}
+
+func (n taskBranchNames) choose(task, assigned string) TaskBranchChoice {
+	switch {
+	case assigned != "":
+		return TaskBranchChoice{Ref: assigned, Kept: true}
+	case n.assigned == "" && !n.ambiguous && n.legacy == task:
+		return TaskBranchChoice{Ref: n.bare, Kept: true}
+	}
+	holder := n.assigned
+	if holder == "" {
+		holder = n.legacy
+	}
+	if holder == "" {
+		holder = n.reserved
+	}
+	bareTaken := n.ambiguous || holder != "" && holder != task
+	if branch := n.readmitted[task]; branch != "" && (branch != n.bare || !bareTaken) {
+		return TaskBranchChoice{Ref: branch, Kept: true}
+	}
+	return TaskBranchChoice{Ref: plan.TaskBranchInPlan(n.issue, task, bareTaken)}
+}
+
+// A kept branch belongs to the task before this choice; it wins over a predicted name.
+type TaskBranchChoice struct {
+	Ref  string
+	Kept bool
+}
+
+// ProposedTaskBranches predicts branches in the incoming plan, excluding tasks it removes.
+func ProposedTaskBranches(ctx context.Context, tx pgx.Tx, issue string, generation uint64, stored *StoredPlan, ids []string) (map[string]TaskBranchChoice, error) {
+	names := taskBranchNames{issue: issue, bare: claim.IssueBranch(issue)}
+	if stored == nil {
+		var err error
+		names.readmitted, err = readmittedTaskBranches(ctx, tx, issue, generation)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		names.readmitted = stored.readmittedBranches
+	}
+	branches := make(map[string]TaskBranchChoice, len(ids))
+	for _, id := range ids {
+		task, ok := stored.TaskOf(id)
+		names.observe(id, task.Branch, ok && !task.unstarted())
+		branches[id] = TaskBranchChoice{Ref: task.Branch}
+	}
+	for id, branch := range branches {
+		branches[id] = names.choose(id, branch.Ref)
+	}
+	return branches, nil
+}
+
+// PredictedTaskBranch supplies a name to check; it does not establish ownership of the ref.
+func (p StoredPlan) PredictedTaskBranch(issue string, task PlanTask) string {
+	return p.taskBranchNames(issue).choose(task.Task, task.Branch).Ref
+}
+
 // TaskOfBranch also predicts a name for a task that has not started. A stored branch,
 // including a legacy task's implicit issue branch, wins over a prediction.
 func (p StoredPlan) TaskOfBranch(issue Issue, repo, branch string) (string, bool) {
@@ -697,8 +787,9 @@ func (p StoredPlan) taskOfBranch(issue, branch string, predict bool) (string, bo
 		}
 	}
 	if predict {
+		names := p.taskBranchNames(issue)
 		for _, task := range p.Tasks {
-			if task.Branch == "" && task.unstarted() && plan.TaskBranch(issue, task.Task) == branch {
+			if task.Branch == "" && task.unstarted() && names.choose(task.Task, "").Ref == branch {
 				if matched != "" {
 					return "", false
 				}
@@ -1130,12 +1221,13 @@ func (s *Postgres) PlanAdded(ctx context.Context, tx pgx.Tx, issue string, gener
 // The version statement also reads the run's line, attestation rules and ordered role arrays.
 func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*StoredPlan, error) {
 	describe := fmt.Sprintf("read the plan of %s at generation %d", issue, generation)
-	var besideMerge, attestations bool
+	var besideMerge, attestations, readmitted bool
 	var roles planRolesScan
-	version, err := scanPlanVersion(tx.QueryRow(ctx, "select "+planVersionColumns+", "+planRetroBesideMerge+", "+planTaskAttestations+`, defined.*
+	version, err := scanPlanVersion(tx.QueryRow(ctx, "select "+planVersionColumns+", "+planRetroBesideMerge+", "+planTaskAttestations+`,
+		exists (select from issues i where i.key = $1 and i.generation = $2 and i.readmitted_generation = $2), defined.*
 		from issue_plans cross join (select `+planRoleArrays+` from plan_roles r where r.issue = $1 and r.generation = $2) defined
 		where issue = $1 and generation = $2 order by version desc limit 1`, issue, int64(generation)),
-		append([]any{&besideMerge, &attestations}, roles.targets()...)...)
+		append([]any{&besideMerge, &attestations, &readmitted}, roles.targets()...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -1145,6 +1237,12 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 	plan := &StoredPlan{Version: version, Steps: map[string][]PlanStep{}, Roles: roles.roles(issue, generation), RetroBesideMerge: besideMerge, TaskAttestations: attestations}
 	if plan.Tasks, err = s.PlanTasksAt(ctx, tx, issue, generation); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	if readmitted {
+		plan.readmittedBranches, err = readmittedTaskBranches(ctx, tx, issue, generation)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", describe, err)
+		}
 	}
 	// role_steps reads the generation's steps from plan_steps once, materialized for agent_roles
 	// and the aggregation by task both. The parenthesized groups keep the text within the claims

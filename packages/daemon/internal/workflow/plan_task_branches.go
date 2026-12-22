@@ -8,20 +8,16 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func branchRefusals(ctx context.Context, tx pgx.Tx, given givenVersion) ([]plan.Refusal, error) {
-	key, generation := given.version.Issue, given.version.Generation
-	bare := claim.IssueBranch(key)
-	var bareHolder string
-	if given.stored != nil {
-		bareHolder, _ = given.stored.AssignedTaskOfBranch(key, bare)
+	choices, err := proposedPlanBranches(ctx, tx, &given)
+	if err != nil {
+		return nil, err
 	}
-	readmitted := given.recorded && given.issue.Generation == generation && given.issue.ReadmittedGeneration == generation
 	type branchOwner struct {
 		task string
 		kept bool
@@ -30,24 +26,8 @@ func branchRefusals(ctx context.Context, tx pgx.Tx, given givenVersion) ([]plan.
 	var refused []plan.Refusal
 	for _, task := range given.tasks {
 		id := task.Task
-		var branch string
-		if before, ok := given.stored.TaskOf(id); ok {
-			branch = before.Branch
-			if branch == "" && bareHolder == id {
-				branch = bare
-			}
-		}
-		if branch == "" && readmitted {
-			var err error
-			branch, err = record.ReadmittedTaskBranch(ctx, tx, key, generation, id)
-			if err != nil {
-				return nil, fmt.Errorf("read the branch task %s of %s can keep at generation %d: %w", id, key, generation, err)
-			}
-		}
-		kept := branch != ""
-		if !kept {
-			branch = plan.TaskBranch(key, id)
-		}
+		choice := choices[id]
+		branch, kept := choice.Ref, choice.Kept
 		holder, held := owners[branch]
 		switch {
 		case held && (holder.kept || !kept):
@@ -61,13 +41,26 @@ func branchRefusals(ctx context.Context, tx pgx.Tx, given givenVersion) ([]plan.
 	return refused, nil
 }
 
+func proposedPlanBranches(ctx context.Context, tx pgx.Tx, given *givenVersion) (map[string]record.TaskBranchChoice, error) {
+	key, generation := given.version.Issue, given.version.Generation
+	ids := make([]string, len(given.tasks))
+	for i, task := range given.tasks {
+		ids[i] = task.Task
+	}
+	choices, err := record.ProposedTaskBranches(ctx, tx, key, generation, given.stored, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read branches for the plan of %s at generation %d: %w", key, generation, err)
+	}
+	return choices, nil
+}
+
 func heldTaskBranch(task, branch, holder string) plan.Refusal {
 	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s needs branch %s, which task %s holds", task, branch, holder)}
 }
 
 const earlierTaskRemedy = "Record the earlier work's disposition first: have the worker push the archival tag refs/tags/legion-cancelled/<work-id>/<head> for a cancellation, or record a transfer to another task."
 
-func (e *Engine) readdedTaskRefusals(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) ([]plan.Refusal, error) {
+func (e *Engine) checkReaddedTasks(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given *givenVersion) ([]plan.Refusal, error) {
 	if given.issue == nil || given.stored == nil {
 		return nil, nil
 	}
@@ -75,20 +68,22 @@ func (e *Engine) readdedTaskRefusals(ctx context.Context, tx pgx.Tx, fact intake
 	if err != nil || len(removed) == 0 {
 		return nil, err
 	}
+	choices, err := proposedPlanBranches(ctx, tx, given)
+	if err != nil {
+		return nil, err
+	}
 	prs, err := e.store.TaskPullRequestRows(ctx, tx, fact.Issue)
 	if err != nil {
 		return nil, err
 	}
+	given.readded = make(map[string]map[string]intake.PlanRefRead, len(removed))
 	var refusals []plan.Refusal
 	for _, task := range given.tasks {
 		earlier, ok := removed[task.Task]
 		if !ok {
 			continue
 		}
-		branches, err := record.ReaddTaskRefs(ctx, tx, fact.Issue, fact.Generation, task.Task, task.Needs)
-		if err != nil {
-			return nil, err
-		}
+		branches := record.ReaddTaskRefs(choices[task.Task].Ref, len(task.Needs))
 		if earlier.Branch == "" {
 			earlier.Branch = branches[0]
 		}
@@ -117,17 +112,19 @@ func (e *Engine) readdedTaskRefusals(ctx context.Context, tx pgx.Tx, fact intake
 				"Cannot re-add task %s: its earlier work on %s includes %s. %s", task.Task, earlier.Branch, strings.Join(work, ", "), earlierTaskRemedy)})
 			continue
 		}
+		refs := make(map[string]intake.PlanRefRead, len(branches))
 		for _, branch := range branches {
 			read, ok := fact.Readded[branch]
 			if !ok || read.Unread {
-				refusals = append(refusals, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
-					"Cannot re-add task %s: Legion could not verify the earlier work on %s in GitHub; retry register_plan.", task.Task, branch)})
+				read.ReaddedRef = record.ReaddedRef{Unread: true}
 			} else if len(read.Unkept) != 0 {
 				refusals = append(refusals, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
 					"Cannot re-add task %s: %s at %s holds commits not kept by the new start, a recorded Legion merge or a need: %s. %s",
 					task.Task, branch, read.Head, strings.Join(read.Unkept, ", "), earlierTaskRemedy)})
 			}
+			refs[branch] = read
 		}
+		given.readded[task.Task] = refs
 	}
 	return refusals, nil
 }
@@ -141,7 +138,7 @@ func rememberRemovedTasks(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 		}
 		prBranch := branch
 		if prBranch == "" {
-			prBranch = plan.TaskBranch(fact.Issue, id)
+			prBranch = stored.PredictedTaskBranch(fact.Issue, task)
 		}
 		var pulls []int
 		for _, pr := range prs {

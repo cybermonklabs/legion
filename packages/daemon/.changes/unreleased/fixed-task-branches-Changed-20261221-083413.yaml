@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-    Legion now assigns task branches by id, not by start order. Only `default` gets `legion/<KEY>`; a task such as `parser` gets `legion/<KEY>.parser`. Tasks that already have a branch keep it.
-    Legion refuses a plan that re-adds a task id while its earlier work has no disposition. A re-added task keeps a ref that changed after registration and tells the architect. A next change keeps the branch's commits, closes any earlier pull request still open on that branch, and tells the architect.
+    Legion now assigns task branches by id, not by start order. Only `default` gets `legion/<KEY>`; a task such as `parser` gets `legion/<KEY>.parser`. Tasks that already have a branch keep it. A new `default` starts on `legion/<KEY>.default` when another task keeps the issue's bare branch.
+    Legion refuses a plan that re-adds a task id while its earlier work has no disposition. When GitHub cannot be read at registration, Legion takes the version, reports the task's ref as unverified, and prepares that branch only once the earlier work is proved kept. A re-added task keeps a ref that changed after registration and tells the architect. A next change keeps the branch's commits, closes any earlier pull request still open on that branch, and tells the architect.
 time: 2026-12-21T08:34:13Z
 custom:
     Issue: INFRA-3570

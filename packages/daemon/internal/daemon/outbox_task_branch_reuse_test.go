@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -16,10 +17,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -44,6 +50,239 @@ func TestNextChangeReusesOnlyABranchWhoseHeadIsInItsStart(t *testing.T) {
 func TestReaddedTaskStartsAtTheNewBaseOnItsOwnRef(t *testing.T) {
 	t.Parallel()
 	reuseTaskRef(t, true, false)
+}
+
+// The earlier registration refusal leaves no task to retry after GitHub recovers.
+// The control has the same outage and an unkept tip: a readable ref alone must not start it.
+func TestRegisterPlanStartsAReaddedTaskAfterGitHubRecovers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		kept bool
+	}{
+		{name: "earlier tip is retained", kept: true},
+		{name: "earlier tip holds unkept work"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			rig := newTaskBranchExecutor(t)
+			engine := rig.runner.handlers[0].(*workflow.Engine)
+			issue := taskBranchIssue
+			issue.Phase, issue.Status = phase.Admitted, "todo"
+			putOutboxIssue(t, rig.pool, rig.records, issue)
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			rt.InPod = true
+			rig.runner.supervisor = sup
+			grants := credential.New(nil)
+
+			const branch = "legion/LEGION-208.a"
+			old := rig.github.Commit(t, branch, map[string]string{"old.txt": "earlier work\n"}, "earlier work")
+			if tc.kept {
+				git := fixturegit.Isolated(t, t.TempDir())
+				git.Run(rig.github.Dir(), "git", "update-ref", "refs/heads/main", old)
+			}
+			start := rig.github.Commit(t, "main", map[string]string{"base.txt": "new start\n"}, "advance main")
+			var unread, pullKnown, pullOpen atomic.Bool
+			var failedReads, updates, closes atomic.Int32
+			unread.Store(true)
+			gitHub := taskRefReuseHandler(t, rig, false, func(before, after string) {
+				updates.Add(1)
+				if before != old || after != start {
+					t.Errorf("reset from %s to %s, want %s to %s", before, after, old, start)
+				}
+			})
+			rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /repos/acme/widgets/git/ref/heads/" + branch:
+					if unread.Load() {
+						failedReads.Add(1)
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return true
+					}
+				case "GET /repos/acme/widgets/pulls":
+					if pullKnown.Load() && r.URL.Query().Get("head") == "acme:"+branch {
+						state := "closed"
+						if pullOpen.Load() {
+							state = "open"
+						}
+						_, _ = fmt.Fprintf(w, `[{"number":43,"state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main","repo":{"full_name":"acme/widgets"}}}]`, state, branch, old)
+						return true
+					}
+				case "PATCH /repos/acme/widgets/pulls/43":
+					closes.Add(1)
+					pullOpen.Store(false)
+					_, _ = io.WriteString(w, `{"number":43,"state":"closed"}`)
+					return true
+				}
+				return gitHub(w, r)
+			})
+
+			const artifact = "7b2e1d4f-3c8e-4f6b-8d92-4e5f6a7b8c91"
+			board := readdPlanDocuments{outboxDispatch: outboxDispatch{approval: dispatch.Approval{IssueKey: issue.Key, LatestVersion: 3}}}
+			handler := api.NewServer("127.0.0.1", 0, api.Options{
+				Supervisor: sup, Project: "legion", DispatchProject: "LEGION", Grants: grants,
+				Pool: rig.pool, Record: rig.records, Handlers: rig.runner.handlers,
+				Dispatch: &board, Tokens: roleTokens{}, GitHubAPI: rig.runner.githubAPI, Log: quietLogger(),
+			}).Handler
+			grant := noticeGrant(t, ctx, sup, grants, issue, claim.RoleArchitect)
+			for _, version := range []int{1, 2, 3} {
+				body, err := json.Marshal(api.PlanRegisterRequest{GrantID: grant, Issue: issue.Key, ArtifactID: artifact, Version: version})
+				if err != nil {
+					t.Fatal(err)
+				}
+				answer := httptest.NewRecorder()
+				handler.ServeHTTP(answer, httptest.NewRequestWithContext(ctx, http.MethodPost, "/legion/v1/plans/register", bytes.NewReader(body)))
+				if answer.Code != http.StatusOK {
+					t.Fatalf("register version %d = %d %s, want 200", version, answer.Code, answer.Body)
+				}
+				if version == 3 && !strings.Contains(answer.Body.String(), `"unverifiedRefs":["`+branch+`"]`) {
+					t.Fatalf("register version 3 did not report %s as unverified: %s", branch, answer.Body)
+				}
+				if version == 2 {
+					if err := rig.execute(taskBranchQueuedRow(t, rig, record.OutboxKindTaskCopyRemove, "a")); err != nil {
+						t.Fatalf("finish removing the old checkout: %v", err)
+					}
+				}
+			}
+			if got := failedReads.Load(); got != 1 {
+				t.Fatalf("registration read %s during the outage %d times, want 1", branch, got)
+			}
+			if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := intake.SerializeFacts(ctx, tx); err != nil {
+					return err
+				}
+				current, err := rig.records.Issue(ctx, tx, issue.Key)
+				if err != nil {
+					return err
+				}
+				if current == nil {
+					return fmt.Errorf("issue %s is not recorded", issue.Key)
+				}
+				ctx = engine.OpenFact(ctx)
+				if err := engine.StartFirstPhase(ctx, tx, *current, nil); err != nil {
+					return err
+				}
+				return engine.SettleFact(ctx, tx)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			a := taskBranchQueuedRow(t, rig, record.OutboxKindTaskBranch, "a")
+			b := taskBranchQueuedRow(t, rig, record.OutboxKindTaskBranch, "b")
+			if err := rig.execute(a); !githubAnswered(err, http.StatusServiceUnavailable) {
+				t.Fatalf("branch preparation during the outage = %v, want GitHub's 503", err)
+			}
+			pullKnown.Store(true)
+			pullOpen.Store(true)
+			if err := rig.execute(a); err == nil || !strings.Contains(err.Error(), "43") {
+				t.Fatalf("branch preparation with an earlier open pull request = %v, want a retry naming #43", err)
+			}
+			if err := rig.execute(b); err != nil {
+				t.Fatalf("start unrelated task b during a's outage: %v", err)
+			}
+			retentionNotices := func() []record.Notice {
+				t.Helper()
+				notices := queuedPayloadsOf[record.Notice](t, rig, record.OutboxKindNotice)
+				return slices.DeleteFunc(notices, func(n record.Notice) bool { return n.Kind != record.TaskJoinFailedNotice })
+			}
+			check := func(task string, starts int, waiting bool) {
+				t.Helper()
+				if got := rig.task(t, task); (got.StepWait == record.StepWaitJoin) != waiting || got.State != record.TaskRunning {
+					t.Fatalf("task %s = %+v, want running with join wait = %v", task, got, waiting)
+				}
+				var got int
+				err := rig.pool.QueryRow(ctx, `select count(*) from step_starts where issue = $1 and task = $2`, issue.Key, task).Scan(&got)
+				if err != nil || got != starts {
+					t.Fatalf("task %s has %d starts (%v), want %d", task, got, err, starts)
+				}
+			}
+			check("a", 0, true)
+			check("b", 1, false)
+			if got := rig.github.Head(t, branch); got != old || updates.Load() != 0 || closes.Load() != 0 || !pullOpen.Load() {
+				t.Fatalf("while unread: tip %s (wanted %s), %d resets, %d closes, pull open %v",
+					got, old, updates.Load(), closes.Load(), pullOpen.Load())
+			}
+			if notices := retentionNotices(); len(notices) != 0 {
+				t.Fatalf("unread ref sent notices before GitHub showed its history: %q", notices)
+			}
+
+			pullOpen.Store(false)
+			unread.Store(false)
+			if tc.kept {
+				if err := rig.execute(a); err != nil {
+					t.Fatalf("retry the same row after GitHub recovers: %v", err)
+				}
+				check("a", 1, false)
+				if got := rig.github.Head(t, branch); got != start || updates.Load() != 1 || closes.Load() != 0 {
+					t.Fatalf("retained ref = %s, want %s; resets %d, closes %d", got, start, updates.Load(), closes.Load())
+				}
+				if notices := retentionNotices(); len(notices) != 0 {
+					t.Fatalf("the retained ref sent a notice about unkept work: %+v", notices)
+				}
+				retired, err := store.ReadOnly(ctx, rig.pool, "read the status of the earlier pull request",
+					func(ctx context.Context, tx pgx.Tx) (bool, error) {
+						clear, preparing, err := rig.records.PullRequestOpening(ctx, tx, "acme/widgets", "", 43, issue.Key, branch)
+						return clear.RetiredTask && !preparing, err
+					})
+				if err != nil || !retired {
+					t.Fatalf("earlier pull request retired and ref ready = %v (%v), want both", retired, err)
+				}
+				return
+			}
+			for range 2 {
+				if err := rig.execute(a); err == nil || !strings.Contains(err.Error(), old) {
+					t.Fatalf("preparation of the unkept tip = %v, want a retry naming %s", err, old)
+				}
+			}
+			check("a", 0, true)
+			if got := rig.github.Head(t, branch); got != old || updates.Load() != 0 || closes.Load() != 0 {
+				t.Fatalf("unkept ref = %s, want %s; resets %d, closes %d", got, old, updates.Load(), closes.Load())
+			}
+			notices := retentionNotices()
+			if len(notices) != 1 || notices[0].Role != claim.RoleArchitect ||
+				!strings.Contains(notices[0].Reason, branch) || strings.Count(notices[0].Reason, old) < 2 ||
+				!strings.Contains(notices[0].Reason, "archival tag") || !strings.Contains(notices[0].Reason, "transfer") {
+				t.Fatalf("notices = %+v, want one architect notice naming the ref, tip, unkept commit and both remedies", notices)
+			}
+		})
+	}
+}
+
+type readdPlanDocuments struct{ outboxDispatch }
+
+func (*readdPlanDocuments) PlanDocument(_ context.Context, artifact string, version int) (dispatch.DocumentVersion, error) {
+	task := func(id, needs string) dispatch.DocumentBlock {
+		attributes := map[string]string{"steps": "implementer"}
+		if needs != "" {
+			attributes["needs"] = needs
+		}
+		return dispatch.DocumentBlock{ID: id, Type: plan.TaskBlockType, Text: "Implement " + id, Attributes: attributes}
+	}
+	doc := dispatch.DocumentVersion{ArtifactID: artifact, IssueKey: taskBranchIssue.Key, Version: version}
+	switch version {
+	case 1:
+		doc.Blocks = []dispatch.DocumentBlock{task("a", "")}
+	case 2:
+		doc.Blocks = []dispatch.DocumentBlock{task("b", "")}
+	case 3:
+		doc.Blocks = []dispatch.DocumentBlock{task("a", ""), task("b", ""), task("c", "a b")}
+	}
+	return doc, nil
+}
+
+func taskBranchQueuedRow(t *testing.T, rig *taskBranchRig, kind record.OutboxKind, task string) int64 {
+	t.Helper()
+	rows, err := rig.pool.Query(t.Context(), `select id from outbox where issue = $1 and kind = $2 and payload->>'task' = $3`,
+		taskBranchIssue.Key, string(kind), task)
+	if err == nil {
+		var id int64
+		id, err = pgx.CollectExactlyOneRow(rows, pgx.RowTo[int64])
+		if err == nil {
+			return id
+		}
+	}
+	t.Fatalf("read the one %s row for task %s: %v", kind, task, err)
+	return 0
 }
 
 // A push before preparation must not be reset, even if its commits are independent

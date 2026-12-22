@@ -142,7 +142,8 @@ func TestTaskStartsQueueTheirOwnBranchRows(t *testing.T) {
 	}
 }
 
-func TestPlanRefusesDefaultWhileALegacyTaskHoldsTheIssuesBranch(t *testing.T) {
+// The old collision refusal rejects version 2 with either spelling of the incumbent's record.
+func TestPlanAddsDefaultBesideALegacyTaskOnTheBareBranch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, branch string }{
 		{name: "assigned", branch: "legion/LEGION-208"},
@@ -162,20 +163,24 @@ func TestPlanRefusesDefaultWhileALegacyTaskHoldsTheIssuesBranch(t *testing.T) {
 				keyed(t, "a", "", []string{"tester:a"}),
 				keyed(t, "default", "", []string{"implementer:default"}),
 				keyed(t, "z", "", []string{"reviewer:z"}, "a", "default")))
-			if result.Refusal == nil || result.Refusal.Code != "PLAN_REFUSED" || len(result.Refusal.Reasons) != 1 ||
-				result.Refusal.Reasons[0].Task != "default" || !strings.Contains(result.Refusal.Reasons[0].Reason, "legion/LEGION-208") ||
-				!strings.Contains(result.Refusal.Reasons[0].Reason, "task a") {
-				t.Errorf("registration returned %+v, want a refusal naming default, the branch and its holder a", result.Refusal)
+			mustTake(t, "version 2 adds default beside a", result)
+			stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+			if stored.Version.Version != 2 {
+				t.Fatalf("stored version = %d, want 2", stored.Version.Version)
 			}
-			tasks := tasksOf(t, pool, engine, root.Key)
-			if _, added := tasks["default"]; added || tasks["a"].Branch != tc.branch {
-				t.Errorf("the refused version left tasks %+v, want a unchanged and default absent", tasks)
+			if owner, ok := stored.TaskOfBranch(root, root.Repo, "legion/LEGION-208.default"); !ok || owner != "default" {
+				t.Errorf("the plan predicts task %q (%v) on the suffixed branch, want default", owner, ok)
+			}
+			if tasks := tasksOf(t, pool, engine, root.Key); tasks["a"].Branch != tc.branch {
+				t.Errorf("task a's branch changed from %q to %q", tc.branch, tasks["a"].Branch)
 			}
 		})
 	}
 }
 
-func TestPlanRefusesDefaultWhenReadmittedTaskWillKeepTheIssuesBranch(t *testing.T) {
+// The old refusal rejects the readmitted rows. Giving default the bare ref before the earlier
+// task starts also breaks the case where default starts first; the non-readmitted row is a control.
+func TestPlanAddsDefaultBesideAReadmittedTaskOnTheBareBranch(t *testing.T) {
 	t.Parallel()
 	const bare = "legion/LEGION-208"
 	for _, tc := range []struct {
@@ -187,7 +192,7 @@ func TestPlanRefusesDefaultWhenReadmittedTaskWillKeepTheIssuesBranch(t *testing.
 	}{
 		{name: "legacy first", readmitted: true},
 		{name: "default first", readmitted: true, defaultFirst: true},
-		{name: "unwritten legacy branch", readmitted: true, unwritten: true},
+		{name: "unwritten legacy branch, default first", readmitted: true, unwritten: true, defaultFirst: true},
 		{name: "not readmitted", defaultFirst: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -220,22 +225,32 @@ func TestPlanRefusesDefaultWhenReadmittedTaskWillKeepTheIssuesBranch(t *testing.
 				tasks[0], tasks[1] = tasks[1], tasks[0]
 			}
 			result := applyFactsRaw(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, tasks...))
+			mustTake(t, "version 2 with a and default", result)
 			stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
-			if !tc.readmitted {
-				mustTake(t, "version 2 outside re-admission", result)
-				if _, added := stored.TaskOf("default"); !added || stored.Version.Version != 2 {
-					t.Errorf("the accepted version left plan %+v, want default in version 2", stored)
+			if stored == nil || stored.Version.Version != 2 {
+				t.Fatalf("registered plan = %+v, want version 2", stored)
+			}
+			wantDefault, wantA := bare, bare+".a"
+			if tc.readmitted {
+				wantDefault, wantA = bare+".default", bare
+			}
+			if owner, ok := stored.TaskOfBranch(root, root.Repo, wantDefault); !ok || owner != "default" {
+				t.Errorf("the plan predicts task %q (%v) on %s, want default", owner, ok, wantDefault)
+			}
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				records := record.NewStore()
+				for _, task := range tasks[:2] {
+					want := wantA
+					if task.ID == "default" {
+						want = wantDefault
+					}
+					branch, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, task.ID))
+					if err != nil || branch != want {
+						t.Fatalf("assign %s: got %q, %v; want %q", task.ID, branch, err, want)
+					}
 				}
-				return
-			}
-			if refusal := result.Refusal; refusal == nil || refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 ||
-				refusal.Reasons[0].Task != "default" || !strings.Contains(refusal.Reasons[0].Reason, bare) ||
-				!strings.Contains(refusal.Reasons[0].Reason, "task a") {
-				t.Fatalf("registration returned %+v, want a refusal naming default, %s and its holder a", result.Refusal, bare)
-			}
-			if stored == nil || stored.Version.Version != 1 || len(stored.Tasks) != 1 || stored.Tasks[0].Task != "a" || stored.Tasks[0].Branch != "" {
-				t.Errorf("the refused version left plan %+v, want only the unassigned task a in version 1", stored)
-			}
+				return nil
+			})
 		})
 	}
 }

@@ -275,7 +275,7 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 		ownBranch = `case when exists (select from plan_tasks t where t.issue = i.key and t.generation = i.generation)
 			then (select case when count(*) = 1 then max(case
 				when t.branch <> '' then t.branch
-				when t.state <> 'waiting' and (t.state <> 'stopped' or t.running_kind <> '') then 'legion/' || i.key
+				when ` + legacyTaskOwnsBare("t", "'legion/' || i.key") + ` then 'legion/' || i.key
 				end) end from plan_tasks t where t.issue = i.key and t.generation = i.generation
 				and not exists (select from plan_tasks next where next.issue = t.issue and next.generation = t.generation
 					and t.task = any(next.needs)))

@@ -170,7 +170,7 @@ type RefStart struct {
 
 // StartAt advances a retired ref only if the new start or a recorded merged head holds the tip,
 // or CanDiscard proves that the extra commits can be replaced.
-// A ref that appeared or changed since registration is left as found. A ref already at the start needs no move.
+// BeforeKnown leaves a ref that appeared or changed since registration as found. A ref already at the start needs no move.
 func StartAt(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.Repository, branch string, start RefStart, rules *leakguard.RuleSet) (_ Result, err error) {
 	defer func() { err = withRefusal(err) }()
 	if _, err := refOf(ctx, repo, branch, rules); err != nil {

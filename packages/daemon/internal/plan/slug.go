@@ -8,9 +8,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// TaskBranch names an unassigned task's branch, independently of its start order.
+// TaskBranch names an unassigned task's branch when no task holds the issue's branch.
 func TaskBranch(issue, id string) string {
-	if id == DefaultTask {
+	return TaskBranchInPlan(issue, id, false)
+}
+
+// TaskBranchInPlan names an unassigned task's branch without taking an incumbent's bare ref.
+func TaskBranchInPlan(issue, id string, bareTaken bool) string {
+	if id == DefaultTask && !bareTaken {
 		return claim.IssueBranch(issue)
 	}
 	return claim.TaskBranch(issue, TaskSlug(id))

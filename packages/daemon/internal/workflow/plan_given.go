@@ -105,6 +105,7 @@ type givenVersion struct {
 	unread     bool
 	version    record.PlanVersion
 	tasks      []record.PlanTask
+	readded    map[string]map[string]intake.PlanRefRead
 	steps      []record.PlanStep
 }
 
@@ -266,7 +267,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	} else if len(refused) != 0 {
 		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
-	if refused, err := e.readdedTaskRefusals(ctx, tx, fact, given); err != nil {
+	if refused, err := e.checkReaddedTasks(ctx, tx, fact, &given); err != nil {
 		return givenVersion{}, nil, err
 	} else if len(refused) != 0 {
 		return givenVersion{}, intake.PlanRefused(refused), nil
@@ -634,33 +635,22 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	if err := e.store.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 		return writtenVersion{}, err
 	}
-	if given.stored != nil && len(fact.Readded) != 0 {
-		for _, task := range tasks {
-			if !slices.Contains(version.Added, task.Task) {
-				continue
-			}
-			branches, err := record.ReaddTaskRefs(ctx, tx, fact.Issue, fact.Generation, task.Task, task.Needs)
-			if err != nil {
-				return writtenVersion{}, err
-			}
-			refs := make(map[string]record.ReaddedRef, len(branches))
-			for _, branch := range branches {
-				read, ok := fact.Readded[branch]
-				if !ok {
-					continue
-				}
-				refs[branch] = read.ReaddedRef
-				if len(read.RetiredPulls) != 0 {
-					if err := record.RetireTaskRefPullRequests(ctx, tx, fact.Issue, read.Repository, read.RetiredPulls); err != nil {
-						return writtenVersion{}, err
-					}
-				}
-			}
-			if len(refs) != 0 {
-				if err := record.KeepReaddedRefs(ctx, tx, fact.Issue, fact.Generation, task.Task, refs); err != nil {
+	for _, task := range tasks {
+		readRefs := given.readded[task.Task]
+		if len(readRefs) == 0 {
+			continue
+		}
+		refs := make(map[string]record.ReaddedRef, len(readRefs))
+		for branch, read := range readRefs {
+			refs[branch] = read.ReaddedRef
+			if len(read.RetiredPulls) != 0 {
+				if err := record.RetireTaskRefPullRequests(ctx, tx, fact.Issue, read.Repository, read.RetiredPulls); err != nil {
 					return writtenVersion{}, err
 				}
 			}
+		}
+		if err := record.KeepReaddedRefs(ctx, tx, fact.Issue, fact.Generation, task.Task, refs); err != nil {
+			return writtenVersion{}, err
 		}
 	}
 	if err := e.store.PutPlanRoles(ctx, tx, fact.Issue, fact.Generation, fact.Plan.Version, roleRows(fact)); err != nil {

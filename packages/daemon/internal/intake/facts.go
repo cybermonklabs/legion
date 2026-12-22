@@ -2425,7 +2425,6 @@ type PlanGiven struct {
 
 type PlanRefRead struct {
 	record.ReaddedRef
-	Unread       bool
 	Unkept       []string
 	OpenPulls    []int
 	RetiredPulls []int

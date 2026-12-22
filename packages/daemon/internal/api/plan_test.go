@@ -34,18 +34,20 @@ import (
 
 // A re-add can have no recorded work and still leave an independent commit on GitHub.
 // A squash into the default branch or a recorded next-change head keeps that work.
-// A merge into a different base does not, and a failed head read is not absence.
+// A merge into a different base does not. A failed read must not refuse the version,
+// or report the ref as absent: the absent-ref case is the control.
 func TestRegisterPlanChecksTheHeadOfAReaddedTask(t *testing.T) {
 	t.Parallel()
 	const branch = "legion/LEGION-209.a"
 	base, extra, integrate := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	for _, tc := range []struct {
-		name       string
-		tip        string
-		status     int
-		reason     string
-		mergedBase string
-		nextHead   string
+		name        string
+		tip         string
+		status      int
+		failCompare bool
+		reason      string
+		mergedBase  string
+		nextHead    string
 	}{
 		{name: "already kept", tip: base},
 		{name: "no earlier ref", status: http.StatusNotFound},
@@ -53,7 +55,8 @@ func TestRegisterPlanChecksTheHeadOfAReaddedTask(t *testing.T) {
 		{name: "earlier pull request squash-merged into main", tip: extra, mergedBase: "main"},
 		{name: "earlier pull request merged into another base", tip: extra, mergedBase: "release", reason: extra},
 		{name: "recorded next-change merge holds the tip", tip: extra, nextHead: integrate},
-		{name: "GitHub is unavailable", status: http.StatusServiceUnavailable, reason: "retry register_plan"},
+		{name: "GitHub is unavailable", status: http.StatusServiceUnavailable},
+		{name: "GitHub cannot compare a read head", tip: extra, failCompare: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -81,6 +84,10 @@ func TestRegisterPlanChecksTheHeadOfAReaddedTask(t *testing.T) {
 				case strings.HasSuffix(r.URL.Path, "/git/ref/heads/main"):
 					_, _ = fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"sha":%q}}`, base)
 				case strings.HasSuffix(r.URL.Path, "/compare/"+base+"..."+extra):
+					if tc.failCompare {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
 					_, _ = fmt.Fprintf(w, `{"status":"ahead","ahead_by":1,"total_commits":1,"commits":[{"sha":%q,"parents":[{"sha":%q}]}]}`, extra, base)
 				case strings.HasSuffix(r.URL.Path, "/compare/"+extra+"..."+base):
 					_, _ = fmt.Fprint(w, `{"status":"diverged"}`)
@@ -112,11 +119,35 @@ func TestRegisterPlanChecksTheHeadOfAReaddedTask(t *testing.T) {
 				if answer.Code != http.StatusOK {
 					t.Fatalf("register without unkept work = %d %s, want 200", answer.Code, answer.Body)
 				}
+				var taken struct {
+					Plan struct {
+						Version int
+						Tasks   []struct {
+							ID             string
+							UnverifiedRefs []string
+						}
+					}
+				}
+				decodeInto(t, answer, &taken)
+				if taken.Plan.Version != 3 || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" {
+					t.Fatalf("register answered %+v, want version 3 with task a", taken.Plan)
+				}
+				var wantUnverified []string
+				if tc.status == http.StatusServiceUnavailable || tc.failCompare {
+					wantUnverified = []string{branch}
+				}
+				if got := taken.Plan.Tasks[0].UnverifiedRefs; !slices.Equal(got, wantUnverified) {
+					t.Errorf("task a's unverified refs = %v, want %v", got, wantUnverified)
+				}
+				wantHead := tc.tip
+				if len(wantUnverified) != 0 {
+					wantHead = ""
+				}
 				var checked string
 				err := h.store.Pool().QueryRow(t.Context(), `select readded_refs->($1::text)->>'head' from plan_tasks
 					where issue = 'LEGION-209' and generation = 1 and task = 'a'`, branch).Scan(&checked)
-				if err != nil || checked != tc.tip {
-					t.Fatalf("accepted task kept head %q (%v), want %q", checked, err, tc.tip)
+				if err != nil || checked != wantHead {
+					t.Fatalf("accepted task kept head %q (%v), want %q", checked, err, wantHead)
 				}
 				return
 			}

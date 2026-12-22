@@ -47,6 +47,14 @@ func (s *server) readReaddedRefs(ctx context.Context, key string, generation uin
 		if err != nil || len(removed) == 0 {
 			return read, err
 		}
+		ids := make([]string, len(given.Tasks))
+		for i, task := range given.Tasks {
+			ids[i] = task.ID
+		}
+		choices, err := record.ProposedTaskBranches(ctx, tx, key, generation, stored, ids)
+		if err != nil {
+			return read, err
+		}
 		issue, err := s.records.Issue(ctx, tx, key)
 		if err != nil || issue == nil {
 			return read, err
@@ -57,21 +65,16 @@ func (s *server) readReaddedRefs(ctx context.Context, key string, generation uin
 			if !found || earlier.Started || len(earlier.RunSteps) != 0 || len(earlier.PullRequests) != 0 {
 				continue
 			}
-			refs, err := record.ReaddTaskRefs(ctx, tx, key, generation, task.ID, task.Needs)
-			if err != nil {
-				return readdPlanRead{}, err
-			}
+			refs := record.ReaddTaskRefs(choices[task.ID].Ref, len(task.Needs))
 			candidate := readdTaskRead{refs: refs, needs: make([]string, 0, len(task.Needs))}
 			for _, id := range task.Needs {
-				name := plan.TaskBranch(key, id)
+				name := choices[id].Ref
 				if need, found := stored.TaskOf(id); found {
 					switch {
 					case stored.TaskAttestations && need.JoinedHead != "":
 						name = need.JoinedHead
 					case stored.TaskAttestations && need.PassedHead != "":
 						name = need.PassedHead
-					case need.Branch != "" || need.Place.Started():
-						name = need.BranchOf(key)
 					}
 				}
 				candidate.needs = append(candidate.needs, name)
@@ -97,12 +100,6 @@ func (s *server) readReaddedRefs(ctx context.Context, key string, generation uin
 		}
 	}
 	for _, task := range read.tasks {
-		if github.API == "" {
-			for _, ref := range task.refs {
-				refs[ref] = intake.PlanRefRead{Unread: true}
-			}
-			continue
-		}
 		s.readReaddedTask(ctx, github, repo, read, task, refs)
 	}
 	return refs, nil
@@ -110,13 +107,18 @@ func (s *server) readReaddedRefs(ctx context.Context, key string, generation uin
 
 func (s *server) readReaddedTask(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, read readdPlanRead, task readdTaskRead, refs map[string]intake.PlanRefRead) {
 	for _, ref := range task.refs {
-		refs[ref] = intake.PlanRefRead{Unread: true}
+		refs[ref] = intake.PlanRefRead{ReaddedRef: record.ReaddedRef{Unread: true}}
+	}
+	if github.API == "" {
+		return
 	}
 	pulls, err := github.PullRequestsOn(ctx, repo.Owner(), task.refs[0])
 	if err != nil {
 		return
 	}
-	own := intake.PlanRefRead{Repository: repo.String(), Unread: true}
+	own := refs[task.refs[0]]
+	own.Repository = repo.String()
+	complete := true
 	for _, pull := range pulls {
 		switch pull.State {
 		case "open":
@@ -124,11 +126,11 @@ func (s *server) readReaddedTask(ctx context.Context, github githubrest.Client, 
 		case "closed":
 			own.RetiredPulls = append(own.RetiredPulls, pull.Number)
 		default:
-			return
+			complete = false
 		}
 	}
 	refs[task.refs[0]] = own
-	if len(own.OpenPulls) != 0 {
+	if !complete || len(own.OpenPulls) != 0 {
 		return
 	}
 	for _, ref := range task.refs {
