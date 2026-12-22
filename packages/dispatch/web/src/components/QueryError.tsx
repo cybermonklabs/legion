@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
 import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
+import { pressOfWrite, pressWriteOut, type WritePress } from "./focus-place";
 import { heldPress } from "./held-press";
 
 export interface QueryErrorProps {
@@ -18,7 +19,8 @@ export interface QueryErrorProps {
    *  again, which only reads). */
   retryLabel?: string;
   /** Holds Retry while the retried request is in flight (`heldPress`): it keeps the focus and its
-   *  Tab stop, and a press of it sends nothing then. */
+   *  Tab stop, and a press of it sends nothing then. The press of Retry stays the reader's while
+   *  this is true, however late the request lands (`pressWriteOut`). */
   retrying?: boolean;
 }
 
@@ -48,6 +50,12 @@ export function QueryError({
   retrying = false,
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(error);
+  /** The press that last pressed Retry, read right after its arm (`pressOfWrite`). */
+  const retryPress = useRef<WritePress>(null);
+  // Retry's own hold keeps its press live only up to the write deadline. While what Retry sent is
+  // out - a read as often as a write - it keeps that press the reader's however late it lands, as
+  // a write does, so the landing that takes this line away hands the focus on.
+  useEffect(() => (retrying ? pressWriteOut(retryPress.current) : undefined), [retrying]);
   return (
     <div
       className={`flex flex-wrap items-center gap-3 text-sm ${refilling ? textSecondaryOnSurface : dangerText}`}
@@ -58,7 +66,10 @@ export function QueryError({
       {onRetry === undefined ? null : (
         <button
           className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
-          {...heldPress(retrying, onRetry)}
+          {...heldPress(retrying, () => {
+            retryPress.current = pressOfWrite();
+            onRetry();
+          })}
           type="button"
         >
           {retryLabel}
