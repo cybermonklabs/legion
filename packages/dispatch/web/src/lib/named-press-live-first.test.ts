@@ -16,10 +16,12 @@ import * as rum from "./rum";
 // comment before the POST's response arrives. That press still has a result and a request, so
 // it still gives its mark.
 test.each([
-  ["issue", "", false],
-  ["artifact", "/artifacts/notes-md", true],
-  ["Spec", "/spec", true],
-] as const)("marks the saved comment on the %s surface", async (_, suffix, inMargin) => {
+  ["issue", "", "main"],
+  ["artifact", "/artifacts/notes-md", "desktop"],
+  ["Spec", "/spec", "desktop"],
+  ["phone Review", "/artifacts/notes-md", "review"],
+  ["phone Thread", "/artifacts/notes-md", "thread"],
+] as const)("marks the saved comment on the %s surface", async (_, suffix, place) => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
   const mark = spyOnTimingMarks();
   const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
@@ -32,9 +34,22 @@ test.each([
   document.body.append(main);
   const margin = document.createElement("aside");
   margin.dataset.marginSheet = "";
-  margin.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
+  margin.style.overflowY = "auto";
+  margin.style.position = "fixed";
+  const phone = place === "review" || place === "thread";
+  margin.getBoundingClientRect = () =>
+    phone ? new DOMRect(0, 200, 100, 100) : new DOMRect(0, 0, 100, 100);
   document.body.append(margin);
-  const surface = inMargin ? margin : main;
+  const dialog = document.createElement("section");
+  dialog.setAttribute("role", "dialog");
+  dialog.style.position = "fixed";
+  const thread = document.createElement("div");
+  thread.style.overflowY = "auto";
+  thread.getBoundingClientRect = () => new DOMRect(0, 50, 100, 100);
+  dialog.append(thread);
+  if (place === "thread") margin.append(dialog);
+  const surface = place === "thread" ? thread : place === "main" ? main : margin;
+  const shownTop = place === "thread" ? 75 : place === "review" ? 225 : 20;
   const send = document.createElement("button");
   surface.append(send);
   const issueKey = "EXAMPLE-1";
@@ -57,12 +72,13 @@ test.each([
   };
   const saved = (id: string) =>
     Response.json({ id }, { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId }, status: 201 });
-  const draw = (id: string) => {
+  const draw = (id: string, top = shownTop) => {
     const row = document.createElement("div");
     row.dataset.issueCommentResult = id;
     row.textContent = "Result";
-    row.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
+    row.getBoundingClientRect = () => new DOMRect(0, top, 20, 20);
     surface.append(row);
+    return row;
   };
   const frames = async () => {
     for (const _ of [0, 1, 2, 3]) await nextFrame();
@@ -77,6 +93,13 @@ test.each([
     draw("00000000-0000-4000-8000-0000000000c0");
     await frames();
     expect(mark).not.toHaveBeenCalled();
+    if (phone) {
+      // The right ID is still offscreen when clipped by its own scroller.
+      const clipped = draw(first, 175);
+      await frames();
+      expect(mark).not.toHaveBeenCalled();
+      clipped.remove();
+    }
     draw(first);
     await frames();
     expect(mark).toHaveBeenCalledTimes(1);
