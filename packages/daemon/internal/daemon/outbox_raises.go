@@ -741,32 +741,37 @@ func fallingBackAtStop(ctx context.Context) bool {
 	return at
 }
 
-// errLeftToEnvoy is the stop's answer for a raise Envoy holds a copy of, or whose publish it has not
-// answered: Envoy's receipt or dead letter ends it, or the core's bound after the next boot.
-var errLeftToEnvoy = errors.New("the stop leaves it to Envoy's receipt or dead letter: Envoy holds a copy of it, or has not answered its publish")
+// errLeftToEnvoy is the stop's answer for a raise Envoy holds a copy of: Envoy's receipt or dead
+// letter ends it, or the core's bound after the next boot.
+var errLeftToEnvoy = errors.New("the stop leaves it to Envoy's receipt or dead letter: Envoy holds a copy of it")
 
 // fallBackAtStop is runNotice at a signal's stop, for a raise the drain did not deliver whose words
 // only this process holds: its fallback, one message on its issue and one alert under its
-// once-per-notice key, is carried now with its words, rather than by the next boot with none. A
-// notice the core holds moves on as at Envoy's dead letter of a copy it kept (the core's expire
-// rule), whose fallback runNotice then carries, and the core holds it no more; one Envoy holds a
-// copy of (noticeAttempt.EnvoyKeeps) or whose publish it has not answered is left to Envoy
-// (errLeftToEnvoy), so the raise stands for the next boot. A raise the core never raised, one a
-// hold kept from its publish, carries its fallback through the core's own carriers. A raise that
-// ends so is finished by its settle, so the next boot finds nothing of it.
+// once-per-notice key, is written now with its words, rather than by the next boot with none.
+//
+// A notice the core holds whose last answered publish Envoy kept a copy of (stored for a session,
+// or kept for the role's next one: noticeAttempt.EnvoyKeeps) is left to Envoy (errLeftToEnvoy), so
+// the raise stands for the next boot. Any other notice the core holds has no copy at Envoy: no
+// answered publish of it was kept, and none is on its way, since every run of a raise runs on the
+// carrier's context, which still stands at this pass (drainRaises) and so let each run end with its
+// answer. That is the proof a withdrawal of an unsent notice asks for, so the core is told so
+// (WithdrawUnsentEvent) and holds it no more, and its fallback is written here. A notice the core
+// raised and no longer holds has left it already: runNotice carries what the core still owes of
+// it. A raise the core never raised, one a hold kept from its publish, has its fallback written
+// here too. A raise that ends so is finished by its settle, so the next boot finds nothing of it.
 func (r *outbox) fallBackAtStop(ctx context.Context, row record.OutboxRow, job noticeJob) error {
 	id := record.NoticeID(row.ID)
-	left := false
+	left, withdrawn := false, false
 	run, err := r.stepNotice(ctx, func(ctx context.Context, tx pgx.Tx, run *noticeRun, at core.Time) ([]notice.Event, error) {
-		x, held := heldNotice(run.State, id)
 		switch {
-		case !held:
+		case !coreHolds(run.State, id):
 			return nil, nil
-		case x.Awaiting || run.Attempts[id].EnvoyKeeps:
+		case run.Attempts[id].EnvoyKeeps:
 			left = true
 			return nil, nil
 		}
-		return []notice.Event{notice.ExpiredEvent(id, x.To, at)}, nil
+		withdrawn = true
+		return []notice.Event{notice.WithdrawUnsentEvent(id, at)}, nil
 	})
 	if err != nil {
 		return err
@@ -774,8 +779,11 @@ func (r *outbox) fallBackAtStop(ctx context.Context, row record.OutboxRow, job n
 	if left {
 		return wait.Errorf("%s: %s", job.what, errLeftToEnvoy)
 	}
-	if slices.Contains(run.Raised, id) {
+	if !withdrawn && slices.Contains(run.Raised, id) {
 		return r.runNotice(context.WithValue(ctx, fallbackAtStopKey{}, false), row, job)
+	}
+	if job.key == "" {
+		job.key = cmp.Or(run.Keys[id], record.OutboxKey(row.ID))
 	}
 	if err := r.noticeOnIssue(ctx, row, job); err != nil {
 		if refusal, permanent := dispatch.PermanentRefusal(err); !permanent {
@@ -794,7 +802,7 @@ func (r *outbox) fallBackAtStop(ctx context.Context, row record.OutboxRow, job n
 		}
 	}
 	r.log.Info("outbox raise the stop could not deliver written on its issue with one alert, with its words", "row", row.ID,
-		"kind", row.Kind, "issue", row.Issue)
+		"kind", row.Kind, "issue", row.Issue, "withdrawn", withdrawn)
 	return nil
 }
 
