@@ -1,6 +1,10 @@
 -- Block schema 21 advertises qualified plan-task needs. Version 22 may write them.
 -- Keep scope=document so an earlier process that ignores the new property still refuses a
 -- cross-issue structured write. The reference itself keeps the same block[] representation.
+-- On a store that carries the backlink-count triggers (20261221015408), the update of the
+-- plan_task/needs attribute node marks every kept backlink count stale (backlink_pending
+-- 'everything'), as every attribute node write does, so ask reads count live until the count
+-- workers fill the counts again. Its tuples and the supertag updates fire no backlink trigger.
 
 update graph_nodes
 set attributes = jsonb_set(attributes, '{issue_tree_creatable_since}', '22'::jsonb)
