@@ -15,7 +15,7 @@ import (
 
 // request is respond, and reads the response body whole, at most inputLimit bytes.
 func (c *apiClient) request(ctx context.Context, method, path string, body any) ([]byte, http.Header, error) {
-	resp, sent, err := c.respond(ctx, method, path, body)
+	resp, sent, err := c.respond(ctx, c.http, method, path, body)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -29,9 +29,10 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any) 
 
 // respond paces each request and retries after a spent rate budget resets. With a token command it
 // renews the token before sending if it is due for renewal or the request waited for a rate-limit
-// reset. On a first 401 it renews the token and sends the request once more. It gives GitHub's 2xx
-// response, whose body the caller reads and closes, with the path of the request it sent.
-func (c *apiClient) respond(ctx context.Context, method, path string, body any) (*http.Response, string, error) {
+// reset. On a first 401 it renews the token and sends the request once more. It sends with client
+// and gives GitHub's 2xx response, whose body the caller reads and closes, with the path of the
+// request it sent.
+func (c *apiClient) respond(ctx context.Context, client *http.Client, method, path string, body any) (*http.Response, string, error) {
 	canRenew := true
 	for {
 		held, err := c.budget.pace(ctx, path)
@@ -47,7 +48,7 @@ func (c *apiClient) respond(ctx context.Context, method, path string, body any) 
 		if err != nil {
 			return nil, "", err
 		}
-		resp, err := c.http.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			return nil, "", requestFailed(method, req.URL.Path, err)
 		}

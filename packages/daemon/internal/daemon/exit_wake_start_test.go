@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -79,7 +80,7 @@ func TestAStartForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 				}
 				return
 			}
-			machine.Wait()
+			testwait.Returns(t, "the architect's machine's decisions in flight to end", machine.Wait)
 			held := machine.Claim()
 			if tc.hold != nil && (!errors.Is(err, tc.hold) || !strings.HasSuffix(err.Error(), held.RuleHoldError().Error())) {
 				t.Fatalf("the start of an architect %s by %q: error %v; want it waiting on the hold: %v", tc.state, tc.source, err, held.RuleHoldError())

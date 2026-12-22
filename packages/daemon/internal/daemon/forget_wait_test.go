@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -283,7 +284,7 @@ func TestTheControllerKeeperAsksForANewSessionOnlyForASessionHeldElsewhere(t *te
 		clock = clock.Add(time.Hour)
 		err := k.keep()
 		m, _ := sup.Machine(token)
-		m.Wait()
+		testwait.Returns(t, "the controller's machine's decisions in flight to end", m.Wait)
 		return sup, rt, err
 	}
 

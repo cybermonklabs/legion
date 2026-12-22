@@ -73,12 +73,12 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	if err := machine.Handle(ctx, supervise.RequestRetry{Claim: token}); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if err := machine.Handle(ctx, supervise.RequestRegister{Claim: token, Generation: machine.Claim().Generation,
 		Session: retired.Session, SessionFile: retired.SessionFile, CapabilityHash: []byte("208"), PluginContract: 24}); err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 
 	live := slices.DeleteFunc(slices.Clone(claims), func(c supervise.Claim) bool { return c.Token == token })
 	s.refreshStalePlugins(ctx, live, "sweep")
@@ -152,7 +152,7 @@ func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {
 	if !ok {
 		t.Fatalf("the start did not load %s", token)
 	}
-	restored.Wait()
+	testwait.Returns(t, "the restored machine's decisions in flight to end", restored.Wait)
 	if got := restored.Claim(); got.State == supervise.StateRetired || got.Session != "ses-implementer" {
 		t.Errorf("the implementer after the start is %s on session %q, want it retried on its kept session", got.State, got.Session)
 	}
