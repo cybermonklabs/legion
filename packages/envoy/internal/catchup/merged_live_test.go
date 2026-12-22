@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -268,23 +269,72 @@ func TestAFloorUnderTheCurrentIdentityExcludesHandledCopies(t *testing.T) {
 	}
 }
 
-// The view takes each other context's floor from the session's context enumeration: a sibling
-// mailbox whose context the session holds no head key of has no floor, whatever a position key of
-// that context names, so its copies at and below that position's mailbox_seq are in N's view, while
-// X, which the enumeration holds, keeps its floor and its handled copy is excluded.
-func TestASiblingMailboxWhoseContextHasNoHeadKeyHasNoFloor(t *testing.T) {
+// The view takes each other context's floor from the copy's mailbox subject, whatever the session's
+// context enumeration holds: a sibling mailbox whose context has no head key keeps the floor its
+// position names under the current identity, so its copies at and below that mailbox_seq are
+// excluded and its copy above it is in N's view, and the read enumerates no head key of the session.
+func TestASiblingFloorComesFromTheCopysMailboxSubject(t *testing.T) {
 	v := newViewCase(t, replicaConfig{})
 	unheld := newContext()
-	handled := v.direct(v.x)
 	below := v.direct(unheld)
-	unhandled := v.direct(v.x)
 	at := v.direct(unheld)
-	v.r.writer.Position(rigSession, v.x, native.NativePosition{MailboxStreamID: v.identity, MailboxSeq: handled})
+	above := v.direct(unheld)
 	v.r.writer.Position(rigSession, unheld, native.NativePosition{MailboxStreamID: v.identity, MailboxSeq: at})
-	if got, want := v.catchUp(0).handled, []uint64{below, unhandled, at}; !slices.Equal(got, want) {
-		t.Errorf("N's merged view handled %v, want %v: the copies %d and %d of a context with no head key, whose position names mailbox_seq %d, and X's copy above its floor; not X's handled copy %d",
-			got, want, below, at, at, handled)
+	enumerated := sessionEnumerations(t, v.a, rigSession)
+	if got, want := v.catchUp(0).handled, []uint64{above}; !slices.Equal(got, want) {
+		t.Errorf("N's merged view handled %v, want %v: the copies %d and %d of a context with no head key are at or below the mailbox_seq %d its position names",
+			got, want, below, at, at)
 	}
+	if enumerated() {
+		t.Errorf("the merged read enumerated the head keys of session %s, want each floor taken from its copy's mailbox subject", rigSession)
+	}
+}
+
+// A floor whose position key the read does not find is 0: every data copy of a sibling with no
+// position key is in N's view, the copies the sibling's own read already handled among them, which
+// reach N's library again as duplicates. The sibling sees a project N does not, so its id, which
+// hashes its scope, is its own and its own read passes the check of its authority parts.
+func TestAFloorWhosePositionKeyIsNotFoundIsZero(t *testing.T) {
+	v := newViewCase(t, replicaConfig{})
+	projects := []string{catchuptest.CopyProject, otherProject}
+	sibling := catchuptest.ContextID(t, rigSession, projects...)
+	registration := v.registration(sibling)
+	registration.Projects = projects
+	v.r.writer.ContextRecord(registration)
+	handled := []uint64{v.direct(sibling), v.direct(sibling)}
+	if got := v.r.client(1, sibling).catchUpMerged(v.identity, 0).handled; !slices.Equal(got, handled) {
+		t.Fatalf("the sibling's own read handled %v, want its copies %v", got, handled)
+	}
+	want := append(slices.Clone(handled), v.direct(sibling))
+	if got := v.catchUp(0).handled; !slices.Equal(got, want) {
+		t.Errorf("N's merged view handled %v, want every copy %v of a sibling with no position key, the copies %v its own read handled included", got, want, handled)
+	}
+}
+
+// sessionEnumerations watches both of a's connections, from the call on, for a request that
+// enumerates session sid's head keys by their filter: a STREAM.INFO listing it or a message get
+// reading by it. It reports whether one was sent. The proxies record subjects alone and the filter
+// is in the request's body, so a Withhold reads it, and lets each request it matches cross at once.
+func sessionEnumerations(t *testing.T, a *replica, sid string) func() bool {
+	t.Helper()
+	filter := `"$KV.` + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + "." + sid + `.*"`
+	var seen atomic.Bool
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	for _, proxy := range []*testnats.Proxy{a.proxy, a.pinned} {
+		for _, api := range []string{"$JS.API.STREAM.INFO.", "$JS.API.STREAM.MSG.GET."} {
+			held := proxy.Withhold(api+catchuptest.ContextRecordsStream, filter)
+			go func() {
+				select {
+				case <-held.Held():
+					seen.Store(true)
+				case <-done:
+				}
+				held.Release()
+			}()
+		}
+	}
+	return seen.Load
 }
 
 // N's scope decides every copy of another mailbox: a direct copy of the session, a copy of an
