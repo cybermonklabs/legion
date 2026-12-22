@@ -270,12 +270,17 @@ webhook or a separate read:
   branch that the daemon records as the head of another Legion issue's pull request in the same
   project and repository, or whose name is another issue's Legion branch (`legion/<KEY>`, a
   task's branch of it, or the join branch of either), whether or not that issue has a pull
-  request yet, and whether or not this daemon's project holds that issue. A change merged into
-  another issue's join branch, directly or through another base, does not reach its task's branch
-  on its own: nothing Legion records merges the join into that branch again unless the task's join
-  row runs again (a retry, a repair or a later join). Legion opens no production check, records no
-  wait and closes no other task's pull request for this path, including when such a run carries
-  the change on. The notice names the pull request that merged into the join branch. A merge into
+  request yet, and whether or not this daemon's project holds that issue. A merge into any join
+  branch closes nothing and moves no phase in the same way, the issue's own join branch
+  (`legion/<KEY>.join`, or a task's branch of it with `.join`) among them, since its change is not
+  on the issue's base. A change merged into a join branch, directly or through another base, does
+  not reach its task's branch on its own: nothing Legion records merges the join into that branch
+  again unless the task's join row runs again (a retry, a repair or a later join). Legion opens no
+  production check, records no wait and closes no other task's pull request for this path,
+  including when such a run carries the change on. A merge into the join branch made of the pull
+  request's own head is different: the head still holds the change, so a production check waits
+  for a later merge of that head. The notice names the pull request that merged into the join
+  branch. A merge into
   any other branch moves an issue waiting on it in `merging` to `verifying` once no other pull
   request of the issue holds its close, where its close waits for its checks and for the issues
   beneath it ([the close](/legion/legion/concepts/#the-close)), and tells the architect
@@ -287,11 +292,12 @@ webhook or a separate read:
   the task's branch on GitHub again, judges the wait of the merge again, and tells
   `pr-closed-unmerged` only where that read finds none open that holds the close and no merge
   moves the issue on.
-  The merge of the pull request of the task that merges, into a branch that is not another
-  issue's, closes each other task's open pull request, with the comment `Merged in #<n>.`. Its
-  merge into another issue's branch closes them, with the same comment, once a later merge carries
-  it to a branch that is not another issue's (the base's merge into the default branch), whether
-  the issue is done by then or not; a path through another issue's join branch closes none. A
+  The merge of the pull request of the task that merges, into a branch that is neither another
+  issue's branch nor a join branch, closes each other task's open pull request, with the comment
+  `Merged in #<n>.`. Its merge into another issue's branch closes them, with the same comment,
+  once a later merge carries it to a branch that is neither another issue's branch nor a join
+  branch (the base's merge into the default branch), whether the issue is done by then or not; a
+  path through any join branch closes none. A
   close of such a pull request after that merge, or after the merge that carried it on, tells the
   architect nothing and reads no branch, since the work it holds merged.
   The comment is written once: after a lost answer, the retry looks for the comment's hidden key before it writes again.
@@ -981,13 +987,11 @@ What each part is for:
   Before you turn one on, write its [pre-registration](#pre-registering-an-experiment).
 - **An arm's `plan`** says how the issues drawn into it are done, `owner` or `default`.
   An issue of `owner` takes the plan its owner gives with `register_plan`.
-  An issue of `default` runs the project's `default_steps`.
-  Legion takes from its owner only a version that changes nothing but the text of its running
-  task `default`.
-  Once the daemon records such an issue, every other `register_plan` and every `stop_task` of its
-  owner are answered `409 PLAN_NOT_TAKEN`.
-  A plan its owner gave before is passed over at its first step and told in a `plan-not-taken`
-  notice.
+  An issue of `default` normally runs the project's `default_steps`.
+  Its owner can edit only the text of a running task; other `register_plan` calls and `stop_task`
+  are answered `409 PLAN_NOT_TAKEN`.
+  The first step passes over an earlier plan without implementation work. If that would drop
+  unmerged work, it keeps the plan instead. In either case the `plan-not-taken` notice explains the choice.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life,
   whatever the file says later.
   An experiment that names `plan` in one arm names it in every arm and is `unit: issue`, and at
@@ -1418,6 +1422,14 @@ What each part is for:
   `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
   puts back the Dispatch status of every issue it works whose status is not the status of the
   phase that issue stands in, so raising it to quiet the controller slows that repair with it.
+- **`fact_scope`** (`tree`) is how the daemon serializes its writes within the project. Under
+  `tree`, a write the daemon scopes to its issue trees holds the project barrier shared and its
+  trees' keys, so it runs beside the writes of other trees; a write that spans trees holds the
+  barrier exclusive. Under `serial`, every write holds the barrier exclusive and the daemon applies
+  one write of the project at a time. Until the daemon scopes its writes to their trees, every
+  write holds the barrier exclusive under either value, so `tree` behaves as `serial`. Once it
+  does, `serial` is the way back from `tree` without a rollback of the image: set it and restart
+  the daemon.
 - **`worker_wakes_per_minute`** (8) and **`worker_wake_burst`** (1) pace the wakes the daemon
   causes: the role processes it starts, and the tasks and notices it queues to wake a session that
   already runs. Each wake has its session read its whole context again, which the provider charges
@@ -2140,7 +2152,12 @@ Closing the terminal leaves the project without one, and the daemon logs
    <token>` starts it again, because the retry reaches a retired claim as well as a failed one:
    an architect is relaunched on its kept session, as above, and a phase worker whose
    issue stands in its phase has that phase started again (`--failed` passes over a retired
-   claim). Otherwise it comes back on a workflow start, for example a start of the phase it owns
+   claim).
+   A retry of a workflow claim uses the issue's current tree, not the tree of its previous launch.
+   A claim stays in its assigned tree if the operator still holds the lifetime it was assigned to.
+   If another role still runs in the previous Sandbox, Legion waits without spending a launch attempt.
+   It checks again at `probe_interval_seconds`, which defaults to 30 seconds.
+   A workflow start can also bring a claim back, for example a start of the phase it owns
    or, for an architect, a start of its issue's run (its tree's admission for a root's, its child's
    first phase start for a child's own), as that page's `needsWorkflowStart` shows. Never resume
    or retry by hand a claim of a lingering tree or of an issue parked out of the workflow:
@@ -2548,7 +2565,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   issue holding an admission slot carries no `why` unless it also stands in `admission.waiting`
   or `admission.blocked`, a stranded claim names it, or its next change's start waits for the
   head of the merge that change starts from, the newest merge of the run in the issue's own repository: an answered root reads `waiting`, a next change whose record
-  names no merged head reads `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from) or its start at the branch has run, and an issue at work whose
+  names no merged head reads `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from), and an issue at work whose
   worker runs, one `held` and a root whose ask a person has not answered yet, which `waitingOn`
   answers for, read nothing. Neither does an issue the record does not hold in the workflow. A caller from a pod whose claims record a contract below 85 is
   served every issue without `why`, and the `waitingLine` of each member of the line with its

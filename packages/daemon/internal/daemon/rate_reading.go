@@ -105,11 +105,12 @@ var clientBase http.RoundTripper = http.DefaultTransport
 // (githubrest.HTTPClient), and it tells the counter each installation token it is given. So every
 // call the daemon makes with an installation token, the manager's own and every workflow read's,
 // counts on that installation. The counter's transport sends over clientBase with a record of
-// each TLS handshake timeout it meets (tlsTimeouts). The caller owns the transport from
-// then on, and gives it back with githubrest.SetTransport(nil) when the manager's workflow ends.
+// each TLS handshake timeout it meets (tlsTimeouts), and counts no call to GET /rate_limit under
+// the API root (githubrest.APIRoot), which costs nothing. The caller owns the transport from then
+// on, and gives it back with githubrest.SetTransport(nil) when the manager's workflow ends.
 func countingTokens(apps config.GitHubApps, githubAPI string, log *slog.Logger) (*appauth.Manager, *githubrate.Counter) {
 	counter := githubrate.NewCounter()
-	githubrest.SetTransport(counter.Transport(tlstimeout.Transport(clientBase, tlsTimeouts)))
+	githubrest.SetTransport(counter.Transport(githubrest.APIRoot(githubAPI), tlstimeout.Transport(clientBase, tlsTimeouts)))
 	tokens := appauth.New(apps, appauth.Options{BaseURL: githubAPI, Log: log, HTTPClient: githubrest.HTTPClient(), Counter: counter})
 	return tokens, counter
 }
