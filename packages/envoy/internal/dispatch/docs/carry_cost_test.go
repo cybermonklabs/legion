@@ -55,8 +55,8 @@ func (c *carryCostStatements) TraceBatchStart(ctx context.Context, conn *pgx.Con
 func (*carryCostStatements) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 func (*carryCostStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
 
+//nolint:paralleltest // countRenders records every document render the process makes, in the package variable documentRenders.
 func TestTypedUpdatesBesideAStructuralEditCostWhatTheyCostAtMain(t *testing.T) {
-	// Not parallel: countRenders installs documentRenders
 	const table = "| Header A | Header B |\n| --- | --- |\n| Promoted A | Promoted B |\n| Body A | Body B |\n"
 	const promotedTable = "| Promoted A | Promoted B |\n| --- | --- |\n| Body A | Body B |\n"
 	const withoutBodyRow = "| Header A | Header B |\n| --- | --- |\n| Promoted A | Promoted B |\n"

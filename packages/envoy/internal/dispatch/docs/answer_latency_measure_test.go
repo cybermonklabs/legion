@@ -106,10 +106,8 @@ type answerArrival struct {
 	frame roomFrame
 }
 
+//nolint:paralleltest // it times the server's answers in wall-clock time, which the work of the tests beside it in the same process would lengthen, and it holds a 1 MiB document's room with one to three writers typing into it.
 func TestMeasureTheTimeFromAPagesSyncStep1ToItsAnswer(t *testing.T) {
-	// Not parallel: it times the server's answers in wall-clock time, which the work of the tests
-	// beside it in the same process would lengthen, and it holds a 1 MiB document's room with one
-	// to three writers typing into it.
 	if os.Getenv(answerLatencyEnv) != "1" {
 		t.Skipf("a measurement: set %s=1 to run it", answerLatencyEnv)
 	}

@@ -79,6 +79,7 @@ func TestLockContextTakesAFreeLockAndWaitsForAHeldOneOnlyWhileItsContextLives(t 
 // synctest bubble, so a TryLock that waited for a held lock would fail the case as a deadlock
 // rather than hang it.
 func TestTryLockTakesAFreeLockAndRefusesAHeldOneAtOnce(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		hold func(*testing.T, *ctxlock.Mutex) // locks m for another holder before TryLock is called; nil leaves m free

@@ -342,9 +342,9 @@ func TestAPIMoveOfAnItemsOnlyParagraphOutOfEveryListKeepsTheFinalTreeDiff(t *tes
 // wrote itself. Where the item's only paragraph lands in no list, the final-tree diff writes the
 // batch's tree alone and deletes nothing it wrote. Either way every element the document held
 // keeps its block id and its text.
+//
+//nolint:paralleltest // it sets pmdoc's block ID generator, which every parse in the process draws from (pmdoc.SetBlockIDGenerator).
 func TestAPIMoveOfAListItemTheBatchInsertedIsDecidedByWhereItLands(t *testing.T) {
-	// Not parallel: it sets pmdoc's block ID generator, which every parse in the process draws from
-	// (pmdoc.SetBlockIDGenerator).
 	minted := 0
 	pmdoc.SetBlockIDGenerator(func() string { minted++; return fmt.Sprintf("minted-%d", minted) })
 	testcleanup.Add(t, func() { pmdoc.SetBlockIDGenerator(nil) })
@@ -662,8 +662,8 @@ func carryMoveYjsTypes(fragment *crdt.YXmlFragment) map[string]carryMoveYjsType 
 	return found
 }
 
+//nolint:paralleltest // the node and mark rows replace pmdoc's process-wide schema manifest (pmdoc.UseStagedBlockForTest, pmdoc.UseManifestForTest).
 func TestAPIMoveKeepsTheOnlyStagedElement(t *testing.T) {
-	// Not parallel: the node and mark rows replace pmdoc's process-wide schema manifest.
 	for _, kind := range []string{"node", "mark"} {
 		for _, conditional := range []bool{false, true} {
 			mode := "unconditional"
