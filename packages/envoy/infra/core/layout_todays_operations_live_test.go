@@ -52,12 +52,18 @@ var todayStaticKinds = map[string]string{
 // create the stream it made, a leader step-down as requireStepDownAnswer says, a pull delivers a
 // message of its consumer, and an acknowledgement is confirmed and takes its message from the
 // consumer's pending count. Between two test users of CLIENTS a nested request, answered after a
-// stream info of the responder's own, carries that info, and an SDK service answers. At the
-// containment cut each push consumer a client makes today, on a connection whose inbox prefix is
-// its per-account prefix, delivers into CLIENTS: envoy-dispatch's three durables on the
-// notification stream and its key watches of the redelivery, CI state and merge-state buckets,
-// under each Dispatch client, and a listener's durable on the notification stream and a key watch
-// in each other store account it makes consumers in, by each member of the listener family and by
+// stream info of the responder's own, carries that info, and an SDK service answers. At the first
+// hold, where JETSTREAM exports each inbox root whole to CLIENTS, each push consumer a client makes
+// today delivers into CLIENTS in today's form, under the root its connection takes: the store side
+// makes it, the client subscribes its deliver subject, and the stored message reaches the client.
+// These are envoy-dispatch's three durables and key watches under each Dispatch client, a
+// listener's durable and key watches under each static member of the listener family, and Edge's
+// under its own root; each durable's acknowledgement is confirmed. At the containment cut each push
+// consumer a client makes today, on a connection whose inbox prefix is its per-account prefix,
+// delivers into CLIENTS: envoy-dispatch's three durables on the notification stream and its key
+// watches of the redelivery, CI state and merge-state buckets, under each Dispatch client, and a
+// listener's durable on the notification stream and a key watch in each other store account it
+// makes consumers in, by each member of the listener family and by
 // Edge; each durable's acknowledgement is confirmed. The same push consumer on a connection of the
 // bare inbox root delivers nothing, nor does a listener's in LEGACY and ROLECLAIMS on a connection
 // under nats.go's root's per-account prefix, which neither exports: the server finds no subscriber
@@ -255,21 +261,21 @@ func startTodayRig(t *testing.T, step natslayout.Step, clients []todayClient) *t
 		family:    map[string]*rigStatic{},
 	}
 	users := []*rigStatic{watcher, d.responder, d.requester}
+	for _, account := range todayListenerAccounts {
+		needed[account.stream] = true
+	}
+	for kind := range kinds {
+		for _, p := range todayPushConsumers(kind) {
+			needed[p.stream] = true
+		}
+	}
 	if step == natslayout.StepContainment {
 		for _, m := range todayFamily {
 			d.family[m.name] = todaySwitched(t, m.name, m.kind, m.webhook)
 			users = append(users, d.family[m.name])
 		}
-		for _, account := range todayListenerAccounts {
-			needed[account.stream] = true
-		}
 		for _, account := range listenerExports {
 			needed[account.stream] = true
-		}
-		for kind := range kinds {
-			for _, p := range todayPushConsumers(kind) {
-				needed[p.stream] = true
-			}
 		}
 	}
 	streams := slices.Sorted(maps.Keys(needed))
@@ -406,10 +412,11 @@ func (d *todayRig) drive(t *testing.T, step string, c todayClient) {
 			require.NoError(t, err, "the store side's delete of %s.%s", call.stream, call.consumer)
 		}
 	}
+	machine, root := d.identity(t, c)
 	if step != string(natslayout.StepContainment) {
+		d.pushesToday(t, conn, grant, c, machine)
 		return
 	}
-	machine, root := d.identity(t, c)
 	if c.kind == natsgrant.KindEdgeListener {
 		under := func(t *testing.T, inbox string) *rigClient { return d.connectUnder(t, c, inbox) }
 		d.switchedAccounts(t, conn, under, machine, func(account string) string { return todayPrefix(root, account) })
@@ -420,6 +427,33 @@ func (d *todayRig) drive(t *testing.T, step string, c todayClient) {
 		}
 		t.Run("push/"+p.label, func(t *testing.T) { d.pushSwitched(t, d.connectUnder(t, c, todayPrefix(root, p.account)), p) })
 		t.Run("unswitched/"+p.label, func(t *testing.T) { d.pushUnswitched(t, conn, p) })
+	}
+}
+
+// pushesToday: at the first hold, where JETSTREAM exports each inbox root whole to CLIENTS, each
+// push consumer c makes today, as its grant admits the create, delivers to conn, c's connection of
+// its own root, as pushSwitched requires. The store side makes each, so the row shows the delivery
+// alone. They are todayPushConsumers' of c's kind and, where c is a static member of todayFamily or
+// Edge, the listener's of machine on each stream of todayListenerAccounts, labelled by the stream.
+func (d *todayRig) pushesToday(t *testing.T, conn *rigClient, grant *clientsGrant, c todayClient, machine string) {
+	pushes := todayPushConsumers(c.kind)
+	listens := c.kind == natsgrant.KindEdgeListener
+	for _, m := range todayFamily {
+		listens = listens || c.static && m.name == c.name
+	}
+	if listens {
+		for _, a := range todayListenerAccounts {
+			p := todayListenerPush(machine, a.account, a.stream)
+			p.label = a.stream
+			pushes = append(pushes, p)
+		}
+	}
+	for _, p := range pushes {
+		if grant != nil && !grant.admits(p.createSubject()) {
+			continue
+		}
+		p.fixture = true
+		t.Run("push/"+p.label, func(t *testing.T) { d.pushSwitched(t, conn, p) })
 	}
 }
 
@@ -684,7 +718,8 @@ func (d *todayRig) pushInfo(t *testing.T, p todayPush) jetstream.ConsumerInfo {
 	return info
 }
 
-// pushSwitched: with p delivering to an inbox of c, whose prefix is a per-account prefix, the
+// pushSwitched: with p delivering to an inbox of c under a prefix p's store account exports to
+// CLIENTS, a per-account prefix at the containment cut or a whole root at the first hold, the
 // server finds c's subscription there (push_bound) and c receives the stored message in CLIENTS;
 // where p takes acknowledgements, c's is confirmed and moves the consumer's acknowledgement floor,
 // and else the consumer counts the one delivery.
