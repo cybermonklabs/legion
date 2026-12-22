@@ -1172,13 +1172,15 @@ func (e *Engine) raiseMergedPullRequest(ctx context.Context, tx pgx.Tx, s TaskSc
 	return e.raisePullRequest(ctx, tx, s, "merged", pr, false, move, byMerge, pr.MergedAt)
 }
 
-// observeMerge takes GitHub's final head, merge commit and base. Evidence of conflicting
-// or unlanded work on that pull request no longer describes it after the merge.
+// observeMerge takes GitHub's final head, merge commit and base. Pushes are superseded
+// only if GitHub names the merged head. A headless observation cannot settle pending code.
 func (e *Engine) observeMerge(ctx context.Context, tx pgx.Tx, defaultBranch string, pr *record.PullRequest, fact intake.PullRequestMerged) error {
-	if fact.HeadSHA != "" && fact.HeadSHA != pr.HeadSHA {
-		*pr = classify.AdvancePullRequestHead(*pr, classify.Arrival{}, fact.HeadSHA)
+	if fact.HeadSHA != "" {
+		if fact.HeadSHA != pr.HeadSHA {
+			*pr = classify.AdvancePullRequestHead(*pr, classify.Arrival{}, fact.HeadSHA)
+		}
+		pr.Pushes = nil
 	}
-	pr.Pushes = nil
 	pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
 	if fact.Base != "" {
 		pr.Base = fact.Base
