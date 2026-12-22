@@ -55,6 +55,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -96,13 +97,25 @@ const (
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive(t *testing.T) {
 	p := &refusalProof{}
-	r := startRig(t, rigOptions{script: "scripts/e2e/message-refused-rig.sh", model: rigModelStandin, dispatch: true, supervising: p.supervising})
+	// This proof needs the listener that accepts a daemon's project-scoped keep request.
+	front, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = front.Close() })
+	r := startRig(t, rigOptions{script: "scripts/e2e/message-refused-rig.sh", model: rigModelStandin, dispatch: true,
+		headListener: true, frontListener: front, listenerEnv: sharedScratchBroker().listenerEnv("http://" + front.Addr().String()),
+		supervising: p.supervising})
 	p.rig = r
 	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Notice refusal proof"}, nil)
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, nil)
 	p.key = firstMessageIssue(t, r, "Notice refusal proof", false)
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+p.key, map[string]any{"status": "in_progress"}, nil)
 	r.cfg.DispatchURL, r.cfg.DispatchTokenFile = r.scratch.base, r.rt.dispatchTokenFile
+	r.cfg.DispatchTokenBroker = true
+	// The daemon trades its own machine credential; the panes keep the rig's bearer.
+	r.rt.environment = append(r.rt.environment, "ENVOY_TOKEN_FILE="+r.cfg.EnvoyTokenFile)
+	useScratchBrokerListener(&r.cfg)
 	p.merger, p.architect, p.controller = r.token(p.key, claim.RoleMerger), r.token(p.key, claim.RoleArchitect), claim.ControllerToken(r.project)
 	r.seed(rigSeed{issue: p.key, phase: phase.Merging, role: claim.RoleMerger, task: rigSmokeTask})
 	p.seedArchitect()

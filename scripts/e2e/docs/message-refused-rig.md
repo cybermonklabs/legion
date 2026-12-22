@@ -2,7 +2,7 @@
 
 - `message-refused-rig.sh`
 
-  the daemon ends, at once, an outbox row of each of the nine kinds that publish to a role when the Envoy listener refuses the message for the message itself, and writes the message on its issue with one alert, on the rig the daemon's live proofs run on ([`packages/daemon/internal/daemon/RIG.md`](../../../packages/daemon/internal/daemon/RIG.md)), driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names, with the Envoy listener release production pins, a `nats-server` of the run's own with the grants production renders, and three real `legion worker-shim` processes around real Oh My Pi sessions with this checkout's two plugins, the merger and the architect of one root in merging and the project's controller:
+  the daemon ends, at once, an outbox row of each of the nine kinds that publish to a role when the Envoy listener refuses the message for the message itself, and writes the message on its issue with one alert, on the rig the daemon's live proofs run on ([`packages/daemon/internal/daemon/RIG.md`](../../../packages/daemon/internal/daemon/RIG.md)), driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names, with the checkout's Envoy listener, a `nats-server` of the run's own with the grants production renders, and three real `legion worker-shim` processes around real Oh My Pi sessions with this checkout's two plugins, the merger and the architect of one root in merging and the project's controller:
   the three sessions hold their roles at the listener;
   one row of each kind, each larger than the max payload of the rig's NATS and each set up to reach its publish, goes on the outbox;
   the listener answers each row's publish 413 with NATS's refusal, once;
@@ -46,20 +46,25 @@ Its inputs:
 
 - `LIVE_RIG_TEST_TIMEOUT`, optional: the driver's `-test.timeout`, `90m` when it is unset.
 
+- `LIVE_RIG_PREBUILT`, optional: a directory containing `driver` from the checkout and `grants.json` for the pinned grants revision.
+  The entry point does not require `envoy-listener` in this bundle.
+
 A run that names a model key (`LEGION_E2E_MODEL_KEY_FILE` or `LEGION_E2E_MODEL_KEY_COMMAND`) is refused at `prerequisites` with exit 2, since nothing would read it.
 Any argument is refused with exit 2.
-The run fetches the two pinned commits from the checkout's git when it holds them, else from the public repository with no credential, into a git repository of its own, and writes nothing to the checkout's git.
+Without a prebuilt bundle, the run fetches the grants pin from the checkout when available, otherwise from the public repository without credentials.
+It neither fetches nor builds the pinned listener.
 The five checks below are [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh)'s.
 
 | check | what it holds |
 | :--- | :--- |
 | `prerequisites` | `LEGION_TEST_PG_DSN` on a loopback host, the tools on PATH, the checkout's `node_modules`, an executable `LEGION_OMP_PATH`, a `nats-server` named or built, and the model the run takes, `standin` for this script |
-| `pinned-listener` | the listener of `testenvoy.PinnedRevision` built as its image builds it, and the grants of `testenvoy.PinnedGrantsRevision` read into `grants.json` |
-| `driver` | a test binary of `TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive` (`internal/daemon/message_refused_live_test.go`, `-tags e2e`) |
+| `pinned-grants` | grants rendered at `testenvoy.PinnedGrantsRevision` or read from a prebuilt `grants.json` with that revision; no pinned listener binary |
+| `driver` | a test binary of `TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive` (`internal/daemon/message_refused_live_test.go`, `-tags e2e`); the proof starts a listener built from the checkout only after checking its revision and clean build |
 | `proof` | the six steps below, each printing what it read between its own `== <step>` and `ok <step> (<s>s)`; a step that fails prints `FAIL <step> at <assertion> (<s>s)`, naming the assertion `fails` gave, or `FAIL <step> at none of its named assertions (a wait or a read of its own) (<s>s)` where a read of the rig's, the runtime's, the daemon's or the nats-server's failed it, and the next step still runs |
 | `teardown` | after the driver exits, whatever its status, no process carries the run's mark |
 
 The driver boots the whole daemon through `run`, the function `legion start` calls, on the rig [`RIG.md`](../../../packages/daemon/internal/daemon/RIG.md) describes.
+The daemon trades its own project-scoped credential with the scratch broker, and the listener verifies it before accepting the requested keep time.
 It seeds one root in `merging`, its merger's claim mid-launch with the task `Reply with the one word READY and nothing else. Call no tool.` pending on it, and its architect's claim mid-launch with no task, as an architect's start leaves it.
 It sets `controller: daemon`, so the daemon launches the project's controller through the rig's runtime itself.
 Every row addressed to a worker goes to the merger, the notice to the architect and the controller notice to the controller.
@@ -75,11 +80,11 @@ The front every pane and the daemon reach the listener through records every pub
 | `each-kind-is-set-up-to-reach-its-publish-past-the-max-payload` | the max payload the rig's `nats-server` answers (`Conn.MaxPayload`); each padded field that plus 64 KiB, and its request under 4 MiB; the merger's claim records an update round, posted to its machine as the daemon's sweep posts a round it opens; pull request 86 recorded open on the issue's own branch, conflicting at a padded head, with a merge forward asked of the merger in `merging` there, and pull request 87 open at another padded head that conflicts, with no merge forward and its conflict notice assigned to the merger; then one row of each of `notice`, `controller_notice`, `merge_queue_removal`, `merge_forward`, `hook_prompt`, `phase_ended`, `cap_prompt`, `role_message` (the conflict notice) and `update_ask`, due at once; the notes name each row, its kind, the topic it publishes to and the size of its padded field |
 | `the-listener-answers-each-large-publish-413-once` | within 5 minutes each row has a publish the front carried under its own key, to the topic of the role it is for, a request under 4 MiB, which the listener answered 413 with NATS's refusal; the note quotes each answer, and the evidence keeps every publish of the rows with its answer as `refused-publishes.json`; 70 s after the last of those answers, each row was published once |
 | `each-large-row-leaves-the-outbox` | none of the nine rows is on the outbox, each read by its id |
-| `each-refused-notice-goes-on-its-issue-and-alerts-once` | the issue's Dispatch messages since the daemon's boot hold, for each row, exactly one that carries the row's marker and says the notice is written there, and the alert topic accepted exactly one alert for each row, whose `once_id` names the row's notice (`legion/<project>/outbox/<id>`) |
+| `each-refused-notice-goes-on-its-issue-and-alerts-once` | the issue's Dispatch messages since the daemon's boot hold, for each row, exactly one that carries the row's marker and says the notice is written there, and the alert topic accepted exactly one alert for each row, whose `once_id` names the row's dated notice key (`legion/<project>/outbox/<id>/<created-us>`) |
 | `a-small-role-message-reaches-the-mergers-session` | a role message to the merger put on the outbox after the nine: within 3 minutes exactly one Envoy card of the merger's session's transcript holds its marker, and the claim still names that session |
 
 What the proof stands in for lies outside the rig:
-GitHub is the REST stand-in the whole-daemon drivers share, so the two pull requests are records the driver writes rather than GitHub's; the daemon's own Dispatch is their board (`liveDispatch`); the alert topic is a Pub/Sub stand-in the driver serves (`pubsubStandin`); the update round is one the driver posts, since the rig's runtime reads no drift of any pod; and each pane's model is the stand-in.
+GitHub is the REST stand-in the whole-daemon drivers share, so the two pull requests are records the driver writes rather than GitHub's; the alert topic is a Pub/Sub stand-in the driver serves (`pubsubStandin`); the update round is one the driver posts, since the rig's runtime reads no drift of any pod; and each pane's model is the stand-in.
 The daemon, its store and its outbox, the shims, the Oh My Pi sessions with their plugins, the listener and the nats-server with its grants are the real ones.
 `MESSAGE_REFUSED_RIG_EVIDENCE_DIR` keeps what [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh) lists, with the third step's `refused-publishes.json`;
 the run's work directory, the listener and the driver among it, is under `TMPDIR` too.

@@ -4,11 +4,11 @@
 # the message on its issue with one alert, on the rig the daemon's live proofs run on
 # (packages/daemon/internal/daemon/RIG.md). The
 # rig is the whole daemon, booted by the function `legion start` calls over a real PostgreSQL; the
-# Envoy listener release production pins, built from its own commit; a real nats-server with the
-# grants production renders; and one root in merging with three real `legion worker-shim` panes
-# around real Oh My Pi sessions with this checkout's two plugins: its merger, its architect and
-# the project's controller. The driver puts on the outbox one row of each kind (notice,
-# controller_notice, merge_queue_removal, merge_forward, hook_prompt, phase_ended, cap_prompt,
+# listener built from this checkout, which takes the daemon's project-scoped keep request;
+# a real nats-server with the grants production renders; and one root in merging with three real
+# `legion worker-shim` panes around real Oh My Pi sessions with this checkout's two plugins:
+# its merger, its architect and the project's controller. The driver puts one row of each kind
+# on the outbox (notice, controller_notice, merge_queue_removal, merge_forward, hook_prompt, phase_ended, cap_prompt,
 # role_message and update_ask), each larger than the max payload of the rig's NATS and each set
 # up to reach its publish, and then one small role message. The driver is
 # packages/daemon/internal/daemon/message_refused_live_test.go, which this script builds with
@@ -22,8 +22,8 @@
 #   5. each-refused-notice-goes-on-its-issue-and-alerts-once
 #   6. a-small-role-message-reaches-the-mergers-session
 #
-# Around them, lib/live-rig.sh's checks: prerequisites, pinned-listener (the listener's build and
-# the grants), driver, proof (the steps above) and, after the driver exits, teardown, which reads
+# Around them, lib/live-rig.sh's checks: prerequisites, pinned-grants (without a pinned listener
+# build), driver, proof (the steps above) and, after the driver exits, teardown, which reads
 # that no process of the run is left. A run that passes ends with the line
 #   message refused rig e2e: PASS in <n>s (evidence: <dir>)
 # and every other run with `message refused rig e2e: FAIL at <check> after <n>s (evidence: <dir>)`.
@@ -48,9 +48,9 @@
 #   LIVE_RIG_TEST_TIMEOUT            the driver's -test.timeout (default 90m).
 # Every pane's turns go to the driver's own scripted stand-in, which needs no key and no base URL:
 # a run that names a model key (LEGION_E2E_MODEL_KEY_FILE or LEGION_E2E_MODEL_KEY_COMMAND) is
-# refused with exit 2, since nothing would read it. The run fetches the two pinned commits from the
-# checkout's git when it holds them, else from the public repository, into a git repository of its
-# own, and writes nothing to the checkout's git. It needs no kube context, no tmux and no
+# refused with exit 2, since nothing would read it. The run takes the pinned grants from the
+# checkout or the public repository, or from a validated prebuilt bundle. It does not fetch the
+# pinned listener or write to the checkout's git. It needs no kube context, no tmux and no
 # container: the panes are child process groups of the driver.
 #
 # This script takes no argument, and refuses one with exit 2.
@@ -65,4 +65,4 @@ if [ $# -gt 0 ]; then
   exit 2
 fi
 
-live_rig_proof 'message refused rig' message-refused-rig '^TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive$' "${MESSAGE_REFUSED_RIG_EVIDENCE_DIR:-}" pass standin
+live_rig_proof 'message refused rig' message-refused-rig '^TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive$' "${MESSAGE_REFUSED_RIG_EVIDENCE_DIR:-}" pass standin checkout

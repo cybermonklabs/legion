@@ -13,15 +13,11 @@
     "packages/daemon/internal/core/leanlink/"
   ],
   "lean": {
-    "modules": [
-      "Cores.Notice"
-    ],
+    "modules": ["Cores.Notice"],
     "archive": "Cores.Notice.Link"
   },
   "go": {
-    "packages": [
-      "./internal/core/notice/..."
-    ],
+    "packages": ["./internal/core/notice/..."],
     "fuzz": {
       "package": "./internal/core/notice",
       "target": "FuzzStepAgreesWithLean"

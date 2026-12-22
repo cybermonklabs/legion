@@ -1,12 +1,12 @@
 # shellcheck shell=bash disable=SC2154 # root is the caller's (see the header)
 # The run a live proof on the daemon's rig makes around its driver
 # (packages/daemon/internal/daemon/RIG.md): what lib/live-daemon-proof.sh's run makes, but with the
-# Envoy listener release production pins, built from its own commit, the NATS grants production
-# renders, and the panes' model the proof asks for. Sourced by the entry script, never run. The
+# pinned Envoy listener or the checkout's listener, the NATS grants production renders, and the
+# panes' model the proof asks for. Sourced by the entry script, never run. The
 # entry script sets `set -euo pipefail` and root, the checkout it sources this file from, and calls
 # live_rig_proof as its last command (lib/run-verdict.sh says why it must be the last).
 #
-# live_rig_proof LABEL SLUG PATTERN EVIDENCE [EXPECT [MODEL]] runs five checks, each printing
+# live_rig_proof LABEL SLUG PATTERN EVIDENCE [EXPECT [MODEL [LISTENER]]] runs five checks, each printing
 # `== <check>`, what it observed and `ok <check> (<s>s)`. The first that fails prints
 # `FAIL <check>: <why>` and ends the run non-zero: exit 2 for an input of the caller's, exit 1 for
 # every other failure. A failed proof is printed and kept while teardown still runs, so a driver
@@ -44,6 +44,10 @@
 #                   names a directory a build Job filled at the same pins with the same commands
 #                   (envoy-listener, grants.json and driver), the run fetches and builds nothing
 #                   and takes the listener and the grants from it, held to the same pins.
+#                   LISTENER defaults to pinned. With checkout, this check prepares only the
+#                   pinned grants and does not give the driver a pinned listener binary.
+#                   The driver builds and verifies the checkout listener; a prebuilt directory
+#                   for this mode needs only grants.json and driver.
 #   driver          the daemon package's `-tags e2e` test binary, from root (build_daemon_driver),
 #                   or LIVE_RIG_PREBUILT's driver where that is set. LEGION_E2E_RACE=1 requires
 #                   a driver built with -race and records its build information.
@@ -252,6 +256,50 @@ live_rig_prepare_driver() {
   fi
 }
 
+# live_rig_prepare_pinned_listener REPO RELEASE REVISION IMAGE takes or builds the pinned binary,
+# verifies its clean revision, and records it in listener.txt.
+live_rig_prepare_pinned_listener() {
+  local repo=$1 release=$2 revision=$3 image=$4 listener_from changed build_info ldflags
+  ldflags="-X github.com/sjawhar/envoy/internal/buildversion.commit=$revision"
+  if [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
+    cp "$LIVE_RIG_PREBUILT/envoy-listener" "$work/envoy-listener" ||
+      fail "could not take the prebuilt listener from $LIVE_RIG_PREBUILT"
+    chmod 0755 "$work/envoy-listener" || fail "could not make the prebuilt listener executable"
+    listener_from="prebuilt in $LIVE_RIG_PREBUILT"
+  else
+    listener_from=$(live_rig_fetch "$repo" "$root" "$revision" "$work/listener-src" 2>>"$evidence/listener-build.log") ||
+      fail "could not fetch $revision from $(live_rig_fetch_source "$root" "$revision"); see $evidence/listener-build.log"
+    # Build in the image's order and use the fetched source's own Go workspace.
+    (cd "$work/listener-src" && bun install --frozen-lockfile --ignore-scripts --filter './' --filter './packages/contracts') \
+      >>"$evidence/listener-build.log" 2>&1 || fail "bun install at $revision failed; see listener-build.log"
+    (cd "$work/listener-src/packages/contracts" && env -u GOWORK bun run gen:go) >>"$evidence/listener-build.log" 2>&1 ||
+      fail "regenerating the Go contracts at $revision failed; see listener-build.log"
+    changed=$(git -C "$work/listener-src" status --porcelain --untracked-files=no) ||
+      fail "could not read the status of the tree of $revision"
+    [ -z "$changed" ] ||
+      fail "regenerating the Go contracts at $revision changed its tracked files, so a listener built there is not that commit's: ${changed//$'\n'/; }"
+    (cd "$work/listener-src/packages/envoy" &&
+      env -u GOWORK CGO_ENABLED=0 go build -ldflags "$ldflags" -o "$work/envoy-listener" ./cmd/listener) \
+      >>"$evidence/listener-build.log" 2>&1 ||
+      fail "the listener at $revision did not build; see $evidence/listener-build.log"
+  fi
+  build_info=$(go version -m "$work/envoy-listener" |
+    awk '$1 == "path" {printf "path=%s ", $2} $1 == "build" && $2 ~ /^vcs\.(revision|modified)=/ {printf "%s ", $2}') ||
+    fail "could not read the build information of $work/envoy-listener"
+  build_info=${build_info% }
+  note "the listener $work/envoy-listener of packages/envoy at $revision ($listener_from), as testenvoy.PinnedBuild says: $build_info"
+  {
+    printf 'listener: %s %s\n' "$release" "$revision"
+    printf 'image: %s\n' "$image"
+    printf 'listener fetched from: %s\n' "$listener_from"
+    printf 'build: CGO_ENABLED=0 go build -ldflags "%s" -o envoy-listener ./cmd/listener\n' "$ldflags"
+    printf 'binary: %s\n' "$build_info"
+  } >>"$evidence/listener.txt"
+  # The build information also detects untracked files; the earlier checkout check does not.
+  [[ " $build_info " == *" vcs.revision=$revision "* && " $build_info " == *" vcs.modified=false "* ]] ||
+    fail "the listener built at $revision names $build_info, and testenvoy.CheckPinned takes only vcs.revision=$revision vcs.modified=false: Go reads vcs.modified from the tree's status, its untracked files among them"
+}
+
 # live_rig_subtest_pattern SCRIPT TEST NAME... -- ARG... prints the go test -run pattern an entry
 # script hands live_rig_proof: TEST with no ARG, or with one ARG that is one of the NAMEs, the
 # subtest of TEST it names (TEST/^ARG$). Any other ARG, or more than one, prints SCRIPT's usage,
@@ -284,9 +332,10 @@ live_rig_subtest_pattern() {
 }
 
 live_rig_proof() {
-  local slug=$2 pattern=$3 expect=${5:-pass} wanted=${6:-either} test_name nats_bin choice
-  local base model_id key_from name repo listener_from grants_from changed missing leftovers removed
-  local line waited release revision image grants_release grants_revision ldflags live_rig_status=0 live_rig_proof_failed=''
+  local slug=$2 pattern=$3 expect=${5:-pass} wanted=${6:-either} listener=${7:-pinned} test_name nats_bin choice
+  local base model_id key_from name repo='' grants_from missing leftovers removed
+  local line waited grants_release grants_revision live_rig_status=0 live_rig_proof_failed=''
+  local -a pin_names=(PinnedGrantsRelease PinnedGrantsRevision) prebuilt_files=(grants.json driver) listener_env=()
   local -A pins=()
   proof_label=$1
   evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
@@ -314,6 +363,15 @@ live_rig_proof() {
   case $expect in
     pass | fail) ;;
     *) refuse "the proof expects '$expect' of its driver: it expects pass or fail" ;;
+  esac
+  case $listener in
+    pinned)
+      pin_names=(PinnedRelease PinnedRevision PinnedImage "${pin_names[@]}")
+      prebuilt_files=(envoy-listener "${prebuilt_files[@]}")
+      listener_env=("LEGION_E2E_ENVOY_LISTENER=$work/envoy-listener")
+      ;;
+    checkout) ;;
+    *) refuse "the listener must be pinned or checkout, not '$listener'" ;;
   esac
   if ! choice=$(live_rig_model "$wanted" 2>&1); then
     refuse "$choice"
@@ -345,83 +403,41 @@ live_rig_proof() {
   require_nats_server
   pass
 
-  begin pinned-listener
-  for name in PinnedRelease PinnedRevision PinnedImage PinnedGrantsRelease PinnedGrantsRevision; do
+  if [ "$listener" = pinned ]; then begin pinned-listener; else begin pinned-grants; fi
+  for name in "${pin_names[@]}"; do
     pins[$name]=$(live_rig_pin "$name") || fail "could not read packages/daemon/internal/testenvoy/pinned.go"
     [ -n "${pins[$name]}" ] || fail "packages/daemon/internal/testenvoy/pinned.go names no $name"
-  done
-  for name in PinnedRevision PinnedGrantsRevision; do
+    if [[ $name != *Revision ]]; then continue; fi
     [[ ${pins[$name]} =~ ^[0-9a-f]{40}$ ]] ||
       fail "packages/daemon/internal/testenvoy/pinned.go's $name is '${pins[$name]}', which is not a full commit"
   done
-  release=${pins[PinnedRelease]} revision=${pins[PinnedRevision]} image=${pins[PinnedImage]}
   grants_release=${pins[PinnedGrantsRelease]} grants_revision=${pins[PinnedGrantsRevision]}
-  note "the listener: $release ($revision), production's image $image; the grants: $grants_release ($grants_revision)"
+  : >"$evidence/listener.txt"
   : >"$evidence/listener-build.log"
   # A grants.json an earlier run left in a reused evidence directory goes before anything is
   # built, so the driver reads only the one this run writes, and in the grants control none.
   if ! removed=$(rm -f -- "$evidence/grants.json" 2>&1); then
     fail "the grants.json an earlier run left in $evidence is still there, and the driver would read it: $removed"
   fi
-  ldflags="-X github.com/sjawhar/envoy/internal/buildversion.commit=$revision"
   if [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
-    # A box whose rules keep it from building these (an issue pod, whose memory rules send every Go
-    # build of the daemon's size to a build Job) takes the listener, the grants and the driver that
-    # a build Job made at the same pins with the same commands (LIVE_RIG_PREBUILT, a directory of
-    # envoy-listener, grants.json and driver). The checks below hold the listener to the pinned
-    # commit and an unmodified tree by its own build information, and the grants to the pinned
-    # grants commit by their `revision`, as for a listener and grants built here.
-    for name in envoy-listener grants.json driver; do
+    for name in "${prebuilt_files[@]}"; do
       [ -s "$LIVE_RIG_PREBUILT/$name" ] || refuse "LIVE_RIG_PREBUILT names $LIVE_RIG_PREBUILT, which holds no $name"
     done
-    cp "$LIVE_RIG_PREBUILT/envoy-listener" "$work/envoy-listener" ||
-      fail "could not take the prebuilt listener from $LIVE_RIG_PREBUILT"
-    chmod 0755 "$work/envoy-listener" || fail "could not make the prebuilt listener executable"
-    listener_from="prebuilt in $LIVE_RIG_PREBUILT" grants_from="prebuilt in $LIVE_RIG_PREBUILT"
+    grants_from="prebuilt in $LIVE_RIG_PREBUILT"
   else
     repo=$work/pinned
     git init -q "$repo" >>"$evidence/listener-build.log" 2>&1 || fail "could not make the run's own git repository $repo"
-    listener_from=$(live_rig_fetch "$repo" "$root" "$revision" "$work/listener-src" 2>>"$evidence/listener-build.log") ||
-      fail "could not fetch $revision from $(live_rig_fetch_source "$root" "$revision"); see $evidence/listener-build.log"
     grants_from=$(live_rig_fetch "$repo" "$root" "$grants_revision" "$work/grants-src" 2>>"$evidence/listener-build.log") ||
       fail "could not fetch $grants_revision from $(live_rig_fetch_source "$root" "$grants_revision"); see $evidence/listener-build.log"
-    note "fetched $revision (from: $listener_from) and $grants_revision (from: $grants_from) into the run's own repository $repo, each checked out detached in a directory of its own"
-    # The image's order (packages/envoy/docker/Dockerfile at PinnedRevision): the root's and the
-    # contracts' packages, then the Go contracts written again from their schemas. A caller's GOWORK
-    # names another tree's workspace, so each go command of a pinned tree finds that tree's own.
-    (cd "$work/listener-src" && bun install --frozen-lockfile --ignore-scripts --filter './' --filter './packages/contracts') \
-      >>"$evidence/listener-build.log" 2>&1 || fail "bun install at $revision failed; see $evidence/listener-build.log"
-    (cd "$work/listener-src/packages/contracts" && env -u GOWORK bun run gen:go) >>"$evidence/listener-build.log" 2>&1 ||
-      fail "regenerating the Go contracts at $revision failed; see $evidence/listener-build.log"
-    changed=$(git -C "$work/listener-src" status --porcelain --untracked-files=no) ||
-      fail "could not read the status of the tree of $revision"
-    [ -z "$changed" ] ||
-      fail "regenerating the Go contracts at $revision changed its tracked files, so a listener built there is not that commit's: ${changed//$'\n'/; }"
-    (cd "$work/listener-src/packages/envoy" &&
-      env -u GOWORK CGO_ENABLED=0 go build -ldflags "$ldflags" -o "$work/envoy-listener" ./cmd/listener) \
-      >>"$evidence/listener-build.log" 2>&1 ||
-      fail "the listener at $revision did not build; see $evidence/listener-build.log"
   fi
-  build_info=$(go version -m "$work/envoy-listener" |
-    awk '$1 == "path" {printf "path=%s ", $2} $1 == "build" && $2 ~ /^vcs\.(revision|modified)=/ {printf "%s ", $2}') ||
-    fail "could not read the build information of $work/envoy-listener"
-  build_info=${build_info% }
-  note "the listener $work/envoy-listener of packages/envoy at $revision ($listener_from), as testenvoy.PinnedBuild says: $build_info"
-  {
-    printf 'listener: %s %s\n' "$release" "$revision"
-    printf 'image: %s\n' "$image"
-    printf 'listener fetched from: %s\n' "$listener_from"
-    printf 'grants: %s %s\n' "$grants_release" "$grants_revision"
-    printf 'grants fetched from: %s\n' "$grants_from"
-    printf 'build: CGO_ENABLED=0 go build -ldflags "%s" -o envoy-listener ./cmd/listener\n' "$ldflags"
-    printf 'binary: %s\n' "$build_info"
-  } >"$evidence/listener.txt"
-  # Go stamps vcs.modified from the tree's whole status, its untracked files among them, which the
-  # check of the tracked files above leaves out, and testenvoy.CheckPinned refuses a binary that
-  # names another commit or a modified tree. So the binary is held to both here, where the cause
-  # is, rather than refused in proof by startRig.
-  [[ " $build_info " == *" vcs.revision=$revision "* && " $build_info " == *" vcs.modified=false "* ]] ||
-    fail "the listener built at $revision names $build_info, and testenvoy.CheckPinned takes only vcs.revision=$revision vcs.modified=false: Go reads vcs.modified from the tree's status, its untracked files among them"
+  if [ "$listener" = pinned ]; then
+    live_rig_prepare_pinned_listener "$repo" "${pins[PinnedRelease]}" "${pins[PinnedRevision]}" "${pins[PinnedImage]}"
+  else
+    note "the driver builds and verifies the checkout's listener; no pinned listener binary is required"
+    printf "listener: checkout (built and verified by the driver)\n" >>"$evidence/listener.txt"
+  fi
+  printf 'grants: %s %s\ngrants fetched from: %s\n' \
+    "$grants_release" "$grants_revision" "$grants_from" >>"$evidence/listener.txt"
   if [ "$live_rig_render_grants" = no ]; then
     note "the grants are left out: any $evidence/grants.json an earlier run left was removed before the build, none is written, and the driver is told that path all the same"
   elif [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
@@ -473,8 +489,8 @@ EOF
     -u OMP_SESSION_ID -u OMP_SESSION_STORAGE -u OMP_SESSION_SQL_DSN -u OMP_SESSION_SQL_DSN_FILE \
     -u OMP_CONFIG_ROOT -u OMP_PROFILE -u PI_PROFILE -u PI_SESSION_FILE -u PI_SESSION_ID -u PI_CONFIG_FILES \
     -u PI_CONFIG_DIR -u PI_CODING_AGENT_DIR -u PI_SHELL_PREFIX -u PI_TOOL_CALL_ID \
+    -u LEGION_E2E_ENVOY_LISTENER "${listener_env[@]}" \
     LEGION_E2E_NATS_BIN="$nats_bin" \
-    LEGION_E2E_ENVOY_LISTENER="$work/envoy-listener" \
     LEGION_E2E_RIG_GRANTS="$evidence/grants.json" \
     LEGION_E2E_DAEMON_LOG="$evidence/daemon.log" \
     LEGION_E2E_RIG_MODEL="$choice" \

@@ -1,4 +1,4 @@
 {
   "id": "notice",
-  "lean": {"modules": ["Cores.Notice"]}
+  "lean": { "modules": ["Cores.Notice"] }
 }
