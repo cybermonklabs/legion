@@ -152,11 +152,12 @@ func costCheckBlock(id, name string) string {
 }
 
 // costRecordReadStatements is how many statements cievents.Read sends for a head whose record
-// holds check runs and check suites and no commit status: the head's runs, its suites, their
-// workflow-run attempts, its runs' placements, its statuses and its given-up repairs. This build's
-// results read reads the record of each head it reads once (readCIRecordAt), where the base's
-// listed the head's check runs at GitHub.
-const costRecordReadStatements = 6
+// holds check runs and check suites and no commit status: the CI lane's state (its latest control,
+// activation and cover of the head), the head's runs, its suites, their workflow-run attempts, its
+// runs' placements, its statuses and its given-up repairs. This build's results read reads the
+// record of each head it reads once (readCIRecordAt), where the base's listed the head's check runs
+// at GitHub.
+const costRecordReadStatements = 7
 
 // The steps whose requests each loopback GitHub records apart. The base's build runs the steps
 // before costStepFifthFirst and costStepMoved; the steps of the fifth and sixth heads read what

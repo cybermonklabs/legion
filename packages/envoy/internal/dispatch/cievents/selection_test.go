@@ -241,6 +241,68 @@ func TestASuiteOfAnotherAppDoesNotTouchANamesRuns(t *testing.T) {
 	}
 }
 
+// The selection reads the record's check-only view (Head.Checks), which the results routes, the
+// merge gate's choice of a check's CI and the check states settler share: a commit status proves no
+// check (INFRA-7179 spec v28). Before any evidence of the head a name reads the head's missing
+// evidence; once a commit status of the name arrives and no check run of it, the name reads not
+// known because a commit status proves no check. A name a check run and a later commit status share
+// is decided by the check run alone, whatever the status says and whatever gap the status alone
+// holds (Gap.FromStatus); a head whose only facts are statuses (Head.StatusOnly) reads as one whose
+// checks the record holds nothing of. A gap of the head a check fact holds still touches every name.
+//
+// Mutants: the status rule removed (ci/lint reads absent after its status; fails); the view keeping
+// the gaps a status alone holds (review reads unread beside the later status; fails); StatusOnly
+// ignored (unit-tests reads absent at a status-only head; fails).
+func TestTheSelectionReadsTheRecordWithoutWhatACommitStatusAloneHolds(t *testing.T) {
+	t.Parallel()
+	const actions = 15368
+	created := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)
+	status := func(context string, state cievidence.StatusState, at time.Time) cievidence.Status {
+		return cievidence.Status{ID: at.Unix(), Context: context, State: state, CreatedAt: at}
+	}
+	empty, _ := SelectionInput(Head{}, DispatchChecks{})
+	if reason, touched := empty.Unread("ci/lint", actions); !touched || !strings.Contains(reason, "no row of the head") {
+		t.Errorf("before any evidence ci/lint reads touched %t for %q; want the head's missing evidence", touched, reason)
+	}
+
+	statusOnly := Head{Known: true, StatusOnly: true,
+		Statuses: []cievidence.Status{status("ci/lint", cievidence.StateSuccess, created)},
+		Missing:  []Gap{{Name: "ci/lint", Reason: GapBeforeActivation, FromStatus: true}, {Reason: GapHeadBeforeActivation, FromStatus: true}},
+	}
+	only, _ := SelectionInput(statusOnly, DispatchChecks{})
+	if reason, touched := only.Unread("ci/lint", actions); !touched || !strings.Contains(reason, "a commit status proves no check") || !strings.Contains(reason, `"ci/lint"`) {
+		t.Errorf("after its success status ci/lint reads touched %t for %q; want not known because a commit status proves no check", touched, reason)
+	}
+	if answer := cichecks.Select(only, []string{"ci/lint"})["ci/lint"]; answer.Case != cichecks.CaseReadFailed {
+		t.Errorf("the selection reads ci/lint %q (%s) after its success status; want %q", answer.Case, answer.Detail, cichecks.CaseReadFailed)
+	}
+	if reason, touched := only.Unread("unit-tests", actions); !touched || !strings.Contains(reason, "no check run, check suite or workflow run") {
+		t.Errorf("at a status-only head unit-tests reads touched %t for %q; want the head's missing check evidence", touched, reason)
+	}
+
+	started := created.Add(-time.Hour)
+	shared := Head{Known: true,
+		Runs: []cievidence.CheckRun{successRun(51, "review", actions)},
+		Suites: []Suite{{ID: 1051, AppID: actions, Status: "completed", Workflow: &Workflow{Path: ".github/workflows/ci.yaml", Event: "pull_request",
+			RunID: 61, Attempts: []Attempt{{Number: 1, StartedAt: started, Completed: true}}}}},
+		Statuses: []cievidence.Status{status("review", cievidence.StateFailure, created.Add(time.Hour))},
+		Missing:  []Gap{{Name: "review", Reason: GapStatusBeforeLaneGap, FromStatus: true}, {Reason: GapHeadBeforeActivation, FromStatus: true}},
+	}
+	both, _ := SelectionInput(shared, DispatchChecks{})
+	if reason, touched := both.Unread("review", actions); touched {
+		t.Errorf("review, a passing check run and a later failure status, reads touched for %q; want the check run to decide", reason)
+	}
+	if answer := cichecks.Select(both, []string{"review"})["review"]; answer.Case != "" || len(answer.Runs) != 1 || answer.Runs[0].ID != 51 {
+		t.Errorf("the selection reads review %q (%s) with runs %+v; want run 51 to decide", answer.Case, answer.Detail, answer.Runs)
+	}
+	byCheck := shared
+	byCheck.Missing = []Gap{{Reason: GapHeadBeforeActivation}}
+	held, _ := SelectionInput(byCheck, DispatchChecks{})
+	if reason, touched := held.Unread("review", actions); !touched || !strings.Contains(reason, "before the CI lane's latest activation") {
+		t.Errorf("review beside a head gap a check fact holds reads touched %t for %q; want unread", touched, reason)
+	}
+}
+
 // successRun is run id, named name, of App app, a success in a suite of its own.
 func successRun(id int64, name string, app int64) cievidence.CheckRun {
 	started := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)

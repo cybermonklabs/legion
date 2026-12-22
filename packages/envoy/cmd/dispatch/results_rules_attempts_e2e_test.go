@@ -47,10 +47,9 @@ const (
 // results answer gives them: unread for read_failed, a pass of the run that CI derives, and no
 // result for the case absent or ambiguous.
 var (
-	attemptsUnread    = rulesCheckState{Answer: "unknown", Reason: "read_failed", CICase: "read_failed"}
-	attemptsPass      = rulesCheckState{Answer: "yes", CICase: "success", Roles: []string{"ci"}}
-	attemptsAbsent    = rulesCheckState{Answer: "no", Reason: "no_result", CICase: "absent"}
-	attemptsAmbiguous = rulesCheckState{Answer: "no", Reason: "no_result", CICase: "ambiguous"}
+	attemptsUnread = rulesCheckState{Answer: "unknown", Reason: "read_failed", CICase: "read_failed"}
+	attemptsPass   = rulesCheckState{Answer: "yes", CICase: "success", Roles: []string{"ci"}}
+	attemptsAbsent = rulesCheckState{Answer: "no", Reason: "no_result", CICase: "absent"}
 )
 
 // attemptsHead is the head commit of pull request number of the test.
@@ -616,7 +615,10 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 
 	// #97: a re-run whose attempt 2's workflow_run delivery lands after attempt 2's run completed.
 	// Each run's workflow_job places it in its attempt, as GitHub delivers a job of each attempt:
-	// Dispatch's record counts a later attempt's runs by the attempt their jobs name.
+	// Dispatch's record counts a later attempt's runs by the attempt their jobs name. A job's source
+	// time is its own attempt's run_started_at, which only that attempt's workflow_run carries, so
+	// until it lands the record cannot tell that the job was made after the CI lane's activation, and
+	// c-build reads unread for that gap (before_activation).
 	const rerunLate = 97
 	rerunHead := attemptsHead(rerunLate)
 	rerunFirst := attemptsWorkflowRun(rerunLate, 1, attemptsCI, "pull_request", 1, attemptsAt("09:00:00"))
@@ -627,7 +629,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		attemptsCheckRun(rerunLate, 2, attemptsBuild, "success", 1, attemptsAt("09:30:10"), attemptsAt("09:35:00")),
 	}
 
-	t.Run("a one-job suite whose attempt-2 workflow_run delivery comes after attempt 2's runs completed reads ambiguous, then passes once it lands", func(t *testing.T) {
+	t.Run("a one-job suite whose attempt-2 workflow_run delivery comes after attempt 2's runs completed reads unread, then passes once it lands", func(t *testing.T) {
 		server.github.setRuns(rulesRepo, rerunHead, rerunRuns...)
 		server.github.setWorkflowRuns(rulesRepo, rerunHead, rerunSecond)
 		issue := server.attemptsIssue(t, "A re-run whose attempt's delivery comes late", attemptsCICheck("c-build", attemptsBuild))
@@ -640,7 +642,8 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		}
 		// GitHub counts the runs of a suite's newest attempt: one.
 		server.listener.postCheckSuite(t, rulesRepo, rerunHead, rerunLate, rulesCheckSuite{ID: attemptsSuite(rerunLate, 1), App: rerunRuns[1]["app"], Count: 1})
-		server.requireStoredStates(t, rulesStateWant{Issue: issue, Repo: rulesRepo, Head: rerunHead, Check: "c-build", Want: attemptsAmbiguous})
+		server.requireStoredStates(t, rulesStateWant{Issue: issue, Repo: rulesRepo, Head: rerunHead, Check: "c-build", Want: attemptsUnread})
+		requireDetail(t, server.results(t, issue, "c-build", ""), "made before the CI lane's latest activation")
 		server.listener.postWorkflowRun(t, rulesRepo, rerunHead, rerunLate, "requested", rerunSecond)
 		server.listener.postWorkflowRun(t, rulesRepo, rerunHead, rerunLate, "completed", rerunSecond)
 		server.requireStoredAsResults(t, issue, "c-build", rerunHead, "pass", "success", "ci-run:"+strconv.FormatInt(attemptsCheckRunID(rerunLate, 2), 10))

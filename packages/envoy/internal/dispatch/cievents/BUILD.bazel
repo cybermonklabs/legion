@@ -55,6 +55,7 @@ go_test(
         "lock_test.go",
         "main_test.go",
         "owed_test.go",
+        "record_origin_test.go",
         "record_suites_test.go",
         "record_test.go",
         "repair_needs_test.go",
