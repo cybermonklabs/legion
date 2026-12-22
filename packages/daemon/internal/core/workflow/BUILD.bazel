@@ -31,6 +31,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/jjrevset",
+        "//packages/daemon/internal/core/taskwork",
         "//packages/daemon/internal/core/workflow/attesttarget",
     ],
 )
@@ -63,6 +64,7 @@ go_test(
         "merged_gate_table_test.go",
         "merged_stands_table_test.go",
         "no_dead_end_test.go",
+        "no_work_dependencies_test.go",
         "no_work_test.go",
         "on_main_follows_head_test.go",
         "on_main_table_test.go",

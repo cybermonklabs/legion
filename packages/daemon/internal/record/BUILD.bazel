@@ -76,6 +76,7 @@ go_library(
         "plan.go",
         "plan_merging.go",
         "plan_tasks.go",
+        "plan_work.go",
         "priority.go",
         "processed_under.go",
         "project.go",
@@ -136,6 +137,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/core",
+        "//packages/daemon/internal/core/taskwork",
         "//packages/daemon/internal/core/workflow/attesttarget",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/ghconfig",
@@ -257,6 +259,7 @@ go_test(
         "mirror_parent_test.go",
         "news_holders_test.go",
         "next_change_start_head_test.go",
+        "no_work_dependencies_test.go",
         "outbox_awaits_pod_test.go",
         "outbox_claim_validate_test.go",
         "outbox_due_plan_test.go",

@@ -653,7 +653,7 @@ var nestedKeys = []memberGroup{
 		{Name: "production_check", Default: "`tester`", RequiredBy: "no",
 			Description: "Who checks each task's merge in production: `tester`, reusing the task's eligible tester or starting a fresh one, or `off`, which opens no checks."},
 		{Name: "review_on_github", Default: "`approve`", RequiredBy: "no",
-			Description: "The review this project's reviewer submits on GitHub: `approve`, whose APPROVE or REQUEST_CHANGES decides its review round, or `comment`, a COMMENT that decides nothing, under which the reviewer's completion carries its verdict, the merger asks the reviewer for no approval and no review of the review App decides a round. This release refuses `comment`: its reviewer cannot yet send a verdict at its completion, so no review would decide a round."},
+			Description: "The review this project's reviewer submits on GitHub. Use `approve` to decide the round with APPROVE or REQUEST_CHANGES. This release refuses `comment` because a comment cannot decide a pull request's review round."},
 		{Name: "slack_channels", Default: "no channel's mentions reach the project", RequiredBy: "no",
 			Description: "The Slack channels whose mentions of the Legion app reach this project's controller, which answers in the thread; it needs `controller: daemon` and the secrets broker, and a channel belongs to one project."},
 		{Name: "watched_workflows", Default: "`[]`: no workflow is watched", RequiredBy: "no",

@@ -626,14 +626,14 @@ export function legionToolDescription(host: {
     "the daemon accepts a completion only from the role working the current step of its task, " +
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close or beside the merge, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
-    "architect), `verdict` pass|fail from the tester or a role of the issue's plan on a phase completion other than the retro's, which carries none whatever its role (the daemon refuses a verdict from " +
-    "any other role there: only a tester or a role of the issue's plan reports a verdict) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
-    "yet, or carries it with a requirement only the deploy can show still unobserved. On the check's last look, pending closes the check as not run). " +
+    "architect). A tester, a role of the issue's plan, or a reviewer of a task with no work and no pull request gives `verdict` pass|fail. A retro gives no verdict. " +
+    "A reviewer of a task with no work sends its report to the next step with either verdict. Do not give `return_to` or `failed_tasks` for this review. " +
+    "A production check report gives pass, pending, or fail. Use pending if the merge is not in production, or if a requirement can only be checked after deployment and has not been observed. Pending at the last look closes the check as not run. " +
     "A fail, the tester's or a role of the issue's plan's, may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
     "to; without it, the task goes back to the first implementation step before the step that failed, and stops where there is none. A completion names it only with the verdict " +
     "fail (RETURN_TO_NEEDS_FAIL). A place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
     "(RETURN_REFUSED). " +
-    "A testing or review step in a task with no implementer attests its implementation inputs. A failed report names every failed input " +
+    "A testing or review step in a task with no implementation may attest the implementation work of its inputs. A failed report names every failed input " +
     "with `failed_tasks`, a list of task ids; all other inputs passed that read. A multi-input failure without identities is refused " +
     "(FAILED_TASKS_REQUIRED). Legion returns those of them whose own pull request has not merged to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
     "When the work you attest reads several inputs, name the unmerged input whose work can carry the fix. " +
@@ -700,7 +700,7 @@ export function legionToolDescription(host: {
     "commit of your own (`jj -R <copy> new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'`), " +
     "push it and complete at that new `@-` with a report that names it; one naming a closed pull request is the architect's to " +
     "decide). " +
-    "For repository work with no own open or eligible merged pull request, open a new one and complete there. " +
+    "If the task says `merges: false`, push your work to the task's branch and report the commit. Do not open a pull request. Otherwise, open a pull request for repository work with no open or eligible merged pull request of its own. " +
     "For a next change after a retained predecessor merge, with no own pull request and only an external record corrected, " +
     "send the architect the exact changed record, its version and evidence. Stop without an empty commit, empty pull request or completion claim. " +
     "The refusal's message names that route's steps, the independent results included. " +

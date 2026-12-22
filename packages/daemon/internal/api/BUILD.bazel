@@ -134,6 +134,7 @@ go_library(
         "contract_20261222035525_sign-off-place.go",
         "contract_20261222060341_accept-plans-without-attesters.go",
         "contract_20261222070037_several-merges.go",
+        "contract_20261222150758_branchless-task-completion.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",

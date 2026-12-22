@@ -29,3 +29,25 @@ func TestNoWorkSignOffDoesNotInheritAnOldPullRequest(t *testing.T) {
 		t.Errorf("issue = %q with effects %s, want one move to verifying", next.OwnState, encoded(effects))
 	}
 }
+
+func TestFinishedWorkingTasksWithoutAMergeEnterVerifying(t *testing.T) {
+	t.Parallel()
+	implementation := LineStep{Phase: Implementing, Role: Implementer, Implements: true, Type: TypeImplementation}
+	for _, merges := range []bool{false, true} {
+		s := State{Issue: issueKey, Tree: treeKey, Tasks: []Task{
+			{ID: "a", Line: []LineStep{implementation}, At: 1, State: TaskDone},
+			{ID: "b", Line: []LineStep{implementation}, At: 1, State: TaskDone},
+		}}
+		wantState, wantEffects := ownStateVerifying, 1
+		if merges {
+			s.Tasks[1].Line = append(s.Tasks[1].Line, LineStep{Phase: Merging, Role: Merger})
+			s.Tasks[1].At = 2
+			wantState, wantEffects = "", 0
+		}
+		got, effects := Step(s, NewSettle(300))
+		if n := countKind(effects, EffectVerifyUnmerged); got.OwnState != wantState || n != wantEffects {
+			t.Errorf("merges=%t: issue state %q and %d verify effects, want %q and %d",
+				merges, got.OwnState, n, wantState, wantEffects)
+		}
+	}
+}
