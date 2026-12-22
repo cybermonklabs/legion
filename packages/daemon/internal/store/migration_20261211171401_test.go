@@ -29,15 +29,14 @@ const savedStartColumns = `select count(*)::text from information_schema.columns
 // The additive snapshot migration leaves legacy text unknown and first-start provenance false,
 // rather than inferring either. Its way back discards only selection and provenance metadata, not
 // saved work or other rows; its roll forward restores unknown/false defaults. The fixture takes
-// 20261217084907_core_agent_wait out of order before it writes a row, since record's reads of the
-// issue and its plan name plan_tasks.agent_wait_effect; that migration only adds a column with a
-// default, which the rows read before and after this migration hold alike.
-// The current issue reader also needs the close-wait and next-change request columns.
+// the additive agent-wait, fresh-start, observed close-wait and next-change request migrations
+// out of order because the current issue and plan readers name their columns.
 func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
 	migrateThrough(t, st, savedStartPullVersion-1)
 	applyVersion(t, st, coreAgentWaitVersion)
+	applyVersion(t, st, startFreshVersion)
 	applyVersion(t, st, migrations.ObservedCloseWaits)
 	applyVersion(t, st, migrations.NextChangeRequest)
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,

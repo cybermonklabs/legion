@@ -158,6 +158,7 @@ type Issue struct {
 	Phase              string `json:"phase"`
 	CloseWaits         bool   `json:"closeWaits,omitempty"`
 	CloseWaitRequester string `json:"closeWaitRequester,omitempty"`
+	Generation         int64  `json:"generation,omitempty"`
 	// StepRole is the role of the step the issue's task runs at PhaseStep, a role the deployment
 	// defines, and of a hold taken from it; absent elsewhere, and from every daemon before it.
 	StepRole string `json:"stepRole,omitempty"`
@@ -205,6 +206,8 @@ const (
 	// observed only for an issue carrying one: a daemon that sends none leaves the reader to the
 	// parent chain rather than to a guess.
 	FieldTree = "tree"
+	// FieldGeneration records the issue's workflow generation even before it starts a step.
+	FieldGeneration = "generation"
 	// FieldAdmission is the daemon's whole admission block, observed once per read under
 	// AdmissionKey rather than on any issue: the waiting line's order, the blockers and the cap
 	// belong to the project, not to one issue.
@@ -277,10 +280,10 @@ type Observation struct {
 // AdmissionKey: the admission block and the settings the daemon reports, neither of which belongs
 // to an issue.
 //
-// Phase, the step role, slot, the wait and close_waits are observed on every issue, `null` where
-// the issue carries none. A first `null` writes no row (recordObservations).
-// A claim is observed for each role the read names — the architect and each
-// worker — and a tree only for an issue the daemon named one for. A field this list does not
+// Phase, the step role, slot, the wait and both close-wait fields are observed on every issue,
+// `null` where the issue carries none. A first `null` writes no row (recordObservations).
+// Generation and tree are observed only for issues carrying them. A claim is observed for each
+// role the read names — the architect and each worker. A field this list does not
 // carry is one the read no longer holds — an issue gone from the daemon's state, a role's claim
 // gone from an issue, a tree the daemon stopped naming — and the store writes it `null` where its
 // newest row holds a value (recordObservations), so the newest rows are this read's and nothing
@@ -292,7 +295,8 @@ type Observation struct {
 // passes through too (state_message.go), so a read and an event never encode one value differently.
 func (s State) Observations() []Observation {
 	keys := slices.Sorted(maps.Keys(s.Issues))
-	observations := make([]Observation, 0, len(keys)*6+2)
+	// Six fields per issue, one claim each, and the project's two.
+	observations := make([]Observation, 0, len(keys)*7+2)
 	observations = append(observations,
 		Observation{IssueKey: AdmissionKey, Field: FieldAdmission, Value: admissionValue(s.Admission)},
 		Observation{IssueKey: AdmissionKey, Field: FieldSettings, Value: settingsValue(s.Settings)},
@@ -306,6 +310,9 @@ func (s State) Observations() []Observation {
 		add(FieldCloseWaits, closeWaitsValue(issue.CloseWaits))
 		add(FieldCloseWaitRequester, closeWaitRequesterValue(issue.CloseWaitRequester))
 		add(FieldStepRole, stepRoleValue(issue.StepRole))
+		if issue.Generation > 0 {
+			add(FieldGeneration, generationValue(issue.Generation))
+		}
 		if issue.Tree != nil {
 			add(FieldTree, treeValue(issue.Tree))
 		}
@@ -338,6 +345,14 @@ func closeWaitsValue(waits bool) json.RawMessage {
 
 func closeWaitRequesterValue(requester string) json.RawMessage {
 	return encodeValue(optional(requester))
+}
+
+// generationValue is the issue's generation, or null when the daemon records none.
+func generationValue(generation int64) json.RawMessage {
+	if generation <= 0 {
+		return encodeValue(nil)
+	}
+	return encodeValue(generation)
 }
 
 // stepRoleValue is the role of the step an issue at PhaseStep runs, `null` where it runs none.

@@ -328,9 +328,9 @@ func TestAGrantWithNoTTLLastsUntilItsSessionEnds(t *testing.T) {
 			t.Fatalf("Values(%s grant) a week on = %v, %v, %v; want its value and no expiry", name, release.Values, release.Expires, err)
 		}
 	}
-	live, err := m.LiveGrants(ctx, enr)
+	live, _, err := m.EnrollmentRequests(ctx, enr)
 	if err != nil || len(live) != 2 || live[0].ExpiresAt != nil || live[1].ExpiresAt != nil {
-		t.Fatalf("LiveGrants = %+v, %v; want both grants, neither with an expiry", live, err)
+		t.Fatalf("EnrollmentRequests = %+v, %v; want both grants, neither with an expiry", live, err)
 	}
 	listed, err := m.GrantsForApprover(ctx, approver)
 	if err != nil || len(listed) != 2 || listed[0].ExpiresAt != nil || listed[1].ExpiresAt != nil {

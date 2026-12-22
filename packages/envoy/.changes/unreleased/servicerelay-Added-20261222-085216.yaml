@@ -1,0 +1,5 @@
+kind: Added
+body: Add a loopback relay that sends model and telemetry requests over TLS with the session’s own Cipher credential.
+time: 2026-12-22T08:52:16.81394471Z
+custom:
+    Issue: servicerelay
