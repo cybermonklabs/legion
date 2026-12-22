@@ -2,6 +2,29 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "step_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
+# The delivery-promise targets use the same model IDs at CI and deep depth.
+_DELIVERY_PROMISE_MODELS = [
+    "delivery-promise",
+    "delivery-promise-notifications-restore-direct",
+    "delivery-promise-notifications-restore-topic",
+    "delivery-promise-restart-fanout-restore-direct",
+    "delivery-promise-restart-fanout-restore-topic",
+    "delivery-promise-restart-restore-direct-kept",
+    "delivery-promise-restart-restore-direct-older-registered-copy-kept-k0",
+    "delivery-promise-restart-restore-direct-older-registered-copy-kept-k1",
+    "delivery-promise-restart-restore-direct-older-registered-copy-kept-k2-up",
+    "delivery-promise-restart-restore-direct-older-registered-copy-lost",
+    "delivery-promise-restart-restore-direct-older-unregistered",
+    "delivery-promise-restart-restore-topic-kept",
+    "delivery-promise-restart-restore-topic-older-copy-kept-k0",
+    "delivery-promise-restart-restore-topic-older-copy-kept-k1-up",
+    "delivery-promise-restart-restore-topic-older-copy-lost",
+    "delivery-promise-restore-fanout",
+    "delivery-promise-restore-streams-direct-registered",
+    "delivery-promise-restore-streams-direct-unregistered",
+    "delivery-promise-restore-streams-topic",
+]
+
 # Inputs read by manifest validation and test selection.
 _MANIFEST_READS = [
     ":manifest_paths",
@@ -64,44 +87,7 @@ step_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         # //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
         "airlock",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise
-        "delivery-promise",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_notifications_restore_direct
-        "delivery-promise-notifications-restore-direct",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_notifications_restore_topic
-        "delivery-promise-notifications-restore-topic",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_fanout_restore_direct
-        "delivery-promise-restart-fanout-restore-direct",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_fanout_restore_topic
-        "delivery-promise-restart-fanout-restore-topic",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_kept
-        "delivery-promise-restart-restore-direct-kept",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k0
-        "delivery-promise-restart-restore-direct-older-registered-copy-kept-k0",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k1
-        "delivery-promise-restart-restore-direct-older-registered-copy-kept-k1",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k2_up
-        "delivery-promise-restart-restore-direct-older-registered-copy-kept-k2-up",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_registered_copy_lost
-        "delivery-promise-restart-restore-direct-older-registered-copy-lost",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_unregistered
-        "delivery-promise-restart-restore-direct-older-unregistered",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_topic_kept
-        "delivery-promise-restart-restore-topic-kept",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_topic_older_copy_kept_k0
-        "delivery-promise-restart-restore-topic-older-copy-kept-k0",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_topic_older_copy_kept_k1_up
-        "delivery-promise-restart-restore-topic-older-copy-kept-k1-up",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_topic_older_copy_lost
-        "delivery-promise-restart-restore-topic-older-copy-lost",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_fanout
-        "delivery-promise-restore-fanout",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_streams_direct_registered
-        "delivery-promise-restore-streams-direct-registered",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_streams_direct_unregistered
-        "delivery-promise-restore-streams-direct-unregistered",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_streams_topic
-        "delivery-promise-restore-streams-topic",
+    ] + _DELIVERY_PROMISE_MODELS + [
         # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
         "fixture",
         # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests
@@ -124,6 +110,7 @@ with_tools_test(
         "tests/models/matrix-leg.sh",
         "listed",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+    ] + _DELIVERY_PROMISE_MODELS + [
         "fixture",
         "stall-notice-envoy",
         "deep",
