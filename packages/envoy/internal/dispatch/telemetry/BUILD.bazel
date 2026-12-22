@@ -43,6 +43,10 @@ CONTAINER_PARTS = {
     "telemetry_containers_one_record_test": [
         "TestOneRecord",
     ],
+    "telemetry_containers_prerequisite_edges_test": [
+        "TestAStackedPullRequestIsABlockedByEdgeWithNoLink",
+        "TestLegionReaderReadsTheStackEdgesOfAPublicProjectAlone",
+    ],
     "telemetry_containers_project_deploys_test": [
         "TestEveryDeployOfAProjectsRepositories",
         "TestLegionReaderReadsTheDeploysOfAPublicProjectAlone",
@@ -139,6 +143,7 @@ go_test(
         "github_rate_test.go",
         "github_use_instant_test.go",
         "github_use_test.go",
+        "prerequisite_edges_test.go",
         "project_deploys_test.go",
         "store_schema_test.go",
         "store_test.go",
@@ -169,6 +174,8 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
+        "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
