@@ -24,6 +24,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import { useTooltips } from "../../components/tooltips";
+import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
@@ -257,6 +258,7 @@ function AskByline({
   thread: AskRead | undefined;
 }): ReactNode {
   const tooltips = useTooltips();
+  const firstScreen = useTurnFirstScreen();
   const text = useAgentText(author);
   const asker = author === ask.author ? ask : { ...ask, author };
   const title =
@@ -355,7 +357,11 @@ function AskByline({
               data-byline-time=""
               {...marks?.authorText}
             >
-              <Timestamp at={at} shortUnder={tooltips ? "ask-body" : undefined} />
+              <Timestamp
+                at={at}
+                elementTiming={firstScreen.elementtiming}
+                shortUnder={tooltips ? "ask-body" : undefined}
+              />
             </span>
           </span>
         </span>
