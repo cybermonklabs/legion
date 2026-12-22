@@ -31,11 +31,15 @@ go_work_file(
 # base, which @testsleep_base holds as bytes (bazel/change_base.bzl), keyed on LEGION_BASE_SHA: the
 # key holds the bytes it compares and not the base's commit id. It follows the maps since the base
 # in the order they apply, which @moves_since_base reads at fetch time (moves.bzl). list_test.go says
-# what each state of the base's repository compares.
+# what each state of the base's repository compares; relation_test.go follows a file_split over a
+# scratch tree.
 go_analysis_test(
     name = "testsleep_test",
     size = "small",
-    srcs = ["list_test.go"],
+    srcs = [
+        "list_test.go",
+        "relation_test.go",
+    ],
     data = [
         ":go_work",  # keep
         "@moves_since_base//:moves.json",  # keep

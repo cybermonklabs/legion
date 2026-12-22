@@ -4,10 +4,11 @@ bazel/go/defs.bzl's all_files() calls go_sleep_test() in every package, and it d
 `go_sleep_test` in each one that holds a Go file. The test judges the files of its package that the
 rule reads by their path, whatever their build constraint: each _test.go file, and, in a test
 helper package, each non-test Go file. Its data are those files, the package's go.mod where it has
-one, go.work, and the package's lines of sleeps.txt, which an action cuts out of the list
-(sleeplist rows). An edit to the list reruns that action in every package, and Bazel reruns a
-package's test only where its lines changed; an edit to a package's other files reruns no sleep
-test. A line whose package no longer holds a Go file is judged by no test.
+one, go.work, the package's lines of sleeps.txt, which an action cuts out of the list (sleeplist
+rows), and //:bazel_pins (.bazelversion), which every test holds. An edit to the list reruns that
+action in every package, and Bazel reruns a package's test only where its lines changed; an edit to
+a package's other files reruns no sleep test. A line whose package no longer holds a Go file is
+judged by no test.
 
 The list itself, its form, its seed and its lines against those at the change base, is
 //packages/envoy/internal/lint/testsleep:testsleep_test's, which reads go.work through
@@ -46,6 +47,7 @@ def go_sleep_test():
         srcs = native.glob(["*.go" if helper else "*_test.go", "go.mod"], exclude = [".*", "_*"], allow_empty = True),
         directory = package,
         helper = helper,
+        data = ["//:bazel_pins"],
     )
 
 def _go_sleep_test_impl(ctx):
@@ -60,7 +62,7 @@ def _go_sleep_test_impl(ctx):
     )
     executable = ctx.actions.declare_file(ctx.label.name)
     ctx.actions.symlink(output = executable, target_file = ctx.executable._sleeplist, is_executable = True)
-    runfiles = ctx.runfiles(files = ctx.files.srcs + [rows, ctx.file._work])
+    runfiles = ctx.runfiles(files = ctx.files.srcs + [rows, ctx.file._work] + ctx.files.data)
     return [
         DefaultInfo(executable = executable, runfiles = runfiles.merge(ctx.attr._sleeplist[DefaultInfo].default_runfiles)),
         RunEnvironmentInfo(environment = {
@@ -75,6 +77,7 @@ _go_sleep_test = rule(
     implementation = _go_sleep_test_impl,
     test = True,
     attrs = {
+        "data": attr.label_list(allow_files = True, doc = "More files the test holds: the repository's pins (//:bazel_pins), as every test does, so a new Bazel runs it again."),
         "directory": attr.string(mandatory = True, doc = "The package's directory, relative to the repository root."),
         "helper": attr.bool(doc = "Whether srcs holds the package's non-test Go files."),
         "srcs": attr.label_list(allow_files = [".go", ".mod"], doc = "The files of the package the rule reads, and its go.mod."),

@@ -15,9 +15,10 @@ import (
 // path at or below a source to the same place at or below its destination; a declaration extract
 // moves each test file it names to its own destination, and adds the file that receives the
 // declarations for each non-test file of its source package, which stays; a split adds each .go
-// file of the tree (s) under its destinations, and its shared file stays. Where held, start is a
-// file the tree still holds, which a rename or an extract that would move start itself does not
-// move: such a path names the file the tree holds, and a map that kept its source still applies.
+// file of the tree (s) that its destinations select (pieceOf), and its shared file stays. Where
+// held, start is a file the tree still holds, which a rename or an extract that would move start
+// itself does not move: such a path names the file the tree holds, and a map that kept its source
+// still applies.
 func (s Scope) replay(start string, moves []move, held bool) map[string]bool {
 	at := map[string]bool{start: true}
 	for index, m := range moves {
@@ -52,7 +53,7 @@ func (s Scope) replay(start string, moves []move, held bool) map[string]bool {
 			case "file_split":
 				next[p] = true
 				if p == m.Sources[0] {
-					for _, piece := range s.splitPieces(m.Destinations, moves[index+1:]) {
+					for _, piece := range s.splitPieces(m, moves[index+1:]) {
 						next[piece] = true
 					}
 				}
@@ -63,18 +64,18 @@ func (s Scope) replay(start string, moves []move, held bool) map[string]bool {
 	return at
 }
 
-// splitPieces answers the paths a split whose destinations are dests put files at, as the split's
-// own step has them: each .go file of the tree walked back through later, the maps after the split
-// (backward), at each path at or below a destination it reaches. The maps after the split then
-// carry each piece forward to where the tree holds it.
-func (s Scope) splitPieces(dests []string, later []move) []string {
+// splitPieces answers the paths the split m put files at, as the split's own step has them: each .go
+// file of the tree walked back through later, the maps after the split (backward), at each path it
+// reaches that is a piece of m (pieceOf). The maps after the split then carry each piece forward to
+// where the tree holds it.
+func (s Scope) splitPieces(m move, later []move) []string {
 	pieces := map[string]bool{}
 	for _, file := range s.sorted {
 		if !strings.HasSuffix(file, ".go") {
 			continue
 		}
 		for _, p := range backward(file, later) {
-			if slices.ContainsFunc(dests, func(dir string) bool { return strings.HasPrefix(p, dir+"/") }) {
+			if pieceOf(m, p) {
 				pieces[p] = true
 			}
 		}
@@ -82,11 +83,55 @@ func (s Scope) splitPieces(dests []string, later []move) []string {
 	return slices.Sorted(maps.Keys(pieces))
 }
 
+// pieceOf is whether the split m puts a piece at p, as the move tool's split selects the files it
+// writes (tools/moves/internal/transform/split.go, splitTree): a path one of its destinations
+// selects (selects), other than its shared file, which keeps the skeleton.
+func pieceOf(m move, p string) bool {
+	return p != m.Sources[0] && slices.ContainsFunc(m.Destinations, func(pattern string) bool { return selects(pattern, p) })
+}
+
+// selects is whether a map's pattern selects p, as the move tool's manifest.Match decides it
+// (tools/moves/internal/manifest/manifest.go), which this module cannot import: a pattern with no *,
+// ? or [ is a path, which selects itself and each path below it; any other is matched segment by
+// segment with path.Match, where a leading or inner ** segment matches any number of segments, none
+// included, and a trailing one each path below the directory before it, but not that directory.
+func selects(pattern, p string) bool {
+	if !strings.ContainsAny(pattern, "*?[") {
+		_, ok := under(p, pattern)
+		return ok
+	}
+	return segmentsMatch(strings.Split(pattern, "/"), strings.Split(p, "/"))
+}
+
+func segmentsMatch(pattern, p []string) bool {
+	for len(pattern) > 0 {
+		if pattern[0] == "**" {
+			if len(pattern) == 1 {
+				return len(p) > 0
+			}
+			for skip := 0; skip <= len(p); skip++ {
+				if segmentsMatch(pattern[1:], p[skip:]) {
+					return true
+				}
+			}
+			return false
+		}
+		if len(p) == 0 {
+			return false
+		}
+		if ok, err := path.Match(pattern[0], p[0]); err != nil || !ok {
+			return false
+		}
+		pattern, p = pattern[1:], p[1:]
+	}
+	return len(p) == 0
+}
+
 // backward answers the paths that file could have had before the maps of moves, walked from the
 // last: a rename takes a path at or below its destination back to the same place at or below its
 // source; an extract takes its destination at i>0 back to its source at i, and the file that
 // receives the declarations both to itself and to a non-test file of its source package (member),
-// where the declarations came from; a split takes a path below its destinations both to itself and
+// where the declarations came from; a split takes each of its pieces (pieceOf) both to itself and
 // to its shared file, which held the entry before the split.
 func backward(file string, moves []move) []string {
 	paths := []string{file}
@@ -117,7 +162,7 @@ func backward(file string, moves []move) []string {
 				earlier = append(earlier, back...)
 			case "file_split":
 				earlier = append(earlier, p)
-				if slices.ContainsFunc(m.Destinations, func(dir string) bool { return strings.HasPrefix(p, dir+"/") }) {
+				if pieceOf(m, p) {
 					earlier = append(earlier, m.Sources[0])
 				}
 			}
