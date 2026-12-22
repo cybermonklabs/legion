@@ -2,9 +2,12 @@ package barrierread
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -34,9 +37,10 @@ func TestTheReadsReturnPrerequisitesOnly(t *testing.T) {
 // release render, a step's render after its roll, and the held render after its roll. The release
 // render and the held render, whose explicit permissions writers take HeldAPI's denies, each
 // refuse while the update revision's template still carries the render before it, since no pod
-// has rolled onto its denies; the refusal names a rollout restart of the hub's pods. A step's
-// render keeps the release render's deny digest and rolls the pods through the callout
-// annotation, which the read does not read, so the read passes on it before that roll too.
+// has rolled onto its denies; the refusal names no remedy, since a rollout restart keeps that
+// template's annotation and only an apply of the hub's render writes it. A step's render keeps
+// the release render's deny digest and rolls the pods through the callout annotation, which the
+// read does not read, so the read passes on it before that roll too.
 func TestTheReadPassesOnADeniedStack(t *testing.T) {
 	for _, row := range []struct {
 		name            string
@@ -60,7 +64,7 @@ func TestTheReadPassesOnADeniedStack(t *testing.T) {
 				requirePassed(t, result, err)
 				return
 			}
-			requireRefused(t, result, err, Refusal{Rule: RuleRevisionWithoutDenyRender, Object: updateRev, Remedy: RemedyRestartHubPods})
+			requireRefused(t, result, err, Refusal{Rule: RuleRevisionWithoutDenyRender, Object: updateRev})
 		})
 	}
 }
@@ -241,9 +245,10 @@ func TestTheReadRefusesAnAuthPodOfAnOlderImage(t *testing.T) {
 
 // The update revision's template must carry the deny digest of the render the ConfigMap holds,
 // every hub pod must run the update revision, and the StatefulSet's status must be current. Each
-// row fails one alone. A grant-only change leaves the digest as it was, so a stack whose pods
-// rolled before it passes: that proves only the barrier prerequisites, never that a server took
-// the change.
+// row fails one alone. A pod of another revision names a rollout restart of the hub's pods as its
+// remedy; a template without the digest names none, since a restart keeps that template's
+// annotation. A grant-only change leaves the digest as it was, so a stack whose pods rolled before
+// it passes: that proves only the barrier prerequisites, never that a server took the change.
 func TestTheBarrierReadRefusesAPodWithoutTheDenyRender(t *testing.T) {
 	t.Run("older-revision", func(t *testing.T) {
 		s := releaseStack(t)
@@ -256,12 +261,12 @@ func TestTheBarrierReadRefusesAPodWithoutTheDenyRender(t *testing.T) {
 		s := releaseStack(t)
 		set(s.object("controllerrevision", updateRev), nil, "data", "spec", "template", "metadata", "annotations", core.DenyRenderAnnotation)
 		result, err := s.read()
-		requireRefused(t, result, err, Refusal{Rule: RuleRevisionWithoutDenyRender, Object: updateRev, Remedy: RemedyRestartHubPods})
+		requireRefused(t, result, err, Refusal{Rule: RuleRevisionWithoutDenyRender, Object: updateRev})
 	})
 	t.Run("earlier-annotation", func(t *testing.T) {
 		s := newRolledStack(t, releaseRender(t), mainRender(t), mainRender(t))
 		result, err := s.read()
-		requireRefused(t, result, err, Refusal{Rule: RuleRevisionWithoutDenyRender, Object: updateRev, Remedy: RemedyRestartHubPods})
+		requireRefused(t, result, err, Refusal{Rule: RuleRevisionWithoutDenyRender, Object: updateRev})
 	})
 	t.Run("lagging-generation", func(t *testing.T) {
 		s := releaseStack(t)
@@ -312,6 +317,20 @@ func TestTheReadRefusesAPodThatStartedBeforeTheAuthRollout(t *testing.T) {
 		result, err := s.read()
 		requireRefused(t, result, err, Refusal{Rule: RuleHubPodStartedBeforeAuthRollout, Pods: []string{"example-nats-0"}, Remedy: RemedyRestartHubPods})
 	})
+}
+
+// A hub pod that is not running runs no revision, so the barrier read refuses it, naming the pod
+// and no remedy, since no restart is sure to make it run: each phase Kubernetes gives a pod but
+// Running, on one pod of a stack that passes otherwise.
+func TestTheBarrierReadRefusesAPodThatIsNotRunning(t *testing.T) {
+	for _, phase := range []string{"Pending", "Succeeded", "Failed", "Unknown"} {
+		t.Run(phase, func(t *testing.T) {
+			s := releaseStack(t)
+			set(s.object("pod", "example-nats-1"), phase, "status", "phase")
+			result, err := s.read()
+			requireRefused(t, result, err, Refusal{Rule: RuleHubPodNotRunning, Pods: []string{"example-nats-1"}})
+		})
+	}
 }
 
 // A hub that runs fewer pods than its StatefulSet declares is refused, naming the pod it lacks.
@@ -409,6 +428,54 @@ func TestTheBarrierReadSkipsTheFloorWithNoCallout(t *testing.T) {
 	set(s.object("pod", "example-nats-0"), "2025-01-01T00:00:00Z", "status", "startTime")
 	result, err := s.read()
 	requirePassed(t, result, err)
+}
+
+// nats-server reads an authorization block's callout under either of two names, auth_callout and
+// auth_hook, so each read takes an auth_hook block for the callout: the barrier read holds the
+// auth service to the floor on a hub that names one, and the step's read passes such a hub and
+// such an expected render.
+func TestTheReadReadsAnAuthHookAsTheCallout(t *testing.T) {
+	hooked := func(t *testing.T, text string) string {
+		t.Helper()
+		require.Equal(t, 1, strings.Count(text, "auth_callout"), "the render names its callout once")
+		return strings.Replace(text, "auth_callout", "auth_hook", 1)
+	}
+	t.Run("barrier-read-floor", func(t *testing.T) {
+		s := newStack(t, hooked(t, releaseRender(t)), mainRender(t))
+		s.imageOf(firstAuthPod, olderImage)
+		s.imageOf(secondAuthPod, olderImage)
+		result, err := s.read()
+		requireRefused(t, result, err, Refusal{Rule: RuleAuthBeforeFloor, Commits: []string{olderRevision}, Compared: Behind})
+	})
+	t.Run("step-read-hub", func(t *testing.T) {
+		s := newStack(t, hooked(t, releaseRender(t)), mainRender(t))
+		result, err := s.stepRead()
+		requirePassed(t, result, err)
+	})
+	t.Run("step-read-expected-render", func(t *testing.T) {
+		s := releaseStack(t)
+		require.NoError(t, os.WriteFile(s.in.ExpectedRender, []byte(hooked(t, stepRender(t))), 0o600))
+		result, err := s.stepRead()
+		requirePassed(t, result, err)
+	})
+}
+
+// Every hub's render declares a user, so the barrier read refuses an auth.conf from which it reads
+// none, though no user there admits a subject: an empty file, an authorization block whose users
+// list is empty, one that holds a callout alone, and an account with no users.
+func TestTheReadRefusesAnAuthConfWithNoUser(t *testing.T) {
+	for _, row := range []struct{ name, authConf string }{
+		{"empty", ""},
+		{"empty-users-list", "authorization {\n  users = []\n}\n"},
+		{"callout-alone", calloutOnly},
+		{"account-without-users", "accounts {\n  CLIENTS {\n    jetstream: enabled\n  }\n}\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := newStack(t, row.authConf, mainRender(t))
+			result, err := s.read()
+			requireRefused(t, result, err, Refusal{Rule: RuleAuthConfNoUser, Object: hubConfigMap})
+		})
+	}
 }
 
 // The step's read refuses while the auth service runs a release behind the floor: an older Cipher
@@ -597,15 +664,32 @@ func TestTheReadsRefuseOnePodBehindTheFloor(t *testing.T) {
 	}
 }
 
-// Auth pods that run two revisions are refused, though each is at or after the floor.
+// Auth pods that run two revisions are refused, though each is at or after the floor, and so is one
+// auth pod whose second container runs an image of another revision than its first, each of whose
+// platforms names one revision: the refusal names the pods and both revisions.
 func TestTheReadsRefusePodsOfDifferentRevisions(t *testing.T) {
-	for _, name := range sortedRows(both) {
-		t.Run(name, func(t *testing.T) {
-			s := releaseStack(t)
-			s.imageOf(secondAuthPod, laterImage)
-			result, err := both[name](s)
-			requireRefused(t, result, err, Refusal{Rule: RuleAuthPodsDisagree, Pods: []string{firstAuthPod, secondAuthPod},
-				Commits: []string{authRevision, laterRevision}})
+	for _, row := range []struct {
+		name string
+		edit func(*stack)
+		want Refusal
+	}{
+		{"two-pods", func(s *stack) { s.imageOf(secondAuthPod, laterImage) },
+			Refusal{Rule: RuleAuthPodsDisagree, Pods: []string{firstAuthPod, secondAuthPod}, Commits: []string{authRevision, laterRevision}}},
+		{"two-containers", func(s *stack) {
+			pod := s.object("pod", firstAuthPod)
+			statuses, _ := lookup(pod, "status", "containerStatuses").([]any)
+			set(pod, append(statuses, map[string]any{"name": "example-sidecar", "imageID": laterImage}), "status", "containerStatuses")
+		}, Refusal{Rule: RuleAuthPodsDisagree, Pods: []string{firstAuthPod}, Commits: []string{authRevision, laterRevision}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for _, name := range sortedRows(both) {
+				t.Run(name, func(t *testing.T) {
+					s := releaseStack(t)
+					row.edit(s)
+					result, err := both[name](s)
+					requireRefused(t, result, err, row.want)
+				})
+			}
 		})
 	}
 }
@@ -752,4 +836,70 @@ func TestTheFloorRuleReadsTheRolloutsEnd(t *testing.T) {
 	end, err := checkFloor(context.Background(), s.rel, s.in.AuthFloor, authOf(t, s))
 	require.NoError(t, err)
 	require.True(t, end.Equal(rolloutEndOf), "%s", end)
+}
+
+// A refusal whose remedy is a rollout restart of the hub's pods is one that restart clears. Every
+// test of the package that reads a fixture stack runs here, and each of its reads that refuses
+// with RemedyRestartHubPods is followed, in a subtest of its row, by what `kubectl rollout restart`
+// does to that stack (restarted): the same read of the restarted stack must pass whole.
+func TestEveryRestartRemedyClearsItsRefusal(t *testing.T) {
+	afterRead = func(s *stack, read readFunc, err error) {
+		var refusal *Refusal
+		if !errors.As(err, &refusal) || refusal.Remedy != RemedyRestartHubPods {
+			return
+		}
+		rule := refusal.Rule
+		s.t.Run("after-restart", func(t *testing.T) {
+			t.Logf("a rollout restart of the hub's pods after the refusal %s", rule)
+			result, err := s.restarted(t).readWith(read)
+			if s.in.RoleLeaseKeys {
+				requirePassedCovering(t, result, err)
+			} else {
+				requirePassed(t, result, err)
+			}
+		})
+	}
+	t.Cleanup(func() { afterRead = nil })
+	for _, test := range []func(*testing.T){
+		TestTheReadsReturnPrerequisitesOnly,
+		TestTheReadPassesOnADeniedStack,
+		TestTheBarrierReadRefusesBeforeTheAuthRolloutEnds,
+		TestTheReadRefusesAStaticUserThatCanPublishABarrier,
+		TestAHandWrittenUserWhoseAllowOverlapsNonePasses,
+		TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag,
+		TestAHandWrittenUserWhoseRulesOverlapADeniedSubjectFails,
+		TestABroadCustomAllowPassesOnlyWithCompleteDenies,
+		TestTheReadRefusesAReleaseBeforeTheDeny,
+		TestTheReadRefusesAnAuthPodOfAnOlderImage,
+		TestTheBarrierReadRefusesAPodWithoutTheDenyRender,
+		TestTheReadRefusesAPodThatStartedBeforeTheAuthRollout,
+		TestTheBarrierReadRefusesAPodThatIsNotRunning,
+		TestTheReadRefusesFewerPodsThanDeclared,
+		TestTheReadRefusesAHubWithNoReadablePod,
+		TestTheReadRefusesWhenAReadFails,
+		TestTheReadOnAStackWithNoCalloutReadsUsersAndPods,
+		TestTheBarrierReadSkipsTheFloorWithNoCallout,
+		TestTheReadReadsAnAuthHookAsTheCallout,
+		TestTheReadRefusesAnAuthConfWithNoUser,
+		TestTheStepReadRefusesAnOlderAuthRelease,
+		TestTheStepReadRefusesAnUnreadableRelease,
+		TestTheStepReadRefusesAStackWithNoCallout,
+		TestTheStepReadPassesOnThisRelease,
+		TestTheReadsPassALaterRelease,
+		TestTheReadsRefuseAnOldReplicaSetsPod,
+		TestTheReadsRefuseAStackWithNoClusteredHub,
+		TestTheReadsResolveTheRunningPodsImage,
+		TestTheReadsRefuseOnePodBehindTheFloor,
+		TestTheReadsRefusePodsOfDifferentRevisions,
+		TestTheStepReadRefusesBeforeTheRolloutEnds,
+		TestTheStepReadRefusesOnePodBehindTheFloor,
+		TestTheStepReadRefusesWhenAReadFails,
+		TestTheStepReadRefusesARenderReleaseBeforeTheFloor,
+		TestTheStepReadRefusesAnUnusableRenderRelease,
+		TestTheStepReadChecksTheExpectedRender,
+		TestTheReadsMakeNoKubernetesWrite,
+	} {
+		name := runtime.FuncForPC(reflect.ValueOf(test).Pointer()).Name()
+		t.Run(name[strings.LastIndex(name, ".")+1:], test)
+	}
 }

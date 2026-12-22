@@ -4,14 +4,14 @@
 # must fail: TestTheBarrierReadRefusesAPodWithoutTheDenyRender/earlier-annotation
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -375,11 +375,7 @@
+@@ -380,11 +380,7 @@
  		return &Refusal{Rule: RuleUnreadable, Object: sts.UpdateRevision, Err: err,
  			message: fmt.Sprintf("cannot read the update revision %q of the StatefulSet %s: %v", sts.UpdateRevision, in.HubStatefulSet, err)}
  	}
 -	if got := revision.TemplateAnnotations[core.DenyRenderAnnotation]; got != want {
--		return &Refusal{Rule: RuleRevisionWithoutDenyRender, Object: sts.UpdateRevision, Remedy: RemedyRestartHubPods,
--			message: fmt.Sprintf("the update revision %q's pod template carries %s %q, not %q, the deny digest of the auth.conf the hub holds: no pod has rolled onto that render; %s",
--				sts.UpdateRevision, core.DenyRenderAnnotation, got, want, restartRemedy(in.HubStatefulSet))}
+-		return &Refusal{Rule: RuleRevisionWithoutDenyRender, Object: sts.UpdateRevision,
+-			message: fmt.Sprintf("the update revision %q's pod template carries %s %q, not %q, the deny digest of the auth.conf the hub holds, so no pod has rolled onto that render: an apply of the hub's render writes that annotation, which a rollout restart keeps as the template holds it",
+-				sts.UpdateRevision, core.DenyRenderAnnotation, got, want)}
 -	}
 +	_, _ = revision, want
  	var missing []string

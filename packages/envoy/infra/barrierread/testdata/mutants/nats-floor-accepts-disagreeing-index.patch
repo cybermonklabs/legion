@@ -3,13 +3,13 @@
 # must fail: TestTheFloorRule/platforms-disagree
 --- a/packages/envoy/infra/barrierread/floor.go
 +++ b/packages/envoy/infra/barrierread/floor.go
-@@ -133,8 +133,7 @@
- 			case revision == "":
- 				revision = r
- 			case r != revision:
+@@ -134,8 +134,7 @@
+ 			case got == "":
+ 				got = r
+ 			case r != got:
 -				return "", &Refusal{Rule: RuleImagePlatformsDisagree, Pods: []string{pod.Name}, Object: image, Commits: revisions,
 -					message: fmt.Sprintf("the platforms of the image %s that the auth pod %s runs name different revisions: %s", image, pod.Name, strings.Join(revisions, ", "))}
 +				continue
  			}
  		}
- 	}
+ 		if revision == "" {

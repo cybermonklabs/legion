@@ -1,0 +1,25 @@
+# nats-read-revision-refusal-names-restart: the refusal of an update revision whose pod template lacks the deny digest names a rollout restart as its remedy, though the restart keeps that template's annotation, so a caller that runs it reads the same refusal again.
+# package: ./infra/barrierread/
+# must fail: TestEveryRestartRemedyClearsItsRefusal/TestTheBarrierReadRefusesAPodWithoutTheDenyRender/missing-annotation
+# must fail: TestEveryRestartRemedyClearsItsRefusal/TestTheBarrierReadRefusesAPodWithoutTheDenyRender/earlier-annotation
+# must fail: TestEveryRestartRemedyClearsItsRefusal/TestTheReadPassesOnADeniedStack/release-render
+# must fail: TestEveryRestartRemedyClearsItsRefusal/TestTheReadPassesOnADeniedStack/held-render
+# must fail: TestTheBarrierReadRefusesAPodWithoutTheDenyRender/missing-annotation
+# must fail: TestTheBarrierReadRefusesAPodWithoutTheDenyRender/earlier-annotation
+# must fail: TestTheReadPassesOnADeniedStack/release-render
+# must fail: TestTheReadPassesOnADeniedStack/held-render
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -381,9 +381,9 @@
+ 			message: fmt.Sprintf("cannot read the update revision %q of the StatefulSet %s: %v", sts.UpdateRevision, in.HubStatefulSet, err)}
+ 	}
+ 	if got := revision.TemplateAnnotations[core.DenyRenderAnnotation]; got != want {
+-		return &Refusal{Rule: RuleRevisionWithoutDenyRender, Object: sts.UpdateRevision,
+-			message: fmt.Sprintf("the update revision %q's pod template carries %s %q, not %q, the deny digest of the auth.conf the hub holds, so no pod has rolled onto that render: an apply of the hub's render writes that annotation, which a rollout restart keeps as the template holds it",
+-				sts.UpdateRevision, core.DenyRenderAnnotation, got, want)}
++		return &Refusal{Rule: RuleRevisionWithoutDenyRender, Object: sts.UpdateRevision, Remedy: RemedyRestartHubPods,
++			message: fmt.Sprintf("the update revision %q's pod template carries %s %q, not %q, the deny digest of the auth.conf the hub holds: no pod has rolled onto that render; %s",
++				sts.UpdateRevision, core.DenyRenderAnnotation, got, want, restartRemedy(in.HubStatefulSet))}
+ 	}
+ 	var missing []string
+ 	for i := range sts.Replicas {

@@ -5,8 +5,8 @@
 # must fail: TestTheStepReadChecksTheExpectedRender/unparsable
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -429,16 +429,15 @@
- // not a step's render: no authorization block holding an auth_callout, or no user.
+@@ -438,16 +438,15 @@
+ // not a step's render: no authorization block holding a callout block, or no user.
  func checkExpectedRender(path string) error {
  	if path == "" {
 -		return &Refusal{Rule: RuleNoExpectedRender,

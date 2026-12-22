@@ -1,21 +1,11 @@
 # nats-read-pod-refusals-name-no-remedy: the barrier read's refusals of the hub's pods name no remedy, though each message still names the rollout restart, so a caller reads no required action from the refusal.
 # package: ./infra/barrierread/
 # must fail: TestTheBarrierReadRefusesAPodWithoutTheDenyRender/older-revision
-# must fail: TestTheBarrierReadRefusesAPodWithoutTheDenyRender/missing-annotation
 # must fail: TestTheReadRefusesAPodThatStartedBeforeTheAuthRollout/inside-the-grace
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -376,7 +376,7 @@
- 			message: fmt.Sprintf("cannot read the update revision %q of the StatefulSet %s: %v", sts.UpdateRevision, in.HubStatefulSet, err)}
- 	}
- 	if got := revision.TemplateAnnotations[core.DenyRenderAnnotation]; got != want {
--		return &Refusal{Rule: RuleRevisionWithoutDenyRender, Object: sts.UpdateRevision, Remedy: RemedyRestartHubPods,
-+		return &Refusal{Rule: RuleRevisionWithoutDenyRender, Object: sts.UpdateRevision,
- 			message: fmt.Sprintf("the update revision %q's pod template carries %s %q, not %q, the deny digest of the auth.conf the hub holds: no pod has rolled onto that render; %s",
- 				sts.UpdateRevision, core.DenyRenderAnnotation, got, want, restartRemedy(in.HubStatefulSet))}
- 	}
-@@ -393,11 +393,11 @@
- 				message: fmt.Sprintf("cannot read the hub pod %s: %v", name, err)}
+@@ -402,11 +402,11 @@
+ 				message: fmt.Sprintf("the hub pod %s is in phase %q, not \"Running\", so it runs no revision the read can hold to the update revision", name, pod.Phase)}
  		}
  		if got := pod.Labels[revisionLabel]; got != sts.UpdateRevision {
 -			return &Refusal{Rule: RuleHubPodOfOtherRevision, Pods: []string{name}, Object: got, Remedy: RemedyRestartHubPods,

@@ -1,15 +1,16 @@
 // Package barrierread is `envoy-infra barrier-read` and `envoy-infra step-read`, two read-only
 // prerequisite checks of a clustered hub stack that the held command runs before an apply.
 //
-// The barrier deny's read (Read) passes only when every static user of the hub's auth.conf
-// refuses both barrier subjects and both flow-control forms (condition 1); on a stack with a
-// callout, every running auth pod runs the floor's commit or a later one (condition 2, the floor
-// rule, checkFloor); and the hub's StatefulSet status is current, every pod of its declared
-// replicas runs the update revision, whose pod template carries the deny digest of the auth.conf
-// the hub holds, and, with a callout, every pod started after the auth service's rollout ended
-// (condition 3). The step's read (StepRead) runs first in each layout step's apply: it passes only
-// on a stack with a callout whose auth pods and render release both pass the floor rule, and whose
-// expected render, the auth.conf the apply writes, passes condition 1.
+// The barrier deny's read (Read) passes only when the hub's auth.conf declares a static user, as
+// every hub's render does, and every one refuses both barrier subjects and both flow-control forms
+// (condition 1); on a stack with a callout, every running auth pod runs the floor's commit or a
+// later one (condition 2, the floor rule, checkFloor); and the hub's StatefulSet status is current,
+// every pod of its declared replicas is running, on the update revision, whose pod template
+// carries the deny digest of the auth.conf the hub holds, and, with a callout, every pod started
+// after the auth service's rollout ended (condition 3). The step's read (StepRead) runs first in
+// each layout step's apply: it passes only on a stack with a callout whose auth pods and render
+// release both pass the floor rule, and whose expected render, the auth.conf the apply writes,
+// passes condition 1.
 //
 // A pass proves rendered rules and their roll only, never the permissions a running server
 // enforces: a pod of a reused revision can rest on reloads, which nats-server can refuse. Each read
@@ -184,6 +185,10 @@ func Read(ctx context.Context, src Source, rel Release, in Inputs) (Result, erro
 	if err != nil {
 		return Result{}, invalidAuthConf(in, err)
 	}
+	if len(users) == 0 {
+		return Result{}, &Refusal{Rule: RuleAuthConfNoUser, Object: in.HubConfigMap,
+			message: "the hub's auth.conf declares no user, in its authorization block or in any account, where every hub's render declares one"}
+	}
 	if err := condition1("the hub's auth.conf", in.HubConfigMap, users); err != nil {
 		return Result{}, err
 	}
@@ -328,15 +333,15 @@ func admittingUsers(users []core.ConfUser, admitted func(*core.Rules) []string) 
 	return admitting
 }
 
-// hasCallout is whether authConf's authorization block holds an auth_callout block, as nats-server
-// reads it, its keys in any case.
+// hasCallout is whether authConf's authorization block holds a callout block, as nats-server
+// reads it: under either of its names, auth_callout or auth_hook, its keys in any case.
 func hasCallout(authConf []byte) (bool, error) {
 	parsed, err := conf.Parse(string(authConf))
 	if err != nil {
 		return false, err
 	}
 	authorization, _ := confKey(parsed, "authorization").(map[string]any)
-	return confKey(authorization, "auth_callout") != nil, nil
+	return confKey(authorization, "auth_callout") != nil || confKey(authorization, "auth_hook") != nil, nil
 }
 
 func confKey(fields map[string]any, key string) any {
@@ -348,18 +353,18 @@ func confKey(fields map[string]any, key string) any {
 	return nil
 }
 
-// restartRemedy is RemedyRestartHubPods as a refusal's message names it: the restart that rolls
-// every hub pod onto the render the ConfigMap holds, after the auth service's rollout. The read
-// never runs it.
+// restartRemedy is RemedyRestartHubPods as a refusal's message names it: the restart that makes
+// every hub pod again from the update revision's template, after the auth service's rollout. The
+// read never runs it.
 func restartRemedy(statefulSet string) string {
 	return fmt.Sprintf("a rollout restart of the hub's pods (kubectl rollout restart statefulset/%s), once the auth service's rollout has ended, satisfies it", statefulSet)
 }
 
 // condition3 holds the hub's pods to the deny digest of the render its ConfigMap holds: the
 // StatefulSet's status is current, its update revision's template carries authConf's deny digest,
-// every pod of its declared replicas runs that revision, and, with a callout, started after the
-// auth service's rollout ended. A pod of the update revision was made from that template, so it
-// started after a render with that digest applied.
+// every pod of its declared replicas is running, on that revision, and, with a callout, started
+// after the auth service's rollout ended. A pod of the update revision was made from that
+// template, so it started after a render with that digest applied.
 func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, authConf []byte, callout bool, rolloutEnded time.Time) error {
 	if sts.ObservedGeneration != sts.Generation {
 		return &Refusal{Rule: RuleStatefulSetNotCurrent, Object: in.HubStatefulSet,
@@ -376,9 +381,9 @@ func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, aut
 			message: fmt.Sprintf("cannot read the update revision %q of the StatefulSet %s: %v", sts.UpdateRevision, in.HubStatefulSet, err)}
 	}
 	if got := revision.TemplateAnnotations[core.DenyRenderAnnotation]; got != want {
-		return &Refusal{Rule: RuleRevisionWithoutDenyRender, Object: sts.UpdateRevision, Remedy: RemedyRestartHubPods,
-			message: fmt.Sprintf("the update revision %q's pod template carries %s %q, not %q, the deny digest of the auth.conf the hub holds: no pod has rolled onto that render; %s",
-				sts.UpdateRevision, core.DenyRenderAnnotation, got, want, restartRemedy(in.HubStatefulSet))}
+		return &Refusal{Rule: RuleRevisionWithoutDenyRender, Object: sts.UpdateRevision,
+			message: fmt.Sprintf("the update revision %q's pod template carries %s %q, not %q, the deny digest of the auth.conf the hub holds, so no pod has rolled onto that render: an apply of the hub's render writes that annotation, which a rollout restart keeps as the template holds it",
+				sts.UpdateRevision, core.DenyRenderAnnotation, got, want)}
 	}
 	var missing []string
 	for i := range sts.Replicas {
@@ -391,6 +396,10 @@ func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, aut
 		if err != nil {
 			return &Refusal{Rule: RuleUnreadable, Pods: []string{name}, Err: err,
 				message: fmt.Sprintf("cannot read the hub pod %s: %v", name, err)}
+		}
+		if pod.Phase != "Running" {
+			return &Refusal{Rule: RuleHubPodNotRunning, Pods: []string{name},
+				message: fmt.Sprintf("the hub pod %s is in phase %q, not \"Running\", so it runs no revision the read can hold to the update revision", name, pod.Phase)}
 		}
 		if got := pod.Labels[revisionLabel]; got != sts.UpdateRevision {
 			return &Refusal{Rule: RuleHubPodOfOtherRevision, Pods: []string{name}, Object: got, Remedy: RemedyRestartHubPods,
@@ -426,7 +435,7 @@ func formatTime(t time.Time) string {
 
 // checkExpectedRender holds the auth.conf at path, the one the step's apply writes, to condition
 // 1. It refuses no path, a file it cannot read, text nats-server's parser refuses, and text that is
-// not a step's render: no authorization block holding an auth_callout, or no user.
+// not a step's render: no authorization block holding a callout block, or no user.
 func checkExpectedRender(path string) error {
 	if path == "" {
 		return &Refusal{Rule: RuleNoExpectedRender,
@@ -446,7 +455,7 @@ func checkExpectedRender(path string) error {
 	}
 	if !callout {
 		return &Refusal{Rule: RuleExpectedRenderNoCallout, Object: path,
-			message: fmt.Sprintf("the expected render %s has no authorization block holding an auth_callout, as a step's render does", path)}
+			message: fmt.Sprintf("the expected render %s has no authorization block holding a callout, auth_callout or auth_hook, as a step's render does", path)}
 	}
 	if len(users) == 0 {
 		return &Refusal{Rule: RuleExpectedRenderNoUser, Object: path,

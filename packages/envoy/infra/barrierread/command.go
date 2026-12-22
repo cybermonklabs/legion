@@ -14,15 +14,18 @@ import (
 
 const usageText = `usage: envoy-infra barrier-read --namespace <ns> --statefulset <name> --configmap <name> --auth-deployment <ns>/<name> --auth-floor <commit> [--role-lease-keys] [--context <kubeconfig context>] [--kubectl <path>]
        envoy-infra step-read --namespace <ns> --statefulset <name> --configmap <name> --auth-deployment <ns>/<name> --auth-floor <commit> --render-release <version> --expected-render <file> [--context <kubeconfig context>] [--kubectl <path>]
-  barrier-read, just before an apply that captures a barrier subject: passes only when every static
-    user of the auth.conf in the hub's ConfigMap refuses both barrier subjects and both
-    flow-control forms; on a stack with a callout, when every running pod of the auth service's
-    Deployment, in its own namespace, runs --auth-floor, a full commit of main, or a later commit,
-    once its rollout has ended; and when the hub's StatefulSet status is current and every pod of it
-    runs its update revision, whose pod template carries that auth.conf's deny digest, and, with a
-    callout, started after the auth service's rollout ended. Its refusal of the pods names the
-    remedy, a rollout restart of the hub's pods, which it never runs. With --role-lease-keys, every
-    static user must also refuse each role-lease key, and a pass names the keys it covered.
+  barrier-read, just before an apply that captures a barrier subject: passes only when the auth.conf
+    in the hub's ConfigMap declares a static user, and every one refuses both barrier subjects and
+    both flow-control forms; on a stack with a callout, when every running pod of the auth
+    service's Deployment, in its own namespace, runs --auth-floor, a full commit of main, or a
+    later commit, once its rollout has ended; and when the hub's StatefulSet status is current and
+    every pod of it is running, on its update revision, whose pod template carries that auth.conf's
+    deny digest, and, with a callout, started after the auth service's rollout ended. Its refusal
+    of a pod of another revision, or of one that started before that rollout ended, names the
+    remedy, a rollout restart of the hub's pods, which it never runs; its refusal of a template
+    without that digest names an apply of the hub's render, which a restart does not replace.
+    With --role-lease-keys, every static user must also refuse each role-lease key, and a pass
+    names the keys it covered.
   step-read, first in each layout step's apply, on a stack with a callout: passes only when the auth
     service passes the same floor rule, the release tag envoy-infra-v<version> of --render-release,
     the envoy-infra plugin the apply runs, names --auth-floor or a later commit, and every user of

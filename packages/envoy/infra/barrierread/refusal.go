@@ -19,6 +19,7 @@ const (
 	// The hub and its static users.
 	RuleNoClusteredHub         Rule = "no-clustered-hub"
 	RuleAuthConfInvalid        Rule = "auth-conf-invalid"
+	RuleAuthConfNoUser         Rule = "auth-conf-no-user"
 	RuleUserAdmitsRequiredDeny Rule = "user-admits-required-deny-subject"
 	RuleUserAdmitsRoleLeaseKey Rule = "user-admits-role-lease-key"
 	RuleNoCallout              Rule = "no-callout"
@@ -42,6 +43,7 @@ const (
 	// The hub's pods.
 	RuleStatefulSetNotCurrent          Rule = "statefulset-not-current"
 	RuleRevisionWithoutDenyRender      Rule = "update-revision-without-deny-render"
+	RuleHubPodNotRunning               Rule = "hub-pod-not-running"
 	RuleHubPodOfOtherRevision          Rule = "hub-pod-of-other-revision"
 	RuleHubPodStartedBeforeAuthRollout Rule = "hub-pod-started-before-auth-rollout-end"
 	RuleNoReadableHubPod               Rule = "no-readable-hub-pod"
@@ -63,8 +65,9 @@ const (
 type Remedy string
 
 // RemedyRestartHubPods is a rollout restart of the hub's pods, once the auth service's rollout
-// has ended: the remedy of each refusal of the hub's pods that a roll onto the ConfigMap's render
-// satisfies.
+// has ended: the remedy of a hub pod of another revision than the update revision, and of one
+// that started before that rollout ended, since the restart makes each pod again from the update
+// revision's template after it.
 const RemedyRestartHubPods Remedy = "rollout-restart-hub-pods"
 
 // AdmittingUser is a static user a read refuses: its name, its account, "" for the authorization

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -324,12 +325,116 @@ func (s *stack) imageOf(pod, image string) {
 	set(s.object("pod", pod), image, "status", "containerStatuses", 0, "imageID")
 }
 
+// readFunc is a read of a stack's objects and releases: Read or StepRead.
+type readFunc func(context.Context, Source, Release, Inputs) (Result, error)
+
+// afterRead, while a test sets it, is given each read a fixture stack makes and the read's error.
+var afterRead func(s *stack, read readFunc, err error)
+
 func (s *stack) read() (Result, error) {
-	return Read(context.Background(), jsonSource{reader: s.cluster}, s.rel, s.in)
+	return s.reading(Read)
 }
 
 func (s *stack) stepRead() (Result, error) {
-	return StepRead(context.Background(), jsonSource{reader: s.cluster}, s.rel, s.in)
+	return s.reading(StepRead)
+}
+
+// reading is read of s, which it gives afterRead with its error.
+func (s *stack) reading(read readFunc) (Result, error) {
+	result, err := s.readWith(read)
+	s.answered(read, err)
+	return result, err
+}
+
+// readWith is read of s's cluster and release.
+func (s *stack) readWith(read readFunc) (Result, error) {
+	return read(context.Background(), jsonSource{reader: s.cluster}, s.rel, s.in)
+}
+
+// answered gives afterRead, while a test sets it, a read of s and its error.
+func (s *stack) answered(read readFunc, err error) {
+	if afterRead != nil {
+		afterRead(s, read, err)
+	}
+}
+
+// restartedAtAnnotation is the pod-template annotation `kubectl rollout restart` writes: the time
+// of the restart.
+const restartedAtAnnotation = "kubectl.kubernetes.io/restartedAt"
+
+// restartRev is the revision the fixture's rollout restart of the hub's pods makes, and
+// restartTime when it runs, an hour after the auth service's rollout ended (rolloutEndOf).
+const restartRev = "example-nats-5f4e3d2c1b"
+
+var restartTime = rolloutEndOf.Add(time.Hour)
+
+// restarted is a copy of s after what `kubectl rollout restart statefulset/<hub>` does once the
+// auth service's rollout has ended. The restart writes restartedAtAnnotation into the
+// StatefulSet's pod template, so the StatefulSet's controller observes its next generation and
+// stores the next revision, the update revision's template with that annotation; the controller
+// moves the update and the current revision onto it, and makes every pod of the declared replicas
+// again from it, each running, started after the restart.
+func (s *stack) restarted(t *testing.T) *stack {
+	t.Helper()
+	body, err := json.Marshal(s.cluster.items)
+	require.NoError(t, err)
+	r := &stack{t: t, cluster: &fakeCluster{failing: maps.Clone(s.cluster.failing)}, rel: s.rel, in: s.in}
+	require.NoError(t, json.Unmarshal(body, &r.cluster.items))
+
+	sts := r.object("statefulset", s.in.HubStatefulSet)
+	update, _ := lookup(sts, "status", "updateRevision").(string)
+	latest := 0.0
+	for _, item := range r.cluster.items {
+		if n, ok := lookup(item, "revision").(float64); ok && kindOf(item) == "controllerrevision" {
+			latest = max(latest, n)
+		}
+	}
+	at := restartTime.Format(time.RFC3339)
+	revision := r.copyOf("controllerrevision", update, restartRev)
+	set(revision, latest+1, "revision")
+	set(revision, strings.TrimPrefix(restartRev, s.in.HubStatefulSet+"-"), "metadata", "labels", "controller.kubernetes.io/hash")
+	set(revision, at, "data", "spec", "template", "metadata", "annotations", restartedAtAnnotation)
+
+	set(sts, at, "spec", "template", "metadata", "annotations", restartedAtAnnotation)
+	generation, ok := lookup(sts, "metadata", "generation").(float64)
+	require.True(t, ok, "the StatefulSet names no generation")
+	set(sts, generation+1, "metadata", "generation")
+	set(sts, generation+1, "status", "observedGeneration")
+	set(sts, restartRev, "status", "updateRevision")
+	set(sts, restartRev, "status", "currentRevision")
+
+	replicas, ok := lookup(sts, "spec", "replicas").(float64)
+	require.True(t, ok, "the StatefulSet declares no replicas")
+	for i := range int(replicas) {
+		name := fmt.Sprintf("%s-%d", s.in.HubStatefulSet, i)
+		r.cluster.items = slices.DeleteFunc(r.cluster.items, func(item map[string]any) bool {
+			return kindOf(item) == "pod" && lookup(item, "metadata", "name") == name
+		})
+		pod := fixturePod(t, name)
+		set(pod, restartRev, "metadata", "labels", revisionLabel)
+		set(pod, restartTime.Add(time.Duration(i+1)*30*time.Second).Format(time.RFC3339), "status", "startTime")
+		r.cluster.items = append(r.cluster.items, pod)
+	}
+	return r
+}
+
+// fixturePod is the pod of name as testdata/stack.json holds it: a hub pod as its StatefulSet's
+// controller makes it, running.
+func fixturePod(t *testing.T, name string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "stack.json"))
+	require.NoError(t, err)
+	var list struct {
+		Items []map[string]any `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &list))
+	for _, item := range list.Items {
+		if kindOf(item) == "pod" && lookup(item, "metadata", "name") == name {
+			return item
+		}
+	}
+	t.Fatalf("testdata/stack.json holds no pod %s", name)
+	return nil
 }
 
 // both are the two reads of a stack, by the name each command takes.

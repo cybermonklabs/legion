@@ -107,7 +107,7 @@ func podRevision(ctx context.Context, rel Release, pod Pod) (string, error) {
 	if len(pod.ImageIDs) == 0 {
 		return "", &Refusal{Rule: RuleAuthPodNamesNoImage, Pods: []string{pod.Name}, message: fmt.Sprintf("the auth pod %s names no image it runs", pod.Name)}
 	}
-	revision := ""
+	revision, first := "", ""
 	for _, image := range pod.ImageIDs {
 		if !digestPinned.MatchString(image) {
 			return "", &Refusal{Rule: RuleImageNotDigestPinned, Pods: []string{pod.Name}, Object: image,
@@ -122,6 +122,7 @@ func podRevision(ctx context.Context, rel Release, pod Pod) (string, error) {
 			return "", &Refusal{Rule: RuleImageNamesNoRevision, Pods: []string{pod.Name}, Object: image,
 				message: fmt.Sprintf("the image %s that the auth pod %s runs names no revision", image, pod.Name)}
 		}
+		got := ""
 		for _, r := range revisions {
 			switch {
 			case r == "":
@@ -130,12 +131,18 @@ func podRevision(ctx context.Context, rel Release, pod Pod) (string, error) {
 			case !fullCommit.MatchString(r):
 				return "", &Refusal{Rule: RuleRevisionNotFullCommit, Pods: []string{pod.Name}, Object: image, Commits: []string{r},
 					message: fmt.Sprintf("the image %s that the auth pod %s runs names the revision %q, which is no full commit", image, pod.Name, r)}
-			case revision == "":
-				revision = r
-			case r != revision:
+			case got == "":
+				got = r
+			case r != got:
 				return "", &Refusal{Rule: RuleImagePlatformsDisagree, Pods: []string{pod.Name}, Object: image, Commits: revisions,
 					message: fmt.Sprintf("the platforms of the image %s that the auth pod %s runs name different revisions: %s", image, pod.Name, strings.Join(revisions, ", "))}
 			}
+		}
+		if revision == "" {
+			revision, first = got, image
+		} else if got != revision {
+			return "", &Refusal{Rule: RuleAuthPodsDisagree, Pods: []string{pod.Name}, Commits: []string{revision, got},
+				message: fmt.Sprintf("the auth pod %s runs images of different revisions: %s names %s and %s names %s", pod.Name, first, revision, image, got)}
 		}
 	}
 	return revision, nil

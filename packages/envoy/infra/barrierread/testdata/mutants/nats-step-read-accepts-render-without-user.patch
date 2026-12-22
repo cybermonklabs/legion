@@ -3,9 +3,9 @@
 # must fail: TestTheStepReadChecksTheExpectedRender/no-user
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -448,10 +448,6 @@
+@@ -457,10 +457,6 @@
  		return &Refusal{Rule: RuleExpectedRenderNoCallout, Object: path,
- 			message: fmt.Sprintf("the expected render %s has no authorization block holding an auth_callout, as a step's render does", path)}
+ 			message: fmt.Sprintf("the expected render %s has no authorization block holding a callout, auth_callout or auth_hook, as a step's render does", path)}
  	}
 -	if len(users) == 0 {
 -		return &Refusal{Rule: RuleExpectedRenderNoUser, Object: path,

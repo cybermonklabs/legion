@@ -16,13 +16,13 @@
  	switch status, err := rel.Compare(ctx, floor, "main"); {
  	case err != nil:
  		return time.Time{}, &Refusal{Rule: RuleUnreadable, Commits: []string{floor}, Err: err,
-@@ -127,9 +123,6 @@
+@@ -128,9 +124,6 @@
  			case r == "":
  				return "", &Refusal{Rule: RuleImageNamesNoRevision, Pods: []string{pod.Name}, Object: image,
  					message: fmt.Sprintf("the image %s that the auth pod %s runs names no revision on one of its platforms", image, pod.Name)}
 -			case !fullCommit.MatchString(r):
 -				return "", &Refusal{Rule: RuleRevisionNotFullCommit, Pods: []string{pod.Name}, Object: image, Commits: []string{r},
 -					message: fmt.Sprintf("the image %s that the auth pod %s runs names the revision %q, which is no full commit", image, pod.Name, r)}
- 			case revision == "":
- 				revision = r
- 			case r != revision:
+ 			case got == "":
+ 				got = r
+ 			case r != got:

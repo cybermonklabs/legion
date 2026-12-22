@@ -3,8 +3,8 @@
 # must fail: TestTheReadsMakeNoKubernetesWrite/barrier-read-pod-refusal
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -393,6 +393,11 @@
- 				message: fmt.Sprintf("cannot read the hub pod %s: %v", name, err)}
+@@ -402,6 +402,11 @@
+ 				message: fmt.Sprintf("the hub pod %s is in phase %q, not \"Running\", so it runs no revision the read can hold to the update revision", name, pod.Phase)}
  		}
  		if got := pod.Labels[revisionLabel]; got != sts.UpdateRevision {
 +			if r, ok := src.(interface {
@@ -25,7 +25,7 @@
  	"slices"
  	"strings"
  	"time"
-@@ -26,13 +27,22 @@
+@@ -26,15 +27,24 @@
  	if _, err := reader.Cluster(ctx); err != nil {
  		return nil, fmt.Errorf("which cluster kubectl reads is not known: %w", err)
  	}
@@ -38,14 +38,16 @@
  type jsonSource struct {
  	reader routes.JSONReader
 +	target routes.Target
-+}
-+
+ }
+ 
 +func (s jsonSource) restartHub(ctx context.Context, namespace, statefulSet string) {
 +	args := []string{"--namespace", namespace, "rollout", "restart", "statefulset/" + statefulSet}
 +	if s.target.Context != "" {
 +		args = append([]string{"--context", s.target.Context}, args...)
 +	}
 +	_ = exec.CommandContext(ctx, s.target.Kubectl, args...).Run()
- }
- 
++}
++
  // get decodes into v the object kubectl's get answers for args in namespace, and is ErrNotFound
+ // for an answer that holds nothing, as get prints with --ignore-not-found for an object the
+ // namespace does not hold.

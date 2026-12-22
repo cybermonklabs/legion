@@ -14,7 +14,7 @@
  		if revision == "" {
  			revision, first = got, pod.Name
  		} else if got != revision {
-@@ -119,14 +122,12 @@
+@@ -119,15 +122,13 @@
  				message: fmt.Sprintf("cannot read the revision of the image %s that the auth pod %s runs: %v", image, pod.Name, err)}
  		}
  		if len(revisions) == 0 {
@@ -22,6 +22,7 @@
 -				message: fmt.Sprintf("the image %s that the auth pod %s runs names no revision", image, pod.Name)}
 +			return "", nil
  		}
+ 		got := ""
  		for _, r := range revisions {
  			switch {
  			case r == "":

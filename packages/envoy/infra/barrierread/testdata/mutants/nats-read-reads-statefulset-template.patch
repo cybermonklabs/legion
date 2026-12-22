@@ -3,7 +3,7 @@
 # must fail: TestTheBarrierReadRefusesAPodWithoutTheDenyRender/lagging-generation
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -99,6 +99,7 @@
+@@ -100,6 +100,7 @@
  	ObservedGeneration int64
  	Replicas           int
  	UpdateRevision     string
@@ -11,9 +11,9 @@
  }
  
  // ControllerRevision is the annotations of the pod template a revision of the StatefulSet holds.
-@@ -361,20 +362,11 @@
- // auth service's rollout ended. A pod of the update revision was made from that template, so it
- // started after a render with that digest applied.
+@@ -366,20 +367,11 @@
+ // after the auth service's rollout ended. A pod of the update revision was made from that
+ // template, so it started after a render with that digest applied.
  func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, authConf []byte, callout bool, rolloutEnded time.Time) error {
 -	if sts.ObservedGeneration != sts.Generation {
 -		return &Refusal{Rule: RuleStatefulSetNotCurrent, Object: in.HubStatefulSet,
@@ -31,8 +31,8 @@
 -	}
 +	revision := ControllerRevision{TemplateAnnotations: sts.TemplateAnnotations}
  	if got := revision.TemplateAnnotations[core.DenyRenderAnnotation]; got != want {
- 		return &Refusal{Rule: RuleRevisionWithoutDenyRender, Object: sts.UpdateRevision, Remedy: RemedyRestartHubPods,
- 			message: fmt.Sprintf("the update revision %q's pod template carries %s %q, not %q, the deny digest of the auth.conf the hub holds: no pod has rolled onto that render; %s",
+ 		return &Refusal{Rule: RuleRevisionWithoutDenyRender, Object: sts.UpdateRevision,
+ 			message: fmt.Sprintf("the update revision %q's pod template carries %s %q, not %q, the deny digest of the auth.conf the hub holds, so no pod has rolled onto that render: an apply of the hub's render writes that annotation, which a rollout restart keeps as the template holds it",
 --- a/packages/envoy/infra/barrierread/source.go
 +++ b/packages/envoy/infra/barrierread/source.go
 @@ -116,7 +116,8 @@

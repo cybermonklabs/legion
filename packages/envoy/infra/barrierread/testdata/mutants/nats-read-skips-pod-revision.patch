@@ -3,9 +3,9 @@
 # must fail: TestTheBarrierReadRefusesAPodWithoutTheDenyRender/older-revision
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -392,10 +392,6 @@
- 			return &Refusal{Rule: RuleUnreadable, Pods: []string{name}, Err: err,
- 				message: fmt.Sprintf("cannot read the hub pod %s: %v", name, err)}
+@@ -401,10 +401,6 @@
+ 			return &Refusal{Rule: RuleHubPodNotRunning, Pods: []string{name},
+ 				message: fmt.Sprintf("the hub pod %s is in phase %q, not \"Running\", so it runs no revision the read can hold to the update revision", name, pod.Phase)}
  		}
 -		if got := pod.Labels[revisionLabel]; got != sts.UpdateRevision {
 -			return &Refusal{Rule: RuleHubPodOfOtherRevision, Pods: []string{name}, Object: got, Remedy: RemedyRestartHubPods,

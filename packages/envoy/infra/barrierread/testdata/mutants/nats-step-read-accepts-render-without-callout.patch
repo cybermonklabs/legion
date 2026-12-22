@@ -3,13 +3,13 @@
 # must fail: TestTheStepReadChecksTheExpectedRender/no-auth-callout
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -444,10 +444,7 @@
+@@ -453,10 +453,7 @@
  	if err != nil {
  		return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s does not parse: %v", path, err)}
  	}
 -	if !callout {
 -		return &Refusal{Rule: RuleExpectedRenderNoCallout, Object: path,
--			message: fmt.Sprintf("the expected render %s has no authorization block holding an auth_callout, as a step's render does", path)}
+-			message: fmt.Sprintf("the expected render %s has no authorization block holding a callout, auth_callout or auth_hook, as a step's render does", path)}
 -	}
 +	_ = callout
  	if len(users) == 0 {
