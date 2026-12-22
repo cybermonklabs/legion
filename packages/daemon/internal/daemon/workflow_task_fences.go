@@ -217,15 +217,20 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 	return hears, nil
 }
 
-func (w *workflowRuntime) rootRun(ctx context.Context, c supervise.Claim) (uint64, error) {
-	root, err := w.recordedIssue(ctx, c.Tree)
-	if err != nil {
-		return 0, fmt.Errorf("read the run the root of %s stands in: %w", c.Tree, err)
+func (w *workflowRuntime) rootRunHears(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+	var holds bool
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		holds = false
+		root, err := w.records.Issue(ctx, tx, c.Tree)
+		if err != nil || root == nil || root.ArchitectGeneration() != d.Generation {
+			return err
+		}
+		holds, err = workflow.ArchitectHears(ctx, tx, w.records, *root, w.gatedSteps)
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read whether the root of %s stands in run %d and has an architect to hear its task: %w", c.Tree, d.Generation, err)
 	}
-	if root == nil {
-		return 0, nil
-	}
-	return root.ArchitectGeneration(), nil
+	return holds, nil
 }
 
 func (w *workflowRuntime) treeClosable(ctx context.Context, c supervise.Claim) (bool, error) {

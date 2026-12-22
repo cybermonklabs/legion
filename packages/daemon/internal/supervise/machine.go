@@ -404,7 +404,7 @@ type Deps struct {
 	RetroWakeHolds          func(ctx context.Context, issue string) (bool, error)
 	RetroAfterCloseHolds    func(ctx context.Context, issue string, run RetroRun) (bool, error)
 	RootHears               func(ctx context.Context, c Claim, d Delivery) (bool, error)
-	RootRun                 func(ctx context.Context, c Claim) (uint64, error)
+	RootRunHears            func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	RootTask                func(ctx context.Context, c Claim, d Delivery) (task string, kept, news []byte, err error)
 	DesignNews              func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	TaskText                func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)

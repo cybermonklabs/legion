@@ -293,17 +293,14 @@ func (m *Machine) rootTaskOfRun(d Delivery) bool {
 }
 
 func (m *Machine) rootRunHolds(ctx context.Context, d Delivery) (bool, error) {
-	if m.deps.RootRun == nil {
+	if m.deps.RootRunHears == nil {
 		return false, nil
 	}
-	run, err := m.deps.RootRun(ctx, m.claim)
+	holds, err := m.deps.RootRunHears(ctx, m.claim, d)
 	if err != nil {
-		return false, fmt.Errorf("read the run the root of %s stands in: %w", m.claim.Token, err)
+		return false, fmt.Errorf("read whether the root of %s stands in run %d and has an architect to hear its task: %w", m.claim.Token, d.Generation, err)
 	}
-	if run != d.Generation {
-		return false, nil
-	}
-	return m.rootHears(ctx, d)
+	return holds, nil
 }
 
 func (m *Machine) admitForOpenRun(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, start StartWork, stale error) error {
