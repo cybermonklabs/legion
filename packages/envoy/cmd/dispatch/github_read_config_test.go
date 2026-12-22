@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -22,12 +23,20 @@ func TestGitHubComparisonReaderRequiresBroker(t *testing.T) {
 
 func TestGitHubComparisonReaderValidatesTheProjectedIdentityAtBoot(t *testing.T) {
 	t.Parallel()
+	header, rest, _ := strings.Cut(comparisonPodToken("example-reader"), ".")
+	claims, _, _ := strings.Cut(rest, ".")
+	const tokenFileSetting = "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"
 	for _, row := range []struct {
 		name, service, setting, fileContents string
 	}{
 		{name: "malformed service", service: "bad/service", setting: "DISPATCH_GITHUB_READ_BROKER_SERVICE", fileContents: comparisonPodToken("example-reader")},
 		{name: "missing projected file", service: comparisonTestService, setting: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"},
 		{name: "malformed projection", service: comparisonTestService, setting: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", fileContents: "pod-hostname"},
+		{name: "empty protected header", service: comparisonTestService, setting: tokenFileSetting, fileContents: "." + rest},
+		{name: "undecodable protected header", service: comparisonTestService, setting: tokenFileSetting, fileContents: "!." + rest},
+		{name: "non-object protected header", service: comparisonTestService, setting: tokenFileSetting, fileContents: base64.RawURLEncoding.EncodeToString([]byte("[]")) + "." + rest},
+		{name: "invalid protected header JSON", service: comparisonTestService, setting: tokenFileSetting, fileContents: base64.RawURLEncoding.EncodeToString([]byte("{")) + "." + rest},
+		{name: "undecodable signature", service: comparisonTestService, setting: tokenFileSetting, fileContents: header + "." + claims + ".!"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "projected-token")

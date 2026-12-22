@@ -65,6 +65,7 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			var brokerCalls, releases, gitHubCalls atomic.Int32
 			podToken := comparisonPodToken("example-reader")
+			rotatedPodToken := comparisonPodTokenWithSignature("example-reader", "rotated fixture signature")
 			var proofs sync.Mutex
 			var launcherKey, sessionKey string
 			seenProofs := map[string]bool{}
@@ -126,7 +127,7 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 					writeComparisonBrokerAnswer(t, w, map[string]any{"enrollment_id": "enrollment-1", "lease_expires_at": lease})
 				case "/v1/enrollments/enrollment-1/renew":
 					body := readComparisonBrokerBody(t, r)
-					if !row.rotate || body["pod_token"] != podToken+"-rotated" {
+					if !row.rotate || body["pod_token"] != rotatedPodToken {
 						t.Error("renewal did not prove the pod with the rotated token")
 					}
 					writeComparisonBrokerAnswer(t, w, map[string]any{"lease_expires_at": time.Now().Add(time.Hour)})
@@ -268,7 +269,7 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 			wantReleases, wantBrokerCalls := int32(1), int32(4)
 			wantNext := token
 			if row.rotate {
-				if err := os.WriteFile(tokenFile, []byte(podToken+"-rotated\n"), 0o600); err != nil {
+				if err := os.WriteFile(tokenFile, []byte(rotatedPodToken+"\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 				wantReleases, wantBrokerCalls = 2, 7
@@ -302,8 +303,13 @@ func TestGitHubComparisonReaderRefusesBothCredentialModes(t *testing.T) {
 }
 
 func comparisonPodToken(account string) string {
+	return comparisonPodTokenWithSignature(account, "initial fixture signature")
+}
+
+func comparisonPodTokenWithSignature(account, signature string) string {
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256"}`))
 	claims := fmt.Sprintf(`{"sub":"system:serviceaccount:example:%s","kubernetes.io":{"pod":{"uid":"pod-uid"}}}`, account)
-	return "header." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".signature"
+	return header + "." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + "." + base64.RawURLEncoding.EncodeToString([]byte(signature))
 }
 
 func readComparisonBrokerBody(t *testing.T, r *http.Request) map[string]string {

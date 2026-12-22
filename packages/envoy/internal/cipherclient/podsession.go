@@ -1,6 +1,7 @@
 package cipherclient
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -66,14 +67,25 @@ func (s *AccountSession) registerPod(ctx context.Context) (*accountSession, erro
 	})
 }
 
-// The broker verifies the token and checks that runtime_id is the Pod UID it proves.
+// Check compact encoding only. The broker verifies the token and binds the runtime to the pod.
 func projectedPodUID(token string) (string, error) {
-	_, payload, ok := strings.Cut(token, ".")
+	header, payload, ok := strings.Cut(token, ".")
 	payload, signature, signed := strings.Cut(payload, ".")
-	if !ok || !signed || signature == "" || strings.Contains(signature, ".") {
+	if !ok || !signed || header == "" || signature == "" || strings.Contains(signature, ".") || strings.ContainsAny(token, "\r\n") {
 		return "", errors.New("the projected token is not a signed JWT")
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(payload)
+	encoding := base64.RawURLEncoding.Strict()
+	protected, err := encoding.DecodeString(header)
+	if err != nil {
+		return "", errors.New("the projected token's header is not base64url")
+	}
+	if !json.Valid(protected) || bytes.TrimSpace(protected)[0] != '{' {
+		return "", errors.New("the projected token's header is not a JSON object")
+	}
+	if _, err := encoding.DecodeString(signature); err != nil {
+		return "", errors.New("the projected token's signature is not base64url")
+	}
+	raw, err := encoding.DecodeString(payload)
 	if err != nil {
 		return "", errors.New("the projected token's claims are not base64url")
 	}
