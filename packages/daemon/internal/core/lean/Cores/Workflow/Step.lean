@@ -96,6 +96,11 @@ def agentHeld (s : State) (except : String) (step : LineStep) (identity : AgentI
   auxiliaryAgentHeld s identity ||
     (if step.phase == Merging then mergerHeld s except identity else agentRunning s except identity)
 
+/-- An extra attestation checks both the step's usual holders and mergers that reserve an agent by
+standing. Merger occupants are not in the ordinary snapshot (`auxiliary.go`, `8165d029`). -/
+def auxiliaryStartHeld (s : State) (step : LineStep) (identity : AgentIdentity) : Bool :=
+  agentHeld s "" step identity || mergerHeld s "" identity
+
 /-- Go's `rememberRunningAgent` (`agent_wait.go`): the task occupies the agent its step runs as at its place. The
 claim agent it records is the one the start runs as (`startIdentity`), so a run stored under an agent-named claim
 keeps that name in the snapshot the step leaves, as the record's own next read gives it. -/
@@ -212,7 +217,7 @@ def requestAuxiliary (st : Stepping) (t : Task) (place : Int64) (read : Auxiliar
       phase := step.phase, auxiliaryRead := some read }
   if o.claim == "" then return st
   let a := agentOfStep step o.claim
-  if !agentHeld st.s "" step a && !st.s.agentWaiters.any (fun w =>
+  if !auxiliaryStartHeld st.s step a && !st.s.agentWaiters.any (fun w =>
       !w.childrenHeld && invalidAgentWait st.s w == "" && agentsMatch a { planned := w.agent, claim := w.claimAgent }) then
     return giveAuxiliary st o
   let identity : AgentWaitIdentity :=
@@ -250,7 +255,8 @@ def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
   let (step, found) := stepAt t w.place
   let identity : AgentIdentity :=
     if !auxiliary && found then startIdentity s t step w.claim else { planned := w.agent, claim := w.claimAgent }
-  if agentHeld s (if auxiliary then "" else w.task) step identity then return false
+  let held := if auxiliary then auxiliaryStartHeld s step identity else agentHeld s w.task step identity
+  if held then return false
   for earlier in s.agentWaiters.take index do
     if earlier.generation != s.generation || earlier.childrenHeld || invalidAgentWait s earlier != "" then continue
     let (ti, ok) := taskIndex s.tasks earlier.task

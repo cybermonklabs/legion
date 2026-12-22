@@ -6600,6 +6600,41 @@ func severalMergesCases() []stepCase {
 			},
 		})
 	}
+	for _, released := range []bool{false, true} {
+		s := start()
+		s.RunningAgentsKnown, s.Attests = true, true
+		s.Tasks[1].State, s.Tasks[1].PassedHead = workflow.TaskDone, "b1"
+		s.Tasks = append(s.Tasks, workflow.Task{
+			ID: "tester", At: 1, State: workflow.TaskDone, Needs: []string{"b"}, AttestationTargets: []string{"b"},
+			Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: merger, Attests: true}},
+		})
+		request := workflow.NewAwaitAgent(200, workflow.Owe{
+			Task: "tester", Place: 1, Role: workflow.Tester, Phase: workflow.Testing, Claim: merger,
+			AuxiliaryRead: &workflow.AuxiliaryRead{Head: "tester-head", Inputs: []workflow.Input{{Key: "b", Head: "b1"}}},
+		})
+		cases = append(cases, stepCase{
+			name: fmt.Sprintf("several_merges_auxiliary_releases_%t", released), start: s,
+			events: []workflow.Event{request, workflow.NewAgentAvailable(300, 3)},
+			between: func(s *workflow.State) {
+				if released {
+					s.Tasks = slices.Clone(s.Tasks)
+					s.Tasks[0].State = workflow.TaskDone
+				}
+			},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if len(states[0].AgentWaiters) != 1 || states[0].AgentWaiters[0].Start.AuxiliaryRead == nil ||
+					!slices.Equal(kinds(effects[0]), []workflow.EffectKind{workflow.EffectAwaitAgent, workflow.EffectOpen}) {
+					t.Fatalf("extra attestation must wait behind the already-running merger: effects %+v", effects[0])
+				}
+				issued := slices.ContainsFunc(effects[1], func(f workflow.Effect) bool {
+					return f.Kind == workflow.EffectOweTask && f.Owe.Task == "tester" && f.Owe.AuxiliaryRead != nil
+				})
+				if issued != released || (len(states[1].AgentWaiters) == 0) != released {
+					t.Fatalf("extra attestation wake: must start only when the merger releases, released=%t effects=%+v", released, effects[1])
+				}
+			},
+		})
+	}
 	s := start()
 	s.Tasks[0].State = workflow.TaskDone
 	s.Tasks[1].At, s.Tasks[1].State = 2, workflow.TaskVerifying

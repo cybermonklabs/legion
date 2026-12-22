@@ -165,7 +165,8 @@ def WaitReady (s : State) (j : Nat) : Prop :=
       (fun t => (if auxiliary then !aTaskVerifies s.tasks else t.state == TaskRunning) &&
         !t.agentHeldByChildren) = true ∧
     w.childrenHeld = false ∧
-    ¬ HoldsForStep s (if auxiliary then "" else w.task) step agent ∧
+    ¬ (if auxiliary then HoldsForStep s "" step agent ∨ MergerHeld s "" agent
+       else HoldsForStep s w.task step agent) ∧
     ∀ e ∈ s.agentWaiters.take j, e.generation = s.generation → e.childrenHeld = false → staleWait s e = "" →
       (taskWithId s e.task).any
         (fun u => (u.state == TaskRunning || e.start.auxiliaryRead.isSome) && !u.agentHeldByChildren) = true →
@@ -490,17 +491,21 @@ theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s
       beq_iff_eq, not_or, Classical.not_not]
   simp only [hg, Bool.false_eq_true, ↓reduceIte, taskWithId_eq, hti, valid, he, hchild, true_and]
   let step := (stepAt t w.place).1
-  let exceptTask := if aux then "" else w.task
   let agent : AgentIdentity := if !aux && (stepAt t w.place).2 then startIdentity s t step w.claim
     else ⟨w.agent, w.claimAgent⟩
+  let heldAgent := if aux then auxiliaryStartHeld s step agent else agentHeld s w.task step agent
   have hagent : (if aux then ({ planned := w.agent, claim := w.claimAgent } : AgentIdentity)
       else if (stepAt t w.place).2 then startIdentity s t step w.claim else ⟨w.agent, w.claimAgent⟩) = agent := by
     cases h : aux <;> simp [agent, h]
   rw [hagent]
-  have held := holdsForStep_iff s exceptTask step agent
-  by_cases hheld : agentHeld s exceptTask step agent = true
-  · simp [held, hheld, agent, exceptTask, step, aux, t]
-  simp only [held, hheld, Bool.false_eq_true, ↓reduceIte, not_false_eq_true, true_and, Id.run_bind]
+  have hold_iff :
+      (if aux then HoldsForStep s "" step agent ∨ MergerHeld s "" agent
+       else HoldsForStep s w.task step agent) ↔ heldAgent = true := by
+    cases hb : aux <;>
+      simp [heldAgent, hb, auxiliaryStartHeld, Bool.or_eq_true, holdsForStep_iff, mergerHeld_iff]
+  by_cases hheld : heldAgent = true
+  · simp [hold_iff, hheld, heldAgent, agent, step, aux, t]
+  simp only [hold_iff, hheld, Bool.false_eq_true, ↓reduceIte, not_false_eq_true, true_and, Id.run_bind]
   let E := fun e : AgentWaiter => Q e ∧ SameAgent agent ⟨e.agent, e.claimAgent⟩
   rw [forIn_congr _ _ (g := fun e _ =>
     if decide (E e) = true then pure (ForInStep.done (some false, ())) else pure (ForInStep.yield (none, ()))) ?_,
