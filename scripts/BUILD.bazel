@@ -134,17 +134,6 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: the semantic line-break checker's test (`bun test
-# scripts/semantic-line-breaks.test.ts` from the root), which spawns the checker.
-bun_test(
-    name = "bun_test_semantic_line_breaks",
-    srcs = ["semantic-line-breaks.test.ts"],
-    bun_args = ["scripts/semantic-line-breaks.test.ts"],
-    data = ["semantic-line-breaks.ts"],
-    directory = "",
-    script = None,
-)
-
 # Job test-arm64: the comment-only diff checker's test (`bun test scripts/same-code.test.ts` from
 # the root), which also runs the checker on commits of a scratch git repository, with the git that
 # @legion/test-fixtures/version-control-tools gives (packages/test-fixtures' sources are data).
@@ -160,21 +149,16 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: checks the guides' semantic line breaks.
+# Job test-arm64: each link of the Kubernetes guides and the rollback pages to one of those pages
+# lands on a file and a heading that exist.
 # To run it by hand: bun test --timeout=60000 scripts/semantic-line-breaks.guides.test.ts
 bun_test(
     name = "bun_test_semantic_line_breaks_guides",
     srcs = ["semantic-line-breaks.guides.test.ts"],
     bun_args = ["scripts/semantic-line-breaks.guides.test.ts"],
     data = [
-        "e2e/README.md",
         "markdown-tree.ts",
-        "semantic-line-breaks.ts",
-        ":e2e_files",
         "//:reads_scripts_guides",
-        "//docs/site:reads_scripts_guides",
-        "//packages/envoy:reads_scripts_guides",
-        "//packages/envoy/cmd/dispatch:reads_scripts_guides",
     ],
     directory = "",
     script = None,

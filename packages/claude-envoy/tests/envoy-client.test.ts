@@ -199,7 +199,7 @@ function waitingCredential(
         signal?.addEventListener("abort", () => reject(refusal(words)), { once: true })
         return promise
       },
-      stale: () => {},
+      stale: () => false,
       secret: () => "",
     },
   }

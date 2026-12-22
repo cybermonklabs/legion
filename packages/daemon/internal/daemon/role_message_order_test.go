@@ -132,6 +132,7 @@ func TestOutboxConflictNoticesAreNotOrderedWithTheOtherRoleMessages(t *testing.T
 		runner, _, token, queue := roleMessageOrderRig(t, publisher)
 		queue(record.RoleMessage{Role: string(token), Body: "the conflict notice", Conflict: notice})
 		ci := queue(record.RoleMessage{Role: string(token), Body: "CI settled at head: the list"})
+		ci.LeaseToken = leaseOutboxRow(t, runner.pool, ci.ID)
 		if err := runner.execute(ctx, ci); err != nil {
 			t.Fatalf("the CI message's run behind an older conflict notice = %v, want it delivered", err)
 		}

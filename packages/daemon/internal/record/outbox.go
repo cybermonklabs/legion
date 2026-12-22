@@ -362,8 +362,6 @@ type pauseHold struct {
 // The outbox's claim reads the list as SQL literals (store.go's outboxPauseFree, built from it),
 // so DueRows, ClaimRow, HeldRows and PauseHeldRows hold exactly these rows, and the resume marks
 // exactly these rows with the pause it ends (MarkPauseHeldRows).
-// TestEveryOutboxKindIsHeldOrNotHeldByAPause names every kind the lanes run as held or not held,
-// so a kind added to a lane fails it until somebody decides which it is.
 var pauseHolds = []pauseHold{
 	{kind: OutboxKindSupervise, op: "start"},
 	{kind: OutboxKindNotice},
@@ -734,7 +732,7 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // A wake is a kind the controller's job acts on: admission and the tick, a person's decision on
 // a parked tree, the operator's pause and resume, a stopped tree or root architect, the intake's
 // give-ups, a tree root architect whose claim failed (`worker-died`, workflow's claimFailed), a
-// disk no architect will hear of (the daemon's tellControllerOfKeptPod), a pod no path can read,
+// disk no architect will hear of (the daemon's tellControllerOfKeptPodIn), a pod no path can read,
 // whose notice gives the controller its steps for that pod (WorkspaceNoReaderNotice, the
 // daemon's noReaderControllerSteps), an update round held past its bound, whose holds the
 // controller lifts or names to the operator
@@ -800,14 +798,17 @@ type OutboxRow struct {
 	// pause's stop of a claim of another project's issue (SuperviseRequest.Issue) — and the same
 	// generated project column that scopes an issue's row to its own daemon answers that key
 	// itself, since a project key holds no hyphen.
-	Issue      string
-	Payload    json.RawMessage
-	Attempts   int
-	NextAt     time.Time
-	LastError  string
-	CreatedAt  time.Time
-	LeaseToken string
-	LeaseUntil *time.Time
+	Issue    string
+	Payload  json.RawMessage
+	Attempts int
+	NextAt   time.Time
+	// RetryAfterAt is the persisted server send floor. NextAt is only the next evaluation;
+	// terminal and expiry checks may run earlier without granting permission to publish.
+	RetryAfterAt *time.Time
+	LastError    string
+	CreatedAt    time.Time
+	LeaseToken   string
+	LeaseUntil   *time.Time
 	// HeldByPause is the id of the project pause that held the row, and 0 for a row no pause
 	// held. The resume writes it, in its own transaction, on every row the pause it ends holds
 	// (Postgres.MarkPauseHeldRows), whatever the row's kind or due time, and nothing else writes it:
@@ -826,6 +827,25 @@ type OutboxRow struct {
 	StateSeq int64
 	StateAt  time.Time
 	StateTx  int64
+}
+
+// OutboxRetry settles one leased evaluation. NextAt preserves ordinary backoff. RetryAfterAt
+// is a newly observed positive server floor, nil when this evaluation observed none. EvaluateAt
+// is an explicit earlier local evaluation (expiry or a typed floor deferral), never permission
+// to send. A retry without a new floor keeps the stored one.
+type OutboxRetry struct {
+	NextAt       time.Time
+	LastError    string
+	AwaitsPodAt  *time.Time
+	RetryAfterAt *time.Time
+	EvaluateAt   *time.Time
+}
+
+// OutboxSendState is the current lease, logical end and send floor read together just before HTTP.
+type OutboxSendState struct {
+	Leased       bool
+	Ended        bool
+	RetryAfterAt *time.Time
 }
 
 // NewOutboxRow encodes one validated payload for durable delivery at nextAt.

@@ -19,6 +19,7 @@ _LANE_DATA = glob(["**"]) + [
     "//packages/claude-envoy:reads_pi_shared",
     "//packages/claude-envoy:reads_pi_shared_community",
     "//packages/contracts:daemon_api_fixtures",
+    "//packages/daemon/internal/notify:testdata/publish/409-stream-refused.json",
     "//packages/daemon/internal/prompts:markdown",
     "//packages/daemon/internal/workflow:reads_pi_shared",
     "//packages/daemon/internal/workspace:reads_pi_shared",
@@ -107,9 +108,3 @@ exports_files(
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
-
-# The guides' layout target reads this package's architecture.
-exports_files(
-    ["ARCHITECTURE.md"],
-    visibility = ["//:__pkg__"],
-)

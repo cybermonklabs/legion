@@ -104,13 +104,13 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 // try did not end in a wait for its pod (OutboxRow.AwaitsPodSince), and the three state columns
 // are null on every row but a committed state row's (OutboxRow.StateSeq).
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx`
+	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx, retry_after_at`
 
 // enqueueOutboxSQL is EnqueueID's insert of an outbox row, created_at its $7 or the column's own
 // now() where $7 is null, and enqueueGatewayClassConflictSQL the clause a gateway_class row adds to it.
 const (
-	enqueueOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
-		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9)`
+	enqueueOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, retry_after_at)
+		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10)`
 	enqueueGatewayClassConflictSQL = `
 		on conflict (issue, payload) where kind = 'gateway_class'
 		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = ` + queueAgainLeaseSQL
@@ -123,9 +123,10 @@ func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error 
 }
 
 // EnqueueID inserts row and answers its id. It refuses a payload that is not JSON, writes row with
-// row.CreatedAt as its created_at, the column's own now() where row.CreatedAt is zero, and hands the
-// row to noticelog.Queued, which logs a notice once tx's transaction commits. A task_branch row
-// first takes the kept heads off the rows of its task it is newer than (supersedeTaskBranchHeads).
+// row.CreatedAt as its created_at, the column's own now() (the transaction's start) where
+// row.CreatedAt is zero, and row.RetryAfterAt as its send floor, and hands the row to
+// noticelog.Queued, which logs a notice once tx's transaction commits. A task_branch row first
+// takes the kept heads off the rows of its task it is newer than (supersedeTaskBranchHeads).
 //
 // It keeps one unfinished gateway_class row per issue and payload under the unique partial index
 // outbox_gateway_class_payload_unique. A trigger of the same target and Sandbox uid moves that row
@@ -135,10 +136,6 @@ func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error 
 // lease stays that run's until it finishes. A gateway_class upsert answers the existing row's id
 // when it coalesces a trigger, including while that row runs under its lease.
 func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
-	var createdAt *time.Time
-	if !row.CreatedAt.IsZero() {
-		createdAt = &row.CreatedAt
-	}
 	if !json.Valid(row.Payload) {
 		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
 	}
@@ -147,13 +144,17 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 			return 0, err
 		}
 	}
+	var createdAt *time.Time
+	if !row.CreatedAt.IsZero() {
+		createdAt = &row.CreatedAt
+	}
 	statement := enqueueOutboxSQL
 	if row.Kind == OutboxKindGatewayClass {
 		statement += enqueueGatewayClassConflictSQL
 	}
 	var id int64
 	if err := tx.QueryRow(ctx, statement+" returning id",
-		string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil).Scan(&id); err != nil {
+		string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil, row.RetryAfterAt).Scan(&id); err != nil {
 		return 0, fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
 	}
 	noticelog.Queued(ctx, id, string(row.Kind), row.Issue, row.Payload)
@@ -453,7 +454,23 @@ func (s *Postgres) DropOutboxRow(ctx context.Context, tx pgx.Tx, row OutboxRow) 
 }
 
 func (s *Postgres) DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) error {
-	if _, err := tx.Exec(ctx, "delete from outbox where id = any($1)", rows); err != nil {
+	if err := lockNoticeRows(ctx, tx, rows); err != nil {
+		return err
+	}
+	// Re-read after the key locks: a successful finish that committed while we waited is not a
+	// telling drop and must not suppress its legitimate later exception.
+	keys, err := noticeKeysOfRows(ctx, tx, rows)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if err := endLogicalNotice(ctx, tx, key, 0, time.Now().UTC()); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `delete from outbox where id = any($1) and (kind <> 'notice'
+		or (not exists(select 1 from parked_decisions where claimed_by=outbox.id)
+			and not exists(select 1 from readmitted_approvals where claimed_by=outbox.id)))`, rows); err != nil {
 		return fmt.Errorf("delete the outbox rows %v: %w", rows, err)
 	}
 	return nil

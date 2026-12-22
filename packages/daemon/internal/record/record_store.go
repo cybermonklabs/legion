@@ -680,7 +680,10 @@ type Store interface {
 	// hand-over must write a fresh catch-up to (workflow.Engine.HandOverKept). It is also the last
 	// step of the settle of a catch-up whose key is marked as withholding the kept approval
 	// (KeptApprovalWithheldSource): what the row still claims after the forget of the rest is that
-	// approval, which the release leaves KEPT (the daemon's settleTold).
+	// approval, which the release leaves KEPT (the daemon's settleTold). And it is the release a
+	// catch-up's re-hold makes with its end when its architect stopped with its finished tree and no
+	// publish told its key, the release its row's deletion would make, so the row, run again after
+	// a lost finish, holds nothing to hand over (the daemon's reholdNotice).
 	ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) ([]string, error)
 	// ReleaseHeldDecisions clears the hold the delivery of claim token holds on the rows marks
 	// names, and reports the tree each released row is owed to now, by key: the send-time drop of
@@ -1719,7 +1722,12 @@ type Store interface {
 	// again (UndeliveredHookPrompts.Message), leaving when it is due as it is. With no window to
 	// join it opens one: a new row made at now and due window after now.
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
-	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
+	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, retry OutboxRetry) error
+	OutboxSendState(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (OutboxSendState, error)
+	// EndNotice records a pre-send/refused logical end while row's lease still holds, and answers
+	// ErrOutboxLeaseLost when the row is gone or another lease holds it. Successful publication
+	// uses FinishOutbox alone and does not suppress its legitimate later rehold.
+	EndNotice(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) error
 	RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token claim.Token, identity supervise.StartObligation, launchGeneration uint64, lastErr string) (bool, error)
 	RecordRefusedStart(ctx context.Context, tx pgx.Tx, project, issue string, generation uint64, owedEffect int64, why string) (bool, error)
 	StartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) (string, bool, error)
@@ -1766,8 +1774,8 @@ type Store interface {
 	PutHandedOverRoot(ctx context.Context, tx pgx.Tx, root HandedOverRoot) error
 	// WaitingNotices is every notice row of project's issues not yet due at now, oldest first.
 	WaitingNotices(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]OutboxRow, error)
-	// ExpediteOutbox makes row due at now if it was due later, returning whether it moved the row.
-	// It takes the row, not its id, so a caller that wakes the row's lane has its issue and kind.
+	// ExpediteOutbox moves next_at earlier only to max(now, the database's current server floor).
+	// Its moved result is false when that clamped target would postpone an earlier evaluation.
 	ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error)
 	// DropCatchUps deletes every catch-up notice row of issue the outbox still holds, a re-held copy
 	// and a row the runner has leased included, but for two a drop would lose a person's decision
@@ -1784,7 +1792,9 @@ type Store interface {
 	// named (ForgetKeptDecisions), but for a kept approval that the told standing alone withheld from
 	// a text published under its key before the telling (KeptApprovalWithheldSource), which it leaves
 	// KEPT (workflow.KeptApprovalWithheld), a newer catch-up that supersedes it hands those rows over
-	// (workflow.Engine.HandOverKept), and every other ending leaves them to the row's deletion, for the
+	// (workflow.Engine.HandOverKept), a re-hold that finds its architect stopped with its finished
+	// tree and its key told by no publish releases them with its end, as the row's deletion would
+	// (the daemon's reholdNotice), and every other ending leaves them to the row's deletion, for the
 	// architect's next ready to name. A claim of one of the issue's catch-ups and this drop are
 	// serialized by an advisory lock keyed by the issue, which ClaimRow takes too: a claim either
 	// commits before the drop reads the tokens, and is seen, or it waits for the drop and claims

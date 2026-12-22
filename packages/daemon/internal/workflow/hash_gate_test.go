@@ -258,7 +258,7 @@ func assertWait(t *testing.T, pool *pgxpool.Pool, waited int, by record.Answer, 
 }
 
 // relayOfParked is what the outbox's relay of notice, queued for issue, comes to on a tree parked
-// on the backlog (the daemon's parkDecision): the notice is asked first whether its decision is
+// on the backlog (the daemon's parkDecisionIn): the notice is asked first whether its decision is
 // still the person's word, as the relay asks it, which it must be, and then handed to
 // record.RelayParkedDecision as nobody in its tree hears it.
 func relayOfParked(t *testing.T, pool *pgxpool.Pool, steps []record.DesignStep, issue string, notice record.Notice) record.RelayOutcome {

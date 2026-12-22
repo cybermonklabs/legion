@@ -21,6 +21,7 @@ const (
 	takeCatchUp           = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || $1::text))`
 	takeHookPrompts       = `select pg_advisory_xact_lock(hashtextextended('hook-prompts-message:' || $1::text || ':' || $2::text, 0))`
 	takePause             = `select pg_advisory_xact_lock(hashtext('legion.pause.issue'), hashtext($1::text))`
+	takeOutboxNotice      = `select pg_advisory_xact_lock(hashtext('legion.outbox.notice'), hashtext($1::text))`
 	takeMigrate           = `select pg_advisory_xact_lock(1208001)`
 	takeLeader            = `select pg_advisory_xact_lock(1208002, hashtext($1::text))`
 	takeEachLifecycle     = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || issue)) from outbox where id = $1 and kind = any($2::text[])`
@@ -82,6 +83,8 @@ func takeSQL(key Key) (string, error) {
 		return takeHookPrompts, nil
 	case KeyPauseIssue:
 		return takePause, nil
+	case KeyOutboxNotice:
+		return takeOutboxNotice, nil
 	case KeyMigrate:
 		return takeMigrate, nil
 	case KeyLeader:

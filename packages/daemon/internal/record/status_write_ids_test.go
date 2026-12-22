@@ -204,7 +204,7 @@ func TestAStatusWriteAttemptIsKeptOnlyWhileItsRowsLeaseHolds(t *testing.T) {
 	stands("an attempt under another UUID", &StatusWriteID{WriteID: write, Issue: issue, OutboxRow: row, ReadSeq: 41, KeyRound: 1})
 
 	inTx(t, r.st, func(tx pgx.Tx) {
-		must(t, r.records.RetryOutbox(context.Background(), tx, row, lease, r.now, "Dispatch answered 503", nil))
+		must(t, r.records.RetryOutbox(context.Background(), tx, row, lease, OutboxRetry{NextAt: r.now, LastError: "Dispatch answered 503"}))
 	})
 	if r.put(attempt(43), lease) || r.bump(row, lease) {
 		t.Fatal("the lease of a run that retried the row still kept an attempt or moved the round")

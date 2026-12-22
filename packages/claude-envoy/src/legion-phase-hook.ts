@@ -2,12 +2,20 @@ import { randomUUID } from "node:crypto"
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import type { LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api"
+import type { RequestCredential } from "@legion/envoy-client/bearer"
 import { messageFor } from "@legion/envoy-client/errors"
+import {
+  createEnvoyClient,
+  type EnvoyClient,
+  type EnvoyClientConfig,
+  type EnvoyFetch,
+} from "@legion/envoy-client/transport"
 import type { ActivityInput, OwedInput, WaitNewsInput } from "@legion/pi-shared/daemon-client"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import {
   createPhaseReminder,
   type EnvoyPublish,
+  type PhaseReminderDeps,
   type PhaseReminderLog,
 } from "@legion/pi-shared/phase-reminder"
 import { type PhaseStallEntry, phaseStallEntryFrom } from "@legion/pi-shared/phase-stall"
@@ -195,7 +203,8 @@ export interface PhaseHookDeps {
    * and resolves once the bridge has queued it. Undefined for a session outside a Legion pane,
    * where nothing can reach the worker between its turns. */
   readonly inbox: ((text: string) => Promise<void>) | undefined
-  /** The clock an owed task's bound reads (`UNREPORTED_TASK_BOUND_MS`); `Date.now` when absent. */
+  /** The clock an owed task's bound (`UNREPORTED_TASK_BOUND_MS`) and the shared scheduler read;
+   * `Date.now` when absent. */
   readonly now?: () => number
   /** The bound itself, `UNREPORTED_TASK_BOUND_MS` when absent; a test sets it short. */
   readonly unreportedTaskBoundMs?: number
@@ -208,6 +217,8 @@ export interface PhaseHookDeps {
    * `LEGION_WORKSPACE_RECREATED`. */
   readonly env: Readonly<Record<string, string | undefined>>
   readonly log: PhaseReminderLog
+  /** The shared scheduler's timer seam; the channel server uses the default. */
+  readonly armTimer?: PhaseReminderDeps["armTimer"]
   /** Handed what each fired timer set going, the reminder's and the owed bound's, which settles
    *  once that run has ended: its owed check answered and its reminder written or its wake
    *  cleared, or the report of a bound that passed. Undefined in production, where nothing waits
@@ -233,6 +244,7 @@ export function paneReminderLog(write: (line: string) => void): PhaseReminderLog
   return {
     debug: (message, context) => line("debug", message, context),
     warn: (message, context) => line("warn", message, context),
+    error: (message, context) => line("error", message, context),
   }
 }
 
@@ -417,6 +429,29 @@ export function writePhaseStallRecord(
   }
 }
 
+/**
+ * Production factory for the Claude channel server's Envoy client used by its phase hook and tools.
+ * Preserves the server's stop gate, credential and no-credential notice so tests and live proofs
+ * construct the exact production client.
+ */
+export function createChannelEnvoyClient(deps: {
+  readonly url: string
+  readonly credential?: RequestCredential | undefined
+  readonly noCredential?: EnvoyClientConfig["noCredential"]
+  readonly withoutCredential?: EnvoyClientConfig["withoutCredential"]
+  readonly fetch?: EnvoyFetch
+  readonly stopping?: () => boolean
+}): EnvoyClient {
+  return createEnvoyClient({
+    baseUrl: deps.url,
+    fetch: deps.fetch ?? globalThis.fetch,
+    credential: deps.credential,
+    noCredential: deps.noCredential,
+    withoutCredential: deps.withoutCredential,
+    ...(deps.stopping === undefined ? {} : { stopping: deps.stopping }),
+  })
+}
+
 export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint {
   const limits = stallLimits(deps.env, deps.log, configuredValue(deps.env["LEGION_ROLE"]))
   const restored = readPhaseStallRecord(deps.stateFile, deps.log)
@@ -450,6 +485,10 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
   }
   const armTimer = (callback: () => void | Promise<void>, delayMs: number): void => {
     dropTimer()
+    if (deps.armTimer !== undefined) {
+      deps.armTimer(callback, delayMs)
+      return
+    }
     timer = setTimeout(() => {
       timer = undefined
       const run = callback()
@@ -591,6 +630,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     project: configuredValue(deps.env["LEGION_PROJECT"]),
     limits,
     log: deps.log,
+    ...(deps.now === undefined ? {} : { now: deps.now }),
   })
   reminder.restore(restored.entry)
 

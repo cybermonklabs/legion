@@ -86,6 +86,18 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 			t.Fatalf("registry pair = (%d,%d), main pair = (%d,%d)", firstHalf, secondHalf, oldFirst, oldSecond)
 		}
 	})
+	t.Run("outbox notice value", func(t *testing.T) {
+		var firstHalf, secondHalf, wantFirst, wantSecond int32
+		if err := first.QueryRow(ctx, "select "+expression(takeOutboxNotice, "pg_advisory_xact_lock"), "legion-outbox:1").Scan(&firstHalf, &secondHalf); err != nil {
+			t.Fatal(err)
+		}
+		if err := second.QueryRow(ctx, `select hashtext('legion.outbox.notice'), hashtext($1::text)`, "legion-outbox:1").Scan(&wantFirst, &wantSecond); err != nil {
+			t.Fatal(err)
+		}
+		if firstHalf != wantFirst || secondHalf != wantSecond {
+			t.Fatalf("registry pair = (%d,%d), want (%d,%d)", firstHalf, secondHalf, wantFirst, wantSecond)
+		}
+	})
 	cases := []struct {
 		name       string
 		key        Key
@@ -99,6 +111,7 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 		{"catch up", KeyOutboxCatchUp, []any{"LEGION-1"}, `select pg_try_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || $1::text))`, []any{"LEGION-1"}},
 		{"hook prompts", KeyHookPromptsMessage, []any{"LEGION-1", "implementer"}, `select pg_try_advisory_xact_lock(hashtextextended($1, 0))`, []any{"hook-prompts-message:LEGION-1:implementer"}},
 		{"pause", KeyPauseIssue, []any{"LEGION-1"}, `select pg_try_advisory_xact_lock(hashtext('legion.pause.issue'), hashtext($1::text))`, []any{"LEGION-1"}},
+		{"outbox notice", KeyOutboxNotice, []any{"legion-outbox:1"}, `select pg_try_advisory_xact_lock(hashtext('legion.outbox.notice'), hashtext($1::text))`, []any{"legion-outbox:1"}},
 		{"migrate", KeyMigrate, nil, `select pg_try_advisory_xact_lock(1208001)`, nil},
 	}
 	for _, row := range cases {

@@ -59,6 +59,7 @@ var keyTable = []Key{
 	// another still builds. It is "CLAIMIDX" as a 64-bit key (0x434C41494D494458): past every key
 	// hashtext gives, and distinct from the migration lock.
 	{&keyData{id: 11, name: "claim_index_build", label: "claim_index_build", form: oneFixed, namespace: "4849322681856246872", scope: session, mode: exclusive, sql: tryClaimIndexBuild}},
+	{&keyData{id: 12, name: "outbox.notice", label: "outbox_notice", form: twoKey, namespace: `hashtext('legion.outbox.notice')`, scope: transaction, mode: exclusive, sql: takeOutboxNotice}},
 }
 
 var (
@@ -73,6 +74,7 @@ var (
 	KeyMigrate            = keyTable[8]
 	KeyLeader             = keyTable[9]
 	KeyClaimIndexBuild    = keyTable[10]
+	KeyOutboxNotice       = keyTable[11]
 )
 
 // Keys returns a copy of the complete registry.

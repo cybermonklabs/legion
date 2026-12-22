@@ -42,6 +42,8 @@ function recorded(credential: RequestCredential): {
     failure = error
     throw error
   }
+  const staleHook = credential.stale
+  const identityHook = credential.identity
   return {
     credential: {
       scheme: credential.scheme,
@@ -53,12 +55,12 @@ function recorded(credential: RequestCredential): {
           return failed(error)
         }
       },
-      ...(credential.stale === undefined
+      ...(staleHook === undefined
         ? {}
-        : { stale: (session, presented) => credential.stale?.(session, presented) }),
-      ...(credential.identity === undefined
+        : { stale: (session, presented) => staleHook.call(credential, session, presented) }),
+      ...(identityHook === undefined
         ? {}
-        : { identity: (presented) => credential.identity?.(presented) }),
+        : { identity: (presented) => identityHook.call(credential, presented) }),
       secret: () => credential.secret(),
     },
     lastFailure: () => failure,

@@ -632,7 +632,7 @@ type keptCounts struct {
 	// supersededTimeouts is every catch-up whose receipt timeout drew no copy from the re-hold:
 	// the operation that ran inside its publish superseded it, or the copy was the last the
 	// re-hold queues. Either way what the row claims is handed to a fresh catch-up
-	// (notice_exceptions.go's reholdNotice, supersededKept and spentKept).
+	// (notice_exceptions.go's reholdNotice, supersededKeptIn and spentKeptIn).
 	supersededTimeouts int
 	// refusedConfirmations is every send a turn of the agent's own confirmed while it was in
 	// flight and the agent then answered busy, so the machine took that confirmation back
@@ -827,9 +827,10 @@ type keptRun struct {
 	// that window then reach it on every schedule that reaches a held task naming kept decisions
 	// while the root lingers (TestADecisionHeldInTheOldArchitectsTaskAtAHandOverReachesTheChild).
 	seekHeldHandOver bool
-	// crashed is the lease each crash the run simulated left on a row, by row (noteCrash), as it
-	// stands now: live until the run lapses it, and lapsed from then on (lapseCrashes). Its token
-	// is the one heldNoStaleLease lets stand at the end of a step while no run holds it.
+	// crashed is the lease each crash the run simulated, or each failed finalizer (settleRow), left
+	// on a row, by row (noteCrash), as it stands now: live until the run lapses it, and lapsed from
+	// then on (lapseCrashes). Its token is the one heldNoStaleLease lets stand at the end of a step
+	// while no run holds it.
 	crashed map[int64]keptCrashLease
 	// audit holds each row the run claims to the lanes' claim rule (keptLaneAudit). It is nil, and
 	// audits nothing, unless TestTheKeptModelRunsOnlyRowsALaneWouldClaim sets it.
@@ -961,7 +962,7 @@ type keptRun struct {
 // Three the machinery has are left out. A newer decision on a reference already kept replaces its
 // row (Store.AddParkedDecision), so that reference is told twice by design and "told once per
 // reference" stops meaning anything; every decision here is made on a reference of its own. The
-// outbox's own parkDecision, which keeps the decision a spec-decision notice could not deliver,
+// outbox's own parkDecisionIn, which keeps the decision a spec-decision notice could not deliver,
 // reaches the same record.RelayParkedDecision this test calls directly, and adds only the notice
 // routing its own tests cover. The notice the executor cannot route (errNoticeUnroutable) needs a
 // record with no such issue, no tree or no recorded root, which the rest of the run reads as a
@@ -2265,7 +2266,7 @@ func (r *keptRun) runRow() {
 // lane passes over a row another lane took. While the drive seeks the hand-over inside a held
 // task, a start of the root that names kept decisions is claimed first (soughtStart). A row whose
 // run returned nothing is finished and one whose run failed is settled as its lane settles it
-// (retryRow). What a step in this mode did is read once every goroutine is done, so a failure it
+// (settleRow). What a step in this mode did is read once every goroutine is done, so a failure it
 // finds is reported with its seed and its trace, which replay may not reproduce exactly.
 func (r *keptRun) runTogether() {
 	due := r.claimable()
@@ -2314,8 +2315,8 @@ func (r *keptRun) runTogether() {
 			if err := r.finishRow(row); err != nil {
 				r.fatalf("finish outbox row %d: %v", row.ID, err)
 			}
-		} else if err := r.retryRow(row, errs[i]); err != nil {
-			r.fatalf("retry outbox row %d: %v", row.ID, err)
+		} else if err := r.settleRow(row, errs[i]); err != nil {
+			r.fatalf("settle outbox row %d: %v", row.ID, err)
 		}
 		note(row, keptRunOutcome(true, errs[i], false))
 	}
@@ -2509,7 +2510,7 @@ func (r *keptRun) prepareRace(op keptRaceOp) *keptRace {
 				if err := r.finishRow(row); err != nil {
 					return err
 				}
-			} else if err := r.retryRow(row, runErr); err != nil {
+			} else if err := r.settleRow(row, runErr); err != nil {
 				return err
 			}
 			race.outcome = keptRunOutcome(true, runErr, false)
@@ -2533,7 +2534,7 @@ func (r *keptRun) prepareRace(op keptRaceOp) *keptRace {
 }
 
 // runOne claims the row as its lane claims it (claimRow) and, if the claim took it, runs it as its
-// lane would, settles a run that returned an error as the lane settles it (retryRow), and records
+// lane would, settles a run that returned an error as the lane settles it (settleRow), and records
 // what the run did to the architect's claim and to what the row named (noteRun). It says whether
 // the claim took the row and what the run returned: a row the claim did not take ran nowhere, and
 // a row that ran without error is the caller's to finish. site is the caller's place among
@@ -2547,8 +2548,8 @@ func (r *keptRun) runOne(site string, row *record.OutboxRow, payload record.Outb
 	runErr := r.runner.execute(r.ctx, *row)
 	r.waitMachines()
 	if runErr != nil {
-		if err := r.retryRow(*row, runErr); err != nil {
-			r.fatalf("retry outbox row %d: %v", row.ID, err)
+		if err := r.settleRow(*row, runErr); err != nil {
+			r.fatalf("settle outbox row %d: %v", row.ID, err)
 		}
 	}
 	r.noteRun(tree, state, answered, payload, runErr)
@@ -2587,27 +2588,67 @@ func (r *keptRun) finishRow(row record.OutboxRow) error {
 	})
 }
 
-// retryRow settles a row whose run returned runErr as its lane settles a failure (outbox.go's
-// settle and retry): the store's RetryOutbox under the run's lease, which clears the lease, due
-// again now rather than after the lane's backoff, since the run's time is compressed.
+// retryRow retries a row whose run returned runErr as its lane retries a failure (outbox.go's
+// retry): the store's RetryOutbox under the run's lease, which clears the lease, due again now
+// rather than after the lane's backoff, since the run's time is compressed.
 func (r *keptRun) retryRow(row record.OutboxRow, runErr error) error {
 	return store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.RetryOutbox(r.ctx, tx, row.ID, row.LeaseToken, time.Now().UTC(), runErr.Error(), nil)
+		return r.records.RetryOutbox(r.ctx, tx, row.ID, row.LeaseToken, record.OutboxRetry{NextAt: time.Now().UTC(), LastError: runErr.Error()})
 	})
 }
 
-// keptCrashLease is the lease a crash the run simulated left on a row (runRow): its token, the
-// moment it lapses, and the drive step the crash came at. A new claim of the row writes a token of
-// its own, so it no longer matches.
+// settleRow settles a row whose run returned runErr as its lane settles it (outbox.go's settle).
+// A final answer of the listener the run carries (roleRefusalEnd) is settled by settle itself,
+// which finishes the row refused and logs the answer's line once that finish commits
+// (finishRefused). An end of the row's logical notice, the run's own or one it observed, and an
+// end RetryOutbox finds already committed, go to the runner's finalizer (finishEndedNotice), which
+// owes the kept-claim hand-over only for an end the run did not make itself; any other error is
+// retried (retryRow). settle is not called for those: it retries on the row's backoff by the
+// runner's clock, where the run's compressed time retries every failure at once. A finish that
+// fails leaves the row leased, as settle leaves it, so the run lets that lease lapse as it lets a
+// crash's (noteCrash).
+func (r *keptRun) settleRow(row record.OutboxRow, runErr error) error {
+	var end *roleRefusalEnd
+	if errors.As(runErr, &end) {
+		r.runner.settle(r.ctx, row, runErr)
+		var leased bool
+		if err := r.pool.QueryRow(r.ctx, "select exists (select 1 from outbox where id = $1 and lease_token = $2)",
+			row.ID, row.LeaseToken).Scan(&leased); err != nil {
+			return fmt.Errorf("read the lease of outbox row %d after its settle: %w", row.ID, err)
+		}
+		if leased {
+			r.tracef("finish-lost id=%d: the finish of its final answer failed and left its lease", row.ID)
+			r.noteCrash(row)
+		}
+		return nil
+	}
+	handOverKept := true
+	if errors.Is(runErr, record.ErrNoticeEnded) {
+		var local noticeEndedLocally
+		handOverKept = !errors.As(runErr, &local)
+	} else if err := r.retryRow(row, runErr); !errors.Is(err, record.ErrNoticeEnded) {
+		return err
+	}
+	if err := r.runner.finishEndedNotice(r.ctx, row, handOverKept); err != nil {
+		r.tracef("finish-lost id=%d: the finish of its ended notice failed and left its lease: %v", row.ID, err)
+		r.noteCrash(row)
+	}
+	return nil
+}
+
+// keptCrashLease is the lease a crash the run simulated (runRow), or a failed finalizer
+// (settleRow), left on a row: its token, the moment it lapses, and the drive step the crash came
+// at. A new claim of the row writes a token of its own, so it no longer matches.
 type keptCrashLease struct {
 	token string
 	until time.Time
 	step  int
 }
 
-// noteCrash records the lease a simulated crash left on row, which heldNoStaleLease lets stand
-// while it does: a crashed daemon's lease stays until it lapses (outboxLease), and while it is
-// live no lane claims the row, nor, for a lifecycle row, any other lifecycle row of its issue
+// noteCrash records the lease a simulated crash, or a finalizer that failed (settleRow), left on
+// row, which heldNoStaleLease lets stand while it does: a crashed daemon's lease stays until it
+// lapses (outboxLease), as does the lease of a row whose settle failed, and while it is live no
+// lane claims the row, nor, for a lifecycle row, any other lifecycle row of its issue
 // (outboxLaneFree). The run lapses it keptCrashLapseSteps drive steps after the crash
 // (lapseCrashes), and a lane may claim the row afresh from then on, which the later step that runs
 // it again does.
@@ -2656,11 +2697,12 @@ func (r *keptRun) lapseCrashes(all bool) {
 // heldNoStaleLease is a check of the model itself, run at the end of every step of drive, when no
 // goroutine of the model runs a row: no row of a driven tree holds a lease token that no run holds,
 // whether its lease_until is still ahead or already past. A lane's settle clears the token of
-// every row it ran — finished, retried — so a token the run leaves standing is a lane that does
-// not exist, and a drop of the root's catch-ups (record.Store.DropCatchUps) keeps a catch-up of a
-// kept telling for it, whatever its lease says, that a daemon would drop. The one token let stand
-// is the one a crash the run simulated left (noteCrash), before its lapse and after it
-// (lapseCrashes), and only while it stands: the row's next claim, its finish or its retry ends it.
+// every row it ran — finished, retried — unless that write fails, so a token the run leaves
+// standing is a lane that does not exist, and a drop of the root's catch-ups
+// (record.Store.DropCatchUps) keeps a catch-up of a kept telling for it, whatever its lease says,
+// that a daemon would drop. The one token let stand is the one a crash the run simulated or a
+// failed finalizer left (noteCrash), before its lapse and after it (lapseCrashes), and only while
+// it stands: the row's next claim, its finish or its retry ends it.
 func (r *keptRun) heldNoStaleLease() {
 	type leased struct {
 		id          int64
@@ -2690,7 +2732,7 @@ func (r *keptRun) heldNoStaleLease() {
 			continue
 		}
 		r.fatalf("outbox row %d (%s) still holds lease %s when step %d has ended and no run holds it: a lane's "+
-			"settle clears the lease of every row it ran, and only a crash leaves one standing; %s",
+			"settle clears the lease of every row it ran, and only a crash or a failed finalizer leaves one standing; %s",
 			row.id, row.what, row.token, r.step, r.stepNames(row.id))
 	}
 }

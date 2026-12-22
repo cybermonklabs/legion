@@ -29,7 +29,8 @@ The boot then logs `legion daemon's Envoy listener credential` with `credential=
 A daemon that presents the bearer logs no such line.
 
 A listener answers a broker token that the broker no longer holds as live, one a revoke ended, `401` with `code` `BROKER_TOKEN_NOT_ACTIVE`, as Dispatch does (`refuseBrokerToken`, `packages/envoy/cmd/listener/apiauth.go`).
-The daemon's token transport drops that token, and its next call trades again, so a revoked token costs one failed call rather than every call until the renewal comes due.
+After that complete refusal the presentation is invalidated or already superseded; the next request uses the current token and trades only when it must.
+So a revoked token costs one failed call rather than every call until the renewal comes due.
 Every other refused credential gets the plain `401`.
 
 The listener holds a broker token to the session it names, and takes a Legion daemon's own token for what the shared bearer allows it (`daemonCaller`):

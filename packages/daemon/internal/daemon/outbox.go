@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchblocks"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
@@ -466,29 +467,37 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 // still be a live process the daemon no longer manages, and the Envoy listener does not yet
 // withhold the role from it, so the daemon withholds its own messages. A topic of no claim this
 // daemon supervises, and every other topic, is published as made.
-func (r *outbox) publish(ctx context.Context, topic, message string, payload any, dedupeKey string) error {
-	_, err := r.publishTo(ctx, topic, message, payload, dedupeKey)
+func (r *outbox) publish(ctx context.Context, row record.OutboxRow, topic, message string, payload any, dedupeKey string) error {
+	_, err := r.publishTo(ctx, row, topic, message, payload, dedupeKey)
 	return err
 }
 
 // publishTo is publish answering the session the listener stored the message for, "" where its
 // answer names none (notify.Publisher.Publish): the one evidence of who was told at the write, which
 // a held message bound to its role's launch reads (deliverHeld).
-func (r *outbox) publishTo(ctx context.Context, topic, message string, payload any, dedupeKey string) (string, error) {
+func (r *outbox) publishTo(ctx context.Context, row record.OutboxRow, topic, message string, payload any, dedupeKey string) (string, error) {
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
 		return "", err
 	}
-	return r.notices.Publish(ctx, topic, message, payload, dedupeKey)
+	if err := r.beforeRoleSend(ctx, row); err != nil {
+		return "", err
+	}
+	holder, err := r.notices.Publish(ctx, topic, message, payload, dedupeKey)
+	return holder, withListenerRetry(err)
 }
 
 // publishKept is publish with keep (notify.Publisher.PublishKept), the publish every kept role
 // message makes through publishKeptToRole, held as publish is: a topic heldBack refuses is not
 // published, kept or not, and answers the gate's notify.ErrNoHolder.
-func (r *outbox) publishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (bool, error) {
+func (r *outbox) publishKept(ctx context.Context, row record.OutboxRow, topic, message string, payload any, dedupeKey string) (bool, error) {
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
 		return false, err
 	}
-	return r.notices.PublishKept(ctx, topic, message, payload, dedupeKey)
+	if err := r.beforeRoleSend(ctx, row); err != nil {
+		return false, err
+	}
+	kept, err := r.notices.PublishKept(ctx, topic, message, payload, dedupeKey)
+	return kept, withListenerRetry(err)
 }
 
 // heldBack is the gate publish and publishKept share: nil when topic may be published to, and
@@ -552,6 +561,92 @@ func (r *outbox) heldTopic(topic string) (claim.Token, bool) {
 	return claim.Token(role), true
 }
 
+// roleRefusal is one classified final answer, shared by diagnostics and durable outcomes.
+type roleRefusal struct {
+	status int
+	code   string
+	stream bool
+	detail string
+	cause  error
+}
+
+// classifyRoleRefusal is the final answer err carries, nil for none. The listener's refusal of the
+// message itself (notify.ErrMessageRefused) is none here: it ends the row by its own rule, with one
+// ERROR line and no follow-up of the kind (messageRefused, permanentRefusal, finishRefused), so each
+// flow returns it as the run's failure.
+func classifyRoleRefusal(err error) *roleRefusal {
+	var refused notify.ErrMessageRefused
+	if err == nil || errors.As(err, &refused) {
+		return nil
+	}
+	var stream notify.ErrStreamRefused
+	refusal := roleRefusal{cause: err}
+	if errors.As(err, &stream) {
+		refusal.status, refusal.code = http.StatusConflict, listenerwire.CodeStreamRefused
+		refusal.stream, refusal.detail = true, stream.Message
+	} else if answer, final := notify.FinalRefusal(err); final {
+		refusal.status, refusal.code = answer.Status, answer.Code
+	} else {
+		return nil
+	}
+	return &refusal
+}
+
+func (f *roleRefusal) noticeOutcome() string {
+	if f == nil {
+		return "not delivered: the listener refuses the notice however often it is sent"
+	}
+	if f.stream {
+		return fmt.Sprintf("not delivered: the message bus stream refused the notice (%s)", f.detail)
+	}
+	answer := notify.ErrPublishRefused{Status: f.status, Code: f.code}
+	return fmt.Sprintf("not delivered: the listener refused the notice (%s)", answer.Error())
+}
+
+func (f *roleRefusal) hookWhy() string {
+	why := fmt.Sprintf("the Envoy listener refused it with status %d", f.status)
+	if f.code != "" {
+		why += " and code " + f.code
+	}
+	return why
+}
+
+// roleRefusalEnd is one run's final answer to a publish to one role, carried from its executor to
+// settle, which finishes the row on it (permanentRefusal, finishRefused): cause is the answer,
+// outcome what a notice of a pod no path can read writes as its end on the store's record of that
+// read (noReaderRefusalEnd), and told the answer's one ERROR line. Only the finish that ends the
+// row under its lease logs told, once it commits (endRefused, endNotice): after a finish that did
+// not land, or under a lease another run took, the row's next run meets the same answer, so a line
+// logged with the answer would say the row ended where it had not, and say it twice.
+type roleRefusalEnd struct {
+	cause   error
+	outcome string
+	told    func()
+}
+
+func newRoleRefusalEnd(cause error, outcome string, told func()) *roleRefusalEnd {
+	return &roleRefusalEnd{cause: cause, outcome: outcome, told: told}
+}
+
+func (e *roleRefusalEnd) Error() string { return e.cause.Error() }
+
+func (e *roleRefusalEnd) Unwrap() error { return e.cause }
+
+// roleRefusalEndOf is refusal, a classified final answer, as the run's end: its line names noun,
+// fields, and the answer's status and code, with the stream's refusal or the answer's error.
+func (r *outbox) roleRefusalEndOf(refusal *roleRefusal, noun string, fields ...any) *roleRefusalEnd {
+	line := "outbox " + noun + " finished undelivered: "
+	fields = append(slices.Clip(fields), "status", refusal.status, "code", refusal.code)
+	if refusal.stream {
+		line += "the message bus stream refused the message"
+		fields = append(fields, "refusal", refusal.detail)
+	} else {
+		line += "the listener refuses it however often it is sent"
+		fields = append(fields, "error", refusal.cause)
+	}
+	return newRoleRefusalEnd(refusal.cause, refusal.noticeOutcome(), func() { r.log.Error(line, fields...) })
+}
+
 // RunOnce drains every row of the project due now, in the order the lanes would run them within
 // one issue (next_at, then id), on the caller's goroutine: the tests' synchronous drain. Production
 // runs the lanes (Run, outbox_lanes.go), which this never starts. Each row is claimed by id as its
@@ -591,7 +686,7 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 // finished refused with its kind's follow-up (permanentRefusal, finishRefused), a message to one
 // role that the listener refused for the message itself is finished with one ERROR line and no
 // follow-up but a notice of a pod no path can read's end on the record of that read
-// (messageRefused, refusedNoReaderEnd), a leftover read of an issue out of the workflow that kept
+// (messageRefused, noReaderRefusalEnd), a leftover read of an issue out of the workflow that kept
 // failing past its bound is finished with one ERROR line (endsLeftover), and anything else is
 // finished. A row whose finish or retry fails is logged and left leased: its lease expires and the
 // row is due again, so one row's failed transaction never stops the rows after it.
@@ -604,6 +699,16 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 // retried or finished refused, and the whole text is in the log even where the retry's or the
 // finish's own write then fails.
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
+	if errors.Is(err, record.ErrOutboxLeaseLost) {
+		return
+	}
+	if errors.Is(err, record.ErrNoticeEnded) {
+		var endedHere noticeEndedLocally
+		if finishErr := r.finishEndedNotice(ctx, row, !errors.As(err, &endedHere)); finishErr != nil {
+			r.log.Error("outbox notice terminal end not recorded; it runs again when its lease expires", "row", row.ID, "error", finishErr)
+		}
+		return
+	}
 	if err != nil {
 		r.noteLimit(row, err)
 		kept := storetext.FarSideError(err.Error())
@@ -641,7 +746,11 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 		if r.endsLeftover(ctx, row, err) {
 			return
 		}
-		if err := r.retry(ctx, row, err); err != nil {
+		if err := r.retry(ctx, row, err); errors.Is(err, record.ErrNoticeEnded) {
+			if finishErr := r.finishEndedNotice(ctx, row, true); finishErr != nil {
+				r.log.Error("outbox notice terminal end not recorded; it runs again when its lease expires", "row", row.ID, "error", finishErr)
+			}
+		} else if err != nil {
 			r.log.Error("outbox row retry not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 		}
 		return
@@ -678,6 +787,11 @@ const (
 // leftoverGateSeedAge or more after it was queued. It logs one ERROR line, naming the bound and the
 // last error, where the operator reads failed outbox rows. A wait is no failure, and a failed read
 // of the record answers false, so such a row retries.
+//
+// The line says the row ended, so only a finish that removed the row under this run's lease
+// writes it (FinishLeasedOutbox). A run whose lease lapsed, and which another lane claimed since,
+// answers true with no line and no retry: the row is that lane's, which decides it, and a line
+// here would report an end that did not happen, beside the one that lane may log.
 func (r *outbox) endsLeftover(ctx context.Context, row record.OutboxRow, cause error) bool {
 	var bound string
 	switch {
@@ -696,13 +810,29 @@ func (r *outbox) endsLeftover(ctx context.Context, row record.OutboxRow, cause e
 		return false
 	}
 	kept := storetext.FarSideError(cause.Error())
-	if err := r.finish(ctx, row); err != nil {
+	switch err := r.finishLeased(ctx, row); {
+	case errors.Is(err, record.ErrOutboxLeaseLost):
+		return true
+	case err != nil:
 		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err, "cause", kept)
 		return true
 	}
 	r.log.Error("outbox row ends: its issue is out of the workflow and its read kept failing past its bound",
 		"row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts+1, "queued_at", row.CreatedAt, "bound", bound, "error", kept)
 	return true
+}
+
+// finishLeased deletes row where this run's lease still holds it, and answers ErrOutboxLeaseLost
+// where it no longer does (FinishLeasedOutbox), after the test seam failFinish, as finish runs it.
+func (r *outbox) finishLeased(ctx context.Context, row record.OutboxRow) error {
+	if r.failFinish != nil {
+		if err := r.failFinish(row); err != nil {
+			return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
+		}
+	}
+	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken)
+	})
 }
 
 // deferral is the GitHub rate limit a row of kind would meet at now, if one stands (standingLimit),
@@ -805,12 +935,20 @@ const messageRefusedLine = "outbox row's message refused by the listener and dro
 // neither the role nor the issue's architect can repair. No notice is queued and no message goes
 // on the issue, not the one an undelivered hook prompt writes either. The one write beside the
 // delete is the end of a notice of a pod no path can read on the store's record of that read
-// (refusedNoReaderEnd), since the outbox deletes the row and that record is the one word of how
+// (noReaderRefusalEnd), since the outbox deletes the row and that record is the one word of how
 // the notice ended that stays; so only an architect's or a controller's notice has its payload
 // decoded here. The one line, at Error once the finish commits, is what says the message is lost:
 // it names the row, its kind, its issue, its attempts and the refusal. An architect's notice for an
 // owner step still ends its notice beside the delete (finishOwnerStep), as every end of such a row
 // does.
+//
+// A row of such a kind whose run met any other final answer carries it as a roleRefusalEnd, and
+// the answer's one line is logged once the finish commits: a notice ends as the local end of its
+// telling (endNotice), with its end on the record of a read of a pod no path can read
+// (noReaderRefusalEnd); a role message makes the next one to its role due
+// (expediteNextRoleMessage); a controller notice writes its end on that record; a hook prompt ends
+// as every undelivered hook prompt does, below, its line logged beside that end's; and every other
+// kind writes nothing beside the delete (endRoleRefusal).
 //
 // A status row Dispatch refused finishes so it no longer holds its issue's later writes back. Its
 // reason and its status are two writes, and the one the issue's lifecycle stands on is the
@@ -852,20 +990,34 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 	if messageRefused(row.Kind, cause) {
 		// Nobody is told, and the line is what says the message is lost. It is at Error, since the
 		// daemon built a message the listener will never take.
-		noReader, err := r.refusedNoReaderEnd(row, kept)
+		noReader, err := r.noReaderRefusalEnd(row, refusedNoReaderOutcome+kept)
 		if err != nil {
 			return err
+		}
+		told := func() {
+			r.log.Error(messageRefusedLine, "row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts, "error", kept)
+		}
+		if row.Kind == record.OutboxKindNotice {
+			// A notice is one telling of its logical notice, which a later report of the same
+			// publish could otherwise hold again: its end, the record and the finish commit together
+			// as the local end of that telling (endNotice), with no hand-over of what it claims.
+			if err := r.endNotice(ctx, row, false, noReader, told); err != nil {
+				return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
+			}
+			return nil
 		}
 		follow := noReader
 		if row.Kind == record.OutboxKindRoleMessage {
 			// A role message the listener refused is finished, so the next one to its role runs
-			// at once (expediteNextRoleMessage). refusedNoReaderEnd writes nothing for a role
+			// at once (expediteNextRoleMessage). noReaderRefusalEnd writes nothing for a role
 			// message.
 			follow = func(ctx context.Context, tx pgx.Tx) error { return r.expediteNextRoleMessage(ctx, tx, row) }
 		}
-		return r.endRefused(ctx, row, follow, func() {
-			r.log.Error(messageRefusedLine, "row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts, "error", kept)
-		}, false)
+		return r.endRefused(ctx, row, follow, told, false)
+	}
+	var end *roleRefusalEnd
+	if errors.As(cause, &end) && row.Kind != record.OutboxKindHookPrompt {
+		return r.endRoleRefusal(ctx, row, end)
 	}
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
@@ -992,7 +1144,9 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		// the notice are written in the finish's own transaction, so the prompt ends and the
 		// message names it together, or neither.
 		// The listener's refusal of the message itself was read first (messageRefused), so the
-		// hook prompt here ended on a *keptRoleMessageUndelivered, and undelivered is set.
+		// hook prompt here ended on a *keptRoleMessageUndelivered, and undelivered is set. One that
+		// met another final answer carries it there (roleRefusalEnd), and its line is logged with
+		// this end's.
 		var undelivered *keptRoleMessageUndelivered
 		errors.As(cause, &undelivered)
 		var posts time.Time
@@ -1001,9 +1155,21 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			posts, err = r.tellHookPromptUndelivered(ctx, tx, row.Issue, value, undelivered.why)
 			return err
 		}
-		told = func() {
+		warn := func() {
 			r.log.Warn("outbox hook prompt finished undelivered; the issue's message names it", "row", row.ID, "issue", row.Issue,
 				"hook", value.Hook, "role", value.Role, "message_posts_at", posts, "error", kept)
+		}
+		told = warn
+		if end != nil {
+			if r.failFinish != nil {
+				if err := r.failFinish(row); err != nil {
+					return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
+				}
+			}
+			told = func() {
+				end.told()
+				warn()
+			}
 		}
 	case record.IssueBranch:
 		kind, _ := ghbranch.PermanentRefusal(cause)
@@ -1058,7 +1224,7 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 // than ignored, so no terminal refusal line is logged for a row this worker did not remove. It
 // uses settling where dropsFence says follow deletes a hand-over's fence, and store.Transact
 // otherwise. Either transaction can take the fact serializer through follow's own writes (a
-// no-reader notice's end, refusedNoReaderEnd, does), and the fact lock refuses a connection not
+// no-reader notice's end, noReaderRefusalEnd, does), and the fact lock refuses a connection not
 // counted in facts, so a plain finish with a follow counts in facts; one without counts in its
 // caller's class.
 func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow func(context.Context, pgx.Tx) error, told func(), dropsFence bool) error {
@@ -1092,6 +1258,42 @@ func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow fu
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 	}
 	return nil
+}
+
+// endRoleRefusal is finishRefused's finish of a row that publishes to one role, but a hook
+// prompt, on the final answer its run carried (end): end's line is logged once the finish
+// commits. A notice ends as the local end of its telling, its record of a read of a pod no path
+// can read written in the same transaction (endNotice, which runs failFinish itself); every other
+// kind ends through endRefused, a role message making the next one to its role due and a
+// controller notice writing its end on that record.
+func (r *outbox) endRoleRefusal(ctx context.Context, row record.OutboxRow, end *roleRefusalEnd) error {
+	if row.Kind == record.OutboxKindNotice {
+		noReader, err := r.noReaderRefusalEnd(row, end.outcome)
+		if err != nil {
+			return err
+		}
+		if err := r.endNotice(ctx, row, false, noReader, end.told); err != nil {
+			return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
+		}
+		return nil
+	}
+	if r.failFinish != nil {
+		if err := r.failFinish(row); err != nil {
+			return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
+		}
+	}
+	var follow func(context.Context, pgx.Tx) error
+	switch row.Kind {
+	case record.OutboxKindRoleMessage:
+		follow = func(ctx context.Context, tx pgx.Tx) error { return r.expediteNextRoleMessage(ctx, tx, row) }
+	case record.OutboxKindControllerNotice:
+		noReader, err := r.noReaderRefusalEnd(row, end.outcome)
+		if err != nil {
+			return err
+		}
+		follow = noReader
+	}
+	return r.endRefused(ctx, row, follow, end.told, false)
 }
 
 // recordDropped is the one line that says Dispatch refused a record of the record lane for good
@@ -1228,6 +1430,18 @@ func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWri
 	return follow, told, false
 }
 
+// outboxRetryScheduler adds an error's timing constraints after the common retry policy.
+type outboxRetryScheduler interface {
+	scheduleRetry(time.Time, *record.OutboxRetry)
+}
+
+func scheduleOutboxRetry(cause error, now time.Time, retry *record.OutboxRetry) {
+	var scheduler outboxRetryScheduler
+	if errors.As(cause, &scheduler) {
+		scheduler.scheduleRetry(now, retry)
+	}
+}
+
 // retry returns row to the outbox, due again after its backoff (retryDelay), or after the short
 // backoff (fault.Backoff) where cause is a close read that failed after another read answered
 // (answeredMeanwhile), or after the wait GitHub asks for when cause carries GitHub's rate limit
@@ -1244,12 +1458,15 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 	if after, _ := githubrest.RetryAfter(cause); after > delay {
 		delay = after
 	}
-	nextAt := now.Add(delay)
+	retry := record.OutboxRetry{NextAt: now.Add(delay)}
 	if at, ok := wait.UntilAt(cause); ok && at.After(now) {
-		nextAt = at.UTC()
-		r.log.Debug("outbox row waits until", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "until", nextAt)
+		due := at.UTC()
+		retry.NextAt = due
+		retry.EvaluateAt = &due
+		r.log.Debug("outbox row waits until", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "until", at)
 	}
-	return r.retryAt(ctx, row, nextAt, cause)
+	scheduleOutboxRetry(cause, now, &retry)
+	return r.retryAt(ctx, row, retry, cause)
 }
 
 // readAgainKinds are the kinds whose failed read backs off to an hour (workflow.ReadAgainMost)
@@ -1281,14 +1498,13 @@ func retryDelay(kind record.OutboxKind, attempts int) time.Duration {
 // (runtime.ErrAwaitsPodUpdate, roleWaitsForItsPod) hands the store now by the outbox's clock,
 // which the row keeps as the moment its wait began; any other cause hands none, and the store
 // clears the wait (record.Store.RetryOutbox).
-func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.Time, cause error) error {
-	var awaitsPodAt *time.Time
+func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, retry record.OutboxRetry, cause error) error {
+	retry.LastError = cause.Error()
 	if errors.Is(cause, runtime.ErrAwaitsPodUpdate) {
-		now := r.now().UTC()
-		awaitsPodAt = &now
+		retry.AwaitsPodAt = new(r.now().UTC())
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
+		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, retry)
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
 	}
@@ -1359,9 +1575,11 @@ func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKin
 // which a hook prompt's end still answers beside it (keptRoleMessageUndelivered): retried, such a
 // row would meet the same refusal on every attempt for ever, and its finish runs none of its
 // kind's follow-ups but a notice of a pod no path can read's end on the record of that read
-// (finishRefused, refusedNoReaderEnd).
+// (finishRefused, noReaderRefusalEnd). Such a row also ends on every other final answer its run
+// carries (roleRefusalEnd), whose finish runs the kind's follow-up (endRoleRefusal).
 func permanentRefusal(row record.OutboxRow, err error) bool {
-	if messageRefused(row.Kind, err) {
+	var end *roleRefusalEnd
+	if messageRefused(row.Kind, err) || (row.Kind.WaitsForRole() && errors.As(err, &end)) {
 		return true
 	}
 	switch row.Kind {
@@ -1394,7 +1612,13 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		}
 		return refusal.Status == http.StatusBadRequest || (refusal.Status == http.StatusNotFound && refusal.Code == dispatch.IssueNotFound)
 	case record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot:
-		return fault.EnvoyStatePublishFailure(err).Class == fault.Permanent
+		// The stream's refusal of the message itself (notify.ErrStreamRefused: a sealed stream, a
+		// message past its maxima) is answered the same way however often it is sent, as the
+		// failure policy's permanent refusals are, and the state lane publishes in sequence order
+		// (record.LaneState), so such a row would hold every later state event of the project
+		// behind it for ever.
+		var stream notify.ErrStreamRefused
+		return fault.EnvoyStatePublishFailure(err).Class == fault.Permanent || errors.As(err, &stream)
 	case record.OutboxKindStepRecord, record.OutboxKindPlanRecord:
 		return recordRefused(err)
 	case record.OutboxKindHookPrompt:
@@ -1421,7 +1645,7 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 // holder, session or claim of the role can take it, and no retry changes the answer. The row ends
 // at that run (permanentRefusal), with one ERROR line and no follow-up of its kind but a notice of
 // a pod no path can read's end on the store's record of that read (finishRefused,
-// refusedNoReaderEnd), whatever its executor's rule for its other failures. Every executor of those
+// noReaderRefusalEnd), whatever its executor's rule for its other failures. Every executor of those
 // kinds returns the refusal wrapped in the run's error, which is where this reads it. A state row
 // ends on the same refusal by its own rule (permanentRefusal), with a line of its own.
 func messageRefused(kind record.OutboxKind, err error) bool {
@@ -3031,17 +3255,19 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // child is out of the workflow by its status or its phase (record.InWorkflow), whose next launch
 // writes a fresh one. A person's spec decision in either of the two cases a notice finishes
 // undelivered because nobody will hold the role (its architect stopped with its finished tree, or
-// will not hold its role again) goes to the controller instead (parkDecision), and so does a
-// notice of the issue pod's disk (tellControllerOfKeptPod).
+// will not hold its role again) goes to the controller instead (parkDecisionIn), and so does a
+// notice of the issue pod's disk (tellControllerOfKeptPodIn).
 // What the listener's answer to the publish then decides — a delivery the architect's session did
 // not confirm, a holder that cannot take the payload, a forward the listener's own NATS grant
-// denies, a holder only unresponsive, a role nobody holds — is the re-hold policy's
-// (noticeAnswered, notice_exceptions.go), which a role-lane exception of an earlier listener
-// reaches by the same route (rehold). A listener of this release never answers that a session
-// did not confirm a delivery (`receipt_timeout`): no session confirms a forward any more, and
-// every forward its stream did not store is `delivery_failed` (dispatch://INFRA-771), so that
-// answer reaches the policy only from a listener of the deployed, older build, until that
-// rollout finishes.
+// denies, a notice the message bus stream refuses, a holder only unresponsive, a role nobody
+// holds — is the re-hold policy's (noticeAnswered, notice_exceptions.go), which a role-lane
+// exception of an earlier listener reaches by the same route (rehold). A listener of this release
+// never answers that a session did not confirm a delivery (`receipt_timeout`): no session confirms
+// a forward any more, since each session reads its own JetStream consumer and no plain NATS
+// subscription, and every forward its stream did not store is `delivery_failed`, or, where the
+// stream refused the message itself, the stream's 409, which only a listener that tells the
+// stream's refusal apart answers, so `receipt_timeout` reaches the policy only from a listener of
+// the deployed, older build, until that rollout finishes.
 // The runner executes a row it leased from memory, so a row deleted under its lease since (a
 // catch-up a newer ready dropped, or a changes request a clear of its generation dropped,
 // errNoticeRowGone) is found gone in the tree's snapshot and finishes without a publish, and so
@@ -3053,9 +3279,12 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // approval that the told standing alone withheld from a text published under its key before that
 // telling, which the delivery marks before each such publish (withheldKept), and whose row it
 // leaves kept; one a newer catch-up superseded hands them to a fresh catch-up instead
-// (supersededKept), since the newer one was composed without them; one that finishes any other
-// way leaves them claimed until its row's deletion releases them, for the architect's next ready
-// to name. However the row ends, a catch-up that told its decisions in any run forgets them here
+// (supersededKeptIn), since the newer one was composed without them; one whose re-hold finds its
+// architect stopped with its finished tree and its key told by no publish releases them with its
+// end, in the re-hold's own transaction (reholdNotice), as its row's deletion would, so that the
+// row, run again after a lost finish, holds nothing to hand over; one that finishes any other way
+// leaves them claimed until its row's deletion releases them, for the architect's next ready to
+// name. However the row ends, a catch-up that told its decisions in any run forgets them here
 // rather than let its ending release what the architect has already heard.
 //
 // A row the wake pacing held to its turn (record.Notice.PacedAt) writes the line a wake writes,
@@ -3144,7 +3373,7 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 // released pod is not woken for it (wakeForDelivery), a later notice of the same architect, the
 // approval's own design-approved notice among them, is not held behind it (earlierNoticeFor),
 // and a tree whose architect stopped with it would not relay it to the controller either
-// (parkDecision also asks workflow.NoticeSuperseded). One window is left: an approval that commits
+// (parkDecisionIn also asks workflow.NoticeSuperseded). One window is left: an approval that commits
 // between that read and the publish, which reaches the architect after the request it answered.
 //
 // A catch-up is published as the issues its architect owns stand at this delivery, not as they
@@ -3163,7 +3392,7 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 // architect's claim as they are now, and a payload composed from the issue now would compare the
 // issue with itself and never be superseded. So Generation and Launch stay the row's. So does
 // Kept: the row's own queueing claimed those decisions for this row (workflow.EnqueueNaming), and
-// the settling that follows the publish (settleTold, supersededKept) is keyed to what the row
+// the settling that follows the publish (settleTold, supersededKeptIn) is keyed to what the row
 // claimed, not to what a read at delivery would name. The one thing the settling takes from the
 // read is whether Decided leaves out the kept approval because the told standing alone withholds
 // it (recomposedCatchUp.withheld). That is marked under the key before the publish, on every
@@ -3179,17 +3408,17 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	issue, tree, recomposed, err := r.readNoticeTree(ctx, row, payload)
 	if errors.Is(err, errNoticeRowGone) {
 		r.log.Info("outbox notice finished without publishing: its row was deleted under its lease", "row", row.ID, "kind", payload.Kind, "issue", row.Issue)
-		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its outbox row was deleted before it ran")
+		return r.noReaderNoticeGone(ctx, row, payload)
 	}
 	var superseded changesSuperseded
 	if errors.As(err, &superseded) {
 		r.log.Info("outbox changes request finished without publishing: the person's approval followed it", "row", row.ID, "issue", row.Issue,
 			"version", payload.Version, "approved", superseded.approved)
-		return nil
+		return noticeEndedLocally{}
 	}
 	if errors.Is(err, errNoticeUnroutable) {
 		r.log.Error("outbox notice finished undelivered: it has no architect", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
-		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: the issue has no architect the notice can reach")
+		return r.endNoticeLocally(ctx, row, payload, "not delivered: the issue has no architect the notice can reach")
 	}
 	if err != nil {
 		return err
@@ -3212,16 +3441,19 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			// A row that published before told what it named and settles after this run
 			// (settleTold); one that never published hands the decisions it names to a fresh
 			// catch-up, since the newer catch-up was composed from what nobody claimed and left
-			// them out. A catch-up that names none hands nothing over.
+			// them out. A catch-up that names none hands nothing over. The hand-over commits only
+			// under the lease that ran the row (leasedSettle).
 			if payload.CatchUp.Kept != nil {
 				_, told := payload.Published(row.ID)
-				if err := r.supersededKept(ctx, tree.root.Key, row.ID, told); err != nil {
-					return err
+				if err := r.leasedSettle(ctx, row, settleLocks{kept: true, handOver: true}, func(ctx context.Context, tx pgx.Tx) error {
+					return r.supersededKeptIn(ctx, tx, row.ID, told)
+				}); err != nil {
+					return fmt.Errorf("settle the decisions outbox row %d named to %s: %w", row.ID, tree.root.Key, err)
 				}
 			}
 			r.log.Info("outbox catch-up finished without publishing: a newer catch-up supersedes it", "row", row.ID, "issue", row.Issue,
 				"generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch)
-			return nil
+			return noticeEndedLocally{}
 		}
 		// A child out of the workflow (record.InWorkflow: by its status, or done, as a parked child
 		// stays when a person writes a running status on it without a todo) has its architect
@@ -3235,7 +3467,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if !claim.IsTreeRoot(issue.Key, issue.Tree) && !record.InWorkflow(issue) {
 			r.log.Info("outbox catch-up finished undelivered: its issue is out of the workflow", "row", row.ID, "issue", row.Issue,
 				"status", issue.Status, "phase", issue.Phase, "generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch)
-			return nil
+			return noticeEndedLocally{}
 		}
 		delivered := *payload.CatchUp
 		delivered.CatchUpTree, delivered.Decided = recomposed.tree, recomposed.decided
@@ -3249,7 +3481,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if payload.StoppedBy == architect {
 		r.log.Info("outbox notice finished without publishing: its architect stopped the task itself",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
-		return nil
+		return noticeEndedLocally{}
 	}
 	// An owner-step names the run of the acceptance it tells (record.Notice.OwnerStep), and a run
 	// that ended, or an issue that a hold or a move took off its acceptance, makes it stale: it
@@ -3271,7 +3503,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if !runs {
 			r.log.Info(ownerStepStaleLine, "row", row.ID, "issue", row.Issue, "architect", architect, "phase", payload.Phase,
 				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
-			return nil
+			return noticeEndedLocally{}
 		}
 		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, issue.Generation, payload.OwnerStep.Task, payload.Reason); err != nil {
 			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
@@ -3281,11 +3513,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// comes through here too, so every attempt asks again, of the issue as the read that routed it
 	// holds it (treeSnapshot.phaseRead). A notice no longer true of its issue finishes with one line
 	// before anything wakes its architect, and ends no record (noReaderNoticeEnded): a close-wait
-	// notice is never the notice of a pod no path can read.
+	// notice is never the notice of a pod no path can read. Its finish is the local end of its
+	// logical notice (noticeEndedLocally), so no later report of an earlier publish holds it again.
 	if read := tree.phaseRead; read != nil && !read.holds {
 		r.log.Info("outbox notice finished without publishing: its issue left verifying",
 			append([]any{"row", row.ID, "kind", payload.Kind, "issue", row.Issue}, read.fields()...)...)
-		return nil
+		return noticeEndedLocally{}
 	}
 	notice, key := payload.Published(row.ID)
 	held, err := r.heldClaim(ctx, nil, architect)
@@ -3293,15 +3526,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		return err
 	}
 	if stoppedWithTree(tree.root.Lingers(), held) {
-		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
-			return err
-		}
-		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
+		if err := r.endUndeliveredNotice(ctx, row, tree.root.Key, payload, notice, key, architect, "it stopped with its finished tree"); err != nil {
 			return err
 		}
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
-		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect stopped with its finished tree")
+		return r.endNoticeLocally(ctx, row, payload, "not delivered: its architect stopped with its finished tree")
 	}
 	// A notice whose owning architect's pod was released is that architect's still (holdsRole),
 	// and this is the wake that brings it back for it: the row waits on its backoff, as it waits
@@ -3367,7 +3597,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err := store.KeepPublishedNoticeKey(ctx, r.pool, dedupeKey); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
 	}
-	recipient, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, dedupeKey)
+	recipient, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, dedupeKey)
 	if published == nil && payload.OwnerStep != nil {
 		if err := r.ownerStepTold(ctx, row.Issue, *payload.OwnerStep, told, recipient); err != nil {
 			return err
@@ -3381,15 +3611,19 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // the row is done: the message reports a moment - a head's checks as they settled - that has passed
 // by the time anyone claims the role, so waiting would retry forever for a message that is stale
 // when it lands. A holder that refuses the message's delivery mode (notify.ErrRefusedByHolder),
-// and the listener's own NATS grant denying the forward (notify.ErrPublishDenied), end the row the
-// same way, since both refuse every attempt until a session or an operator changes them. A
-// message the listener refuses for
-// itself (notify.ErrMessageRefused) ends the row at that run with one ERROR line and no follow-up
-// (messageRefused, permanentRefusal, finishRefused). A holder that did not confirm in time
-// (notify.ErrNotDelivered) is retried on the row's backoff. So is a holder the listener calls only
-// unresponsive (notify.ErrHolderUnresponsive): its session is past the listener's live window but
-// still holds the role, so the message is kept for it rather than dropped as a message to a role
-// nobody holds.
+// the listener's own NATS grant denying the forward (notify.ErrPublishDenied), the message bus
+// stream refusing the message itself (notify.ErrStreamRefused), and every other answer the
+// listener gives the message however often it is sent (notify.FinalRefusal: a 4xx except a 408,
+// any 429, a complete coded 401 BROKER_TOKEN_NOT_ACTIVE whose exact presentation the broker token
+// transport invalidated, and the 404 of a role with no live holder) end the row with one ERROR
+// line, since each refuses every attempt until a session or an operator changes something: the run
+// carries the answer to settle (roleRefusalEnd), and the row's finish logs the line once it commits
+// (finishRefused). A message the listener refuses for itself (notify.ErrMessageRefused) ends the
+// row at that run with one ERROR line and no follow-up (messageRefused, permanentRefusal,
+// finishRefused). A holder that did not confirm in time (notify.ErrNotDelivered) is retried on the
+// row's backoff. So is a holder the listener calls only unresponsive
+// (notify.ErrHolderUnresponsive): its session is past the listener's live window but still holds
+// the role, so the message is kept for it rather than dropped as a message to a role nobody holds.
 //
 // A role whose claim is released, and whom no wake is bringing back, ends the row before the
 // publish, with no wake (record.RoleMessage says why). The claim is read from its machine's View,
@@ -3497,7 +3731,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			return nil
 		}
 	}
-	err := r.publish(ctx, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body, record.OutboxPublishKey(row.ID, row.CreatedAt))
+	err := r.publish(ctx, row, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body, record.OutboxPublishKey(row.ID, row.CreatedAt))
 	if errors.Is(err, notify.ErrNoHolder) && stopped == 0 && !woken && r.supervisor != nil {
 		held, readErr := r.heldClaim(ctx, nil, claim.Token(payload.Role))
 		if readErr != nil {
@@ -3530,21 +3764,25 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	}
 	var refused notify.ErrRefusedByHolder
 	var denied notify.ErrPublishDenied
+	refusal := classifyRoleRefusal(err)
 	switch {
 	case errors.Is(err, notify.ErrNoHolder):
 		r.log.Info("outbox role message finished undelivered: its role has no live holder, or its claim records a session it does not hold",
 			"row", row.ID, "issue", row.Issue, "role", payload.Role, "error", err)
 		return nil
 	case errors.As(err, &refused):
-		r.log.Info("outbox role message finished undelivered: its role's holder does not advertise the delivery mode",
-			"row", row.ID, "issue", row.Issue, "role", payload.Role, "holder", refused.Holder)
-		return nil
+		return newRoleRefusalEnd(err, "", func() {
+			r.log.Error("outbox role message finished undelivered: its role's holder does not advertise the delivery mode",
+				"row", row.ID, "issue", row.Issue, "role", payload.Role, "holder", refused.Holder, "error", err)
+		})
 	case errors.As(err, &denied):
-		r.log.Error("outbox role message finished undelivered: the listener's own NATS grant denied the forward",
-			"row", row.ID, "issue", row.Issue, "role", payload.Role, "denial", denied.Message)
-		return nil
-	}
-	if err != nil {
+		return newRoleRefusalEnd(err, "", func() {
+			r.log.Error("outbox role message finished undelivered: the listener's own NATS grant denied the forward",
+				"row", row.ID, "issue", row.Issue, "role", payload.Role, "denial", denied.Message, "error", err)
+		})
+	case refusal != nil:
+		return r.roleRefusalEndOf(refusal, "role message", "row", row.ID, "issue", row.Issue, "role", payload.Role)
+	case err != nil:
 		return fmt.Errorf("publish %s's message to role %s: %w", row.Issue, payload.Role, err)
 	}
 	return nil
@@ -3651,11 +3889,12 @@ func (r *outbox) wokenMessageOwed(ctx context.Context, view supervise.ClaimView)
 // kept copy or a waiting row can reach a later round's session and what bounds it, and the phases
 // the message names tell its reader which round it was for.
 //
-// The three answers of the confirmed publish route are different failures and keep the ordinary
-// retry: a holder that did not confirm in time (notify.ErrNotDelivered) can take it on the next
-// attempt, a holder that does not advertise the delivery mode (notify.ErrRefusedByHolder) can be
-// replaced by another session on the role, and a forward the listener's own NATS grant denies
-// (notify.ErrPublishDenied) goes through once an operator changes that grant.
+// A holder that did not confirm in time (notify.ErrNotDelivered) is a failure the ordinary retry
+// can pass: it can take the message on the next attempt. A message the message bus stream refuses
+// (notify.ErrStreamRefused), and every other answer the listener gives it however often it is sent
+// (notify.FinalRefusal: a holder that does not advertise the delivery mode and a forward the
+// listener's own NATS grant denies among them), end the row with one ERROR line: a retry would
+// only repeat the refusal until a session or an operator changes something (publishKeptToRole).
 func (r *outbox) phaseEnded(ctx context.Context, row record.OutboxRow, payload record.PhaseEnded) error {
 	if r.notices == nil {
 		return errors.New("phase-ended executor has no Envoy publisher")
@@ -3666,13 +3905,17 @@ func (r *outbox) phaseEnded(ctx context.Context, row record.OutboxRow, payload r
 	}
 	fields := []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "from", payload.From, "to", payload.To}
 	ended, err := r.publishKeptToRole(ctx, row, token, keptRoleMessage{
-		what: "the phase-ended message", subject: "the end of " + row.Issue + "'s " + string(payload.From) + " phase",
+		what: "the phase-ended message", noun: "phase-ended message", subject: "the end of " + row.Issue + "'s " + string(payload.From) + " phase",
 		who: "the role", after: "the phase ended", took: "the message", role: payload.Role, message: payload.Message(row.Issue),
-		kept: "outbox phase-ended message finished: the listener keeps it for the role's next holder", fields: fields,
+		kept:   "outbox phase-ended message finished: the listener keeps it for the role's next holder",
+		fields: fields,
 	})
-	if ended != nil {
+	if ended != nil && ended.refusal == nil {
 		r.log.Info("outbox phase-ended message finished undelivered: no live session holds the role", append(fields, "why", ended.why)...)
 		return nil
+	}
+	if ended != nil {
+		return ended.cause
 	}
 	return err
 }
@@ -3785,11 +4028,15 @@ func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, paylo
 // earlier round's prompt: publishKeptToRole says why that is intended and what bounds it, and the
 // move back and the counts the prompt names tell its reader which round it was for.
 //
-// The three answers of the confirmed publish route are different failures and keep the ordinary
-// retry: a holder that did not confirm in time (notify.ErrNotDelivered) can take the prompt on the
-// next attempt, a holder that does not advertise the delivery mode (notify.ErrRefusedByHolder) can
-// be replaced by another session on the role, and a forward the listener's own NATS grant denies
-// (notify.ErrPublishDenied) goes through once an operator changes that grant.
+// A holder that did not confirm in time (notify.ErrNotDelivered) is a failure the ordinary retry
+// can pass: it can take the prompt on the next attempt. A prompt the message bus stream refuses
+// (notify.ErrStreamRefused), and every other answer the listener gives it however often it is sent
+// (notify.FinalRefusal: a holder that does not advertise the delivery mode and a forward the
+// listener's own NATS grant denies among them), end the row with one ERROR line and post the
+// hook prompt's undelivered issue message (publishKeptToRole, finishRefused): a retry would only
+// repeat the refusal until a session or an operator changes something. A prompt the listener
+// refuses for itself (notify.ErrMessageRefused) is the one final answer that posts no such message:
+// it ends with one ERROR line and no follow-up (messageRefused, finishRefused).
 func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload record.HookPrompt) error {
 	if r.notices == nil {
 		return errors.New("hook prompt executor has no Envoy publisher")
@@ -3799,13 +4046,16 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 		return fmt.Errorf("the %s of %s: %w", payload.Role, row.Issue, err)
 	}
 	ended, err := r.publishKeptToRole(ctx, row, token, keptRoleMessage{
-		what: "the hook prompt", subject: "the " + payload.Hook + " hook's prompt for " + row.Issue,
+		what: "the hook prompt", noun: "hook prompt", subject: "the " + payload.Hook + " hook's prompt for " + row.Issue,
 		who: "the " + string(payload.Role), after: "the hook fired", took: "it", role: payload.Role, message: payload.Message(row.Issue),
 		kept:   "outbox hook prompt finished: the listener keeps it for the role's next holder",
 		fields: []any{"row", row.ID, "issue", row.Issue, "hook", payload.Hook, "role", payload.Role, "claim", string(token), "count", payload.Count},
 	})
 	if ended != nil {
-		return ended
+		if ended.refusal != nil {
+			ended.why = ended.refusal.hookWhy()
+		}
+		return &keptRoleMessageUndelivered{what: ended.what, why: ended.why, cause: ended.cause}
 	}
 	return err
 }
@@ -3828,20 +4078,25 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 // The row's end, a claim that failed or was retired or an hour that passed with no wake coming
 // (keptRoleMessageEnded), ends the row with the Info line "outbox cap prompt finished undelivered:
 // no live session holds the role" and the end's why, as a phase-ended message's end does, and posts
-// nothing on the issue.
+// nothing on the issue. A prompt the message bus stream refuses (notify.ErrStreamRefused), and
+// every other answer the listener gives it however often it is sent (notify.FinalRefusal), ends
+// the row with one ERROR line, as every kept role message's does (publishKeptToRole).
 func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload record.CapPrompt) error {
 	if r.notices == nil {
 		return errors.New("cap prompt executor has no Envoy publisher")
 	}
 	fields := []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "claim", payload.Claim}
 	ended, err := r.publishKeptToRole(ctx, row, payload.Claim, keptRoleMessage{
-		what: "the task agent's prompt", subject: "the task agent's prompt for " + row.Issue,
+		what: "the task agent's prompt", noun: "task agent's prompt", subject: "the task agent's prompt for " + row.Issue,
 		who: "the " + string(payload.Role), after: "the prompt was written", took: "it", role: payload.Role, message: payload.Body,
 		kept: "outbox cap prompt finished: the listener keeps it for the role's next holder", fields: fields,
 	})
-	if ended != nil {
+	if ended != nil && ended.refusal == nil {
 		r.log.Info("outbox cap prompt finished undelivered: no live session holds the role", append(fields, "why", ended.why)...)
 		return nil
+	}
+	if ended != nil {
+		return ended.cause
 	}
 	return err
 }
@@ -3895,13 +4150,17 @@ func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload re
 // claim again (askRound). The round waits for every claim it asks until its bound, and a claim
 // the ask never reached has nothing to answer: a fresh session that has not claimed its topic yet
 // is the ordinary case, and a mark that counted such an ask as given would hold the round for an
-// answer nobody was asked for. A message the listener refuses for itself (notify.ErrMessageRefused)
-// ends the row at that run with one ERROR line and no follow-up (messageRefused, permanentRefusal,
-// finishRefused), with nothing marked. Every other failure of the publish keeps the ordinary
-// retry, as hookPrompt's does: a holder that did not confirm in time, one that does not advertise
-// the delivery mode, and a forward the listener's own NATS grant denies can each go through on a
-// later attempt. A mark the store did not take keeps the row too, and the next attempt writes it
-// and publishes nothing.
+// answer nobody was asked for. An ask the message bus stream refuses (notify.ErrStreamRefused),
+// and every other answer the listener gives it however often it is sent (notify.FinalRefusal: a
+// holder that does not advertise the delivery mode and a forward the listener's own NATS grant
+// denies among them), end the row the same way, with one ERROR line, since a retry could only
+// repeat the refusal, and the sweep's next reading of the round asks again. A message the listener
+// refuses for itself (notify.ErrMessageRefused) ends the row at that run with one ERROR line and
+// no follow-up (messageRefused, permanentRefusal, finishRefused), with nothing marked. Every other
+// failure of the publish keeps the ordinary retry under the row's key: a holder that did not
+// confirm in time, a holder the listener calls unresponsive, a 5xx, a transport error, a 408, any
+// 429 and a broker-invalidated coded 401 can each go through on a later attempt. A mark the store
+// did not take keeps the row too, and the next attempt writes it and publishes nothing.
 func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload record.UpdateAsk) error {
 	if r.notices == nil {
 		return errors.New("update ask executor has no Envoy publisher")
@@ -3925,8 +4184,7 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 	topic := notify.RoleTopicPrefix + string(token)
 	fields := []any{"row", row.ID, "issue", row.Issue, "round", payload.Round, "pod", payload.Pod, "claim", string(token), "role", payload.Role, "topic", topic}
 	outcome, err := machine.PublishUpdateAsk(ctx, payload.Round, func(ctx context.Context) (bool, error) {
-		return r.publishToRole(ctx, record.UpdateAskKey(token, row.ID, row.CreatedAt), topic, payload.Message(row.Issue),
-			"outbox update ask finished undelivered: no live session holds the role", fields...)
+		return r.publishToRole(ctx, row, record.UpdateAskKey(token, row.ID, row.CreatedAt), topic, payload.Message(row.Issue), "update ask", fields...)
 	})
 	switch {
 	case errors.Is(err, supervise.ErrMachineBusy):
@@ -3996,21 +4254,26 @@ func roleWorkerTx(ctx context.Context, tx pgx.Tx, records record.Store, project,
 }
 
 // publishToRole publishes message to topic, the Envoy topic of one claim, the claim the row is for
-// (notify.RoleTopicPrefix and the claim's token), under the row's own key, so a retried row is one
-// delivery. It is updateAsk's publish, with keep: false; each kept role message publishes with
-// keep through publishKeptToRole, which also says how each executor that publishes to a role's
-// topic answers the publisher.
+// (notify.RoleTopicPrefix and the claim's token), under key, the one the caller names for row
+// (record.UpdateAskKey), so a retried row is one delivery. It is updateAsk's publish, with keep:
+// false; each kept role message publishes with keep through publishKeptToRole, which also says how
+// each executor that publishes to a role's topic answers the publisher.
 //
-// A topic with no live holder (notify.ErrNoHolder) ends the row: noHolder is logged at Info with
-// fields, and the answer is false with no error. Every other failure is returned as the
-// publisher gave it: a message the listener refuses for itself ends the row at that run with one
-// ERROR line and no follow-up (messageRefused, permanentRefusal, finishRefused), and every other
-// failure keeps its retry. The answer is true when the publisher took the message.
-func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolder string, fields ...any) (bool, error) {
-	err := r.publish(ctx, topic, message, message, key)
+// A topic with no live holder (notify.ErrNoHolder) ends the row with an Info line naming noun, and
+// the answer is false with no error. A final refusal is false with the answer as the run's end
+// (roleRefusalEndOf), whose one ERROR line names noun and the answer's status and code once the
+// row's finish commits (finishRefused). Every other failure is returned as the publisher gave it:
+// a message the listener refuses for itself ends the row at that run with one ERROR line and no
+// follow-up (messageRefused, permanentRefusal, finishRefused), and every other failure keeps its
+// retry. The answer is true only when the publisher took the message.
+func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, key, topic, message, noun string, fields ...any) (bool, error) {
+	err := r.publish(ctx, row, topic, message, message, key)
 	if errors.Is(err, notify.ErrNoHolder) {
-		r.log.Info(noHolder, append(fields, "error", err)...)
+		r.log.Info("outbox "+noun+" finished undelivered: no live session holds the role", append(fields, "error", err)...)
 		return false, nil
+	}
+	if refusal := classifyRoleRefusal(err); refusal != nil {
+		return false, r.roleRefusalEndOf(refusal, noun, fields...)
 	}
 	return err == nil, err
 }
@@ -4027,14 +4290,14 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // admit's tellStalledTrees, once for each stall); a root whose own architect is not taking the
 // work the daemon states it is owed (`architect-stalled`, admit's wakeStalledArchitects, once for
 // each arm and run of its tree); a person's decision on a tree Legion is not running
-// (`parked-decision`, the outbox's parkDecision and workflow's relayParkedDecision); a hold the
+// (`parked-decision`, the outbox's parkDecisionIn and workflow's relayParkedDecision); a hold the
 // tree's architect escalated (`held` with reason `escalated`, workflow's retryOrEscalate); a tree
 // architect's own failed claim while its root is not done (`worker-died`, workflow's claimFailed),
 // and the stall of that architect whose replacement failed its claim over a stop the runtime did
 // not confirm (`worker-stalled`, the daemon's enqueueStallNotice), both because every other
 // notice of the tree reaches that architect; a notice of an issue pod's disk whose owning
 // architect will not hold its role again (`workspace-kept` and `workspace-taken`, the outbox's
-// tellControllerOfKeptPod); an issue whose pod an update round cannot replace (`update-stalled`,
+// tellControllerOfKeptPodIn); an issue whose pod an update round cannot replace (`update-stalled`,
 // the daemon's reconcilePodUpdates); a start the session store could not answer
 // (`session-store-fault`, workflow's sessionStoreFault); a claim whose turns keep ending in a
 // provider error (`provider-errors`, supervise's tellOfProviderErrors), which the issue's
@@ -4059,7 +4322,7 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // only when a person hands it over.
 //
 // A relay of a person's changes request (record.ChangesRequest) is asked first whether its
-// publish is still owed (stillOwed): the relay asked when it wrote the row (parkDecision), but the
+// publish is still owed (stillOwed): the relay asked when it wrote the row (parkDecisionIn), but the
 // row waits here for as long as the registered controller session does not hold the controller's
 // role live (controllerHolds, below), and an approval that lands meanwhile would reach the
 // controller as a request to act on. The read asks of the decision the row carries
@@ -4104,6 +4367,15 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // next attempt through. Each wait is logged by settle as a wait, never as an Error at every
 // attempt; controllerHolds says which of them turn into a warning.
 //
+// A notice the message bus stream refuses (notify.ErrStreamRefused) ends the row with one ERROR
+// line naming the row, its issue, its kind, the topic and the stream's refusal: the stream refuses
+// it however often it is sent, until an operator changes the stream. Every other answer the
+// listener gives the notice however often it is sent (notify.FinalRefusal) ends the row the same
+// way, its one ERROR line naming the answer's status and code (roleRefusalEndOf), but a notice the
+// listener refuses for itself (notify.ErrMessageRefused), which ends with one ERROR line and no
+// follow-up (messageRefused, finishRefused). Every other failure keeps the row's retry under its
+// own key.
+//
 // The controller's plugin shows each publish to the session as Envoy delivered it; the daemon's
 // read of a published notice (api's controllerNoticeRead) still answers a caller that asks.
 // Before each publish the outbox records the notice as it will deliver it
@@ -4123,8 +4395,9 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // other projects at earlier releases; this daemon publishes nothing there.
 //
 // A controller notice of a pod that no path can read (record.WorkspaceNoReaderNotice) writes its
-// delivery on the controller's half of the store's record of that read once the listener takes it
-// (noReaderNoticeEnded); while it waits, it writes nothing.
+// delivery on the controller's half of the store's record of that read (noReaderNoticeEnded), and
+// the reason a final refusal ended it in that refusal's finish (noReaderRefusalEnd). While it
+// waits, it writes nothing.
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {
@@ -4179,10 +4452,13 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, encoded, r.now()); err != nil {
 		return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
 	}
-	err = r.publish(ctx, topic, noticeSummary(payload.Kind, row.Issue), marked, key)
+	err = r.publish(ctx, row, topic, noticeSummary(payload.Kind, row.Issue), marked, key)
+	refusal := classifyRoleRefusal(err)
 	switch {
 	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
 		return wait.Errorf("the controller notice for %s waits for a live holder of %s: %w", row.Issue, role, err)
+	case refusal != nil:
+		return r.roleRefusalEndOf(refusal, "controller notice", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "topic", topic)
 	case err != nil:
 		return fmt.Errorf("publish the controller notice for %s to %s: %w", row.Issue, topic, err)
 	}
@@ -4443,7 +4719,7 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 	}
 	summary := fmt.Sprintf("%s state %d-%d", project, message.FirstSeq, message.Seq)
 	if _, err := r.notices.Publish(ctx, notify.StateTopic(r.project), summary, message, record.OutboxPublishKey(head.ID, head.CreatedAt)); err != nil {
-		return fmt.Errorf("publish the state events %d-%d of %s: %w", message.FirstSeq, message.Seq, project, err)
+		return fmt.Errorf("publish the state events %d-%d of %s: %w", message.FirstSeq, message.Seq, project, withListenerRetry(err))
 	}
 	finishCtx, cancel := settleContext(ctx)
 	defer cancel()

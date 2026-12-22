@@ -28,7 +28,6 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 ## The layout command
 
 `bun scripts/semantic-line-breaks.ts scripts/e2e/README.md $(find scripts/e2e/docs -type f -name '*.md')` checks the layout of the guide and every page, including untracked ones, and `--write` fixes it.
-`bun test scripts/semantic-line-breaks.guides.test.ts` runs the same layout check.
 
 ## Running the proofs
 

@@ -1,10 +1,10 @@
-// Package ciphertest is a public re-export of internal/cipher/ciphertest's real-broker test rig,
-// existing solely so a module outside github.com/sjawhar/envoy — packages/daemon's
-// cipher contract test — can drive it: Go's internal-package rule refuses to let any
+// Package ciphertest exposes the real-broker test rig and broker-token fixture timings to modules
+// outside github.com/sjawhar/envoy, including packages/daemon's cipher contract and publisher tests.
+// Go's internal-package rule refuses to let any
 // package whose own import path does not start with github.com/sjawhar/envoy import a package
 // under github.com/sjawhar/envoy/internal/..., which blocks a foreign module from importing
 // internal/cipher/ciphertest directly, however workspace-linked the two modules are. This facade
-// changes no behavior — Rig, Option and Introspection are type aliases for the internal packages'
+// changes no rig behavior — Rig, Option and Introspection are type aliases for the internal packages'
 // own types, and NewRig and WithAccessLifetime simply forward to it — so every exported field and
 // method internal/cipher/ciphertest.Rig carries (Req, UI, Introspect, MintPodToken, Store,
 // Operator, ...) stays reachable exactly as documented there; that file remains the one place the
@@ -17,6 +17,7 @@ import (
 
 	internal "github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
 // Rig is internal/cipher/ciphertest.Rig under a name a foreign module may import.
@@ -72,4 +73,11 @@ func NewRig(t *testing.T, opts ...Option) *Rig {
 // access token the Rig's broker issues lasts, fifteen minutes unless a test says otherwise.
 func WithAccessLifetime(d time.Duration) Option {
 	return internal.WithAccessLifetime(d)
+}
+
+// IntrospectionCacheExpiresAfter is the latest expiry of an affirmative answer already completed
+// at completed. A fixture observes completion of the listener response that used that answer,
+// not the earlier broker request, before waiting until this deadline.
+func IntrospectionCacheExpiresAfter(completed time.Time) time.Time {
+	return completed.Add(ciphertoken.AffirmativeCacheTTL)
 }

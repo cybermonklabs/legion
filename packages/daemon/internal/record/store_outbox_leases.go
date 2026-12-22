@@ -106,7 +106,8 @@ func (s *Postgres) OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseT
 }
 
 func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error) {
-	tag, err := tx.Exec(ctx, "update outbox set next_at = $2 where id = $1 and next_at > $2", row.ID, now)
+	tag, err := tx.Exec(ctx, `update outbox set next_at = greatest($2::timestamptz, retry_after_at)
+		where id = $1 and next_at > greatest($2::timestamptz, retry_after_at)`, row.ID, now)
 	if err != nil {
 		return false, fmt.Errorf("expedite outbox row %d: %w", row.ID, err)
 	}
@@ -144,11 +145,16 @@ func heldUnder(p string) string {
 // the run held it (queuedAgainMark) is freed instead, as the row that enqueue would have inserted
 // after the delete: no lease, no attempt, no error and no wait for its pod (awaits_pod_since), due
 // at the next_at it holds, which is past, so the lane's next list runs it again at once with what
-// the change made. The delete is the first
-// statement, so an enqueue that marks the row while the delete waits on the row's lock leaves the
-// delete nothing, and the free, a later statement, reads the mark that enqueue committed; an
-// enqueue that waits on the delete's lock instead inserts a fresh row once the delete commits.
+// the change made. lockNoticeRow runs first: for a notice it reads the row's logical id with no
+// row lock and takes the locks of its kept claims and its logical key, none of them the row's own.
+// The delete is the first statement that locks the row, so an enqueue that marks the row while the
+// delete waits on the row's lock leaves the delete nothing, and the free, a later statement, reads
+// the mark that enqueue committed; an enqueue that waits on the delete's lock instead inserts a
+// fresh row once the delete commits.
 func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error) {
+	if _, err := lockNoticeRow(ctx, tx, id, true); err != nil {
+		return false, err
+	}
 	tag, err := tx.Exec(ctx, "delete from outbox where id = $1 and lease_token = $2", id, leaseToken)
 	if err != nil {
 		return false, fmt.Errorf("finish outbox row %d: %w", id, err)
@@ -200,26 +206,6 @@ func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRo
 	if _, err := tx.Exec(ctx, `delete from outbox where issue = $1 and state_tx = $2 and state_seq > $3 and state_seq <= $4
 		and state_tx is not null`, head.Issue, head.StateTx, head.StateSeq, through); err != nil {
 		return fmt.Errorf("finish the state rows of row %d through sequence %d: %w", head.ID, through, err)
-	}
-	return nil
-}
-
-// RetryOutbox returns row id to the outbox, due again at nextAt, while leaseToken holds it, a lease
-// an enqueue marked queued again (queuedAgainMark) included: one more attempt, its lease cleared,
-// and lastErr as its last error. The run failed whatever it carried, so a row queued again waits
-// its backoff as any other. lastErr is a far side's error text, so the row holds
-// storetext.FarSideError of it, and the caller logs the whole text (storetext.LogWhole).
-//
-// awaitsPodAt is the moment, by the daemon's clock, of a try that ended in a wait for the issue's
-// pod (runtime.ErrAwaitsPodUpdate), nil for a try that ended any other way. The same statement
-// writes the row's awaits_pod_since from it: a first wait sets the column to awaitsPodAt, a later
-// one keeps the moment the first set, and any other end clears it. That column, and never the
-// text of lastErr, is what every reader of such a wait tests (pods.StartWaitsForPodSQL).
-func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error {
-	if _, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4,
-		awaits_pod_since = case when $5::timestamptz is null then null else coalesce(awaits_pod_since, $5::timestamptz) end,
-		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, storetext.FarSideError(lastErr), awaitsPodAt); err != nil {
-		return fmt.Errorf("retry outbox row %d: %w", id, err)
 	}
 	return nil
 }

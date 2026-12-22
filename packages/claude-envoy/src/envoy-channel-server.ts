@@ -86,7 +86,6 @@ import {
   toMessageMetadata,
 } from "@legion/envoy-client/tool-contract"
 import {
-  createEnvoyClient,
   EnvoyApiError,
   type EnvoyClient,
   expandSubscriptionTopics,
@@ -172,6 +171,7 @@ import {
   trackPaneCards,
 } from "./legion-inbox"
 import {
+  createChannelEnvoyClient,
   createPhaseHookEndpoint,
   PHASE_HOOK_TOOL_NAME,
   paneReminderLog,
@@ -3617,8 +3617,8 @@ export async function runEnvoyChannelServer(): Promise<void> {
     capabilities: { tools: {} },
     instructions: CHANNEL_INSTRUCTIONS,
   })
-  const client = createEnvoyClient({
-    baseUrl: envoy.url,
+  const client = createChannelEnvoyClient({
+    url: envoy.url,
     fetch: globalThis.fetch,
     credential: envoy.credential,
     noCredential: envoy.noCredential,

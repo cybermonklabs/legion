@@ -1173,14 +1173,6 @@ filegroup(
     ],
 )
 
-# The guide scripts/semantic-line-breaks.guides.test.ts holds to semantic line breaks.
-# keep
-filegroup(
-    name = "reads_scripts_guides",
-    srcs = ["README.md"],
-    visibility = ["//scripts:__pkg__"],
-)
-
 # The status-frame traces //packages/proof-editor's tests/refusal-trace.test.ts reads by relative
 # path, named in its bun_test data.
 # keep

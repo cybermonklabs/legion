@@ -11,7 +11,6 @@ import {
   sessionDispatchSettings,
   sessionEnvoySettings,
 } from "@legion/envoy-client/session-settings";
-import { createEnvoyClient } from "@legion/envoy-client/transport";
 import {
   createFailureLogGate,
   createLegionDaemonClient,
@@ -27,11 +26,7 @@ import {
   readEnvoyPluginInterface,
 } from "@legion/pi-shared/interface";
 import { mintClaimGrant } from "@legion/pi-shared/legion-phase-ops";
-import {
-  createPhaseReminder,
-  type EnvoyPublish,
-  ompReminderSender,
-} from "@legion/pi-shared/phase-reminder";
+import { createPhaseReminder, ompReminderSender } from "@legion/pi-shared/phase-reminder";
 import {
   assistantRanTool,
   isInbound,
@@ -96,9 +91,13 @@ import { sessionActivityPeriodMs } from "../src/session-activity-period";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
 import { controllerProcess, daemonLaunchedController } from "../src/slack-channels";
 import { createStallAborter } from "../src/stall-abort";
-import { createStallTeller } from "../src/stall-evidence";
 import { createStallExits } from "../src/stall-exits";
 import { createStallProcesses, type StallProcessesDeps } from "../src/stall-recovery";
+import {
+  createNoticePublisher,
+  createStallPublisher,
+  createStallTeller,
+} from "../src/stall-teller";
 import { createLegionTool } from "../src/tools";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
 import {
@@ -310,29 +309,18 @@ export default function legionExtension(pi: PiApi): void {
   // at load: the reminder's thresholds, and the stall watch's grace over a call's own declared
   // deadline, its bound for a call no deadline judges, and the gap between its steps.
   const limits = stallLimits(process.env, logger, process.env.LEGION_ROLE);
-  // The Envoy listener this entry's own notices go to — the architect's reminder notice, and the
-  // stall watch's notice of a stuck call — built once and only when a notice is due: this entry
-  // reaches no listener of its own otherwise. Envoy off for the session leaves it undefined, and
-  // the reminder keeps coming without a notice. The build is kept as it starts, so two notices
-  // due together wait for one; a build that failed is dropped, and the next notice tries again.
-  let noticePublisher: Promise<EnvoyPublish | undefined> | undefined;
-  const publisher = (): Promise<EnvoyPublish | undefined> => {
-    noticePublisher ??= sessionEnvoySettings(sessionConfigFile("omp", process.env), process.env, {
+  const loadEnvoySettings = () =>
+    sessionEnvoySettings(sessionConfigFile("omp", process.env), process.env, {
       cwd: process.cwd(),
       nats: false,
       session: currentSessionID,
-    })
-      .then((envoy) =>
-        envoy.enabled
-          ? createEnvoyClient({ baseUrl: envoy.url, credential: envoy.credential, fetch }).publish
-          : undefined
-      )
-      .catch((error: unknown) => {
-        noticePublisher = undefined;
-        throw error;
-      });
-    return noticePublisher;
-  };
+    });
+  // The phase reminder's Envoy listener, built lazily and once. Envoy off leaves it undefined,
+  // so the reminder keeps coming without a notice. A failed build is dropped for the next notice.
+  const publisher = createNoticePublisher({ loadSettings: loadEnvoySettings, fetch });
+  // A stall notice has its own one-attempt client. Its request guard runs after the credential
+  // wait, immediately before HTTP, so no stale or expired notice leaves during that wait.
+  const stallPublisher = createStallPublisher({ loadSettings: loadEnvoySettings, fetch });
   const phaseReminder = createPhaseReminder({
     // Sends the reminder and returns nothing: Oh My Pi's `pi.sendMessage` resolves only once the
     // reminder's turn ends, and the architect's notice at the threshold must not wait for it.
@@ -598,7 +586,8 @@ export default function legionExtension(pi: PiApi): void {
    * INFRA-1274: the worker's watch on its own tool calls, and the ladder it drives when one of
    * them stops. The detector is `@legion/pi-shared/stall-watchdog`, which holds the open calls
    * and decides when a step runs; the four collaborators it reaches the machine, the listener and
-   * this process through are `src/stall-evidence.ts` (the evidence and the owner's notice),
+   * this process through are `src/stall-teller.ts` (the evidence and the owner's notice, whose
+   * words are `src/stall-evidence.ts`'s),
    * `src/stall-recovery.ts` (the tree, and the stuck call's own processes), `src/stall-abort.ts`
    * (the turn, ended, and the message that starts the work again) and `src/stall-exits.ts` (the
    * count that bounds the last step).
@@ -620,6 +609,10 @@ export default function legionExtension(pi: PiApi): void {
     void stallWatch?.sweep();
   };
   const armStallWatch = (session: LegionSessionKind): void => {
+    // The detector's own book of open calls: the process host's first rung counts a tool's open
+    // calls in it, and the teller reads it before each re-send of an overdue notice, which it ends
+    // once the notice's call is no longer there.
+    const openCalls = () => stallWatch?.openCalls() ?? [];
     stallWatch = createStallWatchdog({
       now: Date.now,
       limits,
@@ -635,7 +628,7 @@ export default function legionExtension(pi: PiApi): void {
           const file = paneContext?.sessionManager.getSessionFile();
           return file?.endsWith(".jsonl") === true ? file : undefined;
         },
-        openCalls: () => stallWatch?.openCalls() ?? [],
+        openCalls,
         backgroundJobs: () => paneContext?.getAsyncJobSnapshot?.()?.running ?? [],
         log: logger,
       }),
@@ -645,7 +638,7 @@ export default function legionExtension(pi: PiApi): void {
         claim: paneClaim,
         project: process.env.LEGION_PROJECT,
         readOwed: (input, signal) => roleDaemon().owed(input, { signal }),
-        publisher,
+        publisher: stallPublisher,
         // A root architect's stopped ladder goes to the daemon's typed route as that claim's
         // grant, which raises the daemon's own alert (`StallTellerDeps.reportStopped`). Each call
         // mints its own grant, since a retry may follow a daemon restart.
@@ -655,6 +648,7 @@ export default function legionExtension(pi: PiApi): void {
           await daemon.stallStopped({ grantId, ...report });
         },
         appendEntry: (customType, data) => pi.appendEntry(customType, data),
+        openCalls,
         log: logger,
       }),
       aborter: createStallAborter({
@@ -759,8 +753,8 @@ export default function legionExtension(pi: PiApi): void {
   // below already hands the watch, and `turnEnded` closes what an aborted message would close and
   // clears what it would clear — so a call to `assistantMessage` here would be a second name for
   // the same close in the log and nothing else. A subagent's turn is not this session's and
-  // closes none of its calls, the `task` call that is running it least of all; the case "the
-  // turn's end closes every call it held open" holds this line.
+  // closes none of its calls, the `task` call that is running it least of all; the case "a turn
+  // that merely ended closes the calls it held open" holds this line.
   pi.on("turn_end", async (_event, context) => {
     if (subagentEvent(context)) return;
     stallWatch?.turnEnded();

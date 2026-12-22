@@ -17,9 +17,7 @@
 // It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
 // client links nothing of the server by reading its bodies, and clients_test.go holds each of those
 // clients to these types: one that encodes or decodes a body of its own, even one field of one,
-// fails it. The load-test harness's main package also calls Dispatch, NATS and Cloud SQL, so the
-// test reads its listener client instead, and holds the main package to naming no listener route
-// of its own.
+// fails it.
 //
 // A request's fields are omitempty but where the listener reads an absent field differently from
 // an empty one: the listener only decodes a request, so each client sends the fields it sets. A
@@ -118,13 +116,13 @@ type APIError struct {
 }
 
 // SenderRateLimited is the 429 a send or a publish gets when the sending session's count on the
-// listener pod that took it is empty. Error is what the agent reads: each client shows a refusal's
-// error as it is written and does not send the request again on a 429 (packages/envoy-client's
-// transport sends a request again only on a 5xx or a 408), so the sentence alone says that the
-// session's sending is limited, that this message went nowhere, and when to send it again. Reason
-// is sender_rate_limited, the outcome the listener's request log line records. RetryAfterSeconds
-// is the whole seconds the Retry-After header names too, and MessagesPerMinute and Burst are the
-// pod's limit.
+// listener pod that took it is empty. Error is what the agent reads: a client shows a refusal's
+// error as it is written, and a client's transport does not send a request again on a 429, so the
+// sentence alone says that the session's sending is limited, that this message went nowhere, and
+// when to send it again.
+// Reason is sender_rate_limited, the outcome the listener's request log line records.
+// RetryAfterSeconds is the whole seconds the Retry-After header names too, and MessagesPerMinute
+// and Burst are the pod's limit.
 type SenderRateLimited struct {
 	Error             string `json:"error"`
 	Reason            string `json:"reason"`
@@ -182,6 +180,15 @@ const CodeRoleNotKept = "role_not_kept"
 // daemon's registry writer logs it once at ERROR, counts it, and goes on with the rest of its
 // mirror. Every other 500 of those routes leaves the code out.
 const CodeMalformedRecord = "malformed_record"
+
+// CodeStreamRefused is the code of the 409 a send, a publish or a store write gets from a listener
+// that tells the stream's refusal apart, the only listener that answers it, when the message bus
+// stream refuses the message itself, however often it is sent: a message or headers past the
+// stream's maxima, a message too large for the store, a sealed stream, with no send of it that may
+// have stored it. A store write gets it for a sealed bucket, headers past the stream's maximum or
+// the store's refusal; a value past its bucket's largest value is that listener's 413 instead
+// (bus.ErrTooLarge). A caller reads the refusal by this code, never by the error's words.
+const CodeStreamRefused = "stream_refused"
 
 // ReadsHeader is the request header in which a client of the send and the publish routes names
 // the answers it reads beyond the whole envelope every client release reads, as a comma-separated

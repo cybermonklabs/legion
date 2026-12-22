@@ -160,7 +160,8 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 		return nil
 	}
 	return r.deliverHeld(ctx, row, heldMessage{issue: issue, phase: issue.Phase, token: token, role: claim.RoleMerger,
-		what: "the merge-queue removal of " + row.Issue, message: payload.Message(row.Issue, pr.Repo), attributes: attributes,
+		what: "the merge-queue removal of " + row.Issue, noun: "merge-queue removal of " + row.Issue,
+		message: payload.Message(row.Issue, pr.Repo), attributes: attributes,
 		claimEnded: "outbox merge-queue removal finished undelivered: the merger's claim has failed or retired",
 		delivered:  "outbox merge-queue removal delivered to the merger"})
 }
@@ -168,6 +169,7 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 // heldMessage is one message a row delivers to a role of its issue and holds until a session of
 // that role takes it (deliverHeld): the issue, the message's phase, the role's claim token and
 // role, what names the message in the row's waits and errors ("the merge-queue removal of
+// LEGION-208"), noun names it in the line of a final answer ("merge-queue removal of
 // LEGION-208"), the text published, the attributes of the row's log lines, and the two lines the
 // delivery itself logs: the row's end on a claim that failed or retired, and the delivery. Each
 // message is for the session of the role's current launch: it is published only once that launch
@@ -190,6 +192,7 @@ type heldMessage struct {
 	token               claim.Token
 	role                claim.Role
 	what                string
+	noun                string
 	message             string
 	attributes          []any
 	claimEnded          string
@@ -228,11 +231,16 @@ type heldMessage struct {
 // reviewer, or a role of type review the deployment or the issue's plan defines, as the caller read
 // it for the attempt (m.reviews) — is told nothing by a process launched for a head other than the
 // one its record holds now: the row waits while its machine starts it again, on its session, for
-// the record's head (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three
-// other answers of the confirmed publish route keep the ordinary retry, as they do for a hook
-// prompt: a holder that did not confirm in time (notify.ErrNotDelivered), one that does not
-// advertise the delivery mode (notify.ErrRefusedByHolder), and a forward the listener's own NATS
-// grant denies (notify.ErrPublishDenied).
+// the record's head (reviewerAtRecordedHead, supervise's ReviewHeadHolds). A message the message
+// bus stream refuses (notify.ErrStreamRefused) ends the row undelivered with one ERROR line, built
+// from m.noun with the topic, status, code and stream detail. Every other final refusal
+// (notify.FinalRefusal: a holder that does not advertise the delivery mode and a forward the
+// listener's own NATS grant denies among them) ends it with the same classified diagnostic. The
+// run carries the answer to settle (roleRefusalEndOf), and the line is logged once the row's finish
+// commits (finishRefused). A message the listener refuses for itself (notify.ErrMessageRefused)
+// ends with one ERROR line and no follow-up (messageRefused, finishRefused). A holder that
+// did not confirm in time (notify.ErrNotDelivered) keeps the ordinary retry, as it does for a hook
+// prompt.
 //
 // Each message is for the session of the role's current launch, and the listener's word is the one
 // evidence of who took it: its 200 names the session it stored the message for
@@ -252,6 +260,14 @@ type heldMessage struct {
 // named that launch's session, or if it named no holder and m.creditUnnamedHolder is set.
 // A failed end leaves the row to retry, including the publish if the row was delivered.
 // A row tells no launch below the one it was sent at. It ends undelivered instead (endUndelivered).
+// A message the listener refuses for good (the stream's refusal, or any other final refusal) runs
+// no end: its row finishes as a row with no end does, through its settle. An undelivered end of a
+// merge-forward ask or a conflict notice sends the message again at once to the role's live launch
+// (workflow.MergeForwardAskEnded, workflow.ConflictNoticeEnded), which the listener would refuse
+// again under a new row, whose end would send it again, without end; the record's ask or notice
+// stays untold instead, and the ready
+// of the role's next launch sends it again (the workflow's askAgainAtLaunch and
+// conflictNoticesAtLaunch).
 func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMessage) error {
 	held, err := r.heldClaim(ctx, nil, m.token)
 	if err != nil {
@@ -327,7 +343,9 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			return err
 		}
 	}
-	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt))
+	topic := notify.RoleTopicPrefix + string(m.token)
+	holder, published := r.publishTo(ctx, row, topic, m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt))
+	refusal := classifyRoleRefusal(published)
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
 		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",
@@ -346,6 +364,8 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return wait.Errorf("%s waits for a session to hold its %s's role: %w", m.what, m.role, published)
 	case errors.Is(published, notify.ErrHolderUnresponsive):
 		return wait.Errorf("%s waits for its %s, whose session the listener reports %s: %w", m.what, m.role, notify.StateUnresponsive, published)
+	case refusal != nil:
+		return r.roleRefusalEndOf(refusal, m.noun, append(m.attributes, "topic", topic)...)
 	}
 	return fmt.Errorf("publish %s to its %s: %w", m.what, m.role, published)
 }
@@ -380,6 +400,8 @@ func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) erro
 // merge-forward ask's, endMergeForwardAsk), as undelivered to no launch. Every way a held message
 // ends undelivered takes it: the workflow's rule of a merge-forward message (mergeForwardMessage),
 // a claim that failed or retired, and a launch below the one the row was sent at (deliverHeld).
+// A final refusal of the message (the stream's or any other) alone does not, and runs no end
+// (deliverHeld says why).
 func (r *outbox) endUndelivered(ctx context.Context, row record.OutboxRow, end func(context.Context, bool, uint64) error) error {
 	if r.beforeUndeliveredEnd != nil {
 		r.beforeUndeliveredEnd(row)

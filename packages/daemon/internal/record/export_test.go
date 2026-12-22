@@ -10,8 +10,9 @@ var JudgedTables = judgedTables
 // these rather than a copy (record_test's external_test.go names each under its own name again):
 // the scaffold of scaffold_test.go, putRoot (root_ask_test.go), claimRow and claimHeldBy
 // (outbox_waiting_test.go), podWaitIssue, podWaitText, podWaitStart, awaitsPodSince and
-// queueWaitingChecker (outbox_awaits_pod_test.go), taskOf (plan_branch_test.go), and the fixtures
-// of shared_fixtures_test.go.
+// queueWaitingChecker (outbox_awaits_pod_test.go), taskOf (plan_branch_test.go),
+// floorOperationConnection and awaitFloorOperationLock (outbox_send_floors_test.go), and the
+// fixtures of shared_fixtures_test.go.
 var (
 	EmptyStore          = emptyStore
 	MigratedStore       = migratedStore
@@ -42,6 +43,9 @@ var (
 	RecordOf            = recordOf
 	InLine              = inLine
 	KeysOf              = keysOf
+
+	FloorOperationConnection = floorOperationConnection
+	AwaitFloorOperationLock  = awaitFloorOperationLock
 )
 
 const (

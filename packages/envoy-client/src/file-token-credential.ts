@@ -106,9 +106,10 @@ export function fileTokenCredential(files: TokenFiles, dispatchUrl: string): Req
         DPoP: await key.proof({ method, url, accessToken: token }),
       };
     },
-    stale(): void {
-      // Nothing is kept to drop: the next call reads the token file again, which the driver
-      // renews by rename.
+    stale(): boolean {
+      // Nothing is kept to drop and this process does not trade tokens: the next call reads the
+      // externally maintained token file again, so it cannot report refresh eligibility.
+      return false;
     },
     secret: () => presented,
   };

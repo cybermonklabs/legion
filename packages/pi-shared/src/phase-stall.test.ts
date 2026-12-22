@@ -97,6 +97,51 @@ test("a record an earlier build wrote, with no last message, still reads", () =>
     count: 2,
     reported: false,
   });
+  // A keyed reportNotBefore round-trips cleanly.
+  expect(
+    phaseStallEntryFrom({
+      state: "active",
+      count: 2,
+      reported: false,
+      reportKey: "key-1",
+      reportNotBefore: 1_793_000_060_000,
+    })
+  ).toEqual({
+    state: "active",
+    count: 2,
+    reported: false,
+    reportKey: "key-1",
+    reportNotBefore: 1_793_000_060_000,
+  });
+  // Orphan reportNotBefore (without reportKey) and invalid values are ignored.
+  expect(
+    phaseStallEntryFrom({
+      state: "active",
+      count: 2,
+      reported: false,
+      reportNotBefore: 1_793_000_060_000,
+    })
+  ).toEqual({
+    state: "active",
+    count: 2,
+    reported: false,
+  });
+  for (const bad of ["123", -5, 0, Number.NaN, Number.POSITIVE_INFINITY, null]) {
+    expect(
+      phaseStallEntryFrom({
+        state: "active",
+        count: 2,
+        reported: false,
+        reportKey: "key-1",
+        reportNotBefore: bad,
+      })
+    ).toEqual({
+      state: "active",
+      count: 2,
+      reported: false,
+      reportKey: "key-1",
+    });
+  }
 });
 
 // The release before INFRA-3136 recorded a model of the phase (`open`, `closed`), and the build

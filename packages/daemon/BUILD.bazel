@@ -468,10 +468,3 @@ go_srcs(
         "//packages/daemon/internal/workflow",
     ],
 )
-
-# The guides' layout target reads this package's architecture.
-# keep
-exports_files(
-    ["ARCHITECTURE.md"],
-    visibility = ["//:__pkg__"],
-)

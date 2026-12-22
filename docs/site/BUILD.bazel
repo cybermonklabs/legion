@@ -134,12 +134,5 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# The Dispatch server guides scripts/semantic-line-breaks.guides.test.ts holds to semantic line breaks.
-filegroup(
-    name = "reads_scripts_guides",
-    srcs = glob(["src/content/docs/dispatch/server/*.md"]),
-    visibility = ["//scripts:__pkg__"],
-)
-
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

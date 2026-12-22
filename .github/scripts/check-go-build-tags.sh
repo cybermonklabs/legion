@@ -37,6 +37,9 @@ UNDECLARED = {
     # The program that writes the proof serialization fixtures of internal/cipher/jws by hand
     # (bazel/test-inventory.sh says why).
     "recordproofs": ("packages/envoy/internal/cipher/jws",),
+    # The listener's fixture broker clock, which only the publishers' live retry rig under
+    # scripts/e2e builds in, by `go build -tags`; no Bazel target runs that listener.
+    "role_publishers_auth_clock": ("packages/envoy/cmd/listener",),
 }
 # Go's ports (go tool dist list), the names Go matches beside them, and the tags Gazelle ignores.
 NOT_GENERIC = {
