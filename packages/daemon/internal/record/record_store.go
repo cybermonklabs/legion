@@ -1065,9 +1065,8 @@ type Store interface {
 	// at, the moment of the fact that applies the sign-off, which a replay of the same generation
 	// keeps. Its generation comes from the stored task. The next start of the place clears it.
 	MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, at time.Time) error
-	// TakeSignOff consumes task's acceptance obligation in the move's transaction.
-	// It answers what the place held of task's generation, clearing an older obligation too.
-	TakeSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (SignOffTaken, error)
+	// ClearSignOff deletes the exact mark selected by the core, leaving any later generation.
+	ClearSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, generation uint64, signedAt time.Time) error
 	// UnprovedSignOffs counts unfinished issues of project with an unproved sign-off.
 	UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error)
 	// OpenStep is the open run of a step of issue at generation, of task where task is not "",

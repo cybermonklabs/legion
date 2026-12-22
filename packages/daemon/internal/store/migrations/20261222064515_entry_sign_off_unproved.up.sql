@@ -1,0 +1,20 @@
+-- A merger waiting for its agent keeps the reason its owner's sign-off could not be proved.
+-- NULL means that the saved start carries no unproved sign-off. Existing proved credit is unchanged.
+--
+-- Way back, with every daemon sharing this database stopped: let saved starts with an unproved
+-- reason finish before dropping the column. The earlier daemon cannot log those reasons.
+--
+-- begin;
+-- do $$
+-- begin
+--   if exists (select 1 from information_schema.columns where table_name = 'plan_tasks'
+--       and table_schema = current_schema() and column_name = 'start_sign_off_unproved') then
+--     if exists (select 1 from plan_tasks where start_sign_off_unproved is not null) then
+--       raise exception 'saved merger starts still carry unproved sign-off reasons';
+--     end if;
+--   end if;
+-- end $$;
+-- alter table if exists plan_tasks drop column if exists start_sign_off_unproved;
+-- delete from schema_version where version = 20261222064515;
+-- commit;
+alter table plan_tasks add column start_sign_off_unproved text;

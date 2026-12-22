@@ -399,7 +399,7 @@ type SuperviseRequest struct {
 	// store's exit_wake_way_back.sql). Every other request carries none.
 	ExitWake bool `json:"exitWake,omitempty"`
 	// AfterSignOff marks the merger's start that the move into merging owes after the owner's
-	// sign-off of the issue's head (workflow's followsSignOff), and the launch a pause owed that
+	// sign-off of the issue's head, and the launch a pause owed that
 	// start's claim when it stopped it with the mark standing (workflow.PauseWakeRow): the same
 	// launch, carried on the pause's row. The outbox marks the merger's claim for this row before it
 	// runs it (store.MarkClaimSignOff), so the launch it raises waits in the wake pacing's first
