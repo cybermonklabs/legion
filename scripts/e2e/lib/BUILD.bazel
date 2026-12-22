@@ -207,7 +207,6 @@ exports_files(
         "dispatch-read.sh",
         "host-tools.sh",
         "pack-plugin.sh",
-        "process-tree.sh",
         "step-models-check.ts",
     ],
     visibility = [
@@ -243,7 +242,10 @@ exports_files(
 # keep
 exports_files(
     ["process-tree.sh"],
-    visibility = ["//packages/dispatch:__pkg__"],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
