@@ -161,6 +161,9 @@ func (c *HTTPClient) listIssues(ctx context.Context, query url.Values, statuses 
 	}
 	issues := make([]IssueSummary, 0, len(response))
 	for _, issue := range response {
+		if query.Has("project") && issue.SubWorkflowView {
+			continue
+		}
 		if len(wanted) > 0 {
 			if _, ok := wanted[issue.Status]; !ok {
 				continue
@@ -222,9 +225,11 @@ func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]Issu
 	if err := c.request(ctx, http.MethodGet, "/api/v1/issues?"+query.Encode(), nil, &response); err != nil {
 		return nil, err
 	}
-	issues := make([]IssueSummary, len(response))
-	for i, issue := range response {
-		issues[i] = issue.summary()
+	issues := make([]IssueSummary, 0, len(response))
+	for _, issue := range response {
+		if !issue.SubWorkflowView {
+			issues = append(issues, issue.summary())
+		}
 	}
 	return issues, nil
 }

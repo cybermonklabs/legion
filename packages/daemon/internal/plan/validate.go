@@ -34,8 +34,12 @@ func Refusals(p Plan, d Deployment, roleFiles ...Refusal) []Refusal {
 // validation of executable plans to selection, where the exact stored steps are known. An
 // unsupported plan will never reach selection, so diagnose its waits here as well.
 func RegistrationRefusals(p Plan, d Deployment, roleFiles ...Refusal) []Refusal {
-	unsupported := Supported(p, d)
-	return slices.Concat(unsupported, validate(p, d, len(unsupported) != 0), roleFileRefusals(roleFiles))
+	return RegistrationRefusalsIn(p, d, false, roleFiles...)
+}
+
+func RegistrationRefusalsIn(p Plan, d Deployment, partsOnly bool, roleFiles ...Refusal) []Refusal {
+	unsupported := supportedIn(p, d, partsOnly)
+	return slices.Concat(unsupported, validate(p, d, len(unsupported) != 0, partsOnly), roleFileRefusals(roleFiles))
 }
 
 // roleFileRefusals is one reason for each of roleFiles, bounded as its own kind (reasons).
@@ -291,10 +295,10 @@ func (r *reasons) refusals() []Refusal {
 // MostKeyBytes and each key named twice in a join; then one cycle of waits per strongly
 // connected set. Its reasons are bounded as reasons bounds each kind.
 func Validate(p Plan, d Deployment) []Refusal {
-	return validate(p, d, true)
+	return validate(p, d, true, false)
 }
 
-func validate(p Plan, d Deployment, checkWaits bool) []Refusal {
+func validate(p Plan, d Deployment, checkWaits, partsOnly bool) []Refusal {
 	found := reasons{defaultSteps: d.DefaultSteps}
 	if len(p.Tasks) == 0 {
 		found.add(noTaskBlock, "", func() string { return noTask })
@@ -395,7 +399,7 @@ func validate(p Plan, d Deployment, checkWaits bool) []Refusal {
 				resolved[i] = WaitStep{Step: step, Type: roles[step.Role].Type}
 			}
 			return resolved
-		}, false, &found)
+		}, partsOnly, &found)
 	}
 	return found.refusals()
 }
@@ -930,6 +934,10 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // order. A task with no steps uses the project's defaults, which pass these same checks.
 // Each kind of refusal is bounded by reasons.
 func Supported(p Plan, d Deployment) []Refusal {
+	return supportedIn(p, d, false)
+}
+
+func supportedIn(p Plan, d Deployment, partsOnly bool) []Refusal {
 	var found reasons
 	if sinks := Sinks(p.Tasks); len(sinks) > 1 {
 		found.yet(manySinks, "", func() string {
@@ -937,7 +945,7 @@ func Supported(p Plan, d Deployment) []Refusal {
 		})
 	}
 	roles := RolesOf(p, d)
-	if merging := Merging(p.Tasks, func(task Task) bool { return taskImplements(task, roles) }); len(merging) > 1 {
+	if merging := mergingWithWork(p.Tasks, partsOnly, func(task Task) bool { return taskImplements(task, roles) }); len(merging) > 1 {
 		found.yet(manyMerges, "", func() string {
 			return fmt.Sprintf("the plan has %d tasks that merge (%s), and this release merges one task of an issue.", len(merging), listed(merging))
 		})

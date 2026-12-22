@@ -417,30 +417,48 @@ func CompareTasks(held, next Plan, keepsHeld func(slug string) bool) (Plan, Task
 // of, directly or through its tasks, is no change of that task's parts but goes with it, since a
 // part cannot outlive its task, so it is refused nothing.
 func OwnershipRefusals(held, next Plan, changed []string, giver Giver) []Refusal {
-	before, after := writersOf(held), writersOf(next)
+	before, after := tasksByID(held), tasksByID(next)
 	var refusals []Refusal
 	for _, id := range changed {
-		heldWriter, inHeld := before[id]
-		writer, inNext := after[id]
+		was, now := before[id], after[id]
+		var heldWriter, writer Giver
+		if was != nil {
+			heldWriter = Giver(was.PartOf)
+		}
+		if now != nil {
+			writer = Giver(now.PartOf)
+		}
+		if was != nil && now != nil && was.Owner != "" && now.Owner != "" &&
+			was.IssueRef == "" && now.IssueRef == "" && !now.Replaces(*was, held.Version) {
+			other := *now
+			other.Steps = was.Steps
+			stepsChanged := !slices.Equal(was.Steps, now.Steps)
+			if id == string(giver) && sameBlock(*was, other) {
+				continue
+			}
+			if stepsChanged && heldWriter == giver && writer == giver && id != string(giver) {
+				refusals = append(refusals, Refusal{Task: id, Reason: fmt.Sprintf("Only the sub-owner of task %s changes its steps.", id)})
+				continue
+			}
+		}
 		switch {
-		case !inNext && removedWithItsTask(heldWriter, before, after):
-			// It goes with its task, which no part outlives.
-		case inHeld && heldWriter != giver:
+		case now == nil && removedWithItsTask(heldWriter, before, after):
+		case was != nil && heldWriter != giver:
 			refusals = append(refusals, ownershipRefusal(id, heldWriter, giver))
-		case inNext && writer != giver:
+		case now != nil && writer != giver:
 			refusals = append(refusals, ownershipRefusal(id, writer, giver))
 		}
 	}
 	return refusals
 }
 
-// writersOf is the writer of each task of p (WriterOf), by its id.
-func writersOf(p Plan) map[string]Giver {
-	writers := make(map[string]Giver, len(p.Tasks))
-	for _, task := range p.Tasks {
-		writers[task.ID] = Giver(task.PartOf)
+func tasksByID(p Plan) map[string]*Task {
+	tasks := make(map[string]*Task, len(p.Tasks))
+	for i := range p.Tasks {
+		task := &p.Tasks[i]
+		tasks[task.ID] = task
 	}
-	return writers
+	return tasks
 }
 
 // ownershipRefusal is the reason giver may not change task, whose writer (WriterOf) is writer: it
@@ -458,20 +476,19 @@ func ownershipRefusal(task string, writer, giver Giver) Refusal {
 	return Refusal{Task: task, Reason: reason}
 }
 
-// removedWithItsTask says whether a held task that the next version lacks, a part of the task
-// partOf where partOf is not "", is a part of a task the next version lacks too, directly or
-// through its tasks: before and after are the writers of the held plan's and of the next
-// version's tasks, by id (writersOf). A writer other than the owner is the id of a task.
-func removedWithItsTask(partOf Giver, before, after map[string]Giver) bool {
+// Removing an enclosing task removes its parts without transferring their writing authority.
+func removedWithItsTask(partOf Giver, before, after map[string]*Task) bool {
 	seen := map[string]bool{}
-	for above := string(partOf); above != "" && !seen[above]; above = string(before[above]) {
-		seen[above] = true
-		if _, held := before[above]; !held {
+	for above := string(partOf); above != "" && !seen[above]; {
+		held := before[above]
+		if held == nil {
 			return false
 		}
-		if _, kept := after[above]; !kept {
+		if after[above] == nil {
 			return true
 		}
+		seen[above] = true
+		above = held.PartOf
 	}
 	return false
 }

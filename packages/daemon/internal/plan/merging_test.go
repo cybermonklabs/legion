@@ -88,4 +88,9 @@ func TestABoundChildInPartsOnlyModeMergesOnlyByRequest(t *testing.T) {
 	if got := MergingIn(tasks, true); len(got) != 0 {
 		t.Errorf("MergingIn(parts only, no explicit merges) = %q, want none", got)
 	}
+	// With neither part selecting its own merge, removing the parent merge context must not
+	// turn either of the unneeded parts into a merging task. The group itself remains a sink.
+	if got := MergingIn(tasks, false); !slices.Equal(got, []string{"f"}) {
+		t.Errorf("MergingIn(ordinary, no explicit merges) = %q, want [f]", got)
+	}
 }

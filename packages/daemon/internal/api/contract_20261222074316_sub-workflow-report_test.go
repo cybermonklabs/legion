@@ -1,0 +1,33 @@
+package api
+
+import (
+	"reflect"
+	"testing"
+)
+
+func init() {
+	registerEntryTestRows(entryTestRows{
+		entry: subWorkflowReportContract,
+		requests: map[string]reflect.Type{
+			"POST /legion/v1/sub-workflows/report": reflect.TypeFor[SubWorkflowReportRequest](),
+		},
+		answers: func(*testing.T) map[AnswerID]answerFixture {
+			return map[AnswerID]answerFixture{
+				AnswerSubWorkflowReport: {roots: typesOf(SubWorkflowReportResponse{}), bodies: []any{
+					SubWorkflowReportResponse{Taken: true},
+					SubWorkflowReportResponse{Unchanged: true},
+				}},
+			}
+		},
+		states: func(t *testing.T) []State { return []State{withSubWorkflowWitness(populatedState(t))} },
+		carry:  withSubWorkflowWitness,
+	})
+}
+
+func withSubWorkflowWitness(state State) State {
+	for key, issue := range state.Issues {
+		issue.SubWorkflows = map[string]SubWorkflowState{"group": {Generation: 1, BlockID: "block-group", WorkReady: true}}
+		state.Issues[key] = issue
+	}
+	return state
+}

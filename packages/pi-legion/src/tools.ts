@@ -16,6 +16,7 @@ import {
   LegionP0BoundNumber,
   LegionPlanRegisterRequest,
   type LegionState,
+  LegionSubWorkflowReportRequest,
 } from "@legion/contracts/legion-api";
 import {
   OPEN_BLOCK_ASK_THE_HUMAN,
@@ -112,6 +113,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
   architect: [
     "register_gate",
     "register_plan",
+    "report_sub_workflow",
     "stop_task",
     "release_children",
     "take_in",
@@ -167,6 +169,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
 const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   register_gate: ["issue", "artifactId", "version", "step", "basis", "basisVersion", "reason"],
   register_plan: ["issue", "artifactId", "version"],
+  report_sub_workflow: ["issue", "generation", "version", "heads", "tasks", "nested"],
   stop_task: ["issue", "task"],
   release_children: ["issues"],
   take_in: ["issue", "parent", "includeChildren", "task", "operation"],
@@ -637,6 +640,22 @@ function toolSchema(pi: PiApi): unknown {
       )
       .optional(),
     version: z.number().optional(),
+    generation: z.number().optional(),
+    heads: z.array(z.object({ repo: z.string(), head: z.string() })).optional(),
+    tasks: z
+      .array(
+        z.object({
+          task: z.string(),
+          kind: z.string(),
+          place: z.number(),
+          starts: z.number(),
+          head: z.string(),
+        })
+      )
+      .optional(),
+    nested: z
+      .array(z.object({ task: z.string(), child: z.string(), report_revision: z.number() }))
+      .optional(),
     // The steps are `DESIGN_GATE_STEPS`, the one tuple the contracts package holds them in, so
     // this schema and the daemon's own (`LegionGateRegisterRequest.shape.step`) admit the same
     // words and a step added to the contract reaches both. The tuple is what crosses, not a zod
@@ -1097,6 +1116,11 @@ export function createLegionTool(deps: {
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each `plan_task` block is a task. " +
         "Its `steps` lists the roles in execution order: built-in step roles, roles its `plan_role` blocks define, or roles a file " +
         "`.legion/roles/<role>.md` of the issue's repository defines. " +
+        "A sub-owner uses register_plan to write its group's parts and its own steps, not other tasks. " +
+        "A version binding a child can return staged instead of a selected plan. Repeat that version to read the same operation's result; " +
+        "do not send another version while it is pending. " +
+        "report_sub_workflow (issue, generation, version, heads, tasks, nested) is the bound child's owner's report of joined work. " +
+        "Give one joined head per repository, the current passed task attempts, and any nested report revisions. " +
         "Each role appears once per task. A role block's id is its name, `type` its type, `model` its model and text its prompt. " +
         "Create a role block from the Dispatch block schema version that Dispatch's manifest names as `plan_role`'s `creatable_since`. " +
         "An earlier version that reads the block only reads a stored one. " +
@@ -1159,7 +1183,7 @@ export function createLegionTool(deps: {
         "of a parent in awaiting_children (WAITING_ON_CHILDREN, naming its open Dispatch children: act on the children). It also " +
         "refuses, changing nothing, a stop of an issue outside your tree or one that left it (ISSUE_OUTSIDE_TREE), and a stop of a run " +
         "of the issue that ended before Legion applied it: read the issue again (TASK_STALE_GENERATION). " +
-        "sign_off (issue, task, place) is the architect's acceptance of a task of an issue in accepting, moving the task to its next step; where the " +
+        "sign_off (issue, task, place) is the task owner's acceptance in accepting. It moves the task to its next step; where the " +
         "acceptance is the task's last step, it moves the task that no task needs to merging, starting the merger and the retro together, " +
         "and any other task is done. task names the task the sign-off accepts; a sign-off that names none is refused TASK_REQUIRED, naming " +
         "the tasks, where two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting, " +
@@ -1484,7 +1508,11 @@ export function createLegionTool(deps: {
       try {
         const active = session(context);
         const operation = requiredString(parameters, "legion", "op");
-        if (!OPERATIONS[active.kind].includes(operation)) {
+        const subOwnerOperation =
+          active.kind === "phase-worker" &&
+          active.role === "sub-owner" &&
+          (operation === "register_plan" || operation === "sign_off");
+        if (!subOwnerOperation && !OPERATIONS[active.kind].includes(operation)) {
           throw new Error(
             `${operation} is not available to ${active.kind === "architect" ? "an" : "a"} ${active.kind} session`
           );
@@ -1751,6 +1779,18 @@ export function createLegionTool(deps: {
               restart
             );
             return jsonSuccess(taken);
+          }
+          case "report_sub_workflow": {
+            const body = LegionSubWorkflowReportRequest.parse({
+              grantId: await mintClaimGrant(client, active),
+              issue: parameters.issue,
+              generation: parameters.generation,
+              version: parameters.version,
+              heads: parameters.heads,
+              tasks: parameters.tasks,
+              nested: parameters.nested,
+            });
+            return jsonSuccess(await client.subWorkflowReport(body));
           }
           case "stop_task": {
             const issue = requiredString(parameters, operation, "issue");

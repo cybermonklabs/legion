@@ -616,6 +616,28 @@ func TestCapturedIssueUpdatedEnvelopeDecodes(t *testing.T) {
 	}
 }
 
+// The same create event is work unless Dispatch marks the issue as presentation only.
+func TestAViewIssueEventIsNotWorkflowIntake(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.dispatch.issue.CAPTURE-4.issue.created"
+	original := string(capturedIssueCreatedEnvelope(t))
+	view := strings.Replace(original, `\"labels\":[]`, `\"sub_workflow_view\":true,\"labels\":[]`, 1)
+	if view == original {
+		t.Fatal("captured issue.created has no issue fields to extend")
+	}
+	control, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, []byte(original), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := control.Fact.(DispatchIssue); !ok {
+		t.Fatalf("ordinary issue decoded to %T, want a DispatchIssue", control.Fact)
+	}
+	decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, []byte(view), nil)
+	if err != nil || decoded.Fact != nil {
+		t.Fatalf("view issue decoded to %+v, %v; want no fact", decoded.Fact, err)
+	}
+}
+
 // Dispatch can add issue payload fields, or start filling one it has always sent empty, before a
 // deployed daemon consumes them: the old decoder must keep accepting those events until its
 // matching workflow change rolls out. The daemon reads no key the captured fixture lacks, which a

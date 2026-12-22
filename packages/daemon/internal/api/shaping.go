@@ -384,6 +384,9 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if strip < entryNumber(runningStepContract) {
 			taken = withoutRunningSteps(taken)
 		}
+		if strip < entryNumber(planStagedContract) {
+			taken.Staged = nil
+		}
 		return taken, took
 	case AnswerRegister:
 		registration, isRegistration := body.(claim.RegisterResponse)

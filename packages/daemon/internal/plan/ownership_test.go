@@ -130,6 +130,15 @@ func TestEachTaskIsItsWritersToChange(t *testing.T) {
 		{name: "the sub-owner changes a task outside its task", giver: "f",
 			next: edited(held, map[string]func(*Task){"h": text("The work after it, and its test.")}, nil),
 			want: []Refusal{{Task: "h", Reason: topLevelReason("h", "f")}}},
+		// Changing the group's steps may not grant authority over its text.
+		{name: "the sub-owner writes its groups owner acceptance", giver: "f",
+			next: edited(held, map[string]func(*Task){"f": func(task *Task) { task.Steps = []Step{{Role: "acceptance", Key: "owner"}} }}, nil)},
+		{name: "the sub-owner does not write its groups text", giver: "f",
+			next: edited(held, map[string]func(*Task){"f": func(task *Task) {
+				task.Steps = []Step{{Role: "acceptance", Key: "owner"}}
+				task.Text = "Alter the group's requirements."
+			}}, nil),
+			want: []Refusal{{Task: "f", Reason: topLevelReason("f", "f")}}},
 		{name: "the sub-owner changes only the text of its part", giver: "f",
 			next: edited(held, map[string]func(*Task){"f1": text("The first part, smaller.")}, nil)},
 		{name: "the sub-owner adds a part and changes another", giver: "f",

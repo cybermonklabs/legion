@@ -50,6 +50,40 @@ func (e *Engine) requestRefusal(ctx context.Context, tx pgx.Tx, fact intake.Fact
 	if err != nil || issue == nil {
 		return nil, err
 	}
+	if given, ok := fact.(intake.PlanGiven); ok && given.Giver != "" {
+		if call.Generation != issue.Generation {
+			return request.StaleGeneration(issue.Generation), nil
+		}
+		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return nil, err
+		}
+		if intake.SubOwnerGiver(*issue, stored, call.By) != given.Giver {
+			return intake.IssueOutsideTree(issue.Key, call.By, call.Operation), nil
+		}
+		return nil, nil
+	}
+	if signOff, ok := fact.(intake.SignOff); ok {
+		_, agent, _ := call.By.Cut()
+		if claim.IsSubOwnerAgent(agent) {
+			if call.Generation != issue.Generation {
+				return request.StaleGeneration(issue.Generation), nil
+			}
+			stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+			if err != nil {
+				return nil, err
+			}
+			task := signOff.Task
+			if task == "" {
+				task = signOff.Entry.Place.Task
+			}
+			owner, err := record.TaskOwnerClaim(issue.Project, *issue, stored, task)
+			if err != nil || owner != call.By {
+				return intake.SignOffNotTaskOwner(issue.Key, task), nil
+			}
+			return e.requestEntryRefusal(ctx, tx, fact, *issue)
+		}
+	}
 	authority, err := record.ReadArchitectAuthority(ctx, e.store, tx, call.By, issue)
 	if err != nil {
 		return nil, err
@@ -79,6 +113,10 @@ func (e *Engine) requestRefusal(ctx context.Context, tx pgx.Tx, fact intake.Fact
 	if call.Generation != 0 && call.Generation != issue.Generation {
 		return request.StaleGeneration(issue.Generation), nil
 	}
+	return e.requestEntryRefusal(ctx, tx, fact, *issue)
+}
+
+func (e *Engine) requestEntryRefusal(ctx context.Context, tx pgx.Tx, fact intake.Fact, issue record.Issue) (*intake.Refusal, error) {
 	entered, ok := fact.(intake.EnteredRequest)
 	if !ok {
 		return nil, nil
