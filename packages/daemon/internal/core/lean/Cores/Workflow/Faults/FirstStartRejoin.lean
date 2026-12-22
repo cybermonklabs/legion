@@ -74,7 +74,8 @@ def oldSettleAttestations (st : Stepping) : Stepping := Id.run do
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := endingOf st.s t step.phase row entry
     st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+                         verdict := row.verdict, summary := row.summary, body := row.report,
+                         record := row.record } ended worked
   return st
 
 /-- The plant: the copy's settle, its attestation pass the one before the decision. -/
