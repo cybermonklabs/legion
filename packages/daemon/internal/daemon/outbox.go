@@ -4897,6 +4897,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			work.Fence.Special = supervise.StartRetroWake
 		case payload.Phase != "":
 			work.Fence.ReportedJoin = startMayUseReportedJoin(payload)
+			// A start that gives no task (a re-admission's start of a member's other role, admit's
+			// startMidPhaseMembers, or a reported join worker's) is pinned to the run the fence above
+			// judged, so the launch gate and each relaunch judge it at that task and never pick it
+			// again from the claim's runs. A row that gives a task was bound above (boundUnnamedTask).
+			if work.PlanTask == "" && !carriesTask {
+				work.PlanTask = roleRun.Ref.Task().String()
+			}
 			if work.Fence.Entry == 0 {
 				work.Fence.Entry = roleRun.Entry.Entry
 			}
