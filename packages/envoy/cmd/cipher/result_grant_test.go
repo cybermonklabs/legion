@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -93,6 +94,15 @@ func placeholderGrantOf(t *testing.T, held string, hosts ...string) map[string]a
 			Names: map[string]oauthwire.AirlockName{oauthwire.AirlockResultsName: {Value: held, Slots: map[string]string{"value": held}, Hosts: hosts}},
 		},
 	}
+}
+
+func placeholderGrantWithProxyPassword(t *testing.T, password string) map[string]any {
+	t.Helper()
+	answer := placeholderGrant(t)
+	release := answer[oauthwire.ExtraProxy].(oauthwire.AirlockRelease)
+	release.ProxyPassword = password
+	answer[oauthwire.ExtraProxy] = release
+	return answer
 }
 
 // runnerTokenEndpoint is the stand-in for the runner's OIDC token endpoint, which answers the
@@ -306,14 +316,49 @@ func TestResultGrantRefusesADispatchURLOutsideTheGrant(t *testing.T) {
 	}
 }
 
-// TestResultGrantMasksThePlaceholderInAGitHubJob: in a GitHub job the placeholder is the proxy's
-// password, which a proxy's error can quote, so the first thing printed masks it in the job's log.
-func TestResultGrantMasksThePlaceholderInAGitHubJob(t *testing.T) {
+func TestResultGrantMasksCredentialsBeforeTheChildRuns(t *testing.T) {
 	t.Parallel()
-	broker := startResultBroker(t, http.StatusOK, placeholderGrant(t))
+	const password = "airlock-AaBbCcDdEeFfGgHhIiJjKkLl01234567"
+	for _, c := range []struct{ name, proxyPassword, masks string }{
+		{"legacy", resultPlaceholder, "::add-mask::" + resultPlaceholder + "\n"},
+		{"distinct", password, "::add-mask::" + resultPlaceholder + "\n::add-mask::" + password + "\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			broker := startResultBroker(t, http.StatusOK, placeholderGrantWithProxyPassword(t, c.proxyPassword))
+			stdout, stderr, exit := runResultGrant(t, broker, "GITHUB_ACTIONS=true")
+			if exit != 0 {
+				t.Fatalf("result-grant exited %d: %s", exit, stderr)
+			}
+			basic := base64.StdEncoding.EncodeToString([]byte("agent-secrets:" + c.proxyPassword))
+			childOutput, ok := strings.CutPrefix(stdout, c.masks+"::add-mask::"+basic+"\n")
+			if !ok || strings.Contains(childOutput, "::add-mask::") {
+				t.Fatal("result-grant did not emit exactly the expected masks before the child output")
+			}
+			if got, _ := childVar(childOutput, oauthwire.AirlockResultsName); got != resultPlaceholder {
+				t.Error("the child's results token is not the application placeholder")
+			}
+			proxy, _ := childVar(childOutput, "HTTPS_PROXY")
+			parsed, err := url.Parse(proxy)
+			if err != nil || parsed.Host != "127.0.0.1:13381" {
+				t.Fatal("the child did not get the airlock proxy URL")
+			}
+			if got, _ := parsed.User.Password(); got != c.proxyPassword {
+				t.Error("the child's proxy URL did not use the broker's proxy password")
+			}
+		})
+	}
+}
+
+func TestResultGrantRejectsWorkflowCommandInProxyPassword(t *testing.T) {
+	t.Parallel()
+	answer := placeholderGrantWithProxyPassword(t, "airlock-test\n::warning::planted")
+	broker := startResultBroker(t, http.StatusOK, answer)
 	stdout, stderr, exit := runResultGrant(t, broker, "GITHUB_ACTIONS=true")
-	if exit != 0 || !strings.HasPrefix(stdout, "::add-mask::"+resultPlaceholder+"\n") {
-		t.Fatalf("result-grant in a GitHub job = exit %d, stdout %q (%s); want it to start ::add-mask::%s", exit, stdout, stderr, resultPlaceholder)
+	if exit != 1 || stdout != "" {
+		t.Fatalf("result-grant with an invalid proxy password = exit %d, stdout %q; want refusal before any mask or child output", exit, stdout)
+	}
+	if !strings.Contains(stderr, "invalid proxy_password") || strings.Contains(stderr, "airlock-test") || strings.Contains(stderr, "planted") {
+		t.Fatal("result-grant did not diagnose the invalid proxy password without printing it")
 	}
 }
 
@@ -328,7 +373,7 @@ func TestResultGrantMasksThePlaceholderInAGitHubJob(t *testing.T) {
 // one clause of the form and keeps the others: R1 to R3 the prefix, R4 and R5 the length, R6 the
 // alphabet, and R8 and R9 the result grant's kind, with a well-formed placeholder of another
 // kind. R7 is the attack the check stops, and breaks the length and the alphabet at once.
-// TestResultGrantMasksThePlaceholderInAGitHubJob is the control: resultPlaceholder is of the
+// TestResultGrantMasksCredentialsBeforeTheChildRuns is the control: resultPlaceholder is of the
 // form, and runs.
 func TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm(t *testing.T) {
 	t.Parallel()
