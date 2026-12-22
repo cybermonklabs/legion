@@ -374,7 +374,7 @@ test:
   selector: agentsession MayHaveRunOnlyWithoutRecord
   job: formal-models-deep / formal-models-deep
 time_limit: 48h0m0s
-claim: A call is marked may-have-run only while the executor holds no record of its process.
+claim: A recovering driver records may_have_run only while the executor holds no record of the call.
 procedure_text:
   - The deep run uses Apalache to prove the property from the model's inductive invariant at its instance bounds.
   - Each planted fault must break the invariant and refute the property in a sampled, TLC or scripted run.
@@ -433,6 +433,159 @@ procedure_text:
   - Each planted fault must break the invariant and refute the property in a sampled, TLC or scripted run.
 failing_example:
   - The planted fault start-after-cancel, in which the fenced start write no longer refuses a call of a cancelled turn.
+---
+type: check
+id: agentsession-deep-no-start-without-allow
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession NoStartWithoutAllow
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: A process release or driver-side MCP send for a hooked call follows its committed allow fact.
+procedure_text:
+  - The deep run uses Apalache to prove the property from the model's inductive invariant at its instance bounds.
+  - Each planted fault must break the invariant and refute the property in a sampled, TLC or scripted run.
+failing_example:
+  - The planted fault start-before-allow, in which the driver sends a run of a hooked call without a committed allow fact.
+---
+type: check
+id: agentsession-deep-denied-never-starts
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession DeniedNeverStarts
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: A call whose before-tool hook denied or failed has no released process and no driver-side MCP send.
+procedure_text:
+  - The deep run uses Apalache to prove the property from the model's inductive invariant at its instance bounds.
+  - Each planted fault must break the invariant and refute the property in a sampled, TLC or scripted run.
+failing_example:
+  - A driver sends an MCP request for a call after committing a denial from its hook.
+---
+type: check
+id: agentsession-deep-one-hook-fact
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession OneHookFact
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: At most one before-tool fact is committed per call and hook.
+procedure_text:
+  - The deep run uses Apalache to prove the property from the model's inductive invariant at its instance bounds.
+  - Each planted fault must break the invariant and refute the property in a sampled, TLC or scripted run.
+failing_example:
+  - The planted fault hook-rerun-on-recovery, in which a replacement driver reruns a hook after its allow fact committed and can write a second fact without the lease fence.
+---
+type: check
+id: agentsession-deep-no-mcp-resend
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession NoMCPResend
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: Each MCP call is issued at most once, whether the executor or the driver sends it, including after takeover.
+procedure_text:
+  - The deep run uses Apalache to prove the property from the model's inductive invariant at its instance bounds.
+  - Each planted fault must break the invariant and refute the property in a sampled, TLC or scripted run.
+failing_example:
+  - The planted fault mcp-resend-on-recovery, in which a replacement driver sends a call again using the earlier lease's tool_started.
+---
+type: check
+id: agentsession-deep-no-send-without-started
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession NoSendWithoutStarted
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: A driver-side MCP request is sent only after the call's fenced tool_started at the sender's own epoch commits.
+procedure_text:
+  - The deep run uses Apalache to prove the property from the model's inductive invariant at its instance bounds.
+  - Each planted fault must break the invariant and refute the property in a sampled, TLC or scripted run.
+failing_example:
+  - A replacement driver sends an MCP request using the earlier lease's tool_started, even though the first driver never sent it.
+---
+type: check
+id: agentsession-deep-executor-may-have-run-only-after-start
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession ExecutorMayHaveRunOnlyAfterStart
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: The executor records may_have_run only after it commits the call's tool_started and issues the request.
+procedure_text:
+  - The deep run uses Apalache to prove the property from the model's inductive invariant at its instance bounds.
+  - Each planted fault must break the invariant and refute the property in a sampled, TLC or scripted run.
+failing_example:
+  - The planted fault executor-may-have-run-without-start, in which the executor treats an unreleased call as a lost response.
+---
+type: check
+id: agentsession-deep-executor-may-have-run-with-record
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession executorMayHaveRunWithRecord
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: A run reaches a state where the executor's may_have_run result is committed and the executor still has its terminal record.
+procedure_text:
+  - The deep run searches the agent session model at its deep bounds for a run that reaches this state.
+  - It must find one.
+failing_example:
+  - The executor cannot commit may_have_run before removing its record.
+---
+type: check
+id: agentsession-deep-executor-mcp-cancel-in-doubt
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession executorMCPCancelInDoubt
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: The executor records may_have_run for a cancelled MCP call whose request was issued.
+procedure_text:
+  - The deep run searches for a cancellation after the executor issues its MCP request.
+  - It must reach an unfenced executor may_have_run result.
+failing_example:
+  - The executor reports cancelled as the terminal outcome of a sent MCP request with no answer.
+---
+type: check
+id: agentsession-deep-executor-mcp-restart-in-doubt
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: agentsession executorMCPRestartInDoubt
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: A recovering driver records may_have_run when an executor restart drops the MCP call's record.
+procedure_text:
+  - The deep run searches for an executor restart with an unfinished MCP call.
+  - It must reach a fenced driver may_have_run result for a call whose record the restart dropped.
+failing_example:
+  - A restarted executor follows an in-flight MCP call that has no surviving process.
 ---
 type: check
 id: agentsession-deep-agrees
@@ -495,7 +648,7 @@ test:
   selector: agentsession attachedAfterReconcile
   job: formal-models-deep / formal-models-deep
 time_limit: 48h0m0s
-claim: A run reaches a state in which a newer epoch reconciled a running call and the executor then logged its real result.
+claim: A newer epoch reconciles a running call and the executor then logs a terminal result, which may be in doubt.
 procedure_text:
   - The deep run searches the agent session model at its deep bounds for a run that reaches this state.
   - It must find one.
@@ -512,7 +665,7 @@ test:
   selector: agentsession mayHaveRunMarked
   job: formal-models-deep / formal-models-deep
 time_limit: 48h0m0s
-claim: A run reaches a state in which the log holds a may-have-run result.
+claim: A run reaches a state in which the log holds a may_have_run result written by a recovering driver.
 procedure_text:
   - The deep run searches the agent session model at its deep bounds for a run that reaches this state.
   - It must find one.

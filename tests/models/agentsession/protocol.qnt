@@ -489,10 +489,14 @@ module protocol {
 
   action chooseReply(d: str): bool =
     nondet calls = replyPicks.oneOf()
-    nondet beforeHooks = calls.powerset().oneOf()
-    nondet driverMCP = calls.powerset().oneOf()
-    nondet executorCalls = calls.exclude(driverMCP).powerset().oneOf()
-    reply(d, calls, beforeHooks, driverMCP, executorCalls)
+    nondet plain = Bool.oneOf()
+    if (plain) reply(d, calls, Set(), Set(), Set())
+    else {
+      nondet beforeHooks = calls.powerset().oneOf()
+      nondet driverMCP = calls.powerset().oneOf()
+      nondet executorCalls = calls.exclude(driverMCP).powerset().oneOf()
+      reply(d, calls, beforeHooks, driverMCP, executorCalls)
+    }
 
   // RunTool: a planned call that never started, at most once per epoch. The driver does not read
   // its lease here; the executor's fenced write does.

@@ -56,6 +56,7 @@ func scriptedExtension(t *testing.T, test string) [][]entry {
 		States []struct {
 			Log []struct {
 				Kind, Author, Call, Status string
+				MCP                        bool
 				Epoch                      struct {
 					Value string `json:"#bigint"`
 				}
@@ -79,7 +80,14 @@ func scriptedExtension(t *testing.T, test string) [][]entry {
 			if err != nil {
 				t.Fatal(err)
 			}
-			log = append(log, entry{Kind: e.Kind, Author: e.Author, Call: e.Call, Status: e.Status, Epoch: epoch})
+			item := entry{Kind: e.Kind, Author: e.Author, Call: e.Call, Status: e.Status, Epoch: epoch}
+			if e.Kind == string(event.KindToolPlanned) {
+				item.Placement = event.PlacementExecutor
+				if e.MCP {
+					item.Placement = event.PlacementDriver
+				}
+			}
+			log = append(log, item)
 		}
 		steps = append(steps, log)
 	}
@@ -87,7 +95,13 @@ func scriptedExtension(t *testing.T, test string) [][]entry {
 }
 
 func extensionEvent(kind event.Kind) bool {
-	return kind == event.KindToolPlanned || kind == event.KindHookRan || kind == event.KindToolStarted || kind == event.KindToolResult
+	switch kind {
+	case event.KindModelReply, event.KindToolPlanned, event.KindHookRan, event.KindToolStarted,
+		event.KindToolResult, event.KindCancelApplied, event.KindTurnEnded:
+		return true
+	default:
+		return false
+	}
 }
 
 func replayExtensions(t *testing.T) {
@@ -112,8 +126,9 @@ func replayExtensions(t *testing.T) {
 
 type extensionDriverLog struct {
 	sessionlog.Log
-	gate *gate
-	sid  uuid.UUID
+	gate        *gate
+	sid         uuid.UUID
+	retainLease bool
 }
 
 func (l extensionDriverLog) Acquire(ctx context.Context, sid uuid.UUID, owner string) (int64, error) {
@@ -121,6 +136,13 @@ func (l extensionDriverLog) Acquire(ctx context.Context, sid uuid.UUID, owner st
 		return 0, sessionlog.ErrHeld
 	}
 	return l.Log.Acquire(ctx, sid, owner)
+}
+
+func (l extensionDriverLog) Release(ctx context.Context, sid uuid.UUID, epoch int64) error {
+	if l.retainLease {
+		return nil
+	}
+	return l.Log.Release(ctx, sid, epoch)
 }
 
 func (l extensionDriverLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, events ...event.Event) ([]int64, error) {
@@ -235,8 +257,14 @@ func replayMCP(t *testing.T, db *database, want [][]entry, scenario string) {
 	t.Cleanup(manager.Shutdown)
 	start := func(owner string) func() {
 		d, err := driver.New(driver.Config{
-			Log: extensionDriverLog{Log: db.log, gate: driverGate, sid: sid}, Owner: owner, Model: model, Extensions: cfg, Renew: time.Hour / 4, Stop: time.Hour / 2,
-			Executor: func(context.Context, string) (executor.Commander, error) { return m.current(), nil },
+			Log:   extensionDriverLog{Log: db.log, gate: driverGate, sid: sid, retainLease: hookRecovery && owner == "d1"},
+			Owner: owner, Model: model, Extensions: cfg, Renew: time.Hour / 4, Stop: time.Hour / 2,
+			Executor: func(context.Context, string) (executor.Commander, error) {
+				if ex := m.current(); ex != nil {
+					return ex, nil
+				}
+				return nil, sessionlog.ErrNoExecutor
+			},
 			Agents: func(string) (agentdef.Definition, error) {
 				return agentdef.Parse([]byte("---\nname: sim\nmodel: [fake/m1]\n---\nUse the tool.\n"))
 			},
@@ -261,10 +289,11 @@ func replayMCP(t *testing.T, db *database, want [][]entry, scenario string) {
 			}
 		}
 	}
-	stop := start("d1")
+	stopFirst := start("d1")
+	firstAlive := true
 	defer func() {
-		if stop != nil {
-			stop()
+		if firstAlive {
+			stopFirst()
 		}
 	}()
 	if answer := <-front.submit(sid, "u1", "issue one call"); answer.err != nil {
@@ -292,6 +321,9 @@ func replayMCP(t *testing.T, db *database, want [][]entry, scenario string) {
 			t.Fatal(err)
 		}
 		assertExtensionPrefix(t, db, sid, want, "tool_started")
+		if count := countMCPCalls(t, record); count != 0 {
+			t.Fatalf("NoSendWithoutStarted: the executor issued %d requests before its fenced tool_started", count)
+		}
 		exGate.let("started/"+call, nil)
 	}
 	if !executorSide {
@@ -307,20 +339,20 @@ func replayMCP(t *testing.T, db *database, want [][]entry, scenario string) {
 			t.Fatalf("NoSendWithoutStarted: server received %d calls before the fenced write", count)
 		}
 		if hookRecovery {
-			stop()
-			stop = nil
-			if _, live, err := db.lease(t.Context(), sid); err != nil {
+			stopFirst()
+			firstAlive = false
+			if err := db.expire(t.Context(), sid, 1); err != nil {
 				t.Fatal(err)
-			} else if live {
-				if err := db.expire(t.Context(), sid, 1); err != nil {
-					t.Fatal(err)
-				}
 			}
-			stop = start("d2")
+			stopSecond := start("d2")
+			defer stopSecond()
 			if err := within("replacement to reach its fenced start", func() bool { return driverGate.count("driverStart") == 1 }); err != nil {
 				t.Fatal(err)
 			}
 			assertExtensionPrefix(t, db, sid, want, "hook_ran")
+			if count := countMCPCalls(t, record); count != 0 {
+				t.Fatalf("NoSendWithoutStarted: server received %d calls before the replacement's fenced write", count)
+			}
 		}
 		driverGate.let("driverStart", nil)
 	}
@@ -375,35 +407,37 @@ func replayMCP(t *testing.T, db *database, want [][]entry, scenario string) {
 			}
 			assertExtensionPrefix(t, db, sid, want, "tool_started")
 		}
-		stop()
-		stop = nil
-		_, live, err := db.lease(t.Context(), sid)
-		if err != nil {
+		if err := db.expire(t.Context(), sid, 1); err != nil {
 			t.Fatal(err)
-		}
-		if live {
-			if err := db.expire(t.Context(), sid, 1); err != nil {
-				t.Fatal(err)
-			}
 		}
 		if releaseServer != nil {
 			releaseServer()
 		}
-		stop = start("d2")
+		stopSecond := start("d2")
+		defer stopSecond()
 	case "driver_ok", "hook_recovery":
 		releaseServer()
+	default:
+		t.Fatalf("unknown extension replay scenario %q", scenario)
 	}
 	if executorSide && scenario != "executor_restart" {
 		if err := within("the executor's in-doubt write", func() bool { return exGate.count("result/"+call) == 1 }); err != nil {
 			t.Fatal(err)
 		}
-		assertExtensionPrefix(t, db, sid, want, "tool_started")
+		at := "tool_started"
+		if scenario == "executor_cancel" {
+			at = "cancel_applied"
+		}
+		assertExtensionPrefix(t, db, sid, want, at)
 		exGate.let("result/"+call, nil)
 		if err := within("the committed result with its executor record", func() bool { return exGate.count("forget/"+call) == 1 }); err != nil {
 			t.Fatal(err)
 		}
 	}
 	assertExtensionPrefix(t, db, sid, want, "tool_result")
+	if scenario == "executor_cancel" {
+		assertExtensionTurnEnd(t, db, sid, want[len(want)-1])
+	}
 	if executorSide && scenario != "executor_restart" {
 		if !hasRecord() {
 			t.Fatal("the executor removed its record before committing may_have_run")
@@ -437,9 +471,19 @@ func countMCPCalls(t *testing.T, path string) int {
 
 func assertExtensionPrefix(t *testing.T, db *database, sid uuid.UUID, states [][]entry, at string) {
 	t.Helper()
-	i := slices.IndexFunc(states, func(es []entry) bool { return len(es) > 0 && es[len(es)-1].Kind == at })
+	i := slices.IndexFunc(states, func(es []entry) bool {
+		return slices.ContainsFunc(es, func(e entry) bool { return e.Kind == at })
+	})
 	if i < 0 {
 		t.Fatalf("no %s in the scripted trace", at)
+	}
+	// The model ends cancellation at cancel_applied. The runtime drains the in-flight
+	// executor result before ending the turn, so compare turn_ended separately.
+	expected := make([]entry, 0, len(states[i]))
+	for _, e := range states[i] {
+		if e.Kind != string(event.KindTurnEnded) {
+			expected = append(expected, e)
+		}
 	}
 	var actual []entry
 	if err := within("projected log through "+at, func() bool {
@@ -449,7 +493,7 @@ func assertExtensionPrefix(t *testing.T, db *database, sid uuid.UUID, states [][
 		}
 		actual = actual[:0]
 		for _, ev := range evs {
-			if !extensionEvent(ev.Kind) {
+			if !extensionEvent(ev.Kind) || ev.Kind == event.KindTurnEnded {
 				continue
 			}
 			e, err := project(ev)
@@ -458,23 +502,63 @@ func assertExtensionPrefix(t *testing.T, db *database, sid uuid.UUID, states [][
 			}
 			e.Turn = 0
 			e.Call = strings.TrimPrefix(e.Call, "t1s1_")
-			if ev.Kind == event.KindHookRan {
+			switch ev.Kind {
+			case event.KindToolPlanned:
+				plan, err := event.Decode[event.ToolPlanned](ev.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				e.Placement = plan.Placement
+			case event.KindHookRan:
 				fact, err := event.Decode[event.HookRan](ev.Body)
 				if err != nil {
 					t.Fatal(err)
 				}
 				e.Call, e.Status = strings.TrimPrefix(fact.CallID, "t1s1_"), fact.Verdict
-				if fact.Status == hooks.StatusFailed || fact.Status == hooks.StatusTimeout {
+				if fact.Verdict == hooks.VerdictDeny && (fact.Status == hooks.StatusFailed || fact.Status == hooks.StatusTimeout) {
 					e.Status = "fail"
 				}
 			}
 			actual = append(actual, e)
 		}
-		return len(actual) >= len(states[i])
+		return len(actual) >= len(expected)
 	}); err != nil {
 		t.Fatalf("%v; log=%v", err, actual)
 	}
-	if expected := states[i]; !slices.Equal(actual, expected) {
+	if !slices.Equal(actual, expected) {
 		t.Fatal(fmt.Errorf("model log through %s: got %v, want %v", at, actual, expected))
+	}
+}
+
+func assertExtensionTurnEnd(t *testing.T, db *database, sid uuid.UUID, want []entry) {
+	t.Helper()
+	i := slices.IndexFunc(want, func(e entry) bool { return e.Kind == string(event.KindTurnEnded) })
+	if i < 0 {
+		t.Fatal("the model's cancelled turn did not end")
+	}
+	var got []entry
+	if err := within("the cancelled turn to end", func() bool {
+		events, err := db.events(t.Context(), sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = got[:0]
+		for _, ev := range events {
+			if ev.Kind != event.KindTurnEnded {
+				continue
+			}
+			e, err := project(ev)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.Turn = 0
+			got = append(got, e)
+		}
+		return len(got) != 0
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != want[i] {
+		t.Fatalf("model turn end: got %v, want %v", got, want[i])
 	}
 }

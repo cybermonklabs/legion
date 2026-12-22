@@ -377,10 +377,14 @@ module agentsession {
   // The append needs the pick, so the pick is made here, from protocol's domain.
   action reply(d: str): bool =
     nondet calls = P::replyPicks.oneOf()
-    nondet beforeHooks = calls.powerset().oneOf()
-    nondet driverMCP = calls.powerset().oneOf()
-    nondet executorCalls = calls.exclude(driverMCP).powerset().oneOf()
-    replyWithPlacement(d, calls, beforeHooks, driverMCP, executorCalls)
+    nondet plain = Bool.oneOf()
+    if (plain) replyWith(d, calls)
+    else {
+      nondet beforeHooks = calls.powerset().oneOf()
+      nondet driverMCP = calls.powerset().oneOf()
+      nondet executorCalls = calls.exclude(driverMCP).powerset().oneOf()
+      replyWithPlacement(d, calls, beforeHooks, driverMCP, executorCalls)
+    }
 
   action sendRun(d: str, c: str): bool = all { P::sendRun(d, c), keepHistory }
 
@@ -1262,8 +1266,8 @@ module agentsessionInd {
   val IndInv = TypeOK and Bounds and P::Inv and P::ExtensionTypes and P::InvExtensions
 }
 
-// The process/executor replay keeps its original domain. Extension replay drives the real driver
-// against the extension schedules instead of issuing its writes on the driver's behalf.
+// The core replay samples plain executor calls. The scripted extension schedules drive
+// the real driver instead of issuing its writes on the driver's behalf.
 module agentsessionCoreReplay {
   import bounds.*
   import agentsession as A

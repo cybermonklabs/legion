@@ -895,8 +895,8 @@ func (r *replayRun) probe(s modelState) error {
 	return nil
 }
 
-// replayQuint generates runs of the model and replays each. It fails unless the runs together
-// replay every action of the model, so a replay that stops early everywhere cannot pass.
+// replayQuint generates and replays core process traces. The runs must cover every action of
+// agentsessionCoreReplay, so replay cannot pass by stopping early on every trace.
 func replayQuint(t *testing.T, db *database, opts modelreplay.RunOptions) {
 	t.Logf("Quint replay: seed=%s traces=%d steps=%d", opts.Seed, opts.Traces, opts.Steps)
 	traces := modelreplay.Quint(t).Run(t, opts)
@@ -927,7 +927,7 @@ func replayQuint(t *testing.T, db *database, opts modelreplay.RunOptions) {
 	}
 }
 
-// modelActions is every action of the model's step.
+// modelActions lists the actions of agentsessionCoreReplay's step.
 var modelActions = []string{
 	"clientSend", "gwCommit", "gwAck", "gwCancel", "gwCrash",
 	"acquire", "markMayHaveRun", "startTurn", "reply", "applyCancel", "compact", "sendRun", "sendKill",

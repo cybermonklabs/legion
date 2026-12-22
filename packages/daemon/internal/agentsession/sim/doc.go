@@ -3,8 +3,8 @@
 // driver, with fake tools, a fake model and fake clocks, checked against the agent-session model
 // of tests/models/agentsession.
 //
-// TestSimulation/quint replays the core process schedules Quint generates from the model. The choices are played
-// as they come: its clients' sends through the real gateway over ACP, its drivers' decisions through
+// TestSimulation/quint replays the core process schedules Quint generates. The choices are
+// played as they come: clients' sends through the real gateway over ACP, drivers' decisions through
 // the drivers' own interfaces (the log's Acquire, Load, Write and Renew; the executor's Run, Kill and
 // Reconcile), its executor's steps by the real executor, and its crashes and lease losses on those
 // parts. After every step the log, the lease row, the executor's records, the clients'

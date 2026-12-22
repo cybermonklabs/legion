@@ -10,15 +10,16 @@ It reads the log only as a summary: one variable per fact a reader of the log re
 No definition names a driver, call or delivery, and `assume SendsCoverDeliveries` is the one assumption about the constants.
 It holds the actions, the properties and `Holds`, their conjunction, the witnesses, the inductive invariant's clauses (`Inv`), and the steps.
 
-[`agentsession.qnt`](agentsession.qnt) holds five modules:
+[`agentsession.qnt`](agentsession.qnt) holds six modules:
 
 | Module | What reads it |
 | --- | --- |
 | `bounds` | Every other module: 2 drivers, 2 calls (`CALL_ORDER` c1, c2), 2 deliveries (`u1` sent twice, `u2` once), `MAX_EPOCH` 2 and `MAX_CRASHES` 2. |
-| `agentsession` | The manifest's `quint.module`: the scripted runs, `Agrees`, and the trace replay. It keeps the session's log (`log`) and each process start and Model Context Protocol (MCP) send (`startList`) as history no guard reads. |
+| `agentsession` | The manifest's `quint.module`: the scripted runs, `Agrees`, and the extension schedules for Go replay. It keeps the session's log (`log`) and each process start and Model Context Protocol (MCP) send (`startList`) as history no guard reads. |
 | `agentsessionSim` | Sampled runs: `init` and `protocol`'s `stepWeighted`, the holds and the witnesses. |
 | `agentsessionTlc` | TLC: `protocol`'s `stepOnce`, the holds, the witnesses and `ViewSym`, which counts a state and its swap of `d1` and `d2` as one. |
 | `agentsessionInd` | The inductive check: `stepOnce`, the holds, `TypeOK`, `Bounds` and `IndInv`. |
+| `agentsessionCoreReplay` | Sampled Go replay of plain executor calls. The scripted extension schedules instead drive the real driver. |
 
 Each instance module imports `protocol` as `P` and declares again each property and witness it checks (`val NoLostInput = P::NoLostInput`): the manifest validator reads the main module's own text, and a TLA+ transpile drops an imported module's definitions that the main module does not use.
 A trace names `protocol`'s variables `agentsession::P::<name>`, and the main module's own variables by their names.
@@ -27,7 +28,8 @@ Each action of `agentsession` runs `protocol`'s action of its name and appends w
 Its reads of the log, the log model, keep their names with an `o` prefix (`oTurns`, `oBoundary`, `oStartOf`): the protocol as it reads the log itself, which the summary stands for.
 So the scripted runs and the replay name the log's actions and see the log.
 A trace records the first action a step enters after its most recent `any`.
-`reply` and `exCrash` make their own picks because the append needs them. A reply picks calls, which of those have a before-tool hook, and which go to a driver-side MCP server.
+`reply` and `exCrash` make their own picks because the append needs them.
+Half of the reply choices plan only ordinary executor calls, so rare executor recovery paths get more samples. The other half still allows every combination of hooks and tool placements.
 `fault` keeps its run-crash branch unnamed, drawing from `P::runCrashPicks(cmd)`: a named `runCrash` has no `any` inside, so traces would record `runCrash`, which the replay does not know.
 The server branch appears in sampled traces as `mcpServerStep`. It applies a driver-side send or records a lost response for an executor-side call, according to placement.
 The wrapper's `step` takes `stepWeighted`'s branches with its weights.
