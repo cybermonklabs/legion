@@ -21,7 +21,9 @@ import (
 // issue's merge snapshot is empty. Where the run names #44 under the repository's other name, a
 // configured rename's, the engine's run reader (record.Store.MergeRunPullRequestRow, which matches
 // the recorded repository alone) finds no row, while the core, which reads a run's selection
-// under the renames, selects and holds #44.
+// under the renames, selects and holds #44. The run is named after #44's merged row is written:
+// the record's write of a pull request names it, as the record holds it, on each open run of its
+// branch (record.Store.PutPullRequest), which would put the recorded name back on the run.
 //
 // The passing neighbor: the run names #44 under the name the record holds it by, and either reader
 // finds the row.
@@ -52,6 +54,8 @@ func TestAHeldTakeCompletesTheSnapshotFromTheRowTheCoreSelected(t *testing.T) {
 			seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceMerge}, merger,
 				record.RunEntry{Entry: 1, Task: "Merge the pull request of task a."}, stepClock, true)
 			own := pulls["a"]
+			own.State, own.MergeSHA, own.MergedAt = record.PullRequestMerged, "merge-a", stepClock
+			seedPR(t, pool, own)
 			runRepo := own.Repo
 			if tc.runRepo != "" {
 				runRepo = tc.runRepo
@@ -60,8 +64,6 @@ func TestAHeldTakeCompletesTheSnapshotFromTheRowTheCoreSelected(t *testing.T) {
 				where issue = $3 and generation = $4 and task = 'a' and kind = $5`, runRepo, own.Number, root.Key, int64(root.Generation), record.PlaceMerge); err != nil {
 				t.Fatalf("name #%d on a's merge run under %s: %v", own.Number, runRepo, err)
 			}
-			own.State, own.MergeSHA, own.MergedAt = record.PullRequestMerged, "merge-a", stepClock
-			seedPR(t, pool, own)
 			if got := storedIssue(t, pool, root.Key).Merge; got.Merged() {
 				t.Fatalf("premise: %s's merge snapshot is %+v, want none", root.Key, got)
 			}
