@@ -358,10 +358,6 @@ const CloseWaitStandingNotice NoticeKind = "close-wait-standing"
 // before the notice is delivered.
 const CloseWaitNoResultNotice NoticeKind = "close-wait-no-result"
 
-// BaseMergedNotice is the architect's notice that the pull request its issue's open pull request
-// is based on merged (validNoticeKinds says when it is written).
-const BaseMergedNotice NoticeKind = "base-merged"
-
 // HookPromptUndeliveredNotice is the architect's notice of a hook's prompt that ended undelivered
 // (validNoticeKinds says when it is written).
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"

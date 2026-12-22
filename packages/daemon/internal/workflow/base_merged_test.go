@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -18,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The issues of TestBaseMergedNotice: the root whose pull request merges (Y), a child of it (Z),
-// the root of another tree (X), and a root of a third tree (W).
 const (
 	bmY = "LEGION-300"
 	bmZ = "LEGION-301"
@@ -30,39 +27,10 @@ const (
 // bmBranch is the branch of Y's pull request, which the pull requests of X and Z are based on.
 const bmBranch = "legion/" + bmY
 
-// The merge of a pull request tells the architect of each open pull request the record holds on
-// the merged pull request's branch, whose issue it records on that repository, that its base
-// merged, once for that merge, in whatever phase the merged issue stands (merged, tellBaseMerged,
-// ownPullRequest). Each case records a root Y with its open pull request #12 on branch
-// legion/LEGION-300 (base main); X, the root of another tree, whose open pull request #34 is based
-// on legion/LEGION-300; and W, the root of a third tree, whose open pull request #56 is based on
-// main. The merge of #12 is applied twice, under two delivery ids, as GitHub's redelivery of a
-// webhook does:
-//
-//   - Y in merging with no other issue of its tree in the workflow: the merge moves Y to verifying,
-//     where its close waits for the checks of its goal.
-//   - Y in merging with its child Z still in the workflow, Z's architect claim working and Z's open
-//     pull request #13 based on legion/LEGION-300: the merge moves Y to verifying, where its close
-//     waits for Z and for the checks of its goal. No pr-merged notice follows the awaitsMerge path.
-//   - the same tree with Y in reviewing: the merge leaves Y in reviewing with its pr-merged notice.
-//
-// After the first merge the outbox holds exactly one base-merged notice on X's issue, and in the
-// two cases with Z exactly one on Z's issue, each to the architect and naming both pull requests;
-// W's pull request sits on another branch and Y's is the one that merged, so neither has one.
-// The redelivery writes no base-merged notice anywhere, since the merge's guard finds the pull
-// request recorded merged. The notice moves nothing: X, Z and W keep the phase, the hold and the
-// admission slot they were seeded with. Y's own outcome is what merged gives it in each case: it
-// waits in verifying with no pr-merged notice where the merge takes the awaitsMerge path, or it
-// stays in reviewing with its pr-merged notice, which names its pull request.
-//
-// The notice goes to the architect the walk of every notice of its issue reaches: the walk of a
-// base-merged notice starts at the issue itself, not at its parent
-// (record.NoticeStartsAtParent(record.BaseMergedNotice, claim.RoleArchitect) is false). The walk
-// read from the record (record.ReadOwnerWalk) over the tree the issue's stored record names gives
-// X's notice to X, since every walk from a tree root ends at the root, and Z's to Z: with Z's own
-// architect claim working, the walk from Z (not from its parent Y, the tree root, where it would
-// end at Y) stops at Z (record.OwningIssue).
-func TestBaseMergedNotice(t *testing.T) {
+// A merge leaves the phase, hold, and admission slots of other issues unchanged, including
+// issues whose pull requests target the merged branch. The merging issue still advances
+// to verifying from merging, or gets its own pr-merged notice in reviewing.
+func TestPullRequestMergeLeavesOtherIssuesUnchanged(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -98,60 +66,7 @@ func TestBaseMergedNotice(t *testing.T) {
 			}
 
 			applyMerge("merged")
-			want := map[string]string{bmX: "pull request #34 of " + bmX}
-			if tc.child {
-				want[bmZ] = "pull request #13 of " + bmZ
-			}
-			for key, names := range want {
-				told := noticesOf(t, pool, key, record.BaseMergedNotice)
-				if len(told) != 1 || told[0].Role != claim.RoleArchitect ||
-					!strings.Contains(told[0].Reason, "pull request #12 of "+bmY) || !strings.Contains(told[0].Reason, names) {
-					t.Fatalf("the base-merged notices of %s = %+v, want one to the architect naming pull request #12 of %s and %s", key, told, bmY, names)
-				}
-			}
-			for _, key := range []string{bmW, bmY} {
-				if told := noticesOf(t, pool, key, record.BaseMergedNotice); len(told) != 0 {
-					t.Fatalf("the base-merged notices of %s = %+v, want none", key, told)
-				}
-			}
-			assertNoticeCount(t, pool, record.BaseMergedNotice, len(want))
-
-			if record.NoticeStartsAtParent(record.BaseMergedNotice, claim.RoleArchitect) {
-				t.Fatal("the walk of a base-merged notice starts at the issue's parent, want at the issue")
-			}
-			project, err := claim.ProjectToken("LEGION")
-			if err != nil {
-				t.Fatal(err)
-			}
-			// routes is, for each issue told, the issue whose architect owns its notice.
-			type route struct{ issue, owner string }
-			routes := []route{{issue: bmX, owner: bmX}}
-			if tc.child {
-				routes = append(routes, route{issue: bmZ, owner: bmZ})
-			}
-			told := make([]record.Issue, len(routes))
-			for i, r := range routes {
-				told[i] = storedIssue(t, pool, r.issue)
-			}
-			owners := make([]string, len(routes))
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				for i := range routes {
-					walk, err := record.ReadOwnerWalk(t.Context(), record.NewStore(), tx, project, told[i].Tree)
-					if err != nil {
-						return err
-					}
-					owners[i] = walk.Owner(told[i], record.NoticeStartsAtParent(record.BaseMergedNotice, claim.RoleArchitect))
-				}
-				return nil
-			})
-			for i, r := range routes {
-				if owners[i] != r.owner {
-					t.Fatalf("the base-merged notice of %s is owned by %s, want %s", r.issue, owners[i], r.owner)
-				}
-			}
-
 			applyMerge("merged-again")
-			assertNoticeCount(t, pool, record.BaseMergedNotice, len(want))
 
 			for _, key := range bystanders {
 				if after := bystanderOf(t, pool, key); !reflect.DeepEqual(after, before[key]) {
@@ -180,7 +95,7 @@ func TestBaseMergedNotice(t *testing.T) {
 	}
 }
 
-// seedBaseMergedRecords records the issues and pull requests of TestBaseMergedNotice: Y, a running
+// seedBaseMergedRecords records the issues and pull requests for the merge: Y, a running
 // root in at, with its open pull request #12 on bmBranch, based on main; X and W, running roots of
 // trees of their own in implementing, each holding an admission slot, X's open pull request #34
 // based on bmBranch and W's #56 on main; and, where child is set, Z, a child of Y in implementing
@@ -214,8 +129,7 @@ func seedBaseMergedRecords(t *testing.T, pool *pgxpool.Pool, at phase.Phase, chi
 	}
 }
 
-// bystanderState is what a base-merged notice must leave of an issue it is written on, or of one
-// it passes over: its phase, its hold and how many admission slots it holds.
+// bystanderState is the state the merge must leave unchanged on other issues.
 type bystanderState struct {
 	Phase phase.Phase
 	Hold  *record.Hold
