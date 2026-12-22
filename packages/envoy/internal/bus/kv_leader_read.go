@@ -120,23 +120,19 @@ func kvOperation(header nats.Header) nats.KeyValueOp {
 }
 
 // newestMessage is key's newest message in the bucket's stream, the one GetLastMsg sent with opts
-// answers for the key's subject `$KV.<bucket>.<key>`, and whether it is a delete or purge marker:
-// the read GetLatest's marker read (newestMarker) makes. It goes out on the legacy JetStream
-// context of the connection this handle reads the bucket's stream through; building one sends
-// nothing, so each read builds its own rather than keep one on the handle. Its read names a
-// refusal while nats.go reconnects (namedRequests). A subject that holds no message answers
-// nats.ErrMsgNotFound, and every other error is nats.go's own, which its caller names.
-func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStreamMsg, bool, error) {
+// answers for the key's subject `$KV.<bucket>.<key>`: the read GetLatest's marker read
+// (newestMarker) makes. It goes out on the legacy JetStream context of the connection this handle
+// reads the bucket's stream through; building one sends nothing, so each read builds its own
+// rather than keep one on the handle. Its read names a refusal while nats.go reconnects
+// (namedRequests). A subject that holds no message answers nats.ErrMsgNotFound, and every other
+// error is nats.go's own, which its caller names.
+func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
 	js, err := JetStreamOn(kv.streams.Conn())
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	bucket := kv.Bucket()
-	message, err := js.GetLastMsg("KV_"+bucket, "$KV."+bucket+"."+key, opts...)
-	if err != nil {
-		return nil, false, err
-	}
-	return message, kvOperation(message.Header) != nats.KeyValuePut, nil
+	return js.GetLastMsg("KV_"+bucket, "$KV."+bucket+"."+key, opts...)
 }
 
 // leaderEntry is one message of a key, read from the bucket's own stream, as the nats.KeyValueEntry

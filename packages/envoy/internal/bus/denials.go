@@ -128,13 +128,18 @@ func (c *Client) recordPublishDenial(nc *nats.Conn, violation error) bool {
 			c.deniedPublishes[recorded] = slices.Delete(queue, 0, spent)
 		}
 	}
-	queue := append(c.deniedPublishes[subject], publishViolation{violation: violation, at: at})
+	c.keepDeniedPublishes(subject, append(c.deniedPublishes[subject], publishViolation{violation: violation, at: at}))
+	c.signalRefusal()
+	return true
+}
+
+// keepDeniedPublishes stores queue as subject's violations, without its oldest past
+// publishDenialDepth. Its caller holds c.mu.
+func (c *Client) keepDeniedPublishes(subject string, queue []publishViolation) {
 	if len(queue) > publishDenialDepth {
 		queue = slices.Delete(queue, 0, len(queue)-publishDenialDepth)
 	}
 	c.deniedPublishes[subject] = queue
-	c.signalRefusal()
-	return true
 }
 
 // deniedPublish is the server's refusal of the caller's own publish to subject: the oldest
@@ -162,14 +167,14 @@ func (c *Client) deniedPublish(subject string, sentAt time.Time) error {
 // deniedPublishLocked is deniedPublish with c.mu held.
 func (c *Client) deniedPublishLocked(subject string, sentAt time.Time) error {
 	if taken, ok := c.takeDeniedPublishLocked(subject, sentAt); ok {
-		return deniedPublishError(subject, taken.violation)
+		return taken.err()
 	}
 	return nil
 }
 
 // takeDeniedPublishLocked takes the record entry deniedPublishLocked names out of the subject's
 // queue, and reports whether there was one.
-func (c *Client) takeDeniedPublishLocked(subject string, sentAt time.Time) (publishViolation, bool) {
+func (c *Client) takeDeniedPublishLocked(subject string, sentAt time.Time) (takenDenial, bool) {
 	queue := c.deniedPublishes[subject]
 	for index, denial := range queue {
 		if denial.at.Before(sentAt) {
@@ -180,13 +185,13 @@ func (c *Client) takeDeniedPublishLocked(subject string, sentAt time.Time) (publ
 		} else {
 			c.deniedPublishes[subject] = slices.Delete(queue, index, index+1)
 		}
-		return denial, true
+		return takenDenial{subject: subject, publishViolation: denial}, true
 	}
-	return publishViolation{}, false
+	return takenDenial{}, false
 }
 
-// takenDenial is a refusal taken out of a client's record for a send that may give it back: the
-// subject it refuses and its record entry (takeDeniedPublishOf, putBackDeniedPublish).
+// takenDenial is a refusal taken out of a client's record: the subject it refuses and its record
+// entry.
 type takenDenial struct {
 	subject string
 	publishViolation
@@ -197,23 +202,24 @@ func (taken takenDenial) err() error {
 	return deniedPublishError(taken.subject, taken.violation)
 }
 
-// takeDeniedPublishOf is deniedPublishOf with the record entry it takes, and false where none is
-// recorded, for a send that is still waiting when it takes the refusal and gives it back if the
-// server answers it after all (refusalWatch).
+// takeDeniedPublishOf takes the record entry deniedPublishOf names out of its subject's queue, and
+// reports whether there was one.
 func (c *Client) takeDeniedPublishOf(subjects []string, sentAt time.Time) (takenDenial, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, subject := range subjects {
 		if taken, ok := c.takeDeniedPublishLocked(subject, sentAt); ok {
-			return takenDenial{subject: subject, publishViolation: taken}, true
+			return taken, true
 		}
 	}
 	return takenDenial{}, false
 }
 
 // putBackDeniedPublish returns taken to its subject's queue at its place by the time it was
-// recorded, and wakes every waiting send as recording it did (signalRefusal): the send that took
-// it was answered, so it is owed to another send of the subject, which may be waiting on it.
+// recorded, and wakes every waiting send as recording it did (signalRefusal). The queue stays
+// within publishDenialDepth as recordPublishDenial keeps it, so past the depth its oldest violation
+// goes, which leaves every waiting send of the subject one to take: each takes any violation
+// recorded since it began, and the depth is above the sends of one subject in flight at once.
 func (c *Client) putBackDeniedPublish(taken takenDenial) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -224,7 +230,7 @@ func (c *Client) putBackDeniedPublish(taken takenDenial) {
 	index, _ := slices.BinarySearchFunc(queue, taken.at, func(recorded publishViolation, at time.Time) int {
 		return recorded.at.Compare(at)
 	})
-	c.deniedPublishes[taken.subject] = slices.Insert(queue, index, taken.publishViolation)
+	c.keepDeniedPublishes(taken.subject, slices.Insert(queue, index, taken.publishViolation))
 	c.signalRefusal()
 }
 
@@ -235,12 +241,8 @@ func (c *Client) putBackDeniedPublish(taken takenDenial) {
 // refusal answers it, not the refusal of a narrower create of the same consumer. A send whose
 // subject holds a part nats.go picks as it sends reads deniedPublishMatching instead.
 func (c *Client) deniedPublishOf(subjects []string, sentAt time.Time) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, subject := range subjects {
-		if denial := c.deniedPublishLocked(subject, sentAt); denial != nil {
-			return denial
-		}
+	if taken, ok := c.takeDeniedPublishOf(subjects, sentAt); ok {
+		return taken.err()
 	}
 	return nil
 }
@@ -567,12 +569,12 @@ func refusedByContext[T any](owner *Client, ctx context.Context, subjects func()
 }
 
 // refusalWatch cancels a send's context once owner records the server's refusal of one of the
-// send's subjects at or after sentAt, and holds that refusal, which it takes out of the record
-// (takeDeniedPublishOf) for the send to answer or give back (refusedByContext). It is registered
-// on owner's refusalContext, so each refusal owner records wakes it in a goroutine of its own
-// (context.AfterFunc). A woken watch registers again on the context that refusal put in place
-// before it reads the record, so a refusal recorded between the two is in the record it reads and
-// one recorded after wakes it again. A refusal of another subject leaves the send to wait on.
+// send's subjects at or after sentAt, and keeps the refusal it takes out of the record
+// (takeDeniedPublishOf) for stop to answer. It is registered on owner's refusalContext, so each
+// refusal owner records wakes it in a goroutine of its own (context.AfterFunc). A woken watch
+// registers again on the context that refusal put in place before it reads the record, so a
+// refusal recorded between the two is in the record it reads and one recorded after wakes it
+// again. A refusal of another subject leaves the send to wait on.
 type refusalWatch struct {
 	owner    *Client
 	subjects func() []string

@@ -519,14 +519,7 @@ func TestALeaderReadAnswersTheRefusalItsWatchTookOrPutsItBack(t *testing.T) {
 	t.Parallel()
 	const subject = "$JS.API.STREAM.MSG.GET.KV_refused"
 	subjects := func() []string { return []string{subject} }
-	refusedWhenSent := func(client *Client, conn *nats.Conn) func() {
-		started := make(chan struct{})
-		go func() {
-			<-started
-			client.onAsyncError(conn, fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject))
-		}()
-		return func() { close(started) }
-	}
+	refusal := fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject)
 	awaitCancel := func(t *testing.T, sendCtx context.Context) {
 		if _, ok := testwait.Within(sendCtx.Done(), 30*time.Second); !ok {
 			t.Error("the watch never cancelled the send after the refusal was recorded")
@@ -538,9 +531,8 @@ func TestALeaderReadAnswersTheRefusalItsWatchTookOrPutsItBack(t *testing.T) {
 		client := &Client{Conn: conn}
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		sent := refusedWhenSent(client, conn)
 		_, err := refusedByContext(client, ctx, subjects, func(sendCtx context.Context) (struct{}, error) {
-			sent()
+			go client.onAsyncError(conn, refusal)
 			awaitCancel(t, sendCtx)
 			cancel()
 			return struct{}{}, sendCtx.Err()
@@ -553,9 +545,8 @@ func TestALeaderReadAnswersTheRefusalItsWatchTookOrPutsItBack(t *testing.T) {
 		t.Parallel()
 		conn := &nats.Conn{}
 		client := &Client{Conn: conn}
-		sent := refusedWhenSent(client, conn)
 		_, err := refusedByContext(client, context.Background(), subjects, func(sendCtx context.Context) (struct{}, error) {
-			sent()
+			go client.onAsyncError(conn, refusal)
 			awaitCancel(t, sendCtx)
 			return struct{}{}, nil
 		})
@@ -566,4 +557,28 @@ func TestALeaderReadAnswersTheRefusalItsWatchTookOrPutsItBack(t *testing.T) {
 			t.Fatalf("the record holds %v for %s after the answered read, want the refusal it was given back", denial, subject)
 		}
 	})
+}
+
+// A refusal put back in the record keeps its subject's queue within publishDenialDepth, as a
+// recorded one does: past the depth the subject's oldest violation goes.
+func TestARefusalPutBackKeepsItsSubjectsQueueWithinItsDepth(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.STREAM.MSG.GET.KV_full"
+	conn := &nats.Conn{}
+	client := &Client{Conn: conn}
+	refuse := func() {
+		client.onAsyncError(conn, fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject))
+	}
+	refuse()
+	taken, ok := client.takeDeniedPublishOf([]string{subject}, time.Time{})
+	if !ok {
+		t.Fatalf("the record holds no refusal of %s to take", subject)
+	}
+	for range publishDenialDepth {
+		refuse()
+	}
+	client.putBackDeniedPublish(taken)
+	if got := len(client.deniedPublishes[subject]); got != publishDenialDepth {
+		t.Fatalf("the queue of %s holds %d violations after the put-back, want publishDenialDepth (%d)", subject, got, publishDenialDepth)
+	}
 }
