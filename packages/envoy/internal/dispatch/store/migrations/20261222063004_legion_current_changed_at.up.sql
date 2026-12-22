@@ -19,12 +19,6 @@
 -- with no changed_at, a whole read's and every row the build before this one writes, changed at
 -- its observed_at.
 --
--- The fill reads each field's history once, in the order legion_observations_point keeps it, and
--- takes the newest row whose value is distinct from the row before it, at its moment
--- (`coalesce(changed_at, observed_at)`, the column being new, observed_at); a field whose rows
--- never moved stays null. legion_current holds the newest row of each field, so the newest change
--- is the one its value began at.
---
 -- legion_observations_current(), the function the statement-level trigger on legion_observations
 -- runs (20261117022936_legion_current), is replaced so each upsert keeps changed_at: of the rows a
 -- statement wrote of one field, in the order they were observed, each row's predecessor is the
@@ -35,23 +29,25 @@
 -- moment the value began at. The rest of the upsert is as it was: a row older than the one held
 -- leaves it.
 --
+-- This migration is the schema alone; the rows legion_current already holds are filled by the next
+-- one (20261222101405_legion_current_changed_at_fill), in a transaction of its own, so no fill runs
+-- while this one's ACCESS EXCLUSIVE locks are held. A row the trigger writes from this commit on
+-- carries its changed_at, and the fill leaves every row whose changed_at is set.
+--
 -- Two tables in one migration, as 20261117022936 made them, since the trigger's function writes
 -- the one from the other. Locks, in the intake's order, which inserts into legion_observations and
--- then, in its trigger, upserts legion_current: SHARE ROW EXCLUSIVE on legion_observations first,
--- which waits for the writes in flight and holds off every other until the commit, so no row lands
--- between the fill and the new function, and no write upserts legion_current through the old one
--- after the fill; then its ALTER's ACCESS EXCLUSIVE, which no writer waits behind, every one being
--- held off already; then legion_current's ALTER's ACCESS EXCLUSIVE, which holds off the board's
--- reads of it for the fill, one read of the history and one update of each row legion_current
--- holds. Neither ALTER rewrites its table: each adds a nullable column with no default.
+-- then, in its trigger, upserts legion_current, so neither waits for the other in a cycle: the
+-- ALTER of legion_observations takes its ACCESS EXCLUSIVE, waiting for the writes in flight and
+-- holding off every other until the commit; then the ALTER of legion_current takes its ACCESS
+-- EXCLUSIVE, which holds off the board's reads of it until the commit. Neither ALTER rewrites its
+-- table or reads a row: each adds a nullable column with no default, a catalog change, so each
+-- lock is held for as long as the two catalog writes and the function's replacement take.
 --
 -- Additive: two nullable columns, which no build before this one reads or writes, and a function
 -- whose every write the build before reads as it read the old one's; that build's writes go
 -- through the new function too, so changed_at stays kept during the roll, its event rows changed
 -- at their observed_at. Rolling back is an image rollback: the columns and the function stay, and
 -- the build before neither reads the one nor depends on the other's old body.
-lock table legion_observations in share row exclusive mode;
-
 alter table legion_observations add column changed_at timestamptz;
 
 alter table legion_current add column changed_at timestamptz;
@@ -89,18 +85,3 @@ begin
   return null;
 end;
 $$;
-
-update legion_current kept
-   set changed_at = moved.moment
-  from (
-    select distinct on (history.project, history.issue_key, history.field)
-      history.project, history.issue_key, history.field, coalesce(history.changed_at, history.observed_at) as moment
-    from (
-      select project, issue_key, field, value, observed_at, changed_at,
-        lag(value) over (partition by project, issue_key, field order by observed_at) as before
-      from legion_observations
-    ) history
-    where history.before is not null and history.before is distinct from history.value
-    order by history.project, history.issue_key, history.field, history.observed_at desc
-  ) moved
- where kept.project = moved.project and kept.issue_key = moved.issue_key and kept.field = moved.field;

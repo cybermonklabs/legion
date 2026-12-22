@@ -1,4 +1,4 @@
--- 20261222074253_legion_engines_drop.up.sql — drop the tables of Dispatch's old Legion facts engine
+-- 20261222103011_legion_engines_drop.up.sql — drop the tables of Dispatch's old Legion facts engine
 -- and the trigger that copied the observation history into legion_current.
 --
 -- Dispatch's board, Delivery and Pipeline numbers come from the event store's views, and the

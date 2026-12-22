@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -193,4 +194,90 @@ func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testi
 	rig.clock.Advance(viewQuiet)
 	conn.refusal(t, "vault", "PROJECT_NOT_FOUND")
 	conn.empty(t, "the refusal of a subscriber who lost VAULT")
+}
+
+// TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAccessIsRead: alice's
+// live view of VAULT's board recomputes after a record of VAULT's daemon; the recompute is held at
+// its begin, after it took the subs whose callers' projects it reads. Bob, a restricted member
+// named on VAULT, subscribes to the same view while it is held, and is then taken off VAULT's
+// access list. Released, the recompute answers alice its delta and Bob nothing, since it read
+// nothing of his projects, and marks the view again; the next recompute reads them and refuses him
+// PROJECT_NOT_FOUND, so he is sent no frame of VAULT's board. Control: answer every sub of the view
+// from the recompute (sendLocked in place of sendCheckedLocked) and Bob is sent the board's snapshot
+// before his refusal.
+func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAccessIsRead(t *testing.T) {
+	t.Parallel()
+	spec, refusal := parseDeliveryLiveView(legionView("VAULT"))
+	if refusal == nil {
+		refusal = spec.seenBy([]string{"VAULT"})
+	}
+	if refusal != nil {
+		t.Fatalf("read the legion view of VAULT: %+v", refusal)
+	}
+	reached, release := make(chan struct{}), make(chan struct{})
+	var armed atomic.Bool
+	rig := newStillHubRig(t, func(hub *deliveryHub) {
+		observe := hub.observe
+		hub.observe = func(note deliveryHubNote) {
+			observe(note)
+			if note.what == "recompute begin" && note.view == spec.key && armed.CompareAndSwap(true, false) {
+				close(reached)
+				<-release
+			}
+		}
+	})
+	seedLegionProjects(t, rig.handler, "VAULT")
+	nameLegionDaemon(t, rig.handler, "VAULT", "http://legion-vault.internal:13370")
+	seedLegionBoard(t, rig.database, "VAULT", rig.clock.Now())
+	const bob = "bob@example.com"
+	seedMember(t, rig.database, rig.deps, bob, "restricted", "VAULT")
+	by := model.Actor{Kind: "user", ID: "alice"}
+	accessWrite(t, rig.database, "make VAULT private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, "VAULT", by.ID, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "VAULT", model.ProjectPrivate, by)
+		return err
+	})
+	caller := model.BrowserActor(bob)
+	viewer, err := rig.hub.server.viewerOf(t.Context(), caller)
+	if err != nil {
+		t.Fatalf("read the projects bob sees: %v", err)
+	}
+	if !slices.Equal(viewer.Sees, []string{"VAULT"}) {
+		t.Fatalf("bob sees %v, want VAULT alone, so his view is alice's", viewer.Sees)
+	}
+
+	held := newFakeLiveConn()
+	rig.hub.Subscribe(held, subscribeFrame("a", legionView("VAULT")))
+	held.snapshot(t, "a")
+	rig.waitFor(t, 0, "the listener's first connection", noteIs("connected"))
+	rig.settlePastQuiet(t)
+
+	armed.Store(true)
+	now := rig.clock.Now()
+	seedLegionObservation(t, rig.database, "VAULT", "VAULT-4", legion.FieldPhase, `"reviewing"`, now)
+	seedLegionRead(t, rig.database, "VAULT", now, "")
+	notifyChannel(t, rig.database, legion.StateChannel, "VAULT")
+	rig.clock.AwaitArmedAt(t, "the hub's timer for the board's recompute, due a quiet after the notification's mark", now.Add(viewQuiet))
+	rig.clock.Advance(viewQuiet)
+	select {
+	case <-reached:
+	case <-time.After(time.Minute):
+		t.Fatal("the board's recompute never began")
+	}
+
+	joined := newFakeLiveConn()
+	if !rig.hub.Subscribe(joined, deliverySubscription{Sub: "b", View: legionView("VAULT"), Visible: viewer.Sees, Caller: caller}) {
+		t.Fatal("bob's live view of VAULT's board was refused while bob sees VAULT")
+	}
+	accessWrite(t, rig.database, "take bob off VAULT's access list", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, "VAULT", access.PrincipalPerson, bob, by)
+		return err
+	})
+	close(release)
+
+	held.delta(t, "a")
+	joined.refusal(t, "b", "PROJECT_NOT_FOUND")
+	joined.empty(t, "the refusal of a subscriber who lost VAULT while the board recomputed")
 }
