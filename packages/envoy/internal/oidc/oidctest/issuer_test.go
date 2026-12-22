@@ -1,6 +1,7 @@
 package oidctest
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"

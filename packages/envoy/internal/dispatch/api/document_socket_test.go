@@ -431,10 +431,11 @@ func TestADocumentSocketNeverReadsABearerThatIsNotDPoP(t *testing.T) {
 	}
 
 	api := rig.statements.count()
-	for _, authorization := range []string{"Bearer " + writer, "Bearer " + serviceAccount} {
-		if whoami := rig.serve(brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, authorization, "")); whoami.Code != http.StatusOK {
-			t.Fatalf("GET /api/v1/whoami on the same server: status=%d body=%s", whoami.Code, whoami.Body.String())
-		}
+	if whoami := rig.serve(brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "Bearer "+writer, "")); whoami.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/whoami on the same server: status=%d body=%s", whoami.Code, whoami.Body.String())
+	}
+	if person := rig.serve(brokerRequest(t, http.MethodGet, "/api/v1/access/person?person="+documentSocketPerson, nil, "Bearer "+serviceAccount, "")); person.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/access/person by the listed service account on the same server: status=%d body=%s", person.Code, person.Body.String())
 	}
 	if looked := holdsStatement(rig.statements.since(api), agentTokenLookup); !looked || rig.serviceVerifies.calls.Load() == 0 {
 		t.Fatalf("the API on the same server read the two bearers with a personal-token lookup %t and %d verifications, want a lookup and at least one verification: the records do not see this server's reads",

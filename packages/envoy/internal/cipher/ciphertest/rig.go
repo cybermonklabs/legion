@@ -484,6 +484,16 @@ func WithExchangeListings(accounts, workflows string) Option {
 	}
 }
 
+// WithExchangeReadAccounts sets the projected accounts that exchange for a read-only token.
+func WithExchangeReadAccounts(entries string) Option {
+	return func(c *rigConfig) {
+		if c.exchangeListings == nil {
+			c.exchangeListings = make(map[string]string)
+		}
+		c.exchangeListings["BROKER_EXCHANGE_READ_ACCOUNTS"] = entries
+	}
+}
+
 // WithSecretStore has the broker read store in place of its memory store, and its GET /v1/settings
 // answer store: name with fields, that store's own settings fields: a test of the CLI against a
 // store the CLI writes in its own way (the AWS store over its Secrets Manager fake) hands the CLI

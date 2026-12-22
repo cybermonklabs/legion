@@ -55,6 +55,9 @@ const (
 	// the route indexes, the OpenAPI document, the block schema, the dashboard's builds and the
 	// test hooks.
 	sightDeployment
+	// sightRosterGrant leaves the exclusion roster's sole read to its configured broker grant.
+	// A human viewer check cannot decide that service's access.
+	sightRosterGrant
 )
 
 // String is the class as a route's declaration names it, for a refusal of the table and a test's
@@ -73,6 +76,8 @@ func (class sightClass) String() string {
 		return "sightOwn"
 	case sightDeployment:
 		return "sightDeployment"
+	case sightRosterGrant:
+		return "sightRosterGrant"
 	}
 	return "sightUnset"
 }
@@ -524,7 +529,7 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	switch route.Sight {
-	case sightOwn, sightDeployment:
+	case sightOwn, sightDeployment, sightRosterGrant:
 		return next
 	case sightFiltered:
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -736,6 +741,8 @@ func sightClassRefusals(routes []apiRoute) []string {
 				", which does not hold the row its path names to its caller (sightPath)")
 		case addressed && (route.Sight == sightOwn || route.Sight == sightDeployment):
 			refused = append(refused, name+": its path names a project's row, which no "+route.Sight.String()+" route reads")
+		case route.Sight == sightRosterGrant && (name != exclusionRosterRoute || !addressed):
+			refused = append(refused, name+": only the project exclusion roster checks its own broker grant")
 		case addressed && (route.Sight == sightOpenOnly || route.Sight == sightFiltered):
 			refused = append(refused, name+": its path names a row, which "+route.Sight.String()+
 				" serves without reading whether its caller sees that row (sightPath)")

@@ -1,11 +1,15 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
@@ -85,6 +89,89 @@ func TestOnlyAListedServiceAccountIsACaller(t *testing.T) {
 						})
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestCompiledDispatchAdmitsOnlyTheBrokerRosterReader(t *testing.T) {
+	t.Parallel()
+	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+		t.Fatalf("%s is unset: the compiled server needs Postgres", storetest.DatabaseURLEnv)
+	}
+	const (
+		account = "system:serviceaccount:receipt:reader"
+		service = "receipt-worker"
+		member  = "roster-member@example.org"
+		path    = "/api/v2/projects/ACME/exclusion-roster"
+	)
+	broker := ciphertest.NewRig(t, ciphertest.WithExchangeReadAccounts(account+"="+service+"="+service))
+	proof := ciphertest.NewSigningKey(t)
+	pod := broker.MintSubjectToken(t, account, "roster-reader-pod")
+	trade := ciphertest.TokenForm(t, broker.URL, proof, ciphertest.PodExchangeForm(pod, ""))
+	if trade.Status != http.StatusOK || trade.AccessToken == "" {
+		t.Fatalf("the roster pod's exchange answered %d, want a broker token", trade.Status)
+	}
+	issuer := oidctest.New(t)
+	key := issuer.PublishKey(t, "dispatch-service")
+	database := storetest.Open(t)
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
+		"DISPATCH_AGENT_SECRETS_URL":                broker.URL,
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "broker-account", broker.UIToken+"\n"),
+		"DISPATCH_EXCLUSION_ROSTER_READERS":         "ACME=" + service,
+		"DISPATCH_OIDC_ISSUER":                      issuer.URL(),
+		"DISPATCH_OIDC_AUDIENCE":                    "dispatch",
+		"DISPATCH_ACCESS_ACCOUNTS":                  account,
+		"DISPATCH_SERVER_URL":                       rigOrigin,
+	}})
+	process.waitHealthy(t)
+	process.waitForHealth(t, 30*time.Second, "service-token issuer discovered", func(health healthBody) bool {
+		return health.ServiceTokens != nil && *health.ServiceTokens
+	})
+	process.createProject(t, "ACME", "Acme")
+	if _, err := database.Pool.Exec(t.Context(), `
+		with owner as (insert into people (email, member_kind) values ($1, 'full') returning email)
+		update projects set visibility = 'private', owner = (select email from owner) where key = 'ACME'`, member); err != nil {
+		t.Fatalf("prepare private roster: %v", err)
+	}
+	capture := &proofCapture{}
+	client := &http.Client{Transport: cipherclient.NewDPoPTransport(proof, capture)}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, rigOrigin+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "DPoP "+trade.AccessToken)
+	signed, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = signed.Body.Close()
+	response := process.send(t, http.MethodGet, path, "", capture.last.Header)
+	var roster struct {
+		Project string
+		Emails  []string
+	}
+	if err = json.Unmarshal(response.body, &roster); err != nil || response.status != http.StatusOK || roster.Project != "ACME" || !slices.Equal(roster.Emails, []string{member}) {
+		t.Fatalf("broker token's private roster = %s, decoded %+v (%v); want 200 with ACME's member", response, roster, err)
+	}
+	if response.header.Get("Cache-Control") != "no-store" {
+		t.Fatal("the private roster did not set Cache-Control: no-store")
+	}
+	for _, caller := range []struct {
+		name, code string
+		header     http.Header
+		status     int
+	}{
+		{"project owner", "SERVICE_CALLER_REQUIRED", asUser(member), http.StatusForbidden},
+		{"Kubernetes bearer listed for access answers", "UNAUTHORIZED",
+			http.Header{"Authorization": {"Bearer " + issuer.Mint(t, key, issuer.Claims(account, "dispatch"))}}, http.StatusUnauthorized},
+		{"unlisted Kubernetes bearer", "UNAUTHORIZED",
+			http.Header{"Authorization": {"Bearer " + issuer.Mint(t, key, issuer.Claims("system:serviceaccount:receipt:other", "dispatch"))}}, http.StatusUnauthorized},
+	} {
+		t.Run(caller.name, func(t *testing.T) {
+			answer := process.send(t, http.MethodGet, path, "", caller.header)
+			if answer.status != caller.status || answer.code() != caller.code {
+				t.Errorf("roster answered %s, want %d %s", answer, caller.status, caller.code)
 			}
 		})
 	}
