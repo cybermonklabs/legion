@@ -97,13 +97,13 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	// The row is the pull request of its repository and number (the key, and the unique index on
 	// the lowered repository and the number, migration 20261204192929), so a write replaces the row
 	// of that pull request in any spelling of its repository, and writes the spelling it carries,
-	// which what the pull request remembers of its settled heads follows (on update cascade). The
-	// row keeps the issue it was written for: a pull request belongs to one issue, and no write
-	// moves it to another. No task and no link is written: a row's task is the task whose branch it
-	// is on and its link the link its issue holds, each read at each read. A write that does not say
-	// merged, onto a row that merged, writes nothing: GitHub merges a pull request once, so every
-	// column of such a write was read before the merge. A write that says merged, onto a row that
-	// merged, keeps where it merged (merged_into_issue_base).
+	// which what the pull request remembers of its settled heads follows (on update cascade).
+	// The row keeps its issue on an ordinary write; only BindTaskPullRequest can transfer it.
+	// No task and no link is written: a row's task is the task whose branch it is on and its link
+	// the link its issue holds, each read at each read. A write that does not say merged, onto a row
+	// that merged, writes nothing: GitHub merges a pull request once, so the write predates the
+	// merge. A write that says merged, onto a row that merged, keeps where it merged
+	// (merged_into_issue_base).
 	var issue string
 	err = tx.QueryRow(ctx, `insert into pull_requests (issue, repo, number, branch, base, base_moved, head_sha, head_updated_at,
 		failing, cancelled, check_runs, generation, snapshot, statuses, pushes, head_moves,

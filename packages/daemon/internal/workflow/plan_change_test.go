@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
@@ -178,6 +180,174 @@ func TestPlanGivenRefusesPullRequestBoundToAnotherIssue(t *testing.T) {
 					pull, result.Refusal, result.Unspent, chosen != nil)
 			}
 		})
+	}
+}
+
+func TestPlanGivenRefusesAPullRequestAlreadyInAnImportedDefaultPlan(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := engineRunningByDefault(t, "implementer", "reviewer")
+	root := stepRoot(t, pool, phase.Admitted)
+	pull := plan.MustParsePullRequest("sjawhar/legion#84")
+	root.OpenedFor = pull
+	seedIssue(t, pool, root)
+	firstStepRaw(t, pool, engine, root.Key)
+	held := planStandingOf(t, pool, engine, root.Key, root.Generation)
+	if got := held.task(t); held.plan.Version.Source != record.PlanSourceDefault || got.Task != "default" || got.PullRequest != pull {
+		t.Fatalf("the imported issue's plan = %+v, want its default task for %s", held.plan, pull)
+	}
+
+	const incoming = "LEGION-209"
+	recordedAt(t, pool, incoming, root.Key)
+	task := givenTask(t, "Review the existing pull request.", "reviewer")
+	task.ID, task.PullRequest = "incoming", pull
+	id := planID(incoming, 1, 1)
+	before := planStandingOf(t, pool, engine, incoming, 1)
+
+	result := applyFactsRaw(t, pool, engine)(id, ownersPlan(t, incoming, 1, 1, task))
+
+	assertPullRequestHolderRefusal(t, result, task.ID, pull, root.Key+"/default")
+	if !result.Unspent || processed(t, pool, id) {
+		t.Fatalf("the refused registration = %+v, want it unspent and unmarked", result)
+	}
+	if after := planStandingOf(t, pool, engine, incoming, 1); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the refused registration changed %s: got %+v, want %+v", incoming, after, before)
+	}
+	if got := planStandingOf(t, pool, engine, root.Key, root.Generation).plan; !reflect.DeepEqual(got, held.plan) {
+		t.Fatalf("the refused registration changed the imported plan: got %+v, want %+v", got, held.plan)
+	}
+}
+
+func TestPlanGivenRefusesTheNativePullRequestOfAnotherTask(t *testing.T) {
+	t.Parallel()
+	for _, sameIssue := range []bool{true, false} {
+		name := "another_issue"
+		if sameIssue {
+			name = "same_issue"
+		}
+		t.Run(name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Admitted)
+			apply := applyFactsRaw(t, pool, engine)
+			a := givenTask(t, "Implement the widget.", "implementer", "reviewer")
+			mustTake(t, "the native task's plan", apply("native-plan", ownersPlan(t, root.Key, root.Generation, 1, a)))
+			native := planStandingOf(t, pool, engine, root.Key, root.Generation).task(t)
+			pull := plan.MustParsePullRequest(root.GitHubRepo + "#41")
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				branch, err := engine.store.AssignTaskBranch(ctx, tx, native.ID)
+				if err != nil {
+					return err
+				}
+				return engine.store.PutPullRequest(ctx, tx, record.PullRequest{Issue: root.Key, Repo: root.GitHubRepo,
+					Number: 41, Branch: branch, Base: "main", HeadSHA: "native-head", State: record.PullRequestOpen, Failing: []string{}})
+			})
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				pr, err := engine.store.PullRequestByNumber(ctx, tx, root.GitHubRepo, 41)
+				if err == nil && (pr == nil || pr.Task != a.ID) {
+					t.Fatalf("native row = %+v; want it owned by task a before the proposed plan", pr)
+				}
+				return err
+			})
+			b := givenTask(t, "Review existing work.", "reviewer")
+			b.ID, b.PullRequest = "b", pull
+			key, version, tasks := root.Key, 2, []plan.Task{a, b}
+			if !sameIssue {
+				key, version, tasks = "LEGION-209", 1, []plan.Task{b}
+				recordedAt(t, pool, key, root.Key)
+			}
+			before := planStandingOf(t, pool, engine, key, root.Generation)
+			result := apply("competing-plan", ownersPlan(t, key, root.Generation, version, tasks...))
+			assertPullRequestHolderRefusal(t, result, b.ID, pull, root.Key+"/"+a.ID)
+			if after := planStandingOf(t, pool, engine, key, root.Generation); !reflect.DeepEqual(after, before) {
+				t.Fatalf("refused registration changed %s: before %+v, after %+v", key, before, after)
+			}
+		})
+	}
+}
+
+func TestWritingAPlanVersionUnregistersARemovedPullRequestOnCommit(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	pull := plan.MustParsePullRequest(root.GitHubRepo + "#41")
+	removed := givenTask(t, "Review the old pull request.", "reviewer")
+	removed.PullRequest = pull
+	kept := givenTask(t, "Implement the next task.", "implementer", "reviewer")
+	kept.ID, kept.Needs = "b", []string{removed.ID}
+	apply := applyFactsRaw(t, pool, engine)
+	mustTake(t, "the old plan", apply("old-plan", ownersPlan(t, root.Key, root.Generation, 1, removed, kept)))
+	firstStepRaw(t, pool, engine, root.Key)
+	index := make(map[string]string)
+	engine.cfg.BoundPullRequest = func(ctx context.Context, repo string, number int, branch string) {
+		pg.OnCommit(ctx, func() {
+			key := fmt.Sprintf("%s#%d", repo, number)
+			if branch == "" {
+				delete(index, key)
+			} else {
+				index[key] = branch
+			}
+		})
+	}
+	read := pullRequestObservation(root.GitHubRepo, 41, record.PullRequestClosed, "deps/widgets")
+	apply("binding-answer", intake.TaskPullRequestReadDone{
+		Issue: root.Key, PullRequestObservation: read, Generation: root.Generation, Task: removed.ID, PlanVersion: 1,
+	})
+	if got := index[pull.String()]; got != "deps/widgets" {
+		t.Fatalf("the binding registered %q, want deps/widgets", got)
+	}
+	kept.Needs = nil
+	fact := ownersPlan(t, root.Key, root.Generation, 2, kept)
+	standing := planStandingOf(t, pool, engine, root.Key, root.Generation)
+	// Exercise just the writer: which tasks a version may remove is a separate rule.
+	given := givenVersion{issue: standing.issue, recorded: true, stored: standing.plan,
+		source: record.PlanSourceOwner, changed: []string{removed.ID, kept.ID}}
+	given.version, given.tasks, given.steps = givenRows(fact, given, engine.cfg.DefaultSteps, engine.cfg.Deployment, stepClock)
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := engine.writeVersion(ctx, tx, fact, given)
+		if got := index[pull.String()]; got != "deps/widgets" {
+			t.Errorf("before commit the index has %q, want deps/widgets", got)
+		}
+		return err
+	})
+	if got := index[pull.String()]; got != "" {
+		t.Fatalf("after commit the index still maps %s to %s", pull, got)
+	}
+	if now := planStandingOf(t, pool, engine, root.Key, root.Generation).task(t); now.Task != kept.ID {
+		t.Fatalf("the new plan holds %+v, want only task %s", now, kept.ID)
+	}
+}
+
+func TestStopTaskDoesNotStoreAConflictingImportedDefaultPlan(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := engineRunningByDefault(t, "implementer", "reviewer")
+	root := stepRoot(t, pool, phase.Admitted)
+	pull := plan.MustParsePullRequest("sjawhar/legion#84")
+	root.OpenedFor = pull
+	seedIssue(t, pool, root)
+	const holder = "LEGION-209"
+	recordedAt(t, pool, holder, root.Key)
+	task := givenTask(t, "Review the existing pull request.", "reviewer")
+	task.ID, task.PullRequest = "holder", pull
+	apply := applyFactsRaw(t, pool, engine)
+	mustTake(t, "the child's plan", apply(planID(holder, 1, 1), ownersPlan(t, holder, 1, 1, task)))
+
+	result := apply("stop-default", ownersStop(t, root, "default"))
+
+	assertPullRequestHolderRefusal(t, result, "default", pull, holder+"/holder")
+	assertFirstPlanDidNotStart(t, pool, engine, root)
+}
+
+func assertPullRequestHolderRefusal(t *testing.T, result intake.Result, task string, pull plan.PullRequest, holder string) {
+	t.Helper()
+	refusal := result.Refusal
+	if refusal == nil || refusal.Status != http.StatusConflict || refusal.Code != "PLAN_REFUSED" ||
+		!slices.ContainsFunc(refusal.Reasons, func(reason plan.Refusal) bool {
+			return reason.Task == task && strings.Contains(reason.Reason, pull.String()) && strings.Contains(reason.Reason, holder)
+		}) {
+		t.Fatalf("refusal = %+v, want 409 PLAN_REFUSED for %s naming %s and its holder %s", refusal, task, pull, holder)
 	}
 }
 

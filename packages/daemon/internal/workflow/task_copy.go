@@ -39,7 +39,25 @@ func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 	return true, nil
 }
 
+const taskPullRequestReadRefused = "task-pull-request-read-refused"
+
+func taskPullRequestReadKey(task record.PlanTask) string {
+	return fmt.Sprintf("%s:%d:%s:%d", task.Issue, task.Generation, task.Task, task.PlanVersion)
+}
+
+func (e *Engine) refuseTaskPullRequestRead(ctx context.Context, tx pgx.Tx, task record.PlanTask, why string) error {
+	fresh, err := e.store.MarkProcessed(ctx, tx, taskPullRequestReadRefused, taskPullRequestReadKey(task))
+	if err != nil || !fresh {
+		return err
+	}
+	return e.notice(ctx, tx, task.Issue, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: why})
+}
+
 func (e *Engine) queueTaskPullRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.PlanTask) error {
+	refused, err := e.store.Processed(ctx, tx, taskPullRequestReadRefused, taskPullRequestReadKey(task))
+	if err != nil || refused {
+		return err
+	}
 	read := record.TaskPullRequestRead{Repo: task.PullRequest.Repo.String(), Number: int(task.PullRequest.Number),
 		Generation: issue.Generation, Task: task.Task, PlanVersion: task.PlanVersion}
 	queued, err := record.TaskPullRequestReadQueued(ctx, tx, issue.Key, read)
@@ -67,36 +85,54 @@ func (e *Engine) taskPullRequestRead(ctx context.Context, tx pgx.Tx, fact intake
 		task.PullRequest.IsZero() || task.PullRequest.Number != int64(read.Number) || !e.sameRepository(task.PullRequest.Repo.String(), read.Repo) {
 		return nil
 	}
-	if read.NotFound {
-		return fmt.Errorf("GitHub did not find %s", task.PullRequest)
+	waiting := func(why string) error {
+		return e.refuseTaskPullRequestRead(ctx, tx, task, fmt.Sprintf("Task %s is waiting for %s: %s.", task.Task, task.PullRequest, why))
 	}
-	if !e.sameRepository(issue.GitHubRepo, read.BaseRepo) || read.HeadSHA == "" || read.Branch == "" {
-		return fmt.Errorf("GitHub did not name a base in %s and a head for %s", issue.GitHubRepo, task.PullRequest)
+	switch {
+	case read.NotFound:
+		return waiting("GitHub answered 404")
+	case !e.sameRepository(issue.GitHubRepo, read.BaseRepo):
+		return waiting(fmt.Sprintf("GitHub named base repository %q, not %s", read.BaseRepo, issue.GitHubRepo))
+	case read.HeadSHA == "" || read.Branch == "":
+		return waiting("GitHub did not name both a head commit and a branch")
+	case e.forkHead(read.HeadRepo, read.BaseRepo):
+		if read.HeadRepo == "" {
+			return waiting("GitHub did not name a head repository")
+		}
+		return waiting(fmt.Sprintf("its head is in fork %s, not %s", read.HeadRepo, issue.GitHubRepo))
+	}
+	refused, err := e.store.Processed(ctx, tx, taskPullRequestReadRefused, taskPullRequestReadKey(task))
+	if err != nil || refused {
+		return err
+	}
+	conflict, err := e.planPullRequestConflict(ctx, tx, issue.Key, []record.PlanTask{task})
+	if err != nil {
+		return err
+	}
+	if conflict != nil {
+		return e.refuseTaskPullRequestRead(ctx, tx, task, conflict.Reason)
 	}
 	pr, err := e.replacedPullRequest(ctx, tx, read.Repo, read.Number)
 	if err != nil {
 		return err
 	}
-	if pr != nil && pr.Issue != issue.Key {
-		return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
-			Reason: fmt.Sprintf("Task %s is waiting: %s is recorded for %s.", task.Task, task.PullRequest, pr.Issue)})
-	}
 	if pr == nil {
 		pr = &record.PullRequest{Issue: issue.Key, Repo: read.BaseRepo, Number: read.Number, Failing: []string{}}
 	}
-	if pr.State != record.PullRequestMerged && !pr.HeadUpdatedAt.After(read.UpdatedAt) {
+	observed := pr.State != record.PullRequestMerged && !pr.HeadUpdatedAt.After(read.UpdatedAt)
+	if observed {
 		pr.Branch, pr.Base, pr.HeadSHA, pr.HeadUpdatedAt, pr.State = read.Branch, read.Base, read.HeadSHA, read.UpdatedAt, read.State
 		pr.MergeSHA, pr.MergedAt = read.MergeSHA, read.MergedAt
-		if pr.State == record.PullRequestMerged {
-			base, err := e.OtherIssueBase(ctx, tx, issue.DefaultBranch, pr)
-			if err != nil {
-				return err
-			}
-			pr.MergedIntoIssueBase, pr.MergedAsOwn = base != nil, base == nil
-		}
 	}
-	if err := record.BindTaskPullRequest(ctx, tx, task, pr.Branch, pr.HeadSHA); err != nil {
+	if err := record.BindTaskPullRequest(ctx, tx, task, pr); err != nil {
 		return err
+	}
+	if observed && pr.State == record.PullRequestMerged {
+		base, err := e.OtherIssueBase(ctx, tx, issue.DefaultBranch, pr)
+		if err != nil {
+			return err
+		}
+		pr.MergedIntoIssueBase, pr.MergedAsOwn = base != nil, base == nil
 	}
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return err

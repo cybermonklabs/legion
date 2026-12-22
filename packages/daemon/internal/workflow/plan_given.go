@@ -281,21 +281,13 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if given.taken {
 		return given, nil, nil
 	}
-	project := e.cfg.Project
-	if project == "" {
-		project = claim.ProjectOfKey(fact.Issue)
-	}
-	index, holder, err := record.OtherPlanPullRequestHolder(ctx, tx, project, fact.Issue, fact.Plan.Tasks, e.cfg.RepositoryRenames)
-	if err != nil {
-		return givenVersion{}, nil, err
-	}
-	if holder != "" {
-		task := fact.Plan.Tasks[index]
-		reason := fmt.Sprintf("task %s names the pull request %s, which already belongs to task %s.",
-			task.ID, plan.Quoted(task.PullRequest.String()), plan.Quoted(holder))
-		return givenVersion{}, intake.PlanRefused([]plan.Refusal{{Task: task.ID, Reason: reason}}), nil
-	}
 	given.version, given.tasks, given.steps = givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
+	if conflict, err := e.planPullRequestConflict(ctx, tx, fact.Issue, given.tasks); err != nil || conflict != nil {
+		if err != nil {
+			return givenVersion{}, nil, err
+		}
+		return givenVersion{}, intake.PlanRefused([]plan.Refusal{*conflict}), nil
+	}
 	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
 	if err != nil {
 		return givenVersion{}, nil, err
@@ -677,6 +669,9 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		for _, task := range given.stored.Tasks {
 			if !slices.ContainsFunc(fact.Plan.Tasks, func(next plan.Task) bool { return next.ID == task.Task }) {
 				removed = append(removed, task.Task)
+				if given.recorded && task.Branch != "" && !task.PullRequest.IsZero() {
+					e.bindPullRequest(ctx, task.PullRequest.Repo.String(), int(task.PullRequest.Number), "")
+				}
 			}
 			if task.State == record.TaskStopped && slices.Contains(given.changed, task.Task) {
 				written.stopped = append(written.stopped, task.Task)

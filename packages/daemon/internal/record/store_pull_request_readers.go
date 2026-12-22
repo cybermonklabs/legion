@@ -1061,41 +1061,11 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 		pr.MergedAt = *mergedAt
 	}
 	pr.DraftAt, pr.DraftChangedAt = utcOrZero(draftAt), utcOrZero(draftChangedAt)
-	var of struct {
-		GitHubRepo    string `json:"githubRepo"`
-		Repo          string `json:"repo"`
-		DefaultBranch string `json:"defaultBranch"`
-		Tasks         *[]struct {
-			Task       string    `json:"task"`
-			Branch     string    `json:"branch"`
-			Needs      []string  `json:"needs"`
-			State      TaskState `json:"state"`
-			WorkRepo   string    `json:"work_repo"`
-			WorkNumber int64     `json:"work_number"`
-			Place      struct {
-				Kind     string `json:"kind"`
-				Position int    `json:"position"`
-			} `json:"place"`
-		} `json:"tasks"`
+	issue, stored, err := pullRequestIssuePlan(pr.Issue, planJSON)
+	if err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(planJSON, &of); err != nil {
-		return nil, fmt.Errorf("decode the plan of %s: %w", pr.Issue, err)
-	}
-	var stored *StoredPlan
-	if of.Tasks != nil {
-		tasks := make([]PlanTask, len(*of.Tasks))
-		for i, task := range *of.Tasks {
-			tasks[i] = PlanTask{Task: task.Task, Branch: task.Branch, Needs: task.Needs, State: task.State,
-				Place: TaskPlace{Kind: task.Place.Kind, Position: task.Place.Position}}
-			pull, err := plan.PullRequestOf("task pull request", task.WorkRepo, task.WorkNumber)
-			if err != nil {
-				return nil, fmt.Errorf("decode the plan of %s: %w", pr.Issue, err)
-			}
-			tasks[i].PullRequest = pull
-		}
-		stored = &StoredPlan{Tasks: tasks}
-	}
-	scanned.classify(Issue{Key: pr.Issue, Repo: of.Repo, GitHubRepo: of.GitHubRepo, DefaultBranch: of.DefaultBranch}, stored)
+	scanned.classify(issue, stored)
 	if err := json.Unmarshal(failing, &pr.Failing); err != nil {
 		return nil, fmt.Errorf("decode failing checks: %w", err)
 	}
@@ -1145,4 +1115,43 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 		}
 	}
 	return &scanned, nil
+}
+
+// pullRequestIssuePlan decodes the issue and task rows needed to route a pull request.
+func pullRequestIssuePlan(key string, planJSON []byte) (Issue, *StoredPlan, error) {
+	var of struct {
+		GitHubRepo    string `json:"githubRepo"`
+		Repo          string `json:"repo"`
+		DefaultBranch string `json:"defaultBranch"`
+		Tasks         *[]struct {
+			Task       string    `json:"task"`
+			Branch     string    `json:"branch"`
+			Needs      []string  `json:"needs"`
+			State      TaskState `json:"state"`
+			WorkRepo   string    `json:"work_repo"`
+			WorkNumber int64     `json:"work_number"`
+			Place      struct {
+				Kind     string `json:"kind"`
+				Position int    `json:"position"`
+			} `json:"place"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(planJSON, &of); err != nil {
+		return Issue{}, nil, fmt.Errorf("decode the plan of %s: %w", key, err)
+	}
+	var stored *StoredPlan
+	if of.Tasks != nil {
+		tasks := make([]PlanTask, len(*of.Tasks))
+		for i, task := range *of.Tasks {
+			tasks[i] = PlanTask{Task: task.Task, Branch: task.Branch, Needs: task.Needs, State: task.State,
+				Place: TaskPlace{Kind: task.Place.Kind, Position: task.Place.Position}}
+			pull, err := plan.PullRequestOf("task pull request", task.WorkRepo, task.WorkNumber)
+			if err != nil {
+				return Issue{}, nil, fmt.Errorf("decode the plan of %s: %w", key, err)
+			}
+			tasks[i].PullRequest = pull
+		}
+		stored = &StoredPlan{Tasks: tasks}
+	}
+	return Issue{Key: key, Repo: of.Repo, GitHubRepo: of.GitHubRepo, DefaultBranch: of.DefaultBranch}, stored, nil
 }

@@ -419,8 +419,17 @@ func (e *Engine) tellFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Iss
 //
 // A child's architect is queued before its worker so the worker already has an owner.
 func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if err := e.planFirstStep(ctx, tx, issue); err != nil {
+	conflict, err := e.planFirstStep(ctx, tx, issue)
+	if err != nil {
 		return err
+	}
+	if conflict != nil {
+		key := fmt.Sprintf("%s:%d:%s", issue.Key, issue.Generation, conflict.Reason)
+		fresh, err := e.store.MarkProcessed(ctx, tx, "first-plan-pull-request-holder", key)
+		if err != nil || !fresh {
+			return err
+		}
+		return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: conflict.Reason})
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {

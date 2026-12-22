@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	workflowplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -74,6 +75,120 @@ func TestTaskPullRequestReadUsesTheReviewAppAndTheRequestedNumber(t *testing.T) 
 	}
 	if _, err := runtime.readTaskPullRequest(t.Context(), fixture.repo, 43); err == nil || !strings.Contains(err.Error(), "acme/widgets#43: GitHub answered #41") {
 		t.Fatalf("mismatched pull request read = %v; want rejection of GitHub's #41 for #43", err)
+	}
+}
+
+func TestTaskPullRequestBindingFinishesAfterAnObservedRefusal(t *testing.T) {
+	t.Parallel()
+	const key, repo, pull, branch = "CAPTURE-1", "acme/widgets", "acme/widgets#41", "deps/widgets"
+	for _, tc := range []struct {
+		name, base, headRepo, branch, head, reason string
+		status                                     int
+	}{
+		{name: "not_found", status: http.StatusNotFound, reason: "404"},
+		{name: "wrong_base_repository", base: "acme/other", headRepo: repo, branch: branch, head: "observed-head", reason: "acme/other"},
+		{name: "missing_head", base: repo, headRepo: repo, branch: branch, reason: "head"},
+		{name: "missing_branch", base: repo, headRepo: repo, head: "observed-head", reason: "branch"},
+		{name: "fork", base: repo, headRepo: "contributor/widgets", branch: branch, head: "observed-head", reason: "contributor/widgets"},
+		{name: "transport_error", status: http.StatusBadGateway},
+		{name: "same_repository", base: repo, headRepo: repo, branch: branch, head: "observed-head"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			github := &linkedGitHub{url: githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets/pulls/41" {
+					t.Errorf("unexpected GitHub request: %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				if tc.status != 0 {
+					http.Error(w, "GitHub could not serve the pull request", tc.status)
+					return
+				}
+				fixture := linkedPull{repo: repo, number: 41, branch: tc.branch, base: "main", head: tc.head, state: "open"}
+				answer := (&linkedGitHub{}).pullAnswer(fixture)
+				answer["base"].(map[string]any)["repo"] = map[string]any{"full_name": tc.base}
+				answer["head"].(map[string]any)["repo"] = map[string]any{"full_name": tc.headRepo}
+				_ = json.NewEncoder(w).Encode(answer)
+			}})}
+			steps, err := workflowplan.ParseSteps("reviewer")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rig := newLinkedRig(t, pool, github, func(cfg *workflow.Config) { cfg.DefaultSteps = steps })
+			ctx := t.Context()
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := seedIssueAt(ctx, tx, rig.w.records, record.Issue{Key: key, Tree: key, Project: "CAPTURE", Repo: repo,
+					GitHubRepo: repo, DefaultBranch: "main", Title: key, Status: "in_progress", Rank: "U",
+					Phase: phase.Admitted, Generation: 1, OpenedFor: workflowplan.MustParsePullRequest(pull)}, phase.Admitted)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			offer := func() {
+				t.Helper()
+				issue := linkedIssue(t, pool, key)
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					return rig.w.engine.StartFirstPhase(ctx, tx, issue, nil)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			offer()
+			row := record.OutboxRow{Issue: key, Kind: record.OutboxKindTaskPullRequestRead}
+			if err := pool.QueryRow(ctx, "select id from outbox where issue = $1 and kind = $2", key, string(row.Kind)).Scan(&row.ID); err != nil {
+				t.Fatalf("read the binding row: %v", err)
+			}
+			runner := rig.outbox()
+			runner.readTaskPullRequest = rig.w.readTaskPullRequest
+			if err := runner.runRow(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			notice := func() []record.Notice { return noticesOfKind(t, pool, key, "pull-request-missing") }
+			if tc.status == http.StatusBadGateway {
+				var attempts int
+				if err := pool.QueryRow(ctx, "select attempts from outbox where id = $1", row.ID).Scan(&attempts); err != nil || attempts != 1 || len(notice()) != 0 {
+					t.Fatalf("GitHub's 502: attempts = %d (%v), notices = %+v; want the row kept for retry and no notice", attempts, err, notice())
+				}
+				return
+			}
+			assertNoBindingRead := func() {
+				t.Helper()
+				var reads int
+				if err := pool.QueryRow(ctx, "select count(*) from outbox where issue = $1 and kind = $2", key, string(row.Kind)).Scan(&reads); err != nil || reads != 0 {
+					t.Errorf("outstanding binding reads = %d (%v), want none", reads, err)
+				}
+			}
+			assertNoBindingRead()
+			if tc.reason != "" {
+				offer()
+				assertNoBindingRead()
+			}
+			pr := linkedRow(t, pool, repo, 41)
+			var starts int
+			if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'
+				and payload->>'op' = 'start' and payload->>'role' = 'reviewer'`, key).Scan(&starts); err != nil {
+				t.Fatal(err)
+			}
+			if tc.reason == "" {
+				if pr == nil || pr.Task != "default" || pr.Branch != branch || starts != 1 || len(notice()) != 0 {
+					t.Fatalf("same-repository read: pull request = %+v, reviewer starts = %d, notices = %+v; want one bound task and start", pr, starts, notice())
+				}
+				return
+			}
+			var boundBranch string
+			if err := pool.QueryRow(ctx, "select branch from plan_tasks where issue = $1 and task = 'default'", key).Scan(&boundBranch); err != nil {
+				t.Fatal(err)
+			}
+			if pr != nil || boundBranch != "" || starts != 0 {
+				t.Errorf("unreadable work: pull request = %+v, branch = %q, reviewer starts = %d; want none", pr, boundBranch, starts)
+			}
+			got := notice()
+			if len(got) != 1 || got[0].Role != claim.RoleArchitect || !strings.Contains(got[0].Reason, pull) ||
+				!strings.Contains(got[0].Reason, "default") || !strings.Contains(got[0].Reason, tc.reason) {
+				t.Errorf("notices = %+v, want one architect notice naming task default, %s and %s", got, pull, tc.reason)
+			}
+		})
 	}
 }
 

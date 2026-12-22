@@ -1310,7 +1310,7 @@ func (e *Engine) queueOtherTaskCloses(ctx context.Context, tx pgx.Tx, merged rec
 	}
 	var open []int
 	for _, pr := range prs {
-		if pr.State == record.PullRequestOpen && pr.Task != "" && !stored.NamesPullRequest(pr.Repo, pr.Number) &&
+		if pr.State == record.PullRequestOpen && pr.Task != "" && !stored.NamesPullRequest(issue, pr.Repo, pr.Number) &&
 			(pr.Number != merged.Number || !e.sameRepository(pr.Repo, merged.Repo)) {
 			open = append(open, pr.Number)
 		}

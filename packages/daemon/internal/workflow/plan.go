@@ -99,29 +99,39 @@ func takesNoPlan(group record.Assignment) bool {
 }
 
 // planFirstStep settles the chosen plan before the gate starts its workers.
-func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (*plan.Refusal, error) {
 	var work issueWork
 	choice, err := e.selectFirstPlan(ctx, tx, &issue, false, &work)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	return e.applyFirstPlan(ctx, tx, issue, choice)
 }
 
-func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, choice firstPlanChoice) error {
+func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, choice firstPlanChoice) (*plan.Refusal, error) {
+	var tasks []record.PlanTask
+	if choice.plan != nil {
+		// CarryPlan resets historical task states; even a task that left can be chosen again.
+		tasks = choice.plan.Tasks
+	} else if !issue.OpenedFor.IsZero() {
+		tasks = []record.PlanTask{defaultPlanTask(issue)}
+	}
+	if conflict, err := e.planPullRequestConflict(ctx, tx, issue.Key, tasks); err != nil || conflict != nil {
+		return conflict, err
+	}
 	if err := e.passOverPlans(ctx, tx, issue.Key, choice.passed); err != nil {
-		return err
+		return nil, err
 	}
 	if len(choice.kept) != 0 {
 		if choice.current != nil && choice.current.Version.Generation != choice.plan.Version.Generation &&
 			!slices.ContainsFunc(choice.passed, func(version record.PlanVersion) bool { return version.Generation == issue.Generation }) {
 			// The gate has not started. Discard the unused offer, not the plan that holds work.
 			if err := e.store.DeletePlan(ctx, tx, issue.Key, issue.Generation); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if err := e.takeFirstPlan(ctx, tx, issue, choice.plan, nil); err != nil {
-			return err
+			return nil, err
 		}
 		reasons := make([]string, 0, len(choice.kept))
 		for _, reason := range choice.kept {
@@ -130,23 +140,33 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 		why := "Legion did not pass over the earlier owner's plan."
 		if takesNoPlan(choice.group) && choice.plan.Version.Source == record.PlanSourceOwner {
 			if err := e.store.MarkOwnerPlanSelected(ctx, tx, issue.Key, issue.Generation); err != nil {
-				return err
+				return nil, err
 			}
 			why = "Legion kept the owner plan instead of taking the experiment's default steps."
 		}
 		if len(choice.passed) != 0 {
 			why += " It passed over " + namedOnce(choice.passed) + "."
 		}
-		return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect,
+		return nil, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect,
 			Reason: why + " " + strings.Join(reasons, " ")})
 	}
 	if takesNoPlan(choice.group) {
 		if err := e.takeFirstPlan(ctx, tx, issue, choice.plan, nil); err != nil {
-			return err
+			return nil, err
 		}
-		return e.tellNotTaken(ctx, tx, issue, choice.group, choice.passed)
+		return nil, e.tellNotTaken(ctx, tx, issue, choice.group, choice.passed)
 	}
-	return e.takeFirstPlan(ctx, tx, issue, choice.plan, choice.passed)
+	return nil, e.takeFirstPlan(ctx, tx, issue, choice.plan, choice.passed)
+}
+
+func (e *Engine) planPullRequestConflict(ctx context.Context, tx pgx.Tx, issue string, tasks []record.PlanTask) (*plan.Refusal, error) {
+	index, holder, err := record.PullRequestHolder(ctx, tx, issue, tasks, e.cfg.RepositoryRenames)
+	if err != nil || holder == "" {
+		return nil, err
+	}
+	task := tasks[index]
+	return &plan.Refusal{Task: task.Task, Reason: fmt.Sprintf("Task %s names %s, which already belongs to task %s.",
+		task.Task, plan.Quoted(task.PullRequest.String()), plan.Quoted(holder))}, nil
 }
 
 // ownersPlanForFirstStep reads the owner's fallback plan when issue's current generation holds
@@ -202,8 +222,7 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 // numbered role name instead. Starts use that stored name (record.StepRunClaim).
 func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName, claims record.NameClaims) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
-	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.",
-		StepsByDefault: true, State: record.TaskWaiting, PullRequest: issue.OpenedFor}
+	task := defaultPlanTask(issue)
 	roles := e.cfg.Deployment.Roles
 	defaults := e.cfg.DefaultSteps
 	if !task.PullRequest.IsZero() {
@@ -211,6 +230,11 @@ func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held
 	}
 	steps := record.NameAgents(earlier, held, claims, planSteps(roles, issue.Key, issue.Generation, defaultTask, defaults))
 	return version, []record.PlanTask{task}, steps
+}
+
+func defaultPlanTask(issue record.Issue) record.PlanTask {
+	return record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.",
+		StepsByDefault: true, State: record.TaskWaiting, PullRequest: issue.OpenedFor}
 }
 
 // planSteps is steps as the rows of the steps of task of issue's plan at generation: each at its

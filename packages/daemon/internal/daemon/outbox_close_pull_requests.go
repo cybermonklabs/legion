@@ -41,7 +41,7 @@ func (r *outbox) closeTaskPullRequests(ctx context.Context, row record.OutboxRow
 		return err
 	}
 	for _, number := range payload.Numbers {
-		if plan.NamesPullRequest(recorded.String(), number) {
+		if plan.NamesPullRequest(issue, recorded.String(), number) {
 			continue
 		}
 		failed := func(err error) error {

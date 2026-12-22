@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -49,11 +50,14 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 		return refusal, nil
 	}
 	if !s.walk.Stored {
-		if err := e.planFirstStep(ctx, tx, s.issue); err != nil {
+		conflict, err := e.planFirstStep(ctx, tx, s.issue)
+		if err != nil {
 			return nil, err
 		}
+		if conflict != nil {
+			return intake.PlanRefused([]plan.Refusal{*conflict}), nil
+		}
 		// The scope of the stopped task of the plan the first step settled.
-		var err error
 		if s, err = e.scopeOf(ctx, tx, s.issue, s.walk.Task); err != nil {
 			return nil, err
 		}
@@ -373,8 +377,12 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 		if refusal := stopRefusal(target); refusal != nil {
 			return intake.Result{Refusal: refusal}, nil
 		}
-		if err := e.applyFirstPlan(ctx, tx, target.issue, *first); err != nil {
+		conflict, err := e.applyFirstPlan(ctx, tx, target.issue, *first)
+		if err != nil {
 			return intake.Result{}, err
+		}
+		if conflict != nil {
+			return intake.Result{Refusal: intake.PlanRefused([]plan.Refusal{*conflict})}, nil
 		}
 		if target, err = e.scopeOf(ctx, tx, target.issue, w.Task); err != nil {
 			return intake.Result{}, err
