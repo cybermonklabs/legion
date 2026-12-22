@@ -85,7 +85,7 @@ var sharedFiles = []string{
 	"internal/contracts/github_ci.go",
 	"internal/contracts/listenerwire.go", "internal/contracts/message_envelope.go",
 	"internal/contracts/normalize.go", "internal/contracts/plan_rating.go", "internal/contracts/step_answers.go",
-	"internal/contracts/step_place.go", "internal/contracts/subject_project.go",
+	"internal/contracts/step_place.go", "internal/contracts/subject_project.go", "internal/contracts/task_subagent.go",
 	"internal/contracts/approval_frame_test.go",
 	"internal/contracts/ci_lane_test.go", "internal/contracts/ci_observations_test.go",
 	"internal/contracts/ci_unattributed_test.go", "internal/contracts/dedupe_test.go",
