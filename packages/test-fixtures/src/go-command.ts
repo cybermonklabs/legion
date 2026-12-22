@@ -63,7 +63,7 @@ export async function goOutput(
 /** A synchronous go command's directory, environment and standard input (goSpawnSync). */
 export type GoCommandSync = GoCommand & {
   readonly env?: Readonly<Record<string, string | undefined>>;
-  readonly stdin?: Uint8Array | "ignore";
+  readonly stdin?: Uint8Array;
 };
 
 /**
@@ -87,21 +87,24 @@ export type GoRun = { readonly stdout: string; readonly stderr: string } & (
 /**
  * Runs `go <args>` and answers how it ended, its standard output and its standard error, without
  * throwing; go's standard error also reaches this process's as go writes it. `command.stdin` is
- * go's standard input: bytes, or "ignore" for none, which is what it is when left out or empty.
+ * go's standard input, which is none when it is left out or empty.
  * `command.env`, when set, is go's whole environment; left out, go inherits this process's.
  *
- * A synchronous spawn hands back a pipe's bytes only once go exits, so a bun child (go-tee.ts)
- * runs go and copies its standard error to this process's as go writes it, and to a file this
- * reads once go has ended. go's environment is often a secret, so it lives only in this process,
- * in the pipe to the child and in go's own environment: never in a process's arguments, which any
- * user of the host reads in /proc/<pid>/cmdline, and never in a file, which another process of
- * the same user could read, and which a caller killed mid-run would leave behind. This writes it
- * on the child's standard input, framed ahead of go's own (go-tee.ts says how). The child starts
- * with an empty environment, since bun acts on variables of its own (BUN_OPTIONS can make it
- * preload a script), in a directory of its own, where no bunfig.toml preloads one, and with
- * --no-env-file, so it reads no .env file. A signal that ends go reaches this process as the
- * child's exit status 128 + n, which is read back as that signal: go's own exit codes stay below
- * 128. A signal that ends the child itself is Bun's signalCode.
+ * A synchronous spawn hands back a pipe's bytes only once go exits, so a bun child (go-tee.ts) runs
+ * go and copies its standard error to this process's as go writes it, and to a file this reads once
+ * go has ended. go's environment is often a secret, so it lives only in this process, on the
+ * child's standard input, a memory file that Bun makes, which no path names and which ends with the
+ * child (Bun hands a child bytes for its stdin as a memfd, as
+ * packages/dispatch/e2e/__tests__/outside-path-reach-fixtures.ts notes at `drive`), and in go's own
+ * environment: never in a process's arguments, which any user of the host reads in
+ * /proc/<pid>/cmdline, and never in a file on disk, which another process of the same user could
+ * read, and which a caller killed mid-run would leave behind. This writes it on the child's
+ * standard input, framed ahead of go's own (go-tee.ts says how). The child starts with an empty
+ * environment, since bun acts on variables of its own (BUN_OPTIONS can make it preload a script),
+ * in a directory of its own, where no bunfig.toml preloads one, and with --no-env-file, so it reads
+ * no .env file. A signal that ends go reaches this process as the child's exit status 128 + n,
+ * which is read back as that signal: go's own exit codes stay below 128. A signal that ends the
+ * child itself is Bun's signalCode.
  */
 export function goSpawnSync(args: readonly string[], command: GoCommandSync): GoRun {
   const scratch = mkdtempSync(join(tmpdir(), "go-output-"));
@@ -111,7 +114,7 @@ export function goSpawnSync(args: readonly string[], command: GoCommandSync): Go
     const frame = Buffer.concat([
       Buffer.from(`${environment.length}\n`),
       environment,
-      command.stdin === undefined || command.stdin === "ignore" ? Buffer.alloc(0) : command.stdin,
+      command.stdin ?? Buffer.alloc(0),
     ]);
     const run = Bun.spawnSync(
       [

@@ -430,7 +430,6 @@ export function buildDispatchBlocks(
       return goSpawnSync(["build", ...flags, "-o", binary, "./cmd/dispatch-blocks"], {
         cwd: module,
         env: environmentOf(BUILD_ENVIRONMENT),
-        stdin: "ignore",
       });
     },
     path.dirname(binary)

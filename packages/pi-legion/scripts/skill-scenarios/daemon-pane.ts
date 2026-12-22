@@ -145,7 +145,7 @@ export function goInDaemonModule(
         if (command === "run") {
           return goOutputSync(["run", "-overlay", overlay, "./cmd/daemon-pane", ...args], {
             cwd: module,
-            stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
+            stdin: new TextEncoder().encode(input ?? ""),
           });
         }
         const binary = path.join(scratch, "daemon-pane.test");

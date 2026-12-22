@@ -1,51 +1,26 @@
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { goSpawnSync } from "./go-command";
+import { hostGate } from "./host-tools";
 import { temporaryDirectories } from "./temporary-directories";
 import { temporaryTmpdir } from "./temporary-tmpdir";
-
-const FILE = "packages/test-fixtures/src/go-command.test.ts";
 
 // tmpdir() names a directory of this file's own, so the stand-in can read every file under it.
 temporaryTmpdir("test-fixtures-go-command-tmpdir");
 const makeDirectory = temporaryDirectories("test-fixtures-go-command");
 
-// Whether the rows, which read processes' command lines and environments in /proc, must skip on
-// this machine: where /proc/self/cmdline cannot be read, as on macOS, they skip and say so. On
-// GitHub Actions on Linux they never skip: a /proc that cannot be read there is a broken runner,
-// so the rows run and fail (held-process.ts's skipWithoutIgnoreMasks holds the same rule).
-function skipWithoutProc(): boolean {
-  let readable = false;
-  try {
-    readable = readFileSync("/proc/self/cmdline").length > 0;
-  } catch {
-    readable = false;
-  }
-  if (readable) return false;
-  if (process.env["GITHUB_ACTIONS"] === "true" && process.platform === "linux") {
-    console.error(
-      `${FILE}: /proc/self/cmdline cannot be read on GitHub Actions on Linux, where it must be, ` +
-        "so the rows that read /proc run and fail."
-    );
-    return false;
-  }
-  console.error(
-    `${FILE}: the rows that read processes' command lines and environments are skipped, since ` +
-      "this machine's /proc/self/cmdline cannot be read."
-  );
-  return true;
-}
+// The rows read processes' command lines and environments in /proc, which macOS lacks.
+const proc = hostGate({
+  reason: existsSync("/proc/self/cmdline")
+    ? ""
+    : "this machine has no /proc, where these tests read processes' command lines and environments",
+});
 
-const withoutProc = skipWithoutProc();
-
-// A stand-in for go. It prints its own command line and its parent's, the process that started
-// it, each read by pid and printed on one line, its arguments joined by spaces. Where
-// GO_COMMAND_MARKER is set, it then prints each file under GO_COMMAND_TMPDIR that holds the
-// marker, matched by the shell itself, so that no process's arguments hold the marker. Last it
-// prints its own environment as the kernel handed it over.
+// A stand-in for go. It matches files against the marker in the shell itself, so that no
+// process's arguments hold the marker.
 const STANDIN = `#!/bin/sh
 tr '\\0\\n' '  ' < /proc/$$/cmdline; echo
 tr '\\0\\n' '  ' < /proc/$PPID/cmdline; echo
@@ -81,7 +56,7 @@ function lines(env: Record<string, string>) {
 // user can read a file the caller writes, which a caller killed mid-run leaves behind. Both command
 // lines must hold go's argument, and the one file the test planted must be found, so that a look
 // that reads nothing fails; that go sees command.env exactly shows the marker did reach go.
-test.skipIf(withoutProc)(
+proc.test(
   "go's environment reaches no process's arguments and no file, and is command.env exactly",
   () => {
     const dir = makeDirectory();
@@ -105,7 +80,7 @@ test.skipIf(withoutProc)(
 
 // The process between the test and go is a bun, which reads BUN_OPTIONS from its environment: a
 // caller's BUN_OPTIONS is go's, and must not make that bun preload a script.
-test.skipIf(withoutProc)(
+proc.test(
   "a caller's BUN_OPTIONS reaches go and runs nothing in the process that starts it",
   () => {
     const dir = makeDirectory();
