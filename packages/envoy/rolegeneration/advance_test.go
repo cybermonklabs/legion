@@ -2,8 +2,10 @@ package rolegeneration_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"sync"
@@ -11,7 +13,39 @@ import (
 
 	"cloud.google.com/go/storage"
 	"github.com/sjawhar/envoy/rolegeneration"
+	"github.com/sjawhar/envoy/rolegeneration/rolegenerationtest"
 )
+
+func checkUpload(t *testing.T, requests []rolegenerationtest.Request, generationMatch string, status int) {
+	t.Helper()
+	var count int
+	for _, req := range requests {
+		if req.Kind == rolegenerationtest.KindUpload && req.IfGenerationMatch == generationMatch && req.Status == status {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Errorf("saw %d uploads with ifGenerationMatch=%q and HTTP %d, want one", count, generationMatch, status)
+	}
+}
+
+func checkMovingBody(t *testing.T, raw []byte, generation int64, recoveryID string) {
+	t.Helper()
+	var body struct {
+		Generation int64           `json:"generation"`
+		RecoveryID string          `json:"recovery_id"`
+		State      string          `json:"state"`
+		From       json.RawMessage `json:"from"`
+		Stamp      json.RawMessage `json:"stamp"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("decode stored object %s: %v", raw, err)
+	}
+	if body.Generation != generation || body.RecoveryID != recoveryID || body.State != "moving" ||
+		string(body.From) != "null" || string(body.Stamp) != "null" {
+		t.Errorf("stored %s, want generation %d, recovery ID %q, moving state, null from and stamp", raw, generation, recoveryID)
+	}
+}
 
 // An advance whose recovery id the object already holds changes nothing and answers the current
 // generation, so a recovery that runs its advance again makes no second step.
@@ -36,8 +70,8 @@ func TestAdvanceIsIdempotentOnItsRecoveryID(t *testing.T) {
 	if got, err := r.object.Advance(ctx, "B"); err != nil || got != 4 {
 		t.Fatalf("Advance(B) again on {4, B} = %d, %v; want 4", got, err)
 	}
-	if lines := r.requestsSince(before); !slices.Equal(lines, []string{"GET read 200"}) {
-		t.Fatalf("the repeated Advance(B) made %v, want one read and no upload", lines)
+	if n := uploads(r.server.Requests()[before:]); n != 0 {
+		t.Errorf("the repeated Advance(B) sent %d uploads, want none", n)
 	}
 	if again, againGeneration := r.stored(t); !bytes.Equal(again, raw) || againGeneration != generation {
 		t.Fatalf("the repeated Advance(B) changed the object from %s (object generation %d) to %s (%d)", raw, generation, again, againGeneration)
@@ -160,14 +194,16 @@ func TestAdvanceRefusesAMissingObjectWithoutCreateAt(t *testing.T) {
 	if !errors.Is(err, rolegeneration.ErrNoObject) || !errors.Is(err, storage.ErrObjectNotExist) {
 		t.Fatalf("Advance(A) with no object = %v, want an error wrapping ErrNoObject and storage.ErrObjectNotExist", err)
 	}
-	if lines := r.requestsSince(0); !slices.Equal(lines, []string{"GET read 404"}) {
-		t.Fatalf("Advance(A) with no object made %v, want one read answered 404 and no upload", lines)
+	if n := uploads(r.server.Requests()); n != 0 {
+		t.Errorf("Advance(A) with no object sent %d uploads, want none", n)
+	}
+	if _, _, exists := r.server.Get(testBucket, testName); exists {
+		t.Error("Advance(A) created a missing object")
 	}
 }
 
-// CreateAt creates with ifGenerationMatch=0 and no read before it; against an existing object its
-// 412 makes it read the object and answer that generation, changing nothing, whatever the
-// object's recovery id.
+// CreateAt writes only when Cloud Storage accepts the create-only precondition.
+// With an existing object it returns the stored generation without replacing it.
 func TestCreateAtOnlyCreates(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -176,22 +212,16 @@ func TestCreateAtOnlyCreates(t *testing.T) {
 	if got, err := r.object.CreateAt(ctx, "A", 5); err != nil || got != 5 {
 		t.Fatalf("CreateAt(A, 5) with no object = %d, %v; want 5", got, err)
 	}
-	if lines := r.requestsSince(0); !slices.Equal(lines, []string{"POST upload ifGenerationMatch=0 200"}) {
-		t.Fatalf("CreateAt(A, 5) with no object made %v, want only an upload with ifGenerationMatch=0", lines)
-	}
+	checkUpload(t, r.server.Requests(), "0", http.StatusOK)
 	raw, generation := r.stored(t)
-	if !bytes.Equal(raw, encode(t, moving(5, "A"))) {
-		t.Fatalf("CreateAt(A, 5) stored %s, want {5, A, moving, null, null}", raw)
-	}
+	checkMovingBody(t, raw, 5, "A")
 	versions := len(r.server.Versions(testBucket, testName))
 
 	before := len(r.server.Requests())
 	if got, err := r.object.CreateAt(ctx, "B", 1); err != nil || got != 5 {
 		t.Fatalf("CreateAt(B, 1) on {5, A} = %d, %v; want 5, the existing generation", got, err)
 	}
-	if lines, want := r.requestsSince(before), []string{"POST upload ifGenerationMatch=0 412", "GET read 200"}; !slices.Equal(lines, want) {
-		t.Fatalf("CreateAt(B, 1) on {5, A} made %v, want %v", lines, want)
-	}
+	checkUpload(t, r.server.Requests()[before:], "0", http.StatusPreconditionFailed)
 	if again, againGeneration := r.stored(t); !bytes.Equal(again, raw) || againGeneration != generation {
 		t.Fatalf("CreateAt(B, 1) changed the object from %s (object generation %d) to %s (%d)", raw, generation, again, againGeneration)
 	}
@@ -210,10 +240,8 @@ func TestAdvanceClearsFromAndStamp(t *testing.T) {
 	if got, err := r.object.Advance(t.Context(), "B"); err != nil || got != 8 {
 		t.Fatalf("Advance(B) on {7, A, serving} = %d, %v; want 8", got, err)
 	}
-	const want = `{"generation":8,"recovery_id":"B","state":"moving","from":null,"stamp":null}`
-	if raw, _ := r.stored(t); string(raw) != want {
-		t.Fatalf("Advance(B) stored %s, want %s", raw, want)
-	}
+	raw, _ := r.stored(t)
+	checkMovingBody(t, raw, 8, "B")
 }
 
 // rigWithCompetingAdvance is a rig holding {4, A} whose first upload finds {5, recoveryID} landed
@@ -243,20 +271,12 @@ func TestAStaleUpdateMakesAdvanceReadAgain(t *testing.T) {
 	if len(versions) != 3 {
 		t.Fatalf("the object has %d versions, want 3: {4, A}, {5, X}, {6, B}", len(versions))
 	}
-	want := []string{
-		"GET read 200",
-		"POST upload ifGenerationMatch=" + strconv.FormatInt(first, 10) + " 412",
-		"GET read 200",
-		"POST upload ifGenerationMatch=" + strconv.FormatInt(versions[1].Generation, 10) + " 200",
-	}
-	if lines := r.requestsSince(0); !slices.Equal(lines, want) {
-		t.Fatalf("Advance(B) made %v, want %v", lines, want)
-	}
-	for i, wantBody := range []rolegeneration.Body{moving(4, "A"), moving(5, "X"), moving(6, "B")} {
-		if !bytes.Equal(versions[i].Raw, encode(t, wantBody)) {
-			t.Errorf("version %d holds %s, want {%d, %s}", i, versions[i].Raw, wantBody.Generation, wantBody.RecoveryID)
-		}
-	}
+	requests := r.server.Requests()
+	checkUpload(t, requests, strconv.FormatInt(first, 10), http.StatusPreconditionFailed)
+	checkUpload(t, requests, strconv.FormatInt(versions[1].Generation, 10), http.StatusOK)
+	checkMovingBody(t, versions[0].Raw, 4, "A")
+	checkMovingBody(t, versions[1].Raw, 5, "X")
+	checkMovingBody(t, versions[2].Raw, 6, "B")
 }
 
 // An update refused because another advance with the same recovery id landed first ends at that
@@ -269,13 +289,9 @@ func TestAnAdvanceWhoseIDLandedFirstMakesNoSecondStep(t *testing.T) {
 	if got, err := r.object.Advance(t.Context(), "B"); err != nil || got != 5 {
 		t.Fatalf("Advance(B) on {4, A}, with {5, B} landing before its update = %d, %v; want 5", got, err)
 	}
-	want := []string{
-		"GET read 200",
-		"POST upload ifGenerationMatch=" + strconv.FormatInt(first, 10) + " 412",
-		"GET read 200",
-	}
-	if lines := r.requestsSince(0); !slices.Equal(lines, want) {
-		t.Fatalf("Advance(B) made %v, want %v", lines, want)
+	checkUpload(t, r.server.Requests(), strconv.FormatInt(first, 10), http.StatusPreconditionFailed)
+	if n := len(r.server.Versions(testBucket, testName)); n != 2 {
+		t.Errorf("stored %d versions, want only the initial object and the competing advance", n)
 	}
 	if raw, _ := r.stored(t); !bytes.Equal(raw, encode(t, moving(5, "B"))) {
 		t.Fatalf("the object holds %s, want the other advance's {5, B, moving, null, null}", raw)

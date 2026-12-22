@@ -346,7 +346,14 @@ func TestRuntimeAKeptReviewWhoseReadFailsUntilTheBoundIsDeletedAndCounted(t *tes
 //
 //nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
 func TestRuntimeAFollowHeadSynchronizeWaitsBehindAKeptReview(t *testing.T) {
-	pool := isolatedOutboxPool(t)
+	var lockTrace replayIdentityTrace
+	tracedStore, err := store.OpenTraced(t.Context(), testDSN(t), &lockTrace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tracedStore.Close)
+	pool := tracedStore.Pool()
+	pool.UseProject(testpg.Project)
 	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
 	seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
 	forgetCapturePullRequest(t, pool)
@@ -358,7 +365,10 @@ func TestRuntimeAFollowHeadSynchronizeWaitsBehindAKeptReview(t *testing.T) {
 		t.Fatalf("keep the review: %v", err)
 	}
 	const recorderID = "link-read:CAPTURE-1:86:serialize"
+	const followID = "head-read:86"
 	held, release := make(chan struct{}), make(chan struct{})
+	releaseRecorder := sync.OnceFunc(func() { close(release) })
+	defer releaseRecorder()
 	var once sync.Once
 	restore := intake.UseTestHooks(intake.TestHooks{Transact: testpg.TransactUnserialized, AfterPullRequestKeys: func(_ context.Context, _, eventID string, _ intake.Fact) {
 		if eventID == recorderID {
@@ -377,24 +387,28 @@ func TestRuntimeAFollowHeadSynchronizeWaitsBehindAKeptReview(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the recorder never reached its hold")
 	}
+	wait := &replayIdentityWait{number: 86, githubEventID: followID}
+	lockTrace.arm(wait)
 	go func() {
 		head := intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 86, Branch: "legion/CAPTURE-1", Before: captureHead, Sender: "author",
 			HeadSHA: replayMovedHead}
-		_, err := intake.ApplyFact(context.Background(), w.pool, "github", "head-read:86", head, w.handlers...)
+		_, err := intake.ApplyFact(t.Context(), pool, "github", followID, head, w.handlers...)
 		followed <- err
 	}()
+	var queued bool
 	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool {
 		select {
 		case err := <-followed:
 			followed <- err
 			return true
 		default:
-			return identityLockWaiters(t, pool) > 0
+			queued = wait.observed(t, pool)
+			return queued
 		}
 	}) {
 		t.Fatal("the followHead synchronize neither waited on #86's identity nor committed")
 	}
-	close(release)
+	releaseRecorder()
 	for name, done := range map[string]chan error{"the recorder": recorded, "the followHead synchronize": followed} {
 		select {
 		case err := <-done:
@@ -404,6 +418,9 @@ func TestRuntimeAFollowHeadSynchronizeWaitsBehindAKeptReview(t *testing.T) {
 		case <-time.After(20 * time.Second):
 			t.Fatalf("%s did not end", name)
 		}
+	}
+	if queued {
+		wait.requireMarkBackend(t)
 	}
 	if want, got := []string{"link read", "review", "synchronize to " + replayMovedHead[:7]}, order.applies(); !slices.Equal(got, want) {
 		t.Fatalf("the facts applied in order %q, want %q: the kept review before the followHead synchronize", got, want)

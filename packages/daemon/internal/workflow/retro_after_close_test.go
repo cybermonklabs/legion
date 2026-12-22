@@ -339,7 +339,7 @@ func (r *retroRig) report(t *testing.T, key string, generation uint64) intake.Re
 	t.Helper()
 	return r.apply(fmt.Sprintf("retro-after-close:%s:%d", key, generation), intake.RetroReport{Issue: key,
 		Claim: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)), Generation: generation,
-		PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}})
+		PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}})
 }
 
 // expireLinger is the end of the root's linger at generation 1 coming due, as the outbox's

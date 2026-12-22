@@ -175,6 +175,9 @@ function memberError(member: ReadMember): ApiError {
   );
 }
 
+// Give the live editor's first-sync deadline and build a chance to finish before opening reads alone.
+const OPENING_PAUSE_MS = 5_000;
+
 /** One page's reads, gathered and sent together. */
 export class ReadsTogether {
   readonly #readSeveral: ReadSeveral;
@@ -188,7 +191,8 @@ export class ReadsTogether {
   /** How many of those holds name each read as the one they wait on (`hold`'s lead). */
   readonly #leads = new Map<string, number>();
   /** Views still mounting their first wave, including the page's loading view (`pause`). */
-  #pauses = 0;
+  #pause: { count: number; timer: ReturnType<typeof setTimeout> } | undefined;
+  #interactive = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
   /** Whether a refresh's flush is queued as a microtask (`#scheduleRefresh`). */
   #refreshScheduled = false;
@@ -229,15 +233,35 @@ export class ReadsTogether {
     this.#schedule();
   }
 
-  /** Keeps the first wave together while a document or its loading view mounts. Unlike a hold,
-   *  this keeps even a full request back. Cleanup releases it too, so a failed or unmounted view
-   *  cannot strand reads belonging to the margin. Releasing twice releases once. */
+  /** Lets opening reads gather briefly, even if a lazy view never mounts or releases its pause. */
   pause(): () => void {
-    this.#pauses += 1;
+    if (this.#interactive) return () => {};
+    this.#pause ??= {
+      count: 0,
+      timer: setTimeout(() => {
+        this.#pause = undefined;
+        this.#flush();
+      }, OPENING_PAUSE_MS),
+    };
+    const pause = this.#pause;
+    pause.count += 1;
     return releasedOnce(() => {
-      this.#pauses -= 1;
+      if (this.#pause !== pause || --pause.count > 0) return;
+      clearTimeout(pause.timer);
+      this.#pause = undefined;
       this.#schedule();
     });
+  }
+
+  /** Once the reader opens a surface, its reads must not wait for the first page layout. */
+  beginInteractiveReads(): void {
+    if (this.#interactive) return;
+    this.#interactive = true;
+    if (this.#pause !== undefined) {
+      clearTimeout(this.#pause.timer);
+      this.#pause = undefined;
+    }
+    this.#schedule();
   }
 
   /** Holds the page's last request, the one that may not be full, until the answer it returns is
@@ -306,8 +330,13 @@ export class ReadsTogether {
   }
 
   #flush(): void {
-    if (this.#pending.size === 0 || (!this.#closed && (!this.#opened || this.#pauses > 0))) return;
-    const held = this.#holds > 0 && !this.#closed;
+    if (
+      this.#pending.size === 0 ||
+      (!this.#closed && (!this.#opened || this.#pause !== undefined))
+    ) {
+      return;
+    }
+    const held = this.#holds > 0 && !this.#closed && !this.#interactive;
     const waiting = [...this.#pending.values()];
     const ordered = [
       ...waiting.filter((read) => read.enables),
@@ -446,14 +475,16 @@ export function useFirstWaveMounted(): (() => void) | undefined {
   return useContext(FirstWaveMountedContext);
 }
 
-/** Gathers a document view's reference reads, sharing the page's loader with the margin where
- *  the shell provides one. `waiting` is false when no editor can arrive (an error or an
- *  unloadable body). A standalone view owns its loader and closes it when it unmounts. */
+/** Gathers a view's reference reads, sharing the page's loader where the shell provides one.
+ *  `waiting` is false when no editor can arrive. An explicitly opened `interactive` view ends
+ *  the shared opening pause, without changing which reads can join the next batch. */
 export function ReadTogether({
   children,
+  interactive = false,
   waiting = true,
 }: {
   children: ReactNode;
+  interactive?: boolean;
   waiting?: boolean;
 }): ReactNode {
   const page = useContext(PageReadsTogetherContext);
@@ -467,6 +498,10 @@ export function ReadTogether({
     release.current = undefined;
   }, [together]);
   useLayoutEffect(() => {
+    if (interactive) {
+      together.beginInteractiveReads();
+      return;
+    }
     if (!waiting || mounted.current === together) return;
     const unpause = together.pause();
     release.current = unpause;
@@ -474,7 +509,7 @@ export function ReadTogether({
       unpause();
       if (release.current === unpause) release.current = undefined;
     };
-  }, [together, waiting]);
+  }, [interactive, together, waiting]);
   useEffect(() => {
     if (page !== undefined) return;
     own.resume();

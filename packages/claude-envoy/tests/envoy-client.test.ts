@@ -1,10 +1,12 @@
 import { afterAll, expect, test } from "bun:test"
+import { generateKeyPairSync } from "node:crypto"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { signedIn, stubIssuer, writeSignIn } from "@legion/cipher-client/test/sign-ins"
 import { SignInEndedError, TradeUnansweredError } from "@legion/cipher-client/token-errors"
 import { LISTENER_CALL_TIMEOUT_MS, MESSAGE_NOT_SENT_PREFIX } from "@legion/contracts"
 import type { RequestCredential } from "@legion/envoy-client/bearer"
+import { brokerCredential } from "@legion/envoy-client/broker-credential"
 import { EnvoySendUnconfirmedError, type KeyTakenResult } from "@legion/envoy-client/transport"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines"
@@ -116,6 +118,33 @@ test("sends a direct message through Envoy's HTTP API under an idempotency key, 
   })
   expect(requests[0]?.body).not.toHaveProperty("source_session")
   expect(String(requests[0]?.body["idempotency_key"])).toMatch(MINTED_KEY)
+})
+
+test("a missing token file refuses a direct message before any request", async () => {
+  const dir = join(scratch, "file-credential")
+  mkdirSync(dir)
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" })
+  writeFileSync(join(dir, "key.pem"), privateKey.export({ type: "pkcs8", format: "pem" }))
+  const credential = brokerCredential(
+    {
+      AGENT_SECRETS_MACHINE_IDENTITY: "token-file",
+      AGENT_SECRETS_SESSION: "ses_sender",
+      AGENT_SECRETS_KEY_DIR: dir,
+      CIPHER_TOKEN_FILE: join(dir, "missing"),
+    },
+    "ses_sender",
+  )
+  requests.length = 0
+  await expect(
+    sendEnvoyMessage({
+      baseUrl: server.url.origin,
+      credential,
+      sourceSession: "ses_sender",
+      targetSession: "ses_receiver",
+      message: "must not be sent",
+    }),
+  ).rejects.toThrow("CIPHER_TOKEN_FILE")
+  expect(requests).toEqual([])
 })
 
 // A send whose attempt the listener may have acted on and whose answer was lost is sent again
