@@ -621,10 +621,11 @@ func (s *server) carryViewer(next http.HandlerFunc) http.HandlerFunc {
 // private, since no statement holds these rows to a viewer yet and a gate that refused a full
 // member here would refuse a caller production serves. What the route answers once admitted is its
 // own: a read of it that holds a row to its caller still holds it. viewerOf reads the caller's
-// viewer: requestViewer for a route of the table and the live socket, documentSocketViewer for the
-// document socket, which reads the credential that admitted it. A caller viewerOf could not read is
-// refused with refuse and reaches nothing behind. The two sockets stand behind it (register),
-// since what they relay is held to no viewer yet.
+// viewer: requestViewerOf for a route of the table, liveSocketViewer for the live socket, which
+// resolves its caller and starts the socket's checks before it reads, and documentSocketViewer for
+// the document socket, which reads the credential that admitted it. A caller viewerOf could not
+// read is refused with refuse and reaches nothing behind. The two sockets stand behind it
+// (register), since what they relay is held to no viewer yet.
 func (s *server) holdUntilPrivate(what string, viewerOf func(*http.Request) (*http.Request, model.Viewer, bool, error),
 	refuse func(http.ResponseWriter, *http.Request, error), next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

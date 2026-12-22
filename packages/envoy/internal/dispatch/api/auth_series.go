@@ -169,7 +169,7 @@ func (t *authTime) observe() {
 // outside it, carry none and add nothing; the document socket mounts it outside its checks, which
 // sit inside its credential rule, and hands them a request that carries none
 // (observeUpgradeAuth). A socket's upgrade is observed when the upgrade's resolution returns
-// (serveLiveSocket, observeUpgradeAuth), because the upgraded request runs for the socket's whole
+// (liveSocketViewer, observeUpgradeAuth), because the upgraded request runs for the socket's whole
 // life, and this observes it only where the request ended before that resolution. A server with
 // no registry times nothing and adds no layer.
 func (s *server) timeAuth(next http.HandlerFunc) http.HandlerFunc {

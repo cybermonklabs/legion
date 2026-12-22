@@ -357,20 +357,11 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		return model.Actor{}, false, errNoBrokerConfigured()
 	}
 	caller, err := s.deps.BrokerTokens.Verify(r.Context(), r)
+	if refusal, refused := brokerTokenRefusal(err); refused {
+		return model.Actor{}, false, refusal
+	}
 	switch {
 	case err == nil:
-	case errors.Is(err, ciphertoken.ErrNotActive):
-		return model.Actor{}, false, errorf(apicode.BrokerTokenNotActive,
-			"the secrets broker does not hold this access token as live")
-	case errors.Is(err, ciphertoken.ErrKeyMismatch):
-		return model.Actor{}, false, errorf(apicode.BrokerTokenKeyMismatch,
-			"the DPoP proof's key is not the key this access token is bound to")
-	case errors.Is(err, ciphertoken.ErrProofInvalid), errors.Is(err, ciphertoken.ErrNotPresented):
-		return model.Actor{}, false, errorf(apicode.BrokerTokenProofInvalid,
-			"the DPoP proof did not verify")
-	case errors.Is(err, ciphertoken.ErrNotASession):
-		return model.Actor{}, false, errorf(apicode.BrokerTokenNotASession,
-			"this access token is not a session's credential: the secrets broker names no session for it")
 	case errors.Is(err, ciphertoken.ErrRateLimited):
 		wait := s.deps.BrokerTokens.RetryAfter()
 		refusal := errorf(apicode.BrokerTokenRateLimited,
@@ -567,6 +558,26 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	}
 	accesslog.Note(r.Context(), accesslog.KindBrokerToken, writer)
 	return actor, false, nil
+}
+
+// brokerTokenRefusal is the refusal of a broker-issued token that err, an answer of ciphertoken's,
+// says the broker or the proof refused (brokerTokenActor's list), and false for any other error,
+// nil included. A socket's check hands on the broker's answer as ciphertoken gave it
+// (brokerTokenStillLive), so the live socket's gate maps a check's refusal here too
+// (socketCheckRefusal), and both answer it as a request with the token is answered.
+func brokerTokenRefusal(err error) (*apiError, bool) {
+	switch {
+	case errors.Is(err, ciphertoken.ErrNotActive):
+		return errorf(apicode.BrokerTokenNotActive, "the secrets broker does not hold this access token as live"), true
+	case errors.Is(err, ciphertoken.ErrKeyMismatch):
+		return errorf(apicode.BrokerTokenKeyMismatch, "the DPoP proof's key is not the key this access token is bound to"), true
+	case errors.Is(err, ciphertoken.ErrProofInvalid), errors.Is(err, ciphertoken.ErrNotPresented):
+		return errorf(apicode.BrokerTokenProofInvalid, "the DPoP proof did not verify"), true
+	case errors.Is(err, ciphertoken.ErrNotASession):
+		return errorf(apicode.BrokerTokenNotASession,
+			"this access token is not a session's credential: the secrets broker names no session for it"), true
+	}
+	return nil, false
 }
 
 // brokerResultsWriterPrefix starts a results token's session, the writer its access-log line names

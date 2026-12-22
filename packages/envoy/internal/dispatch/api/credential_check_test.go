@@ -1899,3 +1899,215 @@ func TestABrokerSocketWhoseKeptEndNoCheckRefreshesIsCheckedOnceNotInASpin(t *tes
 		t.Fatalf("the page's live socket closed past its kept end: %v", client.err)
 	}
 }
+
+// holdViewerGate holds the live socket's sight gate in its viewer read: an ACCESS EXCLUSIVE lock
+// on project_access, which the read's statement names (access.Resolve's VisibleProjectsSQL, through
+// accessrule.PersonSeesProjectSQL) and which nothing else the gate's rows run reads or writes: not
+// the resolution of a sign-in or a broker token, not a broker token's session tie
+// (access.TieSession), not a sign-out's writes and not a check's reads. It answers once a backend of
+// the test's own database waits on a lock (lockWaiters), which is that read, and the release.
+func holdViewerGate(t *testing.T, database *store.Store, upgrade func() *heldUpgrade) (*heldUpgrade, func()) {
+	t.Helper()
+	release := holdLock(t, database, `lock table project_access in access exclusive mode`)
+	held := upgrade()
+	waitUntil(t, "the live upgrade's viewer read to wait on the lock of project_access", func() bool {
+		return ended(held.answered) || lockWaiters(t, database) > 0
+	})
+	if ended(held.answered) {
+		t.Fatalf("the live upgrade was answered (%v) before its viewer read waited on the lock", held.err)
+	}
+	return held, release
+}
+
+// requireUpgradeRefused fails unless upgrade, answered, was refused with status and code and no
+// live socket of served opened for it.
+func requireUpgradeRefused(t *testing.T, served *server, upgrade *heldUpgrade, status int, code, what string) {
+	t.Helper()
+	if upgrade.err == nil {
+		_ = upgrade.conn.Close()
+		t.Fatalf("%s was answered 101, want %d %s", what, status, code)
+	}
+	if upgrade.response == nil {
+		t.Fatalf("%s: %v with no response, want %d %s", what, upgrade.err, status, code)
+	}
+	body, _ := io.ReadAll(upgrade.response.Body)
+	if got := responseCode(t, &httptest.ResponseRecorder{Body: bytes.NewBuffer(body)}); upgrade.response.StatusCode != status || got != code {
+		t.Fatalf("%s was answered %d %s, want %d %s", what, upgrade.response.StatusCode, body, status, code)
+	}
+	if open := served.liveSockets.all(); len(open) != 0 {
+		t.Fatalf("%s was refused with %d live sockets registered, want none", what, len(open))
+	}
+}
+
+// liveUpgradeHeld dials the live socket of rig's server with caller's proof of token, with its
+// viewer read held (holdViewerGate).
+func liveUpgradeHeld(t *testing.T, rig *documentSocketTokenRig, caller *brokerCaller, token string) (*heldUpgrade, func()) {
+	t.Helper()
+	return holdViewerGate(t, rig.database, func() *heldUpgrade {
+		return dialHeld(t, "ws"+strings.TrimPrefix(rig.server.URL, "http")+"/ws/live",
+			presentedHeaders(caller.presenting(t, http.MethodGet, "/ws/live", token, nil)))
+	})
+}
+
+// A sign-in's live socket is checked from its gate's resolution of its caller, beside the gate's
+// read of the caller's viewer (liveSocketViewer), so a sign-out while that read waits refuses the
+// upgrade by the socket's own bound. On B, checkPerson's cookie dials the live socket while the read
+// waits (holdViewerGate); the first check is armed one check after the open, the sign-out commits
+// through A, and B's clock moves a check at a time to the end of B's entry for the sign-in, whose
+// check refuses it. The upgrade is then refused 401 NO_IDENTITY, what a request with the cookie is
+// answered, while the read still waits.
+//
+// Control: the resolution signalled after the viewer read arms no check while it waits, and the
+// row gives up waiting for the first; the read's own error answered in place of the check's
+// refusal answers 500 INTERNAL.
+func TestASignInsLiveUpgradeIsCheckedWhileItsViewerGateWaits(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	pair := newCheckPair(t, check)
+	opened := pair.b.clock.Now()
+	upgrade, release := holdViewerGate(t, pair.database, func() *heldUpgrade {
+		return dialHeld(t, pair.b.wsURL("/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev"), pair.cookie)
+	})
+	awaitArmedAt(t, pair.b.clock, "the upgrade's first check while its viewer read waits", opened.Add(check))
+	pair.a.signOut(t)
+	next := opened.Add(identity.IdentityCacheTTL)
+	socketChecksResolve(t, pair.b.served, pair.b.reads, opened.Add(check), next, check)
+	awaitArmedAt(t, pair.b.clock, "the check at the end of B's entry for the sign-in", next)
+	pair.b.clock.Set(next)
+	testwait.Receive(t, "the upgrade's answer while its viewer read waits on the lock", upgrade.answered)
+	requireUpgradeRefused(t, pair.b.served, upgrade, http.StatusUnauthorized, "NO_IDENTITY", "the signed-out cookie's live upgrade")
+	release()
+}
+
+// A broker token's live socket is checked from its gate's resolution on, beside the gate's viewer
+// read, waking at the kept end U as an open socket does, so a revoke at the broker while that read
+// waits refuses the upgrade 401 BROKER_TOKEN_NOT_ACTIVE, what a request with the token is answered
+// (brokerTokenRefusal). The read waits (holdViewerGate) while the server's clock moves a check at a
+// time to U, where the check asks the broker, which answers that it no longer holds the token live.
+//
+// Control: the resolution signalled after the viewer read gives up waiting for the first check;
+// the read's own error, or the check's raw ciphertoken.ErrNotActive, answers 500 INTERNAL.
+func TestABrokerTokensLiveUpgradeIsCheckedAtItsKeptEndWhileItsViewerGateWaits(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	rig := newDocumentSocketTokenRig(t, check, fake)
+	caller := newBrokerCaller(t)
+	const token = "a-token-revoked-while-its-viewer-gate-waits"
+	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
+	upgrade, release := liveUpgradeHeld(t, rig, caller, token)
+	kept := opened.Add(ciphertoken.AffirmativeCacheTTL)
+	socketChecksResolve(t, rig.served, rig.verifierClock, opened.Add(check), kept, check)
+	rig.broker.Says(token, ciphertoken.Introspection{Active: false})
+	awaitArmedAt(t, fake, "the check at the kept end", kept)
+	fake.Set(kept)
+	testwait.Receive(t, "the upgrade's answer while its viewer read waits on the lock", upgrade.answered)
+	requireUpgradeRefused(t, rig.served, upgrade, http.StatusUnauthorized, "BROKER_TOKEN_NOT_ACTIVE", "the revoked broker token's live upgrade")
+	release()
+}
+
+// A broker token's check that has no answer from the broker by its deadline (the kept end U plus
+// CredentialCheck, brokerTokenStillLive) while the gate's viewer read waits refuses the upgrade
+// 500 INTERNAL, a fault of the server's, never the 401 NO_IDENTITY that the check's error
+// (identity.ErrCredentialExpired) would give: nobody judged the token. The bound on a check
+// (socketCheckBound) is an hour, so only that deadline ends the check, and the broker holds the
+// check's introspection at U (slowIntrospectTransport) while the server's clock moves to the
+// deadline.
+//
+// Control: the check's identity.ErrCredentialExpired answered as it is gives 401 NO_IDENTITY.
+func TestALiveUpgradeWhoseBrokerCheckHasNoAnswerWhileItsViewerGateWaitsIsRefused500(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	transport := &slowIntrospectTransport{}
+	rig := newDocumentSocketTokenRig(t, check, fake, brokerTokenOptions(func(o *ciphertoken.Options) {
+		o.HTTP = &http.Client{Transport: transport}
+	}))
+	rig.served.socketCheckBound = time.Hour
+	caller := newBrokerCaller(t)
+	const token = "a-token-whose-broker-stalls-while-its-viewer-gate-waits"
+	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
+	upgrade, release := liveUpgradeHeld(t, rig, caller, token)
+	kept := opened.Add(ciphertoken.AffirmativeCacheTTL)
+	socketChecksResolve(t, rig.served, rig.verifierClock, opened.Add(check), kept, check)
+	started, answer := transport.hold(t)
+	awaitArmedAt(t, fake, "the check at the kept end", kept)
+	fake.Set(kept)
+	testwait.Receive(t, "the check's introspection to reach the held broker", started)
+	fake.Set(kept.Add(check))
+	testwait.Receive(t, "the upgrade's answer once its check's deadline passed", upgrade.answered)
+	requireUpgradeRefused(t, rig.served, upgrade, http.StatusInternalServerError, "INTERNAL", "the live upgrade whose check had no answer")
+	answer()
+	release()
+}
+
+// A check that passes its bound (socketCheckBound, short here) unanswered while the gate's viewer
+// read waits refuses the upgrade 500 INTERNAL, as a request whose read had no answer in time
+// is answered. The row stands in a check, set before the socket opens, that waits for its context.
+//
+// Control: the resolution signalled after the viewer read gives up waiting for the first check.
+func TestALiveUpgradeWhoseCheckPassesItsBoundWhileItsViewerGateWaitsIsRefused500(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	rig := newDocumentSocketTokenRig(t, check, fake)
+	rig.served.socketCheckBound = 200 * time.Millisecond
+	rig.served.brokerTokenCheck = func(r *http.Request) error {
+		<-r.Context().Done()
+		return r.Context().Err()
+	}
+	caller := newBrokerCaller(t)
+	const token = "a-token-whose-check-passes-its-bound-while-its-viewer-gate-waits"
+	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
+	upgrade, release := liveUpgradeHeld(t, rig, caller, token)
+	awaitArmedAt(t, fake, "the upgrade's first check while its viewer read waits", opened.Add(check))
+	fake.Set(opened.Add(check))
+	testwait.Receive(t, "the upgrade's answer once its check passed its bound", upgrade.answered)
+	requireUpgradeRefused(t, rig.served, upgrade, http.StatusInternalServerError, "INTERNAL", "the live upgrade whose check passed its bound")
+	release()
+}
+
+// A check beside the gate's viewer read that finds the caller still resolving costs a sound upgrade
+// nothing. As in TestABrokerTokensLiveUpgradeIsCheckedAtItsKeptEndWhileItsViewerGateWaits, the
+// checks run to the kept end U with the read held, but there the broker answers live, keeping the
+// answer until U' = U + 5 s; the lock then goes, the upgrade answers 101, the socket registers
+// with U' as its kept end, and its check at U + 1 s finds the caller still resolving.
+func TestALiveUpgradeCheckedWhileItsViewerGateWaitsOpensOnTheChecksAnswer(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	rig := newDocumentSocketTokenRig(t, check, fake)
+	caller := newBrokerCaller(t)
+	const token = "a-token-renewed-while-its-viewer-gate-waits"
+	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
+	upgrade, release := liveUpgradeHeld(t, rig, caller, token)
+	kept := opened.Add(ciphertoken.AffirmativeCacheTTL)
+	socketChecksResolve(t, rig.served, rig.verifierClock, opened.Add(check), kept, check)
+	checked, asked := rig.served.heartbeatChecks.Load(), rig.broker.Count()
+	awaitArmedAt(t, fake, "the check at the kept end", kept)
+	fake.Set(kept)
+	waitUntil(t, "the check at the kept end to return", func() bool { return rig.served.heartbeatChecks.Load() > checked })
+	if got := rig.broker.Count() - asked; got != 1 {
+		t.Fatalf("the check at the kept end sent %d introspections to the broker, want 1", got)
+	}
+	awaitArmedAt(t, fake, "the check one check after the kept end", kept.Add(check))
+	if ended(upgrade.answered) {
+		t.Fatalf("the upgrade was answered (%v) while its viewer read waited on the lock", upgrade.err)
+	}
+	release()
+	testwait.Receive(t, "the upgrade's answer once its viewer read went on", upgrade.answered)
+	if upgrade.err != nil {
+		t.Fatalf("the live upgrade whose check found its caller live beside the gate was refused: %v, want 101", upgrade.err)
+	}
+	client := (&socketClient{conn: upgrade.conn, frames: make(chan []byte, 4096), ended: make(chan struct{})}).read()
+	socket := registeredLiveSocket(t, rig)
+	awaitSocketKeptEnd(t, socket, kept.Add(ciphertoken.AffirmativeCacheTTL), "the kept end the check at U took from the broker")
+	socketChecksResolve(t, rig.served, rig.verifierClock, kept.Add(check), kept.Add(2*check), check)
+	if !client.open() {
+		t.Fatalf("the live socket opened beside its checks closed at its next check: %v", client.err)
+	}
+}
