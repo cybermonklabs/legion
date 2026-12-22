@@ -20,7 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	airlockplaceholder "github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/runnerlog"
 )
 
@@ -94,7 +94,7 @@ func sendTestReport(ctx context.Context, client *http.Client, output, project st
 			resultErr = errors.Join(resultErr, fmt.Errorf("write GitHub step summary: %w", summaryErr))
 		}
 	}()
-	if !placeholder.Whole(token, placeholder.MintedPrefix(oauthwire.AirlockResultsWord)) {
+	if !airlockplaceholder.Whole(token, airlockplaceholder.MintedPrefix(oauthwire.AirlockResultsWord)) {
 		return errors.New("send requires a results credential from agent-secrets result-grant")
 	}
 	base, err := url.Parse(os.Getenv("DISPATCH_URL"))
