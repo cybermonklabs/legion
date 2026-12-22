@@ -4627,9 +4627,9 @@ theorem entryRun_ge {runs : List Run} {T : String} {P : Int64} {R : String} {q :
   simp only [decide_eq_false_iff_not, gt_iff_lt, Int64.not_lt] at h
   exact h
 
-/-- The run a report is read against is a run of the state, or no run (place 0). -/
-theorem caseEntry_mem (s : State) (r : Report) : (Case.entry s r).place = 0 ∨ Case.entry s r ∈ s.runs := by
-  simp only [Case.entry, Case.entryOf]
+/-- The run rules 7 to 8 check a report against is a run of the state, or no run (place 0). -/
+theorem caseChecked_mem (s : State) (r : Report) : (Case.checked s r).place = 0 ∨ Case.checked s r ∈ s.runs := by
+  simp only [Case.checked, Case.checkedOf]
   split
   · rw [CaseRules.roleEntryRun_rule]
     rcases h : CaseRules.latestOfRole s.runs r.role with _ | v
@@ -4639,10 +4639,10 @@ theorem caseEntry_mem (s : State) (r : Report) : (Case.entry s r).place = 0 ∨ 
     · left; simp only [Case.entryAt, h]; try rfl
     · exact Or.inr h
 
-/-- 8c's owe of the current entry (`staleOwe`): an owed task of the run the report is read against. -/
+/-- 8c's owe of the checked entry (`staleOwe`): an owed task of the run the report is checked against. -/
 def EntryOwed (s : State) (r : Report) (x : Owed) : Prop :=
-  x.task = (Case.entry s r).task ∧ x.place = (Case.entry s r).place ∧ x.role = (Case.entry s r).role ∧
-    x.entry = (Case.entry s r).entry
+  x.task = (Case.checked s r).task ∧ x.place = (Case.checked s r).place ∧ x.role = (Case.checked s r).role ∧
+    x.entry = (Case.checked s r).entry
 
 /-- An owe of the current entry adds no start above it: rule 7a reads the same. -/
 theorem supersedes_owe {s : State} {r : Report} {L : Core.EffectID} {x : Owed} (hx : EntryOwed s r x) :
@@ -4654,7 +4654,7 @@ theorem supersedes_owe {s : State} {r : Report} {L : Core.EffectID} {x : Owed} (
     rcases List.mem_append.1 ho with ho | ho
     · exact ⟨o, ho, h1, h2, h3, h4⟩
     · rw [List.mem_singleton.1 ho] at h4
-      have h5 : (Case.entry s r).entry < (Case.entry s r).entry := by rw [hx.2.2.2] at h4; exact h4
+      have h5 : (Case.checked s r).entry < (Case.checked s r).entry := by rw [hx.2.2.2] at h4; exact h4
       simp [Int64.lt_iff_toInt_lt] at h5
   · rintro ⟨o, ho, h1, h2, h3, h4⟩
     exact ⟨o, List.mem_append_left _ ho, h1, h2, h3, h4⟩
@@ -4674,14 +4674,14 @@ theorem runsAt_owe {s : State} {r : Report} {L : Core.EffectID} {x : Owed} (hx :
     rcases List.mem_append.1 ho with ho | ho
     · exact hall o ho ht hp hr
     · rw [List.mem_singleton.1 ho] at ht hp hr ⊢
-      rcases caseEntry_mem s r with h0 | hm
+      rcases caseChecked_mem s r with h0 | hm
       · exfalso
         have hu0 : u.«at» = 0 := hp.symm.trans (hx.2.1.trans h0)
         rw [hu0] at h2
         simp [CaseRules.stepOf] at h2
-      · have hk1 : (Case.entry s r).task = u.id := hx.1.symm.trans ht
-        have hk2 : (Case.entry s r).place = u.«at» := hx.2.1.symm.trans hp
-        have hk3 : (Case.entry s r).role = R := hx.2.2.1.symm.trans hr
+      · have hk1 : (Case.checked s r).task = u.id := hx.1.symm.trans ht
+        have hk2 : (Case.checked s r).place = u.«at» := hx.2.1.symm.trans hp
+        have hk3 : (Case.checked s r).role = R := hx.2.2.1.symm.trans hr
         rw [hx.2.2.2, show (CaseRules.runThere s.runs u.id u.«at» R).getD default =
           (entryRun s.runs u.id u.«at» R).1 by rw [CaseRules.entryRun_rule]]
         exact entryRun_ge hm hk1 hk2 hk3
@@ -4694,17 +4694,17 @@ theorem StaleEntryBehind.owe {s : State} {r : Report} {L : Core.EffectID} {x : O
   rw [runsAt_owe hx]
   exact hra
 
-theorem Case.entry_same {s s' : State} {r : Report} (hs : SameBut s s') : Case.entry s' r = Case.entry s r := by
+theorem Case.checked_same {s s' : State} {r : Report} (hs : SameBut s s') : Case.checked s' r = Case.checked s r := by
   rw [hs]; rfl
 
-theorem owes_entry_same {s s' : State} {r : Report} {c : String} (hs : SameBut s s')
-    (h : owes s'.owed c (Case.entry s r) = true) : owes s'.owed c (Case.entry s' r) = true := by
-  rw [Case.entry_same hs]; exact h
+theorem owes_checked_same {s s' : State} {r : Report} {c : String} (hs : SameBut s s')
+    (h : owes s'.owed c (Case.checked s r) = true) : owes s'.owed c (Case.checked s' r) = true := by
+  rw [Case.checked_same hs]; exact h
 
 theorem runsFreeAt_same {s s' : State} {r : Report} (hs : SameBut s s') :
-    runsFreeAt s'.tasks (Case.entry s' r).task (Case.entry s' r).place =
-      runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place := by
-  rw [Case.entry_same hs, hs]
+    runsFreeAt s'.tasks (Case.checked s' r).task (Case.checked s' r).place =
+      runsFreeAt s.tasks (Case.checked s r).task (Case.checked s r).place := by
+  rw [Case.checked_same hs, hs]
 
 /-- C5 (a) for a report refused without spending its key: the same report sent again opens nothing. -/
 theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
@@ -4752,14 +4752,14 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
     exact noOpen_refuse
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
     rw [hw]
-    by_cases hf : runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place = true
+    by_cases hf : runsFreeAt s.tasks (Case.checked s r).task (Case.checked s r).place = true
     · simp only [hf, ↓reduceIte]
-      cases ho : owes s.owed r.claim (Case.entry s r)
+      cases ho : owes s.owed r.claim (Case.checked s r)
       · simp only [Bool.false_eq_true, ↓reduceIte]
         obtain ⟨L, hst⟩ : ∃ L, (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
             "HANDOFF_STALE_ENTRY" w).1 = { s with
-              owed := s.owed ++ [⟨s.lastEffect + 1, r.claim, (Case.entry s r).task, (Case.entry s r).place,
-                (Case.entry s r).role, (Case.entry s r).entry⟩],
+              owed := s.owed ++ [⟨s.lastEffect + 1, r.claim, (Case.checked s r).task, (Case.checked s r).place,
+                (Case.checked s r).role, (Case.checked s r).entry⟩],
               lastEffect := L } := ⟨_, rfl⟩
         have h' : StaleEntryBehind (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
             "HANDOFF_STALE_ENTRY" w).1 r := by
@@ -4770,13 +4770,13 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
             "HANDOFF_STALE_ENTRY" w).1 := rfl
         rw [hw', runsFreeAt_same hsame, hf]
         have ho' : owes (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
-            "HANDOFF_STALE_ENTRY" w).1.owed r.claim (Case.entry s r) = true := by
+            "HANDOFF_STALE_ENTRY" w).1.owed r.claim (Case.checked s r) = true := by
           simp only [refuse, emit, owe, owes_eq_any, List.any_append, List.any_cons, List.any_nil, staleOwe,
             beq_self_eq_true, Bool.and_self, Bool.or_true, Bool.or_false]
         have ho'' : owes (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
             "HANDOFF_STALE_ENTRY" w).1.owed r.claim
-            (Case.entry (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
-              "HANDOFF_STALE_ENTRY" w).1 r) = true := owes_entry_same rfl ho'
+            (Case.checked (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
+              "HANDOFF_STALE_ENTRY" w).1 r) = true := owes_checked_same rfl ho'
         rw [ho'']
         simp only [↓reduceIte]
         exact noOpen_refuse_resend
@@ -4792,13 +4792,14 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
         have ho'' : owes (refuse (emit { s, effects := [], «at» := t }
             { (default : Effect) with kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
             409 "HANDOFF_STALE_ENTRY" w).1.owed r.claim
-            (Case.entry (refuse (emit { s, effects := [], «at» := t }
+            (Case.checked (refuse (emit { s, effects := [], «at» := t }
               { (default : Effect) with kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
-              409 "HANDOFF_STALE_ENTRY" w).1 r) = true := owes_entry_same rfl ho
+              409 "HANDOFF_STALE_ENTRY" w).1 r) = true := owes_checked_same rfl ho
         rw [ho'']
         simp only [↓reduceIte]
         exact noOpen_refuse_resend
-    · have hf' : runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place = false := Bool.eq_false_iff.mpr hf
+    · have hf' : runsFreeAt s.tasks (Case.checked s r).task (Case.checked s r).place = false :=
+        Bool.eq_false_iff.mpr hf
       simp only [hf', Bool.false_eq_true, ↓reduceIte]
       have h' : StaleEntryBehind (refuse { s, effects := [], «at» := t } 409 "HANDOFF_STALE_ENTRY" w).1 r :=
         StaleEntryBehind.same rfl h

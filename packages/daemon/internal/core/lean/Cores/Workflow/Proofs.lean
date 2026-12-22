@@ -374,8 +374,8 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
     have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
     rw [hsite] at l2
     simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
-    simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
-      takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late]
+    simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, reportBy,
+      afterTaken, takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
@@ -387,8 +387,8 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
       simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
     rw [hsite] at l2
     simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
-    simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
-      takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late]
+    simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, reportBy,
+      afterTaken, takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
@@ -458,7 +458,7 @@ def InvalidOutcome (s : State) (r : Report) (out : State × List Effect) : Prop 
 entry again: it resends an already owed entry without opening a second obligation, else it owes it. Where that task
 is in any wait, it refuses and owes nothing: the wait's release owes a fresh entry (LEGION, 2026-12-16 16:31Z). -/
 def BehindOutcome (s : State) (r : Report) (out : State × List Effect) : Prop :=
-  let e := Case.entry s r
+  let e := Case.checked s r
   (runsFreeAt s.tasks e.task e.place = true → owes s.owed r.claim e = true →
     out.1 = { s with lastEffect := s.lastEffect + 1 + 1 } ∧
     ∃ f, out.2 = [{ (default : Effect) with
@@ -1401,22 +1401,23 @@ theorem clause5b {s : State} {t : Core.Time} {r : Report} (h : StaleEntryBehind 
     BehindOutcome s r (report s t r) := by
   obtain ⟨w, hw⟩ := report_behind (t := t) h
   rw [hw]
-  by_cases hf : runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place = true
+  by_cases hf : runsFreeAt s.tasks (Case.checked s r).task (Case.checked s r).place = true
   · simp only [hf, ↓reduceIte]
-    by_cases ho : owes s.owed r.claim (Case.entry s r) = true
+    by_cases ho : owes s.owed r.claim (Case.checked s r) = true
     · simp only [ho, ↓reduceIte]
       refine ⟨fun _ _ => ⟨rfl, { (default : Effect) with
         id := s.lastEffect + 1 + 1, kind := EffectRefuse,
         refuse := { status := 409, code := "HANDOFF_STALE_ENTRY", words := w } }, rfl, rfl, rfl, rfl, rfl⟩,
         fun _ h => absurd h (by simp [ho]), fun h => absurd h (by simp [hf])⟩
-    · have ho' : owes s.owed r.claim (Case.entry s r) = false := Bool.eq_false_iff.mpr ho
+    · have ho' : owes s.owed r.claim (Case.checked s r) = false := Bool.eq_false_iff.mpr ho
       simp only [ho', Bool.false_eq_true, ↓reduceIte, owe_eq]
       refine ⟨fun _ h => absurd h (by simp [ho']), fun _ _ => ⟨rfl,
         { (default : Effect) with
           id := s.lastEffect + 1 + 1 + 1, kind := EffectRefuse,
           refuse := { status := 409, code := "HANDOFF_STALE_ENTRY", words := w } }, rfl, rfl, rfl, rfl, rfl⟩,
         fun h => absurd h (by simp [hf])⟩
-  · have hf' : runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place = false := Bool.eq_false_iff.mpr hf
+  · have hf' : runsFreeAt s.tasks (Case.checked s r).task (Case.checked s r).place = false :=
+      Bool.eq_false_iff.mpr hf
     simp only [hf', Bool.false_eq_true, ↓reduceIte]
     refine ⟨fun h => absurd h (by simp [hf']), fun h => absurd h (by simp [hf']), fun _ => ⟨rfl,
       { (default : Effect) with
@@ -10163,13 +10164,13 @@ end Workflow
 
 `ValidReportAdvancesOn` reads where a report stands through `ProofsBase`'s `Case.*`, the copy's own functions, which the
 proofs above unfold `report` with. `ValidReportAdvancesRuleOn` is the same statement with every case read from doc.go:
-T, phase(T), rolePlace(T, role), entry, row, the step's worker, reported, current, left its phase and the late review are
-`CaseRules`' definitions (`scopeOf`, `taskNamed`, `phaseOf`, `rolePlaceOf`, `entryOf`, `rowOn`, `workerOf`,
-`reportedOf`, `IsCurrent`, `LeftItsPhase`, `LateReview`, `RunsAt`, `stepPlaceOf`, doc.go:402-494), and each case
-predicate (`ReportRule.*`) is built from them as doc.go's rules 1 to 17 name it. `ReportRule.*_iff` proves each equal to
-the copy's reading by `CaseRules`' `*_rule` theorems, so `validReportAdvancesRuleOn_iff` makes the two statements equal
-for every answer, `validReportAdvancesRule_iff` for every step function at every event of kind `Report`, and
-`valid_report_advances_rule` proves the doc.go reading of the copy's `step`.
+T, phase(T), rolePlace(T, role), entry, checked, row, the step's worker, reported, current, left its phase and the late
+review are `CaseRules`' definitions (`scopeOf`, `taskNamed`, `phaseOf`, `rolePlaceOf`, `entryOf`, `checkedOf`, `rowOn`,
+`workerOf`, `reportedOf`, `IsCurrent`, `LeftItsPhase`, `LateReview`, `RunsAt`, `stepPlaceOf`, doc.go:402-494), and each
+case predicate (`ReportRule.*`) is built from them as doc.go's rules 1 to 17 name it. `ReportRule.*_iff` proves each
+equal to the copy's reading by `CaseRules`' `*_rule` theorems, so `validReportAdvancesRuleOn_iff` makes the two
+statements equal for every answer, `validReportAdvancesRule_iff` for every step function at every event of kind
+`Report`, and `valid_report_advances_rule` proves the doc.go reading of the copy's `step`.
 
 Not read from doc.go here: the copy's lookups of an applied key (`appliedOf`) and a receipt (`newestReceipt`), the words
 of rules 13 and 14a (`returnRefusal`, `mergedForwardRefusal`) and a phase's handoff word (`handoffOf`), and the cases of
@@ -10203,15 +10204,19 @@ def stands : Phase := phaseOf (task s r)
 /-- rolePlace(T, r.Role) (doc.go:416-417). -/
 def place : Int64 := rolePlaceOf (task s r) r.role
 
-/-- entry (doc.go:418-422): the run of r.Role at rolePlace(T, r.Role) with the highest Entry, or where that place is 0,
-r.Role's run of its highest entry on the issue; the zero run where none is. -/
-def entry : Run := (entryOf s (task s r) r.role).getD default
+/-- entry (doc.go:444-448): the run of r.Role at rolePlace(T, r.Role) with the highest Entry, or where that place is 0,
+r's own run where it is a run of T and of r.Role; the zero run where none is. -/
+def entry : Run := (entryOf s (task s r) r).getD default
 
-/-- row (doc.go:418-422). -/
-def row : Row := rowOn s (task s r) r.role
+/-- checked (doc.go:452-453): entry, or where rolePlace(T, r.Role) is 0, r.Role's newest run on the issue, of any
+task; the zero run where none is. Rules 7 to 8 read it. -/
+def checked : Run := (checkedOf s (task s r) r.role).getD default
 
-/-- The step's worker (doc.go rule 7, 446-450). -/
-def worker : String := workerOf s (task s r) r.role
+/-- row (doc.go:444-448). -/
+def row : Row := rowOn s (task s r) r
+
+/-- The step's worker (doc.go rule 7, 477-481). -/
+def worker : String := workerOf s (task s r) r
 
 /-- reported (doc.go rule 9, 460-463). -/
 def reported : Phase := reportedOf s r (stands s r)
@@ -10271,8 +10276,13 @@ theorem place_eq : place s r = Case.place s r := by
   rw [place, task_eq, Case.place, rolePlace_rule]
 
 theorem entry_eq : entry s r = Case.entry s r := by
-  have h := entry_rule s (Case.task s r) r.role
+  have h := entry_rule s (Case.task s r) r
   rw [entry, task_eq]
+  exact (congrArg Prod.fst h).symm
+
+theorem checked_eq : checked s r = Case.checked s r := by
+  have h := checked_rule s (Case.task s r) r
+  rw [checked, task_eq]
   exact (congrArg Prod.fst h).symm
 
 theorem row_eq : row s r = Case.row s r := by
@@ -10332,9 +10342,9 @@ def AnotherAuthor : Prop :=
   OfTask s r ∧ (task s r).id ≠ "" ∧ worker s r ≠ "" ∧ r.claim ≠ "" ∧ r.claim ≠ worker s r
 
 /-- Rule 7a (LEGION 2026-12-19 04:37:14Z, #10082 design row 3): Owed holds a start of T at rolePlace(T, r.Role) and
-r.Role whose Entry is above entry's, a start whose run the record does not hold: entry's run is superseded. -/
+r.Role whose Entry is above checked's, a start whose run the record does not hold: checked's run is superseded. -/
 def Supersedes : Prop :=
-  ∃ o ∈ s.owed, o.task = (task s r).id ∧ o.place = place s r ∧ o.role = r.role ∧ o.entry > (entry s r).entry
+  ∃ o ∈ s.owed, o.task = (task s r).id ∧ o.place = place s r ∧ o.role = r.role ∧ o.entry > (checked s r).entry
 
 /-- Past rule 7, and not superseded (rule 7a). -/
 def OfTheWorker : Prop :=
@@ -10344,22 +10354,22 @@ def OfTheWorker : Prop :=
 def RunSuperseded : Prop :=
   OfTask s r ∧ ((task s r).id = "" ∨ worker s r = "" ∨ r.claim = "" ∨ r.claim = worker s r) ∧ Supersedes s r
 
-/-- Rule 8 (doc.go:451): r.Entry and entry's Entry both above 0 and differing. -/
+/-- Rule 8 (doc.go:485): r.Entry and checked's Entry both above 0 and differing. -/
 def EntryDiffers : Prop :=
-  OfTheWorker s r ∧ r.entry ≠ 0 ∧ (entry s r).entry ≠ 0 ∧ r.entry ≠ (entry s r).entry
+  OfTheWorker s r ∧ r.entry ≠ 0 ∧ (checked s r).entry ≠ 0 ∧ r.entry ≠ (checked s r).entry
 
-/-- Rules 8a and 8b (doc.go:452-454): not runsAt(phase(T), r.Role), or r.Entry above entry's. -/
+/-- Rules 8a and 8b (doc.go:486-488): not runsAt(phase(T), r.Role), or r.Entry above checked's. -/
 def StaleEntryAhead : Prop :=
-  EntryDiffers s r ∧ (¬ RunsAt s (stands s r) r.role ∨ r.entry > (entry s r).entry)
+  EntryDiffers s r ∧ (¬ RunsAt s (stands s r) r.role ∨ r.entry > (checked s r).entry)
 
-/-- Rule 8c's exception (doc.go:455-456): phase(T) ends with a handoff record, entry was not raised by a move back,
+/-- Rule 8c's exception (doc.go:489-490): phase(T) ends with a handoff record, checked was not raised by a move back,
 and r.Commit is named and is PullRequest.Head. -/
 def Answers : Prop :=
-  (handoffOf (stands s r)).1 ≠ "" ∧ (entry s r).movedBack = false ∧ r.commit ≠ "" ∧ r.commit = s.pullRequest.head
+  (handoffOf (stands s r)).1 ≠ "" ∧ (checked s r).movedBack = false ∧ r.commit ≠ "" ∧ r.commit = s.pullRequest.head
 
-/-- Rule 8c (doc.go:455-458). -/
+/-- Rule 8c (doc.go:489-494). -/
 def StaleEntryBehind : Prop :=
-  EntryDiffers s r ∧ RunsAt s (stands s r) r.role ∧ ¬ r.entry > (entry s r).entry ∧ ¬ Answers s r
+  EntryDiffers s r ∧ RunsAt s (stands s r) r.role ∧ ¬ r.entry > (checked s r).entry ∧ ¬ Answers s r
 
 /-- Rule 9a (doc.go): reported is phase(T), and r is not of an active place of T and of T's own current run there. -/
 def OtherPlace : Prop := reported s r = stands s r ∧ ¬ Placed s r
@@ -10432,20 +10442,20 @@ theorem anotherAuthor_iff : AnotherAuthor s r ↔ Workflow.AnotherAuthor s r := 
   simp only [AnotherAuthor, Workflow.AnotherAuthor, ofTask_iff, task_eq, worker_eq]
 theorem supersedes_iff : Supersedes s r ↔ Workflow.Supersedes s r := by
   unfold Supersedes Workflow.Supersedes
-  rw [supersedingEntry_gt_iff, task_eq, place_eq, entry_eq]
+  rw [supersedingEntry_gt_iff, task_eq, place_eq, checked_eq]
 theorem ofTheWorker_iff : OfTheWorker s r ↔ Workflow.OfTheWorker s r := by
   simp only [OfTheWorker, Workflow.OfTheWorker, ofTask_iff, task_eq, worker_eq, supersedes_iff]
 theorem runSuperseded_iff : RunSuperseded s r ↔ Workflow.RunSuperseded s r := by
   simp only [RunSuperseded, Workflow.RunSuperseded, ofTask_iff, task_eq, worker_eq, supersedes_iff]
 theorem entryDiffers_iff : EntryDiffers s r ↔ Workflow.EntryDiffers s r := by
-  simp only [EntryDiffers, Workflow.EntryDiffers, ofTheWorker_iff, entry_eq]
+  simp only [EntryDiffers, Workflow.EntryDiffers, ofTheWorker_iff, checked_eq]
 theorem staleEntryAhead_iff : StaleEntryAhead s r ↔ Workflow.StaleEntryAhead s r := by
-  simp only [StaleEntryAhead, Workflow.StaleEntryAhead, entryDiffers_iff, runsAt_iff, stands_eq, entry_eq,
+  simp only [StaleEntryAhead, Workflow.StaleEntryAhead, entryDiffers_iff, runsAt_iff, stands_eq, checked_eq,
     Bool.not_eq_true]
 theorem answers_iff : Answers s r ↔ Workflow.Answers s r := by
-  simp only [Answers, Workflow.Answers, stands_eq, entry_eq]
+  simp only [Answers, Workflow.Answers, stands_eq, checked_eq]
 theorem staleEntryBehind_iff : StaleEntryBehind s r ↔ Workflow.StaleEntryBehind s r := by
-  simp only [StaleEntryBehind, Workflow.StaleEntryBehind, entryDiffers_iff, runsAt_iff, stands_eq, entry_eq,
+  simp only [StaleEntryBehind, Workflow.StaleEntryBehind, entryDiffers_iff, runsAt_iff, stands_eq, checked_eq,
     answers_iff]
 theorem otherPlace_iff : OtherPlace s r ↔ Workflow.OtherPlace s r := by
   unfold OtherPlace Workflow.OtherPlace

@@ -92,8 +92,10 @@ def entryRun (runs : List Run) (task : String) (place : Int64) (role : String) :
       ran := true
   return (found, ran)
 
-/-- Go's `roleEntryRun`: `role`'s run of its highest entry on the issue; equal entries prefer the
-later task, then the later place. -/
+/-- Go's `roleEntryRun`: `role`'s run of its highest entry on the issue; equal entries prefer the later task, then the
+later place. Where a role works no step of the report's task, rules 7 to 8 judge the report against it (`report`'s
+`checked`); the plants of `Faults/` that copy an earlier `report`, and `Faults/PlaceZeroOwnRun.lean`'s, also read the
+run and row there from it. -/
 def roleEntryRun (runs : List Run) (role : String) : Run × Bool := Id.run do
   let mut found : Run := default
   let mut ran := false
@@ -275,6 +277,12 @@ is rule 9a's one reading of where `t` stands (`reportPlaced` reads every place t
 admitted), so a task that stands at several places at once widens this definition alone. -/
 def activePlace (t : Task) (task : String) (place : Int64) : Bool :=
   task == t.id && decide (1 ≤ place) && place == t.«at»
+
+/-- Go's `ownRunOn`: the run of a report whose role works no step of `task`: `r`'s own run (`reportedRun`) where it
+is a run of `task` and of `r`'s role, else none, so the role's newer run of another task is never read. -/
+def ownRunOn (s : State) (r : Report) (task : String) : Run × Bool :=
+  let own := reportedRun s r
+  if (own.2 && own.1.task == task && own.1.role == r.role) = true then (own.1, true) else (default, false)
 
 def reportedPhase (s : State) (r : Report) (stands : Phase) : Phase := Id.run do
   let (found, ok) := reportedRun s r

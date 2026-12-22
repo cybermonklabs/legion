@@ -186,8 +186,8 @@ theorem settleRoundWith_copy : settleRoundWith rejectedAttestation tellRejection
   funext st ti row before at_ carried ended worked
   rfl
 
-/-- `report` (`Step.lean:601-767`) over `attOf`, `tellLate` and `round` in place of `attestationOf`, `tellLateReview` and
-`settleRound` (`reportWith_copy`). -/
+/-- `report` (`Step.lean`, `reportBy` over `ownRunOn`) over `attOf`, `tellLate` and `round` in place of
+`attestationOf`, `tellLateReview` and `settleRound` (`reportWith_copy`). -/
 def reportWith (attOf : State → Task → Row → Run → Report → Bool → Bool → List Attestation × String × String)
     (tellLate : Stepping → Nat → Int64 → Handoff → Row → Stepping)
     (round : Stepping → Nat → Row → Round → Core.Time → Handoff → Notice → StepRecord → Stepping)
@@ -216,36 +216,37 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
   let place := rolePlace t r.role
   let mut row := rowAt s.rows t.id place r.role
   let (entry, ran) := entryRun s.runs t.id place r.role
-  let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
+  let (checked, _) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
+  let (entry, ran) := if place == 0 then ownRunOn s r t.id else (entry, ran)
   if place == 0 && ran then
     row := rowAt s.rows entry.task entry.place r.role
-  let mut worker := entry.claim
+  let mut worker := checked.claim
   let (_, ok) := stepAt t place
   if ok && !ran then
     worker := claimOf s t place
   if t.id != "" && worker != "" && r.claim != "" && r.claim != worker then
     return refuse st 409 "HANDOFF_NOT_THE_STEPS_WORKER" (notTheStepsWorkerWords r.claim r.role s.issue worker)
-  let superseding := supersedingEntry s.owed t.id place r.role entry.entry
-  if superseding > entry.entry then
-    return refuse st 409 "HANDOFF_RUN_SUPERSEDED" (runSupersededWords s.issue r.role stands entry.entry superseding)
-  if r.entry != 0 && entry.entry != 0 && r.entry != entry.entry then
+  let superseding := supersedingEntry s.owed t.id place r.role checked.entry
+  if superseding > checked.entry then
+    return refuse st 409 "HANDOFF_RUN_SUPERSEDED" (runSupersededWords s.issue r.role stands checked.entry superseding)
+  if r.entry != 0 && checked.entry != 0 && r.entry != checked.entry then
     if !runsAt s stands r.role then
       return refuse st 409 "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
-    else if r.entry > entry.entry then
-      return refuse st 409 "HANDOFF_STALE_ENTRY" (unraisedEntryWords s.issue r.role stands entry.entry r.entry)
+    else if r.entry > checked.entry then
+      return refuse st 409 "HANDOFF_STALE_ENTRY" (unraisedEntryWords s.issue r.role stands checked.entry r.entry)
     let (word, _) := handoffOf stands
-    let clause := behindClause (word != "") r.commit s.pullRequest.head entry.movedBack
+    let clause := behindClause (word != "") r.commit s.pullRequest.head checked.movedBack
     if clause != "" then
-      let (step, _) := stepAt t entry.place
+      let (step, _) := stepAt t checked.place
       let owed : Owe := { (default : Owe) with
-        claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
-        entry := entry.entry, movedBack := entry.movedBack }
-      if runsFreeAt s.tasks entry.task entry.place then
-        if owes s.owed r.claim entry then
+        claim := r.claim, role := checked.role, task := checked.task, place := checked.place, phase := step.phase,
+        entry := checked.entry, movedBack := checked.movedBack }
+      if runsFreeAt s.tasks checked.task checked.place then
+        if owes s.owed r.claim checked then
           st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
         else
           st := owe st EffectOweEntry owed
-      return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
+      return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands checked.entry r.entry clause)
   let reported := reportedPhase s r stands
   if reported == stands && !reportPlaced s t place r then
     return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
@@ -359,7 +360,7 @@ theorem reportWith_settleStep_copy : reportWith.settleStep = report.settleStep :
 
 theorem reportWith_copy : reportWith attestationOf tellLateReview settleRound = report := by
   funext s at_ r
-  unfold reportWith report
+  unfold reportWith report reportBy
   rw [reportWith_settleStep_copy]
 
 /-- `step` (`Step.lean:1024-1035`) over `rep` in place of `report`, the only caller of `attestationOf`, `tellLateReview`

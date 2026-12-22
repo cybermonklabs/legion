@@ -455,9 +455,9 @@
 // of T whose role is role, else 0. stepOfRole(T, role) is the first step place of T whose role is
 // role, else 0. row is role's row at rolePlace(T, role), the zero row where none is kept, and entry
 // the run there of role with the highest Entry, the zero run where none is; where rolePlace(T, role)
-// is 0, T giving role no place, entry is role's run of its highest entry on the issue, of the later
-// task and then the later place where entries are equal, and row is role's row at entry's task and
-// place, the step that run ran.
+// is 0, T giving role no place, entry is r's run (rule 9) where it is a run of T and r.Role, else
+// the zero run, and row is role's row at entry's place on T. checked is entry, and at place 0 role's
+// run of its highest entry on the issue, of the later task and then place where entries are equal.
 //
 // Before every rule below, r.ReturnTo below 0 is refused 400 INVALID_RETURN_TO with the words of
 // intake.InvalidReturnTo, unspent, the state as it was: no step has a place below 1, and the route
@@ -481,24 +481,24 @@
 //  5. r's scope is no task of the state: refuse 409 HANDOFF_NOT_CURRENT_PHASE (no step of the plan);
 //     spent.
 //  6. T is passed: refuse 409 HANDOFF_NOT_CURRENT_PHASE (waits for attestation); spent.
-//  7. On a task of a plan (ID not ""), the step's worker is entry's claim, or where no run is, the
+//  7. On a task of a plan (ID not ""), the step's worker is checked's claim, or where no run is, the
 //     claim of the step at rolePlace(T, role) (OwnArchitect at the retro of a task whose owner does
-//     it), or none at place 0. A worker that is not r.Claim, both named: refuse 409
-//     HANDOFF_NOT_THE_STEPS_WORKER; unspent. An issue with no plan rows keeps one row of no step for
-//     each role, so the engine holds none of its claims to a worker.
-//     7a. Owed holds a start of T at rolePlace(T, role) and r.Role whose Entry is above entry's:
-//     entry's run is superseded by a start whose run the record does not hold (its role or model
+//     it). A worker that is not r.Claim, both named: refuse 409 HANDOFF_NOT_THE_STEPS_WORKER;
+//     unspent. An issue with no plan rows keeps one row of no step for each role, so the engine
+//     holds none of its claims to a worker.
+//     7a. Owed holds a start of T at rolePlace(T, role) and r.Role whose Entry is above checked's:
+//     checked's run is superseded by a start whose run the record does not hold (its role or model
 //     gone, the start refused): refuse 409 HANDOFF_RUN_SUPERSEDED, naming both entries; unspent.
-//  8. r.Entry and entry's Entry are both above 0 and differ, at = phase(T):
+//  8. r.Entry and checked's Entry are both above 0 and differ, at = phase(T):
 //     a. not runsAt(at, r.Role): refuse 409 HANDOFF_NOT_CURRENT_PHASE; unspent.
-//     b. r.Entry is above entry's: refuse 409 HANDOFF_STALE_ENTRY (an entry no task carried);
+//     b. r.Entry is above checked's: refuse 409 HANDOFF_STALE_ENTRY (an entry no task carried);
 //     unspent.
-//     c. at ends with no handoff record, or entry was raised by a move back, or r.Commit is ""
-//     or is not PullRequest.Head: where entry's task runs at entry's place and waits for nothing,
-//     owe_entry of entry to r.Claim, at every such refusal as the engine re-sends it, with its open
-//     unless Owed already holds that claim, task, place and entry; at a task in any wait, nothing is
-//     owed (the wait's release owes a fresh entry); then refuse 409 HANDOFF_STALE_ENTRY; unspent.
-//     Otherwise the report goes on.
+//     c. at ends with no handoff record, or checked was raised by a move back, or r.Commit is ""
+//     or is not PullRequest.Head: where checked's task runs at its place and waits for nothing,
+//     owe_entry of checked to r.Claim, at every such refusal as the engine re-sends it, with its
+//     open unless Owed already holds that claim, task, place and entry; at a task in any wait,
+//     nothing is owed (the wait's release owes a fresh entry); then refuse 409 HANDOFF_STALE_ENTRY;
+//     unspent. Otherwise the report goes on.
 //  9. reported is the phase of r's run: the first run, in Runs' order, of r.Claim and r.Role at
 //     r.Entry where r.Entry is above 0, else the first run of r.Claim of the highest entry; the
 //     phase its start recorded, else the phase of its place on its task's line; phase(T) where

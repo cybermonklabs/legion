@@ -36,22 +36,30 @@ abbrev task (s : State) (r : Report) : Task := s.tasks.getD (index s r) default
 abbrev stands (s : State) (r : Report) : Phase := standing (task s r)
 abbrev place (s : State) (r : Report) : Int64 := rolePlace (task s r) r.role
 /-- `entry`: the role's run at the task's place, or where the role runs no place of the task
-(`place` is 0), its run of the highest entry on the issue. -/
+(`place` is 0), the report's own run where it is a run of the task and the role (`ownRunOn`). -/
 abbrev entryAt (s : State) (r : Report) : Run × Bool := entryRun s.runs (task s r).id (place s r) r.role
 
 abbrev entryOf (s : State) (r : Report) : Run × Bool :=
-  if (place s r == 0) = true then roleEntryRun s.runs r.role else ((entryAt s r).1, (entryAt s r).2)
+  if (place s r == 0) = true then ownRunOn s r (task s r).id else ((entryAt s r).1, (entryAt s r).2)
 
 abbrev entry (s : State) (r : Report) : Run := (entryOf s r).1
+
+/-- `checked`: the run rules 7 to 8 judge the report against: `entry`'s run where the role works a place of the task,
+and where it works none (`place` 0), the role's newest run of the issue, of any task (`roleEntryRun`). -/
+abbrev checkedOf (s : State) (r : Report) : Run × Bool :=
+  if (place s r == 0) = true then roleEntryRun s.runs r.role else ((entryAt s r).1, (entryAt s r).2)
+
+abbrev checked (s : State) (r : Report) : Run := (checkedOf s r).1
 
 abbrev row (s : State) (r : Report) : Row :=
   if place s r == 0 && (entryOf s r).2 then
     rowAt s.rows (entry s r).task (entry s r).place r.role
   else rowAt s.rows (task s r).id (place s r) r.role
 
+/-- The step's worker (rule 7): the claim of the step at `place` where no run is, else `checked`'s. -/
 def worker (s : State) (r : Report) : String :=
   if (stepAt (task s r) (place s r)).2 && !(entryOf s r).2 then claimOf s (task s r) (place s r)
-  else (entry s r).claim
+  else (checked s r).claim
 
 abbrev reported (s : State) (r : Report) : Phase := reportedPhase s r (stands s r)
 
@@ -107,9 +115,10 @@ def AnotherAuthor : Prop :=
   OfTask s r ∧ (Case.task s r).id ≠ "" ∧ Case.worker s r ≠ "" ∧ r.claim ≠ "" ∧ r.claim ≠ Case.worker s r
 
 /-- Rule 7a (LEGION 2026-12-19 04:37:14Z, #10082 design row 3): `Owed` holds a start of the report's task at its place
-and role above the entry of the run the report is read against: that run is superseded. -/
+and role above the entry of the run the report is checked against: that run is superseded. -/
 def Supersedes : Prop :=
-  supersedingEntry s.owed (Case.task s r).id (Case.place s r) r.role (Case.entry s r).entry > (Case.entry s r).entry
+  supersedingEntry s.owed (Case.task s r).id (Case.place s r) r.role (Case.checked s r).entry >
+    (Case.checked s r).entry
 
 /-- The step's worker reports (rule 7), and the run it is read against is not superseded (rule 7a). -/
 def OfTheWorker : Prop :=
@@ -122,17 +131,17 @@ def RunSuperseded : Prop :=
     Supersedes s r
 
 def EntryDiffers : Prop :=
-  OfTheWorker s r ∧ r.entry ≠ 0 ∧ (Case.entry s r).entry ≠ 0 ∧ r.entry ≠ (Case.entry s r).entry
+  OfTheWorker s r ∧ r.entry ≠ 0 ∧ (Case.checked s r).entry ≠ 0 ∧ r.entry ≠ (Case.checked s r).entry
 
 def StaleEntryAhead : Prop :=
-  EntryDiffers s r ∧ (runsAt s (Case.stands s r) r.role = false ∨ r.entry > (Case.entry s r).entry)
+  EntryDiffers s r ∧ (runsAt s (Case.stands s r) r.role = false ∨ r.entry > (Case.checked s r).entry)
 
 def Answers : Prop :=
-  (handoffOf (Case.stands s r)).1 ≠ "" ∧ (Case.entry s r).movedBack = false ∧ r.commit ≠ "" ∧
+  (handoffOf (Case.stands s r)).1 ≠ "" ∧ (Case.checked s r).movedBack = false ∧ r.commit ≠ "" ∧
   r.commit = s.pullRequest.head
 
 def StaleEntryBehind : Prop :=
-  EntryDiffers s r ∧ runsAt s (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.entry s r).entry ∧
+  EntryDiffers s r ∧ runsAt s (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.checked s r).entry ∧
   ¬ Answers s r
 
 /-- Rule 9a: `r` is of the phase its task stands at, and not of an active place of the task and that place's current
@@ -585,8 +594,8 @@ theorem worker_disj_bools {s : State} {r : Report}
       ((Case.task s r).id != "" && claimOf s (Case.task s r) (Case.place s r) != "" && r.claim != "" &&
         r.claim != claimOf s (Case.task s r) (Case.place s r)) = false) ∧
     (¬ ((stepAt (Case.task s r) (Case.place s r)).snd && !(Case.entryOf s r).snd) = true →
-      ((Case.task s r).id != "" && (Case.entry s r).claim != "" && r.claim != "" &&
-        r.claim != (Case.entry s r).claim) = false) := by
+      ((Case.task s r).id != "" && (Case.checked s r).claim != "" && r.claim != "" &&
+        r.claim != (Case.checked s r).claim) = false) := by
   constructor
   · intro hc
     simp only [Case.worker, hc, ↓reduceIte] at hw
@@ -600,31 +609,31 @@ theorem OfTheWorker.bools {s : State} {r : Report} (h : OfTheWorker s r) :
       ((Case.task s r).id != "" && claimOf s (Case.task s r) (Case.place s r) != "" && r.claim != "" &&
         r.claim != claimOf s (Case.task s r) (Case.place s r)) = false) ∧
     (¬ ((stepAt (Case.task s r) (Case.place s r)).snd && !(Case.entryOf s r).snd) = true →
-      ((Case.task s r).id != "" && (Case.entry s r).claim != "" && r.claim != "" &&
-        r.claim != (Case.entry s r).claim) = false) :=
+      ((Case.task s r).id != "" && (Case.checked s r).claim != "" && r.claim != "" &&
+        r.claim != (Case.checked s r).claim) = false) :=
   worker_disj_bools h.2.1
 
 /-- Rules 7 and 7a pass, in the forms the copy tests: the worker's refusal and the superseded run's refusal are not
 taken. -/
 theorem OfTheWorker.bool {s : State} {r : Report} (h : OfTheWorker s r) :
     ((Case.task s r).id != "" && Case.worker s r != "" && r.claim != "" && r.claim != Case.worker s r) = false ∧
-      ¬ supersedingEntry s.owed (Case.task s r).id (Case.place s r) r.role (Case.entry s r).entry >
-        (Case.entry s r).entry :=
+      ¬ supersedingEntry s.owed (Case.task s r).id (Case.place s r) r.role (Case.checked s r).entry >
+        (Case.checked s r).entry :=
   ⟨worker_bool h.2.1, h.2.2⟩
 
 /-- Rule 8 passes: none of its refusals answers. -/
 theorem entry8_bools {s : State} {r : Report} (hw : OfTheWorker s r) (ha : ¬ StaleEntryAhead s r)
     (hb : ¬ StaleEntryBehind s r)
-    (hD : (r.entry != 0 && (Case.entry s r).entry != 0 && r.entry != (Case.entry s r).entry) = true) :
-    runsAt s (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.entry s r).entry ∧
+    (hD : (r.entry != 0 && (Case.checked s r).entry != 0 && r.entry != (Case.checked s r).entry) = true) :
+    runsAt s (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.checked s r).entry ∧
       behindClause ((handoffOf (Case.stands s r)).fst != "") r.commit s.pullRequest.head
-        (Case.entry s r).movedBack = "" := by
+        (Case.checked s r).movedBack = "" := by
   have hd : EntryDiffers s r := ⟨hw, by simpa only [Bool.and_eq_true, bne_iff_ne, and_assoc] using hD⟩
   have h1 : runsAt s (Case.stands s r) r.role = true := by
     cases hc : runsAt s (Case.stands s r) r.role
     · exact absurd ⟨hd, Or.inl hc⟩ ha
     · rfl
-  have h2 : ¬ r.entry > (Case.entry s r).entry := fun hc => ha ⟨hd, Or.inr hc⟩
+  have h2 : ¬ r.entry > (Case.checked s r).entry := fun hc => ha ⟨hd, Or.inr hc⟩
   have h3 : Answers s r := Classical.byContradiction fun hc => hb ⟨hd, h1, h2, hc⟩
   obtain ⟨h31, h32, h33, h34⟩ := h3
   exact ⟨h1, h2, behindClause_eq_empty.mpr ⟨by simpa only [bne_iff_ne] using h31, h32, h33, h34⟩⟩
@@ -636,10 +645,10 @@ theorem otherPlace_bool {s : State} {r : Report} :
 
 /-- Rules 8 and 9a pass, in the Bool forms the copy tests. -/
 theorem Judged.entry_bools {s : State} {r : Report} (h : Judged s r) :
-    ((r.entry != 0 && (Case.entry s r).entry != 0 && r.entry != (Case.entry s r).entry) = true →
-      runsAt s (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.entry s r).entry ∧
+    ((r.entry != 0 && (Case.checked s r).entry != 0 && r.entry != (Case.checked s r).entry) = true →
+      runsAt s (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.checked s r).entry ∧
         behindClause ((handoffOf (Case.stands s r)).fst != "") r.commit s.pullRequest.head
-          (Case.entry s r).movedBack = "") ∧
+          (Case.checked s r).movedBack = "") ∧
     (Case.reported s r == Case.stands s r && !Case.placed s r) = false :=
   ⟨entry8_bools h.1 h.2.1 h.2.2.1, Bool.eq_false_iff.mpr fun hx => h.2.2.2 (otherPlace_bool.mp hx)⟩
 
@@ -875,7 +884,7 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
     have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
     rw [hsite] at l2
     simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
-    simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
+    simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, reportBy]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
@@ -889,7 +898,7 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
     have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
     rw [hsite] at l2
     simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
-    simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
+    simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, reportBy]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
@@ -904,7 +913,7 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
 /-- Unfold `report` once, keeping its join points while it merges their calls, then decide the
 branches the facts `ls` settle. -/
 macro "navigate" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic| (
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report];
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, reportBy];
   simp only [Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
     Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
     Bool.and_self, bne_self_eq_false, Id.run_pure, $ls,*]))
@@ -977,13 +986,13 @@ theorem report_superseded {s : State} {t : Core.Time} {r : Report} (h : RunSuper
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hT
   have fwk := worker_bool hw
   simp only [Case.worker] at fwk
-  have hs : supersedingEntry s.owed (Case.task s r).id (Case.place s r) r.role (Case.entry s r).entry >
-      (Case.entry s r).entry := hsup
+  have hs : supersedingEntry s.owed (Case.task s r).id (Case.place s r) r.role (Case.checked s r).entry >
+      (Case.checked s r).entry := hsup
   navigate [↓ite_serves hT.1, f0, g1, g2, g3, fwk, hs]
   exact ⟨_, rfl⟩
 
 theorem EntryDiffers.bool {s : State} {r : Report} (h : EntryDiffers s r) :
-    (r.entry != 0 && (Case.entry s r).entry != 0 && r.entry != (Case.entry s r).entry) = true := by
+    (r.entry != 0 && (Case.checked s r).entry != 0 && r.entry != (Case.checked s r).entry) = true := by
   obtain ⟨-, h1, h2, h3⟩ := h
   simp only [Bool.and_eq_true, bne_iff_ne]
   exact ⟨⟨h1, h2⟩, h3⟩
@@ -1005,17 +1014,17 @@ theorem report_ahead {s : State} {t : Core.Time} {r : Report} (h : StaleEntryAhe
     · navigate [↓ite_serves hd.1.1.1, f0, g1, g2, g3, fwk, fd, Bool.eq_false_iff.mpr hra]
       exact ⟨_, _, rfl⟩
 
-/-- The owe of rule 8c: the run `entry` is owed to `r`'s claim again. -/
+/-- The owe of rule 8c: the run `checked` is owed to `r`'s claim again. -/
 def staleOwe (s : State) (r : Report) : Owe :=
   { (default : Owe) with
-    claim := r.claim, role := (Case.entry s r).role, task := (Case.entry s r).task, place := (Case.entry s r).place,
-    phase := (stepAt (Case.task s r) (Case.entry s r).place).1.phase, entry := (Case.entry s r).entry,
-    movedBack := (Case.entry s r).movedBack }
+    claim := r.claim, role := (Case.checked s r).role, task := (Case.checked s r).task,
+    place := (Case.checked s r).place, phase := (stepAt (Case.task s r) (Case.checked s r).place).1.phase,
+    entry := (Case.checked s r).entry, movedBack := (Case.checked s r).movedBack }
 
 theorem report_behind {s : State} {t : Core.Time} {r : Report} (h : StaleEntryBehind s r) :
     ∃ w, report s t r =
-      refuse (if runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place then
-          if owes s.owed r.claim (Case.entry s r) then
+      refuse (if runsFreeAt s.tasks (Case.checked s r).task (Case.checked s r).place then
+          if owes s.owed r.claim (Case.checked s r) then
             (emit { s, effects := [], «at» := t } { (default : Effect) with
               kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
           else owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)
@@ -1027,7 +1036,7 @@ theorem report_behind {s : State} {t : Core.Time} {r : Report} (h : StaleEntryBe
   simp only [Case.worker] at fwk
   have fd := hd.bool
   have hcl : (behindClause ((handoffOf (Case.stands s r)).fst != "") r.commit s.pullRequest.head
-      (Case.entry s r).movedBack != "") = true := by
+      (Case.checked s r).movedBack != "") = true := by
     rw [bne_iff_ne, ne_eq, behindClause_eq_empty]
     rintro ⟨h1, h2, h3, h4⟩
     exact hans ⟨by simpa only [bne_iff_ne] using h1, h2, h3, h4⟩
