@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The Dispatch tool catalogue clarifies that an ask can omit selectable options. The server's
+  ask limits are unchanged.
+time: 2026-12-22T04:41:15Z
+custom:
+  Issue: INFRA-9221
