@@ -1230,12 +1230,8 @@ theorem gateOpensAt_iff {st X : Stepping} (h : Keeps3 st.s X.s) (k : Nat) :
   unfold GateOpensAt GateOpen
   generalize (finishAttested X).s = F at hT hK ⊢
   generalize roundsOf st.s (X.s.tasks.length + 1) X.s.tasks = R at hT ⊢
-  have hc : ∀ t, AttestationComplete F t ↔ AttestationComplete { st.s with tasks := R } t := fun t => by
-    unfold Keeps3 at hK
-    rw [hK, hT]
-    exact complete_upd st.s R F.told F.lastEffect t
-  rw [hT]
-  exact ⟨fun ⟨h1, h2⟩ => ⟨h1, h2.imp id (hc _).mp⟩, fun ⟨h1, h2⟩ => ⟨h1, h2.imp id (hc _).mpr⟩⟩
+  unfold Keeps3 at hK
+  rw [hK, hT]
 
 /-! ## The stepping at a task's move -/
 
@@ -2955,8 +2951,8 @@ def rejoinCase : Stepping :=
           line := [{ (default : LineStep) with phase := Testing, role := Tester, attests := true }] }] },
     effects := [], «at» := 0 }
 
-/-- An attesting plan where `m` waits for attestation at its implementing place, its last step, before its merge, its
-implementer row completed, and `o` is not done: `m`'s move reads the merge's gate, which `o` keeps shut. -/
+/-- An attesting plan where `m` waits at its merge gate with a completed implementer row,
+but no current read of its own head. The unrelated `o` is still running. -/
 def gateCase : Stepping :=
   { s := { (default : State) with
       attests := true,

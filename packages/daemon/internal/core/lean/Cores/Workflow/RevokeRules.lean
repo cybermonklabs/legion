@@ -45,15 +45,24 @@ namespace Workflow.RevokeRules
 
 open Workflow SettleAttest
 
-/-- An input is revocable exactly where its steps passed and its work is not on main: its own pull request did not
-merge to main (or merged into another issue's branch) and no person's merge put its passed head on main
-(`passedHeadOnMain`, LEGION 2026-12-18 00:51Z). -/
+/-- Passed work is revocable until it is on main, including a running input waiting at its
+merge gate (`workflow/attest.go:189–192,235–239`). -/
 theorem revocable_iff (X : Task) :
-    revocable X = true ↔ (X.state = TaskPassed ∨ X.state = TaskVerifying ∨ X.state = TaskDone) ∧
+    revocable X = true ↔
+      ((X.state = TaskPassed ∨ X.state = TaskVerifying ∨ X.state = TaskDone) ∨
+        X.state = TaskRunning ∧ waitsAtMergeGate X = true) ∧
       (X.pullState ≠ PullRequestMerged ∨ X.pullMergedIntoIssueBase = true) ∧ X.passedHeadOnMain = false := by
-  unfold revocable stepsPassed onMain onMainByOwnPullRequest
+  unfold revocable inputPassed stepsPassed onMain onMainByOwnPullRequest
   cases hb : X.pullMergedIntoIssueBase <;> cases hp : X.passedHeadOnMain <;>
     simp [hb, hp, beq_eq_false_iff_ne, and_assoc, or_assoc]
+
+/-- Waiting at the task's own merge gate makes its passed work revocable. An
+implementation still running at the same place is not revocable. -/
+example :
+    let t := { (default : Task) with state := TaskRunning, «at» := 1, wait := WaitAttestation,
+      line := [{ (default : LineStep) with phase := Implementing, implements := true },
+        { (default : LineStep) with phase := Merging }] }
+    revocable t = true ∧ revocable { t with wait := "" } = false := by decide +kernel
 
 theorem returnAttested_claims (st : Stepping) (ti : Nat) (c : Handoff) (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)

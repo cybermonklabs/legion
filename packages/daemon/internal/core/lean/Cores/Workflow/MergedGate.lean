@@ -47,30 +47,32 @@ set_option linter.unusedSimpArgs false
 
 /-! ## The merge's gate -/
 
-/-- The statement over a gate `gate` (the copy's `mergeAttested`, or a planted one): from every stepping, the task at
-`ti` whose own pull request merged to main passes the gate wherever each other task is done or stands as on main, as the
-gate reads them after the finish. -/
+/-- A task whose own pull request merged to main passes its gate when the other tasks
+are done or on main and it has no pending auxiliary run (`workflow/attest.go:901–905`). -/
 def StandsMergedAtGate (gate : Stepping → Nat → Bool × Stepping) : Prop :=
   ∀ (st : Stepping) (ti : Nat),
     onMainByOwnPullRequest ((finishAttested st).s.tasks.getD ti default) = true →
     (∀ u ∈ (finishAttested st).s.tasks, u.id ≠ ((finishAttested st).s.tasks.getD ti default).id →
       inputDone u = true) →
+    auxiliaryPending (finishAttested st).s ((finishAttested st).s.tasks.getD ti default).id 0 = false →
     (gate st ti).1 = true
 
 /-- The copy's gate lets a task whose own pull request merged to main through. -/
-theorem mergeAttested_stands : StandsMergedAtGate mergeAttested := fun st ti hm ho =>
-  (gate_iff st ti).2 (by unfold GateOpensAt GateOpen; exact ⟨ho, Or.inl (onMain_of_own hm)⟩)
+theorem mergeAttested_stands : StandsMergedAtGate mergeAttested := fun st ti hm ho hp =>
+  (gate_iff st ti).2 (by
+    unfold GateOpensAt GateOpen
+    exact ⟨fun u hu hn _ => ho u hu hn, hp, Or.inl (onMain_of_own hm)⟩)
 
-/-- Every other case of the gate is as it was: for a task whose own pull request did not merge to main (it is open,
-closed, or merged into another issue's branch), the gate opens exactly where each other task is done or stands as on
-main and the task's attestation is complete; and wherever the gate is read, its stepping is the rounds, then the task's
-ancestry read, whatever the task's pull request. -/
+/-- Without a merge to main, the gate waits only for tasks it reads and their current
+attestations, plus its own auxiliary runs. It still asks for the ancestry read. -/
 theorem gate_frame (st : Stepping) (ti : Nat)
     (hm : onMain ((finishAttested st).s.tasks.getD ti default) = false) :
     ((mergeAttested st ti).1 = true ↔
       (∀ u ∈ (finishAttested st).s.tasks, u.id ≠ ((finishAttested st).s.tasks.getD ti default).id →
+        reads (finishAttested st).s.tasks ((finishAttested st).s.tasks.getD ti default).id u.id = true →
         inputDone u = true) ∧
-      AttestationComplete (finishAttested st).s ((finishAttested st).s.tasks.getD ti default)) ∧
+      auxiliaryPending (finishAttested st).s ((finishAttested st).s.tasks.getD ti default).id 0 = false ∧
+      GateCoverage (finishAttested st).s ((finishAttested st).s.tasks.getD ti default)) ∧
     (mergeAttested st ti).2 =
       (let F := finishAttested st; queueAttestationRead F F.s (F.s.tasks.getD ti default)) := by
   refine ⟨?_, by rw [mergeAttested_reads]; simp only [hm, Bool.false_eq_true, ↓reduceIte]⟩
@@ -118,7 +120,8 @@ theorem merged_never_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (
     (hw : (x.s.tasks.getD j default).wait = WaitAttestation)
     (hs : (x.s.tasks.getD j default).state ≠ TaskPassed)
     (hm : onMainByOwnPullRequest (x.s.tasks.getD j default) = true)
-    (ho : ∀ u ∈ x.s.tasks, u.id ≠ (x.s.tasks.getD j default).id → inputDone u = true) :
+    (ho : ∀ u ∈ x.s.tasks, u.id ≠ (x.s.tasks.getD j default).id → inputDone u = true)
+    (hp : auxiliaryPending (finishAttested x).s ((finishAttested x).s.tasks.getD j default).id 0 = false) :
     (passAttested x j).1 = false ∧
       (passAttested x j).2.s.tasks.getD j default = { x.s.tasks.getD j default with wait := "" } ∧
       MovesFrom x.s (passAttested x j).2 j c n w (moveOn x j c n w).s (moveOn x j c n w).effects := by
@@ -126,9 +129,8 @@ theorem merged_never_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (
   obtain ⟨hid, hpull⟩ := finishAttested_pull x j
   have hg : GateOpensAt x j := by
     unfold GateOpensAt GateOpen
-    refine ⟨?_, Or.inl (onMain_of_own (hpull.trans hm))⟩
-    rw [hid]
-    exact finishAttested_others x _ ho
+    refine ⟨fun u hu hn _ => ?_, hp, Or.inl (onMain_of_own (hpull.trans hm))⟩
+    exact finishAttested_others x _ ho u hu (by simpa only [hid] using hn)
   have hf : (passAttested x j).1 = false := by
     cases h : (passAttested x j).1
     · rfl
