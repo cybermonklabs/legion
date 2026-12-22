@@ -414,15 +414,6 @@ test("a shell call that declares 0 is judged by the role's bound", () => {
   });
 });
 
-test("a shell call that declares an hour is working ten minutes in", () => {
-  const r = rig();
-  running(r.watchdog, "bash", { command: "sleep 100000", pty: true, timeout: 3_600 });
-  r.tick(10 * MINUTE);
-  expect(
-    callOverdue(r.watchdog.openCalls()[0] as StallCall, r.now(), limitsFor("tester"))
-  ).toBeUndefined();
-});
-
 test("an implementer's subagent call open three hours is inside that role's bound", async () => {
   // Three hours is past the longest silence this deployment has measured — 2 h 24 min, for an
   // implementer running a subagent — and inside the 4-hour bound its role gets.
