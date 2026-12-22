@@ -209,9 +209,7 @@ type PullRequest struct {
 	// leaves them where they stood, so after a rollback and a roll-forward they can be an older
 	// read's. The zero time means no read wrote them.
 	EvidenceReadAt time.Time
-	// StateReadAt fences stale merge-state answers. For a recorded answer it is when the
-	// daemon received it. Invalidating a same-head answer for an owed read advances the
-	// fence without claiming that GitHub answered; MergeState then remains unread.
+	// StateReadAt is when the daemon received its last merge-state answer about this head.
 	//
 	// Who stamps it: both readers of the pull request, the per-issue read (daemon's
 	// readIssuePullRequest) and the merge-state ladder (daemon's readMergeState), each through the
@@ -223,10 +221,8 @@ type PullRequest struct {
 	// when the answer arrived, not when its contents last changed. A fact with no read time
 	// does not change this stamp and is not dropped for its time.
 	//
-	// What clears it, always with MergeState and Mergeability: any fact that moves the head
-	// (classify's advance: a synchronize, a reopen or a close at another head), because the stamp
-	// would then be the time of a read about the head before; and a reopen at any head, which
-	// builds the record afresh (workflow's pullRequestOpened).
+	// What clears it, with MergeState and Mergeability: moving or reopening the head, or
+	// invalidating the answer (MergeReadFence). It must never represent an invalidation time.
 	//
 	// What carries it: a replay of the head run moves it with MergeState and Mergeability
 	// (classify's replayRun and withJudgement). Replaying the same head preserves an unread
@@ -237,6 +233,10 @@ type PullRequest struct {
 	// written before migration 20261112070503 or a pair a replay gave back from an anchor that
 	// predates it; beside MergeState's "" the record holds no answer for its head.
 	StateReadAt time.Time
+	// MergeReadFence is the latest time the daemon invalidated an answer or applied a base
+	// push. It applies to this pull request across head replays. The store updates it
+	// separately from the judgement, so a copy of an older row cannot lower it.
+	MergeReadFence time.Time
 	// ConflictingHead is the head the daemon last judged conflicting with its base, written only
 	// when a conflict is confirmed: a second CONFLICTING read of this head and the same base branch,
 	// made at least a minute after the first read (ConflictRead below), in workflow's

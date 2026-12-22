@@ -225,15 +225,16 @@ func (s *Postgres) ClearStackedCheckWaits(ctx context.Context, tx pgx.Tx, issue 
 // repo compared without case. It names the pull request's issue among the writes of ctx only where
 // a row matched (fact_writes.go): a pull request the record holds no row of writes nothing, and
 // keeps no mark.
-func (s *Postgres) SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string) error {
+func (s *Postgres) SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string, at time.Time) error {
 	return writePullRequestOf(ctx, tx, fmt.Sprintf("record that the base of pull request %s#%d moved to %s", repo, number, after),
-		`update pull_requests set base_moved = $3 where lower(repo) = lower($1) and number = $2 returning issue`, repo, number, after)
+		`update pull_requests set base_moved = $3, merge_read_fence = greatest(merge_read_fence, $4)
+			where lower(repo) = lower($1) and number = $2 returning issue`, repo, number, after, at)
 }
 
 // Stamp the invalidation on the daemon's clock, which also dates incoming merge answers.
 const unreadMergeState = `merge_state = '', mergeability = '', reviews_requested = default,
 	head_checks = default, null_mergeable_reads = default, null_mergeable_since = default, evidence_read_at = default,
-	state_read_at = greatest(state_read_at, $1)`
+	merge_read_fence = greatest(merge_read_fence, state_read_at, $1), state_read_at = default`
 
 func (s *Postgres) MarkPullRequestMergeStateUnread(ctx context.Context, tx pgx.Tx, repo string, number int) error {
 	return writePullRequestOf(ctx, tx, fmt.Sprintf("mark the merge state of pull request %s#%d unread", repo, number),

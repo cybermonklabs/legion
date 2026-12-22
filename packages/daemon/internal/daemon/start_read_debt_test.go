@@ -51,6 +51,34 @@ func TestABasePushReadSettlesTheDebtWithGitHubsOlderBaseSnapshot(t *testing.T) {
 	}
 }
 
+func TestAnAnswerReceivedBeforeABasePushCannotSettleThePush(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	seedCapture(t, pool, phase.Testing, "testing")
+	w := readRuntime(pool, "", quietLogger())
+	if _, err := pool.Exec(ctx, `update pull_requests set base = 'main' where number = 86`); err != nil {
+		t.Fatal(err)
+	}
+	beforePush := time.Now().UTC().Add(-time.Minute)
+	applyStartupFact(t, ctx, w, "base-push", intake.BasePush{Repo: "acme/widgets", Branch: "main", After: "main-2"})
+	applyStartupFact(t, ctx, w, "old-read", intake.PullRequestMergeability{
+		Repo: "acme/widgets", Number: 86, HeadSHA: "code", Base: "main", BaseSHA: "main-1",
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: beforePush,
+	})
+	if pr := row86(t, pool); pr.BaseMoved != "main-2" {
+		t.Fatalf("an answer received before the base push left base debt %q, want main-2", pr.BaseMoved)
+	}
+	assertStartupOwes86(t, w)
+	applyStartupFact(t, ctx, w, "new-read", intake.PullRequestMergeability{
+		Repo: "acme/widgets", Number: 86, HeadSHA: "code", Base: "main", BaseSHA: "main-1",
+		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: time.Now().UTC().Add(time.Second),
+	})
+	if pr := row86(t, pool); pr.BaseMoved != "" || pr.MergeState != record.MergeStateDirty {
+		t.Fatalf("an answer received after the push left base debt %q and state %q, want no debt and dirty", pr.BaseMoved, pr.MergeState)
+	}
+}
+
 func TestAReleasedConflictConfirmationLeavesItsPullRequestOwedAStartupRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

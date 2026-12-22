@@ -25,7 +25,7 @@ import (
 // putPullRequest records pr and marks its issue moved where the write is news of the pull
 // request rather than the daemon reconciling what it already knew (pullRequestNews, and the rule
 // in engine_dispatch.go's dispatchIssue). Every write of a pull request row in this package goes
-// through it but five, named below. It is written where a pull request is opened, reopened,
+// through it except for the cases named below. It is written where a pull request is opened, reopened,
 // synchronized, pushed to, closed or merged, a CI settlement, a mergeability read and the end of
 // its second read (conflictConfirmDone), a review, a merge forward's ask (mergeForward), its
 // withdrawal (withdrawUnowed), its landing (mergeForwardLanded), its clearing
@@ -34,13 +34,14 @@ import (
 // remember the mark.
 // Routing them through one function is what makes forgetting it hard rather than easy.
 //
-// The five exceptions write the row through the store themselves, and each says why where it
+// The exceptions write the row through the store themselves, and each says why where it
 // stands. The first is the listener's duplicate of a settlement the pass already built
 // (review.go's checks), which writes the fence the daemon read with record.Store.PutPullRequest and
 // decides nothing: the fence is part of the judgement, so the test below would read that write as
 // news, and the daemon recording what it has read of GitHub is no movement of the work. The second
 // is a push onto the base branch (base_push.go's basePush), which records the commit that push left
-// the base at and nothing else (record.Store.SetPullRequestBaseMoved): a base that moved is no fact
+// the base at and fences out answers received before the push
+// (record.Store.SetPullRequestBaseMoved): a base that moved is no fact
 // of the pull request, so the test below names that field nowhere and this helper would mark
 // nothing for it either, and the walk the write sits in touches every pull request recorded on the
 // base with each row in hand already, so a second read apiece would buy nothing. The third is the
@@ -57,6 +58,8 @@ import (
 // ReopenPullRequestsEndedWhileLeft), which write that row alone and mark no issue moved: the pull
 // request is none of its issue's (record.HoldsPullRequest) while its end or reopen is written, and a
 // return or a link that makes it the issue's again queues the read that applies the end in full.
+// MarkPullRequestMergeStateUnread invalidates an answer after a retarget, a link or an
+// unanswered conflict check. It leaves work owed, without recording a new GitHub answer.
 // A new write site that only records a read belongs with the first three; every write that
 // changes what the record knows of the pull request belongs here.
 //

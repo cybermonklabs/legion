@@ -717,9 +717,44 @@ func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.
 	if err != nil {
 		return nil, err
 	}
+	if spec.GitHubGap != nil && config.Durable == githubConsumerName(spec.Project) {
+		if err := recoverExistingGitHubGap(ctx, js, pool, config.Durable, existing.CachedInfo(), spec.GitHubGap); err != nil {
+			return nil, err
+		}
+	}
 	created := existing.CachedInfo().Config
 	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
 	return stream.UpdateConsumer(ctx, config)
+}
+
+// A durable can survive the expiry of messages it never applied. Read the current retained
+// boundary before the consumer starts. The stored position can lag on a quiet project, so
+// an apparent gap may owe a recovery read even when no matching message actually expired.
+func recoverExistingGitHubGap(ctx context.Context, js jetstream.JetStream, pool store.TxPool, durable string, info *jetstream.ConsumerInfo, recoverReads func(context.Context) error) error {
+	position, stored, err := storedStreamTime(ctx, pool, durable)
+	if err != nil {
+		return err
+	}
+	fresh, err := js.Stream(ctx, notificationStream)
+	if err != nil {
+		return fmt.Errorf("read %s retention before opening %s: %w", notificationStream, durable, err)
+	}
+	retained := fresh.CachedInfo().State
+	floor := info.AckFloor.Stream
+	if start := info.Config.OptStartSeq; start > 0 && start-1 > floor {
+		floor = start - 1
+	}
+	// A consumer created within retention may have no acknowledgements, for example
+	// DeliverNew on a quiet project. Its zero floor does not predate its creation.
+	hasPosition := floor != 0 || !retained.FirstTime.IsZero() && info.Created.Before(retained.FirstTime)
+	pastFloor := hasPosition && retained.FirstSeq > 1 && floor < retained.FirstSeq-1
+	pastStored := stored && position.Before(retained.FirstTime.Truncate(time.Microsecond))
+	if pastFloor || pastStored {
+		if err := recoverReads(ctx); err != nil {
+			return fmt.Errorf("record reads owed by GitHub consumer %s after a gap: %w", durable, err)
+		}
+	}
+	return nil
 }
 
 // createConsumer creates the missing durable consumer config names, at its stored position when

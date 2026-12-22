@@ -378,6 +378,11 @@ func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig
 	if created && info.Config.DeliverPolicy == jetstream.DeliverNewPolicy {
 		d.toldOfGap(logical)
 	}
+	if !created && d.githubGap != nil && logical == githubConsumerName(d.project) {
+		if err := recoverExistingGitHubGap(ctx, d.own, d.pool, logical, info, d.githubGap); err != nil {
+			return nil, d.failed(logical, sel, operationUpdate, err)
+		}
+	}
 	js, err := d.on(ctx, current)
 	if err != nil {
 		return nil, d.failed(logical, sel, operationUpdate, err)

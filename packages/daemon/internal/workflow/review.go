@@ -236,14 +236,9 @@ const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was
 // Either GitHub or the record may have moved since the other was read. An approval must never
 // advance on another head's verdict, and its read time must not stamp the recorded head.
 //
-// A read GitHub answered before the read the record holds of its head
-// (record.PullRequest.StateReadAt) is dropped whole as well, and logged: nothing is written,
-// nothing decided and no round asked again. The readers of the pull request run apart, and the
-// per-issue read dates its answer before it follows the head under the fact lock (daemon's
-// readIssuePullRequest), so a MERGEABLE answer made before a push to the base can be applied after
-// the CONFLICTING answer of a read made since. Applied, it would release that conflict's first
-// read, and the record would say mergeable while GitHub says CONFLICTING. A fact that carries no
-// read time is never dropped for its time.
+// Drop an answer older than the recorded read, or received before or at an invalidation or
+// base push. A GitHub response can wait for the fact lock while a push applies; it must
+// not clear the read that push leaves owed. A fact with no read time is not ordered by time.
 //
 // The read time the fact carries (intake.PullRequestMergeability.ReadAt) is what
 // record.PullRequest.StateReadAt is written from, and it is the one thing a read that confirms
@@ -280,9 +275,9 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 		return intake.Result{}, nil
 	}
 	if !fact.ReadAt.IsZero() && (fact.ReadAt.Before(pr.StateReadAt) ||
-		pr.MergeState == record.MergeStateUnread && fact.ReadAt.Equal(pr.StateReadAt)) {
+		!pr.MergeReadFence.IsZero() && !fact.ReadAt.After(pr.MergeReadFence)) {
 		e.logOnCommit(ctx, "workflow: GitHub's merge state answered before the read the record holds; the read is dropped",
-			"issue", pr.Issue, "pullRequest", pr.Number, "head", pr.HeadSHA, "readAt", fact.ReadAt, "stateReadAt", pr.StateReadAt,
+			"issue", pr.Issue, "pullRequest", pr.Number, "head", pr.HeadSHA, "readAt", fact.ReadAt, "stateReadAt", pr.StateReadAt, "mergeReadFence", pr.MergeReadFence,
 			"mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState))
 		return intake.Result{}, nil
 	}

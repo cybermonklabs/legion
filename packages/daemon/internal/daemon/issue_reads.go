@@ -491,9 +491,9 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 // repositories and the second pull requests of a branch among them, and the pull request GitHub
 // holds for each task whose branch the record holds none open or merged for (readIssuePullRequest),
 // which this read looks up by the branch of the task the start lists. An open pull request whose
-// record owes no read is not read: events keep it current and the store keeps it across a restart,
-// and a delivery GitHub failed is Dispatch's redelivery sweep's. A read that fails is logged and
-// the boot goes on; the record's open pull request is handed to the reads of its base
+// record owes no read is skipped. Later webhooks and handoff reads can bring it up to date.
+// A read that fails is logged and the boot goes on; the record's open pull request goes
+// to the reads of its base
 // (startReadFailed), under its own repository and number, so a second pull request of the same
 // issue whose read fails too is followed beside it: a follow of its head (followOnBase), or for an
 // issue in merging the one read the start read did not make

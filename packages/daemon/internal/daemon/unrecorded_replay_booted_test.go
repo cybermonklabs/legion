@@ -421,6 +421,36 @@ func TestAStartupPastTheGitHubConsumerGapReadsACurrentPullRequest(t *testing.T) 
 	if got := r.record(); got.Head != "moved" {
 		t.Fatalf("normal restart with the existing durable read #%d at %q, want it left at moved", r.number, got.Head)
 	}
+
+	// Keep the durable, but put its stored position before the retained stream.
+	b.stop()
+	ctx := t.Context()
+	const stream = "ENVOY_NOTIFICATIONS"
+	durable := "legion-go-" + b.cfg.Project + "-github"
+	consumer, err := b.js.Consumer(ctx, stream, durable)
+	if err != nil {
+		t.Fatalf("find the GitHub durable left by the daemon: %v", err)
+	}
+	if _, err := b.js.Publish(ctx, "notifications.test.retained", []byte("retained")); err != nil {
+		t.Fatal(err)
+	}
+	retained, err := b.js.Stream(ctx, stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := retained.CachedInfo().State.FirstTime.Add(-100 * time.Hour)
+	if _, err := b.pool.Exec(ctx, `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, 1, $2)
+		on conflict (consumer) do update set stream_time = excluded.stream_time`, durable, old); err != nil {
+		t.Fatal(err)
+	}
+	b.boot(nil)
+	after, err := b.js.Consumer(ctx, stream, durable)
+	if err != nil || !after.CachedInfo().Created.Equal(consumer.CachedInfo().Created) {
+		t.Fatalf("startup did not keep the original GitHub durable: %v", err)
+	}
+	if got := r.record(); got.Head != "live" {
+		t.Fatalf("the existing durable had a position older than the retained stream, but startup left #%d at %q; want live", r.number, got.Head)
+	}
 }
 
 // bootUnwaited starts the daemon as boot does and waits only until it serves HTTP: a test that

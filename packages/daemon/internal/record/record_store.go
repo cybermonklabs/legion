@@ -447,9 +447,8 @@ type Store interface {
 	// older observation or an absent row writes nothing.
 	SetPullRequestDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at, recordedAt time.Time) (changed bool, err error)
 	// SetPullRequestBaseMoved writes the BaseMoved of the pull request number of repo, after, and no
-	// other field: the one write a list read's record calls for (workflow's basePush), which
-	// PutPullRequest refuses.
-	SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string) error
+	// other judgement: this write also advances the merge-answer fence to at.
+	SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string, at time.Time) error
 	// MovePullRequest writes to as the repository of the row of the pull request number of repo,
 	// repo compared without case, and no other field: the row keeps its key's number and everything
 	// it holds, and what it remembers of its settled heads follows it through their foreign key (on

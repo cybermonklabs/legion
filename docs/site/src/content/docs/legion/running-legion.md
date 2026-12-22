@@ -312,8 +312,9 @@ needs a webhook or a separate read:
   The merge-queue read remains bound to its head and applies no synchronize.
 - **A mergeability and a merge state.** GitHub's own answer for the head is recorded. It is what
   a head conflicting with its base is read from, and what an approval waits on in `reviewing`.
-- **A review.** A deciding review whose webhook never arrived is applied, whatever phase the issue
-  is in.
+- **A change of base branch.** The edit webhook records a new base for the current head and
+  queues a merge-state read. If the edit names a different head, the daemon asks GitHub rather
+  than treating the edit as a push. An older edit cannot put the base branch back.
 - **A missing pull request.** An issue in `implementing` whose implementer completed, with no open
   or merged pull request recorded and none GitHub lists on its branch, is told to its architect as
   `pull-request-missing`, once per handoff commit
@@ -323,9 +324,10 @@ Each read's facts have event ids of their own.
 Replaying an id applies nothing twice, and the workflow deduplicates a merge observed by another
 read or by its webhook.
 These reads share the implement App's hourly limit with the `gh` of each
-implementer's and merger's pane. A rate-limit answer ends the start's reads there, and each issue's
-next handoff reads it. The
-implementer's completion of implementing reads its branch's open pull request with the implement
+implementer's and merger's pane. A rate limit ends the startup reads and leaves the affected
+records due for a read. The daemon hands those still on their issue's repository to the base
+reads, which wait for the limit to end. A record left on another repository is retried on the
+next start. The implementer's completion reads its branch's open pull request with the implement
 App too, and is refused `HANDOFF_NO_PULL_REQUEST` when no eligible own pull request is open or recorded
 merged, or when the open pull request's head is not the completion's commit.
 For a next change after a retained merge, with no own pull request and only an external record corrected,
@@ -336,7 +338,9 @@ A record owes the start a read if it has no usable merge answer, if its base has
 if the review round would ask for another read. An unreadable record also gets one read.
 These reads replace work that the restart stopped.
 If the daemon detects that its GitHub consumer starts past a gap, it records that the
-project's open pull requests need a read. On a normal start it asks GitHub only where a read is owed.
+project's open pull requests need a read. This includes a surviving consumer whose stored
+position or acknowledgement floor precedes the messages the stream still retains.
+On a normal start the daemon asks GitHub only where a read is owed.
 Otherwise, the next webhook, Dispatch's retry of a failed GitHub delivery within 72 hours,
 or the next handoff read can bring a skipped record up to date.
 Startup does not repair a webhook GitHub never sent, a redelivery that stopped retrying,

@@ -290,7 +290,7 @@ func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *test
 					apply([]intake.Fact{intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, HeadSHA: "code",
 						Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: now.Add(-time.Second)}}, record.PullRequestOpen, "older-answer")
 					pr := row86(t, pool)
-					if pr.MergeState != record.MergeStateUnread || pr.StateReadAt.Before(now) ||
+					if pr.MergeState != record.MergeStateUnread || !pr.StateReadAt.IsZero() || pr.MergeReadFence.Before(now) ||
 						pr.ReviewsRequested != nil || pr.HeadChecks != record.HeadChecksUnread || pr.NullMergeableReads != 0 {
 						t.Fatalf("an older answer obscured the read owed after a return or link: %+v", pr)
 					}
