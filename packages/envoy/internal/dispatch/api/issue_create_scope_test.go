@@ -169,7 +169,14 @@ func requireTheDaemonsCreates(t *testing.T, rig *brokerTokenRig, on bool, grante
 			return request
 		}
 		if on && !slices.Contains(granted, brokerTestProject) {
-			rig.requireCreateRefused(t, join)
+			awaitBackgroundWrites(t, rig.served)
+			before := issueCreateRowCounts(t, rig.database)
+			response := rig.serve(join())
+			awaitBackgroundWrites(t, rig.served)
+			requireIssueCreateRefused(t, rig.database, response, before)
+			if _, message := refusalOf(t, response); !strings.Contains(message, "DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS") || !strings.Contains(message, brokerTestProject) {
+				t.Errorf("the refused join says %q, want the outage grant and project %s named", message, brokerTestProject)
+			}
 			if got := countRows(t, rig.database, "select count(*) from core_outage_items"); got != 0 {
 				t.Errorf("the refused join left %d outage items, want none", got)
 			}
