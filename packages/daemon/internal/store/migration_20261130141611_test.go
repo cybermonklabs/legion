@@ -21,7 +21,9 @@ const observedStepRoleRelease = "the release whose writes of an issue record the
 // place. An issue at a phase of Legion's own takes none whatever its plan rows say runs there, and
 // so does an issue at step whose plan rows are of another generation. Its way back, the last
 // paragraph of the migration's header, drops the column and deletes the migration's version row,
-// and the roll-forward fills the same values again.
+// and the roll-forward fills the same values again. The roles are read before
+// 20261221162813_obsolete_holds, which releases LEGION-2's escalated hold and writes the standing
+// it leaves.
 func TestTheObservedStepRoleIsFilledFromTheRunningStepOfAnIssueAtStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -75,9 +77,7 @@ func TestTheObservedStepRoleIsFilledFromTheRunningStepOfAnIssueAtStep(t *testing
 		}
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the observed step role: %v", err)
-	}
+	migrateThrough(t, store, obsoleteHoldsVersion-1)
 	const observed = `select key || ' ' || observed_step_role from issues order by key`
 	want := []string{"LEGION-1 checker", "LEGION-2 checker", "LEGION-3 ", "LEGION-4 "}
 	if got := rowsAsText(t, store, observed); !reflect.DeepEqual(got, want) {
@@ -92,9 +92,7 @@ func TestTheObservedStepRoleIsFilledFromTheRunningStepOfAnIssueAtStep(t *testing
 	if got := append(rowsAsText(t, store, column), rowsAsText(t, store, version)...); !reflect.DeepEqual(got, []string{"0", "0"}) {
 		t.Fatalf("after the way back the column and the version row = %v, want neither", got)
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("roll forward after the way back: %v", err)
-	}
+	migrateThrough(t, store, obsoleteHoldsVersion-1)
 	if got := rowsAsText(t, store, observed); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the observed step roles after the roll-forward = %q, want %q", got, want)
 	}

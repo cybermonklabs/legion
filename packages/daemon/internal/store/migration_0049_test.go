@@ -10,7 +10,8 @@ import (
 // phase. An issue the old daemon left there, or held from there, has its pull request merged, so
 // 0049 moves it to the phase that waited for that merge and 20261029120700 moves it on to `merging`, where
 // the daemon's boot closes it; the phase constraints then admit accepting and refuse
-// production_check.
+// production_check. The phases are read before 20261221162813_obsolete_holds, which releases the
+// hold taken from there as it releases every hold no writer of this release takes.
 func TestTheOldPostMergePhaseMigratesToMergingAndTheConstraintsSwap(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -23,9 +24,7 @@ func TestTheOldPostMergePhaseMigratesToMergingAndTheConstraintsSwap(t *testing.T
 		       ('LEGION-210', 'LEGION-208', 'LEGION', 'reviewing child', 'reviewing', 1, 'needs_review', 'C', 1, null)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateThrough(t, store, obsoleteHoldsVersion-1)
 	for _, want := range []struct{ key, phase, heldFrom string }{
 		{"LEGION-208", "merging", ""},
 		{"LEGION-209", "held", "merging"},
