@@ -160,11 +160,12 @@ Signed Slack bodies that are malformed JSON or not top-level objects return 400 
 All other signed Slack objects except `url_verification` are stored, including `app_rate_limited`.
 Only an exact-case nonempty string `event_id` supplies an ID.
 Otherwise `SenderID` stays empty and the receipt token is `body` plus the first 28 lowercase-hex characters of sha256 of the complete raw body.
-Supplied IDs keep their existing 32-byte hex tokens and serialized receipts.
-Both token forms remain 32 bytes, with unchanged storage limits.
+Verified GitHub `status` requests from an integration with a valid App ID store that ID. Their `stat` token scopes the receipt to both its delivery ID and App ID.
+Other supplied IDs keep their existing 32-byte hex tokens and serialized receipts. All three token forms are 32 bytes, and storage limits are unchanged.
 Refusal logs use the body token in `sender_id` for missing-ID objects and signed invalid JSON, never the raw body.
-Before the receiver rollout starts or any receiver emits body-token receipts, every processor instance eligible to consume intake receipts must support this identity grammar and be ready.
+Before any receiver can emit body-token or App-scoped status receipts, every processor eligible to consume them must be ready and support both forms.
 Remove incompatible processor instances from the eligible consumers first; starting both rollouts together or comparing image source age does not establish compatibility.
+Before enabling traffic that can produce App-scoped status receipts, verify that no old receiver can serve new requests or finish in-flight requests, and that no old-format GitHub status receipt is pending, in flight, or held.
 
 Configure Cloud Run's startup probe to use HTTP/1.1 `GET /readyz` on the public port. Liveness (`GET /healthz`) stays up while the receiver waits for its first NATS connection.
 Scrape `/metrics` only on the separate observation port, which also serves both probes.
@@ -175,16 +176,20 @@ The Slack app manifest is `packages/envoy/internal/intake/receiver/legion-app-ma
 
 ## Auto-deployer
 
-`scripts/autodeploy.sh` polls `main`, selects the newest published Dispatch
-image among its last 30 commits, creates a `pg_dump`, then pulls and starts
-only the `dispatch` service. It retains the ten newest pre-deploy dumps. Its
+`scripts/autodeploy.sh` reads the manifest digest and the `org.opencontainers.image.revision`
+annotation from the same image index behind `latest`. It leaves the service unchanged if the
+digest is missing or invalid, or the revision does not match one of the last 30 commits on `main`.
+`release-envoy-listener.yaml` moves `latest` only for commits whose tree a passing CI run tested.
+The deployer creates a `pg_dump`, then pulls and starts `dispatch` by that digest, not by resolving
+the commit tag. It retains the ten newest pre-deploy dumps. Its
 defaults target the devbox; set `REPO`, `COMPOSE_PROJECT`, or `BACKUPS` to run
 against another checkout, Compose project, or dump directory.
 It skips a deployment when fetching fails or origin's `main` bookmark is missing or conflicted.
 
-It needs, on the host it runs on, a running Docker daemon, Docker with the Compose plugin (`docker
-compose version` must succeed), and `python3`, as does `scripts/up-dispatch.sh`. The tests need the
-same daemon and an anonymous pull from `ghcr.io/cybermonklabs/legion/ci`, where they take Compose
+Both the deployer and `scripts/up-dispatch.sh` need a running Docker daemon, the Compose plugin
+(`docker compose version` must succeed), and `python3`. The deployer also needs `docker buildx`
+to read `latest`'s digest and revision with `imagetools inspect`. The tests need the same daemon and an
+anonymous pull from `ghcr.io/cybermonklabs/legion/ci`, where they take Compose
 2.12.2 from the repository's digest-pinned copy. `deploy/scripts/autodeploy_test.sh` runs one group
 of its cases per run, `autodeploy_test.sh <group>`, and `--groups` lists the groups; each group runs
 from a fresh fixture, as CI runs each in a process of its own (bazel/sh/harness.sh). Every group runs, from
@@ -209,10 +214,13 @@ for an env file that names no tag. Every line the deployer logs, those refusals 
 its standard output. Its Compose reads give up after 60 s, by name; `scripts/up-dispatch.sh` is run
 by a person at a terminal, nothing unattended calls it, and its Compose calls have no time limit.
 
-`compose/.env` owns `ENVOY_IMAGE_TAG` for the deployer: it writes the tag it deployed there and reads
-the deployed tag back from it, so an `ENVOY_IMAGE_TAG` in the deployer's own environment (the
-`export` of the "Image" steps above, say) is ignored by design. It writes `compose/.env` (the tag, and
-its schema record `ENVOY_IMAGE_SCHEMA`) through a staging file beside it, `compose/.env.stage.XXXXXX`
+`compose/.env` owns `ENVOY_IMAGE_TAG` for the deployer. It saves a healthy deployment as
+`<revision>@sha256:<digest>` in that setting. Later Compose starts use the same image even if the
+commit tag or `latest` moves, unless `ENVOY_IMAGE_TAG` from the shell overrides the file. If the
+file names just the promoted revision, the deployer leaves it in place: that tag stays mutable
+until the next successful auto-deploy saves a pin. The deployer itself ignores an inherited
+`ENVOY_IMAGE_TAG`. It writes that setting and its schema record
+`ENVOY_IMAGE_SCHEMA` through a staging file beside the env file, `compose/.env.stage.XXXXXX`
 (mode 0600), renamed over it; the deployer removes that file when it exits, and a deployer killed
 by SIGKILL, which it cannot see, leaves it, under a name git ignores. The deployer sweeps such files
 only when it starts, and only those more than a minute old, so a start sooner than that leaves one
@@ -248,18 +256,18 @@ NATS outage fails the check for the previous image too, so its rollback then
 reports that it did not become healthy. After health succeeds, the deployer
 reads `DISPATCH_SERVER_URL` from `compose/.env` and checks that `/auth/start`
 emits exactly `$DISPATCH_SERVER_URL/auth/callback`. It persists the new
-`ENVOY_IMAGE_TAG` only after both checks. A pull that fails changes nothing; the previous image
-keeps serving. A deploy that fails after the new image started restores the
-previous tag and restarts only `dispatch`, unless the failed image changed the
-set of migrations the database has applied. Before each deploy the deployer
-reads every version in `schema_migrations` and records, as
-`ENVOY_IMAGE_SCHEMA=<tag>:<max>-<count>-<digest>` in `compose/.env`, the set the
-deployed tag runs against: the highest version applied, how many are applied,
-and the SHA-256 of the versions, ascending, one per line. It is the set and not
+`ENVOY_IMAGE_TAG` only after both checks. A pull that fails keeps the previous image serving.
+A deploy that fails after the new image starts restores the previous reference and restarts
+only `dispatch`, unless the failed image changed the set of migrations the database has applied.
+Before each deploy the deployer reads every version in `schema_migrations` and records, as
+`ENVOY_IMAGE_SCHEMA=<ENVOY_IMAGE_TAG>:<max>-<count>-<digest>` in `compose/.env`, the set the
+deployed image runs against: the highest version applied, how many are applied,
+and the SHA-256 of the versions, ascending, one per line. The last colon separates the image
+selector from the schema record, so a selector that includes `@sha256:…` works too. It is the set and not
 `max(version)` alone because a migration whose version is below one already
 applied, a numbered migration merged after a timestamped one deployed, leaves
-the max where it was. The deployer keeps that record until the tag changes, so a
-retry of a failed image compares against the set the previous tag runs against,
+the max where it was. The deployer keeps that record until the image reference changes, so a
+retry of a failed image compares against the set the previous image ran against,
 not the one the failed attempt left. When a deploy fails, it first stops the
 failed image and confirms that no `dispatch` container still runs. Then it reads
 the versions again, waiting on the advisory lock Dispatch's migration runner

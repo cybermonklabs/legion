@@ -31,7 +31,6 @@ go_library(
 go_test(
     name = "probe_test",
     srcs = [
-        "parallel_rule_test.go",
         "probe_state_test.go",
         "role_control_test.go",
     ],
@@ -46,7 +45,6 @@ go_test(
         "//packages/envoy/internal/metrics/metricstest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
-        "//packages/envoy/testparallel",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

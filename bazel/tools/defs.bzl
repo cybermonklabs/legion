@@ -92,14 +92,13 @@ TOOLS = {
         "LEGION_TEST_OMP": "//bazel/tools:omp",
         "LEGION_TEST_OMP_ROW": "//bazel/tools:omp_row",
     }),
-    # Playwright's Chromium for the Playwright of bun.lock, as `playwright install chromium` lays it
-    # out (bazel/chromium.bzl): Chrome for Testing, its headless shell and ffmpeg.
-    # PLAYWRIGHT_BROWSERS_PATH names the repository's root, so Playwright downloads nothing and
-    # launches no host browser, and host-runtime.json, the digests of the host libraries and fonts
-    # Chromium reads. The x86_64 build alone: a test that holds it is an x86_64 test.
+    # Playwright's pinned Chromium, headless shell and ffmpeg, with Debian libraries and fonts.
+    # Each launcher supplies its own library path, so checking the host before launch would
+    # reject working runfiles. The x86_64 build alone: a test that holds it is an x86_64 test.
     "playwright_chromium": struct(
-        dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium_linux_amd64//:host-runtime.json"},
+        dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium_linux_amd64//:fonts.conf"},
         data = ["@playwright_chromium_linux_amd64//:browsers"],
+        env = {"PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS": "1"},
     ),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     # The PostgreSQL 18 tree of //bazel/postgres (checksum-pinned, with pgvector and pg_textsearch
@@ -127,6 +126,9 @@ TOOLS = {
     ),
     "ryl": struct(path = ["//bazel/tools:ryl"]),
     "shellcheck": struct(path = ["//bazel/tools:shellcheck"]),
+    # shfmt, the parser of scripts/e2e/lib/source-scan.ts, in LEGION_TEST_SHFMT, the variable the
+    # scan reads it from in place of fetching the release with .github/scripts/fetch-ci-tool.sh.
+    "shfmt": struct(files = {"LEGION_TEST_SHFMT": "//bazel/tools:shfmt"}),
     # The target's declared files as a tree of real files: with-tools.sh copies the runfiles' main
     # tree, links dereferenced, into $TEST_TMPDIR/checkout and names it LEGION_TEST_CHECKOUT, which
     # testcheckout.Find and bazel/sh/checkout.sh read in place of the live checkout. A go command
@@ -265,6 +267,28 @@ def race_memory_attributes(limit_kb):
 # contract among them.
 _TEST_DOCKER = "//.github/actions/setup-bazel:test-docker.sh"
 
+def image_attributes(images):
+    """The env, inherited variables, data and tags with which with-tools.sh loads images, the
+    oci_load targets (bazel/images) of a requires-docker test, before the test runs: with_tools_test's
+    public test takes them, and so does the runner of a Go test's service owner (bazel/go/defs.bzl),
+    which runs with-tools.sh after svcinit has started the servers. The test inherits DOCKER_ENV and
+    runs with Testcontainers' reaper off (TESTCONTAINERS_RYUK_DISABLED, its documented setting), as
+    nothing outlives a test target but what it started, and the reaper's own image would be one more
+    pull. The data holds each loader and _TEST_DOCKER, so the rules that close the test's network
+    and the daemon's settings are in its key, and the tags one IMAGE_TAG tag for each image, so a
+    part of the test starts the same ones. images are relative to the calling package."""
+    if not images:
+        return struct(env = {}, env_inherit = [], data = [], tags = [])
+    return struct(
+        env = {
+            "LEGION_TEST_IMAGES": " ".join(["$(rlocationpath %s)" % image for image in images]),
+            "TESTCONTAINERS_RYUK_DISABLED": "true",
+        },
+        env_inherit = DOCKER_ENV,
+        data = images + [_TEST_DOCKER],
+        tags = [IMAGE_TAG + str(native.package_relative_label(image)) for image in images],
+    )
+
 def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], images = [], race_memory_limit_kb = None, **kwargs):
     """The public test name: with-tools.sh resolves the tools' runfiles and execs test, the label
     of the wrapped executable, with this target's args. test can be an inner test or the script
@@ -280,11 +304,9 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
     where with-tools.sh reads a runfile.
 
     images, the oci_load targets (bazel/images) of a requires-docker test, which with-tools.sh runs
-    before the test, each loading its image into the test's Docker; the test inherits DOCKER_ENV
-    and runs with Testcontainers' reaper off (TESTCONTAINERS_RYUK_DISABLED, its documented
-    setting), as nothing outlives a test target but what it started, and the reaper's own image
-    would be one more pull. Its data also holds _TEST_DOCKER, so the rules that close its network
-    and the daemon's settings are in its key.
+    before the test, each loading its image into the test's Docker, with image_attributes' env,
+    inherited variables, data and tags. With services, the servers start first, as for tools, and
+    the owner runs in the runner's network namespace (bazel/go/services.bzl's service_test_tags).
 
     race_memory_limit_kb, a memory cap in kB, runs test under race_memory.py
     (race_memory_attributes)."""
@@ -293,24 +315,23 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
         fail("with_tools_test %s: no tools, no images and no memory cap; make the test %s the target" % (name, test))
     declared = tool_attributes(tools)
     capped = race_memory_attributes(race_memory_limit_kb)
+    loaded = image_attributes(images)
     test_env = dict(env)
     test_env.update(declared.env)
     test_env.update(capped.env)
+    test_env.update(loaded.env)
     test_env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % test
     if "env_inherit" in kwargs:
         kwargs["env_inherit"] = [variable for variable in kwargs["env_inherit"] or [] if variable not in declared.env]
     if images:
-        test_env["LEGION_TEST_IMAGES"] = " ".join(["$(rlocationpath %s)" % image for image in images])
-        test_env["TESTCONTAINERS_RYUK_DISABLED"] = "true"
         inherited = list(kwargs.pop("env_inherit", None) or [])
-        kwargs["env_inherit"] = inherited + [variable for variable in DOCKER_ENV if variable not in inherited]
-        # One IMAGE_TAG tag for each image, so a part of this test starts the same ones.
-        tags = list(tags or []) + [IMAGE_TAG + str(native.package_relative_label(image)) for image in images]
+        kwargs["env_inherit"] = inherited + [variable for variable in loaded.env_inherit if variable not in inherited]
+        tags = list(tags or []) + loaded.tags
     deadline_test(
         name = name,
         src = "//bazel/tools:with-tools.sh",
         deadline = deadline,
-        data = merge_data(merge_data(merge_data([test], data), declared.data + capped.data), images + ([_TEST_DOCKER] if images else [])),
+        data = merge_data(merge_data(merge_data([test], data), declared.data + capped.data), loaded.data),
         env = test_env,
         tags = tags,
         cacheable = cacheable,

@@ -1654,7 +1654,8 @@ func decideFallbackCopy(
 		// session it may yet be pinned to. The row waits, bounded by that attempt's own lease.
 		return fallbackWaits, fallbackSend{}, nil
 	}
-	item, err := envelope(event.event, event.slug)
+	// A fallback copy is of a comment, which an issue or a document owns: never a record row.
+	item, err := envelope(event.event, event.slug, nil)
 	if err != nil {
 		return 0, fallbackSend{}, err
 	}

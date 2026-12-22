@@ -154,6 +154,12 @@ func (r observedCIRecord) RecordSuite(ctx context.Context, observation contracts
 	return decision, err
 }
 
+func (r observedCIRecord) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
+	heads, err := r.CIRecorder.RecordHeld(ctx, observation)
+	r.run <- err
+	return heads, err
+}
+
 // A check_suite or check_run delivery writes its commit's CI record. The write's read goes through
 // nats.go's legacy KV handle, which takes no context and waits out the JetStream MaxWait (10 s), as
 // long as GitHub's own wait for an answer; its create or update is sent under the write's context

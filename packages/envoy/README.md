@@ -112,7 +112,7 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `rolegeneration` — a role's holder generation in one Cloud Storage object, raised by `envoy-infra roles generation` (`infra/`); it sits outside `internal/` so that the `infra/` CLI and the role service can import one implementation, and its fake of Cloud Storage is `rolegeneration/rolegenerationtest`
 
-- `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker and `agent-secrets`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
+- `docker/Dockerfile` — the Envoy image, including `envoy-probe` and `event-jobs`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
 
 - `deploy` — compose files and deploy scripts
 
@@ -190,8 +190,12 @@ vet `infra/` too (`infra/README.md`, "Changing the module").
 
 The Postgres-backed tests read `DISPATCH_TEST_DATABASE_URL` (Dispatch) and
 `BROKER_TEST_DATABASE_URL` (the secrets broker). Without them most of those tests skip, and
-`go test` still prints `ok`. `scripts/dev-postgres.sh` starts a pgvector Postgres and
-prints its URL, and `scripts/database-skips.sh` (`scripts/README.md`) reads one package's
+`go test` still prints `ok`. `scripts/dev-postgres.sh` starts a pgvector Postgres that allows
+10 prepared transactions (`-c max_prepared_transactions=10`), which the event horizon's tests
+need, and prints its URL; it refuses to reuse a `dispatch-pg` whose server allows fewer, with
+the commands that move its databases to a new container
+(`docs/site/src/content/docs/dispatch/server/local-postgres.md` at the repository root).
+`scripts/database-skips.sh` (`scripts/README.md`) reads one package's
 `go test -json` report and fails on any skip its table does not expect.
 
 Build tags hold the slow and live suites, which `go test ./...` does not build: among them
@@ -303,6 +307,43 @@ The `envoy-infra:gcp:Dispatch` input `mergeWindowImage` runs it beside Dispatch 
 app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`). The release's first push creates
 the GHCR package `envoy-merge-window` private, and the component's pods pull with no credential,
 so an organization owner sets that package public after that first push.
+
+## Code survival
+
+Run `event-jobs code-survival` from the Envoy image with a writable work volume.
+The job clones each repository in `events.code_repository_list`, replays the default branch's first-parent Git patches with rename detection, and removes the clone after the run.
+It records lines added and still present 30 days after each pull request's merge commit, and which later pull requests removed those lines.
+Binary content holds no line: a commit that replaces a text file with binary content removes the text's lines.
+Git's patch of a binary change holds no line, so the lines of text that replaces binary content are not counted; the lines later commits add to it are.
+It waits another 48 hours before writing a measurement, to account for late arrivals with earlier committer times.
+It stores counts and issue keys, not patches, titles or bodies.
+When a force-push removes a measured merge from the first-parent chain, the job marks the pull request gone; if the merge returns, the job measures it again.
+
+The job reads pull request facts from `events.github_pull_messages`.
+For older commits with no stored message, it reads GitHub's pull request list.
+For a missing message at or after the oldest stored one, it asks GitHub about the commit and saves the answer in `events.code_commit_pulls`, including when the commit merged no pull request.
+The job also fetches a body marked truncated when it needs it.
+The deployment installs the job's views and result tables before the first run.
+The job checks the columns it uses at startup.
+A run's result is its rows of `events.code_removals`, then of `events.code_line_versions`, then its `events.code_tips` row, all of one stamp; the tip row is written last and marks the run committed.
+Each of the three inserts goes with `insert_quorum` set to every replica of `events.code_tips` and `insert_quorum_parallel = 0`.
+An insert the store does not confirm, whose answer was lost or which the store refused, stops the whole run at once: it may still commit, so the run sends no insert after it, for that repository or any later one, and exits non-zero.
+A repository that fails on its own, at its clone or a read from GitHub, does not stop the run: the next repository runs, and the run then exits non-zero naming the failed one.
+Every read of the result, the job's own and the deployment's saved queries, counts the rows of committed runs alone, chosen before the newest row of a pull request is: a stopped run's rows are left in the store and read by nobody.
+A run sends every statement to one replica, the first address the store's host resolves to.
+Before it stamps, it reads which replica of `events.code_tips` answers at each address the host resolves to, and refuses to go on unless those are every replica Keeper registers for the table, each at one address, naming the registered replicas no address reaches and the replicas Keeper does not register.
+Then it kills every statement of its login still running on each of those addresses and refuses to go on while one survives, then runs `SYSTEM SYNC REPLICA` on the three tables on its one replica, and then stamps its run a millisecond after the newest stamp the three tables hold of the repository, a stopped run's included, where its clock is not past it.
+So no run's rows share a stamp with an earlier run's, whether the clock went back, two runs read one millisecond, or an earlier insert landed after its client gave up.
+
+| Required setting | Value |
+| --- | --- |
+| `EVENT_JOBS_CLICKHOUSE_URL` | ClickHouse's HTTP or HTTPS endpoint, by a name that resolves to every replica's address, such as the store's headless Service. |
+| `EVENT_JOBS_CLICKHOUSE_USER` | The job's scoped ClickHouse login. |
+| `EVENT_JOBS_CLICKHOUSE_PASSWORD` | That login's password. |
+| `GITHUB_TOKEN` | A read-only GitHub installation token with contents and pull request access to the listed repositories. |
+| `EVENT_JOBS_WORK_DIR` | Writable directory with space for the largest listed repository. |
+
+An isolated test can set `GITHUB_API_URL` and `CODE_SURVIVAL_GIT_BASE` to its own endpoints instead of `https://api.github.com` and `https://github.com`.
 
 ## The edge listener
 

@@ -264,6 +264,7 @@ func registerMachineSession(ctx context.Context, dir string, identity cipherclie
 	client, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: base, Key: key, Subject: identity,
 		Session: cipherclient.TradeSession(os.Getenv, ""), HTTP: cipherclient.HTTPClient(),
+		UserAgent: brokerUserAgent,
 	})
 	if err != nil {
 		return "", err

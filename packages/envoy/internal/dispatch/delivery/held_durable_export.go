@@ -41,14 +41,16 @@ type HeldMessage struct {
 // bound the durable, on the run loop: its first creation, and every take-over after it by this
 // process. The subscription may have been delivered messages by then, so bound starts nothing
 // again. It should only queue work (Queue), since the run loop waits for it. The durable is timed
-// by production's tuning (newIntakeTuning): its stop's budget and its calls' waits. config names
-// the durable's whole config, its ack wait included, so the tuning's messageTimeout and
-// maxAckPending, which only the two intakes here read, play no part.
+// by production's tuning (newIntakeTuning), with options applied (IntakeOption): its stop's budget,
+// its calls' waits and its tries to take the durable. config names the durable's whole config, its ack
+// wait included, so the tuning's messageTimeout and maxAckPending, which only the two intakes here
+// read, play no part.
 func NewHeldDurable(natsClient *bus.Client, leases DurableLeases, config func() natsgo.ConsumerConfig,
 	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(HeldMessage), subscribing, bound func(),
+	options ...IntakeOption,
 ) *HeldDurable {
 	consumer := func(*intakeTuning) natsgo.ConsumerConfig { return config() }
-	held := &HeldDurable{heldDurable: newHeldDurable(newIntakeTuning(IntakeLimits{}), natsClient, leases, consumer, key, func(delivery *intakeDelivery, message intakeMessage) {
+	held := &HeldDurable{heldDurable: newHeldDurable(tunedBy(options), natsClient, leases, consumer, key, func(delivery *intakeDelivery, message intakeMessage) {
 		handle(HeldMessage{Msg: message.msg, Envelope: message.envelope, Key: message.key, delivery: delivery})
 	})}
 	held.subscribing, held.bound = subscribing, bound

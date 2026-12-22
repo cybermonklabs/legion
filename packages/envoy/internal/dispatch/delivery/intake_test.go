@@ -59,7 +59,7 @@ func tuningFor(t testing.TB) *intakeTuning {
 	if tuning, ok := tunings.byTest[name]; ok {
 		return tuning
 	}
-	tuning := newIntakeTuning(IntakeLimits{})
+	tuning := newIntakeTuning()
 	tuning.callWait.Store(math.MaxInt64)
 	for ancestor := name; strings.Contains(ancestor, "/"); {
 		ancestor = ancestor[:strings.LastIndex(ancestor, "/")]
@@ -85,6 +85,7 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 		maxAckPending:           from.maxAckPending,
 		ackLanding:              from.ackLanding,
 		stopBudget:              from.stopBudget,
+		takeDeadline:            from.takeDeadline,
 		clock:                   from.clock,
 		callClock:               from.callClock,
 		headWriteMaxDeliveries:  from.headWriteMaxDeliveries,

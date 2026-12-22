@@ -1156,6 +1156,8 @@ A delivery whose signature fails writes none.
 `webhook_event` is GitHub's event or a Slack delivery's kind (`contracts.SlackKind`), and `action` is the payload's action and `hook` the hook's id, each empty where the delivery has none.
 A listener delivery takes one result, however many topics it publishes to: `refused` where the route refused it after its signature checked or its CI record or a publish failed; otherwise `stored` where any publish stored a message or the CI record took an observation as new or changed; otherwise `duplicate` where a publish or the record found a copy it held already; and `ignored` where it published and recorded nothing.
 A check run that the listener records also carries `observation`, what its CI record made of the delivery: `new`, `change` or `redelivery` (`cistore.DecisionNew`, `DecisionTransition`, `DecisionRepeat`).
+A delivery that names no pull request, which the listener folds into each record it holds of the commit (`cistore.Store.RecordHeld`), is `stored` where it changed one or more of those records, and a check run's observation is then `change`, since the store answers which records changed and not what each one decided.
+One that changed none adds nothing to the result, and neither does a record past its bounds that refused it, which the delivery goes on past.
 The receiver records no check run, and its line for Slack's `url_verification` has the result `ignored`.
 A reading takes the lines of the program that serves the public route, never the listener's and the receiver's added together.
 

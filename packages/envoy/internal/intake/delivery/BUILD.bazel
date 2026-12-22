@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/intake/bodies",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -20,6 +21,7 @@ go_test(
         "caps_test.go",
         "delivery_test.go",
         "identity_test.go",
+        "status_receipt_test.go",
     ],
     deps = select({
         "@rules_go//go/platform:aix": [

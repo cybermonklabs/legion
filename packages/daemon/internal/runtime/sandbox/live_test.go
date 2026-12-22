@@ -90,7 +90,6 @@ var liveChecks = []liveCheck{
 	{"pod-baseline", (*liveRig).checkPodBaseline, nil},
 	{"setup-ran", (*liveRig).checkSetupRan, nil},
 	{"setup-negative", (*liveRig).checkSetupNegative, nil},
-	{"adopt-working-copy", (*liveRig).checkAdoptWorkingCopy, nil},
 	{"worker-shares-issue-pod", (*liveRig).checkWorkerSharesIssuePod, nil},
 	{"secrets-two-roles-enrolled", (*liveRig).checkSecretsTwoRolesEnrolled, secretsBlocked},
 	{"secrets-automatic-grant", (*liveRig).checkSecretsAutomaticGrant, secretsBlocked},
@@ -126,10 +125,10 @@ var liveChecks = []liveCheck{
 // The runtime's settings for the run: the boot timeout covers a Karpenter node coming up and the
 // worker image's pull, which is what a first pod on an empty pool waits for.
 const (
-	liveBootTimeout   = 5 * time.Minute
-	liveGrace         = 15 * time.Second
-	liveProbeInterval = 10 * time.Second
-	liveAdoptTimeout  = time.Minute
+	liveBootTimeout        = 5 * time.Minute
+	liveGrace              = 15 * time.Second
+	liveProbeInterval      = 10 * time.Second
+	liveSlowCommandTimeout = time.Minute
 	// liveRunningLimit bounds a launch's wait for its pod to run and its Sandbox to be Ready.
 	liveRunningLimit = 15 * time.Minute
 	// liveGoneLimit bounds a wait for a pod or an object to be deleted.
@@ -757,8 +756,8 @@ type liveRig struct {
 	sessionStore ompsessions.Store
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process (fixtureenv.Live).
 func TestStage4aSandboxRuntimeLive(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (fixtureenv.Live).
 	fixtureenv.Live(t)
 	env := readLiveEnv(t)
 	r := newLiveRig(t, env)
@@ -990,7 +989,7 @@ func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
 		BusyBackoff:           250 * time.Millisecond,
 		TerminationGrace:      liveGrace,
 		ProbeInterval:         liveProbeInterval,
-		SlowCommandTimeout:    liveAdoptTimeout,
+		SlowCommandTimeout:    liveSlowCommandTimeout,
 		Tokens:                r.tokens,
 		GitHubBundles:         appauth.BundlesOf(r.tokens.Credential),
 		ControllerCredential:  r.tokens.ControllerCredential,
