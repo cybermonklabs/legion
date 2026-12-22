@@ -555,18 +555,26 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	}
 }
 
-// The maintenance loop's pass is what runs the sweep: started as cmd/dispatch starts it, with the
-// server's resume, it sends what a dead process owed without anybody asking.
+// The maintenance loop's pass runs the sweep, as cmd/dispatch runs it beside the relay, and what a
+// dead process owed is sent without anybody asking: the sweep's pass settles only what nothing can
+// send and leaves the owed attempt pending, and the relay sends it, once, under the message's key,
+// having adopted it on its hold's first pass (owedCarriedAttemptOf in internal/dispatch/outbox,
+// dispatch://INFRA-7343). The relay starts once the dead process's attempt is there, as a process
+// that starts after another died finds it: a relay already running adopts an attempt only on a
+// pass its timer or a notice starts, and its timer arms for an attempt that becomes owed after its
+// last adoption, which an attempt written already owed does not.
 func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
 	// The listener client's call window runs on a held clock, which nothing moves, so a loaded
-	// machine cannot cut off the pass's send to the stand-in, which answers it at once.
-	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held(), relay: true})
+	// machine cannot cut off the relay's send to the stand-in, which answers it at once.
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
 	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The dead process's message and its attempt, as a build before release 1 writes them, which
+	// the mirror carries into the message's comment and that comment's attempt.
 	var id string
 	if err := database.Pool.QueryRow(context.Background(), `
 		with message as (
@@ -582,25 +590,48 @@ func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	ticks := clocktest.New(start)
 	// The lease pool is opened here, on the test goroutine, where its failure may stop the test.
 	leases := sweepLeases(t, database)
+	swept := make(chan error, 1)
+	settle := func(ctx context.Context) error {
+		err := served.settleOwedDeliveries(ctx)
+		select {
+		case swept <- err:
+		default:
+		}
+		return err
+	}
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runMaintenanceSweepOn(ctx, ticks, database.Pool, MaintenanceSweepInterval, leases, served.settleOwedDeliveries)
+		runMaintenanceSweepOn(ctx, ticks, database.Pool, MaintenanceSweepInterval, leases, settle)
 	}()
 	// The loop's first pass is one interval after its start, on the clock the test moves.
 	first := start.Add(MaintenanceSweepInterval)
 	ticks.AwaitArmedAt(t, "the maintenance loop's first tick", first)
 	ticks.Set(first)
-	testwait.Until(t, "the maintenance loop's send of the owed attempt (the keys the listener was sent)", func() ([]string, bool) {
+	if err := testwait.Receive(t, "the maintenance loop's pass of the sweep", swept); err != nil {
+		t.Fatalf("the maintenance loop's pass of the sweep: %v", err)
+	}
+	var state string
+	if err := database.Pool.QueryRow(context.Background(),
+		`select state from comment_deliveries where comment_id = $1 and attempt = 1`, id).Scan(&state); err != nil {
+		t.Fatalf("read the owed attempt after the sweep's pass: %v", err)
+	}
+	if keys := keysOf(sends); len(keys) != 0 || state != model.DeliveryStatePending {
+		t.Fatalf("after the sweep's pass the owed attempt is %s and the listener was sent %v, want it pending and nothing "+
+			"sent: the sweep leaves what a dead process owed to the relay", state, keys)
+	}
+
+	relayBesideOnce(t, database)
+	testwait.Until(t, "the relay's send of the owed attempt (the keys the listener was sent)", func() ([]string, bool) {
 		keys := keysOf(sends)
 		return keys, len(keys) > 0
 	})
 	stop()
 	testwait.Receive(t, "the maintenance loop's return once its context ended", done)
-	testwait.Returns(t, "the server's detached work, the sweep's sends among it, to end once the maintenance loop stopped", served.detached.Wait)
+	testwait.Returns(t, "the server's detached work to end once the maintenance loop stopped", served.detached.Wait)
 	if keys := keysOf(sends); !equalStrings(keys, []string{id + ":steer"}) {
-		t.Fatalf("the loop sent %v, want the owed attempt of %s", keys, id)
+		t.Fatalf("the relay sent %v, want the owed attempt of %s once, under the message's key", keys, id)
 	}
 }
 

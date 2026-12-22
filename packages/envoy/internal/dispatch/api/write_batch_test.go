@@ -73,11 +73,11 @@ func requireOneWriteBatch(t *testing.T, transactions []xidwindowtest.XidTransact
 // and the transaction holds its id for the server's work, one or two client wakes and the commit,
 // never for the time this process takes to be scheduled between two statements. A route joined to
 // a document ledger (an anchored comment, an accepted suggestion, whose document operations queue
-// their writes beside the route's) and a route that writes without one (a message, whose insert,
-// references, event and stamp run as a batch of their own) are both held to it. The tracer only
-// records the requests' statements (XidTracer.Record) and judges no window's time, which claims
-// nothing of the process, so the test runs beside the others; its subtests run in turn, since they
-// share the fixture's one tracer and its one spec.
+// their writes beside the route's) and a route whose write queues no document operation (a
+// message, whose comment's insert, references, event and stamp run as a batch of their own) are
+// both held to it. The tracer only records the requests' statements (XidTracer.Record) and judges
+// no window's time, which claims nothing of the process, so the test runs beside the others; its
+// subtests run in turn, since they share the fixture's one tracer and its one spec.
 func TestWritePhaseSendsItsStatementsAsOneBatch(t *testing.T) {
 	t.Parallel()
 	f := newXidFixture(t, testServerOptions{}, "")
@@ -121,6 +121,6 @@ func TestWritePhaseSendsItsStatementsAsOneBatch(t *testing.T) {
 				"actor": sessionActor(),
 			})
 		})
-		requireOneWriteBatch(t, transactions, "insert into messages", "insert into refs", "insert into events", "update refs set source_seq")
+		requireOneWriteBatch(t, transactions, "insert into comments", "insert into refs", "insert into events", "update refs set source_seq")
 	})
 }
