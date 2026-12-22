@@ -305,13 +305,17 @@ start_daemon() {
 
 # ---- driving an issue ----------------------------------------------------------------------------
 # runner_in DIR COMMAND ARGS… runs the shared runner (staging-run.ts) against the rig's own
-# Dispatch and the real test repository, the driver's gh acting as the proof human.
+# Dispatch and the real test repository, the driver's gh acting as the proof human. Bash runs a
+# signal's trap only once its foreground child ends, and a watch runs up to 90 minutes, so the
+# runner runs in the background and the shell waits on it: a stop signal then reaches the teardown
+# at once, whose sweep ends the runner by the run's mark.
 runner_in() {
   local dir=$1 command=$2
   shift 2
   STAGING_RUN_TARGET=single-node STAGING_RUN_PROJECT="$project" STAGING_RUN_REPOSITORY="$repo" \
     STAGING_RUN_DISPATCH_URL="$dispatch_base" STAGING_RUN_SCRATCH_TOKEN="$(cat "$work/dispatch-token")" \
-    bun "$root/scripts/e2e/staging-run.ts" "$command" --run-dir "$dir" "$@"
+    bun "$root/scripts/e2e/staging-run.ts" "$command" --run-dir "$dir" "$@" &
+  wait "$!"
 }
 runner() { runner_in "$run_dir" "$@"; }
 

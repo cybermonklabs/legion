@@ -86,6 +86,7 @@ Keep the transcripts private; share reviewed excerpts.
 
 ## Teardown
 
+A stop signal (`TERM`, `INT`, `HUP`) runs the same teardown at once, also during the runner's 90-minute watch, which runs in the background while the script waits on it.
 The `EXIT` trap first runs the runner's cleanup of each issue, which closes its open pull requests and deletes its branches on the test repository, and then closes every open pull request and deletes every branch of the run's project key.
 It then stops the relay and every service by its recorded pid, ends the private tmux server, removes the two containers by name, sweeps every process carrying the run's mark, and copies the transcripts.
 The script's shell is a child subreaper ([`lib/subreaper.sh`](lib/subreaper.md)), so the sweep passes another session's process whose environment it cannot read by its line of parents.
