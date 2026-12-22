@@ -55,11 +55,11 @@ WHERE issue_key = '' AND type IN ('merge_bot.group_recorded', 'merge_window.stac
 -- Each wait of a pull request for another, from the first record that holds it to the first later
 -- record of its repository and source that does not, or to no end while it stays: each record is
 -- the whole set at its pass, in the order of (sequence, pass_at, record), never of pass_at alone.
--- A wait ends no earlier than the pass of the last record that holds it, so a record whose clock
--- runs behind ends it at that pass rather than before it began. The tuples hold, by position: a
--- record (pass_at, edges, event_id, sequence, record); a start and its end (the start's index, the
--- end's index, 0 for none); a wait (pull_request, prerequisite, from_at, to_at, added_event_id,
--- removed_event_id).
+-- A wait ends no earlier than the latest pass of the records that hold it, from its start to its
+-- end, so a record whose clock runs behind, or a run of them, ends it at that pass rather than
+-- before it began. The tuples hold, by position: a record (pass_at, edges, event_id, sequence,
+-- record); a start and its end (the start's index, the end's index, 0 for none); a wait
+-- (pull_request, prerequisite, from_at, to_at, added_event_id, removed_event_id).
 CREATE OR REPLACE VIEW events.pull_request_prerequisites
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT repo, source, w.1 AS pull_request, w.2 AS prerequisite, w.3 AS from_at, w.4 AS to_at, toUInt8(w.4 IS NULL) AS open,
@@ -69,7 +69,8 @@ FROM (
         arraySort(x -> (x.4, x.1, x.5), groupArray(CAST((pass_at, edges, event_id, sequence, record)
             AS Tuple(DateTime64(6, 'UTC'), Array(Tuple(UInt64, UInt64)), UInt64, UInt64, String)))) AS sets,
         arrayFlatten(arrayMap(p -> arrayMap(ik -> (p.1, p.2, sets[ik.1].1,
-                    if(ik.2 = 0, NULL, toNullable(greatest(sets[ik.2].1, sets[ik.2 - 1].1))),
+                    if(ik.2 = 0, NULL, toNullable(greatest(sets[ik.2].1,
+                        arrayMax(x -> x.1, arraySlice(sets, ik.1, greatest(ik.2 - ik.1, 1)))))),
                     sets[ik.1].3, sets[ik.2].3),
                 arrayMap(i -> (i, arrayFirstIndex((y, j) -> j > i AND NOT has(y.2, p), sets, arrayEnumerate(sets))),
                     arrayFilter(i -> has(sets[i].2, p) AND (i = 1 OR NOT has(sets[i - 1].2, p)), arrayEnumerate(sets)))),
