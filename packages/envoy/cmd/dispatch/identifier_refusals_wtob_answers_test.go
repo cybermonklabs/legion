@@ -1347,9 +1347,12 @@ func wtobPrivateHeadersRule(id, at string, want expectedWriteRecipients) identif
 }
 
 // wtobWB4cAnswer permits a fresh keyed write W answers 204 without the preference: W's status and
-// empty body, the Vary and stored keys of B009 to B011, and the reads. List v2 marks the array, the
-// preference envelope and a repeat of such a key gaps.
+// empty body, the Vary and stored keys of B009 to B011, and the reads; and the repeat of such a key
+// B created (wtobWB4cReplay). List v2 marks the array and the preference envelope gaps.
 func wtobWB4cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if c.Origin == wtobReplayBCreated {
+		return wtobWB4cReplay(c, out)
+	}
 	if c.Shape != wtobShapeEmptyOrArray || c.Origin != wtobReplayFresh || c.Preference || c.W.Status != http.StatusNoContent {
 		return nil
 	}
@@ -1368,6 +1371,24 @@ func wtobWB4cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	}
 	rule := wtobPlainBareRule("WB-4c", c.W.Status == http.StatusNoContent)
 	rule.HeaderChecks["Idempotency-Replayed"] = wtobHeader("WB-4c", "Idempotency-Replayed", nil, nil)
+	out.Answer = append(out.Answer, rule)
+	return nil
+}
+
+// wtobWB4cReplay permits the repeat, without the preference, of a key B created for a 204 that both
+// builds replay: B's replayStoredAnswer delivers the stored 204 through deliverWriteAnswer, which
+// merges the stored Vary lines and adds Prefer to a 2xx answer that is no object
+// (api/request_keys.go:1528-1537 and api/write_recipients.go:458-472 at B), where W's copies the
+// headers its key stored, none of them Vary (api/request_keys.go:1506-1515 at W). Both send
+// Idempotency-Replayed ?1. Such a repeat reads no interests and rewrites no key row, which the
+// comparison holds both windows to. The repeat of a bare array and a repeat with the preference
+// stay gaps.
+func wtobWB4cReplay(c *identifierWToBCase, out *identifierWToBRules) error {
+	if c.Shape != wtobShapeEmptyOrArray || c.Preference || c.W.Status != http.StatusNoContent || c.B.Status != http.StatusNoContent {
+		return nil
+	}
+	rule := wtobPlainBareRule("WB-4c", true)
+	rule.HeaderChecks["Idempotency-Replayed"] = wtobHeader("WB-4c", "Idempotency-Replayed", wtobReplayedLine, wtobReplayedLine)
 	out.Answer = append(out.Answer, rule)
 	return nil
 }
@@ -2773,6 +2794,9 @@ func wtobWB12aObservation(c *identifierWToBObservationCase, out *identifierWToBR
 const wtobScopeRefusalBytes = `{"code":"OAUTH_SCOPE_REQUIRED","error":"` + wtobScopeText + `"}` + "\n"
 
 func wtobWB12bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if c.Shape == wtobShapeRefusedWriteRepeat {
+		return wtobWB12bRepeat(c, out)
+	}
 	if c.Shape != wtobShapeRefusedWrite || !wtobOnRoutes(c, identifierWB12bRoutes) || !identifierWToBScopeRefusal(c.W) || c.Request.Credential != credSharedAgent {
 		return nil
 	}
@@ -2811,6 +2835,29 @@ func wtobWB12bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 		rule.HeaderChecks["Vary"] = wtobHeader("WB-12b", "Vary", wtobVaryLines, wtobVaryMerged)
 	}
 	rule.HeaderChecks["Www-Authenticate"] = wtobHeader("WB-12b", "Www-Authenticate", []string{wtobScopeChallenge}, nil)
+	out.Answer = append(out.Answer, rule)
+	return nil
+}
+
+// wtobWB12bRepeat permits the repeat of a key B created for WB-12b's own removal without the
+// preference, which W's gate refuses again before its keyed layer (refuseMissingScope and
+// gateRouteScopes, api/server.go:1960-1962,1983-1998 at W): W's exact scope refusal with its
+// challenge, against the 204 B's key stored, which B replays with Idempotency-Replayed ?1
+// (replayStoredAnswer, api/request_keys.go:1528-1537 at B), the request's Idempotency-Key from the
+// stored headers, and Vary merged with Prefer, as deliverWriteAnswer writes a 2xx answer that is no
+// object (api/write_recipients.go:458-472 at B). Neither build has an effect, which the comparison
+// holds both windows to.
+func wtobWB12bRepeat(c *identifierWToBCase, out *identifierWToBRules) error {
+	if !wtobOnRoutes(c, identifierWB12bRoutes) || !identifierWToBScopeRefusal(c.W) || c.Request.Credential != credSharedAgent || c.Request.IdempotencyKey == "" {
+		return nil
+	}
+	if acting := identifierWToBActingSession(c.Request); acting == "" || wtobPathSegment(c, 0) != acting {
+		return nil
+	}
+	rule := wtobEmptyAnswerRule("WB-12b", c, func(left any) error { return wtobScopeRefusalBody("WB-12b", left) })
+	rule.HeaderChecks["Www-Authenticate"] = wtobHeader("WB-12b", "Www-Authenticate", []string{wtobScopeChallenge}, nil)
+	rule.HeaderChecks["Idempotency-Key"] = wtobHeader("WB-12b", "Idempotency-Key", nil, []string{c.Request.IdempotencyKey})
+	rule.HeaderChecks["Idempotency-Replayed"] = wtobHeader("WB-12b", "Idempotency-Replayed", nil, wtobReplayedLine)
 	out.Answer = append(out.Answer, rule)
 	return nil
 }
