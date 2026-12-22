@@ -18,12 +18,6 @@
 // first-parent commits need not be changes of their own: a branch can add a
 // route in one commit and edit the README in the next, or merge a main that did
 // both.
-//
-// The command reads no git. The repository of declared builds (revisions.bzl)
-// picks the changes as said above, with revisions.sh, and hands them over in its
-// steps file: for each change it judges, the builds below and at it, their names
-// in messages, the migrations it adds and the change's own name. The command
-// runs each pair of builds and compares the identities they print.
 package main
 
 import (
@@ -32,6 +26,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,6 +36,7 @@ import (
 )
 
 const readme = "packages/envoy/cmd/dispatch/README.md"
+const migrationsDir = "packages/envoy/internal/dispatch/store/migrations/"
 
 const (
 	kindSetting     = "setting"
@@ -51,30 +47,35 @@ const (
 
 type commandRunner func(dir, name string, args ...string) (stdout []byte, stderr string, exit int)
 
-// A stepsOpener reads the changes to judge: head is the working tree's build, and
-// steps the steps file of the repository of declared builds (declaredSteps).
-type stepsOpener func(head, steps string) ([]step, error)
+// A binaryResolver names the envoy-dispatch built at revision, or from the working tree where
+// revision is "".
+type binaryResolver func(revision string) (string, error)
+
+// A resolverOpener opens the builds the command was handed: head, the working tree's, and
+// manifest, the declared builds of the revisions below it (declaredBuilds).
+type resolverOpener func(head, manifest string) (binaryResolver, error)
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, execute, declaredSteps))
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, execute, declaredBuilds))
 }
 
-func run(args []string, stdout, stderr io.Writer, command commandRunner, open stepsOpener) int {
+func run(args []string, stdout, stderr io.Writer, command commandRunner, open resolverOpener) int {
 	flags := flag.NewFlagSet("dispatch-readme-guard", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	base := flags.String("base", "", "the commit the change is merged onto")
 	head := flags.String("head", "", "envoy-dispatch built from the working tree")
-	builds := flags.String("builds", "", "the steps file of the declared builds below the working tree (revisions.bzl)")
+	builds := flags.String("builds", "", "the manifest of the declared builds below the working tree (revisions.bzl)")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if *head == "" || *builds == "" || flags.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: dispatch-readme-guard --head <envoy-dispatch> --builds <steps>")
+	if strings.TrimSpace(*base) == "" || *head == "" || *builds == "" || flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "usage: dispatch-readme-guard --base <commit> --head <envoy-dispatch> --builds <manifest.json>")
 		return 2
 	}
-	steps, err := open(*head, *builds)
+	resolve, err := open(*head, *builds)
 	if err == nil {
 		var refused []refusal
-		if refused, err = check(steps, stdout, command); err == nil {
+		if refused, err = check(*base, stdout, command, resolve); err == nil {
 			return report(stdout, refused)
 		}
 	}
@@ -101,78 +102,39 @@ func report(stdout io.Writer, refused []refusal) int {
 	return 1
 }
 
-// A step is one change the command judges: the builds below it and at it, each
-// with its name in messages ("base", "head" or an entry's commit), the file
-// names of the migrations it adds, and its own name: "" where the run judges one
-// change, an entry's commit and subject in a merged range.
-type step struct {
-	name                    string
-	before, after           string
-	beforeLabel, afterLabel string
-	migrations              []string
+// A manifest is what revisions.bzl writes of the declared builds: the repository's state (base,
+// none or unset), the change base it was fetched for, and each commit's build, as the file name
+// beside the manifest, which is the build's key: commits of the same files name one build.
+type manifest struct {
+	State  string            `json:"state"`
+	Base   string            `json:"base"`
+	Builds map[string]string `json:"builds"`
 }
 
-// declaredSteps reads the steps file at path, which revisions.sh writes beside
-// its state file and the builds: one tab-separated line a step, the keys of its
-// builds below and at it (each build's file name beside the steps file; none at
-// it for the working tree's, head), their names, its migrations (/-separated)
-// and its name. A repository fetched with no base fails, naming what it lacks:
-// the command judges a change against its base, so a run with none judges
-// nothing.
-func declaredSteps(head, path string) ([]step, error) {
-	dir := filepath.Dir(path)
-	state, err := os.ReadFile(filepath.Join(dir, "state"))
-	if err != nil {
-		return nil, fmt.Errorf("read the declared builds' state: %w", err)
-	}
-	switch s := strings.TrimSpace(string(state)); s {
-	case "base":
-	case "none":
-		return nil, fmt.Errorf("this run has no base (CI_COMPARISON_KIND=none), and the guard judges a change against its base: the repository of builds (revisions.bzl) read none, so it holds no change to judge")
-	case "unset":
-		return nil, fmt.Errorf("no change base: LEGION_BASE_SHA is unset in Bazel's environment, which the repository of builds (revisions.bzl) reads. CI's test legs export it (.github/scripts/ci-leg.sh); outside CI, run LEGION_BASE_SHA=<commit> bazel test //packages/envoy/cmd/dispatch-readme-guard:readme_guard, or pass --repo_env=LEGION_BASE_SHA=<commit>")
-	default:
-		return nil, fmt.Errorf("the declared builds' state is %q, not base, none or unset", s)
-	}
+// declaredBuilds opens the builds Bazel made: head, the working tree's go_binary, and those the
+// manifest at path names. A revision it does not name fails, naming what the repository was
+// fetched for: revisions.sh picks the revisions as check does, so a missing one means the two
+// disagree or the repository was fetched for another base or checkout.
+func declaredBuilds(head, path string) (binaryResolver, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read the declared builds: %w", err)
 	}
-	var steps []step
-	for line := range strings.Lines(string(raw)) {
-		fields := strings.SplitN(strings.TrimSuffix(line, "\n"), "\t", 6)
-		if len(fields) != 6 || !isKey(fields[0]) || (fields[1] != "" && !isKey(fields[1])) || fields[2] == "" || fields[3] == "" {
-			return nil, fmt.Errorf("read the declared builds %s: %q is no step: two build keys (the second empty for the working tree's), their names, the migrations and the change's name", path, line)
-		}
-		s := step{
-			name: fields[5], before: filepath.Join(dir, fields[0]), after: head,
-			beforeLabel: fields[2], afterLabel: fields[3],
-		}
-		if fields[1] != "" {
-			s.after = filepath.Join(dir, fields[1])
-		}
-		for migration := range strings.SplitSeq(fields[4], "/") {
-			if migration != "" {
-				s.migrations = append(s.migrations, migration)
-			}
-		}
-		steps = append(steps, s)
+	var declared manifest
+	if err := json.Unmarshal(raw, &declared); err != nil {
+		return nil, fmt.Errorf("read the declared builds %s: %w", path, err)
 	}
-	return steps, nil
-}
-
-// isKey reports whether s is a build's key, the sha256 of its tree, which names
-// its file beside the steps file.
-func isKey(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for _, c := range s {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
+	dir := filepath.Dir(path)
+	return func(revision string) (string, error) {
+		if revision == "" {
+			return head, nil
 		}
-	}
-	return true
+		if name, ok := declared.Builds[revision]; ok {
+			return filepath.Join(dir, name), nil
+		}
+		return "", fmt.Errorf("no declared build of %s: the repository of builds (revisions.bzl) was fetched in state %q for the change base %q and holds builds of %v; Bazel fetches it again when LEGION_BASE_SHA, CI_COMPARISON_KIND, REGISTRY_MODE or REGISTRY_HEAD_SHA in its client environment changes, so name the base there (LEGION_BASE_SHA=<commit> bazel test ...)",
+			revision, declared.State, declared.Base, slices.Sorted(maps.Keys(declared.Builds)))
+	}, nil
 }
 
 // A refusal names the entry that edits the README, by its commit and subject,
@@ -182,24 +144,79 @@ type refusal struct {
 	added []string
 }
 
-func check(steps []step, stdout io.Writer, command commandRunner) ([]refusal, error) {
+// A step is one change: the revision below it and its own, "" for the working
+// tree, its commit where it is an entry of a merged range, whether it edits the
+// README, and whether the README is all it changes.
+type step struct {
+	entry, before, after string
+	editsREADME          bool
+	onlyREADME           bool
+}
+
+func check(base string, stdout io.Writer, command commandRunner, binary binaryResolver) ([]refusal, error) {
+	out, detail, code := command("", "git", "rev-parse", "--show-toplevel")
+	if code != 0 {
+		return nil, commandError("find the repository root", detail, code)
+	}
+	root := strings.TrimSuffix(string(out), "\n")
+	out, detail, code = command("", "git", "-C", root, "rev-parse", "--verify", "--quiet", "--end-of-options", base+"^{commit}")
+	if code != 0 {
+		return nil, commandError(fmt.Sprintf("read base commit %q", base), detail, code)
+	}
+	commit := strings.TrimSpace(string(out))
+	split := os.Getenv("REGISTRY_MODE") == "merged-range"
+	if !split {
+		edited, err := readmeDiffers(root, command, commit)
+		if err != nil || !edited {
+			// Only a README edit needs server builds.
+			return nil, err
+		}
+	}
+	steps, err := changeSteps(root, commit, command, split)
+	if err != nil {
+		return nil, err
+	}
+	// A build is named in messages as "base", "head" or its commit.
+	label := func(revision string) string {
+		switch revision {
+		case commit:
+			return "base"
+		case "":
+			return "head"
+		}
+		return revision
+	}
+
 	var refused []refusal
 	for _, s := range steps {
-		before, compareMounted, err := readIdentities(s.beforeLabel, s.before, true, command)
+		if !s.editsREADME || s.onlyREADME {
+			continue
+		}
+		// Only a README edit needs the migration list and the two server builds.
+		migrations, err := addedMigrations(root, command, s.before, s.after)
 		if err != nil {
 			return nil, err
 		}
-		after, _, err := readIdentities(s.afterLabel, s.after, false, command)
+		beforeBin, err := binary(s.before)
+		if err != nil {
+			return nil, err
+		}
+		afterBin, err := binary(s.after)
+		if err != nil {
+			return nil, err
+		}
+		before, compareMounted, err := readIdentities(label(s.before), beforeBin, true, command)
+		if err != nil {
+			return nil, err
+		}
+		after, _, err := readIdentities(label(s.after), afterBin, false, command)
 		if err != nil {
 			return nil, err
 		}
 		if !compareMounted {
-			fmt.Fprintf(stdout, "dispatch-readme-guard: mounted paths were not compared because the %s binary predates mounted-paths.\n", s.beforeLabel)
+			fmt.Fprintf(stdout, "dispatch-readme-guard: mounted paths were not compared because the %s binary predates mounted-paths.\n", label(s.before))
 		}
-		var added []string
-		for _, migration := range s.migrations {
-			added = append(added, identity{kind: kindMigration, path: migration}.String())
-		}
+		added := migrations
 		for id := range after {
 			if id.kind == kindMountedPath && !compareMounted {
 				continue
@@ -210,10 +227,104 @@ func check(steps []step, stdout io.Writer, command commandRunner) ([]refusal, er
 		}
 		if len(added) > 0 {
 			sort.Strings(added)
-			refused = append(refused, refusal{name: s.name, added: added})
+			name := ""
+			if s.entry != "" {
+				out, detail, code := command("", "git", "-C", root, "log", "-1", "--format=%s", s.entry)
+				if code != 0 {
+					return nil, commandError("read the subject of "+s.entry, detail, code)
+				}
+				name = s.entry + " (" + strings.TrimSpace(string(out)) + ")"
+			}
+			refused = append(refused, refusal{name: name, added: added})
 		}
 	}
 	return refused, nil
+}
+
+// readmeDiffers reports whether the README differs between from and to, or
+// between from and the working tree where to is omitted.
+func readmeDiffers(root string, command commandRunner, from string, to ...string) (bool, error) {
+	args := append(append([]string{"-C", root, "diff", "--quiet", from}, to...), "--", readme)
+	_, detail, code := command("", "git", args...)
+	switch code {
+	case 0:
+		return false, nil
+	case 1:
+		return true, nil
+	}
+	return false, commandError("git diff for "+readme, detail, code)
+}
+
+// addedMigrations lists the migrations a change adds, from before to after, or
+// to the working tree where after is "", each as the identity a refusal names.
+func addedMigrations(root string, command commandRunner, before, after string) ([]string, error) {
+	args := []string{"-C", root, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", before}
+	if after != "" {
+		args = append(args, after)
+	}
+	out, detail, code := command("", "git", append(args, "--", migrationsDir)...)
+	if code != 0 {
+		return nil, commandError("git diff for "+migrationsDir, detail, code)
+	}
+	var added []string
+	for name := range strings.SplitSeq(string(out), "\x00") {
+		if name != "" {
+			added = append(added, identity{kind: kindMigration, path: filepath.Base(name)}.String())
+		}
+	}
+	return added, nil
+}
+
+// changeSteps lists the changes to judge. Unless the run splits a merged range
+// (split), that is one change, unnamed: the working tree against commit, which
+// the caller has found edits the README. A run that splits lists the entries of
+// commit..HEAD along the first parent, one entry or many, each against the one
+// below it, with whether each edits the README and whether that is all it
+// changes, whatever the README reads at HEAD. A merged range with no entry,
+// where HEAD is commit and any edit is the working tree's alone, is the one
+// change too, where that edit touches the README.
+func changeSteps(root, commit string, command commandRunner, split bool) ([]step, error) {
+	whole := []step{{before: commit, after: "", editsREADME: true}}
+	if !split {
+		return whole, nil
+	}
+	out, detail, code := command("", "git", "-C", root, "rev-list", "--first-parent", "--reverse", commit+"..HEAD")
+	if code != 0 {
+		return nil, commandError("list the entries of "+commit+"..HEAD", detail, code)
+	}
+	entries := strings.Fields(string(out))
+	if len(entries) == 0 {
+		edited, err := readmeDiffers(root, command, commit)
+		if err != nil || !edited {
+			return nil, err
+		}
+		return whole, nil
+	}
+	steps := make([]step, 0, len(entries))
+	before := commit
+	for i, entry := range entries {
+		after, to := entry, []string{entry}
+		if i == len(entries)-1 {
+			after, to = "", nil
+		}
+		s := step{entry: entry, before: before, after: after}
+		edits, err := readmeDiffers(root, command, before, to...)
+		if err != nil {
+			return nil, err
+		}
+		if edits {
+			s.editsREADME = true
+			args := append(append([]string{"-C", root, "diff", "--name-only", before}, to...), "--")
+			out, detail, code := command("", "git", args...)
+			if code != 0 {
+				return nil, commandError("list the files entry "+entry+" changes", detail, code)
+			}
+			s.onlyREADME = strings.TrimSpace(string(out)) == readme
+		}
+		steps = append(steps, s)
+		before = entry
+	}
+	return steps, nil
 }
 
 // An identity holds only the columns used to compare a row, not its description
@@ -343,7 +454,7 @@ func execute(dir, name string, args ...string) ([]byte, string, int) {
 	detail := strings.TrimSpace(stderr.String())
 	if err != nil && code <= 0 {
 		// A process that never starts, or fails while its output is read,
-		// must not look like a successful command.
+		// must not look like a successful command or a Git diff exit 1.
 		return out, err.Error(), -1
 	}
 	return out, detail, code

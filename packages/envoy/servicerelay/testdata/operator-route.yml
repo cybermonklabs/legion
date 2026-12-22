@@ -1,0 +1,34 @@
+providers:
+  anthropic:
+    baseUrl: http://gateway.example:4000
+    apiKey: previous-key
+    api: anthropic-messages
+    models:
+      - {id: messages-01}
+      - {id: messages-02}
+      - {id: messages-03}
+      - {id: messages-04}
+      - {id: messages-05}
+      - {id: messages-06}
+      - {id: messages-07}
+      - {id: messages-08}
+      - {id: messages-09}
+  openai:
+    baseUrl: http://gateway.example:4000/v1
+    apiKey: previous-key
+    models:
+      - {id: responses-01, api: openai-responses, baseUrl: 'http://gateway.example:4000/v1'}
+      - {id: responses-02, api: openai-responses, baseUrl: 'http://gateway.example:4000/v1'}
+      - {id: responses-03, api: openai-responses, baseUrl: 'http://gateway.example:4000/v1'}
+      - {id: responses-04, api: openai-responses, baseUrl: 'http://gateway.example:4000/v1'}
+  moonshot:
+    baseUrl: http://gateway.example:4000/v1
+    apiKey: previous-key
+    models:
+      - {id: moonshot-01, api: openai-completions, baseUrl: 'http://gateway.example:4000/v1'}
+  google:
+    baseUrl: http://gateway.example:4000/v1
+    apiKey: previous-key
+    models:
+      - {id: google-01, api: openai-completions, baseUrl: 'http://gateway.example:4000/v1'}
+      - {id: google-02, api: openai-completions, baseUrl: 'http://gateway.example:4000/v1'}
