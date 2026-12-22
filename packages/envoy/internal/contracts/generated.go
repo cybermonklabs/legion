@@ -18,6 +18,8 @@ import (
 // The envelope and the types of its object properties are listenerwire's
 // (listenerwire/envelope_generated.go), named here as well.
 type Envelope = listenerwire.Envelope
+type EnvelopeFormat = listenerwire.EnvelopeFormat
+type UnsupportedEnvelopeFormatError = listenerwire.UnsupportedEnvelopeFormatError
 type EnvelopeSender = listenerwire.EnvelopeSender
 
 func ValidateWire(raw []byte) error {
@@ -505,6 +507,7 @@ var DispatchEventTypes = []string{
 	"message.delivery",
 	"message.edited",
 	"message.withdrawn",
+	"plan.recorded",
 	"priority.updated",
 	"project.access_changed",
 	"project.controller_changed",
@@ -518,6 +521,7 @@ var DispatchEventTypes = []string{
 	"settings.project_default_assignee.updated",
 	"settings.repo_project.updated",
 	"settings.spec_source.updated",
+	"step.recorded",
 	"subscription.remove_requested",
 	"subscription.removed",
 	"suggestion.accepted",
@@ -1096,6 +1100,18 @@ func LegacyAgentSubject(session string) string {
 
 func LegacyDispatchIssueSubject(issueKey, typ string) string {
 	return "notifications.dispatch.issue." + issueKey + "." + typ
+}
+
+// DispatchRecordSubject names a Legion record of a run of an issue (step.recorded, plan.recorded)
+// under the issue's project and then its key
+// (notifications.dispatch.record.ACME.ACME-12.step.recorded): a row of Dispatch's event log that
+// no issue owns, which the outbox publishes on this family alone, and which no Legion daemon's
+// durable filter takes. It takes any type, since this package cannot import model: the outbox's
+// envelope (internal/dispatch/outbox) refuses a record row of a type outside
+// model.RecordEventTypes. Generated from dispatchRecordSubject in packages/contracts, so the two
+// languages write one name.
+func DispatchRecordSubject(project, issueKey, typ string) string {
+	return "notifications.dispatch.record." + project + "." + issueKey + "." + typ
 }
 
 func RoleSubject(project, role string) string {

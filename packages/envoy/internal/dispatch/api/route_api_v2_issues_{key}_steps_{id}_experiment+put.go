@@ -22,7 +22,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"credential proves no session and acts for no person, such as the shared token, can name the session of " +
 			"the issue's project's daemon; a credential that acts for a person, a sign-in, a personal agent token or a " +
 			"broker token that holds person, is 403 STEP_WRITER whatever session it names. A broker token that proves " +
-			"the session of the issue's project's daemon writes only while it holds legion-status. A closed issue takes it too, and no write appends an issue event. " +
+			"the session of the issue's project's daemon writes only while it holds legion-status. " + stepEventText + " " +
 			"Answers 200 the record as it stands after the write, " + stepRecordText + "; a body every field of " +
 			"which the record holds as sent answers the record and writes nothing. A body naming neither, one naming " +
 			"one alone, and a name outside its form are 400 STEP_INPUT naming the field, an id whose record is a run " +
