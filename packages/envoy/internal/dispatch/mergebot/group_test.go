@@ -118,8 +118,8 @@ func leftOutText(rows []mergebot.LeftOut) string {
 		if r.Rank.Priority != nil {
 			priority = fmt.Sprint(*r.Rank.Priority)
 		}
-		lines = append(lines, fmt.Sprintf("  #%d %s check=%q behind=%d fact=%q rank={known=%t issue=%s P%s board=%s ranked=%+v}",
-			r.Number, r.Reason, r.Check, r.Behind, r.Fact, r.Rank.Known, r.Rank.IssueKey, priority, r.Rank.BoardRank, r.Rank.Ranked))
+		lines = append(lines, fmt.Sprintf("  #%d %s own_readiness=%q check=%q behind=%d fact=%q rank={known=%t issue=%s P%s board=%s ranked=%+v}",
+			r.Number, r.Reason, r.OwnReadiness, r.Check, r.Behind, r.Fact, r.Rank.Known, r.Rank.IssueKey, priority, r.Rank.BoardRank, r.Rank.Ranked))
 	}
 	return strings.Join(lines, "\n")
 }

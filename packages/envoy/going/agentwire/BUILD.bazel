@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "agentwire",
+    srcs = [
+        "agentwire.go",
+        "client.go",
+        "frame.go",
+        "health.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/going/agentwire",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "agentwire_test",
+    srcs = [
+        "agentwire_test.go",
+        "main_test.go",
+    ],
+    embed = [":agentwire"],
+    deps = [
+        "//packages/envoy/internal/testtmp",
+        "@org_uber_go_goleak//:goleak",
+    ],
+)
