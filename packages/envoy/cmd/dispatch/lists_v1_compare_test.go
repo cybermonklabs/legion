@@ -510,7 +510,7 @@ func storedRosterSentAt(t *testing.T, conn *pgx.Conn) time.Time {
 // comment of the seed's big issue is given other text between the head's reads and the base's, and
 // the run must fail naming the bodies that carry it.
 //
-//nolint:paralleltest // it runs two Dispatch processes at once, the head's and the base build's (process_slots_test.go).
+//nolint:paralleltest // it starts the base build's Dispatch while the head's runs, and reserves no slots (process_slots_test.go).
 func TestEveryChangedV1ReadAnswersTheBaseBytes(t *testing.T) {
 	ctx := context.Background()
 	started := time.Now()

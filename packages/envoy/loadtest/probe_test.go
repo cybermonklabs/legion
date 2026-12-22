@@ -144,9 +144,8 @@ func probeWith(t *testing.T, refuse, noRow string, known personTokens) (*probeSt
 // the seed's revision token. A stand-in that refuses one kind, one that answers a kind 2xx and
 // leaves no commit row of its event, and one that does not take the personal token each fail the
 // probe, naming the kind, the commit table or the identity.
-//
-//nolint:paralleltest // it runs a server (httptest.NewServer, in probeWith) that the probe writes to.
 func TestTheProbeFailsAStepThatCannotWriteEachKind(t *testing.T) {
+	t.Parallel()
 	s, failed := probeWith(t, "", "", nil)
 	if len(failed) != 0 {
 		t.Fatalf("a Dispatch that takes every write and read failed the probe: %q", failed)
