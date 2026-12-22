@@ -19,9 +19,9 @@ const deliveryBranchRelease = "the delivery's branch"
 
 // The branch of the task a delivery's step is of (supervise.Delivery.Branch) reaches the store
 // with the delivery and comes back from it, through a re-put that replaces the delivery: a
-// restarted daemon sends what it reads back, and each send adopts the working copy of that
-// branch, so a branch lost on the way would adopt the issue's own working copy for another task's
-// step. A delivery the release before wrote, which names no such column, reads back with none,
+// restarted daemon sends what it reads back, and each send names the working copy of that
+// branch, so a branch lost on the way would send another task's step to the issue's own working
+// copy. A delivery the release before wrote, which names no such column, reads back with none,
 // which is the issue's own branch.
 func TestADeliveryKeepsItsBranch(t *testing.T) {
 	t.Parallel()
