@@ -53,6 +53,13 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		items[item.kind] = id
 	}
 
+	// The first passes must see the raw writes. Restart after seeding rather than
+	// waiting for the periodic block and window passes of the seeding process.
+	process.Terminate(t)
+	process.WaitExit(t, "the seeding server exited before the first drain")
+	process = startDispatchProcess(t, database.Pool.Config().ConnString())
+	process.waitHealthy(t)
+
 	// Establish the fixture's indexed blocks and windows independently of Warm.
 	// Only the real server writes these completion markers.
 	testwait.Until(t, "the server to index and window every fixture owner", func() (bool, bool) {

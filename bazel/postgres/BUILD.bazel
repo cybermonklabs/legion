@@ -126,6 +126,16 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
+# The HNSW lock tests wait on an actual autovacuum worker, not on the launcher's default minute.
+postgres_server(
+    name = "server_autovacuum",
+    args = [
+        "-c",
+        "autovacuum_naptime=1s",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 # The server of the pg_stat tests, with pg_stat_statements and pg_textsearch preloaded and 200
 # connections. An explicit preload replaces pg_server.sh's own, so it names both.
 postgres_server(
