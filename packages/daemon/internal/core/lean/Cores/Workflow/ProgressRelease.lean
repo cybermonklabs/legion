@@ -228,14 +228,14 @@ theorem read_releases (s : State) (i : Nat) (inputs : List Input) (digest compar
 def ownHeadAnswer (t : Task) : List Input := [{ key := OwnHeadRead.ownKey t, head := t.joinedHead }]
 
 /-- The engine's guard admits the own-head answer of the task at `i` wherever it admits any answer: the task's joined
-head is not empty, the inputs its read compares are ready, and its pull request, where it has one, stands at its joined
-head. -/
+head is not empty, and the inputs its read compares are ready. Where its pull request stands does not fence the read
+of its joined head (`ReadAnswerOK`). -/
 theorem ownHead_admitted (s : State) (i : Nat) (hj : (s.tasks.getD i default).joinedHead ≠ "")
     (hready : (readInputs s (s.tasks.getD i default)).2 = true)
-    (hp : (s.tasks.getD i default).pullState = "" ∨
+    (_hp : (s.tasks.getD i default).pullState = "" ∨
       (s.tasks.getD i default).pullHead = (s.tasks.getD i default).joinedHead) :
     ReadAnswerOK s i (ownHeadAnswer (s.tasks.getD i default)) := by
-  refine ⟨hj, hready, fun x hx => Or.inl ?_, hp⟩
+  refine ⟨hj, hready, fun x hx => Or.inl ?_⟩
   simp only [ownHeadAnswer, List.mem_singleton] at hx
   subst hx
   exact ⟨rfl, rfl⟩
@@ -440,9 +440,15 @@ theorem acceptance_releases (s : State) (i : Nat) (p : Int64) (hi : i < s.tasks.
   rw [he] at this
   exact this.symm
 
-/-- The own pull-request event, as `NewPullRequest` carries it. -/
+/-- The task's pull-request event of `pr`, as `NewPullRequest` carries it: its own wherever the state holds `pr`
+(`own_of_held`). -/
 def ownEvent (t : Task) (pr : PullRequest) : PullRequestEvent :=
-  { (default : PullRequestEvent) with own := true, task := t.id, pullRequest := pr }
+  { (default : PullRequestEvent) with task := t.id, pullRequest := pr }
+
+/-- The core derives a pull request the task's own where the state holds it (`State.ownsPullRequest`, `Held.lean`). -/
+theorem own_of_held (s : State) (pr : PullRequest) (h : pr.state ≠ "") :
+    State.ownsPullRequest { s with pullRequest := pr } pr = true := by
+  simp [State.ownsPullRequest, h]
 
 theorem endingOf_task (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) :
     (endingOf s t stands row entry).2.task = t.id := by
@@ -509,8 +515,11 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
     refine ⟨?c, ?n, ?w, ?wtask, ?eq, ?frame⟩
     case eq =>
       show pullRequestEvent { s with pullRequest := pr } «at» (ownEvent t pr) = _
+      have hown : State.ownsPullRequest { s with pullRequest := pr } (ownEvent t pr).pullRequest = true :=
+        own_of_held s pr (by rw [hopen]; decide)
       unfold pullRequestEvent
-      simp only [ownEvent, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hti, hstand', bne_self_eq_false, hsp',
+      rw [hown]
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, ownEvent, hti, hstand', bne_self_eq_false, hsp',
         Bool.and_false, Bool.false_or, hcl, hmg, Bool.or_false, stepRow, hhead', hc, Bool.false_and, beq_self_eq_true,
         hl, Bool.not_false, hlets, Bool.and_self, Id.run_pure, Id.run_bind]
       rfl

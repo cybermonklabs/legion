@@ -118,6 +118,13 @@ export function owesRefresh(queryClient: QueryClient, query: Pick<Query, "queryH
   );
 }
 
+/** How many reads this scheduler owes a fetch it has not started (`owe`): each held back by the
+ *  one-a-second rule, by a fetch of it still out, or by a hidden page. The test build's activity
+ *  reading counts them (`api/query-activity.ts`): each starts a read with no further event. */
+export function owedRefreshes(queryClient: QueryClient): number {
+  return schedulers.get(queryClient)?.owed.size ?? 0;
+}
+
 function schedulerFor(queryClient: QueryClient): SchedulerState {
   const existing = schedulers.get(queryClient);
   if (existing !== undefined) {
