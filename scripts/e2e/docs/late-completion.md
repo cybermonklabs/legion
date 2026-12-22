@@ -196,7 +196,7 @@ It uses the same three build slots: `Old` is the actual OLD release, `Server` is
 The independent expected commit/tree declarations above still bind each slot.
 Without this flag, the existing two-boot and rollback routes keep their behavior.
 The seed input has no new field.
-Each selected release builds its native seed API adapter; its seed-source digest hashes the selected base and adapter, not a modern template substituted for OLD.
+Each selected release builds its native seed API adapter; its seed-source digest hashes the selected base, adapter and engine form, not a modern template substituted for OLD.
 
 On each of the two isolated stores, OLD starts the actual working turn.
 The driver retains that same OLD claim, generation, incarnation, session, pane, shim, host, process start, selected package paths/digests and pending delivery/run/entry through boot(R,R) and then boot(H,H).

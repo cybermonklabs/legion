@@ -7,8 +7,8 @@
 # (--output=streamed_jsonproto) with the case's rules, each a line as Bazel prints it, cut to the
 # attributes the script asks for, and two rules of its own: a test that holds the case's held
 # labels in its data, and each Bun test target of the case, whose direct inputs are the lock inputs
-# but those its `missing` file names for it. It keeps each call in the case's `calls`. The pins,
-# the ignored directories and the tree aggregates are .github/scripts/graph-inputs.test.sh's.
+# but those its `missing` file names for it. It keeps each call in the case's `calls`. The pins and
+# the ignored directories are .github/scripts/graph-inputs.test.sh's.
 #
 # The rules are a wrapper, //pkg:x_test, and its inner test, //pkg:x_test_inner, each with every
 # attribute the script compares set, the wrapper's holding the inner's. Cases:

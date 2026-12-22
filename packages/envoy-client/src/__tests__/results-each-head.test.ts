@@ -592,7 +592,7 @@ describe("dispatch results: how many heads read yes", () => {
 describe("dispatch results: the result a check CI proves derived from its read", () => {
   // ACME-1's repository acme/app and the linked acme/infra hold one commit H as the heads of
   // acme/app#70 and acme/infra#9, and CI's run docs passed at both, so both reads carry the same
-  // pull-request body line. The check's `ci` is the read of #70, which derived ci-run:701; the read
+  // pull request line. The check's `ci` is the read of #70, which derived ci-run:701; the read
   // of acme/infra#9 derived ci-run:902, which is newer and so served first. The head line names
   // ci-run:701, at #70, with its own reading.
   test("names the result of the read the server names, where two heads' lines are equal", () => {
@@ -782,7 +782,7 @@ describe("dispatch results: an answer that names no state", () => {
   });
 
   // A check CI proves loses its `ci` read with its `pass_stands`, so it prints as any other check:
-  // no line of the run's state at the head, and no pull-request body line, which carries it too.
+  // no line of the run's state at the head, and no pull request line, which carries it too.
   test("prints a check CI proves with no line of its read", () => {
     const [h702, h703] = [hex("7"), hex("8")];
     const lines = printed(

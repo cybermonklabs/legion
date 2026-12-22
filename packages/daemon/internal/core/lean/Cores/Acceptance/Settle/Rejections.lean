@@ -153,11 +153,12 @@ theorem rejoin_copy_accepted : AttestationsSettled rejoinCase (settleAttestation
 
 /-! ## Work that stands, and the old guard
 
-doc.go:653: "a step's work stands once its row completed, or on a reviewer's own approval". Before LEGION's
-`81211bb4` the copy's guard (`WorkStands`) held for every row whose role is not the reviewer's, completed or not, so a
-task with no row at its place was moved on. `old_guard_moved_without_row` keeps that record on `noRowCase`, `soloCase`
-without its row: the old guard held, doc.go:653 does not, and the rule now leaves the task waiting. In `soloCase`,
-whose row is completed, the work stands and the task moves on, so a pass that leaves it waiting is rejected. -/
+doc.go "To settle the attestations": "a step's work stands once its row completed, or on a reviewer's own approval".
+Before LEGION's `81211bb4` the copy's guard (`WorkStands`) held for every row whose role is not the reviewer's,
+completed or not, so a task with no row at its place was moved on. `old_guard_moved_without_row` keeps that record on
+`noRowCase`, `soloCase` without its row: the old guard held, doc.go "To settle the attestations" does not, and the rule
+now leaves the task waiting. In `soloCase`, whose row is completed, the work stands and the task moves on, so a pass
+that leaves it waiting is rejected. -/
 
 def noRowCase : Stepping := { soloCase with s.rows := [] }
 

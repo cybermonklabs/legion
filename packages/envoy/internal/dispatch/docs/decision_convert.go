@@ -413,7 +413,7 @@ func (r *issueRestore) planDecision(ctx context.Context, converted *convertedSec
 		attrs.Block[shapedAttribute] = r.specPointers(converted.links)
 	}
 	heading := &pmdoc.Node{Type: "paragraph", Children: section.heading.Children}
-	decision, err := parsedTypedBlock(decisionNode(attrs, heading, words), decisionType)
+	decision, err := parsedTypedBlock(decisionNode(attrs, heading, words))
 	leftOut := false
 	if err != nil {
 		words, leftOut = holdableWords(attrs, heading, words)
@@ -434,7 +434,7 @@ func (r *issueRestore) planDecision(ctx context.Context, converted *convertedSec
 			refs.BlockRef(r.decisions.address, section.headingID())+"@v"+strconv.Itoa(version)+"."))
 	}
 	if len(closing) > 0 {
-		decision, err = parsedTypedBlock(decisionNode(attrs, heading, append(slices.Clone(words), closing...)), decisionType)
+		decision, err = parsedTypedBlock(decisionNode(attrs, heading, append(slices.Clone(words), closing...)))
 	}
 	if err != nil {
 		return fmt.Errorf("write the section %q of the decisions document of %s as a decision: %w", section.title, r.issue, err)
@@ -458,7 +458,7 @@ func decisionNode(attrs pmdoc.Attrs, heading *pmdoc.Node, words []*pmdoc.Node) *
 func holdableWords(attrs pmdoc.Attrs, heading *pmdoc.Node, words []*pmdoc.Node) ([]*pmdoc.Node, bool) {
 	var kept []*pmdoc.Node
 	for _, block := range words {
-		if _, err := parsedTypedBlock(decisionNode(attrs, heading, []*pmdoc.Node{block}), decisionType); err == nil {
+		if _, err := parsedTypedBlock(decisionNode(attrs, heading, []*pmdoc.Node{block})); err == nil {
 			kept = append(kept, block)
 		}
 	}
@@ -604,7 +604,7 @@ func readingOf(body []*pmdoc.Node) (*pmdoc.Node, error) {
 	holder, err := parsedTypedBlock(&pmdoc.Node{
 		Type: decisionType, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(uuid.NewString())},
 		Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "holder"}}}, reading},
-	}, decisionType)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -620,13 +620,13 @@ func readingOf(body []*pmdoc.Node) (*pmdoc.Node, error) {
 // kept for one release: decisions-step
 const readingType = "reading"
 
-// parsedTypedBlock is node, a typed block of typ built here, as the document's own markdown
-// pipeline makes it (parsedBlockBody): rendered and read back, so it carries the attributes and
-// the inner block ids a parse gives rather than ones a hand-built node invents, with its own id,
-// which its markdown writes, kept.
+// parsedTypedBlock is node, a typed block built here, as the document's own markdown pipeline
+// makes it (parsedBlockBody): rendered and read back, so it carries the attributes and the inner
+// block ids a parse gives rather than ones a hand-built node invents, with its own id, which its
+// markdown writes, kept.
 //
 // kept for one release: decisions-step
-func parsedTypedBlock(node *pmdoc.Node, typ string) (*pmdoc.Node, error) {
+func parsedTypedBlock(node *pmdoc.Node) (*pmdoc.Node, error) {
 	parsed, refusal, err := parsedBlockBody([]*pmdoc.Node{node}, pmdoc.NewWriteBudget())
 	if err != nil {
 		return nil, err
@@ -634,8 +634,8 @@ func parsedTypedBlock(node *pmdoc.Node, typ string) (*pmdoc.Node, error) {
 	if refusal != "" {
 		return nil, errors.New(refusal)
 	}
-	if len(parsed) != 1 || parsed[0].Type != typ {
-		return nil, fmt.Errorf("the %s block does not read back as one %s block", typ, typ)
+	if len(parsed) != 1 || parsed[0].Type != node.Type {
+		return nil, fmt.Errorf("the %s block does not read back as one %s block", node.Type, node.Type)
 	}
 	return parsed[0], nil
 }
