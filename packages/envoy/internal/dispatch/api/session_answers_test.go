@@ -764,6 +764,9 @@ func TestSessionAnswersListsAMention(t *testing.T) {
 	f.empty(t, answersOther)
 }
 
+// A message route's post is a comment: the issue message is an issue comment whose one mention
+// delivered it, and the direct message is a post of the session's direct conversation, which the
+// list marks targeted and reads as the message the session was sent.
 func TestSessionAnswersListsATargetedMessage(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -775,13 +778,17 @@ func TestSessionAnswersListsATargetedMessage(t *testing.T) {
 		t.Fatalf("answers = %+v, want the issue message then the direct one", listed)
 	}
 	for _, item := range listed.Items {
-		if item.Kind != model.SessionAnswerKindMessage || item.Relation != model.SessionAnswerRelationSentYouMessage || item.Author != answersAliceProven {
-			t.Fatalf("item = %+v, want a message alice sent the session", item)
+		if item.Kind != model.SessionAnswerKindComment || item.Author != answersAliceProven {
+			t.Fatalf("item = %+v, want a comment alice wrote", item)
 		}
 	}
-	f.issuePlace(t, listed.Items[0], "message")
-	if item := listed.Items[1]; item.Text != "Status, please." || item.Owner != nil || item.Ref != nil || item.Href != "/agents/"+answersSession+"/live" {
-		t.Fatalf("direct message item = %+v, want no owner, no ref and the session's conversation link", item)
+	if item := listed.Items[0]; item.Relation != model.SessionAnswerRelationMentionedYou || item.Targeted || item.Text != "Pick this up." {
+		t.Fatalf("issue message item = %+v, want the issue comment that mentioned the session, not targeted", item)
+	}
+	f.issuePlace(t, listed.Items[0], "comment")
+	if item := listed.Items[1]; item.Relation != model.SessionAnswerRelationSentYouMessage || !item.Targeted || item.Text != "Status, please." ||
+		item.Owner != nil || item.Ref != nil || item.Href != "/agents/"+answersSession+"/live" {
+		t.Fatalf("direct message item = %+v, want the targeted message alice sent, with no owner, no ref and the session's conversation link", item)
 	}
 	f.empty(t, answersOther)
 }
@@ -816,25 +823,26 @@ func TestSessionAnswersListsABroadcastCopy(t *testing.T) {
 	}
 }
 
-// The list marks a message targeted (model.SessionAnswer.Targeted) where the session's own
-// delivery reached it, whatever its target names, read as a host reads it, through both answers
-// routes with command_outcomes=true, over what the API and the real outbox recorded: a person's
-// direct Send, a message on the issue routed to the session that names the session as its target,
-// the session's broadcast copy, a targeted message both sources hold, a Send to a role the session
-// holds on the issue and a person's reply in its thread, which takes its root's target, the same
-// two on no issue, and the session's commands. The stand-in listener's role lookup names the
-// session as the role's live holder, so each send to the role resolves to it. No route stores a
-// message on no issue for a role, and the event log takes no event of one, so those two messages
-// and their attempts are written in SQL. Each command keeps the outcome main lists: the one the
-// session posted where it posted a final one (ran and refused by a reply, not_sent by a failed
-// receipt alone), and not_known for one still running whose only reply is the notice that it runs,
-// one accepted with no reply, and one the listener only stored (queued) and the session never
-// accepted. A message on the routed issue that names no target, one on an issue the session
-// claims, a person's reply to a message the session wrote on an issue with neither, and a person's
-// reply on an ask the session follows each reach the session through that route alone, and none is
-// marked. A message has no follow route (the outbox's addFollowerRoutes reads ask and comment
-// events alone), so the follow is a comment's. Each list lists every item once. The cases and each
-// route's answer, whole, are kept as evidence (answersEvidence).
+// The list marks a post targeted (model.SessionAnswer.Targeted) where it has no issue and no
+// document and the session's own delivery reached it, read as a host reads it, through both
+// answers routes with command_outcomes=true, over what the API and the real outbox recorded: a
+// person's direct Send, the session's broadcast copy, a Send to a role the session holds on no
+// issue and a person's reply in its thread, and the session's commands. A message route's post on
+// an issue is an issue comment, whose comment.created routes as every comment's does, so none is
+// marked however it reached the session: a message on the issue routed to the session that names
+// the session as its target, one both sources hold, and a Send to the session's role on the issue
+// and a person's reply in its thread, which takes its root's mention. The stand-in listener's role
+// lookup names the session as the role's live holder, so each send to the role resolves to it. No
+// route stores a post on no issue for a role, so those two are a base build's messages, written in
+// SQL with their attempts. Each command keeps the outcome main lists: the one the session posted
+// where it posted a final one (ran and refused by a reply, not_sent by a failed receipt alone), and
+// not_known for one still running whose only reply is the notice that it runs, one accepted with no
+// reply, and one the listener only stored (queued) and the session never accepted. A message on
+// the routed issue that names no target, one on an issue the session claims, a person's reply to a
+// message the session wrote on an issue with neither, and a person's reply on an ask the session
+// follows each reach the session through that route alone, and none is marked. Each list lists
+// every item once. The cases and each route's answer, whole, are kept as evidence
+// (answersEvidence).
 func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	t.Parallel()
 	// storeOnly makes the stand-in listener answer a send as one it only stored for a session that
@@ -903,11 +911,11 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	cases["a direct Send"] = targetedCase{ID: direct("Status, please.", "steer"), Targeted: true}
 	cases["a message on the routed issue sent to the session"] = targetedCase{ID: f.message(t, map[string]any{
 		"body": "Pick this up.", "target": "session:" + answersSession, "delivery": "btw",
-	}, "alice"), Targeted: true}
+	}, "alice")}
 	bothSources := f.message(t, map[string]any{
 		"body": "Read the queue's notes.", "target": "session:" + answersSession, "delivery": "btw",
 	}, "alice")
-	cases["a message sent to the session that both sources hold"] = targetedCase{ID: bothSources, Targeted: true}
+	cases["a message sent to the session that both sources hold"] = targetedCase{ID: bothSources}
 	broadcast := postBroadcast(t, f.handler, map[string]any{
 		"body": "Stand down and report status.", "delivery": "btw", "session_ids": []string{answersSession, answersOther},
 	}, "alice")
@@ -919,25 +927,25 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 		copies[recipient.SessionID] = recipient.Message.ID
 	}
 	cases["the session's broadcast copy"] = targetedCase{ID: copies[answersSession], Targeted: true}
-	// sentToSession fails unless the newest attempt of message id was sent to the session.
+	// sentToSession fails unless the newest attempt of post id was sent to the session.
 	sentToSession := func(id string) {
 		t.Helper()
 		var session, state string
 		if err := f.database.Pool.QueryRow(context.Background(), `
-			select session_id, state from message_deliveries where message_id = $1 order by attempt desc limit 1
+			select session_id, state from comment_deliveries where comment_id = $1 order by attempt desc limit 1
 		`, id).Scan(&session, &state); err != nil || session != answersSession || state != model.DeliveryStateSent {
-			t.Fatalf("message %s's newest attempt went to %q in state %q (%v), want sent to %s", id, session, state, err, answersSession)
+			t.Fatalf("post %s's newest attempt went to %q in state %q (%v), want sent to %s", id, session, state, err, answersSession)
 		}
 	}
 	toRole := "role:" + role
 	roleRoot := f.message(t, map[string]any{"body": "Review the pool change.", "target": toRole, "delivery": "btw"}, "alice")
 	sentToSession(roleRoot)
-	cases["a Send to the session's role on the issue"] = targetedCase{ID: roleRoot, Targeted: true}
-	// A person's reply that names no target takes its thread root's target and mode
-	// (createStoredMessage), so the role's holder is sent it too.
+	cases["a Send to the session's role on the issue"] = targetedCase{ID: roleRoot}
+	// A person's reply that names no target takes its thread root's mention and mode
+	// (threadDelivery), so the role's holder is sent it too.
 	roleReply := f.message(t, map[string]any{"body": "The diff is up.", "in_reply_to": roleRoot}, "alice")
 	sentToSession(roleReply)
-	cases["a person's reply in the role's thread on the issue"] = targetedCase{ID: roleReply, Targeted: true}
+	cases["a person's reply in the role's thread on the issue"] = targetedCase{ID: roleReply}
 	// No route creates an issue-less role target, and events.agentEventSessionID cannot assign
 	// its events to an owner. Seed each message and its delivery directly to test classification
 	// of these rows without claiming an HTTP create or delivery path. The on-issue role cases
@@ -958,7 +966,9 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	}
 	issuelessRoot := issueless(`
 		insert into messages (author, body, target)
-		select author, 'Review the queue.', target from messages where id = $1
+		select c.author, 'Review the queue.', m.target
+		from comments c join comment_mentions m on m.comment_id = c.id
+		where c.id = $1
 		returning id::text
 	`, roleRoot)
 	cases["an issue-less Send to the session's role"] = targetedCase{ID: issuelessRoot, Targeted: true}
@@ -985,7 +995,7 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	storeOnly.Store(false)
 	var storedState string
 	if err := f.database.Pool.QueryRow(context.Background(), `
-		select state from message_deliveries where message_id = $1 and attempt = 1
+		select state from comment_deliveries where comment_id = $1 and attempt = 1
 	`, stored).Scan(&storedState); err != nil || storedState != model.DeliveryStateQueued {
 		t.Fatalf("the command the listener only stored has attempt 1 in state %q (%v), want %s", storedState, err, model.DeliveryStateQueued)
 	}
@@ -1020,29 +1030,26 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 
 	topic := contracts.LegacyAgentSubject(answersSession)
 	for _, reached := range []struct{ eventType, id string }{
-		{"message.created", routed}, {"message.created", onClaimed}, {"comment.created", onFollowed}, {"message.answered", authorReply},
+		{"comment.created", routed}, {"comment.created", onClaimed}, {"comment.created", onFollowed}, {"comment.created", authorReply},
 	} {
 		if topics := f.destinations(t, reached.eventType, reached.id); !slices.Contains(topics, topic) {
 			t.Fatalf("the %s of %s reached %v, want the session's own topic", reached.eventType, reached.id, topics)
 		}
 	}
-	// The outbox gives a message that has a target no route copy, so neither message to the role
-	// reached the session's topic, and the list reads each by its delivery alone. For the message
-	// sent to the session, the session's topic is put among the event's destinations here: the list
-	// then reads that message by its delivery and by its event alike, and lists it once.
-	for _, sent := range []struct{ eventType, id string }{{"message.created", roleRoot}, {"message.answered", roleReply}} {
-		if topics := f.destinations(t, sent.eventType, sent.id); slices.Contains(topics, topic) {
-			t.Fatalf("the %s of %s, sent to %s, reached %v, want no copy on the session's own topic", sent.eventType, sent.id, toRole, topics)
-		}
-	}
-	if topics := f.destinations(t, "message.created", bothSources); slices.Contains(topics, topic) {
+	// A copy of an issue comment's event to a session its own session: mention reached is sent to
+	// nobody (the outbox's decidePostIntentCopy), so the message sent to the session reached no
+	// copy on the session's topic. The session's topic is put among that event's destinations
+	// here: the list then reads that post by its delivery and by its event alike, and lists it
+	// once. A post to the role reaches the session's topic or not as the outbox's own role claims
+	// decide its copy (copyWaitsForIntentAttempt), and the list lists it once either way.
+	if topics := f.destinations(t, "comment.created", bothSources); slices.Contains(topics, topic) {
 		t.Fatalf("the message sent to the session reached %v, want no copy on the session's own topic", topics)
 	}
 	if tag, err := f.database.Pool.Exec(context.Background(), `
 		update events set published_destinations = published_destinations || $2::text
-		where type = 'message.created' and payload->>'id' = $1
+		where type = 'comment.created' and payload->>'id' = $1
 	`, bothSources, topic); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("add the session's topic to message %s's destinations: %v %v", bothSources, tag, err)
+		t.Fatalf("add the session's topic to post %s's destinations: %v %v", bothSources, tag, err)
 	}
 
 	evidence := newAnswersEvidence(t)
@@ -1147,21 +1154,25 @@ func (e answersEvidence) keep(t *testing.T, name string, data []byte) {
 	}
 }
 
+// A message route's post on an issue is an issue comment, so a person's reply to the session's
+// issue message is a reply in that comment's thread, which reaches the session as the thread's
+// writer and is never marked targeted.
 func TestSessionAnswersListsAPersonsReplyToTheSessionsMessage(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
 	root := f.message(t, map[string]any{"body": "The deploy is blocked on review."}, answersSession)
 	reply := f.message(t, map[string]any{"body": "I will review it now.", "in_reply_to": root}, "alice")
 	f.publishOutbox(t)
-	if topics := f.destinations(t, "message.answered", reply); !slices.Contains(topics, contracts.LegacyAgentSubject(answersSession)) {
+	if topics := f.destinations(t, "comment.created", reply); !slices.Contains(topics, contracts.LegacyAgentSubject(answersSession)) {
 		t.Fatalf("the reply reached %v, want the session's own topic", topics)
 	}
 
 	item := f.only(t, answersSession)
-	if item.ID != reply || item.Kind != model.SessionAnswerKindMessage || item.Relation != model.SessionAnswerRelationRepliedToYourMessage || item.Text != "I will review it now." {
-		t.Fatalf("item = %+v, want alice's reply %s", item, reply)
+	if item.ID != reply || item.Kind != model.SessionAnswerKindComment || item.Relation != model.SessionAnswerRelationRepliedInCommentThread ||
+		item.Targeted || item.Text != "I will review it now." {
+		t.Fatalf("item = %+v, want alice's reply %s in the thread of the session's comment", item, reply)
 	}
-	f.issuePlace(t, item, "message")
+	f.issuePlace(t, item, "comment")
 }
 
 func TestSessionAnswersLeavesOutAnAgentsCommentToTheSession(t *testing.T) {

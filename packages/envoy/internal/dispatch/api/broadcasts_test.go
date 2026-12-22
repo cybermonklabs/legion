@@ -157,9 +157,10 @@ func TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest(t *testing.T) {
 		if got := itemBlockRefs(t, database, "comment", recipient.Message.ID); len(got) != 0 {
 			t.Fatalf("%s copy block mentions = %v, want none", recipient.SessionID, got)
 		}
-		// Its comment.created names the logins with a Replies row on its thread, as every direct
-		// post's does: a direct conversation keeps none, so it names nobody.
-		requireThreadLogins(t, database, "comment.created", recipient.Message.ID)
+		// Its comment.created names the sender, as every other direct root's event names its
+		// author: the one Inbox an Agent row of this conversation can sit in once the recipient
+		// replies.
+		requireThreadLogins(t, database, "comment.created", recipient.Message.ID, "alice")
 	}
 	delivered := awaitBroadcastDeliveries(t, handler, created.ID)
 	for _, recipient := range delivered.Recipients {

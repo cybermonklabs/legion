@@ -525,12 +525,7 @@ func TestAgentConversationsListByLatestActivity(t *testing.T) {
 func backdate(t *testing.T, database *store.Store, rootID string, by time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-		with recursive thread as (
-			select id from messages where id = $1::uuid
-			union all
-			select m.id from messages m join thread on m.in_reply_to = thread.id
-		)
-		update messages set created_at = created_at - $2::interval where id in (select id from thread)
+		update comments set created_at = created_at - $2::interval where id = $1::uuid or reply_to = $1::uuid
 	`, rootID, by.String()); err != nil {
 		t.Fatalf("backdate %s: %v", rootID, err)
 	}
@@ -863,20 +858,22 @@ func TestAConversationMovesOnActivityDeepInItsChain(t *testing.T) {
 	}
 }
 
-// A root the session reaches only through a delivery - targeted at a role rather than at the
-// session - is a conversation the window lists by activity, and never an unread one: it is not a
-// direct message this viewer sent that session. The count and the window agree on that, as they
-// do on everything else.
+// A root the session reaches only through a delivery - an issue's post to a role rather than a
+// post to the session - is a conversation the window lists by activity, and never an unread one:
+// it is not a direct post this viewer sent that session. The count and the window agree on that,
+// as they do on everything else. A base build's message to a role on no issue is carried as a post
+// of the conversation of the session its attempt reached, so this one is on an issue.
 func TestADeliveredOnlyConversationIsListedAndCountsNothingUnread(t *testing.T) {
 	t.Parallel()
 	const login = "Alice"
 	handler, database, _, _, _ := directConversationFrom(t, login)
+	issue := createInteractionIssue(t, handler, "ROLE", "A role's question", "A spec")
 	var rootID string
 	if err := database.Pool.QueryRow(context.Background(), `
 		insert into messages (issue_key, author, body, target, in_reply_to)
-		values (null, $1::jsonb, 'A role question the session answered', 'role:planner', null)
+		values ($2, $1::jsonb, 'A role question the session answered', 'role:planner', null)
 		returning id::text
-	`, `{"kind":"user","id":"`+login+`"}`).Scan(&rootID); err != nil {
+	`, `{"kind":"user","id":"`+login+`"}`, issue.Key).Scan(&rootID); err != nil {
 		t.Fatalf("seed the role-targeted root: %v", err)
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -887,8 +884,8 @@ func TestADeliveredOnlyConversationIsListedAndCountsNothingUnread(t *testing.T) 
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into messages (issue_key, author, body, target, in_reply_to)
-		values (null, '{"kind":"session","id":"s1"}'::jsonb, 'The session answered it.', 'role:planner', $1::uuid)
-	`, rootID); err != nil {
+		values ($2, '{"kind":"session","id":"s1"}'::jsonb, 'The session answered it.', 'role:planner', $1::uuid)
+	`, rootID, issue.Key); err != nil {
 		t.Fatalf("seed its reply: %v", err)
 	}
 
@@ -915,14 +912,14 @@ func TestADeliveredOnlyConversationIsListedAndCountsNothingUnread(t *testing.T) 
 }
 
 // assertRootCarriesDelivery pins what a test's coverage rests on: a root created through the API
-// carries a message_deliveries row, so it is a candidate down the window's delivered branch as
-// well as its targeted one. Re-seeding the fixture with raw inserts would silently drop that
+// carries a comment_deliveries row, so it is a candidate down the window's delivered branch as
+// well as its direct one. Re-seeding the fixture with raw inserts would silently drop that
 // half of the coverage.
 func assertRootCarriesDelivery(t *testing.T, database *store.Store, rootID, sessionID string) {
 	t.Helper()
 	var deliveries int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from message_deliveries where message_id = $1::uuid and session_id = $2
+		select count(*) from comment_deliveries where comment_id = $1::uuid and session_id = $2
 	`, rootID, sessionID).Scan(&deliveries); err != nil {
 		t.Fatalf("read %s deliveries: %v", rootID, err)
 	}
@@ -1389,8 +1386,8 @@ func TestOverlappingRepliesReadByIDInOppositeOrdersBothLand(t *testing.T) {
 	}
 	for round := range rounds {
 		seeded, err := database.Pool.Query(context.Background(), `
-			insert into messages (issue_key, author, body, target, in_reply_to)
-			select null, '{"kind":"session","id":"s1"}'::jsonb, 'Batch answer ' || n, 'session:s1', $1::uuid
+			insert into comments (direct_session_id, reply_to, answers, author, body)
+			select 's1', $1::uuid, $1::uuid, '{"kind":"session","id":"s1"}'::jsonb, 'Batch answer ' || n
 			from generate_series(1, $2::int) as n
 			returning id::text
 		`, root.ID, size)
@@ -1415,27 +1412,27 @@ func TestOverlappingRepliesReadByIDInOppositeOrdersBothLand(t *testing.T) {
 	}
 }
 
-// The candidate roots are read as two indexed branches unioned, so a root that is in both - one
-// targeted at the session that also carries a delivery to it - must come back once. `union all`
-// would list it twice.
+// The candidate roots are read as three indexed branches unioned, so a root that is in each - a
+// direct post of the session, which mentions it and carries a delivery to it - must come back
+// once. `union all` would list it three times.
 func TestARootInBothCandidateBranchesIsListedOnce(t *testing.T) {
 	t.Parallel()
 	handler, database, root, _, _ := directConversationFrom(t, "alice")
 
-	// The fixture's root is targeted at s1; make sure it is also one a delivery to s1 names, so
-	// it is a candidate down both branches.
-	var targeted, delivered int
+	// The fixture's root is a direct post to s1; make sure it is also one its mention and a
+	// delivery to s1 name, so it is a candidate down every branch.
+	var direct, mentioned, delivered int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select
-			(select count(*) from messages where id = $1::uuid and in_reply_to is null
-			   and target = 'session:s1'),
-			(select count(*) from message_deliveries where message_id = $1::uuid and session_id = 's1')
-	`, root.ID).Scan(&targeted, &delivered); err != nil {
+			(select count(*) from comments where id = $1::uuid and reply_to is null and direct_session_id = 's1'),
+			(select count(*) from comment_mentions where comment_id = $1::uuid and target = 'session:s1'),
+			(select count(*) from comment_deliveries where comment_id = $1::uuid and session_id = 's1')
+	`, root.ID).Scan(&direct, &mentioned, &delivered); err != nil {
 		t.Fatalf("read the root's branches: %v", err)
 	}
-	if targeted != 1 || delivered < 1 {
-		t.Fatalf("root %s is targeted=%d delivered=%d, want it in both candidate branches",
-			root.ID, targeted, delivered)
+	if direct != 1 || mentioned != 1 || delivered < 1 {
+		t.Fatalf("root %s is direct=%d mentioned=%d delivered=%d, want it in every candidate branch",
+			root.ID, direct, mentioned, delivered)
 	}
 
 	window := decodeBody[[]agentConversationRead](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))

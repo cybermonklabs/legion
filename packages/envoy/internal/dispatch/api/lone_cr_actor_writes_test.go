@@ -57,12 +57,17 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 						}
 						return sessionRequest(t, handler, method, prefix+"/"+kind+"/"+id, as(writer, body))
 					}
-					snapshot := func(id string) string {
-						return storedText(t, database, "the post", `select to_jsonb(p)::text from `+kind+` p where id = $1::uuid`, id)
+					// A message route stores its post as a comment and appends the comment's events.
+					table := kind
+					if kind == "messages" {
+						table = "comments"
 					}
-					event := strings.TrimSuffix(kind, "s") + ".edited"
+					snapshot := func(id string) string {
+						return storedText(t, database, "the post", `select to_jsonb(p)::text from `+table+` p where id = $1::uuid`, id)
+					}
+					event := strings.TrimSuffix(table, "s") + ".edited"
 					if method == http.MethodDelete {
-						event = strings.TrimSuffix(kind, "s") + ".deleted"
+						event = strings.TrimSuffix(table, "s") + ".deleted"
 					}
 					id := create(actorWriter)
 					before := snapshot(id)
@@ -78,13 +83,13 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 					// row's stored identity and the successful side of its exact comparison.
 					for _, writer := range identifierForms(actorWriter) {
 						own := create(writer)
-						if got := storedText(t, database, "the post's author", `select author->>'id' from `+kind+` where id = $1::uuid`, own); got != writer {
+						if got := storedText(t, database, "the post's author", `select author->>'id' from `+table+` where id = $1::uuid`, own); got != writer {
 							t.Errorf("author = %q, want %q", got, writer)
 						}
 						response := identifierWrite(t, logs, method+" "+prefix+"/"+kind+"/{id}", "actor.id", writer, func() *httptest.ResponseRecorder { return edit(own, writer) })
 						wantStatus(t, "the exact author's correction", response, http.StatusOK)
 						if method == http.MethodDelete {
-							if countRows(t, database, `select count(*) from `+kind+` where id = $1::uuid and deleted_at is not null`, own) != 1 {
+							if countRows(t, database, `select count(*) from `+table+` where id = $1::uuid and deleted_at is not null`, own) != 1 {
 								t.Fatal("the post is not deleted")
 							}
 						} else {
@@ -92,7 +97,7 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 							if kind == "asks" {
 								column, want = "question", "Ship it tonight?"
 							}
-							if got := storedText(t, database, "the correction", `select `+column+` from `+kind+` where id = $1::uuid`, own); got != want {
+							if got := storedText(t, database, "the correction", `select `+column+` from `+table+` where id = $1::uuid`, own); got != want {
 								t.Errorf("corrected text = %q, want %q", got, want)
 							}
 						}

@@ -78,19 +78,22 @@ func TestAnAgentsConversationOwnsTheFilesUploadedToIt(t *testing.T) {
 	}
 
 	// A message that shows the picture cites it, and the backlink resolves to the session's file.
+	// A message route stores its post as a comment, so the citing block's parent is that comment.
 	issue := fileIssue(t, handler)
-	if message := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{
+	message := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{
 		"body": "Here:\n\n![shot.png](dispatch://agent/" + agentSession + "/artifact/shot-png@v1)",
-	}, "alice"); message.Code != http.StatusCreated {
+	}, "alice")
+	if message.Code != http.StatusCreated {
 		t.Fatalf("post message: status=%d body=%s", message.Code, message.Body.String())
 	}
+	posted := decodeBody[model.Message](t, message)
 	backlinks := graphEdges(t, handler, url.Values{"to": {"dispatch://agent/" + agentSession + "/artifact/shot-png"}})
 	if backlinks.Node.ID != artifact.ID || backlinks.Node.Ref != "dispatch://agent/"+agentSession+"/artifact/shot-png" {
 		t.Fatalf("node = %+v, want artifact %s addressed under the session", backlinks.Node, artifact.ID)
 	}
 	if len(backlinks.Edges) != 1 || backlinks.Edges[0].Kind != "mentions" || backlinks.Edges[0].Node.Kind != "block" ||
-		backlinks.Edges[0].Node.Parent == nil || backlinks.Edges[0].Node.Parent.Kind != "message" {
-		t.Fatalf("edges = %+v, want the message's one mention, from its block", backlinks.Edges)
+		backlinks.Edges[0].Node.Parent == nil || backlinks.Edges[0].Node.Parent.Kind != "comment" || backlinks.Edges[0].Node.Parent.ID != posted.ID {
+		t.Fatalf("edges = %+v, want the message's one mention, from a block of its comment %s", backlinks.Edges, posted.ID)
 	}
 }
 

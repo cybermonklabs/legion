@@ -282,13 +282,14 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 			}
 		}
 		readPage("/api/v1/inbox", "question", "approval")
-		readPage("/api/v1/me/replies?state=inbox", "ask", "comment", "message")
-		readPage("/api/v2/me/threads?state=inbox", "ask", "comment", "message")
+		// A message route's post is a comment, so the "message" rows' threads are comments'.
+		readPage("/api/v1/me/replies?state=inbox", "ask", "comment")
+		readPage("/api/v2/me/threads?state=inbox", "ask", "comment")
 		if got := dismissRows(t, handler, database, "alice", threads...); got != len(threads) {
 			t.Fatalf("dismissed %d threads, want %d", got, len(threads))
 		}
-		readPage("/api/v1/me/replies?state=dismissed", "ask", "comment", "message")
-		readPage("/api/v2/me/threads?state=dismissed", "ask", "comment", "message")
+		readPage("/api/v1/me/replies?state=dismissed", "ask", "comment")
+		readPage("/api/v2/me/threads?state=dismissed", "ask", "comment")
 		if got := restoreRows(t, handler, "alice", threads...); got != len(threads) {
 			t.Fatalf("restored %d threads, want %d", got, len(threads))
 		}

@@ -415,12 +415,14 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 
 			message := decodeBody[model.Message](t, response)
 			var storedBody, target string
-			if err := database.Pool.QueryRow(t.Context(), `select body, target from messages where id = $1`,
+			if err := database.Pool.QueryRow(t.Context(), `
+				select c.body, m.target from comments c join comment_mentions m on m.comment_id = c.id
+				where c.id = $1 and c.direct_session_id = 's1'`,
 				message.ID).Scan(&storedBody, &target); err != nil {
-				t.Fatalf("read stored message %s: %v", message.ID, err)
+				t.Fatalf("read stored post %s: %v", message.ID, err)
 			}
 			if storedBody != body || target != "session:s1" {
-				t.Fatalf("message %s stored for %q with body %q", message.ID, target, storedBody)
+				t.Fatalf("post %s stored for %q with body %q", message.ID, target, storedBody)
 			}
 			if row.id != nil {
 				if *row.id == "" {
@@ -1195,16 +1197,19 @@ func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) 
 
 // A Dismiss that waited for the person's own reply under its Agent row names its dismissal, and the
 // reply names nothing: the reply marks the row's replies read and leaves the row in the Inbox. The
-// test holds the session reply alice answers `for update`: her reply takes the thread's root `for
-// update`, for its read marks, and then waits at its insert, whose foreign key takes that parent. A
-// Dismiss of the root, through POST /api/v1/me/inbox/dismiss and through the filter form of PATCH
-// /api/v2/me/marks, then waits at the root on the reply's transaction id
-// (inboxDismissLockAgentRoots). Each wait is read off the request's own backend
-// (oneConnectionHandler, heldDismissalHandler). Once the test lets go, the reply commits and its
-// line names no Inbox field, and the Dismiss passes its check and takes the row out of the Inbox
-// at its own moment, later than the reply's: it answers that it changed the thread, and its line
-// names inbox_dismissed=1. The filter form's dismissed_through is read once the reply has queued,
-// so it is later than the reply's moment. No line carries an id or a text the test seeded.
+// test holds alice's read mark of the session reply she answers, written and not committed: her
+// reply takes the thread's root `for update`, for its read marks, and then waits at its own mark of
+// that reply (ownAgentReplyMarksRead), whose insert meets the held row's key. A hold on the session
+// reply itself would stop her reply before the root, since a reply in a direct conversation locks
+// the post it answers first (lockDirectPost). A Dismiss of the root, through POST
+// /api/v1/me/inbox/dismiss and through the filter form of PATCH /api/v2/me/marks, then waits at the
+// root on the reply's transaction id (inboxDismissLockAgentRoots). Each wait is read off the
+// request's own backend (oneConnectionHandler, heldDismissalHandler). Once the test lets go, the
+// reply commits and its line names no Inbox field, and the Dismiss passes its check and takes the
+// row out of the Inbox at its own moment, later than the reply's: it answers that it changed the
+// thread, and its line names inbox_dismissed=1. The filter form's dismissed_through is read once
+// the reply has queued, so it is later than the reply's moment. No line carries an id or a text
+// the test seeded.
 func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	for _, row := range []struct {
@@ -1243,12 +1248,12 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 			agentHandler, agentPID := oneConnectionHandler(t, deps)
 			dismissHandler, dismissPID := heldDismissalHandler(t, deps)
 
-			hold := holdGateRow(t, database, "the session reply alice answers",
-				"select 1 from messages where id = $1 for update", sessionReply.ID)
+			hold := holdGateRow(t, database, "alice's read mark of the session reply",
+				"insert into user_agent_reply_read (login, session_id, reply_id) values ('alice', 's1', $1)", sessionReply.ID)
 			logged := captureLog(t)
 			agentReply := startOwnAgentReply(t, agentHandler, sessionReply.ID)
 			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, agentPID, agentReply); early {
-				t.Fatalf("the reply under the Agent row answered %d %s before it queued behind its parent", response.Code, response.Body.String())
+				t.Fatalf("the reply under the Agent row answered %d %s before it queued behind the held read mark", response.Code, response.Body.String())
 			}
 			var marks []string
 			dismiss := serveRequest(t, dismissHandler, row.method, row.route, body(t, &marks), "alice")
