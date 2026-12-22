@@ -51,9 +51,9 @@ def implHeld : Report := { implementer with gitHubUnread := true, commit := "h9"
 /-- The state the held implementation leaves. -/
 def held : State := (step (at_ 2) (NewReport 200 implHeld)).1
 
-/-- Task `a`'s own pull request, synchronized to `h9`. -/
+/-- Task `a`'s own pull request, synchronized to `h9`: it has held's Repo and Number. -/
 def synced : Event := NewPullRequest 300
-  { task := "a", own := true, tells := false, pullRequest := { held.pullRequest with head := "h9" } }
+  { task := "a", tells := false, pullRequest := { held.pullRequest with head := "h9" } }
 
 /-- The pass is valid and held (clause 15's case), both steps hold it alike; then at the pull request's event the copy
 moves `a` from implementing (2) to testing (3) and owes the tester, and `silentPR` does nothing. -/

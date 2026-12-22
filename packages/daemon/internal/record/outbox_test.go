@@ -195,9 +195,9 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		ClaimRelease{},
 		ClaimRelease{Session: "ses-1"},
 		IssueBranch{Generation: 2},
-		// The merge's close of the other tasks' pull requests, and the close of the pull request of a
-		// task a later version removed (workflow's closeOtherTaskPullRequests and
-		// closeRemovedPullRequests).
+		// The merge's close of the other tasks' pull requests (workflow's closeOtherTaskPullRequests),
+		// and the close of a removed task's pull request and the removal of its working copy, which
+		// the workflow no longer queues and the outbox still runs.
 		TaskPullRequestsClose{Generation: 2, Numbers: []int{41, 43}, Comment: "Merged in #42."},
 		TaskPullRequestsClose{Generation: 3, Numbers: []int{44}, Comment: "Task c was removed from the plan."},
 		TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"},

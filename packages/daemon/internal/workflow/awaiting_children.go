@@ -573,8 +573,8 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold, 
 // cases no transition raises:
 //
 //   - a parent in accepting, where no worker runs: it holds accepting, with the task that start
-//     is given (task, over the handoff of the step before accepting, acceptedRoleOn, as the
-//     sign-off reads it);
+//     is given (task, over the report the acceptance accepts, acceptedReport, as the sign-off
+//     reads it);
 //   - a parent whose start is written and not yet delivered — a start of the phase it stands in,
 //     owed its worker at its own generation: it holds that start with the task the run of the
 //     role's entry keeps as the one its worker was given (entryWork),
@@ -678,15 +678,15 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		if err != nil {
 			return false, err
 		}
-		accepted, err := acceptedRoleOn(issue, w)
+		_, report, stepBefore, err := e.acceptedReport(ctx, tx, issue, w)
 		if err != nil {
 			return false, err
 		}
-		report, err := e.phaseRowOn(ctx, tx, issue, w, accepted)
-		if err != nil {
-			return false, err
+		hold.Cause = "the head the step before accepting passed waited in accepting for the architect's sign-off"
+		if !stepBefore {
+			hold.Cause = "the task, whose first step is accepting, waited in accepting for the architect's sign-off"
 		}
-		hold.Task, hold.Cause = task(issue, at, report, ""), "the head the step before accepting passed waited in accepting for the architect's sign-off"
+		hold.Task = task(issue, at, report, "")
 		hold.TaskPull = pull.snapshot()
 	} else {
 		if hold.Task, hold.TaskPull, err = e.entryWork(ctx, tx, s, entry); err != nil {
