@@ -708,6 +708,74 @@ theorem passAttested_frame (st : Stepping) (j : Nat) :
   obtain ⟨hw, hs⟩ := passGate_held hj h
   exact ⟨hw, fun h' => hs (by rw [passRecorded_state]; exact h')⟩
 
+
+theorem passRecorded_at (st : Stepping) (j : Nat) :
+    (SettleFrame.passRecorded st j).1.«at» = (st.s.tasks.getD j default).«at» := by
+  unfold SettleFrame.passRecorded
+  dsimp only
+  split
+  · split <;> rfl
+  · rfl
+
+/-- `passAttested` keeps the place of the task it passes. -/
+theorem passAttested_at (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) :
+    ((passAttested st j).2.s.tasks.getD j default).«at» = (st.s.tasks.getD j default).«at» := by
+  have hr := passRecorded_at st j
+  rw [SettleFrame.passAttested_eq, SettleFrame.recordThen_eq]
+  generalize SettleFrame.passRecorded st j = p at hr ⊢
+  obtain ⟨t, ch⟩ := p
+  dsimp only at hr ⊢
+  rw [SettleFrame.passGate_eq]
+  have hA : ({ st with s.tasks := putTask st.s.tasks j t } : Stepping).s.tasks.getD j default = t :=
+    SettleFrame.getD_set_self hj
+  have hW := SettleFrame.whole_mergeAttested { st with s.tasks := putTask st.s.tasks j t } j
+  have hl : j < (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2.s.tasks.length := by
+    rw [hW.1.length]; simpa [putTask] using hj
+  generalize (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j) = M at hW hl ⊢
+  have hMj : SettleFrame.DoneOrSame t (M.2.s.tasks.getD j default) := by rw [← hA]; exact hW.2 j
+  have hMat : (M.2.s.tasks.getD j default).«at» = t.«at» := by
+    rcases hMj with h | ⟨_, h⟩ <;> rw [h]
+  split
+  · split
+    · unfold waitAttestation
+      dsimp only
+      split
+      · simp only [putTask, (SettleFrame.same_forgetRunningAgent _ _).1, SettleFrame.mootOwed_tasks,
+          SettleFrame.getD_set_self hl, hMat, hr]
+      · rw [hMat, hr]
+    · split
+      · simp only [putTask, SettleFrame.getD_set_self hl, hMat, hr]
+      · rw [hMat, hr]
+  · split
+    · simp only [putTask, SettleFrame.getD_set_self hj, hr]
+    · rfl
+
+theorem eq_of_not_bne' {a b : String} (h : ¬ (a != b) = true) : a = b := by simpa using h
+
+theorem wait_set_self {l : List Task} {i : Nat} {R : Task} (hR : R.wait = "") :
+    ((l.set i R).getD i default).wait = "" := by
+  by_cases hi : i < l.length
+  · rw [SettleFrame.getD_set_self hi]
+    exact hR
+  · rw [List.set_eq_of_length_le (Nat.le_of_not_gt hi)]
+    simp [List.getD_eq_getElem?_getD, Nat.le_of_not_gt hi]
+    rfl
+
+set_option backward.split false in
+/-- A move that does not hold the task for its attestation leaves the task waiting for nothing. -/
+theorem passAttested_clears (st : Stepping) (ti : Nat) :
+    (passAttested st ti).1 = false → ((passAttested st ti).2.s.tasks.getD ti default).wait = "" := by
+  unfold passAttested
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals dsimp only
+  all_goals intro hb
+  all_goals first
+    | exact absurd hb (by decide)
+    | (dsimp only [putTask]; with_reducible exact wait_set_self rfl)
+    | with_reducible exact eq_of_not_bne' (by assumption)
+    | contradiction
+
 /-! ### `enter` moves the task of its id only -/
 
 theorem frame_holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (n : Notice)
@@ -1169,7 +1237,7 @@ private theorem finishDeferred_frame (x : Stepping) (i : Nat) (u : Task) (w : St
   · exact keep _ (hq.same (same_emit _ _))
   · exact keep _ hq
 
-private theorem deferCIPass_eq (x : Stepping) (i : Nat) (c : Handoff) (w : StepRecord) (f : CIFix)
+theorem deferCIPass_eq (x : Stepping) (i : Nat) (c : Handoff) (w : StepRecord) (f : CIFix)
     (hf : (x.s.tasks.getD i default).ciFix = some f) :
     let t := x.s.tasks.getD i default
     let u := { t with wait := WaitCI, ciFix := some { f with deferred := true, stepReport := c } }
@@ -1182,7 +1250,7 @@ private theorem deferCIPass_eq (x : Stepping) (i : Nat) (c : Handoff) (w : StepR
   by_cases hw : w.entry > 0 <;>
     simp only [deferCITransition, hf, settleRun, settleBind, settlePure, beq_self_eq_true, bne_self_eq_false,
       Bool.false_eq_true, Bool.true_and, hw, ↓reduceIte]
-private theorem deferCIPass_none (x : Stepping) (i : Nat) (c : Handoff) (w : StepRecord)
+theorem deferCIPass_none (x : Stepping) (i : Nat) (c : Handoff) (w : StepRecord)
     (hf : (x.s.tasks.getD i default).ciFix = none) :
     deferCITransition x i 0 c w = none := by
   simp only [deferCITransition, hf, settleRun, settleBind, settlePure]
@@ -1229,7 +1297,7 @@ theorem end_frame_worked {j : Nat} {st X : Stepping} (h : Frame j st X) (w : Ste
   obtain ⟨hF, l, hl, f, hf, hk, ht⟩ := end_frame h W
   exact ⟨hF, l, hl, f, hf, hk, ht.trans (worked_task w)⟩
 
-private theorem moveOn_cases (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord) :
+theorem moveOn_cases (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord) :
     let W := if w.result == "" then { w with result := ResultPassed } else w
     moveOn st j c n w = match moveOnCI st j c n W with
       | some next => next
@@ -1704,7 +1772,7 @@ private theorem finishRounds_plan_attests (k : Nat) (x : Stepping) :
     · exact finishPass_plan_attests _
     · exact (ih _).trans (finishPass_plan_attests _)
 
-private theorem finishAttested_plan_attests (x : Stepping) : (finishAttested x).s.attests = x.s.attests :=
+theorem finishAttested_plan_attests (x : Stepping) : (finishAttested x).s.attests = x.s.attests :=
   finishRounds_plan_attests _ _
 
 private theorem mergeAttested_plan_attests (x : Stepping) (i : Nat) :
@@ -1759,7 +1827,7 @@ private theorem afterFix_plan_attests (x : Stepping) (i : Nat) :
     | simp only [returnAfterCI, enterCI, enter_attests]
     | simp only [resumeCIPass, primaryMove_plan_attests]
 
-private theorem attestingMove_keeps (x : Stepping) (i : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+theorem attestingMove_keeps (x : Stepping) (i : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
     (hx : x.s.attests = true) : (moveOn x i c n w).s.attests = true := by
   rw [moveOn_cases]
   let W := if w.result == "" then { w with result := ResultPassed } else w
@@ -1783,7 +1851,7 @@ private theorem attestingMove_keeps (x : Stepping) (i : Nat) (c : Handoff) (n : 
         rw [← he, afterFix_plan_attests]
         split <;> exact hx
 
-private theorem rejoin_keeps_plan (x : Stepping) (i : Nat) (c : Bool) :
+theorem rejoin_keeps_plan (x : Stepping) (i : Nat) (c : Bool) :
     (rejoinAttester x i c).s.attests = x.s.attests := by
   unfold rejoinAttester waitVerifying
   simp only [settleRun, settleBind, settlePure]

@@ -294,6 +294,23 @@ theorem tellLateReview_kept {s : State} {st : Stepping} (h : Kept s st) (ti : Na
   repeat' split
   all_goals exact hb
 
+theorem reportCIMergedDefects_kept {s : State} {st : Stepping} {t : Task} {r : Report} (h : Kept s st) :
+    Kept s (reportCIMergedDefects st t r).2 := by
+  unfold reportCIMergedDefects
+  split
+  · unfold ciMergedDefects
+    simp only [Id.run_bind, Id.run_pure]
+    generalize hp : (forIn r.failedTasks (st, true) _ : Id (Stepping × Bool)) = p
+    have hp' : Kept s p.1 := by
+      rw [← hp]
+      refine forIn_keep (fun q : Stepping × Bool => Kept s q.1) h ?_
+      intro _ _ q hq
+      repeat' split
+      all_goals exact hq
+    cases p
+    exact hp'
+  · exact h
+
 theorem Pre.kept {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Pre s t r st) : Kept s st := by
   induction h with
   | base row h =>
@@ -305,6 +322,7 @@ theorem Pre.kept {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : P
   | rows rows _ ih => exact ih
   | lateReview ti entry c row _ ih => exact tellLateReview_kept ih ti entry c row
   | pullRequest T commit pr _ ih => exact ih
+  | ciDefects _ ih => exact reportCIMergedDefects_kept ih
   | ite _ _ iha ihb => split <;> assumption
 
 theorem Kept.getD {s : State} {st : Stepping} (h : Kept s st) (i : Nat) :
@@ -322,46 +340,8 @@ theorem Kept.ids {s : State} {st : Stepping} (h : Kept s st) : st.s.tasks.map (�
 
 /-! ## A move keeps the place of the task it holds -/
 
-theorem passRecorded_at (st : Stepping) (j : Nat) :
-    (SettleFrame.passRecorded st j).1.«at» = (st.s.tasks.getD j default).«at» := by
-  unfold SettleFrame.passRecorded
-  dsimp only
-  split
-  · split <;> rfl
-  · rfl
+abbrev passAttested_at := SettleFrame.passAttested_at
 
-/-- `passAttested` keeps the place of the task it passes. -/
-theorem passAttested_at (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) :
-    ((passAttested st j).2.s.tasks.getD j default).«at» = (st.s.tasks.getD j default).«at» := by
-  have hr := passRecorded_at st j
-  rw [SettleFrame.passAttested_eq, SettleFrame.recordThen_eq]
-  generalize SettleFrame.passRecorded st j = p at hr ⊢
-  obtain ⟨t, ch⟩ := p
-  dsimp only at hr ⊢
-  rw [SettleFrame.passGate_eq]
-  have hA : ({ st with s.tasks := putTask st.s.tasks j t } : Stepping).s.tasks.getD j default = t :=
-    SettleFrame.getD_set_self hj
-  have hW := SettleFrame.whole_mergeAttested { st with s.tasks := putTask st.s.tasks j t } j
-  have hl : j < (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2.s.tasks.length := by
-    rw [hW.1.length]; simpa [putTask] using hj
-  generalize (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j) = M at hW hl ⊢
-  have hMj : SettleFrame.DoneOrSame t (M.2.s.tasks.getD j default) := by rw [← hA]; exact hW.2 j
-  have hMat : (M.2.s.tasks.getD j default).«at» = t.«at» := by
-    rcases hMj with h | ⟨_, h⟩ <;> rw [h]
-  split
-  · split
-    · unfold waitAttestation
-      dsimp only
-      split
-      · simp only [putTask, (SettleFrame.same_forgetRunningAgent _ _).1, SettleFrame.mootOwed_tasks,
-          SettleFrame.getD_set_self hl, hMat, hr]
-      · rw [hMat, hr]
-    · split
-      · simp only [putTask, SettleFrame.getD_set_self hl, hMat, hr]
-      · rw [hMat, hr]
-  · split
-    · simp only [putTask, SettleFrame.getD_set_self hj, hr]
-    · rfl
 
 /-! ## Who waits for attestation after a move -/
 
@@ -603,45 +583,22 @@ theorem waits_passAttested {st : Stepping} {ti : Nat} (h : Waits s src st.s.task
     | with_reducible refine Waits.set' ?_ (fun _ => by waitok)
     | dsimp only [putTask])
 
-theorem eq_of_not_bne' {a b : String} (h : ¬ (a != b) = true) : a = b := by simpa using h
+abbrev passAttested_clears := SettleFrame.passAttested_clears
 
-theorem wait_set_self {l : List Task} {i : Nat} {R : Task} (hR : R.wait = "") :
-    ((l.set i R).getD i default).wait = "" := by
-  by_cases hi : i < l.length
-  · rw [SettleFrame.getD_set_self hi]
-    exact hR
-  · rw [List.set_eq_of_length_le (Nat.le_of_not_gt hi)]
-    simp [List.getD_eq_getElem?_getD, Nat.le_of_not_gt hi]
-    rfl
 
 set_option backward.split false in
-/-- A move that does not hold the task for its attestation leaves the task waiting for nothing. -/
-theorem passAttested_clears (st : Stepping) (ti : Nat) :
-    (passAttested st ti).1 = false → ((passAttested st ti).2.s.tasks.getD ti default).wait = "" := by
-  unfold passAttested
-  dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals dsimp only
-  all_goals intro hb
-  all_goals first
-    | exact absurd hb (by decide)
-    | (dsimp only [putTask]; with_reducible exact wait_set_self rfl)
-    | with_reducible exact eq_of_not_bne' (by assumption)
-    | contradiction
-
-set_option backward.split false in
-theorem waits_moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
-    (h : Waits s src st.s.tasks) (hs : SrcAt s src st ti) : Waits s src (moveOn st ti c n w).s.tasks := by
+theorem waits_moveOnPrimary {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (h : Waits s src st.s.tasks) (hs : SrcAt s src st ti) : Waits s src (moveOnPrimary st ti c n w).s.tasks := by
   have hp := waits_passAttested h hs
   have hc := passAttested_clears st ti
-  unfold moveOn
+  unfold moveOnPrimary
   dsimp only [Id.run, pure, bind]
   generalize passAttested st ti = p at hp hc ⊢
   obtain ⟨held, P⟩ := p
   dsimp only at hp hc ⊢
   cases held
   · have hw := hc rfl
-    simp only [Bool.false_eq_true, ↓reduceIte]
+    try simp only [Bool.false_eq_true, ↓reduceIte]
     repeat' split
     all_goals (try simp only [emit_tasks, tellEnded_tasks, forget_tasks, mootOwed_tasks])
     all_goals first
@@ -649,8 +606,61 @@ theorem waits_moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : 
          dsimp only [putTask]
          exact hp.set (WaitOK.of_wait (by dsimp only; rw [hw]; decide)))
       | (dsimp only [putTask]; exact hp.set (WaitOK.of_state (by dsimp only; exact doneState_ne _ _)))
-  · simp only [↓reduceIte]
+  · try simp only [↓reduceIte]
     split <;> (try simp only [emit_tasks]) <;> exact hp
+
+private theorem waits_returnAfterCI {st : Stepping} {ti : Nat} {t : Task} {target : Int64} {reason : String}
+    (h : Waits s src st.s.tasks) : Waits s src (returnAfterCI st ti t target reason).s.tasks := by
+  apply waits_enter <;> dsimp only [returnAfterCI, enterCI, putTask]
+  · exact h.set (WaitOK.of_wait (by decide))
+  · exact WaitOK.of_wait (by decide)
+
+private theorem waits_resumeCIPass {st : Stepping} {ti : Nat} {c : Handoff}
+    (h : Waits s src st.s.tasks) (hs : SrcAt s src st ti) : Waits s src (resumeCIPass st ti c).s.tasks := by
+  unfold resumeCIPass
+  exact waits_moveOnPrimary (h.set (WaitOK.of_wait (by decide))) (hs.put rfl ⟨rfl, rfl⟩)
+
+private theorem waits_afterCIFix {st : Stepping} {ti : Nat}
+    (h : Waits s src st.s.tasks) (hs : SrcAt s src st ti)
+    (hw : (st.s.tasks.getD ti default).wait ≠ WaitAttestation) :
+    Waits s src (afterCIFix st ti).s.tasks := by
+  unfold afterCIFix
+  simp only [Id.run_bind, Id.run_pure, Rows.id_run, Rows.id_bind, Rows.id_pure]
+  repeat' split
+  all_goals first
+    | exact h
+    | exact waits_returnAfterCI h
+    | exact waits_resumeCIPass (h.set (WaitOK.of_wait hw)) (hs.put rfl ⟨rfl, rfl⟩)
+    | exact h.set (WaitOK.of_wait hw)
+
+private theorem waits_deferCI {st next : Stepping} {ti : Nat} {target : Int64} {c : Handoff} {w : StepRecord}
+    (h : Waits s src st.s.tasks) (hs : SrcAt s src st ti) (he : deferCITransition st ti target c w = some next) :
+    Waits s src next.s.tasks := by
+  have finish (x : Stepping) (hx : x.s.tasks = st.s.tasks) (u : Task) (hid : u.id = (st.s.tasks.getD ti default).id)
+      (hat : u.«at» = (st.s.tasks.getD ti default).«at») (hw : u.wait = WaitCI) (W : StepRecord) :
+      let q := forgetRunningAgent { x with s.tasks := putTask x.s.tasks ti u } u.id
+      let q := if W.entry > 0 then (emit q { (default : Effect) with kind := EffectEndStep, step := W }).2 else q
+      Waits s src (afterCIFix q ti).s.tasks := by
+    dsimp only
+    let q := forgetRunningAgent { x with s.tasks := putTask x.s.tasks ti u } u.id
+    have ht : q.s.tasks = putTask st.s.tasks ti u := by rw [Rows.forgetRunningAgent_tasks, hx]
+    have hq : Waits s src q.s.tasks := by rw [ht]; exact h.set (WaitOK.of_wait (by rw [hw]; decide))
+    have hsrc : SrcAt s src q ti := hs.put ht ⟨hid, hat⟩
+    have hWait : (q.s.tasks.getD ti default).wait ≠ WaitAttestation := by
+      rw [ht]
+      by_cases hlt : ti < st.s.tasks.length
+      · rw [putTask, SettleFrame.getD_set_self hlt, hw]; decide
+      · rw [putTask, List.set_eq_of_length_le (Nat.le_of_not_gt hlt)]
+        simp [List.getD_eq_getElem?_getD, Nat.le_of_not_gt hlt, WaitAttestation]
+    split <;> exact waits_afterCIFix hq hsrc hWait
+  unfold deferCITransition at he
+  simp only [Id.run_bind, Id.run_pure, Rows.id_run, Rows.id_bind, Rows.id_pure] at he
+  repeat' split at he
+  all_goals first
+    | contradiction
+    | (have he' := Option.some.inj he
+       rw [← he']
+       first | exact finish st rfl _ rfl rfl rfl _ | exact finish _ (by unfold ciTell; split <;> rfl) _ rfl rfl rfl _)
 
 theorem forIn_keep' {α β : Type} (P : β → Prop) {l : List α} {init : β} {f : α → β → Id (ForInStep β)}
     (h0 : P init) (hf : ∀ a ∈ l, ∀ b, P b → P (Id.run (f a b)).value) : P (forIn l init f) :=
@@ -997,6 +1007,31 @@ theorem reached_keeps {st : Stepping} {ti : Nat}
     exact ⟨waits_returnWork h.1 ((hs hS hw).same hq), fun hd =>
       (ids_returnWork _ _ _ _ _ _ _ (by rw [h.2 hd]; exact hd) hl).trans (h.2 hd)⟩
 
+private theorem reached_ciReview {st : Stepping} {ti : Nat} {task : String}
+    (h : Reached s src st) (hsrc : SrcAt s src st ti)
+    (hIndex : (taskIndex st.s.tasks task).1 = ti) (hi : ti < st.s.tasks.length) :
+    Reached s src (ciReviewResult st task) := by
+  have hApprove := (approveAttestation_shape st (st.s.tasks.getD ti default)
+    (rowAt st.s.rows (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at» Reviewer)).1
+  have hTasks : (approveAttestation st (st.s.tasks.getD ti default)
+    (rowAt st.s.rows (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at» Reviewer)).2.s.tasks =
+      st.s.tasks := by rw [hApprove.2]
+  unfold ciReviewResult
+  generalize taskIndex st.s.tasks task = p at hIndex ⊢
+  obtain ⟨j, ok⟩ := p
+  dsimp only at hIndex
+  subst j
+  simp only [Id.run_bind, Id.run_pure, Rows.id_run, Rows.id_bind, Rows.id_pure]
+  repeat' split
+  all_goals first
+    | exact h
+    | exact h.of_tasks hTasks
+    | refine ⟨waits_moveOn (by rw [hTasks]; exact h.1) (hsrc.same hTasks), fun hd => ?_⟩
+      exact (ids_moveOn _ _ _ _ _ (by rw [hTasks, h.2 hd]; exact hd)
+        (by rwa [hTasks])).trans (by rw [hTasks]; exact h.2 hd)
+    | exact ⟨waits_returnWork h.1 hsrc, fun hd =>
+        (ids_returnWork _ _ _ _ _ _ _ (by rw [h.2 hd]; exact hd) hi).trans (h.2 hd)⟩
+
 /-- What the report path's steppings keep: who waits for attestation, and with distinct ids, the ids. -/
 theorem ReachAt.reached {r : Report} {t : Core.Time} {X : Stepping} (hT : Taken s r) (h : ReachAt s t r X) :
     Waits s (AtSource s r) X.s.tasks ∧ (C5Frames.DistinctTasks s → ids X.s.tasks = ids s.tasks) := by
@@ -1026,6 +1061,13 @@ theorem ReachAt.reached {r : Report} {t : Core.Time} {X : Stepping} (hT : Taken 
     have hK : Reached s (AtSource s r) st := ⟨hp.kept.waits, fun _ => hp.kept.ids⟩
     exact TestingFrame.decideTesting_keeps (reached_keeps fun _ _ => Kept.srcAt (r := r) hp.kept) hK
       testingCauseReport
+  | @ciReview st hp =>
+    have hk := hp.kept
+    have hId : (Case.task s r).id = scopeTask s r := SettleFrame.taskIndex_found hf
+    have hIx : (taskIndex st.s.tasks (Case.task s r).id).1 = Case.index s r := by
+      rw [hId, C5Frames.taskIndex_ids hk.ids]
+    exact reached_ciReview ⟨hk.waits, fun _ => hk.ids⟩ hk.srcAt hIx
+      (by rw [SettleFrame.length_of_ids hk.ids]; exact hlt)
   | plain f _ _ ih => exact ih
   | ite _ _ iha ihb => split <;> assumption
 

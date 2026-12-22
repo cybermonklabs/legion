@@ -2911,14 +2911,14 @@ theorem SettleOK.pass {st : Stepping} (h : SettleOK s e st) : SettleOK s e (sett
   obtain ⟨j, hj, hjT⟩ := List.getElem_of_mem hT
   have hget : (settlePass st).s.tasks.getD j default = T := by
     simp [List.getD_eq_getElem?_getD, hj, hjT]
-  have hsame := SettleWaits.waits_pass st hN j (by rw [hget]; exact hs) (by rw [hget]; exact hwa)
-  rw [hget] at hsame
+  obtain ⟨hid, hplace, hrun, hwait⟩ :=
+    SettleWaits.waits_pass st hN j (by rw [hget]; exact hs) (by rw [hget]; exact hwa)
+  rw [hget] at hid hplace
   have hjl : j < st.s.tasks.length := by
     rw [← SettleFrame.length_of_ids hids]; exact hj
-  have hmem : T ∈ st.s.tasks := by
-    rw [hsame]
-    simp [List.getD_eq_getElem?_getD, hjl]
-  exact hw hg'.1 hg'.2 T hmem hs hwa
+  have hmem : st.s.tasks.getD j default ∈ st.s.tasks := SettleFrame.getD_mem hjl
+  rw [hid, hplace]
+  exact hw hg'.1 hg'.2 _ hmem hrun hwait
 
 /-- The settle, its pass repeated until a pass changes nothing, keeps `Ok`: each pass does. -/
 theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
@@ -3048,6 +3048,25 @@ theorem ok_takenWith {t : Core.Time} {row : Row} (hT : Taken s e.report) (he : e
     exact Or.inl (List.mem_filter.mp ho).1
   · simp [EventPull, he, EventReport, EventPullRequest]
 
+theorem Ok.reportCIMergedDefects {st : Stepping} {t : Task} {r : Report} (h : Ok s e A st) :
+    Ok s e A (reportCIMergedDefects st t r).2 := by
+  unfold reportCIMergedDefects
+  split
+  · unfold ciMergedDefects
+    simp only [Id.run_bind, Id.run_pure]
+    generalize hp : (forIn r.failedTasks (st, true) _ : Id (Stepping × Bool)) = p
+    have hp' : Ok s e A p.1 := by
+      rw [← hp]
+      refine C5Reach.forIn_keep (fun q : Stepping × Bool => Ok s e A q.1) h ?_
+      intro _ _ q hq
+      repeat' split
+      all_goals first
+        | exact hq
+        | exact ok_emit' (ok_emit' hq (by decide)) (by decide)
+    cases p
+    exact hp'
+  · exact h
+
 theorem Pre.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he : e.kind = EventReport)
     (h : C5Reach.Pre s t e.report st) :
     Ok s e (putApplied s.applied { key := e.report.key, report := e.report.body }) st := by
@@ -3059,6 +3078,7 @@ theorem Pre.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he : e.k
   | rows _ _ ih => exact ok_update ih ih.lines
   | lateReview _ _ _ _ _ ih => exact Ok.tellLateReview ih
   | pullRequest _ _ _ _ ih => exact Ok.tellPullRequestAtAnotherHead ih
+  | ciDefects _ ih => exact Ok.reportCIMergedDefects ih
   | ite _ _ iha ihb => exact ok_ite iha ihb
 
 theorem returnTarget_congr {a b : Task} (h1 : a.line = b.line) (h2 : a.«at» = b.«at») :
