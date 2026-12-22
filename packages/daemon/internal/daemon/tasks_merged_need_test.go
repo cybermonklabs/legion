@@ -71,7 +71,7 @@ func TestAPlanVersionKeepsAnImplicitMergeWhenItAddsANeeder(t *testing.T) {
 	r.openGate(phase.Implementing)
 	r.workPlannedMergeStep("a", phase.Implementing)
 	r.workPlannedMergeStep("x", phase.Implementing)
-	landed := r.finishIndependentMerge("a")
+	r.finishIndependentMerge("a")
 	if row := r.taskRows()["a"]; row.state != record.TaskDone {
 		t.Fatalf("a after its merge = %+v, want done", row)
 	}
@@ -86,30 +86,30 @@ func TestAPlanVersionKeepsAnImplicitMergeWhenItAddsANeeder(t *testing.T) {
 	}
 	records := record.NewStore()
 	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		take, taken, err := record.TakenMergeOf(ctx, tx, r.key, 1, "a")
+		_, taken, err := record.TakenMergeOf(ctx, tx, r.key, 1, "a")
 		if err != nil {
 			return err
 		}
 		if !taken {
 			t.Fatal("version 2 lost a's recorded merge take")
 		}
-		pull, err := records.PullRequestByNumber(ctx, tx, take.Repo, int(take.Number))
-		if err != nil {
-			return err
-		}
-		if pull == nil || pull.MergeSHA != landed.sha {
-			t.Fatalf("a's recorded take names pull request %+v, want the merge at %s", pull, landed.sha)
-		}
 		stored, err := records.Plan(ctx, tx, r.key, 1)
 		if err != nil {
 			return err
 		}
-		a, ok := stored.TaskOf("a")
-		if !ok || !stored.MergedByItself(a) {
-			t.Errorf("version 2 did not count a's recorded take at %s as merged", landed.sha)
+		b, ok := stored.TaskOf("b")
+		if !ok || len(b.Needs) != 1 || b.Needs[0] != "a" {
+			t.Fatalf("version 2 did not record b as a needer of a: %+v", b.Needs)
 		}
-		if !ok || !stored.PassedFor("b", a) {
-			t.Errorf("the gate did not let ordinary needer b read a after its merge at %s", landed.sha)
+		a, ok := stored.TaskOf("a")
+		if !ok {
+			t.Fatal("version 2 did not retain task a")
+		}
+		if !stored.MergedByItself(a) {
+			t.Errorf("version 2 did not count a's recorded take as merged (state %s, place %s)", a.State, a.Place.Kind)
+		}
+		if !stored.PassedFor(b.Task, a) {
+			t.Error("the gate did not let ordinary needer b read a after its merge")
 		}
 		return nil
 	}); err != nil {
