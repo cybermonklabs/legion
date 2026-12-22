@@ -88,6 +88,10 @@ const (
 	SlotAzureAccessPrefix  = "azure-access:"
 )
 
+// The password shares the placeholders' indexed grant lookup and lifetime but
+// does not stand for a value to swap.
+const proxyPasswordSlot = "~proxy-password"
+
 // GitHubSlot is the slot of a github-app secret's installation on owner: SlotGitHubPrefix and
 // owner with its ASCII letters lowered (fold.ASCII). githubAppSplit writes each installation's
 // slot with it and the proxy reads the slot of the account a request names with it, so the
@@ -262,8 +266,7 @@ type airlockSplit struct {
 	azure secrets.AzureLoginValue
 }
 
-// slots are the name's slots, sorted, so they are in one order whatever the map iteration gave,
-// which is the order the proxy password is chosen in.
+// slots are the name's slots, sorted so the release can choose its proxy password.
 func (s airlockSplit) slots() []string { return slices.Sorted(maps.Keys(s.values)) }
 
 // airlockSplitOf reads value, the real value a release of an airlock name read or minted, and
@@ -523,11 +526,8 @@ func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *t
 	return released, nil
 }
 
-// proxyPassword is the placeholder of the first (name, slot) pair in sorted order, by name and
-// then by slot. Every placeholder of a live grant opens a connection anyway — they sit in one
-// command's environment and are of equal power — so one of them has to be the password, and
-// taking the first in sorted order is what makes a grant of several names unambiguous for the
-// command and for the proxy.
+// Every placeholder of the grant can authenticate it; choosing the first
+// keeps repeated releases independent of map iteration.
 func proxyPassword(names map[string]AirlockName) string {
 	for _, name := range slices.Sorted(maps.Keys(names)) {
 		slots := names[name].Slots
@@ -706,8 +706,11 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 // that publishes (fenced), and still behind refuses policy.ErrPolicyStale, ending nothing. A
 // connection that ends nothing reads no head: a cache hit's admission costs what it did.
 func (m *Machine) AirlockConnection(ctx context.Context, presented string) (AirlockConnection, error) {
+	if word, tail := placeholder.MintedFromProxyPassword(presented); word != "" {
+		return m.mintedConnection(ctx, m.mintedKind(word), presented, tail)
+	}
 	if kind, minted := m.mintedKindOfPlaceholder(presented); minted {
-		return m.mintedConnection(ctx, kind, presented)
+		return m.mintedConnection(ctx, kind, presented, "")
 	}
 	return fenced(ctx, m, func(ctx context.Context) (AirlockConnection, error) {
 		return m.airlockConnection(ctx, m.Policy.Get(), presented)
@@ -797,6 +800,10 @@ func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, de
 	requester := policy.Requester{Withheld: withheld}
 	names := map[string]AirlockGrantName{}
 	for name, slots := range held {
+		delete(slots, proxyPasswordSlot)
+		if len(slots) == 0 {
+			continue
+		}
 		if decidedBy == "" && set.Withholds(requester, name) {
 			continue
 		}
@@ -989,7 +996,7 @@ func rolePodRosterUnavailable() error {
 //     under another digest, or for a kind this broker does not serve.
 func (m *Machine) ProxyPlaceholderGrant(ctx context.Context, presented string) (string, error) {
 	if kind, minted := m.mintedKindOfPlaceholder(presented); minted {
-		conn, err := m.mintedConnection(ctx, kind, presented)
+		conn, err := m.mintedConnection(ctx, kind, presented, "")
 		if errors.Is(err, ErrGrantNotLive) {
 			return "", nil
 		}

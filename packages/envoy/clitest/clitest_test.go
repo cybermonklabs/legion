@@ -123,7 +123,7 @@ func TestMain(m *testing.M) {
 	if defect, ok := os.LookupEnv(fakeEnv); ok {
 		os.Exit(runFake(defect, os.Args[1:]))
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // A copy started as a fake runs as the fake: on -h it prints the fake's help. In a build without

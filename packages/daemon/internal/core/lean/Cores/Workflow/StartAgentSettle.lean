@@ -355,7 +355,9 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (retu
         exact returnInput_keeps _ _ _ _ _ (index_lt_of_implementation hi) hq
     · split
       · exact calm_keeps (rejoin_calm q _) hq
-      · exact hq
+      · split
+        · exact readForward_of (P := fun x => AgentInv x.s) hq (fun f _ => StartAgentMove.keeps_emit f hq) _ _
+        · exact hq
 
 /-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, the run end, the
 release of held retros, the join of the carried joins and the return pass, in that order. -/
