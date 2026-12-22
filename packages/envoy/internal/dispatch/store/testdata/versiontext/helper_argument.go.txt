@@ -1,0 +1,10 @@
+package helperargument
+
+// versionColumnOf reads column of table, both its caller's, so the scan cannot compose the
+// statement it returns.
+func versionColumnOf(table, column string) string {
+	return "select id, " + column + " from " + table + " where created_at < $1"
+}
+
+// versionMarkdown reads each version's markdown through the helper.
+var versionMarkdown = versionColumnOf("artifact_versions", "markdown")
