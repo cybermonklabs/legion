@@ -50,7 +50,11 @@ tool_harness_test(
     deadline = 840,
     env = {"AIRLOCK_COMMANDS": " ".join(["$(rlocationpath %s)" % command for command in _AIRLOCK_COMMANDS])},
     services = ["postgres"],
-    tags = ["x86_64"],
+    # The remote worker blocks unshare. The Ubuntu runner permits user namespaces.
+    tags = [
+        "no-remote-exec",
+        "x86_64",
+    ],
     tools = ["gh", "jq", "postgresql"],
 )
 
