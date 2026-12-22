@@ -216,10 +216,8 @@ func (c *Client) takeDeniedPublishOf(subjects []string, sentAt time.Time) (taken
 }
 
 // putBackDeniedPublish returns taken to its subject's queue at its place by the time it was
-// recorded, and wakes every waiting send as recording it did (signalRefusal). The queue stays
-// within publishDenialDepth as recordPublishDenial keeps it, so past the depth its oldest violation
-// goes, which leaves every waiting send of the subject one to take: each takes any violation
-// recorded since it began, and the depth is above the sends of one subject in flight at once.
+// recorded, within publishDenialDepth (keepDeniedPublishes), and wakes every waiting send as
+// recording it did (signalRefusal).
 func (c *Client) putBackDeniedPublish(taken takenDenial) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
