@@ -608,7 +608,11 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 	}
 	// Clear the place's obligation in the same statement that opens its next run.
 	run, err := scanRun(tx.QueryRow(ctx, `with cleared_sign_off as (
-		delete from step_sign_offs where issue = $1 and task = $3 and kind = $4 and place = $5)
+		delete from step_sign_offs where issue = $1 and task = $3 and kind = $4 and place = $5),
+		cleared_start_credit as (
+			update plan_tasks set start_sign_off_unproved = null, start_after_sign_off = false
+			where $4 = 'merge' and issue = $1 and generation = $2 and task = $3 and running_kind = $4 and position = $5
+			and step_wait = '' and (start_sign_off_unproved is not null or start_after_sign_off))
 		insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run,
 		record, entry, entry_task, given_task, entry_from, entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number,
 		start_commit, end_commit, given_pull_known, given_pull_repo, given_pull_number, role)
@@ -882,13 +886,14 @@ type SignOff struct {
 	Place      TaskPlace
 	Generation uint64
 	SignedAt   time.Time
+	Unproved   string // The backfill's reason; empty for a proved sign-off.
+	ID         TaskID // The stored identity, also available for a legacy mark with no plan row.
 }
 
-// SignOffsOf is each sign-off the record holds of issue, whatever its generation and whether a
-// backfill proved it (SignOffTaken.Unproved), in the order of task, kind and place: what the
-// workflow core's adapter reads as the owner's acceptance completed.
+// SignOffsOf is each sign-off the record holds of issue, including stale and unproved ones,
+// in the order of task, kind and place.
 func SignOffsOf(ctx context.Context, tx pgx.Tx, issue string) ([]SignOff, error) {
-	rows, err := tx.Query(ctx, `select task, kind, place, generation, signed_at from step_sign_offs
+	rows, err := tx.Query(ctx, `select task, kind, place, generation, signed_at, coalesce(unproved, '') from step_sign_offs
 		where issue = $1 order by task, kind, place`, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the sign-offs of %s: %w", issue, err)
@@ -898,8 +903,9 @@ func SignOffsOf(ctx context.Context, tx pgx.Tx, issue string) ([]SignOff, error)
 			signOff    SignOff
 			generation int64
 		)
-		err := row.Scan(&signOff.Task, &signOff.Place.Kind, &signOff.Place.Position, &generation, &signOff.SignedAt)
+		err := row.Scan(&signOff.Task, &signOff.Place.Kind, &signOff.Place.Position, &generation, &signOff.SignedAt, &signOff.Unproved)
 		signOff.Generation, signOff.SignedAt = uint64(generation), signOff.SignedAt.UTC()
+		signOff.ID = TaskID{issue: issue, id: signOff.Task, generation: signOff.Generation}
 		return signOff, err
 	})
 	if err != nil {
@@ -908,48 +914,36 @@ func SignOffsOf(ctx context.Context, tx pgx.Tx, issue string) ([]SignOff, error)
 	return signOffs, nil
 }
 
-// SignOffTaken is what the move into merging found on the acceptance's place (TakeSignOff).
-type SignOffTaken struct {
-	// Owed is a sign-off of the move's generation: the merger's start it owes carries the mark.
-	Owed bool
-	// Unproved is the reason the records prove neither that an earlier release's sign-off of that
-	// generation was still owed nor that a move into merging used it (store migration
-	// 20261206053940_sign_off_wake), and "" for none. Such a start carries no mark.
-	Unproved string
-}
-
-// TakeSignOff clears what place holds of a sign-off and answers what it held of generation. The
-// read locks the row and the clear runs in the same statement, so two moves cannot both take it,
-// and the caller's rollback leaves it. A sign-off of another generation is cleared and answers
-// the zero SignOffTaken.
-func (s *Postgres) TakeSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (SignOffTaken, error) {
+// ClearSignOff deletes the mark the core read, without judging its credit. An exact mark that
+// was replaced by a later generation is left alone; any other mismatch is an error.
+func (s *Postgres) ClearSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, generation uint64, signedAt time.Time) error {
 	if task.zero() {
-		return SignOffTaken{}, fmt.Errorf("take a sign-off: %w", errNoTask)
+		return fmt.Errorf("clear a sign-off: %w", errNoTask)
 	}
-	var (
-		was      int64
-		unproved *string
-	)
-	err := tx.QueryRow(ctx, `delete from step_sign_offs
-		where issue = $1 and task = $2 and kind = $3 and place = $4 returning generation, unproved`,
-		task.issue, task.id, place.Kind, place.Position).Scan(&was, &unproved)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return SignOffTaken{}, nil
-	}
+	tag, err := tx.Exec(ctx, `delete from step_sign_offs
+		where issue = $1 and task = $2 and kind = $3 and place = $4 and generation = $5 and signed_at = $6`,
+		task.issue, task.id, place.Kind, place.Position, int64(generation), signedAt)
 	if err != nil {
-		return SignOffTaken{}, fmt.Errorf("take the sign-off of %s %s/%s/%d: %w", task.issue, task.id, place.Kind, place.Position, err)
+		return fmt.Errorf("clear the sign-off of %s %s/%s/%d: %w", task.issue, task.id, place.Kind, place.Position, err)
 	}
-	switch {
-	case was != int64(task.generation):
-		return SignOffTaken{}, nil
-	case unproved != nil:
-		return SignOffTaken{Unproved: *unproved}, nil
+	if tag.RowsAffected() == 0 {
+		var newer bool
+		err := tx.QueryRow(ctx, `select exists (select 1 from step_sign_offs
+			where issue = $1 and task = $2 and kind = $3 and place = $4 and generation > $5)`,
+			task.issue, task.id, place.Kind, place.Position, int64(generation)).Scan(&newer)
+		if err != nil {
+			return fmt.Errorf("check the sign-off of %s %s/%s/%d: %w", task.issue, task.id, place.Kind, place.Position, err)
+		}
+		if !newer {
+			return fmt.Errorf("clear the sign-off of %s %s/%s/%d: mark at generation %d and %s is missing",
+				task.issue, task.id, place.Kind, place.Position, generation, signedAt)
+		}
 	}
-	return SignOffTaken{Owed: true}, nil
+	return nil
 }
 
 // UnprovedSignOffs is how many issues of project stand at their generation on a sign-off the
-// backfill could prove neither owed nor used (SignOffTaken.Unproved), and are not done: a finished
+// backfill could prove neither owed nor used (SignOff.Unproved), and are not done: a finished
 // issue's run owes no merger start.
 func (s *Postgres) UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error) {
 	var count int64

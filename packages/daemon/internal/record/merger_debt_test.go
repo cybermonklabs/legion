@@ -85,3 +85,28 @@ func TestAWaitedStartKeepsTheMergersSignOffMark(t *testing.T) {
 		}
 	})
 }
+
+func TestAWaitedStartKeepsTheUnprovedSignOffReason(t *testing.T) {
+	st := migratedStore(t)
+	records := NewStore()
+	ctx := t.Context()
+	since := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	const reason = "a merger start of this generation is recorded"
+	inTx(t, st, func(tx pgx.Tx) {
+		heldPlanTasks(t, tx)
+		must(t, records.SetStepWait(ctx, tx, planIssue, 1, "a", StepWaitAgent, &since))
+		must(t, records.KeepWaitedStart(ctx, tx, planIssue, 1, "a", WaitedStart{
+			StepWaitFrom: "merging", AgentWaitEffect: 7, SignOffUnproved: reason,
+		}))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		task := taskOf(t, tx, planIssue, 1, "a")
+		if task.SignOffUnproved != reason || task.AfterSignOff {
+			t.Fatalf("reloaded credit = %q, proved %t; want %q without priority", task.SignOffUnproved, task.AfterSignOff, reason)
+		}
+		must(t, records.MoveTask(ctx, tx, task.ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
+		if got := taskOf(t, tx, planIssue, 1, "a").SignOffUnproved; got != "" {
+			t.Fatalf("reason after the move = %q; want none", got)
+		}
+	})
+}

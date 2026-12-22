@@ -11,21 +11,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The owner's sign-off is owed to the first move into merging of its generation, on the row of
-// the acceptance's place (MarkSignedOff, TakeSignOff). The first take of that generation answers
-// it owed and every later one nothing; a take inside a transaction that rolls back leaves the
-// sign-off owed; a take at another generation answers nothing and clears it; the place's next
-// start clears it, and so does the boot's open of a run no start counted. A sign-off of a place
-// with no run is still owed, without fabricating a run, and the next start counts 1 as from none.
-// A sign-off the backfill could not prove answers its reason to the first take of its generation
-// alone, a rollback leaving it, and a sign-off this release records there makes it owed.
-func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) {
+// The record reads proved, unproved and stale marks without judging their credit. Clearing the
+// selected mark is transactional. Starting the acceptance clears it without a separate consume.
+func TestTheRecordClearsOnlyTheSelectedSignOff(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	acceptance := TaskPlace{Kind: "step", Position: 5}
 	at := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
 	const architect = "legion-legion-legion-1-architect"
-	owed := SignOffTaken{Owed: true}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(t.Context(), tx, records, issueFixture("LEGION-1")))
 	})
@@ -42,13 +35,30 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 		must(t, err)
 		return run.Ref.Starts()
 	}
-	take := func(what string, generation uint64, want SignOffTaken) {
+	read := func(ctx context.Context, tx pgx.Tx, issue, what string, generation uint64, unproved string) {
+		t.Helper()
+		got, err := SignOffsOf(ctx, tx, issue)
+		must(t, err)
+		if generation == 0 {
+			if len(got) != 0 {
+				t.Fatalf("%s: sign-offs = %+v, want none", what, got)
+			}
+			return
+		}
+		want := SignOff{Task: "default", Place: acceptance, Generation: generation, SignedAt: at, Unproved: unproved}
+		want.ID = TaskID{issue: issue, id: want.Task, generation: generation}
+		if len(got) != 1 || got[0] != want {
+			t.Fatalf("%s: sign-offs = %+v, want [%+v]", what, got, want)
+		}
+	}
+	clear := func(what string, current, generation uint64, unproved string) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
-			got, err := records.TakeSignOff(t.Context(), tx, runTask(t, tx, "LEGION-1", generation, "default"), acceptance)
-			if err != nil || got != want {
-				t.Fatalf("%s: TakeSignOff at generation %d = %+v, %v; want %+v", what, generation, got, err, want)
+			read(t.Context(), tx, "LEGION-1", what, generation, unproved)
+			if generation != 0 {
+				must(t, records.ClearSignOff(t.Context(), tx, runTask(t, tx, "LEGION-1", current, "default"), acceptance, generation, at))
 			}
+			read(t.Context(), tx, "LEGION-1", "after "+what, 0, "")
 		})
 	}
 	mark := func(generation uint64) {
@@ -57,14 +67,13 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 			must(t, records.MarkSignedOff(t.Context(), tx, runTask(t, tx, "LEGION-1", generation, "default"), acceptance, at))
 		})
 	}
-	takeRolledBack := func(what string, want SignOffTaken) {
+	clearRolledBack := func(what, unproved string) {
 		t.Helper()
 		errRolledBack := errors.New("the move's next write failed")
 		if err := store.Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			got, err := records.TakeSignOff(ctx, tx, runTask(t, tx, "LEGION-1", 1, "default"), acceptance)
-			if err != nil || got != want {
-				t.Fatalf("%s: the take in the move that rolls back = %+v, %v; want %+v", what, got, err, want)
-			}
+			read(ctx, tx, "LEGION-1", what, 1, unproved)
+			must(t, records.ClearSignOff(ctx, tx, runTask(t, tx, "LEGION-1", 1, "default"), acceptance, 1, at))
+			read(ctx, tx, "LEGION-1", "before rollback", 0, "")
 			return errRolledBack
 		}); !errors.Is(err, errRolledBack) {
 			t.Fatalf("%s: the move's transaction = %v, want it rolled back by %v", what, err, errRolledBack)
@@ -72,19 +81,29 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 	}
 
 	inTx(t, st, func(tx pgx.Tx) { raise(tx, "LEGION-1", 1, at) })
-	take("before any sign-off", 1, SignOffTaken{})
+	clear("before any sign-off", 1, 0, "")
 	mark(1)
-	takeRolledBack("a sign-off owed", owed)
-	take("the move after the rolled-back one", 1, owed)
-	take("a second move into merging", 1, SignOffTaken{})
+	clearRolledBack("a proved sign-off", "")
+	clear("the move after the rolled-back one", 1, 1, "")
+	clear("a second move into merging", 1, 0, "")
 
 	mark(1)
-	take("a move of the next generation", 2, SignOffTaken{})
-	take("the sign-off's own generation, after the next one's move", 1, SignOffTaken{})
+	clear("a move of the next generation", 2, 1, "")
+	clear("the sign-off's own generation, after the next one's move", 1, 0, "")
+	mark(2)
+	inTx(t, st, func(tx pgx.Tx) {
+		task := runTask(t, tx, "LEGION-1", 2, "default")
+		must(t, records.ClearSignOff(t.Context(), tx, task, acceptance, 1, at))
+		read(t.Context(), tx, "LEGION-1", "a later generation at the same time", 2, "")
+		if err := records.ClearSignOff(t.Context(), tx, task, acceptance, 2, at.Add(time.Second)); err == nil {
+			t.Fatal("clearing a different timestamp in the same generation succeeded")
+		}
+		read(t.Context(), tx, "LEGION-1", "a different timestamp in the same generation", 2, "")
+		must(t, records.ClearSignOff(t.Context(), tx, task, acceptance, 2, at))
+	})
 
 	// What the backfill writes where the records prove neither owed nor used.
 	const reason = "a merger start of this generation is recorded"
-	unproved := SignOffTaken{Unproved: reason}
 	backfill := func() {
 		t.Helper()
 		if _, err := st.Pool().Exec(t.Context(), `insert into step_sign_offs (issue, task, kind, place, generation, unproved, signed_at)
@@ -94,22 +113,22 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 		}
 	}
 	backfill()
-	takeRolledBack("an unproved sign-off", unproved)
-	take("the move after the rolled-back one", 1, unproved)
-	take("a second move into merging", 1, SignOffTaken{})
+	clearRolledBack("an unproved sign-off", reason)
+	clear("the move after the rolled-back one", 1, 1, reason)
+	clear("a second move into merging", 1, 0, "")
 	backfill()
-	take("a move of the next generation", 2, SignOffTaken{})
-	take("the unproved sign-off's own generation, after the next one's move", 1, SignOffTaken{})
+	clear("a move of the next generation", 2, 1, reason)
+	clear("the unproved sign-off's own generation, after the next one's move", 1, 0, "")
 	backfill()
 	mark(1)
-	take("a move after a sign-off this release records over the unproved one", 1, owed)
+	clear("a move after a proved sign-off replaced the unproved one", 1, 1, "")
 
 	mark(1)
 	inTx(t, st, func(tx pgx.Tx) { raise(tx, "LEGION-1", 1, at.Add(time.Hour)) })
-	take("a move after the acceptance started again", 1, SignOffTaken{})
+	clear("a move after the acceptance started again", 1, 0, "")
 	backfill()
 	inTx(t, st, func(tx pgx.Tx) { raise(tx, "LEGION-1", 1, at.Add(2*time.Hour)) })
-	take("a move after the acceptance started again over an unproved sign-off", 1, SignOffTaken{})
+	clear("a move after the acceptance started again over an unproved sign-off", 1, 0, "")
 
 	mark(1)
 	if _, err := st.Pool().Exec(t.Context(), `update step_starts set run = 'uncounted'
@@ -123,7 +142,7 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 			t.Fatalf("the boot's open of the uncounted acceptance = %t, %v; want it opened", opened, err)
 		}
 	})
-	take("a move after the boot opened the acceptance again", 1, SignOffTaken{})
+	clear("a move after the boot opened the acceptance again", 1, 0, "")
 
 	other := "LEGION-2"
 	inTx(t, st, func(tx pgx.Tx) {
@@ -133,17 +152,14 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 		if got, found, err := records.LatestRun(t.Context(), tx, other, acceptance.StepPlace("default")); err != nil || found {
 			t.Fatalf("the sign-off of a place with no run fabricated %+v (found %t), %v", got, found, err)
 		}
-		if taken, err := records.TakeSignOff(t.Context(), tx, task, acceptance); err != nil || taken != owed {
-			t.Fatalf("the sign-off of a place with no run = %+v, %v; want it owed", taken, err)
-		}
+		read(t.Context(), tx, other, "a sign-off with no run", 3, "")
+		must(t, records.ClearSignOff(t.Context(), tx, task, acceptance, 3, at))
+		read(t.Context(), tx, other, "cleared sign-off with no run", 0, "")
 		must(t, records.MarkSignedOff(t.Context(), tx, task, acceptance, at))
 		if starts := raise(tx, other, 3, at); starts != 1 {
 			t.Fatalf("the next start of that place = %d; want the count 1", starts)
 		}
-		taken, err := records.TakeSignOff(t.Context(), tx, task, acceptance)
-		if err != nil || taken != (SignOffTaken{}) {
-			t.Fatalf("a take after that start = %+v, %v; want the sign-off cleared by the start", taken, err)
-		}
+		read(t.Context(), tx, other, "the acceptance started", 0, "")
 	})
 }
 
@@ -168,6 +184,7 @@ func TestASignOffKeepsTheMomentOfItsFirstFactAtItsGeneration(t *testing.T) {
 		})
 	}
 	read := func(what string, want SignOff) {
+		want.ID = TaskID{issue: "LEGION-1", id: want.Task, generation: want.Generation}
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
 			got, err := SignOffsOf(t.Context(), tx, "LEGION-1")

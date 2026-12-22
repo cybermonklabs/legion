@@ -408,8 +408,8 @@ type PlanTask struct {
 // orders its waiters as it decided them. StartFresh says a retry asked the held start to begin its
 // claim in a session of its own (the workflow core's Owe.Fresh, plan_tasks.start_fresh): the core
 // reads it as its wait's start, and the start after the wait asks for that session. AfterSignOff
-// says the start is the merger's start the owner's sign-off was owed (workflow's followsSignOff,
-// SuperviseRequest.AfterSignOff, plan_tasks.start_after_sign_off), held while the merger's agent
+// says the start is the merger's start the owner's sign-off was owed (SuperviseRequest.AfterSignOff,
+// plan_tasks.start_after_sign_off), held while the merger's agent
 // does another merge: the start after the wait carries the mark, and a retry's hold of the start
 // again carries none.
 type WaitedStart struct {
@@ -422,7 +422,9 @@ type WaitedStart struct {
 	StartMovedBack bool
 	StartFresh     bool `json:",omitempty"`
 	AfterSignOff   bool `json:",omitempty"`
-	Readmission    *Readmission
+	// SignOffUnproved is the reason the original entry's mark did not grant priority.
+	SignOffUnproved string `json:",omitempty"`
+	Readmission     *Readmission
 	// AgentWaitEffect and AgentWaitSince are not read back with the kept start; they write the
 	// marker column and the wait's moment alone.
 	AgentWaitEffect int64     `json:"-"`
@@ -1492,7 +1494,8 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
 	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect, plan_tasks.start_fresh,
-	plan_tasks.ended_unmerged, plan_tasks.verifying_over, plan_tasks.merger_owed_entry, plan_tasks.start_after_sign_off`
+	plan_tasks.ended_unmerged, plan_tasks.verifying_over, plan_tasks.merger_owed_entry, plan_tasks.start_after_sign_off,
+	coalesce(plan_tasks.start_sign_off_unproved, '')`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -1535,7 +1538,7 @@ func (s *planTaskScan) targets() []any {
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,
 		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.StartFresh, &task.EndedUnmerged, &task.VerifyingOver,
-		&task.MergerOwedEntry, &task.AfterSignOff}
+		&task.MergerOwedEntry, &task.AfterSignOff, &task.SignOffUnproved}
 }
 
 func (s *planTaskScan) task() (PlanTask, error) {
@@ -2054,6 +2057,7 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason 
 // that came after it by it.
 const endsStepWait = `step_wait = '', step_wait_since = null, start_reason = '',
 	step_wait_from = '', start_report = '', start_task = '', start_moved_back = false, start_fresh = false, start_after_sign_off = false, start_readmission = null,
+	start_sign_off_unproved = null,
 	start_pull_known = false, start_pull_repo = '', start_pull_number = 0, start_first = false`
 
 // endsJoin is the assignments of an update of plan_tasks that end what a task keeps of the reports
