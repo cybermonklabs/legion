@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -847,7 +848,7 @@ func TestASearchWhoseExactPassRunsOutAnswersItsCappedPassAtProductionsRoundTrip(
 				config.ConnConfig.DialFunc = delayed.dial
 				config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, ends)
 			})
-			t.Cleanup(func() {
+			testcleanup.Add(t, func() {
 				if t.Failed() {
 					t.Logf("the statements Postgres ended with an error on the server's store: %s", ends)
 				}
@@ -930,7 +931,7 @@ func TestACappedPassAtACutStartsNoWindowStepItsPageStatementCouldNotFollow(t *te
 		config.ConnConfig.DialFunc = delayed.dial
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, ends)
 	})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if t.Failed() {
 			t.Logf("the statements Postgres ended with an error on the server's store: %s", ends)
 		}
