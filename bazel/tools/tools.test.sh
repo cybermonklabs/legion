@@ -27,6 +27,7 @@
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
 #   one unlisted;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
+# - for clustered_hub: each program is a runfile that prints the release its input pins;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
 #   Rust backend runs on it;
 # - for tmux: `tmux -V` names a release, and a server it starts holds a detached session whose pane
@@ -235,6 +236,20 @@ case $tool in
       [ -z "$changed" ] || fail "the tree has changes its commit does not hold: $changed"
     fi
     echo "tools.test.sh $tool: the tree holds the $(printf '%s\n' "$want" | wc -l) declared files as real files, and checkout.sh runs there"
+    ;;
+  clustered_hub)
+    [ "$#" -eq 5 ] || fail "want the Helm, NATS server and exporter rows and the reloader's go.mod"
+    for variable in CLUSTERED_HUB_HELM CLUSTERED_HUB_NATS_SERVER CLUSTERED_HUB_EXPORTER CLUSTERED_HUB_RELOADER; do
+      case ${!variable:-} in "$runfiles"/*) ;; *) fail "$variable is '${!variable:-}', which is no runfile" ;; esac
+    done
+    read -r _ nats_server _ <"$runfiles/$3" || fail "cannot read the row file $3"
+    read -r _ exporter _ <"$runfiles/$4" || fail "cannot read the row file $4"
+    reloader=$(sed -n 's|^[[:space:]]*github\.com/nats-io/nack v\([^[:space:]]*\).*|\1|p' "$runfiles/$5")
+    [ -n "$reloader" ] || fail "$5 pins no github.com/nats-io/nack"
+    prints "v$release" "$CLUSTERED_HUB_HELM" version --short
+    prints "v$nats_server" "$CLUSTERED_HUB_NATS_SERVER" --version
+    prints "$exporter" "$CLUSTERED_HUB_EXPORTER" -version
+    prints "$reloader" "$CLUSTERED_HUB_RELOADER" -version
     ;;
   go)
     go_link=$(declared go) || exit 1

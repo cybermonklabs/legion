@@ -1,5 +1,7 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:module_command.bzl", "go_module_command")
+load("//bazel/go:module_proxy.bzl", "go_module_proxy")
 load("//bazel/go:sdk_command.bzl", "go_sdk_command")
 load("//bazel/sh:defs.bzl", "harness_test")
 load(":defs.bzl", "go_sdk_tool", "linux_tool", "tool_harness_test")
@@ -100,6 +102,22 @@ go_sdk_command(
     visibility = ["//visibility:public"],
 )
 
+# The config reloader that the NATS chart uses. Its release publishes a container, not a binary.
+go_module_proxy(
+    name = "nats_server_config_reloader_modules",
+    srcs = ["//tools:pinned_nats_server_config_reloader"],
+)
+
+go_module_command(
+    name = "nats_server_config_reloader",
+    srcs = ["//tools:pinned_nats_server_config_reloader"],
+    gotags = ["timetzdata"],
+    package = "github.com/nats-io/nack/cmd/nats-server-config-reloader",
+    proxy = ":nats_server_config_reloader_modules",
+    visibility = ["//visibility:public"],
+    x_defs = {"main.Version": "0.24.0"},
+)
+
 # The declared tools of defs.bzl's TOOLS, each the repository MODULE.bazel fetches for the target
 # platform's CPU, and each with a <name>_row, the line naming the release that repository holds.
 linux_tool(
@@ -148,6 +166,12 @@ linux_tool(
     name = "nats_server_2_15_4",
     repository = "nats_server",
     target = "nats-server",
+)
+
+linux_tool(
+    name = "prometheus_nats_exporter",
+    repository = "prometheus_nats_exporter",
+    target = "prometheus-nats-exporter",
 )
 
 linux_tool(
@@ -274,6 +298,8 @@ linux_tool(
     target = "watchman",
 )
 
+_PINS = {"clustered_hub": ["//tools:pinned/nats-server-config-reloader/go.mod"]}
+
 # Each tool's control: under with-tools.sh, the program its name answers to is the declared runfile
 # (a program of that name first on the PATH the test is given answers nothing), it runs, and it
 # prints the release its row pins (watchman, which prints a stamp of the commit it was built from
@@ -292,8 +318,8 @@ linux_tool(
         name = "tool_%s%s_test" % (tool, suffix),
         size = "medium" if tool == "go" else "small",
         src = "tools.test.sh",
-        args = [tool] + ["$(rlocationpath :%s_row)" % row for row in rows],
-        data = [":%s_row" % row for row in rows] + (["//bazel/sh:checkout.sh"] if tool.startswith("source_tree") else []),
+        args = [tool] + ["$(rlocationpath :%s_row)" % row for row in rows] + ["$(rlocationpath %s)" % pin for pin in _PINS.get(tool, [])],
+        data = [":%s_row" % row for row in rows] + _PINS.get(tool, []) + (["//bazel/sh:checkout.sh"] if tool.startswith("source_tree") else []),
         tags = ["block-network"] + (["x86_64"] if x86_64 else []),
         tools = [tool],
     )
@@ -302,6 +328,11 @@ linux_tool(
         "bazel": ["bazel"],
         "changie": ["changie"],
         "claude": ["claude"],
+        "clustered_hub": [
+            "helm",
+            "nats_server_2_15_4",
+            "prometheus_nats_exporter",
+        ],
         "codex": ["codex"],
         "crane": ["crane"],
         "docker_compose_2_12_2": ["docker_compose_2_12_2"],

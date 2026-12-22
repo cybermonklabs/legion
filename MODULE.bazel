@@ -196,6 +196,21 @@ ci_tools_archive(
     strip_prefix = "nats-server-v{version}-linux-arm64",
 )
 
+# The exporter used by the clustered NATS hub live tests.
+ci_tools_archive(
+    name = "prometheus_nats_exporter_linux_amd64",
+    build_file_content = 'exports_files(["prometheus-nats-exporter"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "prometheus-nats-exporter",
+)
+
+ci_tools_archive(
+    name = "prometheus_nats_exporter_linux_arm64",
+    build_file_content = 'exports_files(["prometheus-nats-exporter"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "prometheus-nats-exporter-aarch64",
+)
+
 ci_tools_archive(
     name = "jj_linux_amd64",
     build_file_content = 'exports_files(["jj"])',

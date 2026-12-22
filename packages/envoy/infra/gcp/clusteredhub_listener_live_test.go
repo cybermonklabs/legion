@@ -238,7 +238,9 @@ func liveListenerLogLines(process *cmdtest.Process, text string) int {
 // pod's own address: the listener binds every interface, and only an address that is not loopback
 // shows that a request reaching it from outside the pod is served on the Host fence alone. A
 // machine with no such address fails the test naming the problem, since a skip here would leave
-// the binding the component renders untested.
+// the binding the component renders untested. A Bazel sandbox's network namespace holds loopback
+// alone, so the two tests that call it run as //packages/envoy/infra/gcp:gcp_natslive_pod_address_test,
+// with the machine's network.
 func nonLoopbackIPv4(t *testing.T) string {
 	t.Helper()
 	addrs, err := net.InterfaceAddrs()
