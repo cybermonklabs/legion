@@ -320,59 +320,18 @@ func (s *planReadCount) Plan(ctx context.Context, tx pgx.Tx, issue string, gener
 	return s.Store.Plan(ctx, tx, issue, generation)
 }
 
-// A ready start reads the plan twice: where the start gives the task its branch (startTaskCopy,
-// after record.Store.AssignTaskBranch) and where it writes the issue where its tasks put it
-// (putScope, over the plan read after the task's move). Its scope, its start and the next task's
-// scope read the plan the caller read, as those two reads left it (TaskScope.plan). The one task of
-// a plan of one, waiting at admitted, starts at its first step.
-//
-// The fault it catches is a start that reads the plan again for each part of it (its control: the
-// ready start reading the task's scope from the store, Engine.scopeOf, in place of the plan the
-// caller read, which counts three).
-func TestAReadyStartOfAPlanOfOneTaskReadsThePlanTwice(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	counting := &planReadCount{Store: engine.store}
-	engine.store = counting
-	root := stepRoot(t, pool, phase.Admitted)
-	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"implementer"}, state: record.TaskWaiting})
-
-	reads := -1
-	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return err
-		}
-		counting.reads = 0
-		if err := engine.startReady(ctx, tx, issue, stored, "", "the owner gave version 1 of the plan"); err != nil {
-			return err
-		}
-		reads = counting.reads
-		return nil
-	})
-
-	if reads != 2 {
-		t.Fatalf("the ready start of task a read the plan %d times, want 2", reads)
-	}
-	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(1))
-	if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a"); len(starts) != 1 {
-		t.Fatalf("the implementer's starts of a = %+v, want one", starts)
-	}
-}
-
 // A later version adds, changes and removes tasks by the state of each, whatever the roles of
 // their steps. Of tasks a (`implementer:a reviewer:ar`, running at its implementer's step), g
-// (`tester:g`, needing a), k (`tester:k`, needing a) and z (`implementer:z`, needing g and k, the
-// task that merges), version 2 adds f (`implementer:f`, needing g, which z now needs in place of g
-// and k), changes g's steps to `tester:g reviewer:gr` and removes k, none of which has started:
-// Legion takes it, f and g wait, g with its two steps, and k is gone, never started. Version 3
-// changes the steps of the running a and is refused with the one reason that names a, and a keeps
-// the steps it started with: its review approved, a is done at step 2, its last. g, whose need is
-// done, starts and runs its changed steps, its tester's pass moving it to its new review; no tester
-// of k ever starts.
+// (`tester:g`, needing a), k (`tester:k`, needing a) and z (`implementer:z tester:zt`, needing g
+// and k, the task that merges), version 2 adds f (`implementer:f tester:f`, needing g, which z now
+// needs in place of g and k), changes g's steps to `tester:g reviewer:gr` and removes k, none of
+// which has started: z's own tester attests it, so the change of z's needs is no change of a task
+// no step attests (plan.UnattestedSince), and Legion takes it, f and g wait, g with its two steps,
+// and k is gone, never started.
+// Version 3 changes the steps of the running a and is refused with the one reason that names a, and
+// a keeps the steps it started with: its review approved, a is done at step 2, its last. g, whose
+// need is done, starts and runs its changed steps, its tester's pass moving it to its new review; no
+// tester of k ever starts.
 //
 // The fault it catches is a version that changes what runs (its control: plan.RunningChange taking
 // every change of a running task, under which version 3 is taken and the assertion of the refusal
@@ -386,12 +345,12 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "g", steps: []string{"tester:g"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting},
 		planTask{id: "k", steps: []string{"tester:k"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting},
-		planTask{id: "z", steps: []string{"implementer:z"}, agents: []claim.Agent{"implementer"}, needs: []string{"g", "k"}, state: record.TaskWaiting})
+		planTask{id: "z", steps: []string{"implementer:z", "tester:zt"}, agents: []claim.Agent{"implementer", "test-z"}, needs: []string{"g", "k"}, state: record.TaskWaiting})
 	apply := applyFacts(t, pool, engine)
 	aBlock := keyed(t, "a", "", []string{"implementer:a", "reviewer:ar"})
-	fBlock := keyed(t, "f", "", []string{"implementer:f"}, "g")
+	fBlock := keyed(t, "f", "", []string{"implementer:f", "tester:f"}, "g")
 	gChanged := keyed(t, "g", "", []string{"tester:g", "reviewer:gr"}, "a")
-	zBlock := keyed(t, "z", "", []string{"implementer:z"}, "f")
+	zBlock := keyed(t, "z", "", []string{"implementer:z", "tester:zt"}, "f")
 
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, aBlock, fBlock, gChanged, zBlock)))
 

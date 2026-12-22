@@ -1,0 +1,5 @@
+kind: Fixed
+body: A session's conversation list and page totals exclude issue messages from projects the caller may not read.
+time: 2026-12-21T17:53:06Z
+custom:
+    Issue: INFRA-1159

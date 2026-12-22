@@ -1,6 +1,7 @@
 package agentloop
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -181,6 +182,51 @@ func TestAStepCarriesTheModelTheGatewayServed(t *testing.T) {
 	}
 }
 
+// A call's usage says whether its provider reported its reasoning at all, so a reasoning count of
+// 0 the provider reported reads apart from one it never sent: the model gateway's Messages answer
+// reports thinking_tokens (0 here, the captured stream above), and Anthropic's own Messages usage
+// reports none; a Chat Completions usage reports it in completion_tokens_details alone, though
+// the SDK gives a 0 for a usage without them.
+func TestAUsageSaysWhetherTheProviderReportedReasoning(t *testing.T) {
+	t.Parallel()
+	gateway, err := os.ReadFile(filepath.Join("testdata", "gateway-claude-opus-5-5-messages.sse"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	detailed := chatStream("stop", chatUsage{Prompt: 10, Completion: 3}, "OK")
+	bare := detailed
+	bare.body = bytes.ReplaceAll(detailed.body, []byte(`"completion_tokens_details":{"reasoning_tokens":0},`), nil)
+	if bytes.Equal(bare.body, detailed.body) {
+		t.Fatalf("the stand-in's Chat Completions usage holds no completion_tokens_details to take out: %s", detailed.body)
+	}
+	for _, c := range []struct {
+		name     string
+		kind     Kind
+		reply    reply
+		reported bool
+	}{
+		{"the gateway's Messages answer", AnthropicMessages, reply{body: gateway}, true},
+		{"Anthropic's own Messages usage", AnthropicMessages, anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 3}, anthropicText("OK")), false},
+		{"a Chat Completions usage with its details", OpenAIChat, detailed, true},
+		{"a Chat Completions usage without them", OpenAIChat, bare, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, newStandIn(t, c.reply), c.kind, 1)
+			result, err := Run(context.Background(), f.req)
+			if err != nil || result.Fault != "" {
+				t.Fatalf("result %+v, %v", result, err)
+			}
+			if got := result.Usage; got.ReasoningReported != c.reported || got.Reasoning != 0 || !got.Metered {
+				t.Errorf("usage %+v, want metered, 0 reasoning, reasoning reported %t", got, c.reported)
+			}
+			if got := result.Steps[0].Usage.ReasoningReported; got != c.reported {
+				t.Errorf("the step's usage reports reasoning %t, want %t", got, c.reported)
+			}
+		})
+	}
+}
+
 // A model configured for no reasoning at all reaches Chat Completions as the effort that API
 // defines for it, as it does the Responses API: the loop's own "off" is sent as "none".
 func TestOpenAIChatSendsEffortOffAsNone(t *testing.T) {
@@ -198,6 +244,79 @@ func TestOpenAIChatSendsEffortOffAsNone(t *testing.T) {
 	if effort := got[0].decoded(t)["reasoning_effort"]; effort != "none" {
 		t.Errorf("the call's reasoning_effort is %v, want none, the API's word for no reasoning", effort)
 	}
+}
+
+// A model configured for no reasoning at all reaches the Messages API with its thinking disabled
+// and at the lowest effort that API takes, low: a model that always thinks, such as claude-opus-5-5
+// behind the operator's LiteLLM gateway, has its disabled thinking dropped and runs adaptive
+// thinking, so the low effort is what limits it. The API refuses an effort of none.
+func TestAnthropicSendsEffortOffAsThinkingDisabledAtEffortLow(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []Kind{AnthropicMessages, AzureAnthropic} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			s := newStandIn(t, anthropicStream("end_turn", anthropicUsage{Input: 2, Output: 3}, anthropicText("The note says plum.")))
+			f := newFixture(t, s, kind, 1)
+			f.req.Model.Effort = "off"
+			if result, err := Run(context.Background(), f.req); err != nil || result.Fault != "" {
+				t.Fatalf("result %+v, %v", result, err)
+			}
+			got := s.requests()
+			if len(got) != 1 {
+				t.Fatalf("%d model calls, want 1", len(got))
+			}
+			body := got[0].decoded(t)
+			if thinking, _ := body["thinking"].(map[string]any); thinking["type"] != "disabled" {
+				t.Errorf("the call's thinking is %v, want disabled", body["thinking"])
+			}
+			if config, _ := body["output_config"].(map[string]any); config["effort"] != "low" {
+				t.Errorf("the call's output_config is %v, want effort low beside the disabled thinking", body["output_config"])
+			}
+		})
+	}
+}
+
+// A model asked for no thinking alone (EffortThinkingOff) reaches the Messages API with its
+// thinking disabled and no output_config effort, and reaches Chat Completions as "none", as "off"
+// does.
+func TestEffortThinkingOffDisablesThinkingAndSendsNoEffort(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []Kind{AnthropicMessages, AzureAnthropic} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			s := newStandIn(t, anthropicStream("end_turn", anthropicUsage{Input: 2, Output: 3}, anthropicText("The note says plum.")))
+			f := newFixture(t, s, kind, 1)
+			f.req.Model.Effort = EffortThinkingOff
+			if result, err := Run(context.Background(), f.req); err != nil || result.Fault != "" {
+				t.Fatalf("result %+v, %v", result, err)
+			}
+			got := s.requests()
+			if len(got) != 1 {
+				t.Fatalf("%d model calls, want 1", len(got))
+			}
+			body := got[0].decoded(t)
+			if thinking, _ := body["thinking"].(map[string]any); thinking["type"] != "disabled" {
+				t.Errorf("the call's thinking is %v, want disabled", body["thinking"])
+			}
+			if config, _ := body["output_config"].(map[string]any); config != nil {
+				if effort, sent := config["effort"]; sent {
+					t.Errorf("the call's output_config carries effort %v, want no effort", effort)
+				}
+			}
+		})
+	}
+	t.Run(string(OpenAIChat), func(t *testing.T) {
+		t.Parallel()
+		s := newStandIn(t, chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, "The note says plum."))
+		f := newFixture(t, s, OpenAIChat, 1)
+		f.req.Model.Effort = EffortThinkingOff
+		if result, err := Run(context.Background(), f.req); err != nil || result.Fault != "" {
+			t.Fatalf("result %+v, %v", result, err)
+		}
+		if effort := s.requests()[0].decoded(t)["reasoning_effort"]; effort != "none" {
+			t.Errorf("the call's reasoning_effort is %v, want none", effort)
+		}
+	})
 }
 
 // An openai-chat run asking for a Final object sends that schema as the Chat Completions API's

@@ -51,7 +51,7 @@ func TestAReleaseKeepsTheLaneTopicOfAClaimItDidNotFree(t *testing.T) {
 			t.Parallel()
 			reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
 
-			removed, err := reg.Remove(context.Background(), holder, []string{roleTopic, releaseKeptTopic}, tc.authority)
+			removed, err := reg.Remove(context.Background(), holder, []string{roleTopic, releaseKeptTopic}, tc.authority, nil)
 			if err != nil {
 				t.Fatalf("release %s's interests: %v", holder, err)
 			}
@@ -85,7 +85,7 @@ func TestAReleaseThatKeepsEveryTopicItNamedLeavesTheRecordWhole(t *testing.T) {
 	roleTopic := contracts.RoleTopicPrefix + role
 	reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
 
-	removed, err := reg.Remove(context.Background(), holder, []string{roleTopic}, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance})
+	removed, err := reg.Remove(context.Background(), holder, []string{roleTopic}, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance}, nil)
 	if err != nil {
 		t.Fatalf("release %s's claim of %s from a second process: %v", holder, role, err)
 	}
@@ -143,7 +143,7 @@ func TestASecondProcessThatTookALapsedClaimKeepsItThroughTheFirstsRelease(t *tes
 	claimRoleAs(t, reg, session, "example-host", role, roleClaimSecondInstance)
 
 	// 4. The first process's release arrives, naming itself.
-	removed, err := reg.Remove(ctx, session, []string{roleTopic}, RoleReleaseAuthority{ClientInstanceID: roleClaimInstance})
+	removed, err := reg.Remove(ctx, session, []string{roleTopic}, RoleReleaseAuthority{ClientInstanceID: roleClaimInstance}, nil)
 	if err != nil {
 		t.Fatalf("the first process's release of %s: %v", role, err)
 	}

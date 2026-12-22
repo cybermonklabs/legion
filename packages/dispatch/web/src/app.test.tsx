@@ -27,9 +27,11 @@ import "./features/issue-page/IssuePage";
 import "./features/issue-page/IssueOutlinePage";
 import "./features/margin/Margin";
 import "./features/project/ProjectPage";
+import * as issueDetail from "./features/issue/useIssueDetail";
 import { issueDetails } from "./features/issue-page/decisions-filter/decisions-fixtures";
 import { readComment } from "./features/issue-page/outline-fixtures";
 import { stubReads } from "./features/issue-page/slots/stage-fixtures";
+import * as markdownEngine from "./features/refs/markdown-engine";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { buildIssuePath } from "./features/refs/page-routes";
 import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
@@ -104,6 +106,63 @@ test("an answer of the Inbox number's reads draws the number again and not the s
     listProjects.mockRestore();
     getMyState.mockRestore();
     getInbox.mockRestore();
+    queryClient.clear();
+  }
+});
+
+// The shell draws the page through the router's routes, which hand every link and every page
+// that navigates the route context. A render of the shell hands them none that is new, so it
+// draws no page again: the connection pill's change, here, draws the pill and not the issue page
+// under it.
+test("a render of the shell, the connection pill's, draws no page under it again", async () => {
+  const sockets = installFakeLiveSockets();
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => true,
+      matches: false,
+      media: query,
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  const reads = [
+    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
+    spyOn(api, "listIssues").mockResolvedValue([]),
+    spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "getIssue").mockRejectedValue(new ApiError(404, { error: "not_found" })),
+    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listIssueAsks").mockResolvedValue([]),
+  ];
+  const pageDraws = spyOn(issueDetail, "useIssueDetail");
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <QueryClientProvider client={queryClient}>
+        <AuthGate />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await screen.findByRole("heading", { name: "Issue not found" });
+    await waitFor(() => expect(sockets.sockets).toHaveLength(1));
+    act(() => sockets.latest().open());
+    const drawn = pageDraws.mock.calls.length;
+
+    act(() => sockets.latest().drop(1006));
+    expect(screen.getByTestId("connection-pill").textContent).toBe("Reconnecting…");
+    expect(pageDraws, "the issue page is not drawn again").toHaveBeenCalledTimes(drawn);
+  } finally {
+    view.unmount();
+    liveSocketFor(queryClient).close();
+    sockets.restore();
+    pageDraws.mockRestore();
+    for (const read of reads) read.mockRestore();
+    window.matchMedia = originalMatchMedia;
     queryClient.clear();
   }
 });
@@ -856,6 +915,99 @@ test("a change between two tabs of a project keeps the project page mounted, sin
     listProjects.mockRestore();
     whoAmI.mockRestore();
     window.matchMedia = originalMatchMedia;
+  }
+});
+
+/** The app signed in as alice at `/projects/CORE/issues`, a route with no `markdown` flag, drawn
+ *  once its project heading is, and two frames on, with a spy on the Markdown engine's warm-up;
+ *  `done` takes it all down. */
+async function shellOnAProject() {
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = (() =>
+    ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => true,
+      matches: false,
+      media: "",
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  const warm = spyOn(markdownEngine, "warmMarkdownRenderer").mockResolvedValue(undefined);
+  const spies = [
+    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "listIssues").mockResolvedValue([]),
+    spyOn(api, "listProjects").mockResolvedValue([
+      {
+        created_at: "2026-09-10T00:00:00Z",
+        key: "CORE",
+        name: "Core",
+        open_asks: 0,
+        gated_steps: [],
+        proven_sessions: false,
+      },
+    ]),
+    spyOn(api, "listProjectArtifacts").mockResolvedValue([]),
+    spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
+  ];
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={["/projects/CORE/issues"]}>
+      <QueryClientProvider client={queryClient}>
+        <AuthGate />
+        <RouterNavigate />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const done = () => {
+    view.unmount();
+    warm.mockRestore();
+    for (const spy of spies) spy.mockRestore();
+    window.matchMedia = originalMatchMedia;
+  };
+  try {
+    await screen.findByRole("heading", { name: "Core" });
+    await act(async () => {
+      await nextFrame();
+      await nextFrame();
+    });
+  } catch (error) {
+    done();
+    throw error;
+  }
+  return { done, warm };
+}
+
+// The shell starts the Markdown engine's load after the first paint of a route whose first screen
+// draws Markdown (`markdown` in `route-data.ts`), and on no other route, which then downloads none
+// of it.
+test("a route without the markdown flag starts no warm-up", async () => {
+  const { done, warm } = await shellOnAProject();
+  try {
+    expect(warm).not.toHaveBeenCalled();
+  } finally {
+    done();
+  }
+});
+
+// A move inside the app to a flagged route starts the load as a first load of it does, once.
+test("a move inside the app to a flagged route starts one warm-up", async () => {
+  const { done, warm } = await shellOnAProject();
+  try {
+    await act(async () => {
+      await router.navigate?.(INBOX_PATH);
+    });
+    await waitFor(() => expect(warm).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await nextFrame();
+      await nextFrame();
+    });
+    expect(warm).toHaveBeenCalledTimes(1);
+  } finally {
+    done();
   }
 });
 

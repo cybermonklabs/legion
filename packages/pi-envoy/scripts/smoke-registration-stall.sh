@@ -350,7 +350,7 @@ last_registration() {
 }
 
 stall_lines() {
-  grep -c 'reconcile pass stalled' "$fixture_log" || true
+  grep -c '^warn envoy: reconcile pass stalled$' "$fixture_log" || true
 }
 
 pane_alive() {

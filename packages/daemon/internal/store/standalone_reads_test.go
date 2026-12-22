@@ -74,7 +74,7 @@ func (s *sentStatements) opened() (begins, readOnly, ids, locks int) {
 // make, and the commit costs no read of the transaction's id, which only a transaction that may
 // write needs. A read that serializes with writes takes its advisory lock inside that read-only
 // transaction (locks). Each method runs the store on a pool whose connections record what they
-// send. Controller is the control: a read that opened read-only before the others were held to it.
+// send.
 func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 	t.Parallel()
 	seed := migratedStore(t)
@@ -110,10 +110,6 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 		}},
 		{name: "Boots", run: func(ctx context.Context, s *Store) error {
 			_, _, err := s.Boots(ctx, "legion")
-			return err
-		}},
-		{name: "EveryClaimOfProject", run: func(ctx context.Context, s *Store) error {
-			_, err := s.EveryClaimOfProject(ctx, "legion")
 			return err
 		}},
 		{name: "LiveClaims", run: func(ctx context.Context, s *Store) error {

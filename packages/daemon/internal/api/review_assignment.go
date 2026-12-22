@@ -316,7 +316,7 @@ func (s *server) pullRequestAt(w http.ResponseWriter, r *http.Request, repositor
 			"could not read %s#%d from GitHub (%v); nothing was recorded: assign it again", repository, number, err))
 		return false
 	}
-	lease, err := s.tokens.Token(ctx, appauth.Review, serving.Owner(), []string{serving.Name()})
+	lease, err := s.tokens.Token(ctx, appauth.Review, serving.Owner())
 	if err != nil {
 		return unread(fmt.Errorf("mint the review App token for %s: %w", serving, err))
 	}
