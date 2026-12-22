@@ -131,12 +131,25 @@ func (s *server) judgeSteps(ctx context.Context, q queryer, step ruleStep) (*rul
 	if err := nextStepNumber(ctx, q); err != nil {
 		return nil, err
 	}
+	if err := nextStepNumberQuoted(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := nextStepNumberCommented(ctx, q); err != nil {
+		return nil, err
+	}
 	if err := bumpCommentWatermark(ctx, pool, step.key); err != nil {
 		return nil, err
 	}
 	if err := setStepActor(ctx, q, step.key); err != nil {
 		return nil, err
 	}
+	if err := lockStepSession(ctx, q, step.key); err != nil {
+		return nil, err
+	}
+	if err := s.encodeStepStamp(step); err != nil {
+		return nil, err
+	}
+	_ = s.labelStep(step)
 	return nil, nil
 }
 

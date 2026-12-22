@@ -168,6 +168,10 @@ var _ = declareRow(func(s *server) routeRow {
 })
 
 var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/sinkstore/bad-index-wrap", Handler: s.handleBadIndexWrap, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/sinkstore/stale-mark", Handler: s.handleStaleMark, Versions: onlyV2}
 })
 
@@ -214,6 +218,7 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_sinkstore_plain_errorf":      {{Method: http.MethodPost, Pattern: "/api/v2/sinkstore/plain-errorf"}},
 	"dispatch_sinkstore_printed_sentinel":  {{Method: http.MethodPost, Pattern: "/api/v2/sinkstore/printed-sentinel"}},
 	"dispatch_sinkstore_indexed_wrap":      {{Method: http.MethodPost, Pattern: "/api/v2/sinkstore/indexed-wrap"}},
+	"dispatch_sinkstore_bad_index_wrap":    {{Method: http.MethodPost, Pattern: "/api/v2/sinkstore/bad-index-wrap"}},
 	"dispatch_sinkstore_stale_mark":        {{Method: http.MethodPost, Pattern: "/api/v2/sinkstore/stale-mark"}},
 	"dispatch_sinkstore_context_err":       {{Method: http.MethodPost, Pattern: "/api/v2/sinkstore/context-err"}},
 }

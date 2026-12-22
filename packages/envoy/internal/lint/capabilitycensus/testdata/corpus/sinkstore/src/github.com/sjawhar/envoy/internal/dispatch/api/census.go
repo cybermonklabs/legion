@@ -140,6 +140,7 @@ func init() {
 	declareCapabilityJudge("POST /api/v2/sinkstore/plain-errorf", (*server).judgePlainErrorf)
 	declareCapabilityJudge("POST /api/v2/sinkstore/printed-sentinel", (*server).judgePrintedSentinel)
 	declareCapabilityJudge("POST /api/v2/sinkstore/indexed-wrap", (*server).judgeIndexedWrap)
+	declareCapabilityJudge("POST /api/v2/sinkstore/bad-index-wrap", (*server).judgeBadIndexWrap)
 	declareCapabilityJudge("POST /api/v2/sinkstore/stale-mark", (*server).judgeStaleMark)
 	declareCapabilityJudge("POST /api/v2/sinkstore/context-err", (*server).judgeContextErr)
 	declareCapabilityJudge("POST /api/v2/sinkstore/retry-fallback", (*server).judgeRetryFallback)

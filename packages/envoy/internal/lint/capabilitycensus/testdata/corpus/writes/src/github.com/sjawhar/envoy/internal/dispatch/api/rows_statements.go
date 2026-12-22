@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -134,6 +135,20 @@ func nextStepNumber(ctx context.Context, q queryer) error {
 	return q.QueryRow(ctx, `select nextval('step_numbers')`).Scan(&number)
 }
 
+// A nextval on the check's transaction, by its quoted name qualified by its schema.
+// corpus: writes/nextval-quoted-name
+func nextStepNumberQuoted(ctx context.Context, q queryer) error {
+	var number int64
+	return q.QueryRow(ctx, `select "pg_catalog"."nextval"('step_numbers')`).Scan(&number)
+}
+
+// A nextval on the check's transaction, with a comment between its name and its parenthesis.
+// corpus: writes/nextval-comment-before-paren
+func nextStepNumberCommented(ctx context.Context, q queryer) error {
+	var number int64
+	return q.QueryRow(ctx, `select nextval /* the next */ ('step_numbers')`).Scan(&number)
+}
+
 // A select on the pool that calls a writing SQL function.
 // corpus: writes/writing-sql-function
 func bumpCommentWatermark(ctx context.Context, pool *pgxpool.Pool, key string) error {
@@ -150,4 +165,15 @@ func setStepActor(ctx context.Context, q queryer, key string) error {
 		return err
 	}
 	return nil
+}
+
+// A session lock on the check's transaction's connection, sent by ExecParams, no statement method.
+// corpus: writes/pgx-conn-execparams
+func lockStepSession(ctx context.Context, q queryer, key string) error {
+	tx, ok := q.(pgx.Tx)
+	if !ok {
+		return nil
+	}
+	_, err := tx.Conn().PgConn().ExecParams(ctx, `select pg_advisory_lock(hashtext($1))`, [][]byte{[]byte(key)}, nil, nil, nil).Close()
+	return err
 }

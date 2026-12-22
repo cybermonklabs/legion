@@ -1,10 +1,12 @@
-// Package pgx stands in for pgx: the not-found error a read answers, a row, rows and a
-// transaction, whose statement methods the census reads at their call sites.
+// Package pgx stands in for pgx: the not-found error a read answers, a row, rows, a connection
+// and a transaction, whose statement methods the census reads at their call sites.
 package pgx
 
 import (
 	"context"
 	"errors"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // ErrNoRows is the error a read answers where it finds no row.
@@ -35,14 +37,20 @@ type TxOptions struct {
 	AccessMode AccessMode
 }
 
-// Tx is a transaction: it has a Commit.
+// Tx is a transaction: it has a Commit, and the connection it runs on.
 type Tx interface {
 	Exec(ctx context.Context, sql string, args ...any) (CommandTag, error)
 	Query(ctx context.Context, sql string, args ...any) (Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) Row
 	Commit(ctx context.Context) error
 	Rollback(ctx context.Context) error
+	Conn() *Conn
 }
+
+// Conn is a connection: its PgConn is the connection beneath it.
+type Conn struct{ pgConn *pgconn.PgConn }
+
+func (c *Conn) PgConn() *pgconn.PgConn { return c.pgConn }
 
 // Batch queues statements that SendBatch sends together.
 type Batch struct{ queued []string }

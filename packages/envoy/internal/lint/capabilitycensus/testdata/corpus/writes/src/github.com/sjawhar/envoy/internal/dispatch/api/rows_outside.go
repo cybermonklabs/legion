@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -121,4 +123,39 @@ func (s *server) publishStepEvent(step ruleStep) error {
 // corpus: writes/files-put
 func (s *server) putStepFile(ctx context.Context, step ruleStep) error {
 	return serverDeps.Files.Put(ctx, step.key, "text/plain", []byte(step.key))
+}
+
+// stepStamp is a step's audit stamp, which json.Marshal encodes through its MarshalJSON.
+type stepStamp struct{ key string }
+
+// A write on the pool in the MarshalJSON of a module type that a judge's json.Marshal runs.
+// corpus: writes/json-marshal-module-writer
+func (stamp stepStamp) MarshalJSON() ([]byte, error) {
+	if _, err := sharedPool.Exec(context.Background(), `insert into step_stamps (key) values ($1)`, stamp.key); err != nil {
+		return nil, err
+	}
+	return json.Marshal(stamp.key)
+}
+
+// encodeStepStamp hands json.Marshal a stepStamp, whose MarshalJSON json runs.
+// corpus+: writes/json-marshal-module-writer
+func (s *server) encodeStepStamp(step ruleStep) error {
+	_, err := json.Marshal(stepStamp{key: step.key})
+	return err
+}
+
+// stepLabel is a step's label, which fmt formats through its String.
+type stepLabel struct{ key string }
+
+// A write on the pool in the String of a module type that a judge's fmt.Sprint runs.
+// corpus: writes/fmt-sprint-module-writer
+func (label stepLabel) String() string {
+	_, _ = sharedPool.Exec(context.Background(), `insert into step_labels (key) values ($1)`, label.key)
+	return label.key
+}
+
+// labelStep hands fmt.Sprint a stepLabel, whose String fmt runs.
+// corpus+: writes/fmt-sprint-module-writer
+func (s *server) labelStep(step ruleStep) string {
+	return fmt.Sprint(stepLabel{key: step.key})
 }

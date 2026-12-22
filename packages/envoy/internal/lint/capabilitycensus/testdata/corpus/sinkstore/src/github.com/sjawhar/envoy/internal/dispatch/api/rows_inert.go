@@ -150,6 +150,16 @@ func (s *server) handleIndexedWrap(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) judgeIndexedWrap(input string) (*ruleAtCall, error) { return nil, nil }
 
+// A bad index prints BADINDEX and takes no argument, so the %w after it wraps the mapped sentinel.
+// corpus: sink/wrap-bad-index-mapped-sentinel
+func (s *server) handleBadIndexWrap(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Key") == "" {
+		s.writeHandlerError(w, r, fmt.Errorf("%[x]v: %w", errMarkGone))
+	}
+}
+
+func (s *server) judgeBadIndexWrap(input string) (*ruleAtCall, error) { return nil, nil }
+
 // staleMark is a module error outside the writer's mapped set whose Is answers true for the mapped
 // sentinel, so errors.Is(err, errMarkGone) matches it.
 type staleMark struct{ mark string }
