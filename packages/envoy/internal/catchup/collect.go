@@ -55,18 +55,25 @@ const CollectionPassesUnfinishedSeries = "envoy_catchup_collection_passes_unfini
 // pass's scan read: a restore came between, and the pass leaves the context to the next pass.
 var errGenerationChanged = errors.New("the bucket's identity differs from the one the pass's scan read")
 
-// collector is one replica's collection, with the ages it judges keys by.
+// collector is one replica's collection, with the ages it judges keys by: refreshAge and deleteAge,
+// every between the starts of two passes, passHour the hour a pass runs within, skipWindow the
+// fallback sync's skip window, to which S is added (fallbackSync), and the markers' Nats-TTL.
 type collector struct {
 	s          *Service
 	refreshAge time.Duration
 	deleteAge  time.Duration
 	every      time.Duration
+	passHour   time.Duration
+	skipWindow time.Duration
 	markerTTL  string
 }
 
 // collector is the replica's collection at the ages of R7, a pass every passEvery.
 func (s *Service) collector() collector {
-	return collector{s: s, refreshAge: collectionRefreshAge, deleteAge: collectionDeleteAge, every: s.passEvery, markerTTL: collectionMarkerTTL}
+	return collector{
+		s: s, refreshAge: collectionRefreshAge, deleteAge: collectionDeleteAge, every: s.passEvery,
+		passHour: collectionEvery, skipWindow: fallbackSkipWindow, markerTTL: collectionMarkerTTL,
+	}
 }
 
 // runCollection runs collection passes until ctx ends, when it returns nil (run). A pass that fails
@@ -108,11 +115,11 @@ func (c collector) run(ctx context.Context) error {
 	}
 }
 
-// markedPass runs one pass with its hour mark, a timer of every, and reports whether the mark fired
-// while the pass still ran: then the pass is counted once in CollectionPassesUnfinishedSeries and
-// goes on to its end. A pass that ends first stops the mark.
+// markedPass runs one pass with its hour mark, a timer of passHour, and reports whether the mark
+// fired while the pass still ran: then the pass is counted once in CollectionPassesUnfinishedSeries
+// and goes on to its end. A pass that ends first stops the mark.
 func (c collector) markedPass(ctx context.Context) (bool, error) {
-	mark, stop := c.s.hooks.timer(ctx, c.every)
+	mark, stop := c.s.hooks.timer(ctx, c.passHour)
 	defer stop()
 	done := make(chan error, 1)
 	go func() { done <- c.pass(ctx) }()
@@ -128,6 +135,8 @@ func (c collector) markedPass(ctx context.Context) (bool, error) {
 // pass runs one collection pass over the whole bucket. Only a failed scan ends it; each context a
 // step leaves is logged, and the next pass meets it again.
 func (c collector) pass(ctx context.Context) error {
+	c.s.hooks.passEnters(ctx)
+	defer c.s.hooks.passExits(ctx)
 	p, err := c.scan(ctx)
 	if err != nil {
 		return err
@@ -562,7 +571,7 @@ func (p *collectionPass) fallback(ctx context.Context) error {
 	if len(joined) == 0 {
 		return nil
 	}
-	landed, err := p.c.s.fallbackSync(ctx, conn)
+	landed, err := p.c.s.fallbackSync(ctx, conn, p.c.skipWindow)
 	if err != nil {
 		return leaveAll(joined, err)
 	}

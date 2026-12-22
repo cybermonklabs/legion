@@ -121,6 +121,11 @@ type hooks struct {
 	// servedTimer makes each timer of the served key's reads while the replica serves
 	// (keepServed), as passTimer makes the collection's, so only the test moves the minute.
 	servedTimer func(ctx context.Context, d time.Duration) <-chan time.Time
+	// passEntered is called on a collection pass's goroutine as the pass starts, before its scan,
+	// and passExited as it ends, so a test sees each pass's start and end apart from its timers and
+	// holds a pass at its start.
+	passEntered func(ctx context.Context)
+	passExited  func(ctx context.Context)
 	// retentionTTL takes the place of a session copy's TTL in the retention rule, so a test
 	// shortens the 72 hours to what the copies it writes carry; zero keeps native.FanoutCopyTTL.
 	retentionTTL time.Duration
@@ -140,6 +145,13 @@ type hooks struct {
 	// fallback sync's skip window, so a test sets the bound its clocks keep, 0 among them; nil keeps
 	// the constant.
 	clockSkew *time.Duration
+	// requestTimeout bounds each request of the replica's connections, a read and a write alike,
+	// beside the bounds the program sets itself (recordAttemptWait, the caller's deadline), and
+	// requestEnded is told of each such request's end (bus.WithRequestTimeout), so a test knows how
+	// long a collection pass takes at its worst and fails on a request that reached the timeout;
+	// zero keeps the program's bounds alone.
+	requestTimeout time.Duration
+	requestEnded   func(ctx context.Context, took time.Duration, timedOut bool)
 	// pinnedRenewBefore takes the place of natscred.ServiceRenewBefore as the lead before its
 	// token's expiry at which the replica ends its pinned connection, so a test with a token of
 	// minutes sees the end; zero keeps ServiceRenewBefore.
@@ -369,4 +381,16 @@ func (c processClock) After(d time.Duration) <-chan struct{} {
 	ch := make(chan struct{})
 	time.AfterFunc(d, func() { close(ch) })
 	return ch
+}
+
+func (h hooks) passEnters(ctx context.Context) {
+	if h.passEntered != nil {
+		h.passEntered(ctx)
+	}
+}
+
+func (h hooks) passExits(ctx context.Context) {
+	if h.passExited != nil {
+		h.passExited(ctx)
+	}
 }

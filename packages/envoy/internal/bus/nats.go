@@ -121,10 +121,13 @@ type connectOpts struct {
 	// parseConnectOptions has run; reconnectWait and requestWait are WithReconnectWait's and
 	// WithRequestWait's waits, zero for the bus's own; and connectedVersion is
 	// withConnectedVersion's read of the server's version, nil for natsversion.ConnectedVersion.
-	clock            clock.Clock
-	dialClock        clock.Clock
-	reconnectWait    time.Duration
-	requestWait      time.Duration
+	clock         clock.Clock
+	dialClock     clock.Clock
+	reconnectWait time.Duration
+	requestWait   time.Duration
+	// requestTimeout and requestEnded are WithRequestTimeout's.
+	requestTimeout   time.Duration
+	requestEnded     func(ctx context.Context, took time.Duration, timedOut bool)
 	connectedVersion func(context.Context, *nats.Conn) (string, error)
 }
 
@@ -656,6 +659,16 @@ func WithRequestWait(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestWait = d })
 }
 
+// WithRequestTimeout bounds each request the client sends through requestBound or request by d,
+// on the wall clock, as well as by its caller's ctx, whatever deadline that ctx names, and tells
+// ended, where it is not nil, of each such request's end with the ctx its caller gave: how long the
+// request took, and whether d ended it, its error then context.DeadlineExceeded. It is for a test
+// that must know how long a run of requests takes at its worst, each request bounded by d, and
+// that fails on a request that reached d. No deployment sets it.
+func WithRequestTimeout(d time.Duration, ended func(ctx context.Context, took time.Duration, timedOut bool)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.requestTimeout, o.requestEnded = d, ended })
+}
+
 // WithStartCheck has the constructor's start in the foreground (Connect's or ConnectOwningStream's)
 // run check on the client each of its tries made, once that client has connected (and an owning
 // client has ensured the stream), before the constructor returns it. An error from check closes the
@@ -1157,6 +1170,11 @@ type Client struct {
 	// connection (watchWithin), zero for the bus's own waits. It is set before the client connects
 	// and never changed.
 	requestWait time.Duration
+	// requestTimeout and requestEnded are WithRequestTimeout's timeout of each request
+	// (requestBound, request) and the function told of each such request's end; zero and nil for
+	// none. They are set before the client connects and never changed.
+	requestTimeout time.Duration
+	requestEnded   func(ctx context.Context, took time.Duration, timedOut bool)
 	// connectedVersion is withConnectedVersion's read of the connected server's version, which the
 	// stream's ensure and the keeper's passes decide by, nil for natsversion.ConnectedVersion
 	// (versionRead). It is set before the client connects and never changed.
@@ -1435,6 +1453,8 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
+		requestTimeout:              opts.requestTimeout,
+		requestEnded:                opts.requestEnded,
 		connectedVersion:            opts.connectedVersion,
 		requestExpiry:               opts.requestExpiry,
 		closedHook:                  opts.closedHook,

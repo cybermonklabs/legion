@@ -88,6 +88,10 @@ type Hooks struct {
 	// ServedTimer makes each timer of the served key's reads while the replica serves: it answers
 	// the channel the timer fires on, and ctx ends once the replica no longer waits for it.
 	ServedTimer func(ctx context.Context, d time.Duration) <-chan time.Time
+	// PassEntered is called on each collection pass's goroutine as the pass starts, before its
+	// scan, and PassExited as it ends.
+	PassEntered func(ctx context.Context)
+	PassExited  func(ctx context.Context)
 	// RetentionTTL is the session copy TTL the retention rule reads, zero for 72 hours.
 	RetentionTTL time.Duration
 	// VisibilityFreshness is how long before the newest message of ENVOY_NOTIFICATIONS a pass
@@ -101,6 +105,11 @@ type Hooks struct {
 	// ClockSkew is S, the bound the retention rule and the fallback sync's skip window take for the
 	// skew between the replica's clock and the servers', nil for contracts.ClockSkewBound.
 	ClockSkew *time.Duration
+	// RequestTimeout bounds each request of the replica's connections, zero for the program's own
+	// bounds, and RequestEnded is told of each such request's end: how long it took and whether
+	// RequestTimeout ended it.
+	RequestTimeout time.Duration
+	RequestEnded   func(ctx context.Context, took time.Duration, timedOut bool)
 	// PinnedRenewBefore is the lead before its token's expiry at which the replica ends its pinned
 	// connection, zero for natscred.ServiceRenewBefore.
 	PinnedRenewBefore time.Duration
@@ -158,9 +167,13 @@ func SetHooks(cfg *Config, h Hooks) {
 		claimReading:        h.ClaimReading,
 		passTimer:           h.PassTimer,
 		servedTimer:         h.ServedTimer,
+		passEntered:         h.PassEntered,
+		passExited:          h.PassExited,
 		retentionTTL:        h.RetentionTTL,
 		visibilityFreshness: h.VisibilityFreshness,
 		clockSkew:           h.ClockSkew,
+		requestTimeout:      h.RequestTimeout,
+		requestEnded:        h.RequestEnded,
 		pinnedRenewBefore:   h.PinnedRenewBefore,
 		sendingLife:         h.SendingLife,
 		confirmMargin:       h.ConfirmMargin,

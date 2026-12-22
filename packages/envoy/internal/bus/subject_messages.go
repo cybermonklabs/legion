@@ -243,12 +243,34 @@ func (c *Client) liveConnection() (*nats.Conn, error) {
 }
 
 // requestBound is ctx, bounded by the client's request wait (jetStreamWait) on its clock
-// (WithClock) where ctx carries no deadline, so a request made under it ends.
+// (WithClock) where ctx carries no deadline, so a request made under it ends; on a client with a
+// request timeout (WithRequestTimeout), ctx bounded by that timeout too (timedRequest).
 func (c *Client) requestBound(ctx context.Context) (context.Context, context.CancelFunc) {
+	if c.requestTimeout > 0 {
+		return c.timedRequest(ctx)
+	}
 	if _, ok := ctx.Deadline(); ok {
 		return ctx, func() {}
 	}
 	return clock.WithShownTimeout(c.ownClock(), ctx, c.jetStreamWait())
+}
+
+// errRequestTimedOut is the cause of a request's end at the client's request timeout.
+var errRequestTimedOut = errors.New("bus: the request reached the client's request timeout")
+
+// timedRequest is ctx bounded by the client's request timeout (WithRequestTimeout) as well, and the
+// function that ends it and tells requestEnded of the request's end: how long it took, and whether
+// the timeout ended it.
+func (c *Client) timedRequest(ctx context.Context) (context.Context, context.CancelFunc) {
+	began := time.Now()
+	timed, cancel := context.WithTimeoutCause(ctx, c.requestTimeout, errRequestTimedOut)
+	return timed, func() {
+		timedOut := errors.Is(context.Cause(timed), errRequestTimedOut)
+		cancel()
+		if c.requestEnded != nil {
+			c.requestEnded(ctx, time.Since(began), timedOut)
+		}
+	}
 }
 
 // PublishIfLastSubjectSequence stores msg in stream only while the last sequence stream holds on

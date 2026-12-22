@@ -341,17 +341,18 @@ func (s *Service) syncLanded(ctx context.Context, conn *bus.Client, epoch headEp
 
 // fallbackSync is a collection pass's one fallback sync, on conn, the pass's attempt for it: at most
 // one sync, two puts and one wait. It reads h.sync at the leader; when the key was stored less than
-// fallbackSkipWindow plus S before the service's clock, it puts nothing and waits for that revision,
-// since that sync proves every head written before it. Otherwise it puts a sync conditional on the
-// revision it read, a settling write, sent once more on the same condition when its answer does
-// not come; a refused put means another sync came first, so it reads h.sync again and waits for
-// that one. The wait is syncLanded's, at most landing_wait, and landed is false once that passed.
-func (s *Service) fallbackSync(ctx context.Context, conn *bus.Client) (landed bool, err error) {
+// window, the collector's skip window (fallbackSkipWindow), plus S before the service's clock, it
+// puts nothing and waits for that revision, since that sync proves every head written before it.
+// Otherwise it puts a sync conditional on the revision it read, a settling write, sent once more on
+// the same condition when its answer does not come; a refused put means another sync came first, so
+// it reads h.sync again and waits for that one. The wait is syncLanded's, at most landing_wait, and
+// landed is false once that passed.
+func (s *Service) fallbackSync(ctx context.Context, conn *bus.Client, window time.Duration) (landed bool, err error) {
 	revision, at, err := s.syncKey(ctx, conn)
 	if err != nil {
 		return false, err
 	}
-	if revision == 0 || s.now().Sub(at) >= fallbackSkipWindow+s.clockSkew {
+	if revision == 0 || s.now().Sub(at) >= window+s.clockSkew {
 		if revision, err = s.putFallbackSync(ctx, conn, revision); err != nil {
 			return false, err
 		}

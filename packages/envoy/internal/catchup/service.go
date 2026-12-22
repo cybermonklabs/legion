@@ -562,10 +562,14 @@ func (s *Service) connectPresenting(urls []string, name string, identity Identit
 	reader := &presentedToken{reader: natscred.ServiceFile(s.settings.NATSTokenFile, NATSTokenFileSetting)}
 	credential, keeper := natscred.ServiceAs(reader, string(identity))
 	noEnvironment := func(string) (string, bool) { return "", false }
-	client, err := bus.Connect(urls, append([]bus.ConnectOption{
+	options = append([]bus.ConnectOption{
 		bus.WithName(name), bus.WithEnvironment(noEnvironment), bus.WithCredential(credential, keeper),
 		bus.WithRemoteNATSAuthorization(true), bus.WithSilentCutDetection(), bus.WithLogger(s.logger),
-	}, options...)...)
+	}, options...)
+	if s.hooks.requestTimeout > 0 {
+		options = append(options, bus.WithRequestTimeout(s.hooks.requestTimeout, s.hooks.requestEnded))
+	}
+	client, err := bus.Connect(urls, options...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s as %s: %w", NATSTokenFileSetting, identity, err)
 	}
