@@ -3137,6 +3137,7 @@ If a deployment has no case that can expose a fault, the gate adds a case to the
 
 An evaluation prints one canonical JSON summary line.
 In Kubernetes, the gate requires `/dev/termination-log` and fails if it cannot write the line there.
+Run the gate in its own pod or Job, not with `kubectl exec` in a serving broker pod, because it writes that container's termination log.
 Local runs can proceed without a writable termination log.
 With `--report`, the gate writes the full report before it prints the summary.
 The report path must not refer to the termination log.
