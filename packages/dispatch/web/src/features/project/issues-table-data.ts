@@ -86,8 +86,8 @@ export interface ListingRead {
   /** The rows read so far, in the order the server answers them, or undefined before the first
    *  answer: the whole read's, else the first page's. */
   readonly data: readonly IssueSummary[] | undefined;
-  /** Whether the whole listing is in: the whole read answered. While a table read in pages
-   *  draws its first page alone, this is false. */
+  /** Whether the whole listing is in: the whole read answered, or the first page holds every
+   *  row. While a table read in pages draws part of its listing, this is false. */
   readonly allIn: boolean;
   /** How many rows the listing holds: the rows of the whole read, else the count the first page
    *  carries. Undefined before the first answer. */
@@ -104,9 +104,9 @@ export interface ListingRead {
  * listing whole (`issueListingQuery`). A listing read in pages (`readsInPages`) also reads its
  * first page (`listingFirstPageQuery`), but only while the whole read has not answered: the table
  * draws the first page as soon as it answers, in the server's order (lifecycle status, then rank),
- * and swaps to the whole list when the whole read answers. Until then `allIn` is false, and what
- * waits for it is `AllInContext`'s rule. Once the whole read holds the listing, nothing reads the
- * first page again: a refresh reads the whole read alone.
+ * and swaps to the whole list when the whole read answers. Until then `allIn` is false, unless the
+ * first page holds every row, and what waits for it is `AllInContext`'s rule. Once the whole read
+ * holds the listing, nothing reads the first page again: a refresh reads the whole read alone.
  *
  * The priority page's table and its links out of the scope both take this read of the work under
  * the priority, so the two share one set of requests. The priorities page's table of the work in
@@ -119,10 +119,14 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
     enabled: enabled && readsInPages(listing) && whole.data === undefined,
   });
   const page = first.data?.pages[0];
+  // A first page that holds every row is the whole listing, in the same order: what waits for
+  // the whole read (`AllInContext`'s rule, a page's links out of the scope) draws with it, so
+  // nothing the whole read would add moves the rows it drew.
+  const complete = page !== undefined && (page.issues ?? []).length >= page.total;
   const rows = whole.data ?? page?.issues ?? undefined;
   return {
     data: rows,
-    allIn: whole.data !== undefined,
+    allIn: whole.data !== undefined || complete,
     total: whole.data?.length ?? page?.total,
     isPending: rows === undefined && !whole.isError,
     isError: whole.isError,

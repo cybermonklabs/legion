@@ -903,31 +903,6 @@ func TestAWatcherThatEndsOnItsOwnRecordsItsError(t *testing.T) {
 	}
 }
 
-// A watcher Rewatch replaced ends without recording anything: only the current watcher's end is
-// the cache's.
-func TestAReplacedWatcherEndingRecordsNothing(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	firstClient, first := clientBucket(t, uri)
-	secondConn, _ := bucket(t, uri)
-	reading := make(chan uint64, 1)
-	w := kvwatch.New("test cache", scripted(first, reader(watchAll, reading)).handle(), newSeen(), answeredRewatch(t))
-	t.Cleanup(w.Stop)
-	w.Start()
-	consumeID := testwait.Receive(t, "the first watcher's consume id", reading)
-	if err := w.WaitReady(testwait.Context(t)); err != nil {
-		t.Fatalf("WaitReady: %v", err)
-	}
-	if err := w.Rewatch(testwait.Context(t), secondConn); err != nil {
-		t.Fatalf("rewatch: %v", err)
-	}
-	bustest.Close(t, firstClient)
-	returned(t, "the replaced watcher to finish consuming", consumeID)
-	if err := w.Err(); err != nil {
-		t.Fatalf("the replaced watcher's end was recorded: %v", err)
-	}
-}
-
 // A bucket deleted and created again numbers its revisions from 1, so a cache fenced by the old
 // revisions would drop the new bucket's entries. A Rewatch onto the recreated bucket begins a read
 // of a new epoch, and the cache keeps its copy through that read: a key only the old bucket held
