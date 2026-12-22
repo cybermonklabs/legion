@@ -22,7 +22,7 @@ section can use the words without stopping to explain them.
   runtime (`worker_backends` in `legion.yaml`); it does the same work through the same `legion`
   tool and keeps its conversation the same way.
 - **[Dispatch](/legion/dispatch/)** is where people and agents meet: the issue, its spec, the
-  questions an agent asks you, the approvals, the messages and the status everyone reads. Legion
+  questions an agent asks you, the approvals, the comments and the status everyone reads. Legion
   never reads or writes a GitHub issue.
 - **GitHub** holds the code: the issue branch `legion/<KEY>`, the branches of its tasks, and its
   pull requests. Each issue targets one repository, the one Dispatch resolves for it (its
@@ -488,7 +488,7 @@ work it out from the order.
 An issue gets the label in one of three ways:
 
 - **A person hands it over**, from the issue header in the Dispatch dashboard.
-- **A person asks the controller to**, in a message, a Slack request, or the answer to one of its
+- **A person asks the controller to**, in a comment, a Slack request, or the answer to one of its
   asks, and the controller sets the label for them.
 - **A Legion agent reports a clear defect**, one whose fix needs no choice of
   yours, and the controller files it with the label.

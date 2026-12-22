@@ -602,13 +602,13 @@ Every Dispatch that carries `b1c42d1d7d` judges the key on its `POST` and `PATCH
 except read-only computations declared `NoRequestKey`, such as delivery rank.
 The command asks nothing before it repeats a keyed call.
 Dispatch makes the write once per key, so the command never makes a write twice.
-A repeat of a comment's or an issue message's create, a broadcast or a
-message to a session is answered with what the write made, read now; a repeat of a comment's edit,
-resolve, reopen, accept, reject or reply, or of an issue message's edit or reply, with that post as
-it stands now.
-Any other repeat gets the first answer, or, where Dispatch gives no copy (a first
-answer over 1 MiB, or a success holding a comment or an issue message deleted before the repeat or
-a document version a delete renamed), the first answer's status and the code `ANSWER_NOT_KEPT`.
+A repeat of a comment's create, a direct post's among them, of an issue message's create, a
+broadcast or a message to a session is answered with what the write made, read now; a repeat of a
+comment's edit, resolve, reopen, accept, reject or reply, or of an issue message's edit or reply,
+with that post as it stands now.
+Any other repeat gets the first answer, or, where Dispatch gives no copy (a first answer over
+1 MiB, or a success holding a post deleted before the repeat or a document version a delete
+renamed), the first answer's status and the code `ANSWER_NOT_KEPT`.
 When the write landed but Dispatch has no answer to give for it (`409 KEY_COMMITTED`, or a replayed
 2xx reading `ANSWER_NOT_KEPT`), the command exits 0 and says it was made: read it back to see it.
 `dispatch issue blocker add` and `dispatch issue blocker remove` instead exit 1 when the write's answer is lost.

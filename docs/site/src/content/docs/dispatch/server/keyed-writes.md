@@ -85,7 +85,7 @@ Each item below names a status and code, then its meaning.
 
 - The first status with `ANSWER_NOT_KEPT`
 
-  A repeat whose first answer Dispatch gives no copy of: one larger than the 1 MiB a key keeps, or one that holds a comment or a message that was deleted or a document version name a delete replaced.
+  A repeat whose first answer Dispatch gives no copy of: one larger than the 1 MiB a key keeps, or one that holds a post that was deleted (a comment, or a message the release before wrote, which is the comment with its id) or a document version name a delete replaced.
   What a caller does with it - what a request that wrote made is read back, and a call that wrote nothing may be sent again under a new key - is `IDEMPOTENCY_ANSWER_NOT_KEPT`'s description in `packages/contracts/src/dispatch-api-constants.ts`.
 
 - `409 KEY_IN_FLIGHT`, `Retry-After: 1`
@@ -132,7 +132,8 @@ A repeat of a write that committed can answer from its recovery point; if the ke
 This build's `test` handoff waits for nothing (the check states settler); the layer keeps the rule for a release whose handoff waits.
 Four kinds of write that deliver to sessions keep their own recovery point beside the key, so a repeat of `POST /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST /api/v1/issues/{key}/messages`, or a comment (`POST /api/v1/issues/{key}/comments`, `POST /api/v1/artifacts/{id}/comments`), and of the same paths under `/api/v2`, answers what it made as it stands now, under the first's `201`, however the first request ended, and puts on its way whatever delivery a dead process left owed;
 a broadcast's repeat answers at once and sends what it owes behind the answer.
-A comment's or an issue message's replay reads every member fresh and keeps from the first answer only its `advice` and `ask_waiting_on`, and only when that answer was a 2xx.
+Every post these routes write is a comment: the recovery point of an agent or an issue message is `{comment_id, delivery, live_view}`, and a point that names the post by `message_id`, which a process of the release before kept, is answered from the comment with that id.
+A comment's replay, an issue message's among them, reads every member fresh and keeps from the first answer only its `advice` and `ask_waiting_on`, and only when that answer was a 2xx.
 Neither send route takes a body `idempotency_key` any more.
 
 The issue, project and agent upload routes (`POST /api/v1/issues/{key}/artifacts`, `/projects/{key}/artifacts` and `/agents/{session_id}/artifacts`, and the same paths under `/api/v2`) keep the artifact id and version number in their recovery point.
@@ -149,13 +150,13 @@ A delivery a dead process left owed is made whether anyone asks again or not.
 Every write that delivers to sessions claims each attempt before its send and settles it after, on a context its client's cancellation does not reach.
 The maintenance loop's pass, once a minute, first settles `failed`, with its receipt, every owed attempt nothing can send:
 a mention attempt whose comment no longer holds the mention (`not sent: the comment no longer mentions this target`) or whose document is no longer a project's (`not sent: the document is gone`), each checked again under its owner's lock so a comment that holds its mention again keeps its attempt owed.
-A closed issue is not one of them: a message and a comment on a closed issue are delivered like any other, so an attempt stranded on an issue that closed under it is sent, not settled.
+A closed issue is not one of them: a post on a closed issue is delivered like any other, so an attempt stranded on an issue that closed under it is sent, not settled.
 A document that is no longer a project's owns no receipt, so that settle fails and each pass logs one `level=ERROR msg="dispatch: settle an owed delivery nothing can send"` per such attempt, which stays pending and out of every send batch until an operator restores its document or deletes its rows.
-It then sends each attempt that is still pending under a claim that has lapsed, is its message's or mention's latest, and was opened over a minute ago and inside the 72-hour duplicate window (`DELIVERY_DUPLICATE_WINDOW_MS`), the exact attempt it found under its own attempt number, so the listener drops a frame that did land;
-and the first attempt of a keyed send whose process died between committing its message and opening that attempt.
+It then sends each attempt that is still pending under a claim that has lapsed, is its mention's latest, and was opened over a minute ago and inside the 72-hour duplicate window (`DELIVERY_DUPLICATE_WINDOW_MS`), the exact attempt it found under its own attempt number, so the listener drops a frame that did land;
+and the first attempt of a keyed send whose process died between committing its post and opening that attempt.
 An attempt that cannot be sent never takes a place in a send batch.
-A session send records a delivery attempt for its stored message; the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) and [`message_delivery.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/message_delivery.go) define when it answers and how delivery continues.
-A broadcast answers once its messages are committed, with its deliveries behind the answer.
+A session send records a delivery attempt on its post, a direct post the session owns; the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) and [`direct_posts.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/direct_posts.go) define when it answers and how delivery continues, and [`direct_post_take.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/direct_post_take.go) how the session takes the post as its user's own turn.
+A broadcast answers once its copies, each a direct post, are committed, with their deliveries behind the answer.
 
 The layer reads a keyed body before its handler runs, spooling at most the route's own limit:
 

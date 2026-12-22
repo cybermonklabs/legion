@@ -118,10 +118,10 @@ A release is three acts, in this order, and the daemon gives it an id (`issue_re
   An Envoy direct message to the session raises the wake, and the listener stores it for the stopped session, which its known-session store holds for 30 days: the answer says `state: stopped`, and the woken session reads the message.
   Until the listener's reaper frees the role claim, 5 to 10 minutes after the release, a message to the role's topic is answered `202`, kept with `kept_reason: holder_lapsed` and `holder_state: gone`; after that, it is answered `202` and kept with `kept_reason: unclaimed`.
   One sent with `keep: false` is not kept: it is answered `404` with `holder_lapsed` while the claim stands, and `404` with `unclaimed` once the reaper has freed it.
-  A person's targeted Dispatch message to the session is recorded `queued`, and its card says so.
+  A person's targeted post to the session, a direct post or a post a message route wrote for it, is recorded `queued`, and its card says so.
   The listener stores it for a session its known-session store holds.
-  For a session that neither the listener's registry nor that store holds, Dispatch publishes the message on the session's agent subject itself.
-  A copy on the session's agent subject (a person's answer, comment or message that a Dispatch claim routes there, or the targeted message Dispatch published there) stays in the stream: the listener finds no record of the session, waits once for its agent wait (`ENVOY_UNPLACEABLE_RETRY_WINDOW`, 60 seconds), and then reports the wake, and the woken session reads the copy;
+  For a session that neither the listener's registry nor that store holds, Dispatch publishes the post on the session's agent subject itself.
+  A copy on the session's agent subject (a person's answer or comment that a Dispatch claim routes there, or the targeted post Dispatch published there) stays in the stream: the listener finds no record of the session, waits once for its agent wait (`ENVOY_UNPLACEABLE_RETRY_WINDOW`, 60 seconds), and then reports the wake, and the woken session reads the copy;
 
 - the issue's Sandbox is set `Suspended`, its pod is waited out, and the Sandbox and the role Secrets it owns are deleted (`ReleaseIssue`, `internal/runtime/sandbox/issue_suspend.go`), as an issue's stop deletes them ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
   A Sandbox that owns a kept volume is the exception: it stays, `Suspended` and with the same uid, and the release deletes the Secrets it owns, the provisioning Secret and the role Secret of each slot of its pod: Legion's six, each role of `roles`, and each other slot the stored template still names, a role the deployment dropped, a plan agent's slot and the launching claim's own slot among them ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
@@ -168,7 +168,7 @@ The wakes are these:
   A message that Envoy kept for the role reaches the woken role, for one hour after Envoy kept it: until the `kept_until` its publish answers with.
   If the role is not back inside that hour, Envoy drops the message, and when the publish named a sender session, Envoy sends that session a message that names it, unless it dropped it more than an hour late.
   A publish through Envoy's API (`POST /v1/messages/publish`) that names no sender session is not kept: Envoy answers it `404`, since nothing could tell its sender if the copy expired, and it still wakes the role.
-  Envoy can also keep a copy without a sender session from a direct role-subject publish, a takeover of unread messages, or a Dispatch message or comment mention sent as the role moves to a new live holder.
+  Envoy can also keep a copy without a sender session from a direct role-subject publish, a takeover of unread messages, or a Dispatch comment's mention of the role, a carried post's attempt among them, sent as the role moves to a new live holder.
   While a kept message has at least 20 minutes of its hour left and no live session holds the role, the listener's sweep reports it again every five minutes.
   A message that Envoy did not keep, such as one sent with `keep: false`, does not reach the woken role, and its sender must send it again.
   The daemon sets `keep: false` on each of its publishes but three, a hook prompt, a phase-ended message and a kept prompt to an agent of a task, which it publishes with `keep: true` and no sender session, so Envoy keeps none of them for a role with no live holder and each one's outbox row keeps it instead.
@@ -181,7 +181,7 @@ The wakes are these:
   - A role-marked send with no sender session can find no live holder and no Legion daemon that takes it.
     Envoy keeps nothing, raises the role's wake, and returns `404 role_not_kept`.
     The corresponding publish refusal does not carry the code.
-    Dispatch retries a refused message or comment mention under its original key within an hour of the attempt's creation.
+    Dispatch retries a refused comment mention, a carried post's attempt among them, under its original key within an hour of the attempt's creation.
     Later events on the kept lane can arrive first, and separate retries can arrive out of order.
     After the hour, a refusal records the listener's reason on the failed attempt.
 
@@ -216,8 +216,8 @@ The wakes are these:
     At its end it finishes with the log line `outbox cap prompt finished undelivered: no live session holds the role` and a reason, and with no message on the issue.
     A listener of an earlier release keeps the prompt on the role's kept lane for the role's next holder, and the row ends there.
 
-- a message sent to the agent subject of a released session: an Envoy direct message, a person's answer, comment or message that a Dispatch claim routes to that session, or a person's targeted message that Dispatch queued on that subject itself because no store of the listener's held the session.
-  A message that Envoy or Dispatch stored reaches the woken session from its own consumer, for 72 hours after it was stored.
+- a message sent to the agent subject of a released session: an Envoy direct message, a person's answer or comment that a Dispatch claim routes to that session, or a person's targeted post that Dispatch queued on that subject itself because no store of the listener's held the session.
+  A copy that Envoy or Dispatch stored, an Envoy message or a Dispatch post, reaches the woken session from its own consumer, for 72 hours after it was stored.
   A message that neither stored, such as a direct send that Envoy refused, does not reach it, and its sender must send it again;
 
 - a message published on a topic a released session follows, where the Envoy listener reports such messages.

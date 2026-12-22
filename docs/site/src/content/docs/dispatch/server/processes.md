@@ -692,6 +692,51 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **SQL.**
   [Expand and then contract across two releases](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md).
 
+- **Posts beside the build before this one.**
+  Every stored message is a comment with the same id, and the mirror keeps a moved post's two sides equal while the build before this one, which still reads and writes messages, serves beside it ([store README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md), "Every stored message is a comment with the same id").
+  Each process of this build registers at admission as one that writes every plain-text post as a comment (`server_process_comment_posts`), so a live process with no such row is one of the earlier build (`processes.EarlierCommentPosts`).
+  Nothing that either build stores is lost, since the comments keep every post.
+  While the two serve, or after a rollback, each sees the other's posts with these costs:
+
+  - A page of the earlier build lists each moved issue post twice, once from its message list and once from its comment list, until it reloads, and its agents' answers view can list a moved post twice while a carried attempt is sent or queued.
+
+  - On a page of the earlier build, Retry on a carried post's comment card answers `404` and writes nothing, since that build finds no `comment.created` event of a carried post (`retryCommentMention`).
+    The Retry on its message card works, and so does a Retry from a page of this build.
+
+  - A message or a broadcast copy that the earlier build writes waits for its delivery while a process of this build holds the relay, as long as a process of the earlier build is live, and for at most 48 hours after its commit (`earlierBuildHold` and `leftToEarlierBuildOf` in `internal/dispatch/outbox/intents.go`); past that, this build sends it itself.
+    A comment mention that the earlier build writes is relayed at once, since its intent is on the comment side.
+
+  - While a process of the earlier build holds the relay, a direct post of this build, and a retry or a new mention that this build writes for a carried post, waits for its delivery until a process of this build holds the relay.
+    So does a mention that an edit on the earlier build adds to a carried issue post (`PATCH /api/v1/comments/{id}`), since the earlier build relays no intent of a carried post.
+    After a rollback each waits until this build serves again, and an intent that no build relays before its bound (`model.IntentBoundSQL`) is recorded `failed`, which its author can retry.
+
+  - The earlier build's message readers, such as its Agents page, do not show a post this build writes new, but an answer to a moved post or a reply in a moved post's thread, which the mirror carries to the message side.
+
+  - Every route of the earlier build that takes a comment id refuses a direct post, moved or new, for every caller with `403 THREAD_FORBIDDEN`, so a read of one that reaches the earlier build fails where the same read on this build succeeds.
+
+  - A write that Postgres aborts on a lock cycle between the two builds over one moved post answers an error and changes nothing, and its writer's retry applies it once.
+
+  - A session's take of a direct post that reaches only processes of the earlier build within the take's minute gets no route, so the session shows the post as a card.
+
+  - An answer to a direct post, a broadcast copy or a side question that reaches only processes of the earlier build through the client's no-route waits (1, 2 and 4 seconds) is not stored, and the plugin's write fails as any write that meets an older build fails.
+    A plugin of the earlier release answers such a post at the comment reply route, which the earlier build refuses, and it keeps the refusal as final.
+
+  - A page of the earlier build shows its update banner, unless the person dismissed it, on each `comment.*` event of a direct post and on each event type this build adds (`comment.accepted`, `comment.withdrawn`), and refetches nothing for a direct post's event, which names no issue, document or project.
+
+  - After a rollback, a role's holder that answers an attempt of a post of this build with several mentions, which the mirror carried to the message side with no target, is refused by the earlier build (`REPLY_FORBIDDEN`).
+
+  - A post that the earlier build writes, and a carried post that no pass has stated yet, resolves on this build by its owner row's read rule alone, with no author, state, project or parties on its node, until the next tick of the graph census's comment pass states its node.
+
+  - A page of this build that reads the agents' threads with no person (`person=none`) from a process of the earlier build gets `400 INVALID_QUERY` and writes nothing; the Agents list shows its failure line, whose Retry, or the next refresh, reads again once a request reaches a process of this build.
+
+  - While a process of the earlier build holds the keyword fill, the fill stops at this build's first direct-post event, which names no project, and writes no keyword version of a later item until a process of this build holds the fill and writes them from that cursor.
+
+  - The earlier build's embedding coverage report counts a parked message-side window row as pending until the comment side's twin of that window has its vector.
+    Each moved post's message-side window vectors keep their copies in `meaning_vectors` under the issue's project until the message windows are dropped, so each project's graph holds them, and its build and warm-up read them.
+
+  - Until the texts arm drains a revision of a moved post that the mirror makes (an edit on the earlier build's message route, or that build's index of the message side changing its blocks), a read pinned at or after that revision and before the post's current revision gives each block whose latest change at or before the pin the arm has not drained yet its latest recorded text before that change.
+    Until the arm records a removal such a revision makes, a read pinned at or after the removing revision and before the current one reports the block removed with its last recorded text and no removing revision (version 0, and no parent version); once the removal is recorded it answers that the revision does not hold the block (`pinnedItemBlockNode` in `internal/dispatch/api/references.go`).
+
 - **The keyword table's narrowed issue versions.**
   Each process registers how it reads the keyword table's issue versions in `server_process_keyword_spec_vectors`, keyed by its instance (migration `20261202072449_search_text_versions_spec`): this build registers 1 (`processes.KeywordSpecVectors`) and reads a version that stores its spec's vector once whole, through `store.TextVersions`.
   A process with no registration row, or a row at 0, counts as an earlier build that reads the stored vector as the version's whole one, which ranks its spec words at 0 and misses its phrases.
