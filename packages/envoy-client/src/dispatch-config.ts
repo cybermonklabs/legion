@@ -1,4 +1,9 @@
-import { BROKER_URL_VAR, IDENTITY_VAR, type ReadTrade } from "@legion/cipher-client/environment";
+import {
+  BROKER_URL_VAR,
+  IDENTITY_VAR,
+  type ReadTrade,
+  usesTokenFile,
+} from "@legion/cipher-client/environment";
 import { isCleanUrl } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { AIRLOCK_RESULTS_VAR, airlockCredential } from "./airlock-credential";
@@ -553,7 +558,7 @@ async function dispatchTarget(
   const read = readTradeSetting(env);
   if (read !== undefined && "enabled" in read) return read;
   // The read settings take the broker route as DISPATCH_TOKEN_BROKER=1 does.
-  const forced = brokerOnly || read !== undefined;
+  const forced = brokerOnly || read !== undefined || usesTokenFile(env);
   const explicitUrl = nonEmpty(env.DISPATCH_URL);
   const checkoutFile = explicitUrl === undefined ? config.checkout : null;
   if (checkoutFile?.kind === "invalid") return offWithError(checkoutFile.error);

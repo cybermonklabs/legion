@@ -746,6 +746,45 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 	}
 }
 
+func TestAMergeStepEndPublishesItsPullRequest(t *testing.T) {
+	t.Parallel()
+	start := record.StepRecord{ID: stepRecordID, Task: "default", Kind: record.PlaceMerge, Role: "merger",
+		Agent: "legion-legion-legion-1-merger", Generation: 1, StartedAt: new(time.Now().UTC())}
+	rig := newStepRecordRigOf(t, start, nil)
+	var puts []map[string]json.RawMessage
+	path := "/api/v1/issues/" + stepIssue + "/steps/" + start.ID
+	rig.runner.dispatch = dispatch.New("https://dispatch.example", api.DaemonAPIVersion(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		if req.Method != http.MethodPut || req.URL.Path != path {
+			t.Errorf("got %s %s, want PUT %s", req.Method, req.URL.Path, path)
+		}
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			return nil, err
+		}
+		puts = append(puts, body)
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	}))
+	publish := func(repo, number string) {
+		t.Helper()
+		rig.run()
+		if len(puts) != 1 || rig.left() != 0 {
+			t.Fatalf("got %d PUTs and %d rows left, want one PUT and no rows left: %s", len(puts), rig.left(), rig.logs)
+		}
+		if gotRepo, gotNumber := string(puts[0]["repo"]), string(puts[0]["pull_request"]); gotRepo != repo || gotNumber != number {
+			t.Fatalf("PUT has repo %q and pull_request %q, want %q and %q (empty means omitted)", gotRepo, gotNumber, repo, number)
+		}
+		puts = nil
+	}
+	publish("", "")
+
+	end := start
+	end.EndedAt, end.Result = new(start.StartedAt.Add(time.Minute)), new("passed")
+	end.StepPullRequest = &record.StepPullRequest{Repo: "acme/widgets", Number: 12}
+	enqueueOutbox(t, rig.pool, record.NewStore(), mustOutboxRow(t, stepIssue, end, rig.clock.Now()))
+	publish(`"acme/widgets"`, "12")
+}
+
 // dispatchAnswersOf is answers as dispatch's mirror of them, entry by entry: nil for nil, and an
 // empty list for an empty list.
 func dispatchAnswersOf(answers *[]record.ModelCalls) *[]dispatch.ModelCalls {

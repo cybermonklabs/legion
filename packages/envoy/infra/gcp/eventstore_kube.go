@@ -10,6 +10,7 @@ import (
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	metav1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/meta/v1"
 	networkingv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/networking/v1"
+	policyv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/policy/v1"
 	storagev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/storage/v1"
 	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -81,11 +82,12 @@ func sha256Hex(text string) string {
 // eventStorePasswords are the four logins' generated passwords.
 type eventStorePasswords struct {
 	schema, busWriter, reader, dispatchReader pulumi.StringOutput
+	backup                                    pulumi.StringOutput // with backup alone
 }
 
 // newEventStorePasswords registers the logins' passwords, 32 letters and digits each, the
 // component's children on the consumer's random provider: letters and digits alone, since
-// legion_connect's goes into the reader's DSN as it is.
+// legion_connect's goes into the reader's DSN as it is. With backup it registers legion_backup's.
 func newEventStorePasswords(ctx *pulumi.Context, comp *EventStore, s eventStoreSettings) (eventStorePasswords, error) {
 	login := func(name string) (pulumi.StringOutput, error) {
 		password, err := random.NewRandomPassword(ctx, s.name+"-"+name+"-password", &random.RandomPasswordArgs{
@@ -107,14 +109,20 @@ func newEventStorePasswords(ctx *pulumi.Context, comp *EventStore, s eventStoreS
 	if p.reader, err = login("read"); err != nil {
 		return p, err
 	}
-	p.dispatchReader, err = login("dispatch")
+	if p.dispatchReader, err = login("dispatch"); err != nil {
+		return p, err
+	}
+	if s.backup != nil {
+		p.backup, err = login("backup")
+	}
 	return p, err
 }
 
 // newEventStoreKubernetes registers the store's Kubernetes children, each the component's child
-// on the Kubernetes provider it builds from kubeconfig: the server (newEventStoreServer) and the
-// reader (newEventStoreReader).
-func newEventStoreKubernetes(ctx *pulumi.Context, comp *EventStore, name string, args *EventStoreArgs, s eventStoreSettings, passwords eventStorePasswords) error {
+// on the Kubernetes provider it builds from kubeconfig: the server (newEventStoreServer), with it
+// above one replica the Keeper ensemble, the reader (newEventStoreReader), and with backup the
+// backup job (newEventStoreBackupJob).
+func newEventStoreKubernetes(ctx *pulumi.Context, comp *EventStore, name string, args *EventStoreArgs, s eventStoreSettings, passwords eventStorePasswords, cloud *eventStoreBackupCloud) error {
 	// The provider is the component's own, so it can promise mutable ConfigMaps and Secrets:
 	// pulumi-kubernetes replaces a ConfigMap or Secret whose data changes otherwise, deleting it
 	// first under its fixed name, and a pod scheduled in that window fails to mount it. In place,
@@ -130,18 +138,28 @@ func newEventStoreKubernetes(ctx *pulumi.Context, comp *EventStore, name string,
 		return err
 	}
 	child := []pulumi.ResourceOption{pulumi.Parent(comp), pulumi.Provider(provider)}
-	if err := newEventStoreServer(ctx, s, passwords, child...); err != nil {
+	if err := newEventStoreServer(ctx, s, passwords, cloud, child...); err != nil {
 		return err
 	}
-	return newEventStoreReader(ctx, name, args.NatsUrls, s, passwords.busWriter, child...)
+	if err := newEventStoreReader(ctx, name, args.NatsUrls, s, passwords.busWriter, child...); err != nil {
+		return err
+	}
+	if cloud == nil {
+		return nil
+	}
+	return newEventStoreBackupJob(ctx, s, cloud, passwords.backup, child...)
 }
 
 // newEventStoreServer registers the server, each object in the store's namespace: without
-// storageClassName its StorageClass; the config.d and scripts ConfigMaps and the users.d Secret;
-// the headless Service <name>; the server's NetworkPolicy; and the protected StatefulSet <name>,
-// which waits on all of them.
-func newEventStoreServer(ctx *pulumi.Context, s eventStoreSettings, passwords eventStorePasswords, opts ...pulumi.ResourceOption) error {
-	var waits []pulumi.Resource
+// storageClassName its StorageClass; the config.d and scripts ConfigMaps and the users.d Secret,
+// with backup holding its files too; with backup, the servers' ServiceAccount <name>, acting as the
+// backups' Google account; above one replica the Keeper ensemble (newEventStoreKeeper); the
+// headless Service <name>; the server's NetworkPolicy; the protected StatefulSet <name>, which waits
+// on all of them and on the backups' Google grants; and above one replica its PodDisruptionBudget.
+func newEventStoreServer(ctx *pulumi.Context, s eventStoreSettings, passwords eventStorePasswords, cloud *eventStoreBackupCloud, opts ...pulumi.ResourceOption) error {
+	// waits are what the StatefulSet waits on, and classWaits the StorageClass alone, which the
+	// Keeper ensemble's claims are cut from too.
+	var waits, classWaits []pulumi.Resource
 	class := s.storageClassName
 	if class == "" {
 		class = eventStoreStorageClassName(s)
@@ -158,11 +176,37 @@ func newEventStoreServer(ctx *pulumi.Context, s eventStoreSettings, passwords ev
 		if err != nil {
 			return err
 		}
-		waits = append(waits, storageClass)
+		waits, classWaits = append(waits, storageClass), []pulumi.Resource{storageClass}
+	}
+	configFiles := pulumi.StringMap{eventstore.ConfigFile: pulumi.String(s.configXML)}
+	usersXML := pulumi.All(passwords.schema, passwords.busWriter, passwords.reader, passwords.dispatchReader).ApplyT(func(p []any) string {
+		return eventstore.UsersXML(eventstore.Passwords{
+			Schema: p[0].(string), BusWriter: p[1].(string), Reader: p[2].(string), DispatchReader: p[3].(string),
+		})
+	}).(pulumi.StringOutput)
+	usersFiles := pulumi.StringMap{eventstore.UsersFile: pulumi.ToSecret(usersXML).(pulumi.StringOutput)}
+	annotations := pulumi.StringMap{
+		eventStoreConfigAnnotation:  pulumi.String(sha256Hex(s.configXML)),
+		eventStoreScriptsAnnotation: pulumi.String(sha256Hex(s.accessSync)),
+	}
+	if cloud != nil {
+		endpoint, backupUsers := eventStoreBackupFiles(s, cloud, passwords.backup)
+		configFiles[eventstore.BackupFile] = endpoint
+		usersFiles[eventstore.BackupFile] = pulumi.ToSecret(backupUsers).(pulumi.StringOutput)
+		annotations[eventStoreBackupConfigAnnotation] = endpoint.ApplyT(sha256Hex).(pulumi.StringOutput)
+		account, err := corev1.NewServiceAccount(ctx, s.name, &corev1.ServiceAccountArgs{
+			Metadata:                     googleAccountMetaOutput(objectMeta(s.name, s.namespace), cloud.account.Email),
+			AutomountServiceAccountToken: pulumi.Bool(false),
+		}, opts...)
+		if err != nil {
+			return err
+		}
+		waits = append(waits, account)
+		waits = append(waits, cloud.grants...)
 	}
 	config, err := corev1.NewConfigMap(ctx, eventStoreConfigMap(s.name), &corev1.ConfigMapArgs{
 		Metadata: objectMeta(eventStoreConfigMap(s.name), s.namespace),
-		Data:     pulumi.StringMap{eventstore.ConfigFile: pulumi.String(s.configXML)},
+		Data:     configFiles,
 	}, opts...)
 	if err != nil {
 		return err
@@ -174,19 +218,21 @@ func newEventStoreServer(ctx *pulumi.Context, s eventStoreSettings, passwords ev
 	if err != nil {
 		return err
 	}
-	usersXML := pulumi.All(passwords.schema, passwords.busWriter, passwords.reader, passwords.dispatchReader).ApplyT(func(p []any) string {
-		return eventstore.UsersXML(eventstore.Passwords{
-			Schema: p[0].(string), BusWriter: p[1].(string), Reader: p[2].(string), DispatchReader: p[3].(string),
-		})
-	}).(pulumi.StringOutput)
 	users, err := corev1.NewSecret(ctx, eventStoreUsersSecret(s.name), &corev1.SecretArgs{
 		Metadata:   objectMeta(eventStoreUsersSecret(s.name), s.namespace),
-		StringData: pulumi.StringMap{eventstore.UsersFile: pulumi.ToSecret(usersXML).(pulumi.StringOutput)},
+		StringData: usersFiles,
 	}, opts...)
 	if err != nil {
 		return err
 	}
 	waits = append(waits, config, scripts, users)
+	if s.replicas > 1 {
+		keeper, err := newEventStoreKeeper(ctx, s, class, classWaits, opts...)
+		if err != nil {
+			return err
+		}
+		waits = append(waits, keeper...)
+	}
 
 	pods := eventStoreServerSelector(s.name)
 	if _, err := corev1.NewService(ctx, s.name, &corev1.ServiceArgs{
@@ -203,37 +249,43 @@ func newEventStoreServer(ctx *pulumi.Context, s eventStoreSettings, passwords ev
 		return err
 	}
 	// The HTTP and native ports from every pod of each client namespace, and the native port from
-	// the reader; every other port of the pod, Keeper's and the interserver port among them, is
+	// the reader and, with backup, the backup job; above one replica, the interserver port, at
+	// which a replica fetches parts, from the other replicas; every other port of the pod is
 	// admitted to nobody.
-	if _, err := networkPolicy(ctx, s.name, s.namespace, pods, networkingv1.NetworkPolicyIngressRuleArray{
+	ingress := networkingv1.NetworkPolicyIngressRuleArray{
 		ingressFrom(eventstore.HTTPPort, namespacePeers(s.clientNamespaces)),
 		ingressFrom(eventstore.NativePort, namespacePeers(s.clientNamespaces)),
 		ingressFrom(eventstore.NativePort, networkingv1.NetworkPolicyPeerArray{labelPeer(eventStoreReaderSelector(s.name))}),
-	}, opts...); err != nil {
+	}
+	if cloud != nil {
+		ingress = append(ingress, ingressFrom(eventstore.NativePort, networkingv1.NetworkPolicyPeerArray{labelPeer(eventStoreBackupSelector(s.name))}))
+	}
+	if s.replicas > 1 {
+		ingress = append(ingress, ingressFrom(eventstore.InterserverHTTPPort, networkingv1.NetworkPolicyPeerArray{labelPeer(pods)}))
+	}
+	if _, err := networkPolicy(ctx, s.name, s.namespace, pods, ingress, opts...); err != nil {
 		return err
 	}
 	// A change to the claim template, the selector or the service name replaces a StatefulSet,
 	// stopping the server; protected, such a change fails the preview instead. The claim is
 	// retained when the StatefulSet is deleted or scaled down, and the disk, by a class of the
 	// component's own, when the claim is deleted.
-	_, err = appsv1.NewStatefulSet(ctx, s.name, &appsv1.StatefulSetArgs{
+	claim := "data"
+	if s.replicas > 1 {
+		claim = eventStoreReplicaClaim
+	}
+	set, err := appsv1.NewStatefulSet(ctx, s.name, &appsv1.StatefulSetArgs{
 		Metadata: objectMeta(s.name, s.namespace),
 		Spec: appsv1.StatefulSetSpecArgs{
-			Replicas:    pulumi.Int(1),
+			Replicas:    pulumi.Int(s.replicas),
 			ServiceName: pulumi.String(s.name),
 			Selector:    &metav1.LabelSelectorArgs{MatchLabels: pulumi.ToStringMap(pods)},
 			Template: corev1.PodTemplateSpecArgs{
-				Metadata: &metav1.ObjectMetaArgs{
-					Labels: pulumi.ToStringMap(pods),
-					Annotations: pulumi.StringMap{
-						eventStoreConfigAnnotation:  pulumi.String(sha256Hex(s.configXML)),
-						eventStoreScriptsAnnotation: pulumi.String(sha256Hex(s.accessSync)),
-					},
-				},
-				Spec: eventStoreServerPod(s),
+				Metadata: &metav1.ObjectMetaArgs{Labels: pulumi.ToStringMap(pods), Annotations: annotations},
+				Spec:     eventStoreServerPod(s, claim),
 			},
 			VolumeClaimTemplates: corev1.PersistentVolumeClaimTypeArray{corev1.PersistentVolumeClaimTypeArgs{
-				Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String("data")},
+				Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String(claim)},
 				Spec: &corev1.PersistentVolumeClaimSpecArgs{
 					AccessModes:      pulumi.StringArray{pulumi.String("ReadWriteOnce")},
 					StorageClassName: pulumi.String(class),
@@ -246,6 +298,17 @@ func newEventStoreServer(ctx *pulumi.Context, s eventStoreSettings, passwords ev
 			},
 		},
 	}, append(opts, pulumi.Protect(true), pulumi.DependsOn(waits))...)
+	if err != nil || s.replicas == 1 {
+		return err
+	}
+	// One server away at a time, so a drain or an upgrade leaves the others serving.
+	_, err = policyv1.NewPodDisruptionBudget(ctx, s.name, &policyv1.PodDisruptionBudgetArgs{
+		Metadata: objectMeta(s.name, s.namespace),
+		Spec: &policyv1.PodDisruptionBudgetSpecArgs{
+			MaxUnavailable: pulumi.Int(1),
+			Selector:       &metav1.LabelSelectorArgs{MatchLabels: pulumi.ToStringMap(pods)},
+		},
+	}, append(opts, pulumi.DependsOn([]pulumi.Resource{set}))...)
 	return err
 }
 
@@ -260,33 +323,45 @@ func eventStorePing(port, periodSeconds, failureThreshold int) *corev1.ProbeArgs
 }
 
 // eventStoreServerPod is the server's pod: the server, on the image's own entrypoint, with its
-// data on the claim and its config.d and users.d mounted read-only, each a directory whole, so
-// the server reads none of the image's own files there and the kubelet updates users.d in place;
-// and the access-sync sidecar (eventstore.AccessSync) in the same image. Both run as the image's
-// clickhouse user, whose group the pod's fsGroup gives the claim and the users.d files; the claim
-// is regrouped only when its root is not that group already, since a walk of every file of a
+// data on the claim claim and its config.d and users.d mounted read-only, each a directory whole,
+// so the server reads none of the image's own files there and the kubelet updates users.d in
+// place; and the access-sync sidecar (eventstore.AccessSync) in the same image. Both run as the
+// image's clickhouse user, whose group the pod's fsGroup gives the claim and the users.d files; the
+// claim is regrouped only when its root is not that group already, since a walk of every file of a
 // large store would hold each start. The startup probe gives the server ten minutes to load its
-// tables before liveness counts.
-func eventStoreServerPod(s eventStoreSettings) corev1.PodSpecArgs {
+// tables before liveness counts. With backup the pod runs as the ServiceAccount <name>, whose
+// Google token signs the server's writes to the backups' bucket. Above one replica the server
+// names itself to the others by its pod's stable name, waits for the Keeper ensemble's quorum
+// before it starts (eventstore.KeeperWaitCommand), and the replicas spread over the zones.
+func eventStoreServerPod(s eventStoreSettings, claim string) corev1.PodSpecArgs {
 	readOnly := func(volume, path string) corev1.VolumeMountArgs {
 		return corev1.VolumeMountArgs{Name: pulumi.String(volume), MountPath: pulumi.String(path), ReadOnly: pulumi.Bool(true)}
 	}
+	env := corev1.EnvVarArray{
+		corev1.EnvVarArgs{Name: pulumi.String(eventstore.ReplicaEnv), ValueFrom: &corev1.EnvVarSourceArgs{
+			FieldRef: &corev1.ObjectFieldSelectorArgs{FieldPath: pulumi.String("metadata.name")},
+		}},
+		valueEnv(eventstore.SkipUserSetupEnv, "1"),
+	}
+	if s.replicas > 1 {
+		// The pod's name under the headless Service, from the variable above it.
+		env = append(env, valueEnv(eventstore.InterserverHostEnv, "$("+eventstore.ReplicaEnv+")."+s.address()))
+	}
+	ports := corev1.ContainerPortArray{
+		corev1.ContainerPortArgs{Name: pulumi.String("http"), ContainerPort: pulumi.Int(eventstore.HTTPPort)},
+		corev1.ContainerPortArgs{Name: pulumi.String("native"), ContainerPort: pulumi.Int(eventstore.NativePort)},
+	}
+	if s.replicas > 1 {
+		ports = append(ports, corev1.ContainerPortArgs{Name: pulumi.String("interserver"), ContainerPort: pulumi.Int(eventstore.InterserverHTTPPort)})
+	}
 	server := corev1.ContainerArgs{
-		Name:  pulumi.String("clickhouse"),
-		Image: pulumi.String(s.image),
-		Env: corev1.EnvVarArray{
-			corev1.EnvVarArgs{Name: pulumi.String(eventstore.ReplicaEnv), ValueFrom: &corev1.EnvVarSourceArgs{
-				FieldRef: &corev1.ObjectFieldSelectorArgs{FieldPath: pulumi.String("metadata.name")},
-			}},
-			valueEnv(eventstore.SkipUserSetupEnv, "1"),
-		},
-		Ports: corev1.ContainerPortArray{
-			corev1.ContainerPortArgs{Name: pulumi.String("http"), ContainerPort: pulumi.Int(eventstore.HTTPPort)},
-			corev1.ContainerPortArgs{Name: pulumi.String("native"), ContainerPort: pulumi.Int(eventstore.NativePort)},
-		},
+		Name:      pulumi.String("clickhouse"),
+		Image:     pulumi.String(s.image),
+		Env:       env,
+		Ports:     ports,
 		Resources: resources(s.cpu, s.memory),
 		VolumeMounts: corev1.VolumeMountArray{
-			corev1.VolumeMountArgs{Name: pulumi.String("data"), MountPath: pulumi.String(eventstore.DataDir)},
+			corev1.VolumeMountArgs{Name: pulumi.String(claim), MountPath: pulumi.String(eventstore.DataDir)},
 			readOnly("config", eventstore.ConfigDir),
 			readOnly("users", eventstore.UsersDir),
 		},
@@ -306,7 +381,7 @@ func eventStoreServerPod(s eventStoreSettings) corev1.PodSpecArgs {
 	security := restrictedPodSecurity(eventstore.ServerUID)
 	security.FsGroup = pulumi.Int(eventstore.ServerUID)
 	security.FsGroupChangePolicy = pulumi.String("OnRootMismatch")
-	return corev1.PodSpecArgs{
+	pod := corev1.PodSpecArgs{
 		AutomountServiceAccountToken: pulumi.Bool(false),
 		EnableServiceLinks:           pulumi.Bool(false),
 		SecurityContext:              security,
@@ -320,6 +395,21 @@ func eventStoreServerPod(s eventStoreSettings) corev1.PodSpecArgs {
 			corev1.VolumeArgs{Name: pulumi.String("scripts"), ConfigMap: &corev1.ConfigMapVolumeSourceArgs{Name: pulumi.String(eventStoreScriptsConfigMap(s.name))}},
 		},
 	}
+	if s.backup != nil {
+		pod.ServiceAccountName = pulumi.String(s.name)
+	}
+	if s.replicas > 1 {
+		wait := eventstore.KeeperWaitCommand(s.keeperHosts)
+		pod.InitContainers = corev1.ContainerArray{corev1.ContainerArgs{
+			Name:            pulumi.String("keeper-wait"),
+			Image:           pulumi.String(s.image),
+			Command:         pulumi.ToStringArray(wait),
+			Resources:       resources(eventStoreAccessSyncCPU, eventStoreAccessSyncMemory),
+			SecurityContext: restrictedContainerSecurity(),
+		}}
+		pod.TopologySpreadConstraints = eventStoreSpread(eventStoreServerSelector(s.name), s.replicas)
+	}
+	return pod
 }
 
 // newEventStoreReader registers the reader, each object in the store's namespace under

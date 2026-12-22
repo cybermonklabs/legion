@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { setImmediate } from "node:timers/promises";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { DEFAULT_STALL_LIMITS, defaultCallBoundMs } from "@legion/pi-shared/stall-limits";
 import {
@@ -33,7 +34,7 @@ function hostContext(abort?: (this: SessionContext) => void | Promise<void>): Se
   }) as SessionContext;
 }
 
-test("the turn is ended with the host's own abort(), called on the context it came from", async () => {
+test("waits for the host to finish aborting the current turn", async () => {
   let abortedOn: unknown;
   // The host's `abort()` returns a Promise (measured), so the step is over only when that
   // Promise is: this one is held open until the case lets it settle.
@@ -47,23 +48,27 @@ test("the turn is ended with the host's own abort(), called on the context it ca
   expect(Object.keys(context)).not.toContain("abort");
 
   const aborter = createStallAborter({ context: () => context, sendMessage: () => {} });
-  // `abortTurn` may answer either way, and the detector awaits whatever it answers.
-  const aborting = Promise.resolve(aborter.abortTurn());
-  expect(abortedOn).toBe(context);
-  expect(await Promise.race([aborting.then(() => "ended"), Promise.resolve("still ending")])).toBe(
-    "still ending"
-  );
-
-  host.resolve();
-  await aborting;
+  let finished = false;
+  const aborting = Promise.resolve(aborter.abortTurn()).then(() => {
+    finished = true;
+  });
+  try {
+    expect(abortedOn).toBe(context);
+    await setImmediate();
+    expect(finished).toBe(false);
+  } finally {
+    host.resolve();
+    await aborting;
+  }
+  expect(finished).toBe(true);
 });
 
-test("a host with no abort(), and a session with no context, throw so the ladder goes on", async () => {
-  const hostless = createStallAborter({ context: () => hostContext(), sendMessage: () => {} });
-  await expect(hostless.abortTurn()).rejects.toThrow("this host has no ctx.abort()");
-
-  const contextless = createStallAborter({ context: () => undefined, sendMessage: () => {} });
-  await expect(contextless.abortTurn()).rejects.toThrow("this session has no handler context");
+test.each([
+  ["no abort method", hostContext(), "abort"],
+  ["no session context", undefined, "handler context"],
+] as const)("refuses to abort a host with %s", async (_, context, reason) => {
+  const aborter = createStallAborter({ context: () => context, sendMessage: () => {} });
+  await expect(aborter.abortTurn()).rejects.toThrow(reason);
 });
 
 test("the message the worker sends itself is steered, starts a turn and is no user message", async () => {

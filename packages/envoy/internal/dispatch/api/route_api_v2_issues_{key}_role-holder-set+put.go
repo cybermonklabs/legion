@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: fmt.Sprintf("Publish the session that holds each role of this issue, a "+
 			"bearer naming its session in actor: role one of architect, planner, "+
 			"implementer, tester, reviewer and merger, a role the deployment defines or a role the issue's plan defines "+
@@ -40,7 +41,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"false), with the whole stored by-session set it replaces, not the one-per-role set it answers, and "+
 			"the stored fold with the fold of that set; so a body equal to GET /api/v2/issues/{key}/role-holder-set "+
 			"writes when the set by session holds a claim, works_step true, a session the fold hides, or a fold "+
-			"that drifted during a mixed roll. It writes nothing only when that whole set and its fold match. "+
+			"that drifted during a mixed roll. It writes nothing only when the whole set, its fold and the "+
+			"publisher proof match. A proved publication of the same set records the daemon's proof. "+
 			"A body without holders, a "+
 			"session that "+
 			"is not a session id or is over %d bytes, a role or a session named twice and an empty session are each "+

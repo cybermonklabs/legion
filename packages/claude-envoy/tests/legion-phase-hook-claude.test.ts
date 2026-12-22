@@ -244,6 +244,35 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
 })
 
+function backgroundCommand() {
+  const finished = Promise.withResolvers<void>()
+  const server = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    async fetch(request, server) {
+      server.timeout(request, 0)
+      await finished.promise
+      return new Response("background-done")
+    },
+  })
+  cleanup.push(async () => {
+    finished.resolve()
+    await server.stop(true)
+  })
+  const script = `console.log(await (await fetch(${JSON.stringify(server.url.href)})).text())`
+  return {
+    tool: {
+      type: "tool_use",
+      name: "Bash",
+      input: {
+        command: `${shellQuote(process.execPath)} -e ${shellQuote(script)}`,
+        run_in_background: true,
+      },
+    } satisfies Block,
+    finish: finished.resolve,
+  }
+}
+
 /**
  * Claude Code's whole `--debug` log of one run, read from every log file of `configDir`'s `debug`
  * directory in the order they were written. The binary logs to a file named for a session id of
@@ -371,6 +400,8 @@ async function runWorker(options: {
    * session — asks for more, so stdin stays open until that run has ended too.
    */
   readonly runs?: number
+  /** Called after Claude reports that a run (including its Stop hooks) has ended. */
+  readonly onResult?: (ended: number) => void
   /** The role whose generated plugins the worker loads; the claim stays the implementer's. */
   readonly role?: Role
   /** Run in the worker's empty workspace before Claude Code starts in it. */
@@ -383,6 +414,7 @@ async function runWorker(options: {
   readonly holdReply?: {
     readonly reply: number
     readonly until: (events: readonly Record<string, unknown>[]) => boolean
+    readonly onHold?: () => void
   }
   /** The one reply every request of a subagent gets: a request whose first user message holds
    * `marker`. A subagent's requests take no scripted reply of the worker's own. */
@@ -436,6 +468,7 @@ async function runWorker(options: {
       }
       const hold = options.holdReply
       if (hold !== undefined && hold.reply === index) {
+        hold.onHold?.()
         // Each stream event Claude Code writes wakes the held reply to check again.
         while (!hold.until(events)) {
           const next = Promise.withResolvers<void>()
@@ -603,6 +636,7 @@ async function runWorker(options: {
       // the next prompt is sent, and stdin closes once every run the case expects has ended.
       if (event["type"] !== "result") continue
       ended += 1
+      options.onResult?.(ended)
       const next = options.prompts[sent]
       sent += 1
       if (next === undefined) {
@@ -817,21 +851,19 @@ test.skipIf(skipped)(
   "a turn that ends with a background task running earns no reminder, and the task's result starts the next turn, which is reminded",
   async () => {
     if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
+    const background = backgroundCommand()
     const run = await runWorker({
       binary: claude,
       prompts: ["Seed the session.", `Implement ${ISSUE}.`],
       // The seed's run, the assignment's run, and the run the finished task wakes: stdin stays
       // open until that third one has ended.
       runs: 3,
+      onResult: (ended) => {
+        if (ended === 2) background.finish()
+      },
       replies: [
         [{ type: "text", text: "Seeded." }],
-        [
-          {
-            type: "tool_use",
-            name: "Bash",
-            input: { command: "sleep 5; echo background-done", run_in_background: true },
-          },
-        ],
+        [background.tool],
         [{ type: "text", text: "I started the build; I will be woken when it is done." }],
         [{ type: "text", text: "The build is done." }],
         // The continuation the woken turn's reminder bought, inside the same run.
@@ -875,7 +907,17 @@ test.skipIf(skipped)(
     // carrying the task's own output, after a `system` `init` of its own; the fifth carries the
     // reminder.
     expect(run.turns).toHaveLength(5)
-    expect(userText(run.turns[3] as Request)).toContain("background-done")
+    const notification = run.events.find(
+      (event) => event["type"] === "system" && event["subtype"] === "task_notification",
+    )
+    const taskId = notification?.["task_id"]
+    const output = notification?.["output_file"]
+    if (typeof taskId !== "string" || typeof output !== "string") {
+      throw new Error("the background completion did not name its task and output file")
+    }
+    expect(notification?.["status"]).toBe("completed")
+    expect(userText(run.turns[3] as Request)).toContain(`<task-id>${taskId}</task-id>`)
+    expect((await readFile(output, "utf8")).split("\n")[0]).toBe("background-done")
     expect(userText(run.turns[4] as Request)).toContain(REMINDER)
     expect(run.events.filter((event) => event["subtype"] === "init")).toHaveLength(3)
     // 5. The rhythm is active again, with the one reminder counted: the next comes from the
@@ -907,32 +949,12 @@ test.skipIf(skipped)(
 const resultQueued = (events: readonly Record<string, unknown>[]): boolean =>
   events.some((event) => event["type"] === "system" && event["subtype"] === "task_notification")
 
-for (const [kind, launch] of [
-  [
-    "a background subagent",
-    {
-      type: "tool_use",
-      name: "Agent",
-      input: {
-        subagent_type: "general-purpose",
-        description: "Scratch check",
-        prompt: "SUBAGENT-SCRATCH: run the scratch check.",
-      },
-    },
-  ],
-  [
-    "a backgrounded command",
-    {
-      type: "tool_use",
-      name: "Bash",
-      input: { command: "sleep 1; echo background-done", run_in_background: true },
-    },
-  ],
-] as const) {
+for (const kind of ["a background subagent", "a backgrounded command"]) {
   test.skipIf(skipped)(
     `${kind} that finished inside its turn is reported as background work until its result starts the next turn`,
     async () => {
       if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
+      const background = kind === "a backgrounded command" ? backgroundCommand() : undefined
       const run = await runWorker({
         binary: claude,
         prompts: ["Seed the session.", `Implement ${ISSUE}.`],
@@ -941,13 +963,27 @@ for (const [kind, launch] of [
         runs: 3,
         replies: [
           [{ type: "text", text: "Seeded." }],
-          [launch],
+          [
+            background?.tool ?? {
+              type: "tool_use",
+              name: "Agent",
+              input: {
+                subagent_type: "general-purpose",
+                description: "Scratch check",
+                prompt: "SUBAGENT-SCRATCH: run the scratch check.",
+              },
+            },
+          ],
           [{ type: "text", text: "I will be woken when the task is done." }],
           [{ type: "text", text: "The task is done." }],
           // The continuation the woken turn's reminder bought, inside the same run.
           [{ type: "text", text: "I will complete the step." }],
         ],
-        holdReply: { reply: 2, until: resultQueued },
+        holdReply: {
+          reply: 2,
+          until: resultQueued,
+          ...(background === undefined ? {} : { onHold: background.finish }),
+        },
         subagent: {
           marker: "SUBAGENT-SCRATCH",
           blocks: [{ type: "text", text: "The scratch check printed nothing." }],

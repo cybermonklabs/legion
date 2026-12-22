@@ -51,7 +51,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		t.Cleanup(st.Close)
 		tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
 		w, err := openWorkflow(ctx, cfg, st, stateTestRun, project, transport, nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
-			appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, coredaemon.Limits{})
+			appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, coredaemon.Limits{}, nil)
 		if err != nil {
 			t.Fatalf("open the workflow: %v", err)
 		}
@@ -260,7 +260,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		}()
 		t.Cleanup(func() {
 			cancel()
-			<-done
+			testwait.Receive(t, "the held outbox run to return", done)
 		})
 		old := testwait.Receive(t, "the old controller publication to hold its lease", entered)
 		if old.Session == nil || *old.Session != oldSession || old.StatusSession == nil || *old.StatusSession != oldSession || old.Revision <= 0 {
@@ -397,7 +397,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		string(record.OutboxKindProjectControllerPublish), rigP).Scan(&attempts, &lease); err != nil || attempts != 0 || lease != "" {
 		t.Fatalf("shared-file daemon touched the broker row: attempts=%d, lease=%q, read error=%v", attempts, lease, err)
 	}
-	for _, request := range r.proxy.since(mark) {
+	for _, request := range r.proxy.since(t, mark) {
 		if request.Method == http.MethodPut && request.Route == path {
 			t.Fatalf("shared-file daemon sent a controller publication: %+v", request)
 		}

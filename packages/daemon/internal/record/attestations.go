@@ -12,7 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // AttestingStep is plan.StepAttests at the step's stored type: sign-off must not depend on itself.
@@ -69,6 +71,10 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
 	}
+	return p.plannedAttestedInputs(task, position)
+}
+
+func (p *StoredPlan) plannedAttestedInputs(task string, position int) []string {
 	step, ok := StepAt(p.Steps[task], TaskPlace{Kind: PlaceStep, Position: position})
 	if !ok || !AttestingStep(step) {
 		return nil
@@ -80,6 +86,13 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 		return []string{task}
 	}
 	return p.ImplementationInputs(task)
+}
+
+// CurrentAttestationPass reports whether a still applies to its input at passedHead.
+func (p *StoredPlan) CurrentAttestationPass(a Attestation, passedHead string) bool {
+	return core.CurrentAttestationPass(a.Verdict, a.SourceHead, passedHead, a.Task, func() []string {
+		return p.plannedAttestedInputs(a.Attester, a.Position)
+	})
 }
 
 // PlanAttesters is, for each task of p, the steps whose attested inputs hold it (AttestedInputs,
@@ -283,22 +296,19 @@ type Attestation struct {
 	Report     string
 }
 
-// NeededAttestationHeads is the heads at which task's inputs were attested, beside their
-// implementation SHAs: the heads a read of task's own head compares besides its join's inputs
-// (ReadInputs). The workflow core holds a task that implements or merges to them (core/workflow
-// containsAttestationHeads); a task that does neither is not held to them, as the first task that
-// implements or merges after it is held to each of them. Only an attester that does not read task
-// counts: task's own step, and a task that needs task directly or through another task, read task's
-// head itself, so task's head can never hold theirs.
+// NeededAttestationHeads lists the heads an ancestry read compares alongside the join's inputs.
+// A pass counts only if the current plan still names the attesting step for the input and the
+// attester does not read task. The workflow holds only an implementing or merging task's join
+// to these heads. The set of compared inputs does not depend on that scope.
 func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation) map[string]string {
 	heads := map[string]string{}
 	inputs := p.ImplementationInputs(task)
 	for _, a := range evidence {
-		if !slices.Contains(inputs, a.Task) || a.Verdict != "pass" || p.reads(a.Attester, task) {
+		if !slices.Contains(inputs, a.Task) || p.reads(a.Attester, task) {
 			continue
 		}
 		input, ok := p.TaskOf(a.Task)
-		if !ok || input.PassedHead != a.SourceHead {
+		if !ok || !p.CurrentAttestationPass(a, input.PassedHead) {
 			continue
 		}
 		heads[fmt.Sprintf("attestation:%s:%s:%d", a.Task, a.Attester, a.Position)] = a.ReadHead
@@ -426,6 +436,9 @@ func (s *Postgres) queueAttestationRecord(ctx context.Context, tx pgx.Tx, a Atte
 // one of the key (outboxInOrder). A key whose rows have gone is queued again at each boot, which
 // Dispatch takes as the fact it holds and appends nothing for.
 func (s *Postgres) QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return 0, err
+	}
 	rows, err := tx.Query(ctx, `select a.issue, a.generation, a.task, a.attester, a.position, a.entry, a.attempt,
 			a.source_head, a.read_head, a.verdict, a.report
 		from task_attestations a join issues i on i.key = a.issue and i.generation = a.generation

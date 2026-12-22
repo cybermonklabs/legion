@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The `/api/v2` OpenAPI document holds `GET /api/v2/me/inbox` and its components `MeInbox`,
+  `MeInboxEntry`, `MeInboxCounts`, `MeInboxPriorityRank` and `InboxRow`, which
+  `@legion/contracts/dispatch-api-v2` renders as TypeScript types.
+time: 2026-12-17T15:25:49Z
+custom:
+    Issue: INFRA-1152

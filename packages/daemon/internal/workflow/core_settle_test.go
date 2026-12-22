@@ -199,7 +199,7 @@ type busyAtWaitedStart struct {
 }
 
 func (b *busyAtWaitedStart) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role,
-	owed record.ObligationRef, obligationGeneration uint64,
+	owed record.ObligationRef, obligationGeneration uint64, fresh bool,
 ) error {
 	if busy := b.busy; busy != nil {
 		b.busy = nil
@@ -207,7 +207,7 @@ func (b *busyAtWaitedStart) StartWaitedStep(ctx context.Context, tx pgx.Tx, issu
 			return err
 		}
 	}
-	return b.Engine.StartWaitedStep(ctx, tx, issue, id, role, owed, obligationGeneration)
+	return b.Engine.StartWaitedStep(ctx, tx, issue, id, role, owed, obligationGeneration, fresh)
 }
 
 // startsOfTaskStep is the starts of role in key's outbox of task's step.
