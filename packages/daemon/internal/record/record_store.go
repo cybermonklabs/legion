@@ -1250,6 +1250,9 @@ type Store interface {
 	// KeepWaitedStart writes what the start of the step at a running task's place, which waits for
 	// its join or its agent, kept for the start after the wait.
 	KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error
+	// SetMergerOwed writes the entry of the merger's run whose completion a task's taken merge owes,
+	// 0 for none, and answers whether any task of that generation still owes one.
+	SetMergerOwed(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, entry int64) (bool, error)
 	// ReportJoinedStep writes the report of the step at a place of the join at a running task's
 	// place as taken, with the step a failed report named to return to where it is earlier than the
 	// one the join kept.

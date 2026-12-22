@@ -23,8 +23,8 @@ const insertEndedRetro = `insert into run_retros (issue, generation, tree, start
 // writes (the control that the check reads the cause at all). Its way back, run for the project
 // LEGION on that seeded database, reads each row ended by one of the two as ended by the merger's
 // return, keeps every other row as it was, and leaves the schema of the release before; the roll
-// forward after it applies the migration again, which takes both causes again and keeps the rows the
-// way back wrote. The store stops at that release: a later one moves the retro's columns to
+// forward after it applies the migration again, which takes both causes again and keeps the rows
+// the way back wrote. The store stops at that release: a later one moves the retro's columns to
 // task_retros.
 func TestTheRetroEndCausesAdmitTheRestartAndTheMoveOfTheMergeAndGoBackToAReturn(t *testing.T) {
 	t.Parallel()

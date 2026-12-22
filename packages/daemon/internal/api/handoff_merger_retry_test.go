@@ -159,7 +159,7 @@ func mergerReceipt(t *testing.T, h *harness, merger liveClaim) uint64 {
 	var generation uint64
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		generation, _, err = record.ReadMergerCompletion(ctx, tx, statusRoot, merger.token, defectHead)
+		generation, _, _, err = record.ReadMergerCompletion(ctx, tx, statusRoot, merger.token, defectHead)
 		return err
 	}); err != nil {
 		t.Fatalf("read the merger's completion receipt: %v", err)

@@ -12,8 +12,8 @@ type WaitStep struct {
 	Type Type
 }
 
-// Attests is StepAttests of the wait step: it excludes the owner's acceptance, since sign-off must
-// not depend on itself.
+// Attests is StepAttests of the step and its type: the owner's acceptance attests nothing, so a
+// sign-off never depends on itself.
 func (s WaitStep) Attests() bool {
 	return StepAttests(s.Step, s.Type)
 }
