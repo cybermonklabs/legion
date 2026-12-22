@@ -228,6 +228,30 @@ func TestReviewMergeBaseKeepsGitsChoiceBetweenVerifiedBases(t *testing.T) {
 	}
 }
 
+func TestReviewDoesNotReconsiderACommonAncestorAlreadyProvedOlder(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t).at(1)
+	old := f.commit("older candidate", map[string]string{"notes.txt": "root\n"})
+	tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", old+"^{tree}")
+	newer := reviewFixtureCommitTree(f, tree, "newer candidate", old)
+	other := reviewFixtureCommitTree(f, tree, "independent candidate", old)
+	left := reviewFixtureCommitTree(f, tree, "left", old, newer, other)
+	right := reviewFixtureCommitTree(f, tree, "right", old, other, newer)
+	f.checkout(right)
+	store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.close)
+	got, err := store.commonAncestors(t.Context(), left, right)
+	want := []string{newer, other}
+	slices.Sort(got)
+	slices.Sort(want)
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("ancestry candidates = %v, %v; want %v without the older candidate %s", got, err, want, old)
+	}
+}
+
 func TestReviewMergeBaseDoesNotReadMergeDenseHistoryBehindIt(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)
@@ -693,6 +717,24 @@ func TestReviewStaleProbeDoesNotRequireAnOversizeAncestor(t *testing.T) {
 	base := reviewFixtureCommitTree(f.at(300), tree, "base", fork, side)
 	head := reviewFixtureCommitTree(f.at(301), tree, "head", fork)
 	f.checkout(head)
+
+	x := reviewFixtureCommitTree(f.at(119), tree, "join reached by stale work")
+	stalePath := reviewFixtureCommitTree(f.at(190), tree, "proof path", x)
+	a := reviewFixtureCommitTree(f.at(200), tree, "earlier stale date", stalePath)
+	b := reviewFixtureCommitTree(f.at(150), tree, "later stale date", old)
+	staleFork := reviewFixtureCommitTree(f.at(300), tree, "fork with stale work", a, b)
+	staleSide := reviewFixtureCommitTree(f.at(120), tree, "side to stale proof", x)
+	staleBase := reviewFixtureCommitTree(f.at(400), tree, "stale read base", staleFork, staleSide)
+	staleHead := reviewFixtureCommitTree(f.at(401), tree, "stale read head", staleFork)
+
+	early := reviewFixtureCommitTree(f.at(1), tree, "earlier common candidate")
+	later := reviewFixtureCommitTree(f.at(100), tree, "better candidate", early, old)
+	leftSide := reviewFixtureCommitTree(f.at(150), tree, "left path to better candidate", later)
+	rightPath := reviewFixtureCommitTree(f.at(120), tree, "right path to better candidate", later)
+	rightSide := reviewFixtureCommitTree(f.at(200), tree, "right side", rightPath)
+	oldSide := reviewFixtureCommitTree(f.at(10), tree, "side to oversize commit", old)
+	liveBase := reviewFixtureCommitTree(f.at(400), tree, "live read base", early, leftSide, oldSide)
+	liveHead := reviewFixtureCommitTree(f.at(401), tree, "live read head", early, rightSide)
 	setReviewLimits(t, func(limits *reviewBounds) { limits.objectBytes = limit })
 	run, err := reviewReaderRunner(procgroup.NoReaper, f.git)
 	if err != nil {
@@ -709,14 +751,20 @@ func TestReviewStaleProbeDoesNotRequireAnOversizeAncestor(t *testing.T) {
 			t.Errorf("diff = %v; want the required oversize commit %s refused", err, old)
 		}
 	})
-	t.Run("optional_object", func(t *testing.T) {
-		if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, head, ReviewOrigin{}); err != nil {
-			t.Errorf("prepare with only an older commit over the object limit: %v", err)
-		}
-		if diff, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, base, head, ""); err != nil || diff.From != fork {
-			t.Errorf("review diff = %+v, %v; want the verified base %s", diff, err, fork)
-		}
-	})
+	for _, tc := range []struct{ name, base, head, want string }{
+		{"optional_probe", base, head, fork},
+		{"later_stale_date", staleBase, staleHead, staleFork},
+		{"later_live_date", liveBase, liveHead, later},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, tc.base, tc.head, ReviewOrigin{}); err != nil {
+				t.Errorf("prepare with only an older commit over the object limit: %v", err)
+			}
+			if diff, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, tc.base, tc.head, ""); err != nil || diff.From != tc.want {
+				t.Errorf("review diff = %+v, %v; want the verified base %s", diff, err, tc.want)
+			}
+		})
+	}
 }
 
 func TestReviewProvesMissingCommitIsDominatedBeforeRequestingIt(t *testing.T) {

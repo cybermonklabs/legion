@@ -19,6 +19,7 @@ const (
 	reviewRight
 	reviewDominated
 	reviewQueued
+	reviewShadowed
 )
 
 var errIncompleteReviewWalk = errors.New("incomplete review ancestry")
@@ -202,6 +203,9 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			entries[id] = entry
 		}
 		if entry.marks&reviewDominated != 0 || entry.marks&marks == marks {
+			if marks == reviewDominated {
+				entry.marks |= reviewShadowed
+			}
 			return
 		}
 		entry.marks |= marks
@@ -325,8 +329,8 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 		}
 		return len(live) != 0
 	}
-	// Reads may span dates, but a hole in a later date must not trigger
-	// repair before the earlier work has propagated its verified edges.
+	// A later date must not cause repair or refusal before the earlier
+	// work has propagated its verified edges.
 	restoreLaterDates := func(queue *reviewPaintQueue, incomplete *reviewIncompleteObjects) {
 		date := visit[0].date
 		split := slices.IndexFunc(visit, func(entry *reviewPaintEntry) bool { return entry.date != date })
@@ -345,15 +349,39 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			heap.Push(queue, entry)
 		}
 		visit = visit[:split]
-		incomplete.ids = slices.DeleteFunc(incomplete.ids, func(id string) bool { return entries[id].date != date })
+		if incomplete != nil {
+			incomplete.ids = slices.DeleteFunc(incomplete.ids, func(id string) bool { return entries[id].date != date })
+		}
 	}
+	readDateBatch := func(ids []string, queue *reviewPaintQueue, read func([]string) error) error {
+		err := read(ids)
+		if err == nil || queue == nil {
+			return err
+		}
+		var refusal *reviewObjectError
+		if !errors.As(err, &refusal) || entries[refusal.oid] == nil || entries[refusal.oid].date == visit[0].date {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		date := visit[0].date
+		restoreLaterDates(queue, nil)
+		needed := slices.DeleteFunc(ids, func(id string) bool {
+			_, verified := store.commits[id]
+			return verified || entries[id].date != date
+		})
+		return read(needed)
+	}
+	readLive := func(ids []string) error { return store.readReviewParents(ctx, ids) }
 	for {
 		if !byDate && len(common) != 0 {
 			heap.Init(&live)
 			byDate = true
 		}
 		if !hasLive() {
-			return common, nil
+			// Save the pairwise pass for candidates whose order is still unknown.
+			return slices.DeleteFunc(common, func(id string) bool { return entries[id].marks&reviewShadowed != 0 }), nil
 		}
 		if pendingRepair != nil && repairWaves == 0 {
 			return nil, pendingRepair
@@ -365,17 +393,19 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 		staleProbe := false
 		firstDateStale := 0
 		orderedBatch := byDate && pendingRepair == nil
+		var liveOrder *reviewPaintQueue
 		if !orderedBatch {
 			visit, live = live, visit[:0]
 		} else {
+			liveOrder = &live
 			queue, limit := &live, reviewChunkObjects
-			crossDateLimit := 16
+			crossDateLimit := 64
 			var other *reviewPaintEntry
 			if len(stale) != 0 {
 				other = stale[0]
 				if credit != 0 && other.before(live[0]) {
-					queue, limit = &stale, min(credit, reviewChunkObjects)
-					crossDateLimit = 128
+					queue, limit = &stale, min(credit+staleLookahead, reviewChunkObjects)
+					crossDateLimit = 512
 					advanceStale = true
 					other = live[0]
 				} else if credit != 0 && liveBatchesSinceStale >= liveBatchesPerStaleProbe && other.id != skippedStaleProbe {
@@ -392,6 +422,9 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			visit = visit[:0]
 			for len(*queue) != 0 && len(visit) < limit {
 				next := (*queue)[0]
+				if advanceStale && firstDateStale == credit {
+					break
+				}
 				if next.date != date {
 					if len(visit) >= crossDateLimit || (other != nil && other.before(next)) ||
 						(advanceStale && len(visit)-firstDateStale >= staleLookahead) {
@@ -419,7 +452,7 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 					unread = append(unread, entry.id)
 				}
 			}
-			if err := readStale(unread); err != nil {
+			if err := readDateBatch(unread, &stale, readStale); err != nil {
 				incomplete := errors.As(err, &pendingRepair)
 				if staleProbe {
 					if ctxErr := ctx.Err(); ctxErr != nil {
@@ -461,7 +494,7 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			}
 		}
 		var incomplete *reviewIncompleteObjects
-		if err := store.readReviewParents(ctx, unread); err != nil && !errors.As(err, &incomplete) {
+		if err := readDateBatch(unread, liveOrder, readLive); err != nil && !errors.As(err, &incomplete) {
 			return nil, err
 		}
 		if incomplete != nil && orderedBatch {
@@ -482,7 +515,9 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 				unread = append(unread, entry.id)
 			}
 		}
-		if err := store.readReviewParents(ctx, unread); err != nil {
+		err := readDateBatch(unread, liveOrder, readLive)
+		credit = min(credit, staleBurst*len(visit))
+		if err != nil {
 			if !errors.As(err, &incomplete) {
 				return nil, err
 			}
@@ -507,7 +542,7 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 		}
 		// Let several small date groups share a read without giving
 		// lookahead an allowance independent of live progress.
-		staleLookahead = 4 * credit
+		staleLookahead = 64 * credit
 		liveBatchesSinceStale++
 		if pendingRepair != nil {
 			repairWaves--
@@ -541,10 +576,11 @@ func (store *reviewObjectStore) readReviewParents(ctx context.Context, ids []str
 		return store.readEach(ctx, "commit", ids, false, func(i int, body []byte) error {
 			id := ids[i]
 			parents, err := reviewCommitParents(id, body)
-			if err == nil {
-				store.commits[id] = reviewCommit{parents, reviewCommitDate(body)}
+			if err != nil {
+				return &reviewObjectError{"commit", id, err}
 			}
-			return err
+			store.commits[id] = reviewCommit{parents, reviewCommitDate(body)}
+			return nil
 		})
 	}
 	err := read(ids)
