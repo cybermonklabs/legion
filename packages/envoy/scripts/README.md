@@ -2385,8 +2385,9 @@ resolve`) read the file itself, so the fill keys each entry by the commit the ta
 
 The held builds are Bazel outputs. Each pinned commit is fetched first: `dispatch_release_source`
 (`defs.bzl`) is a tar of that commit's tree (`git archive`), a tar of its install (`bun install
---frozen-lockfile --ignore-scripts`, every `node_modules` directory) and its Go modules as a
-`GOPROXY=file://` tree, each zip pinned by the commit's sums; it is the one action of a release
+--frozen-lockfile --ignore-scripts`, every `node_modules` directory, with each cyclic bin link Bun
+skipped added by `bazel/bun/finalize-cyclic-bins.mjs`: `release-install-tar.sh`) and its Go modules
+as a `GOPROXY=file://` tree, each zip pinned by the commit's sums; it is the one action of a release
 that reads the network. `dispatch_release_build` then runs `build-dispatch-build.sh --commit <pin>
 --archive <fetched tar> --node-modules <fetched tar>` with `GOPROXY=file://<fetched modules>`, with
 no network, so the remote cache keeps both and a run fetches or builds only when the pin, the
