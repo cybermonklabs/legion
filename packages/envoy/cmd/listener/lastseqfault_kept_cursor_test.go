@@ -52,15 +52,15 @@ var errLastSeqLaneBusy = errors.New("another walk has the lane: the walk read th
 // finished a copy, which leaves the lane (roleKeepHolderMoved).
 var errLastSeqLaneNotHeld = errors.New("the role's claim no longer names the walk's holder, so it left the lane and finished no copy")
 
-// Row A3: a kept role lane's drain cursor (bus.Client.PublishCursorAt, internal/bus/nats.go:4397-4398,
-// written by roleKeepLaneCursor.write, role_keep.go:314-331), whose compare-and-swap names 0 for a
-// role whose lane has never been drained (role_keep.go:302-304). Two listeners run on the rig, each
+// Row A3: a kept role lane's drain cursor (bus.Client.PublishCursorAt,
+// written by roleKeepLaneCursor.write), whose compare-and-swap names 0 for a role whose lane has
+// never been drained (roleKeepLaneCursor.seq). Two listeners run on the rig, each
 // a delivery configuration of its own (newListenerDeliveryHarnessOn) on a connection to the rig's
 // member for its contender. The role's claim names a live holder, and four copies are on the
 // role's lane, each kept as the listener keeps a role message it could not deliver
 // (keepRoleMessage). Each writer is a listener's walk of the lane (readKeptLaneHead, walkKeptRole)
 // with a drain bound of two, which claims, forwards and confirms each copy it takes
-// (role_keep.go:1752, 1773, 1807):
+// (walkKeptRole):
 //
 //   - The first writer is the first listener's walk, with no cursor: it takes the lane's first two
 //     copies and ends with work left.
@@ -83,7 +83,7 @@ var errLastSeqLaneNotHeld = errors.New("the role's claim no longer names the wal
 // Once the fault has cleared, the second listener walks the lane until it is drained (readKeptLaneHead
 // and walkKeptRole, as a handover's pass runs them, role_keep_lanes.go:555), on a clock past
 // bus.KeptRoleClaimWindow, so a claim the second walk left is no longer outstanding and the walk
-// takes it over (role_keep.go:1585-1588, 1654, keptCopyClaimOf): the step the second walk takes
+// takes it over (walkKeptRole, keptCopyClaimOf): the step the second walk takes
 // next, or the next walk after it where its claim's answer was a failure. The forwards, dead
 // letters and expiry notices of the second walk and of the walks after the fault are tallied as
 // they answer. Skipped is read from the stream: a copy on the lane before the fault is skipped
@@ -166,7 +166,8 @@ func keptCursorCase(shape lastseqfault.Shape) lastseqfault.Case {
 
 // keptCursorNoControl is why neither planted change of a control has anything to act on.
 const keptCursorNoControl = "no read of the second walk answered \"not found\", so markDrained " +
-	"had nothing to act on, and its claim named the sequence of the cursor it read (role_keep.go:302-304, 319), the " +
+	"had nothing to act on, and its claim named the sequence of the cursor it read (roleKeepLaneCursor.seq, " +
+	"which roleKeepLaneCursor.write's PublishCursorAt names), the " +
 	"first walk's, so the cursor did not go back behind an earlier copy's Kept for the planted reader to act on"
 
 // keptCursorExpect is what A3's trials show where it is not the default, by shape: in the
