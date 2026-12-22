@@ -88,10 +88,11 @@ func Owed(ctx context.Context, pool *store.Pool, identity ProcessIdentity, now t
 			return observation, fmt.Errorf("judge the Legion facts' change cursor: %w", err)
 		}
 	}
-	projects, rollAt, err := legionProjects(ctx, tx, process{build: identity.Commit, started: identity.FactsLoopStartUpperBound}, now, cursors.rollAt, lost)
+	judged, err := legionProjects(ctx, tx, process{build: identity.Commit, started: identity.FactsLoopStartUpperBound}, now, cursors.rollAt, lost)
 	if err != nil {
 		return observation, err
 	}
+	projects, rollAt := judged.projects, judged.rollAt
 	if len(projects) == 0 {
 		return observation, nil
 	}
