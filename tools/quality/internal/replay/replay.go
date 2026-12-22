@@ -322,10 +322,10 @@ func inBatches(ctx context.Context, check ShellCheck, dir string, files []string
 			call(batch)
 		}()
 	}
-	wg.Wait()
 	for _, f := range large {
 		call([]string{f})
 	}
+	wg.Wait()
 	return findings, errors.Join(errs...)
 }
 
