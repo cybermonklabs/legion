@@ -12,27 +12,21 @@
       "id": "1111111111111111111111111111111111111111",
       "message": "First change",
       "added": [],
-      "modified": [
-        "README.md"
-      ],
+      "modified": ["README.md"],
       "removed": []
     },
     {
       "id": "2222222222222222222222222222222222222222",
       "message": "Second change",
       "added": [],
-      "modified": [
-        "README.md"
-      ],
+      "modified": ["README.md"],
       "removed": []
     },
     {
       "id": "5555555555555555555555555555555555555555",
       "message": "\n  Third change, the head\n\nWith a body that is not the subject.",
       "added": [],
-      "modified": [
-        "README.md"
-      ],
+      "modified": ["README.md"],
       "removed": []
     }
   ],
@@ -40,9 +34,7 @@
     "id": "5555555555555555555555555555555555555555",
     "message": "\n  Third change, the head\n\nWith a body that is not the subject.",
     "added": [],
-    "modified": [
-      "README.md"
-    ],
+    "modified": ["README.md"],
     "removed": []
   },
   "repository": {
