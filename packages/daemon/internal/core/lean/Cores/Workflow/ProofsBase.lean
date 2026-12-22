@@ -1154,8 +1154,9 @@ theorem report_branch_head_changed {s : State} {t : Core.Time} {r : Report} (hJ 
   have fe := hJ.entry_bools
   simp only [BranchCompletionRefused, Bool.and_eq_true, and_assoc] at hBranch
   obtain ⟨fc, hi, hh⟩ := hBranch
-  have hBC : (Case.stands s r == Implementing && branchCompletionChanged s (Case.task s r) r) = true :=
-    Bool.and_eq_true.mpr ⟨hi, hh⟩
+  have hBC : (Case.stands s r == Implementing && branchCompletionChanged s (Case.task s r) r) = true := by
+    rw [Bool.and_eq_true]
+    exact ⟨hi, hh⟩
   navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, hJ.1.1.primary, fwk, fc, hBC]
   exact ⟨_, rfl⟩
 

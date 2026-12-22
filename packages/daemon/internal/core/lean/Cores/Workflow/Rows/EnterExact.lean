@@ -1396,10 +1396,6 @@ theorem busy_forget (st : Stepping) (t : Task) :
 def BusyAfterWrite (st : Stepping) (i : Nat) (t : Task) : Prop :=
   Busy (forgetRunningAgent { st with s.tasks := putTask st.s.tasks i t } t.id).s t
 
-instance (st : Stepping) (i : Nat) (t : Task) : Decidable (BusyAfterWrite st i t) := by
-  unfold BusyAfterWrite
-  infer_instance
-
 theorem childrenHold_forget (st : Stepping) (t : Task) («from» : Phase) :
     childrenHold (forgetRunningAgent st t.id) t «from» = childrenHold st t «from» := by
   obtain ⟨ra, hra, -, -⟩ := forget_eq st t.id
@@ -2879,14 +2875,14 @@ theorem returnInputs_lifted (st : Stepping) (ids : List String) (base : FailedIn
       refine ⟨hfold.symm, r1.trans hxlen, fun j hj => ?_, fun j hj => ?_, fun i hi => ?_, fun j hj => ?_,
         fun hH => ?_⟩
       · by_cases hjj : j = j0
-        · subst hjj
+        · subst j
           rw [hX0eq]
           by_cases hbz : BusyAfterWrite x j0 (liftR X0)
           · rw [(rB hbz).1]
           · rw [(rN hbz).1]
         · rw [r2 j hjj]; exact hxid j hj
       · by_cases hjj : j = j0
-        · subst hjj
+        · subst j
           have hb : (((done ++ [a]).takeWhile (· != X0.id)).foldl G st) = x := by rw [hX0, htw0, ← hxf]
           unfold Lifted
           rw [hX0eq]
