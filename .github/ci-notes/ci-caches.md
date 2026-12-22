@@ -1031,16 +1031,18 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
   Settings hold the actual command, entrypoint, sorted environment, user, working directory, health check and resource/security settings from Docker.
   Container IDs are lookup handles only; IDs, hostnames, networks, published ports and connection addresses are absent from the identities.
   With `--bazelrc <absolute path>` it prints nothing and writes the two identities to that file as `test:ci --test_env=NAME=value` lines, replacing the file only when both are computed.
-  The service step of `.github/scripts/ci-leg.sh` calls the program's `services` mode over the job's own container, as `--images-json` and `--settings-json` (`BROWSER_IMAGE` and `BROWSER_CONTAINER_OPTIONS`, which test-browser sets and a test-browser leg fails by name without); a Playwright test-browser leg calls its `browser <lane>` mode instead, which reads the same container with the shards' other inputs.
+  The service step of `.github/scripts/ci-leg.sh` calls `services` over the job's own container, as `--images-json` and `--settings-json` (`BROWSER_IMAGE` and `BROWSER_CONTAINER_OPTIONS`, which test-browser sets and a test-browser leg fails by name without).
   Its ordinary test command reads the resulting frozen runtime rc file with `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci …`.
   The lines are `test:ci`, not `test`: `--config=ci` on the command line expands the `test:ci --test_env=NAME` line in `.bazelrc`, which takes the client's value, after every plain `test` line of every rc file, and before the `test:ci` lines of a `--bazelrc` file; so the file applies only to a command that passes `--config=ci`.
-  Browser shard jobs build the program in their own step and call `browser <lane>` to record
-  browser service identities in `GITHUB_ENV` before their configured run.
 
 - `--images-json` and `--settings-json` take named JSON objects for services outside `job.services`, such as a container job's own container.
   Those declarations name immutable image bytes and effective settings, never connection coordinates.
   Names must not duplicate a job service.
-  The Dispatch browser shard job writes its service `dispatch-browser` with the same program's `browser <lane>` kind, which reads the contracts, the generated API files, the leg's tools and the container's PostgreSQL server with the same readers as `runner`; the web app and the Go programs the legs run are Bazel outputs the targets declare, so no projection reads them.
+
+- The service step of a Playwright test-browser leg, `.github/workflows/dispatch-browser.yaml` and the off-box browser Job share `.github/scripts/dispatch-browser-runtime-inputs.sh`.
+  It builds and runs `runtime-inputs browser` from the checkout root and validates both identities before writing them to `runtime.bazelrc` or returning them to the workflow for `GITHUB_ENV`.
+  The command reads the container's image and options, the contracts, the generated API files, the leg's tools and the container's PostgreSQL server.
+  The web app and the Go programs are Bazel outputs the targets declare, so the command reads neither.
 
 - `.bazelrc` passes all three keys under `--config=ci`.
   A target must not override a frozen key with `env_inherit`: Bazel takes an `env_inherit` variable from the client environment over a `--bazelrc` file's value.
