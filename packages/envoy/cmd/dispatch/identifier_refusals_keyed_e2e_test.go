@@ -29,8 +29,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -707,78 +705,23 @@ func famKeyedLegacySetupStack(t *testing.T, h *identifierRefusalsHarness, builde
 // famKeyedSettler waits out what a keyed case's setup left running before the case takes its
 // "before" snapshot, each wait on its writer's own observed state, so that the snapshot pair
 // brackets the refused request alone while every table stays in it.
-type famKeyedSettler struct {
-	mu     sync.Mutex
-	stores map[string]*store.Store
+type famKeyedSettler struct{}
+
+func newFamKeyedSettler() *famKeyedSettler {
+	return &famKeyedSettler{}
 }
 
-func newFamKeyedSettler(t *testing.T) *famKeyedSettler {
-	s := &famKeyedSettler{stores: map[string]*store.Store{}}
-	t.Cleanup(func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		for _, db := range s.stores {
-			db.Pool.Close()
-		}
-	})
-	return s
-}
-
-// settle readies target for a snapshot of tables: the decisions step's node backfill first, since
-// it can take a tick; then quiesce on each other stack serving target's database and on target;
-// then the token-use stamp, last, since it holds for a minute only.
+// settle readies target for a snapshot of tables: quiesce on each other stack serving target's
+// database, whose settle waits for the decisions step's node backfill too
+// (identifierNodeBackfillOwed), and on target; then the token-use stamp, last, since it holds for
+// a minute only.
 func (s *famKeyedSettler) settle(t *testing.T, label string, target *identifierRoleStack, authorization string, tables []string, others ...*identifierRoleStack) {
 	t.Helper()
-	s.awaitNodeBackfill(t, label, target)
 	for _, stack := range others {
 		stack.quiesce(t, label)
 	}
 	target.openWindow(t, label)
 	famKeyedSettleTokenUse(t, label, target, authorization, tables)
-}
-
-// awaitNodeBackfill waits, while processes of more than one build serve target's database, until
-// the decisions step owes no node. Each tick of the step then writes the node of every row that no
-// node names (docs' DecisionStep.probe, graphcensus.AsksOwed), such as a document the rebuild
-// builders insert by SQL, dated at the row's created_at, so a tick inside a case window adds
-// graph_nodes and graph_tuples rows that the refused request did not write. Every process ticks
-// each docs.BlockIndexReconcileInterval, so a set still owed after two ticks is a backfill that
-// fails, not one that is slow. While one build serves the database, the step stops reading what
-// it owes once a read finds nothing, so nothing would write and nothing is waited for. Builds are
-// counted as each server counts them (identifierLiveBuildsSQL), not through this binary's
-// processes.Live.
-func (s *famKeyedSettler) awaitNodeBackfill(t *testing.T, label string, target *identifierRoleStack) {
-	t.Helper()
-	began := time.Now()
-	testwait.Until(t, label+": the decisions step to owe no node on "+target.Role+"'s database", func() (string, bool) {
-		return s.nodeBackfillOwed(t, label, target, began)
-	})
-}
-
-// nodeBackfillOwed is one read of awaitNodeBackfill: whether the decisions step owes target's
-// database no node, and what it read, failing the case once it has owed one for two of its ticks
-// since began.
-func (s *famKeyedSettler) nodeBackfillOwed(t *testing.T, label string, target *identifierRoleStack, began time.Time) (string, bool) {
-	t.Helper()
-	ctx := context.Background()
-	var builds int
-	if err := target.Pool.QueryRow(ctx, identifierLiveBuildsSQL, identifierServerLiveWindow.Seconds()).Scan(&builds); err != nil {
-		t.Fatalf("%s: read the builds live on %s's database: %v", label, target.Role, err)
-	}
-	if builds < 2 {
-		return fmt.Sprintf("%d build(s) live", builds), true
-	}
-	owed, err := graphcensus.AsksOwed(ctx, s.storeOf(t, target))
-	if err != nil {
-		t.Fatalf("%s: read what the decisions step owes on %s's database: %v", label, target.Role, err)
-	}
-	if !owed {
-		return "nothing owed", true
-	}
-	if waited := time.Since(began); waited > 2*docs.BlockIndexReconcileInterval+15*time.Second {
-		t.Fatalf("%s: the decisions step still owes nodes on %s's database after %s, two of its ticks", label, target.Role, waited.Round(time.Second))
-	}
-	return fmt.Sprintf("%d builds live, nodes owed", builds), false
 }
 
 // identifierServerLiveWindow is the live window of each server process a stack starts: three of
@@ -794,8 +737,8 @@ const identifierServerLiveWindow = 3 * identifierProcessHeartbeat
 // (processes.go:180-188) and anotherBuildLive (docs/decision_step.go:669-681 at H).
 const identifierLiveBuildsSQL = `select count(distinct coalesce(commit, '')) from server_processes where heartbeat_at > now() - make_interval(secs => $1)`
 
-// TestIdentifierLiveBuildsCountsTheServersOwnWindow holds awaitNodeBackfill's count of the builds
-// live (identifierLiveBuildsSQL) to the window each server reads another build live in
+// TestIdentifierLiveBuildsCountsTheServersOwnWindow holds identifierNodeBackfillOwed's count of the
+// builds live (identifierLiveBuildsSQL) to the window each server reads another build live in
 // (identifierServerLiveWindow): two builds whose processes last heartbeated four minutes ago, inside
 // one heartbeat of the quiet schedule, count as two, as the servers' decisions steps count them; a
 // process past three heartbeats counts as none, and every empty commit counts as one build.
@@ -827,21 +770,6 @@ func TestIdentifierLiveBuildsCountsTheServersOwnWindow(t *testing.T) {
 			t.Errorf("%s: counted %d builds, want %d", c.name, builds, c.count)
 		}
 	}
-}
-
-func (s *famKeyedSettler) storeOf(t *testing.T, stack *identifierRoleStack) *store.Store {
-	t.Helper()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if db := s.stores[stack.DatabaseURL]; db != nil {
-		return db
-	}
-	db, err := store.Open(context.Background(), stack.DatabaseURL)
-	if err != nil {
-		t.Fatalf("open %s's database as the store opens it: %v", stack.Role, err)
-	}
-	s.stores[stack.DatabaseURL] = db
-	return db
 }
 
 // famKeyedSettleTokenUse stamps the use of authorization's personal token before a snapshot of a
@@ -1407,7 +1335,7 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 	defer hookHead.stop(t)
 	legacyHead, legacyRequests := famKeyedLegacySetupStack(t, h, builders, freshProject)
 	defer legacyHead.stop(t)
-	settler := newFamKeyedSettler(t)
+	settler := newFamKeyedSettler()
 	var noControl []string
 	for _, entry := range h.Inventory.Entries {
 		if entry.Class != "refuses" || !entry.Keyed {

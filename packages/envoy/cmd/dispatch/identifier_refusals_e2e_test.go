@@ -55,7 +55,9 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -248,6 +250,10 @@ type identifierBuiltRequest struct {
 	// priorState, where set, receives the before snapshot of the request's inventory capture where
 	// the capture read one, which mixed-build holds to the other database's (famMiscPriorStateDiffs).
 	priorState *identifierEffectSnapshot
+	// writerTerms, where set, receives the mark of the related checks deferred on the request's
+	// database, read while the request's capture holds the sweep, for the writer window that closes
+	// after it (famMiscWriterLog.recordClosed).
+	writerTerms *identifierWriterTerms
 }
 
 // identifierExchangeMoment is when sendBuiltWitnessed calls a request's exchange hook.
@@ -2871,7 +2877,7 @@ func (s *identifierRoleStack) stop(t testing.TB) {
 			s.Listener.WaitExit(t, "stop listener "+s.Role)
 		}
 	}
-	s.releaseIdleDuties()
+	s.releaseIdleDuties(t)
 	if s.Pool != nil {
 		s.Pool.Close()
 		s.Pool = nil
@@ -3851,7 +3857,7 @@ func (s *identifierRoleStack) holdIdleDuties(t *testing.T, driven ...string) {
 		holder.users++
 		s.dutyLeaseConn = holder.conn
 		t.Logf("role %s shares idle duty lease holder_backend_pid=%d", s.Role, holder.conn.PgConn().PID())
-		t.Cleanup(s.releaseIdleDuties)
+		t.Cleanup(func() { s.releaseIdleDuties(t) })
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -3886,16 +3892,33 @@ func (s *identifierRoleStack) holdIdleDuties(t *testing.T, driven ...string) {
 	s.dutyLeaseConn = conn
 	s.Rig.dutyHolders[s.DatabaseURL] = &identifierDutyHolder{conn: conn, users: 1, held: held}
 	holding = true
-	t.Cleanup(s.releaseIdleDuties)
+	t.Cleanup(func() { s.releaseIdleDuties(t) })
 }
 
-func (s *identifierRoleStack) releaseIdleDuties() {
+// releaseIdleDuties gives back s's share of the hold of its database's idle duties, closing the
+// holder once no stack shares it. The last stack to give it back, while the hold of
+// search-term-stats still stands, first fails t naming each refresh of a project the stacks of the
+// database deferred a related check of that wrote since (takeDeferredWrites), read on the holder's
+// own connection; an earlier release names none, since the database's other stacks still read the
+// deferred checks.
+func (s *identifierRoleStack) releaseIdleDuties(t interface{ Errorf(string, ...any) }) {
 	s.Rig.dutyMu.Lock()
 	defer s.Rig.dutyMu.Unlock()
 	if s.dutyLeaseConn == nil {
 		return
 	}
 	holder := s.Rig.dutyHolders[s.DatabaseURL]
+	if holder.users == 1 {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		writes, err := s.takeDeferredWrites(ctx, s.dutyLeaseConn)
+		cancel()
+		if err != nil {
+			t.Errorf("%s release of the idle duties: %v", s.Role, err)
+		}
+		for _, write := range writes {
+			t.Errorf("%s release of the idle duties: %s", s.Role, write)
+		}
+	}
 	holder.users--
 	if holder.users == 0 {
 		_ = holder.conn.Close(context.Background())
@@ -4471,23 +4494,25 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 	s.quiesceFor(t, label, identifierWindowSpanBound)
 }
 
-// quiesceFor first gives every project of the stack's database its meaning vector partition
-// (settlePartitions), then registers the stack's fixture sessions again (renewFixtureSessions) and
-// waits up to 20s for background outbox publishing and delivery retries on this stack to settle
-// before taking an effect snapshot or cross-build comparison read, and then for every reap the
-// listener's session reaper owes within identifierSessionReapLead (awaitSessionReaps) and, in a
-// settle that readies a window, every takeover record write its kept-role sweep owes within the lead
-// its place gives it (awaitTakeoverWrites), reading the reaper again after each takeover wait, which
-// can bring a reap within the reaper's lead, and settling the rest again after such a wait. It waits
-// out a listener_ready report, a document compaction and the relay viewer's confirmation lapse due
-// within the lead its place gives it (settleReadyLead): the bound of the window it readies, bound, plus
-// identifierReadyLeadMargin, and none inside a window on its database, where it is the settle that
-// closes the window or one inside it. No columns are excluded from table fingerprints; if
-// background work stays busy past the deadline, the case fails naming exactly what remained busy.
-// It waits for no pass of the suggestion outcome sweep, so a settle that closes a window lets none
-// in: the window's hold keeps every pass out (openWindow). It logs how long each of those phases
-// took on one line prefixed "quiesce-phases:", with its lead and each settle's time beside what it
-// waited on (identifierSettleWaits), so the phase a long settle sits in is read from the log.
+// quiesceFor, in a settle that readies a window, first waits for the refreshes earlier related
+// checks may have started (awaitEarlierTermStats). It then gives every project of the stack's
+// database its meaning vector partition (settlePartitions), registers the stack's fixture sessions
+// again (renewFixtureSessions) and waits up to 20s for background outbox publishing and delivery
+// retries on this stack to settle before taking an effect snapshot or cross-build comparison read,
+// and then for every reap the listener's session reaper owes within identifierSessionReapLead
+// (awaitSessionReaps) and, in a settle that readies a window, every takeover record write its
+// kept-role sweep owes within the lead its place gives it (awaitTakeoverWrites), reading the reaper
+// again after each takeover wait, which can bring a reap within the reaper's lead, and settling the
+// rest again after such a wait (identifierQuiesceSteps). It waits out a listener_ready report, a
+// document compaction and the relay viewer's confirmation lapse due within the lead its place gives
+// it (settleReadyLead): the bound of the window it readies, bound, plus identifierReadyLeadMargin,
+// and none inside a window on its database, where it is the settle that closes the window or one
+// inside it. No columns are excluded from table fingerprints; if background work stays busy past
+// the deadline, the case fails naming exactly what remained busy. It waits for no pass of the
+// suggestion outcome sweep, so a settle that closes a window lets none in: the window's hold keeps
+// every pass out (openWindow). It logs how long each of those phases took on one line prefixed
+// "quiesce-phases:", with its lead and each settle's time beside what it waited on
+// (identifierSettleWaits), so the phase a long settle sits in is read from the log.
 func (s *identifierRoleStack) quiesceFor(t *testing.T, label string, bound time.Duration) {
 	t.Helper()
 	identifierInventoryPhase(t, "")
@@ -4499,44 +4524,86 @@ func (s *identifierRoleStack) quiesceFor(t *testing.T, label string, bound time.
 	defer func() {
 		t.Logf("quiesce-phases: role=%s case=%s label=%q ready_lead=%s %s", s.Role, t.Name(), label, readyLead, phases)
 	}()
+	held, written := s.quiesceSteps(t, label, readyLead, phases).run(readyLead)
+	phases.note("reaps", fmt.Sprintf("held=%d", held))
+	phases.note("takeovers", fmt.Sprintf("held=%d", written))
+}
+
+// quiesceSteps is quiesceFor's steps on s for the settle labelled label with readyLead, each
+// noting on phases how long it took (identifierQuiesceSteps).
+func (s *identifierRoleStack) quiesceSteps(t *testing.T, label string, readyLead time.Duration, phases *identifierPhases) identifierQuiesceSteps {
 	at := time.Now()
-	partitions, err := s.settlePartitions(context.Background())
-	at = phases.since("partitions", at)
-	s.logPartitionSettle(t, label, partitions)
-	if err != nil {
-		t.Fatalf("%s quiesce (%s): %v", s.Role, label, err)
-	}
-	s.renewFixtureSessions(t)
-	at = phases.since("renewal", at)
-	settled, kept := identifierSettleWaits{}, &identifierKeptCountsSettle{}
-	err = s.quiesceResult(context.Background(), label, false, readyLead, settled, kept, false)
-	at = phases.since("settle", at)
-	phases.note("settle", settled.String()+" "+kept.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	held, written := identifierAwaitReapsAndSweeps(
-		func() int {
+	kept := &identifierKeptCountsSettle{}
+	return identifierQuiesceSteps{
+		earlier: func() {
+			err := s.awaitEarlierTermStats(t.Name(), t.Logf, label)
+			at = phases.since("term_stats", at)
+			if err != nil {
+				t.Fatalf("%s quiesce (%s): %v", s.Role, label, err)
+			}
+		},
+		settle: func() {
+			partitions, err := s.settlePartitions(context.Background())
+			at = phases.since("partitions", at)
+			s.logPartitionSettle(t, label, partitions)
+			if err != nil {
+				t.Fatalf("%s quiesce (%s): %v", s.Role, label, err)
+			}
+			s.renewFixtureSessions(t)
+			at = phases.since("renewal", at)
+			settled := identifierSettleWaits{}
+			err = s.quiesceResult(context.Background(), label, false, readyLead, settled, kept, false, nil)
+			at = phases.since("settle", at)
+			phases.note("settle", settled.String()+" "+kept.String())
+			if err != nil {
+				t.Fatal(err)
+			}
+		},
+		reaps: func() int {
 			reaped := s.awaitSessionReaps(t, label)
 			at = phases.since("reaps", at)
 			return reaped
 		},
-		func() int {
+		sweeps: func() int {
 			swept := s.awaitTakeoverWrites(t, label, readyLead)
 			at = phases.since("takeovers", at)
 			return swept
-		})
-	phases.note("reaps", fmt.Sprintf("held=%d", held))
-	phases.note("takeovers", fmt.Sprintf("held=%d", written))
-	if held+written > 0 {
-		resettled := identifierSettleWaits{}
-		err = s.quiesceResult(context.Background(), label, false, readyLead, resettled, kept, false)
-		phases.since("resettle", at)
-		phases.note("resettle", resettled.String()+" "+kept.String())
-		if err != nil {
-			t.Fatal(err)
-		}
+		},
+		resettle: func() {
+			resettled := identifierSettleWaits{}
+			err := s.quiesceResult(context.Background(), label, false, readyLead, resettled, kept, false, nil)
+			phases.since("resettle", at)
+			phases.note("resettle", resettled.String()+" "+kept.String())
+			if err != nil {
+				t.Fatal(err)
+			}
+		},
 	}
+}
+
+// identifierQuiesceSteps are the steps of quiesceFor, which run runs in their order. In a settle
+// that readies a window (readyLead above 0) the wait for the refreshes earlier related checks may
+// have started (earlier) comes first: it can hold up to identifierTermStatsBound, and each step
+// after it reads what comes due within its lead from its own reading, which a long wait after
+// them would leave behind as the window opens. Then come the settle, the waits for the reaper and
+// the kept-role sweep (identifierAwaitReapsAndSweeps), and the settle again where either held.
+type identifierQuiesceSteps struct {
+	earlier, settle, resettle func()
+	reaps, sweeps             func() int
+}
+
+// run runs q's steps for a settle with readyLead, and answers what the reaper's and the sweep's
+// waits held.
+func (q identifierQuiesceSteps) run(readyLead time.Duration) (reaped, swept int) {
+	if readyLead > 0 {
+		q.earlier()
+	}
+	q.settle()
+	reaped, swept = identifierAwaitReapsAndSweeps(q.reaps, q.sweeps)
+	if reaped+swept > 0 {
+		q.resettle()
+	}
+	return reaped, swept
 }
 
 // identifierAwaitReapsAndSweeps runs a settle's wait for the session reaper and then its wait for
@@ -6105,6 +6172,44 @@ func TestIdentifierSettleReadsTheReaperAgainAfterASweepWait(t *testing.T) {
 	}
 }
 
+// TestIdentifierQuiesceWaitsForEarlierRefreshesBeforeItsLeads holds quiesceFor's steps to their
+// order (identifierQuiesceSteps): a settle that readies a window waits for the refreshes earlier
+// related checks may have started before it settles and before the reaper and sweep waits, so a
+// long wait leaves no lead those steps read behind; one with no lead, inside another window, makes
+// no such wait; and a sweep wait that held settles again, with no second wait for earlier checks.
+func TestIdentifierQuiesceWaitsForEarlierRefreshesBeforeItsLeads(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name      string
+		readyLead time.Duration
+		sweeps    []int
+		want      []string
+	}{
+		{"a settle that readies a window", identifierWindowSpanBound, []int{0}, []string{"earlier", "settle", "reaps", "sweeps"}},
+		{"a settle inside another window", 0, []int{0}, []string{"settle", "reaps", "sweeps"}},
+		{"a settle whose sweep wait held", identifierWindowSpanBound, []int{2, 0}, []string{"earlier", "settle", "reaps", "sweeps", "reaps", "sweeps", "resettle"}},
+	} {
+		var order []string
+		step := func(name string) func() { return func() { order = append(order, name) } }
+		sweeps := c.sweeps
+		identifierQuiesceSteps{
+			earlier:  step("earlier"),
+			settle:   step("settle"),
+			resettle: step("resettle"),
+			reaps:    func() int { order = append(order, "reaps"); return 0 },
+			sweeps: func() int {
+				order = append(order, "sweeps")
+				held := sweeps[0]
+				sweeps = sweeps[1:]
+				return held
+			},
+		}.run(c.readyLead)
+		if !slices.Equal(order, c.want) {
+			t.Errorf("%s: steps ran %v, want %v", c.name, order, c.want)
+		}
+	}
+}
+
 // TestIdentifierFixtureSessionsRefreshEachCase replays a stack's case settles at three of its
 // ages, the last past the listener's gone horizon. Each settle registers every fixture session
 // again (renewal), so at each request, however late within the lead it comes, every fixture session
@@ -6360,11 +6465,14 @@ type identifierSweepLock interface {
 }
 
 // identifierSweepHold is the hold one window, labelled label, took on the database the registry
-// names key (identifierSweepHoldKey), with what the sweep had written as it took it.
+// names key (identifierSweepHoldKey), with what the sweep had written as it took it, and terms, what
+// it read then of the related checks deferred on the database (identifierMarkDeferredTerms), nil
+// where none is.
 type identifierSweepHold struct {
 	key, label string
 	lock       identifierSweepLock
 	at         identifierSweepMark
+	terms      *identifierDeferredTermsMark
 }
 
 // identifierSweepHoldKey is how the registry names the database at databaseURL: its server and its
@@ -6422,9 +6530,13 @@ func (r *identifierSweepHoldRegistry) held(key string) bool {
 }
 
 // release releases hold, and answers an error naming each table the sweep wrote while it was held
-// (identifierSweepMark.writes), or naming the window where its hold was lost before it closed (its
-// connection or transaction ended, as idle_in_transaction_session_timeout would end it) or did not
-// release. A nil hold, or one released already, releases nothing.
+// (identifierSweepMark.writes), each refresh of a deferred check's project that wrote inside the
+// window (identifierDeferredTermsMark.writes), or the window where its hold was lost before it
+// closed (its connection or transaction ended, as idle_in_transaction_session_timeout would end it)
+// or did not release. Every request's, R4 and probe window that opens outside another closes through
+// its hold; one inside another holds none, and the outer window's release reads it, and a mixed-build
+// writer window reads its own mark (famMiscDeferredWindow). A nil hold, or one released already,
+// releases nothing.
 func (r *identifierSweepHoldRegistry) release(hold *identifierSweepHold) error {
 	if hold == nil {
 		return nil
@@ -6444,11 +6556,17 @@ func (r *identifierSweepHoldRegistry) release(hold *identifierSweepHold) error {
 	if err != nil {
 		err = fmt.Errorf("the hold of the suggestion outcome sweep for the window %q was lost before the window closed: %w", hold.label, err)
 	}
+	var deferred error
+	if names, termsErr := hold.terms.writes(); termsErr != nil {
+		deferred = fmt.Errorf("read the deferred related checks' term statistics as the window %q closed: %w", hold.label, termsErr)
+	} else if len(names) > 0 {
+		deferred = errors.New(strings.Join(names, "; "))
+	}
 	released := hold.lock.release()
 	if released != nil {
 		released = fmt.Errorf("release the hold of the suggestion outcome sweep for the window %q: %w", hold.label, released)
 	}
-	return errors.Join(wrote, err, released)
+	return errors.Join(wrote, deferred, err, released)
 }
 
 // identifierSweepHeld reports whether a hold is taken on the database at databaseURL.
@@ -6552,16 +6670,25 @@ func (l *identifierPGSweepLock) release() error {
 }
 
 // identifierTakeSweepHold takes the hold on the database at databaseURL for the window labelled
-// label, opening its lock there (identifierOpenSweepLock), or answers nil where another window's
-// hold is taken there (identifierSweepHoldRegistry.takeFor).
+// label, opening its lock there (identifierOpenSweepLock), and reads the mark of the related checks
+// deferred on it (identifierMarkDeferredTerms), or answers nil where another window's hold is taken
+// there (identifierSweepHoldRegistry.takeFor). Where the mark cannot be read it releases the hold and
+// answers nil, so no later window takes the stale hold for its own.
 func identifierTakeSweepHold(t identifierAgentRelayCase, databaseURL, label string) (*identifierSweepHold, error) {
 	key, err := identifierSweepHoldKey(databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	return identifierSweepHolds.takeFor(t, key, label, func() (identifierSweepLock, error) {
+	hold, err := identifierSweepHolds.takeFor(t, key, label, func() (identifierSweepLock, error) {
 		return identifierOpenSweepLock(databaseURL)
 	})
+	if hold == nil || err != nil {
+		return hold, err
+	}
+	if hold.terms, err = identifierMarkDeferredTerms(databaseURL, label); err != nil {
+		return nil, errors.Join(fmt.Errorf("read the deferred related checks' term statistics as the window %q opened: %w", label, err), identifierSweepHolds.release(hold))
+	}
+	return hold, nil
 }
 
 // takeFor is take, and releases what it took as t ends where the window has not by then, so a
@@ -6856,8 +6983,15 @@ func (s *identifierRoleStack) logWindowSpan(t testing.TB, span identifierWindowS
 // for after its closing snapshot (heldWakeGap). It first fails, naming the ask, its case and the
 // event, where an ask a case saw a rewrite run of end was edited after the first quiesce that
 // ended past that run (lateRewriteEdits), and as it ends it marks each run recorded since with the
-// newest event (closeRewriteRuns).
-func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration, waits identifierSettleWaits, kept *identifierKeptCountsSettle, leaveHeldCopies bool) (err error) {
+// newest event (closeRewriteRuns). Once every other kind holds, it reads whether the
+// decisions step owes a node backfill (identifierNodeBackfillOwed), whose rows a write leaves to
+// that step's next tick, and while one is owed waits for it as for any other kind, within
+// identifierNodeBackfillBound, then reads every kind once more, since the backfill's writes can
+// start work of their own. A coverage fold it finds busy may take identifierCoverageFoldBound.
+// Where step is not nil, the settle closes the window of a write, a request's (closingSettle) or a
+// step's (awaitContinuations), and also waits for the work that write owes (identifierStepWork).
+// Both read this one list, so a kind added here is waited for by both.
+func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration, waits identifierSettleWaits, kept *identifierKeptCountsSettle, leaveHeldCopies bool, step *identifierStepWork) (err error) {
 	if s == nil || s.Pool == nil || s.stopped {
 		return fmt.Errorf("quiesce unavailable stack")
 	}
@@ -6909,13 +7043,13 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.ask_rewrites') IS NOT NULL`).Scan(&hasAskRewrites); err != nil {
 		return fmt.Errorf("%s quiesce (%s) check ask_rewrites table: %w", s.Role, label, err)
 	}
-	var hasCoverageDeltas, hasSearchItemsQueue, hasKeywordFill, hasFactsCursor, hasTermStats, hasTextTrees, hasCheckStatesOwed, hasSpecMarks, hasKeptCounts bool
+	var hasCoverageDeltas, hasSearchItemsQueue, hasKeywordFill, hasFactsCursor, hasTermStats, hasTextTrees, hasCheckStatesOwed, hasSpecMarks, hasKeptCounts, hasServerProcesses bool
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.search_coverage_deltas') IS NOT NULL,
 		to_regclass('public.search_items_queue') IS NOT NULL, to_regclass('public.search_text_versions_fill') IS NOT NULL, to_regclass('public.issue_facts_cursor') IS NOT NULL,
 		to_regclass('public.search_term_totals') IS NOT NULL, to_regclass('public.text_trees') IS NOT NULL,
 		to_regclass('public.check_states_owed') IS NOT NULL, to_regclass('public.search_text_versions_spec') IS NOT NULL,
-		to_regclass('public.backlink_marks') IS NOT NULL`).
-		Scan(&hasCoverageDeltas, &hasSearchItemsQueue, &hasKeywordFill, &hasFactsCursor, &hasTermStats, &hasTextTrees, &hasCheckStatesOwed, &hasSpecMarks, &hasKeptCounts); err != nil {
+		to_regclass('public.backlink_marks') IS NOT NULL, to_regclass('public.server_processes') IS NOT NULL`).
+		Scan(&hasCoverageDeltas, &hasSearchItemsQueue, &hasKeywordFill, &hasFactsCursor, &hasTermStats, &hasTextTrees, &hasCheckStatesOwed, &hasSpecMarks, &hasKeptCounts, &hasServerProcesses); err != nil {
 		return fmt.Errorf("%s quiesce (%s) check worker tables: %w", s.Role, label, err)
 	}
 	start := time.Now()
@@ -6936,6 +7070,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 		kinds[kind] = true
 	}
 	budget := identifierSettleBudget{polled: start}
+	backfilling := false
 	for {
 		busy = busy[:0]
 		clear(kinds)
@@ -6987,6 +7122,15 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 			}
 			if activeSettle > 0 {
 				mark("settlement", fmt.Sprintf("doc_settlements_pending(active queries: %d)", activeSettle))
+			}
+			if step != nil && step.settling != nil {
+				var pendingDocs []string
+				if err := s.Pool.QueryRow(ctx, `SELECT coalesce(array_agg(artifact_id::text), '{}') FROM doc_settlements_pending`).Scan(&pendingDocs); err != nil {
+					return fmt.Errorf("%s quiesce (%s) read the documents pending settlement: %w", s.Role, label, err)
+				}
+				for _, artifact := range pendingDocs {
+					step.settling[artifact] = true
+				}
 			}
 		}
 		if !s.natsDisabled && hasEvents {
@@ -7108,6 +7252,9 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				return fmt.Errorf("%s quiesce (%s) check search coverage deltas: %w", s.Role, label, err)
 			}
 			if deltas > 0 {
+				if foldDeadline := start.Add(identifierCoverageFoldBound); foldDeadline.After(deadline) {
+					deadline = foldDeadline
+				}
 				mark("coverage_fold", fmt.Sprintf("search coverage deltas the fold has not moved: %d", deltas))
 			}
 		}
@@ -7191,6 +7338,15 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				mark("term_stats", reason)
 			}
 		}
+		if step != nil && step.termStats != nil {
+			reason, owed, err := step.poll(ctx, start, &deadline)
+			if err != nil {
+				return fmt.Errorf("%s quiesce (%s): %w", s.Role, label, err)
+			}
+			if owed {
+				mark("term_stats", reason)
+			}
+		}
 		if hasTextTrees {
 			var active int
 			if err := s.Pool.QueryRow(ctx, `
@@ -7203,6 +7359,21 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 			}
 			if reason, owed := identifierDisplayTreeStoreBusy(active); owed {
 				mark("display_tree", reason)
+			}
+		}
+		if len(busy) == 0 && hasServerProcesses {
+			reason, owed, err := identifierNodeBackfillOwed(ctx, s.Pool)
+			if err != nil {
+				return fmt.Errorf("%s quiesce (%s) read the node backfill the decisions step owes: %w", s.Role, label, err)
+			}
+			if owed {
+				if backfillDeadline := start.Add(identifierNodeBackfillBound); backfillDeadline.After(deadline) {
+					deadline = backfillDeadline
+				}
+				mark("node_backfill", reason)
+			}
+			if identifierBackfillReadAgain(owed, &backfilling) {
+				continue
 			}
 		}
 		if len(busy) == 0 {
@@ -7481,6 +7652,775 @@ func TestIdentifierRewriteRunsEndCheckFailsALateEditFromEitherEnd(t *testing.T) 
 			}
 		})
 	}
+}
+
+// identifierBackfillReadAgain reports, for a settle's poll that found every other kind quiet and
+// the node backfill owed or not, whether the settle must read every kind once more before it ends,
+// and keeps in backfilling whether a poll found the backfill owed since the last read again: the
+// backfill's own writes can start work, such as a backlink mark, that the poll read before them.
+func identifierBackfillReadAgain(owed bool, backfilling *bool) bool {
+	if owed {
+		*backfilling = true
+		return false
+	}
+	again := *backfilling
+	*backfilling = false
+	return again
+}
+
+// identifierStepWork is the work a write owes that a settle closing its window can know only from
+// the write's own window (stepWork): termStats reads whether a term-statistics refresh one of its
+// related-item checks started is still owed, and what it read, and termStatsBound is the most a
+// refresh takes. Where settling is not nil, each read of the settlements adds to it every document
+// pending settlement then.
+type identifierStepWork struct {
+	termStats      func(ctx context.Context) (string, bool, error)
+	termStatsBound time.Duration
+	settling       map[string]bool
+}
+
+// poll reads whether the write still owes a term-statistics refresh (termStats), answers what it
+// read, and moves deadline, that of a settle that began at start, to start plus termStatsBound on a
+// read that finds a refresh owed where that is later.
+func (w *identifierStepWork) poll(ctx context.Context, start time.Time, deadline *time.Time) (string, bool, error) {
+	reason, owed, err := w.termStats(ctx)
+	if err != nil || !owed {
+		return reason, owed, err
+	}
+	if refreshDeadline := start.Add(w.termStatsBound); refreshDeadline.After(*deadline) {
+		*deadline = refreshDeadline
+	}
+	return reason, true, nil
+}
+
+// identifierTermStatsBound is the most a term-statistics refresh takes to commit once a
+// related-item check started it: SearchTermStatsInterval (api/related_terms.go:46 at B da72fb0f),
+// which bounds the refresh's context (:435). Every wait for a refresh holds this one bound.
+const identifierTermStatsBound = 10 * time.Minute
+
+// identifierRelatedCheckStarts classes the reason a related_checks row records by whether the
+// check reached the term-statistics refresh's start (api/related_terms.go:720-728 at B da72fb0f),
+// as api/suggestions.go there shows it:
+//   - none: blank_text, returned before the pick (:488) or for a pick that found no lexeme
+//     (:587-588), which the pick answers at related_terms.go:717-719; project_unresolved (:475,
+//     :480), before the pick; too_many_blocks (:241-250), a check never run; already_exists, the
+//     check of a create Dispatch already holds the issue of, recorded as not run with no pick
+//     (relatedCheckNotRun, :153-162, from api/issue_create.go:954-958);
+//   - starts: no reason, and each reason a check records only once it has waited for the pick
+//     (:579-588) and the pick answered neither an error nor no lexeme: keywords_only_requested,
+//     no_embedder, meaning_failed, meaning_timeout, embed_failed;
+//   - ambiguous: search_failed, timeout and cancelled, which a check records before the pick
+//     (:439-494), on a pick error that can come after the start (:585, related_terms.go:735-737),
+//     while the pick still runs in its goroutine (:582), or after it (:641, :659, :663). A
+//     search_failed row whose terms hold the pick's (:590-592; they start empty at :408 and :158,
+//     the same at B 222d669e) is the keyword stage's failure after the pick answered (:659), the
+//     one search_failed site past the pick, so it started its refresh (identifierRelatedCheckClass).
+var identifierRelatedCheckStarts = map[string]string{
+	"":                        identifierCheckStarts,
+	"keywords_only_requested": identifierCheckStarts,
+	"no_embedder":             identifierCheckStarts,
+	"meaning_failed":          identifierCheckStarts,
+	"meaning_timeout":         identifierCheckStarts,
+	"embed_failed":            identifierCheckStarts,
+	"blank_text":              identifierCheckStartsNone,
+	"project_unresolved":      identifierCheckStartsNone,
+	"too_many_blocks":         identifierCheckStartsNone,
+	"already_exists":          identifierCheckStartsNone,
+	"search_failed":           identifierCheckAmbiguous,
+	"timeout":                 identifierCheckAmbiguous,
+	"cancelled":               identifierCheckAmbiguous,
+}
+
+const (
+	identifierCheckStarts     = "starts"
+	identifierCheckStartsNone = "none"
+	identifierCheckAmbiguous  = "ambiguous"
+)
+
+// identifierRelatedCheck is a related_checks row: its project, its reason ("" for none), whether it
+// recorded the terms a pick answered (picked), and when its check began (began: created_at less
+// total_ms), from which a failure line of its project's refresh is one it may have started.
+type identifierRelatedCheck struct {
+	project, reason string
+	picked          bool
+	began           time.Time
+}
+
+// identifierRelatedCheckClass is c's class by its reason (identifierRelatedCheckStarts), but for a
+// search_failed check that recorded its pick's terms, which started its refresh: its pick answered.
+func identifierRelatedCheckClass(c identifierRelatedCheck) string {
+	if c.reason == "search_failed" && c.picked {
+		return identifierCheckStarts
+	}
+	return identifierRelatedCheckStarts[c.reason]
+}
+
+// identifierChecksOwed is each of checks a wait for its project's term-statistics refresh holds
+// for, one that started a refresh (identifierRelatedCheckClass), and, where own is false, each whose
+// record does not show whether it did (deferred). own checks are the writer's own: a check of those
+// whose record does not show it fails that write by name, as its case cannot know what the refresh
+// will land in. Other checks are an earlier case's. Their refresh takes no lease
+// (ensureSearchTermStats, api/related_terms.go:433-449 at B 222d669e), so the stack's hold of
+// search-term-stats does not keep it from writing, and a check whose record does not show whether
+// one started may never get a fact: no window waits for it, a window its refresh writes in fails
+// naming it (identifierDeferredTermsMark), and so does the last release of the database's hold
+// (identifierDeferredWrites). A check whose reason no class names is an error naming it.
+func identifierChecksOwed(checks []identifierRelatedCheck, own bool) (owed, deferred []identifierRelatedCheck, err error) {
+	for _, c := range checks {
+		switch identifierRelatedCheckClass(c) {
+		case identifierCheckStarts:
+			owed = append(owed, c)
+		case identifierCheckStartsNone:
+		case identifierCheckAmbiguous:
+			if own {
+				return nil, nil, fmt.Errorf("a related check on project %s whose record (reason %s) does not show whether it started a term-statistics refresh", c.project, c.reason)
+			}
+			deferred = append(deferred, c)
+		default:
+			return nil, nil, fmt.Errorf("a related check on project %s with reason %q, which no class of the term-statistics wait names", c.project, c.reason)
+		}
+	}
+	return owed, deferred, nil
+}
+
+// identifierTermStatsOwed is, in order, each project without a search_term_totals row as the write
+// began (not in totals, so one the write created too) whose term-statistics refresh one of checks,
+// the write's own, started (identifierChecksOwed). A check there whose reason does not show whether
+// it started one, or whose reason no class names, is an error naming it.
+func identifierTermStatsOwed(totals map[string]bool, checks []identifierRelatedCheck) ([]string, error) {
+	var unheld []identifierRelatedCheck
+	for _, c := range checks {
+		if !totals[c.project] {
+			unheld = append(unheld, c)
+		}
+	}
+	owed, _, err := identifierChecksOwed(unheld, true)
+	if err != nil {
+		return nil, err
+	}
+	projects := map[string]bool{}
+	for _, c := range owed {
+		projects[c.project] = true
+	}
+	return slices.Sorted(maps.Keys(projects)), nil
+}
+
+// identifierChecksSince is a check of each of projects that began at since, the start of the write
+// whose own checks owe their refresh.
+func identifierChecksSince(projects []string, since time.Time) []identifierRelatedCheck {
+	checks := make([]identifierRelatedCheck, 0, len(projects))
+	for _, project := range projects {
+		checks = append(checks, identifierRelatedCheck{project: project, began: since})
+	}
+	return checks
+}
+
+// identifierTermStatsFailedLine is the line the term-statistics refresh logs when it fails
+// (api/related_terms.go:440 at B da72fb0f), after which it commits nothing.
+const identifierTermStatsFailedLine = "refresh the search term statistics of a project the related-item check found without them"
+
+// identifierTermStatsFailedSince reports whether output, lines of a process's log, holds the failure
+// line of the term-statistics refresh of project (identifierTermStatsFailedLine) logged at or after
+// since: a line logged before it is a refresh no check since may have started.
+func identifierTermStatsFailedSince(output, project string, since time.Time) bool {
+	for line := range strings.Lines(output) {
+		parts := identifierProcessLogLine.FindStringSubmatch(strings.TrimRight(line, "\n"))
+		if parts == nil || !strings.Contains(parts[2], identifierTermStatsFailedLine) || !strings.Contains(parts[3]+" ", " project="+project+" ") {
+			continue
+		}
+		if at, err := time.Parse(time.RFC3339Nano, parts[1]); err == nil && !at.Before(since) {
+			return true
+		}
+	}
+	return false
+}
+
+// identifierReadTermTotals reads, as a write begins on q's database, the projects that hold a
+// search_term_totals row: any other project, one the write creates among them, has its first
+// related-item check start a term-statistics refresh. It answers nil where the database keeps no
+// related_checks or no search_term_totals.
+func identifierReadTermTotals(ctx context.Context, q r4FactReader) (map[string]bool, error) {
+	var kept bool
+	if err := q.QueryRow(ctx, `SELECT to_regclass('public.related_checks') IS NOT NULL AND to_regclass('public.search_term_totals') IS NOT NULL`).Scan(&kept); err != nil || !kept {
+		return nil, err
+	}
+	var projects []string
+	if err := q.QueryRow(ctx, `SELECT coalesce(array_agg(project_key), '{}') FROM search_term_totals`).Scan(&projects); err != nil {
+		return nil, fmt.Errorf("read the projects with term statistics: %w", err)
+	}
+	totals := make(map[string]bool, len(projects))
+	for _, project := range projects {
+		totals[project] = true
+	}
+	return totals, nil
+}
+
+// identifierTermStatsWaiting reads which of owed, checks whose project's term-statistics refresh a
+// wait holds for (identifierChecksOwed), are still waiting (identifierChecksWaiting over the
+// projects that hold a search_term_totals row now), and answers the busy reason naming them.
+func identifierTermStatsWaiting(ctx context.Context, q r4FactReader, failed string, owed []identifierRelatedCheck) (string, []identifierRelatedCheck, error) {
+	projects := make([]string, 0, len(owed))
+	for _, c := range owed {
+		projects = append(projects, c.project)
+	}
+	var refreshed []string
+	if err := q.QueryRow(ctx, `SELECT coalesce(array_agg(project_key), '{}') FROM search_term_totals WHERE project_key = any($1)`, projects).Scan(&refreshed); err != nil {
+		return "", nil, fmt.Errorf("read the term statistics of the projects a refresh was started for: %w", err)
+	}
+	totals := make(map[string]bool, len(refreshed))
+	for _, project := range refreshed {
+		totals[project] = true
+	}
+	waiting := identifierChecksWaiting(totals, failed, owed)
+	return fmt.Sprintf("term-statistics refreshes owed for %s, waiting for %s", identifierChecksNamed(owed), identifierChecksNamed(waiting)), waiting, nil
+}
+
+// identifierChecksWaiting is each of owed still waiting for its project's term-statistics refresh:
+// one whose project is not in totals, the projects holding a search_term_totals row, which the
+// refresh writes with the statistics in one transaction (api/related_terms.go:318-350 at B
+// da72fb0f), and whose project's failure failed, lines of the serving process's log, does not hold
+// logged since the check began (identifierTermStatsFailedSince).
+func identifierChecksWaiting(totals map[string]bool, failed string, owed []identifierRelatedCheck) []identifierRelatedCheck {
+	var waiting []identifierRelatedCheck
+	for _, c := range owed {
+		if !totals[c.project] && !identifierTermStatsFailedSince(failed, c.project, c.began) {
+			waiting = append(waiting, c)
+		}
+	}
+	return waiting
+}
+
+// identifierChecksNamed names each of checks by its project, its reason where it has one, and when
+// it began where that is known.
+func identifierChecksNamed(checks []identifierRelatedCheck) string {
+	names := make([]string, 0, len(checks))
+	for _, c := range checks {
+		name := c.project
+		if c.reason != "" {
+			name += " (reason " + c.reason + ")"
+		}
+		if !c.began.IsZero() {
+			name += " from " + c.began.UTC().Format(time.RFC3339Nano)
+		}
+		names = append(names, name)
+	}
+	return "[" + strings.Join(names, "; ") + "]"
+}
+
+// identifierUnrefreshedChecksQuery reads each related check recorded at or after $1, of project $2
+// or of every project where $2 is empty, whose project holds no search_term_totals row: its project,
+// its reason, "" for none, whether it recorded terms, and when the check began. A check recorded
+// before $1, the serving process's registration (identifierRoleStack.servingSince), started its
+// refresh on the lifetime of an earlier process (ensureSearchTermStats,
+// api/related_terms.go:433-449 at B da72fb0f), whose stop lost it.
+const identifierUnrefreshedChecksQuery = `SELECT project_key, coalesce(reason, ''), coalesce(cardinality(terms), 0) > 0,
+	  created_at - coalesce(total_ms, 0) * interval '1 millisecond'
+	FROM public.related_checks c
+	WHERE c.created_at >= $1 AND ($2 = '' OR c.project_key = $2)
+	  AND NOT EXISTS (SELECT FROM public.search_term_totals t WHERE t.project_key = c.project_key)`
+
+// identifierUnrefreshedChecks reads identifierUnrefreshedChecksQuery from served, of project alone
+// where it is not empty.
+func identifierUnrefreshedChecks(ctx context.Context, q r4FactReader, served time.Time, project string) ([]identifierRelatedCheck, error) {
+	rows, err := q.Query(ctx, identifierUnrefreshedChecksQuery, served, project)
+	if err != nil {
+		return nil, fmt.Errorf("read the related checks without term statistics: %w", err)
+	}
+	checks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (identifierRelatedCheck, error) {
+		var c identifierRelatedCheck
+		err := row.Scan(&c.project, &c.reason, &c.picked, &c.began)
+		return c, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the related checks without term statistics: %w", err)
+	}
+	return checks, nil
+}
+
+// identifierAwaitTermStatsRefresh waits, within bound, until no related check the serving process
+// recorded since served, of project alone where it is not empty, on a project still without term
+// statistics owes a wait (identifierChecksOwed over own), each read by identifierTermStatsWaiting
+// against failed, the serving processes' log, where failed is not nil. It answers each check any of
+// its reads found owed, empty where it held for none; those it deferred, each check whose record
+// leaves it unclear that any of its reads found, but, where the wait ended on every project's fact,
+// for one of a project a check it waited for started a refresh of; and how long it held. An error
+// names a check an own write's record leaves unclear at once, and once bound passes the checks still
+// waiting.
+func identifierAwaitTermStatsRefresh(ctx context.Context, q r4FactReader, failed func() string, served time.Time, project string, own bool, bound time.Duration) (owedSeen, deferred []identifierRelatedCheck, held time.Duration, err error) {
+	began := time.Now()
+	var waiting, unclearSeen []identifierRelatedCheck
+	var reading string
+	identifierAwait(bound, func() bool {
+		var checks, owed, unclear []identifierRelatedCheck
+		if checks, err = identifierUnrefreshedChecks(ctx, q, served, project); err == nil {
+			owed, unclear, err = identifierChecksOwed(checks, own)
+		}
+		for _, c := range owed {
+			if !slices.Contains(owedSeen, c) {
+				owedSeen = append(owedSeen, c)
+			}
+		}
+		for _, c := range unclear {
+			if !slices.Contains(unclearSeen, c) {
+				unclearSeen = append(unclearSeen, c)
+			}
+		}
+		if err != nil || len(owed) == 0 {
+			waiting = nil
+			return true
+		}
+		var lines string
+		if failed != nil {
+			lines = failed()
+		}
+		reading, waiting, err = identifierTermStatsWaiting(ctx, q, lines, owed)
+		return err != nil || len(waiting) == 0
+	})
+	held = time.Since(began)
+	var settled []string
+	if err == nil && len(waiting) == 0 {
+		settled = identifierProjectsOf(owedSeen)
+	}
+	for _, c := range unclearSeen {
+		if !slices.Contains(settled, c.project) {
+			deferred = append(deferred, c)
+		}
+	}
+	switch {
+	case err != nil:
+		return owedSeen, deferred, held, err
+	case len(waiting) > 0:
+		return owedSeen, deferred, held, fmt.Errorf("waited %s for the term-statistics refreshes of related checks to commit or fail, which each check still waiting causes: %s", bound, reading)
+	}
+	return owedSeen, deferred, held, nil
+}
+
+// awaitTermStats waits on s before a write, within identifierTermStatsBound, for the refresh each
+// related check s's serving process recorded since it registered may have started, of project alone
+// where it is not empty (identifierAwaitTermStatsRefresh), against the failure lines of every
+// process serving the database (termStatsFailures): with own, the write's own seed's checks, whose
+// unclear record fails the seed at once; else an earlier case's, waited out so the next window
+// starts clean, but for those whose record does not show whether they started one, kept on the
+// database's deferred set (identifierDeferredSet): no window waits for one, a window its refresh
+// writes in fails naming it (identifierDeferredTermsMark), and so does the last release of the hold
+// of search-term-stats (identifierDeferredWrites). A wait that ended on the fact of each project it
+// waited for settles those projects' deferred checks (settleDeferred); a failed one settles none. A
+// stack no Dispatch process serves waits for nothing: a refresh runs on the process whose check
+// started it, and a check recorded before the next process registers is not read
+// (identifierUnrefreshedChecksQuery). A wait that held for any check is logged on a
+// "term-stats-wait:" line through logf, with s's role, caseName, label, the checks, the time it held
+// and the bound, and each check first deferred on the database on a "term-stats-deferred:" line.
+func (s *identifierRoleStack) awaitTermStats(caseName string, logf func(string, ...any), label, project string, own bool) error {
+	if s.Process == nil && s.servingOutput == nil {
+		return nil
+	}
+	ctx := context.Background()
+	var kept bool
+	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.related_checks') IS NOT NULL AND to_regclass('public.search_term_totals') IS NOT NULL`).Scan(&kept); err != nil || !kept {
+		return err
+	}
+	served, err := s.servingSince()
+	if err != nil {
+		return fmt.Errorf("read when the serving process registered, which bounds the term-statistics refreshes owed: %w", err)
+	}
+	bound := identifierTermStatsBound
+	owed, deferred, held, err := identifierAwaitTermStatsRefresh(ctx, s.Pool, s.termStatsFailures, served, project, own, bound)
+	if len(owed) > 0 && logf != nil {
+		logf("term-stats-wait: role=%s case=%s label=%q checks=%s waited=%s bound=%s", s.Role, caseName, label, identifierChecksNamed(owed), held.Round(time.Millisecond), bound)
+	}
+	var settleErr error
+	if err == nil {
+		settleErr = s.settleDeferred(identifierProjectsOf(owed))
+	}
+	added, deferErr := s.deferTermStats(deferred, caseName, label)
+	if len(added) > 0 && logf != nil {
+		logf("term-stats-deferred: role=%s case=%s label=%q checks=%s", s.Role, caseName, label, identifierChecksNamed(added))
+	}
+	return errors.Join(err, settleErr, deferErr)
+}
+
+// termStatsFailures is each term-statistics refresh failure line every process serving s's
+// database has logged (identifierStacksOnDatabaseOf): a check s's wait reads may be another
+// process's, whose refresh logs its failure there alone. A stack with no serving process adds none.
+func (s *identifierRoleStack) termStatsFailures() string {
+	var lines strings.Builder
+	for _, each := range identifierStacksOnDatabaseOf(s) {
+		if logged, err := each.servingLines(identifierTermStatsFailedLine); err == nil {
+			lines.WriteString(logged)
+		}
+	}
+	return lines.String()
+}
+
+// identifierProjectsOf is the project of each of checks.
+func identifierProjectsOf(checks []identifierRelatedCheck) []string {
+	projects := make([]string, 0, len(checks))
+	for _, c := range checks {
+		projects = append(projects, c.project)
+	}
+	return projects
+}
+
+// awaitEarlierTermStats is the wait for earlier cases' related checks of every project before a
+// window opens on s (awaitTermStats, own false).
+func (s *identifierRoleStack) awaitEarlierTermStats(caseName string, logf func(string, ...any), label string) error {
+	return s.awaitTermStats(caseName, logf, label, "", false)
+}
+
+// identifierDeferredCheck is a related check deferred on a database (identifierChecksOwed): the
+// check, and the case and label of the window whose wait first found it.
+type identifierDeferredCheck struct {
+	check           identifierRelatedCheck
+	caseName, label string
+}
+
+// identifierDeferredSet is the related checks deferred on one database, which every stack serving
+// it shares: head and base serve one database in mixed-build, and each one's opening wait reads
+// every process's checks, so a check is kept once, a wait on either stack settles it for both, and a
+// window or the last release names its write once. mu guards checks.
+type identifierDeferredSet struct {
+	mu     sync.Mutex
+	checks []identifierDeferredCheck
+}
+
+var (
+	identifierDeferredSetsMu sync.Mutex
+	identifierDeferredSets   = map[string]*identifierDeferredSet{}
+)
+
+// identifierDeferredOn is the deferred set of the database at databaseURL, named as the holds name
+// it (identifierSweepHoldKey).
+func identifierDeferredOn(databaseURL string) (*identifierDeferredSet, error) {
+	key, err := identifierSweepHoldKey(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	identifierDeferredSetsMu.Lock()
+	defer identifierDeferredSetsMu.Unlock()
+	set := identifierDeferredSets[key]
+	if set == nil {
+		set = &identifierDeferredSet{}
+		identifierDeferredSets[key] = set
+	}
+	return set, nil
+}
+
+// add keeps each of checks d does not hold yet, found by the wait of caseName's window labelled
+// label, and answers those it added.
+func (d *identifierDeferredSet) add(checks []identifierRelatedCheck, caseName, label string) []identifierRelatedCheck {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var added []identifierRelatedCheck
+	for _, c := range checks {
+		if slices.ContainsFunc(d.checks, func(each identifierDeferredCheck) bool { return each.check == c }) {
+			continue
+		}
+		d.checks = append(d.checks, identifierDeferredCheck{check: c, caseName: caseName, label: label})
+		added = append(added, c)
+	}
+	return added
+}
+
+// settle drops from d the checks of projects, each a project whose fact was read: a wait that
+// ended on its totals row or its failure, or a window that named its write, so no later read names
+// that row again.
+func (d *identifierDeferredSet) settle(projects []string) {
+	if len(projects) == 0 {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.checks = slices.DeleteFunc(d.checks, func(each identifierDeferredCheck) bool { return slices.Contains(projects, each.check.project) })
+}
+
+// list is the checks d holds.
+func (d *identifierDeferredSet) list() []identifierDeferredCheck {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.checks)
+}
+
+// take answers the checks d holds, after which it holds none.
+func (d *identifierDeferredSet) take() []identifierDeferredCheck {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	checks := d.checks
+	d.checks = nil
+	return checks
+}
+
+// deferTermStats keeps each of checks on the deferred set of s's database (identifierDeferredSet.add)
+// and answers those it added.
+func (s *identifierRoleStack) deferTermStats(checks []identifierRelatedCheck, caseName, label string) ([]identifierRelatedCheck, error) {
+	set, err := identifierDeferredOn(s.DatabaseURL)
+	if err != nil {
+		return nil, err
+	}
+	return set.add(checks, caseName, label), nil
+}
+
+// settleDeferred drops from the deferred set of s's database the checks of projects, once a wait
+// has read each one's fact (identifierDeferredSet.settle).
+func (s *identifierRoleStack) settleDeferred(projects []string) error {
+	set, err := identifierDeferredOn(s.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	set.settle(projects)
+	return nil
+}
+
+// takeDeferredWrites is identifierDeferredWrites over the checks deferred on s's database, read
+// through q, after which the database keeps none: the last release of the hold of
+// search-term-stats reads it, and past that release the leased pass may write the projects too.
+// None where none is deferred.
+func (s *identifierRoleStack) takeDeferredWrites(ctx context.Context, q r4FactReader) ([]string, error) {
+	set, err := identifierDeferredOn(s.DatabaseURL)
+	if err != nil {
+		return nil, err
+	}
+	deferred := set.take()
+	if len(deferred) == 0 {
+		return nil, nil
+	}
+	return identifierDeferredWrites(ctx, q, deferred)
+}
+
+// identifierDeferredTotals reads on q the search_term_totals row of each project of deferred, as
+// "refreshed_at <time> xmin <id>", "" for a project that holds none. A refresh writes the row in the
+// transaction that writes the project's search_term_stats (api/related_terms.go:253 and :283 at B
+// 222d669e), and any write of the row moves its xmin.
+func identifierDeferredTotals(ctx context.Context, q r4FactReader, deferred []identifierDeferredCheck) (map[string]string, error) {
+	totals := make(map[string]string, len(deferred))
+	projects := make([]string, 0, len(deferred))
+	for _, d := range deferred {
+		totals[d.check.project] = ""
+		projects = append(projects, d.check.project)
+	}
+	rows, err := q.Query(ctx, `SELECT project_key, 'refreshed_at ' || refreshed_at::text || ' xmin ' || xmin::text FROM search_term_totals WHERE project_key = any($1)`, projects)
+	if err != nil {
+		return nil, fmt.Errorf("read the term statistics of the projects of the deferred related checks: %w", err)
+	}
+	for rows.Next() {
+		var project, at string
+		if err := rows.Scan(&project, &at); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("read the term statistics of the projects of the deferred related checks: %w", err)
+		}
+		totals[project] = at
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the term statistics of the projects of the deferred related checks: %w", err)
+	}
+	return totals, nil
+}
+
+// identifierDeferredWrites names, for each of deferred, a refresh of its project that wrote: the
+// project holds a search_term_totals row, which it lacked as the check was deferred
+// (identifierUnrefreshedChecksQuery), so a refresh wrote it since the check began, and neither a
+// wait read the project's fact nor a window named the write, either of which settles the check
+// (identifierDeferredSet.settle). The last release of a database's hold of search-term-stats reads
+// it while the hold stands (releaseIdleDuties), so no leased pass has written.
+func identifierDeferredWrites(ctx context.Context, q r4FactReader, deferred []identifierDeferredCheck) ([]string, error) {
+	totals, err := identifierDeferredTotals(ctx, q, deferred)
+	if err != nil {
+		return nil, err
+	}
+	var named []string
+	for _, d := range deferred {
+		if at := totals[d.check.project]; at != "" {
+			named = append(named, fmt.Sprintf("a term-statistics refresh of project %s wrote its totals row (%s) with no window waiting for it, after the related check %s that may have started it, deferred by case %s before its window %q",
+				d.check.project, at, identifierChecksNamed([]identifierRelatedCheck{d.check}), d.caseName, d.label))
+		}
+	}
+	return named, nil
+}
+
+// identifierDeferredTermsMark is what a window read, as it opened on a database, of the related
+// checks deferred there: the window's label, the database's URL and deferred set, which a read
+// again reads, and before, each deferred project's totals row as "refreshed_at <time> xmin <id>",
+// "" where it held none (identifierDeferredTotals).
+type identifierDeferredTermsMark struct {
+	label, databaseURL string
+	set                *identifierDeferredSet
+	before             map[string]string
+}
+
+// identifierMarkDeferredTerms reads the mark of the window labelled label on the database at
+// databaseURL, over its deferred set (identifierDeferredOn); nil where nothing is deferred there.
+func identifierMarkDeferredTerms(databaseURL, label string) (*identifierDeferredTermsMark, error) {
+	set, err := identifierDeferredOn(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	checks := set.list()
+	if len(checks) == 0 {
+		return nil, nil
+	}
+	before, err := identifierReadDeferredTotals(databaseURL, checks)
+	if err != nil {
+		return nil, err
+	}
+	return &identifierDeferredTermsMark{label: label, databaseURL: databaseURL, set: set, before: before}, nil
+}
+
+// identifierWriterTerms is the mark of the related checks deferred on a request's database for the
+// writer window labelled label that closes after the request's capture (recordClosed), read while
+// the capture still holds the sweep (read): the capture's own release names and settles a deferred
+// write inside the capture, and the writer window names one in the tail after that release, which a
+// mark read only as the tail begins would hold in its before. err is what kept it from being read,
+// and taken whether it was.
+type identifierWriterTerms struct {
+	label string
+	mark  *identifierDeferredTermsMark
+	err   error
+	taken bool
+}
+
+// read reads w's mark on the database at databaseURL (identifierMarkDeferredTerms).
+func (w *identifierWriterTerms) read(databaseURL string) {
+	w.mark, w.err = identifierMarkDeferredTerms(databaseURL, w.label)
+	w.taken = true
+}
+
+// identifierReadDeferredTotals is identifierDeferredTotals on a connection of its own to the
+// database at databaseURL, which needs no stack serving it.
+func identifierReadDeferredTotals(databaseURL string, deferred []identifierDeferredCheck) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("connect to read the term statistics of the deferred related checks' projects: %w", err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	return identifierDeferredTotals(ctx, conn, deferred)
+}
+
+// writes names, by the check whose project it is, each project of a check still deferred whose
+// totals row changed since m was read (identifierDeferredWritesBetween), and settles those checks,
+// so neither a later window nor the last release names the row again; none for a nil m.
+func (m *identifierDeferredTermsMark) writes() ([]string, error) {
+	if m == nil {
+		return nil, nil
+	}
+	deferred := m.set.list()
+	if len(deferred) == 0 {
+		return nil, nil
+	}
+	after, err := identifierReadDeferredTotals(m.databaseURL, deferred)
+	if err != nil {
+		return nil, err
+	}
+	named, written := identifierDeferredWritesBetween(m.before, after, deferred, m.label)
+	m.set.settle(written)
+	return named, nil
+}
+
+// identifierDeferredWritesBetween names each of deferred whose project's totals row before, as the
+// window labelled label opened, does not match after, as it closed, and answers those projects: a
+// refresh of the project wrote in the window, which no step of the window started, since a wait
+// that read the fact of a refresh of its own settles the project's deferred checks first, and the
+// check's refresh, which takes no lease, is its likely writer. A check deferred after the window
+// opened is not read.
+func identifierDeferredWritesBetween(before, after map[string]string, deferred []identifierDeferredCheck, label string) (named, projects []string) {
+	for _, d := range deferred {
+		was, marked := before[d.check.project]
+		if !marked || after[d.check.project] == was {
+			continue
+		}
+		named = append(named, fmt.Sprintf("a term-statistics refresh of project %s wrote its totals row inside the window %q, which no step of the window started: the likely writer is the refresh of the related check %s, deferred by case %s before its window %q",
+			d.check.project, label, identifierChecksNamed([]identifierRelatedCheck{d.check}), d.caseName, d.label))
+		projects = append(projects, d.check.project)
+	}
+	return named, projects
+}
+
+// stepWork answers the work a write owes on s's database that only its window shows
+// (identifierStepWork), and the projects it owes a refresh of: window is the write's own
+// transactions, totals what identifierReadTermTotals read as it began, nil owing none, and since
+// when it began. Each term-statistics refresh a related-item check the write committed started
+// (identifierTermStatsOwed) is owed until identifierTermStatsWaiting reads it settled, a failure
+// line counting only where it was logged since; the poll that first reads every one settled settles
+// those projects' deferred checks (settleDeferred), and a wait that ends before it settles none. A
+// check whose reason does not show whether it started one is an error naming it.
+func (s *identifierRoleStack) stepWork(ctx context.Context, window identifierXactWindow, totals map[string]bool, since time.Time) (*identifierStepWork, []string, error) {
+	work := &identifierStepWork{termStatsBound: identifierTermStatsBound}
+	if totals == nil {
+		return work, nil, nil
+	}
+	before, _, ok := window.bounds()
+	if !ok {
+		return nil, nil, fmt.Errorf("the write's window is unread: %+v", window)
+	}
+	rows, err := s.Pool.Query(ctx, `SELECT project_key, coalesce(reason, ''), coalesce(cardinality(terms), 0) > 0, xmin::text FROM related_checks WHERE xmin::text::bigint >= $1`, int64(before.xmin&0xffffffff))
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the related checks: %w", err)
+	}
+	var checks []identifierRelatedCheck
+	for rows.Next() {
+		var c identifierRelatedCheck
+		var xmin string
+		if err := rows.Scan(&c.project, &c.reason, &c.picked, &xmin); err != nil {
+			rows.Close()
+			return nil, nil, fmt.Errorf("read the related checks: %w", err)
+		}
+		if x, err := strconv.ParseUint(xmin, 10, 64); err == nil && window.xid32Own(x, false) {
+			checks = append(checks, c)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("read the related checks: %w", err)
+	}
+	owed, err := identifierTermStatsOwed(totals, checks)
+	if err != nil || len(owed) == 0 {
+		return work, owed, err
+	}
+	work.termStats = func(ctx context.Context) (string, bool, error) {
+		failed, _ := s.servingLines(identifierTermStatsFailedLine)
+		reason, waiting, err := identifierTermStatsWaiting(ctx, s.Pool, failed, identifierChecksSince(owed, since))
+		if err == nil && len(waiting) == 0 {
+			err = s.settleDeferred(owed)
+		}
+		return reason, len(waiting) > 0, err
+	}
+	return work, owed, nil
+}
+
+// identifierCoverageFoldBound is the most the coverage fold takes to move a delta once its write
+// commits: one fold period with its jitter and one fold's timeout (coverageFoldInterval,
+// coverageFoldJitter, coverageFoldTimeout, embedqueue/counts.go:43-45 at B da72fb0f).
+const identifierCoverageFoldBound = 21 * time.Second
+
+// identifierNodeBackfillBound is two ticks of the decisions step, since a row that lands just after
+// one tick's read waits for the next, and 15 s for that tick's backfill to write and commit its
+// batches: a node still owed after it is a backfill that fails, not one that is slow.
+const identifierNodeBackfillBound = 2*docs.BlockIndexReconcileInterval + 15*time.Second
+
+// identifierNodeBackfillOwed reads whether the decisions step owes a node on pool's database, and
+// what it read. While processes of more than one build serve the database, each tick of the step
+// writes the node of every row that no node names (docs' DecisionStep.probe, graphcensus.AsksOwed),
+// such as a document a builder inserts by SQL, dated at the row's created_at, so its graph_nodes
+// and graph_tuples rows commit after the write that left the row returned. Every process ticks each
+// docs.BlockIndexReconcileInterval. While one build serves the database, the step stops reading
+// what it owes once a read finds nothing, so nothing would write and nothing is owed. Builds are
+// counted as each server counts them (identifierLiveBuildsSQL), not through this binary's
+// processes.Live.
+func identifierNodeBackfillOwed(ctx context.Context, pool *pgxpool.Pool) (string, bool, error) {
+	var builds int
+	if err := pool.QueryRow(ctx, identifierLiveBuildsSQL, identifierServerLiveWindow.Seconds()).Scan(&builds); err != nil {
+		return "", false, fmt.Errorf("read the builds live: %w", err)
+	}
+	if builds < 2 {
+		return "", false, nil
+	}
+	owed, err := graphcensus.AsksOwed(ctx, &store.Store{Pool: store.NewPool(pool)})
+	if err != nil {
+		return "", false, fmt.Errorf("read what the decisions step owes: %w", err)
+	}
+	if !owed {
+		return "", false, nil
+	}
+	return fmt.Sprintf("the decisions step owes nodes, %d builds live", builds), true, nil
 }
 
 // identifierSearchIndexBusy is the settle's reading of the search index (api.RunSearchItemsWorker):
@@ -8631,6 +9571,9 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 		if req.priorState != nil && capture.failure == nil {
 			*req.priorState = capture.before
 		}
+		if req.writerTerms != nil && capture.failure == nil {
+			req.writerTerms.read(s.DatabaseURL)
+		}
 		defer func() {
 			finishAt := time.Now()
 			delta, guard, closedAt := s.finishInventoryEffectCapture(capture, identifierDeclaredTables(req), tables, req.ReadTables)
@@ -8924,7 +9867,7 @@ func doHTTPRequestWithTE(t testing.TB, client *http.Client, method, target, host
 	if host != "" {
 		req.Host = host
 	}
-	identifierRecordPresentation(target, req.Header)
+	answered := identifierRecordPresentation(target, req.Header)
 	resp, err := client.Do(req)
 	if err != nil {
 		if failure := identifierListenerCallFailure(t, method, target, err); failure != "" {
@@ -8940,6 +9883,7 @@ func doHTTPRequestWithTE(t testing.TB, client *http.Client, method, target, host
 		}
 		t.Fatalf("%s %s read body: %s", method, target, identifierCallError(err))
 	}
+	answered()
 	return httpAnswer{status: resp.StatusCode, header: resp.Header, body: data}, slices.Clone(resp.TransferEncoding)
 }
 
@@ -12755,6 +13699,9 @@ type identifierInventoryEffectCapture struct {
 	// wakes is where the window opened among the listener's sends and wake publishes, from which
 	// the wakes its sends owe are awaited (awaitOwedWakes).
 	wakes identifierWakeMark
+	// termTotals is what identifierReadTermTotals read as the window opened, from which the
+	// closing settle reads the term-statistics refreshes the request owes (stepWork).
+	termTotals map[string]bool
 }
 
 // identifierWakeSettle is how long the notification stream and the listener's wake report lines
@@ -12798,7 +13745,7 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 		settle: func(label string) error {
 			ctx, cancel := context.WithTimeout(caseCtx, 120*time.Second)
 			defer cancel()
-			if err := s.quiesceResult(ctx, label, true, readyLead, capture.waits, capture.kept, false); err != nil {
+			if err := s.quiesceResult(ctx, label, true, readyLead, capture.waits, capture.kept, false, nil); err != nil {
 				stage = "before-quiesce"
 				return err
 			}
@@ -12835,17 +13782,58 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 			return capture
 		}
 	}
+	if err := s.openCapture(ctx, &capture, tables, readTables); err != nil {
+		capture.failure = identifierFailedEffects("before-snapshot", err)
+		return capture
+	}
+	capture.presentedAt, capture.linesAt = identifierAccessMarkOf(s.DatabaseURL)
+	capture.logFrom = len(s.Process.Output.String())
+	return capture
+}
+
+// openCapture reads, as the capture's window opens, what its close starts from: the wakes its
+// sends may owe (wakeMark), the listener_ready reports logged, the before snapshot of tables and
+// readTables, and the projects holding term statistics (identifierReadTermTotals). The totals are
+// read last, the read nearest the request, so they are what the request's related-item checks
+// find.
+func (s *identifierRoleStack) openCapture(ctx context.Context, capture *identifierInventoryEffectCapture, tables, readTables []string) error {
 	capture.wakes = s.wakeMark()
 	ready := s.listenerReadyReports()
 	snap, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, tables, true, readTables...)
 	if err != nil {
-		capture.failure = identifierFailedEffects("before-snapshot", err)
-		return capture
+		return err
 	}
 	capture.before, capture.readyReports = snap, ready
-	capture.presentedAt, capture.linesAt = identifierAccessMarkOf(s.DatabaseURL)
-	capture.logFrom = len(s.Process.Output.String())
-	return capture
+	capture.termTotals, err = identifierReadTermTotals(ctx, s.Pool)
+	return err
+}
+
+// identifierClosingReadBound bounds closingSettle's reads, and its settle where that settle owes no
+// term-statistics refresh, and, apart from them, the close's waits and reads after the settle that
+// run on its context: not the wait for each table's access lines (identifierAccessLineBound).
+const identifierClosingReadBound = 120 * time.Second
+
+// closingSettle settles s's database before c's after snapshot (quiesceResult), waiting also for
+// the work the request owes that only its window shows (stepWork), and adds to closing and kept
+// what it waited for. Its reads are bounded at limit, and so is the settle unless it owes a
+// refresh: a refresh is bounded at identifierTermStatsBound, as on every path, and the settle ends
+// sooner once each owed refresh has committed or failed.
+func (s *identifierRoleStack) closingSettle(caseCtx context.Context, c identifierInventoryEffectCapture, limit time.Duration, closing identifierSettleWaits, kept *identifierKeptCountsSettle) error {
+	ctx, cancel := context.WithTimeout(caseCtx, limit)
+	defer cancel()
+	returned, err := identifierReadXact(ctx, s.Pool)
+	if err != nil {
+		return err
+	}
+	work, _, err := s.stepWork(ctx, identifierXactWindow{Before: c.before.XactEnd, After: returned}, c.termTotals, c.before.At)
+	if err != nil {
+		return err
+	}
+	settleCtx := ctx
+	if work.termStats != nil {
+		settleCtx = caseCtx
+	}
+	return s.quiesceResult(settleCtx, "inventory after request", true, 0, closing, kept, true, work)
 }
 
 // finishInventoryEffectCapture reads the after snapshot once Dispatch's work and the listener's
@@ -12879,20 +13867,22 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 		identifierReleaseSweepHold(c.t, c.hold)
 		return c.failure, nil, time.Time{}
 	}
-	ctx, cancel := context.WithTimeout(identifierAgentRelayCaseContext(context.Background(), c.t), 120*time.Second)
-	defer cancel()
+	caseCtx := identifierAgentRelayCaseContext(context.Background(), c.t)
 	// Inside the window a wait for the next listener_ready report could only bring it in. The
-	// closing settle's waits, each kind of work it found owed with how long, and what it read of the
+	// closing settle's time, each kind of work it found owed with how long, and what it read of the
 	// kept backlink counts' work, which the window's own request gives them, are logged on a line
 	// prefixed "closing-settle:".
 	closing, kept := identifierSettleWaits{}, &identifierKeptCountsSettle{}
-	if err := s.quiesceResult(ctx, "inventory after request", true, 0, closing, kept, true); err != nil {
+	began := time.Now()
+	if err := s.closingSettle(caseCtx, c, identifierClosingReadBound, closing, kept); err != nil {
 		identifierReleaseSweepHold(c.t, c.hold)
 		return identifierFailedEffects("after-quiesce", err), nil, time.Time{}
 	}
 	if logger, ok := c.t.(interface{ Logf(string, ...any) }); ok {
-		logger.Logf("closing-settle: role=%s case=%s waits=[%s] %s", s.Role, c.t.Name(), closing, kept)
+		logger.Logf("closing-settle: role=%s case=%s waited=%s waits=[%s] %s", s.Role, c.t.Name(), time.Since(began).Round(time.Millisecond), closing, kept)
 	}
+	ctx, cancel := context.WithTimeout(caseCtx, identifierClosingReadBound)
+	defer cancel()
 	spanFrom := c.before.At
 	if !c.readyAt.IsZero() {
 		spanFrom = c.readyAt
