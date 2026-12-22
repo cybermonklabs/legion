@@ -28,6 +28,9 @@ type Log interface {
 	Children(ctx context.Context, parent uuid.UUID) ([]uuid.UUID, error)
 	// OpenChildren includes detached children but excludes ended children.
 	OpenChildren(ctx context.Context, parent uuid.UUID) ([]ChildRef, error)
+	// TaskChild reads a task's child and whether the parent's task input committed, even if the
+	// child is detached or ended. A missing child has a zero ID.
+	TaskChild(ctx context.Context, parent uuid.UUID, callID string) (TaskChild, error)
 	// AppendInput appends an unfenced input or request. Permission is checked before finding
 	// repeats. A repeated delivery by the same actor and relay or a repeated rewind request
 	// by the same actor returns the first seq, even after the session ends.

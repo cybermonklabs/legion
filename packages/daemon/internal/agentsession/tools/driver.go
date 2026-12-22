@@ -122,11 +122,7 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 		if err != nil {
 			return event.CallToolResult{}, err
 		}
-		agent := "this session's agent"
-		if !a.Fork {
-			agent = "agent " + a.Agent
-		}
-		return event.TextResult(fmt.Sprintf("Started the subagent %s (%s). Its final message wakes this session when it ends.", id, agent), false), nil
+		return TaskStartedResult(id, a.Agent, a.Fork), nil
 	case Notes:
 		a, err := decode[notesArgs](args)
 		if err != nil {
@@ -173,6 +169,16 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 		return event.TextResult(renderHistory(events, abandoned, next), false), nil
 	}
 	return refuse(fmt.Errorf("no driver tool %q", name))
+}
+
+// TaskStartedResult reports a child once its task input is durable.
+func TaskStartedResult(id uuid.UUID, agent string, fork bool) event.CallToolResult {
+	if fork {
+		agent = "this session's agent"
+	} else {
+		agent = "agent " + agent
+	}
+	return event.TextResult(fmt.Sprintf("Started the subagent %s (%s). Its final message wakes this session when it ends.", id, agent), false)
 }
 
 const abandonedNote = "Events marked [abandoned] are on a branch this session was rewound away from.\n"

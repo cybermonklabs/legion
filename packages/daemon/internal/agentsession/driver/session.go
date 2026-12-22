@@ -395,8 +395,8 @@ func (s *session) newWindowHead() event.WindowHead {
 // started it, else the workspace's. The workspace's executor is asked with no calls too: its
 // answer tells it the new epoch, after which it refuses every command of an older one. A started
 // call whose executor the log no longer knows is missing. The registry snapshot must succeed
-// before retrying executor requests. A call that ran in a former driver and has no result is
-// missing too: nobody can say how far it got.
+// before retrying executor requests. A driver call that started without a result is marked
+// missing here; task recovery can still settle it from its durable child and input.
 func (s *session) reconcile() (executor.Reconciliation, error) {
 	byExecutor := map[string][]string{}
 	if s.workspace != nil {

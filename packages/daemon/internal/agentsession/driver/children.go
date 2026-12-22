@@ -77,6 +77,25 @@ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, err
 	return child, nil
 }
 
+// recoverTask settles a started task without creating a child or repeating its input.
+func (s *session) recoverTask(callID string) error {
+	child, err := s.log().TaskChild(s.ctx(), s.id, callID)
+	if err != nil {
+		return err
+	}
+	result := event.ToolResult{CallID: callID, Status: event.StatusError}
+	switch {
+	case child.ID == uuid.Nil:
+		result.Result = event.TextResult("No subagent was created before the driver stopped.", true)
+	case !child.Delivered:
+		result.Result = event.TextResult(fmt.Sprintf("Subagent %s was created, but its task input was not committed before the driver stopped.", child.ID), true)
+	default:
+		result.Status = event.StatusOK
+		result.Result = tools.TaskStartedResult(child.ID, child.Agent, child.Fork)
+	}
+	return s.write(event.KindToolResult, result)
+}
+
 func childCreationError(err error) error {
 	err = fmt.Errorf("create the child: %w", err)
 	if errors.Is(err, sessionlog.ErrForbidden) {

@@ -2655,6 +2655,108 @@ func TestForkedChildFirstEvent(t *testing.T) {
 	}
 }
 
+type taskRecoveryGate struct {
+	sessionlog.Log
+	parent   uuid.UUID
+	boundary string
+	wait     func(context.Context) error
+}
+
+func (g taskRecoveryGate) CreateFork(ctx context.Context, id uuid.UUID, actor event.Actor, spec sessionlog.SessionSpec, cp event.Event) (uuid.UUID, error) {
+	if g.boundary == "before_child" && spec.Parent != nil && *spec.Parent == g.parent {
+		return uuid.Nil, g.wait(ctx)
+	}
+	return g.Log.CreateFork(ctx, id, actor, spec, cp)
+}
+
+func (g taskRecoveryGate) AppendInput(ctx context.Context, id uuid.UUID, actor event.Actor, ev event.Event, opts sessionlog.AppendOpts) (int64, bool, error) {
+	if g.boundary == "before_delivery" && id != g.parent && actor == event.SessionActor(g.parent) && ev.Kind == event.KindInput {
+		return 0, false, g.wait(ctx)
+	}
+	return g.Log.AppendInput(ctx, id, actor, ev, opts)
+}
+
+func (g taskRecoveryGate) Write(ctx context.Context, id uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
+	if g.boundary == "before_result" && id == g.parent && len(evs) == 1 && evs[0].Kind == event.KindToolResult {
+		return nil, g.wait(ctx)
+	}
+	return g.Log.Write(ctx, id, epoch, evs...)
+}
+
+func TestRecoverDriverTaskFromChildLog(t *testing.T) {
+	for _, tc := range []struct {
+		boundary string
+		status   event.ResultStatus
+		text     string
+	}{
+		{"before_child", event.StatusError, "No subagent was created"},
+		{"before_delivery", event.StatusError, "its task input was not committed"},
+		{"before_result", event.StatusOK, "Started the subagent "},
+	} {
+		t.Run(tc.boundary, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, rigOptions{lease: 2 * time.Second})
+			r.agent("lead", "You lead.")
+			r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+				if !strings.Contains(req.userText(), "child assignment") && len(req.results()) == 0 {
+					return calls(toolCall{"task1", "task", `{"fork":true,"task":"child assignment","tools":["task"]}`}), nil
+				}
+				return say("done"), nil
+			}
+			parent := r.session(sessionlog.SessionSpec{Agent: "lead", Depth: 2, Tools: []string{"task"}})
+			atBoundary := make(chan struct{})
+			var once sync.Once
+			_, stop := r.start("first-task-driver", func(c *Config) {
+				c.Log = taskRecoveryGate{Log: r.log, parent: parent, boundary: tc.boundary, wait: func(ctx context.Context) error {
+					once.Do(func() { close(atBoundary) })
+					<-ctx.Done()
+					return ctx.Err()
+				}}
+			})
+			r.send(parent, "parent", "parent assignment")
+			testwait.WithinPolling(t, 8*time.Second, testwait.Poll, "the task to reach "+tc.boundary, func() bool {
+				select {
+				case <-atBoundary:
+					return true
+				default:
+					return false
+				}
+			})
+			stop()
+			children, err := r.log.Children(testwait.Context(t), parent)
+			wantChildren := 0
+			if tc.boundary != "before_child" {
+				wantChildren = 1
+			}
+			if err != nil || len(children) != wantChildren {
+				t.Fatalf("at %s the log has children %v, %v; want %d", tc.boundary, children, err, wantChildren)
+			}
+			r.start("recovered-task-driver", nil)
+			ev := r.await(parent, "the recovered task's result", kind(event.KindToolResult))
+			result := decode[event.ToolResult](t, ev)
+			if result.Status != tc.status || len(result.Result.Content) != 1 ||
+				!strings.Contains(result.Result.Content[0].Text, tc.text) {
+				t.Fatalf("recovered task = %+v; want %s containing %q", result, tc.status, tc.text)
+			}
+			if len(children) != 0 && !strings.Contains(result.Result.Content[0].Text, children[0].String()) {
+				t.Fatalf("recovered task result does not name its child %s: %+v", children[0], result)
+			}
+			count := 0
+			for _, ev := range r.events(parent) {
+				if ev.Kind == event.KindToolStarted && decode[event.ToolStarted](t, ev).CallID == result.CallID {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Fatalf("task %s started %d times, want once", result.CallID, count)
+			}
+			if got, err := r.log.Children(testwait.Context(t), parent); err != nil || !slices.Equal(got, children) {
+				t.Fatalf("recovery changed children from %v to %v: %v", children, got, err)
+			}
+		})
+	}
+}
+
 func TestForkRequestPrefix(t *testing.T) {
 	r, _, child, requests := forkedChild(t)
 	source := requests[0]

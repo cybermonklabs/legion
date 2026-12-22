@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
@@ -37,6 +38,33 @@ func (l *PG) Children(ctx context.Context, parent uuid.UUID) ([]uuid.UUID, error
 		return nil, fmt.Errorf("sessionlog: children of %s: %w", parent, err)
 	}
 	return ids, nil
+}
+
+type TaskChild struct {
+	ID        uuid.UUID
+	Agent     string
+	Fork      bool
+	Delivered bool
+}
+
+func (l *PG) TaskChild(ctx context.Context, parent uuid.UUID, callID string) (TaskChild, error) {
+	var child TaskChild
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		err := tx.QueryRow(ctx, pg.Read(`
+			select s.id, s.agent, s.fork_session is not null, exists (
+				select 1 from events e where e.session_id = s.id and e.delivery_id = 'task:' || s.id::text
+					and e.kind = 'input' and e.author = 'driver' and e.actor = $3 and e.body->>'source' = 'parent')
+			from sessions s where s.parent_id = $1 and s.create_key = $2`,
+			parent, callID, event.SessionActor(parent).String())).Scan(&child.ID, &child.Agent, &child.Fork, &child.Delivered)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return TaskChild{}, fmt.Errorf("sessionlog: task %s of %s: %w", callID, parent, err)
+	}
+	return child, nil
 }
 
 // PutAgentDefinition stores body under "sha256:" and the hex SHA-256 of its exact bytes.
