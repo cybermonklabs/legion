@@ -102,7 +102,7 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 // The issue and its plan are separate reads, so they are made in one read-only transaction that
 // reads one snapshot (repeatable read): a version taken between them is read whole or not at all.
 func withTextInForce(ctx context.Context, pool *store.Pool, records record.Store, issue string, generation, run uint64, planTask, task string, target *reworkDelivery) (string, error) {
-	if !workflow.HoldsTaskText(task) && target == nil {
+	if !workflow.HoldsTaskText(task) {
 		return task, nil
 	}
 	rewritten := task
@@ -135,8 +135,12 @@ type reworkDelivery struct {
 
 func withSharedReturnReports(ctx context.Context, tx pgx.Tx, records record.Store, issue *record.Issue, plan *record.StoredPlan, taskID string, target reworkDelivery, task string) (string, error) {
 	active, ok := plan.TaskOf(taskID)
-	if !ok || (active.State != record.TaskRunning && active.State != record.TaskHeld) ||
+	if !ok || !active.State.RunningOrHeld() ||
 		active.Place.Kind != record.PlaceStep || active.Counts.Pass <= 0 || active.PassedHead == "" {
+		return task, nil
+	}
+	lastImplementation, ok := record.StepOfPlace(plan.Steps[taskID], record.TaskPlace{Kind: record.PlaceRetro})
+	if !ok || active.Place.Position != lastImplementation.Position {
 		return task, nil
 	}
 	run, ok, err := records.RunOfEntry(ctx, tx, issue.Key, issue.Generation, target.claim, target.role, target.entry)

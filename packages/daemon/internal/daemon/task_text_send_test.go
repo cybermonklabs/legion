@@ -180,3 +180,121 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 		t.Fatalf("task text after a move back at the same passed head = %q, want the unchanged text %q", afterMoveBack, resent)
 	}
 }
+
+func TestTaskTextSkipsReportReadsOutsideTheReworkStep(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Phase: phase.Implementing, Generation: 1,
+		Title: "Workflow", Status: "in_progress", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
+	putOutboxIssue(t, pool, records, issue)
+	openTree(t, pool, "LEGION", issue.Tree)
+	at := time.Now().UTC()
+	const taskID = "work"
+	const planned = "Continue work. Task text: the owner's plan.\n```\nImplement it.\n```\n"
+	const bare = "Continue work."
+	if !workflow.HoldsTaskText(planned) || workflow.HoldsTaskText(bare) {
+		t.Fatal("the planned task must hold the owner's part and the bare task must not")
+	}
+	last := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact",
+			Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: at}
+		tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: taskID, PlanVersion: 1,
+			BlockText: "Implement it.", State: record.TaskRunning, Place: last}}
+		steps := []record.PlanStep{
+			{Issue: issue.Key, Generation: issue.Generation, Task: taskID, Position: 1, Role: "prepare", Type: "implementation", Agent: "prepare"},
+			{Issue: issue.Key, Generation: issue.Generation, Task: taskID, Position: 2, Role: "implementer", Type: "implementation", Agent: "implementer"},
+		}
+		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		if err := records.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, at, true); err != nil {
+			return err
+		}
+		return records.SetPassedHead(ctx, tx, issue.Key, issue.Generation, taskID, "head-under-rework")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range []struct {
+		name, body  string
+		pos, pass   int
+		issueReads  int
+		reportReads int
+	}{
+		{name: "first_pass", body: planned, pos: 2, issueReads: 1},
+		{name: "earlier_implementation", body: planned, pos: 1, pass: 1, issueReads: 1},
+		{name: "without_owners_part", body: bare, pos: 2, pass: 1},
+		{name: "rework_at_last_implementation", body: planned, pos: 2, pass: 1, issueReads: 1, reportReads: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := int64(i + 1)
+			place := record.TaskPlace{Kind: record.PlaceStep, Position: tc.pos}
+			role := claim.RoleImplementer
+			if tc.pos == 1 {
+				role = "prepare"
+			}
+			token := mustClaimToken(t, issue.Key, role)
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				open, err := records.OpenRuns(ctx, tx, []string{issue.Key})
+				if err != nil {
+					return err
+				}
+				for _, run := range open {
+					if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+						return err
+					}
+				}
+				task := storedTaskID(t, tx, records, issue.Key, issue.Generation, taskID)
+				if err := records.MoveTask(ctx, tx, task, place, record.TaskRunning); err != nil {
+					return err
+				}
+				if err := records.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, taskID, record.ReturnCounts{Pass: tc.pass}); err != nil {
+					return err
+				}
+				_, err = records.StartRun(ctx, tx, task, place, record.RunStart{Claim: token, StartedAt: at,
+					Entry: record.RunEntry{Entry: entry, Task: tc.body},
+					Record: func(ref record.StepRef) record.StepRecord {
+						return record.StepRecord{ID: workflow.StepID(issue.Key, issue.Generation, ref.Place(), ref.Starts()),
+							Task: taskID, Step: tc.pos, Kind: record.PlaceStep, Role: string(role), Type: "implementation",
+							Agent: string(token), Generation: issue.Generation, StartedAt: &at}
+					}})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			counted := &taskTextReads{Store: records}
+			sender := &workflowRuntime{pool: pool, records: counted}
+			_, _, err := sender.taskText(ctx, supervise.Claim{Issue: issue.Key, Token: token, Role: role},
+				supervise.Delivery{Task: tc.body, PlanTask: taskID, Generation: issue.Generation, Entry: entry})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if counted.issues != tc.issueReads || counted.runs != tc.reportReads || counted.reports != tc.reportReads {
+				t.Fatalf("task send made %d issue, %d entry and %d report reads, want %d, %d and %d",
+					counted.issues, counted.runs, counted.reports, tc.issueReads, tc.reportReads, tc.reportReads)
+			}
+		})
+	}
+}
+
+type taskTextReads struct {
+	record.Store
+	issues, runs, reports int
+}
+
+func (s *taskTextReads) Issue(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
+	s.issues++
+	return s.Store.Issue(ctx, tx, key)
+}
+
+func (s *taskTextReads) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, role claim.Role, entry int64) (record.Run, bool, error) {
+	s.runs++
+	return s.Store.RunOfEntry(ctx, tx, issue, generation, token, role, entry)
+}
+
+func (s *taskTextReads) SharedReturnReports(ctx context.Context, tx pgx.Tx, run record.StepRef, head string) ([]string, error) {
+	s.reports++
+	return s.Store.SharedReturnReports(ctx, tx, run, head)
+}
