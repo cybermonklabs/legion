@@ -1,10 +1,10 @@
 package api
 
 // 20261222113947 existing-pull-request-registration: register_plan takes a task that names an
-// existing pull request of the issue's repository as its work. It refuses a plan that names the
-// same pull request for more than one task or names a pull request already held by another task
-// of the daemon's project. It answers 409 PLAN_REFUSED and identifies the existing task, by
-// issue and task ID for a binding on another issue. It does not write the refused plan.
+// existing pull request in the issue's repository or its configured rename partner. It refuses
+// a pull request in another repository, the same pull request named for more than one task, or
+// a pull request held by another task in the project. It answers 409 PLAN_REFUSED, identifies
+// the issue and task that hold the pull request where applicable, and does not write the plan.
 // No request or response shape changes.
 const existingPullRequestRegistrationContract = 20261222113947
 

@@ -109,11 +109,15 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Its own testing and review steps attest it; a plan that names no such step for it runs as written.
   A failure of its own attesting step returns nothing: the task goes on with the report, and the step runs again at the pull request's current head once the task's last step has passed.
   Its needs gate its start, and their work is not joined into the pull request, since that would write someone else's branch.
-  One pull request binds to one task in the daemon, even across issues.
-  Legion refuses a plan that names an already bound pull request and identifies the task that holds it.
-  A later plan version cannot give the pull request to another task by dropping the task that holds it.
-  Legion also refuses a pull request in another repository, because the issue's pod reads only the issue's repositories.
-  When GitHub refuses the merge of such a task for a conflict its merger cannot resolve, Legion wakes the task's named attester, or else tells the owner, and adds no step and moves the task to no other step; the merger retries once the pull request can merge.
+  One live task reserves a pull request in the daemon, whether the task opens it or names it as its work.
+  Registration refuses a competing plan and identifies the holder, even on the same issue.
+  A default or resumed plan with a competing assignment starts no task, and Legion tells the architect who holds it.
+  A later plan version cannot give a bound pull request to another task by dropping the task that holds it.
+  Legion refuses a plan that names a pull request in another repository.
+  If the read cannot find the pull request's head in the issue's repository, as with a fork, the task stays unbound and Legion tells the architect.
+  At the merge gate, a head reached only through merges of main keeps every pass, including the owner's acceptance.
+  If GitHub refuses a merge for a conflict or a required check that the change fails, the merger returns the task with the reason and no step.
+  Legion wakes the named attester, or tells the owner if the plan names none, without moving the task out of merging.
   An issue that Dispatch opened for a pull request no issue owned carries that pull request, and with no plan of its owner its default task has it as its work and runs the project's default steps less every implementation step.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.

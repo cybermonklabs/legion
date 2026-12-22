@@ -4,12 +4,15 @@ body: |-
     (`pull_request="owner/name#N"`), such as a bot's update of a dependency. The task runs with no
     implementer: its steps run `legion working-copy --branch <task-branch> --ref <head-branch>`
     to read the pull request in the task's own working copy without tracking its branch for a push.
-    Its own tester or reviewer attests it, the owner accepts it, and its merger merges it.
-    The daemon creates, resets, joins, opens or closes nothing on it.
-    An issue Dispatch opened for a pull request no issue owned runs, with no plan of its owner, the
-    project's default steps without implementation. Plan registration refuses a pull request that
-    another task already holds, even on another issue, and names that task. It also refuses a pull
-    request in another repository.
+    Its own tester or reviewer attests it where the plan names one. The daemon does not write
+    the branch or the pull request. An issue that Dispatch opens for an unowned pull request
+    can run the default steps without implementation.
+
+    Legion refuses plans that name another repository's pull request or one that another task
+    already holds. If the pull request is missing or its head is in a fork, Legion tells the
+    architect and does not assign it. At the merge gate, merges of main keep prior passes,
+    including owner acceptance. A merger that returns a conflict or failed required check
+    wakes the task's named tester or reviewer, or notifies the owner if the plan names none.
 time: 2026-12-22T05:16:45Z
 custom:
     Issue: INFRA-3570

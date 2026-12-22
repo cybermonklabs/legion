@@ -257,10 +257,16 @@ Legion writes nothing to that pull request's branch, and opens, closes or resets
 The task's own `tester` and `reviewer` steps attest the pull request; a plan that names no such step for it runs as written.
 Where such a step fails, the task goes on to its next step with the report, and the step runs again at the pull request's current head once the task's last step has passed.
 The task's `needs` gate its start, but their work is not joined into the pull request.
-Legion refuses a plan when another task already holds its pull request, even on another issue, and names the task that holds it.
+Legion refuses a plan when another task already holds its pull request and identifies the holder, even on the same issue.
+If the default plan or an earlier plan would take a pull request that another task holds, Legion tells the architect and starts no work on that plan.
 A later version cannot give a bound pull request to another task.
-Legion also refuses a pull request from another repository.
-When GitHub refuses such a task's merge for a conflict its merger cannot resolve, the task's named attester is woken, or else the owner is told, and the merger retries once the pull request can merge.
+Legion refuses a plan that names a pull request in another repository.
+If GitHub cannot supply a head branch in the issue's repository, such as when the branch is in a fork, Legion tells the architect and does not assign the pull request.
+At the merge gate, an update that consists only of merges of main does not require a new test, review or owner acceptance from Legion.
+The repository's required checks still apply.
+If GitHub refuses a merge for a conflict or a required check that the change fails, the merger returns the task with that reason.
+Legion wakes the named tester or reviewer, or tells the owner if the plan names no such step.
+The task stays in merging.
 Where Dispatch opened the issue for a pull request no issue owned, and the owner gives no plan, the default task has that pull request as its work and runs the default steps less every step of the type `implementation`.
 The plan defines each of its roles in a `plan_role` block such as `:::plan_role{#prober type="testing" model="<a listed model>"}`, whose text is the role's prompt.
 Dispatch writes such a block from the block schema version that its manifest names as `plan_role`'s `creatable_since` and refuses one before that; Legion reads and runs each role a stored plan's blocks define.
