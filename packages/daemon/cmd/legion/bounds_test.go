@@ -32,14 +32,14 @@ const testBoundMargin = 30 * time.Second
 
 // boundByTheDeadline gives every bound legion registers with programbound, each beside its
 // declaration, span from when its wait starts, or what is left of deadline less 30 s where that
-// comes first, in this process and in each run of this binary as `legion` whose environment is this
-// process's own (testDeadlineEnv, testSpanEnv), which legionBuild also links into the `legion` it
-// builds. TestMain passes it this binary's own deadline (testwait.BinaryDeadline) and
-// testwait.DefaultSpan. Each product bound fits the real program or service, and none is what a test
-// here reads: each is all the time a stand-in has to start and answer, and a loaded machine makes
-// starts slow. At a box load of about 1,100 a git behind a one-line script ran out
-// ghroute.GitReadBound's 30 s in TestGhRepoGitConfigRefusalWithNoGitOrAnOldGit, and at a load
-// average of 744 a run of this binary as `legion gh` reached the stand-in gh after
+// comes first. That applies in this process, in each run of this test binary as `legion` that
+// inherits testDeadlineEnv and testSpanEnv, and in the standalone CLI fixture, which reads the
+// same deadline and span from its sidecar file. TestMain passes this binary's own deadline
+// (testwait.BinaryDeadline) and testwait.DefaultSpan. Each product bound fits the real program or
+// service, and none is what a test here reads: each is all the time a stand-in has to start and
+// answer, and a loaded machine makes starts slow. At a box load of about 1,100 a git behind a
+// one-line script ran out ghroute.GitReadBound's 30 s in TestGhRepoGitConfigRefusalWithNoGitOrAnOldGit,
+// and at a load average of 744 a run of this binary as `legion gh` reached the stand-in gh after
 // visibilityAnswerBound's 15 s in TestLegionGhReadsOnlyWhatTheSharedCheckReadsAsARead. A program
 // that never answers still fails its row by name within the span, however late in the run its wait
 // starts. A test that reads a bound's own stop sets that bound itself, and a bound a test has set
