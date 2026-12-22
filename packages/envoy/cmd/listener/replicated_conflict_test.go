@@ -19,10 +19,9 @@ import (
 // answers it 10164, which nats.ErrKeyExists does not match, where a bucket of one copy answers
 // 10071, which it does. Before, a claim or a delete that lost such a race and reached a write
 // route's error was answered as a bus that did not answer, a 503 with Retry-After: 1.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the race's rewrite at every member's store of it (testnats.Cluster.RaceKeyValue).
 func TestForcedOrderALostConditionalWriteOnAReplicatedBucketIsTheStoresAnswer(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
-	// CompareAndSwap that refuses a second test hooking the server at once, and holds the race's
-	// rewrite at every member's store of it (testnats.Cluster.RaceKeyValue).
 	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
 	hooks := testnats.Hook(t)
 	conn := testnats.Connect(t, cluster.Servers[0].URL())

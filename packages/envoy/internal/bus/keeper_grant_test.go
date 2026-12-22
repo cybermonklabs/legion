@@ -71,8 +71,9 @@ func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) 
 // other bucket each time an operator lowers it. The grant denies only the refused bucket's
 // STREAM.INFO. The relay counts sends, including any repeat when the refusal arrives after the
 // read limit (readAgain). The count stays fixed inside each backoff and grows once it passes.
+//
+//nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in startDeniedKeeper).
 func TestTheKeeperAsksABucketItsGrantRefusesOncePerBackoffAndRaisesTheOthersEachPass(t *testing.T) {
-	// Not parallel: it calls t.Setenv (NATS_NKEY_SEED, in startDeniedKeeper).
 	const granted, refused = "envoy_keeper_granted", "envoy_keeper_refused"
 	refusedRead := openSubject(refused)
 	k := startDeniedKeeper(t, refusedRead, refusedRead, granted, refused)
@@ -124,8 +125,9 @@ func TestTheKeeperAsksABucketItsGrantRefusesOncePerBackoffAndRaisesTheOthersEach
 // the keeper's next read finds it at its copies and sends no update, so the update is still
 // refused. The relay counts the keeper's reads of the bucket, which the server answers, so the row
 // knows the keeper asked again before it reads the log.
+//
+//nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in startDeniedKeeper).
 func TestTheKeeperClaimsNoGrantForAnUpdateItHasNotSentAgain(t *testing.T) {
-	// Not parallel: it calls t.Setenv (NATS_NKEY_SEED, in startDeniedKeeper).
 	const refused = "envoy_keeper_update_refused"
 	stream := "KV_" + refused
 	k := startDeniedKeeper(t, updateSubject(refused), openSubject(refused), refused)

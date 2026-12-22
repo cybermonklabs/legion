@@ -63,10 +63,9 @@ func raceRoles(t *testing.T, cluster *testnats.Cluster, hooks *testnats.Hooks, r
 // as one that loses to a write already stored is: the bucket answers it 10164, which
 // nats.ErrKeyExists does not match, where a bucket of one copy answers 10071, which it does.
 // Before, each row's write answered the loss as a failure of the bucket.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds each race's rewrite at every member's store of it (testnats.Cluster.RaceKeyValue).
 func TestForcedOrderAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
-	// CompareAndSwap that refuses a second test hooking the server at once, and holds each race's
-	// rewrite at every member's store of it (testnats.Cluster.RaceKeyValue).
 	cluster, reg := openReplicatedRegistry(t)
 	hooks := testnats.Hook(t)
 	ctx := context.Background()
@@ -234,10 +233,9 @@ func TestForcedOrderAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) 
 // replicated, on a bucket of three copies, is read as the lost compare-and-swap it is: the bucket
 // answers it 10164, which nats.ErrKeyExists does not match. The pass keeps the claim, logs it as
 // rewritten since its scan, and counts it neither reaped nor skipped.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the race's rewrite at every member's store of it (testnats.Cluster.RaceKeyValue).
 func TestForcedOrderTheRoleReaperKeepsAClaimItCannotReadWhoseDeleteLosesToAReplicatingWrite(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
-	// CompareAndSwap that refuses a second test hooking the server at once, and holds the race's
-	// rewrite at every member's store of it (testnats.Cluster.RaceKeyValue).
 	logs, logger := ownLogs()
 	// The pass (ReapRoleClaims) and the scan after it (roleClaimsUntil) use the role bucket alone,
 	// so the registry holds that bucket, at three copies as in openReplicatedRegistry, and starts no
