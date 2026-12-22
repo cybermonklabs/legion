@@ -407,12 +407,14 @@ const searchItemsStatistics = `alter table search_items set (autovacuum_enabled 
 // table the builds' own deletes have emptied, document_search_builds or document_search_owed, holds
 // ACCESS EXCLUSIVE on it for up to 20 ms, so a test that builds its documents and requires every
 // unit to succeed failed wherever autovacuum reached its clone part way through the builds. With
-// it off, every lock a test's build meets is one the test or its server takes.
+// it off, every lock a test's build meets is one the test or its server takes. A template migrated
+// through a version before those tables, as the question revision templates are, has none of them,
+// so each statement names its table if it exists.
 const documentSearchBuildTables = `
-	alter table document_search_owed set (autovacuum_enabled = false);
-	alter table document_search_builds set (autovacuum_enabled = false, toast.autovacuum_enabled = false);
-	alter table document_search_chunks set (autovacuum_enabled = false, toast.autovacuum_enabled = false);
-	alter table document_search_state set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
+	alter table if exists document_search_owed set (autovacuum_enabled = false);
+	alter table if exists document_search_builds set (autovacuum_enabled = false, toast.autovacuum_enabled = false);
+	alter table if exists document_search_chunks set (autovacuum_enabled = false, toast.autovacuum_enabled = false);
+	alter table if exists document_search_state set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
 // templateSteps are the statements migrateWith runs, each in turn and in this order, on each
 // template it builds, after the migrations. It builds Open's template, OpenAtSendRequestKeyColumn's
