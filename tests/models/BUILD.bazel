@@ -151,8 +151,8 @@ step_test(
 # not, and when it cannot read a list.
 deadline_test(
     name = "agentsession_steps",
-    src = "agentsession/steps-agree.sh",
     size = "small",
+    src = "agentsession/steps-agree.sh",
     args = ["$(rootpath agentsession/protocol.qnt)"],
     data = ["agentsession/protocol.qnt"],
 )

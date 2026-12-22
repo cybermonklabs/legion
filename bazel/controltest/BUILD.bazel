@@ -13,12 +13,12 @@ harness_test(
 
 go_control_run_test(
     name = "control_noop_inner",
+    size = "small",
     filter = "TestAnswer",
     inner = True,
     library = "//bazel/controltest/fixture",
     message = "the fixture answer changed",
     patch = "noop.patch",
-    size = "small",
     test = "//bazel/controltest/fixture:fixture_test",
 )
 
@@ -29,23 +29,23 @@ control_must_fail_test(
 
 go_control_run_test(
     name = "control_rebuilt_library",
+    size = "small",
     filter = "TestAnswer",
     library = "//bazel/controltest/fixture",
     message = "the fixture answer changed",
     patch = "change-answer.patch",
-    size = "small",
     test = "//bazel/controltest/fixture:fixture_test",
 )
 
 go_control_run_test(
     name = "control_data_override",
+    size = "small",
     data_override = "//bazel/controltest/fixture:testdata/value.txt",
     data_override_env = "LEGION_CONTROL_FIXTURE_DATA",
     filter = "TestData",
     library = "",
     message = "the fixture data changed",
     patch = "data.patch",
-    size = "small",
     test = "//bazel/controltest/fixture:fixture_test",
 )
 
@@ -68,6 +68,7 @@ metadata_mismatch_test(
 
 go_control_run_test(
     name = "control_e2e_rebuild",
+    size = "medium",
     deadline = 120,
     env = {
         "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
@@ -80,7 +81,6 @@ go_control_run_test(
     message = "want the tool's own result",
     patch = "//packages/daemon/internal/agentsession/e2e:controls/driver-ignores-record.patch",
     services = ["postgres"],
-    size = "medium",
     tags = ["x86_64"],
     test = "//packages/daemon/internal/agentsession/e2e:e2e_test",
 )
