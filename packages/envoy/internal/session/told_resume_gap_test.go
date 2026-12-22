@@ -9,15 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// sameToldPoint reports whether two told resume points name the same stream and sequence, none
-// being the same as none.
-func sameToldPoint(a, b *ToldResumePoint) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
-}
-
 // An entry is JSON in the session bucket, so its told resume point (SessionEntry.ToldResumeGap)
 // is written with its stream and sequence and read back whole (encodeSessionEntry, DecodeEntry),
 // and an entry that records none writes no told_resume_gap key at all. A listener of a build
@@ -71,9 +62,10 @@ func TestAToldResumePointSurvivesTheBucketAndIsOmittedWhenNil(t *testing.T) {
 }
 
 // A write of a session's entry that records no told resume point keeps the one the entry it
-// replaces carries (write), so a heartbeat, which tells no gap from a point already told, keeps
-// the record of it; a registration that records a point of its own replaces it. Control: with the
-// entry written as given (write before this row), the heartbeat drops the point and the row fails.
+// replaces carries (PutWithin), so a heartbeat, which tells no gap from a point already told, keeps
+// the record of it; a registration that records a point of its own replaces it. Control: with
+// PutWithin's merge writing the entry's told point as given, the heartbeat drops the point and the
+// row fails.
 func TestAnEntryWriteKeepsTheToldResumePointOfTheEntryItReplaces(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -107,4 +99,50 @@ func TestAnEntryWriteKeepsTheToldResumePointOfTheEntryItReplaces(t *testing.T) {
 	if got := stored("the later registration"); !sameToldPoint(got.ToldResumeGap, later) {
 		t.Fatalf("after a registration that told a later point's gap the entry is %+v, want the told point %+v", got, later)
 	}
+}
+
+// A write that sets the told resume point writes its entry's point as it is where the entry it
+// replaces still records the point its caller recorded, and an entry that records none then clears
+// the stored one (PutSettingTold): a registration whose answer did not tell the point its earlier
+// write recorded sets back the point that write replaced. Where another write since recorded
+// another point, or none, the write keeps the stored one. Control: with the merge ignoring the
+// recorded point, the two writes over another write's point, or none, set theirs and the row fails.
+func TestAWriteThatSetsTheToldResumePointWritesItsEntrysPoint(t *testing.T) {
+	t.Parallel()
+	client := setupNATS(t)
+	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the registry: %v", err)
+	}
+	const sessionID = "ses_told_set"
+	earlier := &ToldResumePoint{StreamID: "stream-a", Seq: 41}
+	recorded := &ToldResumePoint{StreamID: "stream-a", Seq: 57}
+	another := &ToldResumePoint{StreamID: "stream-a", Seq: 63}
+	record := func(what string, point *ToldResumePoint) {
+		t.Helper()
+		if err := registry.Put(sessionID, SessionEntry{MachineID: "listener-a", ToldResumeGap: point}); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	setBack := func(what string, entry SessionEntry, want *ToldResumePoint) {
+		t.Helper()
+		entry.MachineID, entry.Title = "listener-a", what
+		if _, _, err := registry.PutSettingTold(t.Context(), sessionID, entry, recorded, nil); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		got, err := registry.Refresh(t.Context(), sessionID)
+		if err != nil {
+			t.Fatalf("read %s's entry from the bucket after %s: %v", sessionID, what, err)
+		}
+		if got.Title != what || !sameToldPoint(got.ToldResumeGap, want) {
+			t.Errorf("after %s the entry holds title %q and the told point %+v, want its title and the told point %+v", what, got.Title, got.ToldResumeGap, want)
+		}
+	}
+	record("the write that recorded a point", recorded)
+	setBack("the write that sets back an earlier point", SessionEntry{ToldResumeGap: earlier}, earlier)
+	record("the write that recorded the point again", recorded)
+	setBack("the write that sets back none", SessionEntry{}, nil)
+	setBack("the write after another write cleared the point", SessionEntry{ToldResumeGap: earlier}, nil)
+	record("another write that recorded another point", another)
+	setBack("the write after another write recorded another point", SessionEntry{ToldResumeGap: earlier}, another)
 }

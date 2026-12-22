@@ -1,21 +1,24 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { ConnectionCallbacks } from "@legion/proof-editor/transport";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, Route, Routes, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { elementPaint, elementTimingObserver } from "../../__tests__/first-screen-timing";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
-import type { Artifact, IssueDetails } from "../../api/types";
+import type { Artifact, Comment, IssueAskThreadRow, IssueDetails } from "../../api/types";
 import * as firstLoad from "../../lib/first-load";
 import { PANEL_MARKS } from "../../lib/first-load";
 import { beginRead, endRead } from "../../lib/read-observation";
 import type { FirstLoadRecord } from "../../lib/timing-contract";
 import { DocumentRuntime } from "../doc/runtime";
+import { answeredAsk, thread } from "../inbox/ask-card-fixture";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ISSUE_TABS, type IssueTab } from "../refs/page-routes";
@@ -64,7 +67,7 @@ const COMMENT = {
   resolved_by: null,
   suggestion: null,
   turn: null,
-} as never;
+} satisfies Comment;
 
 function issueWith(data: boolean): IssueDetails {
   return {
@@ -77,8 +80,10 @@ function issueWith(data: boolean): IssueDetails {
       ? [
           {
             active_at: "2026-09-10T00:00:00Z",
+            blockers: [],
             external_links: [],
             key: "CORE-2",
+            needs: [],
             status: "todo",
             subtree_done: 0,
             subtree_total: 1,
@@ -127,9 +132,15 @@ function issueWith(data: boolean): IssueDetails {
   } as unknown as IssueDetails;
 }
 
+interface PanelReads {
+  readonly asks?: IssueAskThreadRow[];
+  readonly comments?: Comment[];
+}
+
 /** Answers every read today's page makes for `issue`, each tab's own read holding one row where
  *  `data` and none otherwise, and answers what puts them back. */
-function answerReads(issue: IssueDetails, data: boolean): () => void {
+function answerReads(issue: IssueDetails, data: boolean, reads: PanelReads): () => void {
+  const comments = reads.comments ?? (data ? [COMMENT] : []);
   const spies = [
     spyOn(api, "getIssue").mockResolvedValue(issue),
     spyOn(api, "getMyState").mockResolvedValue({
@@ -152,10 +163,10 @@ function answerReads(issue: IssueDetails, data: boolean): () => void {
           ]
         : []) as never
     ),
-    spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
-    spyOn(api, "listComments").mockResolvedValue(data ? [COMMENT] : []),
-    spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage(data ? [COMMENT] : [])),
+    spyOn(api, "listIssueAsks").mockResolvedValue(reads.asks ?? []),
+    spyOn(api, "listIssueAskThreads").mockResolvedValue(reads.asks ?? []),
+    spyOn(api, "listComments").mockResolvedValue(comments),
+    spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage(comments)),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),
@@ -248,10 +259,11 @@ function Navigator({ into }: { into: { current?: NavigateFunction } }) {
 function renderTab(
   tab: IssueTab | `artifacts/${string}`,
   data: boolean,
-  navigator: { current?: NavigateFunction } = {}
+  navigator: { current?: NavigateFunction } = {},
+  reads: PanelReads = {}
 ) {
   const issue = issueWith(data);
-  restore = answerReads(issue, data);
+  restore = answerReads(issue, data, reads);
   const runtime = fakeDocumentRuntime({ text: data ? "The document's first words." : "" });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -347,6 +359,201 @@ test.each([
     );
   } finally {
     view.unmount();
+  }
+});
+
+const ANSWERED_ASK = answeredAsk();
+const SUGGESTION = {
+  ...COMMENT,
+  anchor: {
+    artifact_id: SPEC.id,
+    block_id: "block-1",
+    mark_id: "mark-1",
+    orphaned: false,
+    quote: "The old line.",
+    version: 1,
+  },
+  body: "Suggested replacement.",
+  suggestion: { accepted: null, replace_with: "The replacement line." },
+} satisfies Comment;
+
+const previewCorpus = [
+  ["prose is only an HTML comment", "<!-- no reader-visible words -->", false],
+  ["prose is a thematic break", "---", false],
+  ["prose is a reference definition", "[def]: https://example.com", false],
+  ["prose is an image only", "![Diagram](/icon.svg)", false],
+  ["prose is a fenced HTML comment", "```\n<!-- literal code -->\n```", true],
+  ["prose follows an HTML comment", "<!-- private -->\n\nSome visible prose.", true],
+  ["prose is an indented HTML comment", "    <!-- shown as code -->", true],
+] as const;
+
+type FirstConversationCase = [label: string, reads: PanelReads, id: string, content: string];
+
+const firstConversationCases: FirstConversationCase[] = [
+  [
+    "an answered ask",
+    { asks: [{ ...ANSWERED_ASK, last_reply: null, thread: thread(ANSWERED_ASK) }] },
+    "ask:ask-1",
+    "[data-ask-record-row]",
+  ],
+  [
+    "a collapsed suggestion without a prose preview",
+    { comments: [SUGGESTION] },
+    "comment:comment-1",
+    "del",
+  ],
+  [
+    "a collapsed suggestion with empty prose",
+    { comments: [{ ...SUGGESTION, body: "" }] },
+    "comment:comment-1",
+    "del",
+  ],
+  ...previewCorpus.flatMap(([label, body, readsAsText]) =>
+    ([false, true] as const).map<FirstConversationCase>((suggestion) => [
+      `a ${suggestion ? "suggestion" : "comment"} whose ${label}`,
+      { comments: [{ ...(suggestion ? SUGGESTION : COMMENT), body }] },
+      "comment:comment-1",
+      readsAsText ? "[data-markdown-preview]" : suggestion ? "del" : "p",
+    ])
+  ),
+  [
+    "an unanchored suggestion with replacement text alone",
+    { comments: [{ ...SUGGESTION, anchor: null, body: "" }] },
+    "comment:comment-1",
+    "ins",
+  ],
+  [
+    "an unanchored suggestion without prose or replacement text",
+    {
+      comments: [
+        {
+          ...SUGGESTION,
+          anchor: null,
+          body: "",
+          suggestion: { ...SUGGESTION.suggestion, replace_with: "" },
+        },
+      ],
+    },
+    "comment:comment-1",
+    "p",
+  ],
+  [
+    "a collapsed deleted comment",
+    {
+      comments: [
+        {
+          ...COMMENT,
+          body: "",
+          deleted_at: "2026-09-20T00:05:00Z",
+          deleted_by: COMMENT.author,
+        },
+      ],
+    },
+    "comment:comment-1",
+    "[data-post-deleted]",
+  ],
+];
+
+test.each(firstConversationCases)(
+  "Conversation records its first screen when its first card is %s",
+  async (_label, reads, id, content) => {
+    firstLoad.resetFirstLoads();
+    // A synthetic page starts here, not at the test worker's navigation zero.
+    const trigger = spyOn(firstLoad, "firstLoadTrigger").mockReturnValue({
+      kind: "push",
+      timeStamp: performance.now(),
+    });
+    const paints = elementTimingObserver();
+    paints.install();
+    const marks = spyOn(performance, "mark");
+    const { view } = renderTab("conversation", true, {}, reads);
+    try {
+      const header = await waitFor(() => {
+        const element = view.container.querySelector("[elementtiming=issue-page-content]");
+        if (element === null) throw new Error("the issue has no painted headline");
+        return element;
+      });
+      const card = await waitFor(() => {
+        const element = view.container.querySelector("[data-turn]");
+        if (element?.getAttribute("data-turn") !== id || !element.textContent?.trim()) {
+          throw new Error(`the first Conversation card did not draw ${id}`);
+        }
+        return element;
+      });
+      const at = performance.now();
+      const readable = [...card.querySelectorAll("[elementtiming]")].filter((node) =>
+        node.textContent?.trim()
+      );
+      paints.emit([elementPaint(header, at), ...readable.map((node) => elementPaint(node, at))]);
+      window.dispatchEvent(new Event("pagehide"));
+
+      const sample = marks.mock.calls.find(([name]) => name === "dispatch.first-load")?.[1]
+        ?.detail as FirstLoadRecord | undefined;
+      expect(sample).toMatchObject({
+        tab: "conversation",
+        trigger: "push",
+        first_screen_missing: false,
+        first_screen_readable: true,
+        first_screen_ms: expect.any(Number),
+      });
+      const panelMarks = [...card.querySelectorAll("[elementtiming=issue-panel-content]")];
+      expect(panelMarks).toHaveLength(1);
+      expect(panelMarks[0]?.closest(content)).not.toBeNull();
+      if (_label.includes("an image only")) {
+        expect(card.querySelector('img[alt="Diagram"]')).not.toBeNull();
+      }
+    } finally {
+      view.unmount();
+      trigger.mockRestore();
+      marks.mockRestore();
+      paints.restore();
+      firstLoad.resetFirstLoads();
+    }
+  }
+);
+
+test("the first expanded comment marks its root byline, not its reply's byline", async () => {
+  const user = userEvent.setup();
+  const reply = {
+    ...COMMENT,
+    id: "reply-1",
+    reply_to: COMMENT.id,
+    body: "A reply to the first comment.",
+    created_at: "2026-09-20T01:00:00Z",
+  };
+  const { view } = renderTab("conversation", true, {}, { comments: [COMMENT, reply] });
+  try {
+    await user.click(await screen.findByRole("button", { name: "Expand thread" }));
+    await screen.findByText("A reply to the first comment.");
+    const first = view.container.querySelector('[data-turn="comment:comment-1"]');
+    const marks = [...(first?.querySelectorAll("[elementtiming=issue-panel-content]") ?? [])];
+    expect(marks).toHaveLength(1);
+    expect(marks[0]?.querySelector(`time[datetime="${COMMENT.created_at}"]`)).not.toBeNull();
+    expect(marks[0]?.closest("[data-reply]")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the first comment keeps a readable byline while its root editor is open", async () => {
+  const user = userEvent.setup();
+  const body = spyOn(api, "getCommentBody").mockResolvedValue({
+    answer: { id: COMMENT.id, blocks: [], body: COMMENT.body, indexed: false },
+    etag: '"0"',
+  });
+  const { view } = renderTab("conversation", true);
+  try {
+    await user.click(await screen.findByRole("button", { name: "Expand thread" }));
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    await screen.findByRole("button", { name: "Save" });
+    const first = view.container.querySelector('[data-turn="comment:comment-1"]');
+    const marks = [...(first?.querySelectorAll("[elementtiming=issue-panel-content]") ?? [])];
+    expect(marks).toHaveLength(1);
+    expect(marks[0]?.querySelector(`time[datetime="${COMMENT.created_at}"]`)).not.toBeNull();
+    expect(marks[0]?.textContent?.trim()).toBeTruthy();
+  } finally {
+    view.unmount();
+    body.mockRestore();
   }
 });
 

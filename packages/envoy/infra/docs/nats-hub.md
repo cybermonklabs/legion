@@ -235,46 +235,10 @@ reply whose subject names the session the frame was sent to.
 It needs no rule of its own; [Permission sets](../README.md#permission-sets) names the entries
 that carry it.
 
-The sets of a user no session shares, `ListenerPermissions` and `ListenerHostPermissions`, alone
-hold the session consumers' calls on every consumer of the stream (`$JS.API.CONSUMER.CREATE`,
-`INFO`, `DELETE` and `MSG.NEXT` on `ENVOY_NOTIFICATIONS.*`, the create with a filter subject on
-`ENVOY_NOTIFICATIONS.*.>`, `$JS.ACK.ENVOY_NOTIFICATIONS.*.>`, and the stream's consumer list
-`$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS`, which a listener that starts relaying every session
-at once reads instead of one info each), with which a listener keeps one pull consumer per
-session. A NATS wildcard is a whole token, so those entries reach every consumer of the stream,
-other listeners' and Dispatch's included, which is why a user any session shares holds none:
-`HostPermissions` and `DispatchPermissions` keep their per-durable scope. A listener connecting as
-a `machineId` or a `dispatchMachineId` user therefore keeps its own durable alone and refuses
-every registration that asks for consumer delivery `503 no_grant`, so a session registering
-through it is not registered at all and receives nothing until its listener's grant carries the
-session consumers. The same two sets end with the session consumers' selection bucket
-`envoy_session_consumers`'s leader read and key writes, and none of its stream's create or update
-(`natsgrant.KVRecordStore`), so a listener keeps each session's current consumer name there in
-the fresh consumer naming mode and never makes the bucket itself
-([Permission sets](../README.md#permission-sets)). Every set above subscribes to the role lanes in
-the queue group every listener shares, `envoy-roles`, beside the machine's own, since each user
-runs a listener.
-
-The same sets that hold the session consumers' calls, and `DispatchPermissions` beside them, hold
-the read of a page of the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`
-(`bus.StreamConsumerNamesSubject`), the one stream's alone, with which a listener's start that
-moves the role lanes off a stream an older listener created with them lists the stream's consumers.
-`DispatchPermissions` holds it for the listener beside `envoy-dispatch`, which connects as
-Dispatch's user; `envoy-dispatch` itself owns no stream.
-A `machineId` or `sessionUser` user holds none of it, and an edge listener's grant takes it out.
-
 The listener, listener-host, webhook-listener, host, Dispatch, session and edge grants hold no
 subject of the task bucket `legion_tasks`.
 The topology service keeps its declared store's provisioning calls
 ([Permission sets](../README.md#permission-sets)).
-
-`ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`, and no other set, also hold the calls of the census bucket `envoy_census`
-(`natsgrant.Census`), which holds the stream census's committed record and the floor counting's
-checkpoint: the bucket's KV calls with its create and the keeper's raise, and
-`$JS.API.STREAM.PURGE.KV_envoy_census`, which the census store sends filtered to one deleted
-chunk's subject to remove its delete marker, since the bucket has no maximum age. A `machineId`,
-`dispatchMachineId`, `sessionUser`, `daemon: true` or measurement user, and an edge listener's
-grant, hold none of its writes and not its purge.
 
 `nkey` is the public key `envoy-infra seed generate` prints, and the seed stays in the secret
 store it wrote (see [NATS seeds](../README.md#nats-seeds)): a host's listener reads it from there
@@ -387,15 +351,17 @@ answers its projected token as `topology/<account>` with `natsgrant.Topology()`,
 connect with the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`), the grant's one
 subscribe.
 
-**What the callout alone does not change.** While the hub has a `sessionUser`, a client presenting
+**What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
 publish to every `_INBOX.` subject and subscribe to every session's relay subject
 (`core.SessionPermissions`). nats-server gives a client that presents no user name, password,
 token or nkey the `no_auth_user`'s key, and skips the callout for a key in `auth_users`
 (nats-server v2.15.1 `server/auth.go:919-922` and `:756`); the same test measures it. So turning
-the callout on gives a client that presents a token its own grant, and narrows no client that
+the callout on gives a client that presents a token its own grant, and narrows no TCP client that
 presents none. That needs the `sessionUser` removed, which refuses every client that presents no
-credential: do it only once every client presents one.
+credential: do it only once every client presents one. On a clustered hub with `websocket`, the
+server refuses the anonymous fallback and every static NKey user on that listener; authenticated
+WebSocket clients go through the same callout as other clients.
 
 `privateProjects` says the deployment may make a Dispatch project private, which the deployment's
 requirement for private projects allows only while every client connects through the auth service. So it is
@@ -996,17 +962,6 @@ The release that adds `$JS.API.STREAM.NAMES` to the listener grant adds that sub
 `listener`, a `machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a
 hub to it replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A
 clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
-The release that adds the census bucket `envoy_census` adds its calls and its purge to
-`ListenerPermissions`, and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`,
-while every other set gains nothing of it; it likewise changes the rendered users of every hub with
-a `listener` or a `listenerMachineId` user and replaces such a hub's VM once, and a hub with
-neither keeps its VM.
-The release that adds the read of the stream's consumer names,
-`$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`, adds it to `ListenerPermissions`, and so to
-`ListenerHostPermissions` and `WebhookListenerHostPermissions`, and to `DispatchPermissions`,
-while `HostPermissions`, `SessionPermissions` and `DaemonPermissions` gain nothing; it changes the
-rendered users of every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user
-and replaces such a hub's VM once, and a hub with none of them keeps its VM.
 The release that takes every stream's create and update out of `HostPermissions`, and adds a
 subscribe deny of `notifications.ci.>` to every set built on the listener grant but the edge
 listener's and Dispatch's (`ListenerPermissions`, `ListenerHostPermissions`,

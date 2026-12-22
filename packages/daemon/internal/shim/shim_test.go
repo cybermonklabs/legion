@@ -945,7 +945,7 @@ func (p *peer) readLine(t *testing.T) ([]byte, bool) {
 			return nil, false
 		}
 	}
-	// The read's deadline is the one every wait has: the moment the shared wait gives up.
+	// The read's deadline is the one a wait begun now has: the moment the shared wait gives up.
 	deadline, _ := testwait.Context(t).Deadline()
 	if err := p.conn.SetReadDeadline(deadline); err != nil {
 		t.Fatalf("set a read deadline: %v", err)
@@ -2559,7 +2559,7 @@ func TestAToolCallSummaryCutsTheArgumentsAfterTheURLRule(t *testing.T) {
 }
 
 // jjRun runs one jj command in the workspace it reads, as every jj a test starts must
-// (docs/testing.md).
+// (docs/testing/a-test-that-starts-jj-or-git-names-a-working-directory.md).
 func jjRun(t *testing.T, home, dir string, args ...string) string {
 	t.Helper()
 	return workspaceCommand(t, home, dir, append([]string{"jj"}, args...))
@@ -2579,7 +2579,7 @@ func jjGit(t *testing.T, home, dir string, args ...string) string {
 // its own.
 //
 // home is the fixture's, and the shim under test is given the same one, so the two read one
-// configuration (docs/testing.md). It is outside the workspace: a fixture asserts on what the
+// configuration (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md). It is outside the workspace: a fixture asserts on what the
 // workspace holds, and a home under it would put jj's and git's own files into the very change
 // under test.
 func workspaceCommand(t *testing.T, home, dir string, args []string) string {

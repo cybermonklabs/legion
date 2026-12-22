@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -493,7 +495,7 @@ func TestARegistrationOfTwoPassesCountsOneGap(t *testing.T) {
 		if passes > 1 {
 			return
 		}
-		if _, err := rig.harness.registry.Remove(context.Background(), sessionID, []string{dropped}, store.RoleReleaseAuthority{}); err != nil {
+		if _, err := rig.harness.registry.Remove(context.Background(), sessionID, []string{dropped}, store.RoleReleaseAuthority{}, nil); err != nil {
 			t.Errorf("unsubscribe from %s: %v", dropped, err)
 		}
 	}
@@ -805,7 +807,7 @@ func pausedEdgeRelay(t *testing.T, sessionID string) *probeMarkRig {
 // it withheld (noteRepositoryGap), and waits for this relay's copy of the entry to carry it.
 func (r *probeMarkRig) noteMark(t *testing.T, mark string) {
 	t.Helper()
-	if err := r.harness.sessions.SetRepositoryGap(testwait.Context(t), r.sessionID, mark); err != nil {
+	if err := r.harness.sessions.SetRepositoryGap(testwait.Context(t), r.sessionID, mark, nil); err != nil {
 		t.Fatalf("mark %s's entry with %s: %v", r.sessionID, mark, err)
 	}
 	testwait.Until(t, "the relay's copy of the session's entry to carry "+mark, func() (string, bool) {
@@ -951,4 +953,96 @@ func TestAProbeResendLeavesAnAnswersGapPairingToTheNextFrame(t *testing.T) {
 		t.Fatalf("after the restart's frame the mark of %s is %d, want none", sessionID, mark)
 	}
 	requireRewinds(t, rig.relayRig, sessionID, relayRewindReply.String())
+}
+
+// TestAGapAnUnchangedPassWithdrewCountsOnceWhateverTheFullPathAnswers settles a registration whose
+// unchanged path computed an answer gap and set the session's mark, and whose entry write another
+// write won or whose fence failed (registrationGap.withdrawn), so the full path answers in its
+// place. The mark stands for that answer: a frame with Envoy-Gap the run sent meanwhile and the
+// full path's own gap are one notice, and the registration's answer counts the frame's notice
+// where it carries no gap of its own or is refused. Each row counts on its own deliveryOutcomes.
+func TestAGapAnUnchangedPassWithdrewCountsOnceWhateverTheFullPathAnswers(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_withdrawn_gap"
+	for _, row := range []struct {
+		name       string
+		frame      bool
+		fullGap    bool
+		refused    bool
+		wantCounts float64
+	}{
+		{name: "the full path tells the gap", fullGap: true, wantCounts: 1},
+		{name: "a frame told the gap, then the full path tells it", frame: true, fullGap: true, wantCounts: 1},
+		{name: "the full path tells no gap", wantCounts: 0},
+		{name: "a frame told the gap, then the full path tells none", frame: true, wantCounts: 1},
+		{name: "a frame told the gap, then the registration is refused", frame: true, refused: true, wantCounts: 1},
+		{name: "the registration is refused", refused: true, wantCounts: 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			met := metrics.New()
+			notices := &gapNotices{delivery: &sessionDelivery{outcomes: newDeliveryOutcomes(met)}}
+			g := &registrationGap{notices: notices, sessionID: sessionID}
+			g.found()
+			if row.frame {
+				notices.frameSent(sessionID, true)
+			}
+			g.withdrawn()
+			if row.fullGap {
+				g.found()
+			}
+			if row.refused {
+				g.refused(logging.NewWithWriter("test", io.Discard))
+			} else {
+				g.answeredOK()
+			}
+			if got := seriesValue(t, met, gapSeries); got != row.wantCounts {
+				t.Errorf("the registration counted %g gap notices, want %g", got, row.wantCounts)
+			}
+		})
+	}
+}
+
+// A full path's entry write sets back only a point the unchanged path's write of its registration
+// recorded and the full path's answer does not tell (registrationGap.toldToRestore): after that
+// write recorded P over Q (recordedOver), a full path that tells no resume point's gap sets the
+// entry back to Q where it still records P, and one over a write that replaced no point sets it
+// back to none. A full path that tells P itself sets nothing back, and neither does one after an
+// unchanged write that recorded no point. No row reads the bus.
+func TestAFullPathSetsBackOnlyAToldPointItsUnchangedWriteRecordedAndItDidNotTell(t *testing.T) {
+	t.Parallel()
+	p := session.ToldResumePoint{StreamID: "stream-a", Seq: 41}
+	q := session.ToldResumePoint{StreamID: "stream-a", Seq: 17}
+	for _, row := range []struct {
+		name           string
+		told, replaced *session.ToldResumePoint
+		fullTells      *session.ToldResumePoint
+		wantRestore    *session.ToldResumePoint
+		wantRecorded   *session.ToldResumePoint
+		wantOK         bool
+	}{
+		{name: "the unchanged write recorded P over Q, and the full path tells none", told: &p, replaced: &q, wantRestore: &q, wantRecorded: &p, wantOK: true},
+		{name: "the unchanged write recorded P over none, and the full path tells none", told: &p, wantRecorded: &p, wantOK: true},
+		{name: "the unchanged write recorded P over Q, and the full path tells P", told: &p, replaced: &q, fullTells: &p},
+		{name: "the unchanged write recorded no point over Q, and the full path tells none", replaced: &q},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			g := &registrationGap{sessionID: "ses_told_restore"}
+			g.recordedOver(row.told, row.replaced, 7)
+			restore, recorded, ok := g.toldToRestore(row.fullTells)
+			if ok != row.wantOK || !sameToldPoint(restore, row.wantRestore) || !sameToldPoint(recorded, row.wantRecorded) {
+				t.Errorf("toldToRestore(%+v) = %+v, %+v, %t; want %+v, %+v, %t", row.fullTells, restore, recorded, ok, row.wantRestore, row.wantRecorded, row.wantOK)
+			}
+		})
+	}
+}
+
+// sameToldPoint reports whether two told resume points name the same stream and sequence, none
+// being the same as none.
+func sameToldPoint(a, b *session.ToldResumePoint) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }

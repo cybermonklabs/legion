@@ -2,8 +2,12 @@
 // which finds the owed messages the stream removed, framed copies the session saw no completion
 // for, and counts each once as expired under stream_removed. It judges a message by its stored
 // sequence, not only by the stream's first sequence, so a copy a DeleteMsg removed from inside the
-// stream counts too. It changes no delivery and no acknowledgement: it reads the stream and the
-// relays' identity records (delivery_identity.go), and lets go of the identities it proves removed.
+// stream counts too. It changes no acknowledgement: it reads the stream and the relays' identity
+// records (delivery_identity.go), and lets go of the identities it proves removed. Its read of the
+// stream's state, the first read of each cycle, also gives the listener the stream's identity and
+// first sequence it holds (heldStreamFront), held as soon as that read answers, which decides an
+// unchanged heartbeat's delivery.gap for a resume point whose next sequence is below that first
+// sequence (sessionDelivery.heldResumeGap).
 
 package main
 
@@ -96,7 +100,8 @@ func startPresenceObserver(ctx context.Context, relays *sessionRelays, reads pre
 	return ended
 }
 
-// cycle is one presence cycle. It reads the stream's state once, then:
+// cycle is one presence cycle. It reads the stream's state once and holds the identity and first
+// sequence that read gives as the listener's (sessionRelays.holdStreamFront), then:
 //
 //  1. An owed message below the first sequence was removed: it counts one stream_removed, with no
 //     message read.
@@ -124,6 +129,7 @@ func (o *presenceObserver) cycle(ctx context.Context) {
 		}
 		return
 	}
+	o.relays.holdStreamFront(state.StreamID, state.FirstSeq)
 	if state != o.state {
 		o.state = state
 		clear(o.present)
@@ -213,4 +219,20 @@ func (m *sessionRelays) presenceRemoved(streamID string, seq uint64) {
 	}
 	m.framesMu.Unlock()
 	m.outcomes().expired(expiryStreamRemoved, uint64(removed))
+}
+
+// heldStreamFront is the stream's identity and the first sequence it held as the presence
+// observer's last successful read found them (presenceObserver.cycle), one pair for the listener.
+type heldStreamFront struct {
+	streamID string
+	firstSeq uint64
+}
+
+// holdStreamFront keeps streamID and firstSeq, a presence cycle's read of the stream, as the pair
+// the listener holds (sessionDelivery.heldStream), which sessionDelivery.heldResumeGap reads.
+func (m *sessionRelays) holdStreamFront(streamID string, firstSeq uint64) {
+	if m == nil || m.delivery == nil || streamID == "" {
+		return
+	}
+	m.delivery.heldStream.Store(&heldStreamFront{streamID: streamID, firstSeq: firstSeq})
 }

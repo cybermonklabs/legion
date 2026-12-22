@@ -43,7 +43,7 @@ const roleForwardTimeout = 2 * time.Second
 // (storeRequestWaitOr), the wait that build gives each answer of the server, so a listener process
 // a row starts does not end a forward the row needs answered at 2 s of a loaded machine. The kept
 // lane's forward goes through listenerDeliveryHandlerConfig's forwardRole (startRoleForward),
-// which makes it with bus.Client.StartRequestStoredWithinBy under a context of this bound on the
+// which makes it with bus.Client.StartRequestStoredWithin under a context of this bound on the
 // clock startRoleForward was built on (clock.Real in production). The publish route's forward
 // waits the client's request wait instead (forwardWindow), which a test's own client sets too.
 func roleForwardBound() time.Duration {
@@ -85,7 +85,6 @@ func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
 
 type listenerDeliveryHandlerConfig struct {
 	client *bus.Client
-	census *censusSeries
 	// edge is the edge listener's own grant (edgeGrant, edge_nats.go), nil on every other
 	// listener. The grant publishes no kept role lane (natsgrant.Edge), so an edge listener keeps
 	// no role message for a role's next holder and hands no kept lane over (keepForNextHolder,
@@ -95,13 +94,15 @@ type listenerDeliveryHandlerConfig struct {
 	// report, since the grant may not publish the wake topic (reportNoRecordWake, reportFollowedWakes).
 	edge *edgeGrant
 	// forwardRole publishes a role-lane envelope to the holder's agent subject under msgID, its
-	// Nats-Msg-Id when not empty, as a forward of the caller its call passes, and returns the wait
-	// for its outcome; main.go wires startRoleForward(client, clock.Real()). The publish route and
-	// the role lane pass bus.CallerStoredPublish, and the kept lane's walk bus.CallerKeptLane. The
-	// forward counts as delivered once the stream acknowledges storing it, which is what its wait
-	// returns the acknowledgement for: the sequence of the copy the stream holds under msgID, and
-	// Duplicate where an earlier forward stored it. The wait's error wraps
-	// errEarlierAttemptInProcess (earlierAttemptInProcess) when the stream refused a
+	// Nats-Msg-Id when not empty, and returns the wait for its outcome; main.go wires
+	// startRoleForward(client, clock.Real()). The forward carries the values of its ctx, none of its
+	// cancellation or deadline: a kept lane's walk marks it as made under the role's guard
+	// (bus.WithLockHeld), so a forward the walk makes while the connection is down sends nothing
+	// and answers bus.ErrRequestLostWithConnection at once, unsent (bus.RequestUnsent). The forward
+	// counts as delivered once the stream acknowledges storing it, which is what its wait returns
+	// the acknowledgement for: the sequence of the copy the stream holds under msgID, and
+	// Duplicate where an earlier forward stored it. The wait's
+	// error wraps errEarlierAttemptInProcess (earlierAttemptInProcess) when the stream refused a
 	// send of the forward as still in process under an earlier forward under msgID and timeout
 	// ended, or a later send failed, before an answer named that forward's copy: a forward under
 	// msgID reached the stream and may yet be stored, whether or not the error also wraps
@@ -142,11 +143,6 @@ type listenerDeliveryHandlerConfig struct {
 	messagesReceived  *metrics.Counter
 	messagesDelivered *metrics.Counter
 	messagesNAKed     *metrics.Counter
-	// durableAcks counts each answer the machine durable's handler sends that settles a message
-	// there (envoy_service_durable_acknowledgements_total under listener): every acknowledgement,
-	// and a NAK of the last delivery the durable's limit allows (deliveryMessage.finalize,
-	// finalizeAfter). Nil counts nothing, as in a test config that registers none.
-	durableAcks *bus.DurableAcks
 	// fanoutUnresponsiveSkips counts the topic fan-outs this listener skipped because the session
 	// that registered the interest is past the live window (fanoutDelivery): the message is stored
 	// for that session all the same. It is not a failed delivery: the count says how much of a
@@ -159,8 +155,10 @@ type listenerDeliveryHandlerConfig struct {
 	// role, under two labels: kept_by, listener, dispatch_outbox for a copy Dispatch's outbox
 	// kept (bus.KeptCopyOutbox), or dispatch_keep_for for a copy Dispatch asked the listener to
 	// keep (bus.KeptCopyDispatchKept), a copy a Legion daemon asked a keep time for counting as
-	// the listener's; and stale, true for a copy no walk had claimed whose
-	// window ended more than an hour before the walk that dropped it (roleKeepStaleAfter).
+	// the listener's; and stale, true for a copy no walk had claimed that the
+	// stream stored more than its window and an hour before the walk that dropped it
+	// (roleKeepStaleAfter): its own store time, not when its message was first kept, so a
+	// takeover's copy of an old frame is not stale at the first walk after it.
 	// A listener copy dropped with stale false is one whose sender is sent a dead letter when
 	// its publish named one. A copy Dispatch answers for gets an expiry notice even when
 	// stale, a copy of its delivery of a post (bus.KeptCopyDispatchDelivery) among them.
@@ -176,6 +174,12 @@ type listenerDeliveryHandlerConfig struct {
 	// (envoy_role_dead_letters_total, endKeptCopyWithDeadLetter), under the label result: stored
 	// for one the stream took, refused for one it refused for good, which is not sent again.
 	roleDeadLetters *metrics.Counter
+	// roleReceipts counts the receipts this listener's relays sent the sender of a role message
+	// whose holder's session answered the frame done (envoy_role_receipts_total,
+	// settleOwedReceipt), under the label result: stored for one the stream took, refused for one
+	// it refused for good, which is not sent again, and not_stored for one that still failed at the
+	// frame's relayReceiptDeliveries-th delivery.
+	roleReceipts *metrics.Counter
 	// roleKeptExpiryNotices counts the expiry notices a walk sent Dispatch for a copy Dispatch
 	// answers for that it dropped (envoy_role_kept_expiry_notices_total,
 	// endKeptCopyWithExpiryNotice): a copy Dispatch's outbox kept, a copy of Dispatch's delivery
@@ -219,30 +223,27 @@ type listenerDeliveryHandlerConfig struct {
 	// that is open, so every copy of the configuration reads that one answer. A test rig sets an
 	// answer of its own, and may set it again over an earlier one.
 	consumerGrant *consumerGrantAnswer
-	// keepPublish is the stored publish a keep (keepRoleMessage), a takeover's copy
-	// (keepTakenRoleFrame) and a withdrawal mark (withdrawLateForward) make onto a role's kept lane,
-	// and a handover makes onto the next session's subject (handOverDirectFrame), each passing
-	// bus.CallerKeptLane as the caller its operation counts under: main.go and the test
-	// configurations use bus.Client.PublishStoredAckKeptForBy, while a test that answers that
-	// publish itself replaces it on its copy.
+	// keepPublish is the stored publish a keep (keepRoleMessage) and a takeover's copy
+	// (keepTakenRoleFrame) make onto a role's kept lane, and a handover makes onto the next
+	// session's subject: main.go and the test configurations use bus.Client.PublishStoredAckKeptFor,
+	// while a test that answers that publish itself replaces it on its copy.
 	keepPublish keptRolePublish
-	// publishDeadLetter stores a dead letter, item, on subject - the agent subject of the session
-	// whose kept copy a walk dropped - under the Nats-Msg-Id msgID, as a publish of caller, which
-	// the walk passes as bus.CallerKeptLane, and returns the stream's refusal or failure; a
-	// duplicate the stream drops is no error (endKeptCopyWithDeadLetter). main.go sets it to
-	// client.PublishStoredAsBy, and so does every test that builds a config, while a test that must
-	// fail a dead letter's publish alone, with the cursor's writes going through, replaces it on its
-	// copy.
-	publishDeadLetter func(ctx context.Context, caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string) error
+	// publishDeadLetter stores one of Envoy's own reports to the sender of a role message, item, on
+	// subject, the sender's agent subject, under the Nats-Msg-Id msgID, and returns the stream's
+	// refusal or failure; a duplicate the stream drops is no error. The reports are the dead letter
+	// of a kept copy a walk dropped (endKeptCopyWithDeadLetter) and the receipt of a frame whose
+	// holder's session answered it done to its relay (settleOwedReceipt). main.go sets it to
+	// client.PublishStoredAs, and so does every test that builds a config, while a test that must
+	// fail such a publish alone, with the cursor's writes going through, replaces it on its copy.
+	publishDeadLetter func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
 	// publishExpiryNotice stores notice, the expiry notice of a copy Dispatch answers for that a
 	// walk dropped (an outbox copy, or a copy of Dispatch's delivery of a post), on its role's
-	// expiry subject under the copy's own message id, as a publish of caller, which the walk passes
-	// as bus.CallerKeptLane, and returns the stream's refusal or failure; a duplicate the stream
-	// drops is no error (endKeptCopyWithExpiryNotice). main.go sets it to
-	// client.PublishKeptCopyExpiryBy, and so does every test that builds a config, while a test that
-	// stops a walk at the notice - before it, or after it and before the confirm - replaces it on
-	// its copy.
-	publishExpiryNotice func(ctx context.Context, caller bus.JetStreamCaller, notice bus.KeptCopyExpiry) error
+	// expiry subject under the copy's own message id, and returns the stream's refusal or
+	// failure; a duplicate the stream drops is no error (endKeptCopyWithExpiryNotice). main.go
+	// sets it to client.PublishKeptCopyExpiry, and so does every test that builds a config, while
+	// a test that stops a walk at the notice - before it, or after it and before the confirm -
+	// replaces it on its copy.
+	publishExpiryNotice func(ctx context.Context, notice bus.KeptCopyExpiry) error
 	// unplaceableRetryWindow is the one wait a message on the agent subject of a session with no
 	// record takes before this listener decides it (noRecordAgentDelivery,
 	// decideNoRecordAgentMessage): hands it to a stopped Legion agent's daemon, or reports the
@@ -445,17 +446,6 @@ const (
 // message on an agent subject never asks for it; it waits agentWait at most.
 const durableRetryDelay = 30 * time.Second
 
-// durableRetryDelayBuild is a test build's durableRetryDelay, as time.ParseDuration reads it, which
-// cmd/dispatch's TestEachAcknowledgementIsCountedWhereItIsSent sets with -ldflags
-// "-X main.durableRetryDelayBuild=1s" beside consumerMaxDeliverBuild, so the deliveries of a message
-// every one of which the listener answers with a NAK take seconds rather than minutes. It is empty
-// in every other build, and a build that set it to no positive duration stops at the start.
-var durableRetryDelayBuild string
-
-// listenerDurableRetryDelay is the delay finalize's retry asks for in this binary:
-// durableRetryDelayBuild in a test build that set it, and durableRetryDelay in every deployed build.
-var listenerDurableRetryDelay = listenerBuildDuration("durableRetryDelayBuild", durableRetryDelayBuild, durableRetryDelay)
-
 type deliveryMessage struct {
 	data []byte
 	mode deliveryMode
@@ -471,11 +461,6 @@ type deliveryMessage struct {
 	// at once (noRecordAgentDelivery), it is held for no consumer (decideConsumerCopy), and it is
 	// in no consumer's window as far as this listener can tell (storedSeq 0).
 	metadata *nats.MsgMetadata
-	// acks counts each answer finalize and finalizeAfter send a durable message that settles it
-	// there, under durable, the machine durable's name (jetStreamDeliveryHandler): nil for a core
-	// message, which nothing acknowledges, and for a config that counts nothing.
-	acks    *bus.DurableAcks
-	durable string
 	// heldForConsumer says that this listener held this message for a session's own consumer
 	// and owes the consumer's decision at this delivery (decideConsumerCopy), as the set of
 	// held-back messages reports it (unplaceableDeferrals.release). It is false for a core
@@ -487,16 +472,6 @@ type deliveryMessage struct {
 	// session's agent subject that the session's consumer holds (durableHoldForConsumer): it is
 	// decided by the hold and never by a delivery path (listenerDeliveryHandler).
 	consumerCopy bool
-}
-
-// lastDelivery reports whether this is the last delivery of a durable message that the delivery
-// limit of the listener's durable allows (listenerConsumerMaxDeliver), by the message's delivery
-// count: a NAK of it asks for a delivery the server makes no more. A message whose metadata will
-// not parse has no count, and is never the last. Every reader of the limit asks it: the count of
-// an ended message (finalizeAfter), a followed-topic wake's retry (reportFollowedWakes) and the
-// agent wait's last delivery (reportNoRecordWake, unreadAgentDelivery).
-func (message deliveryMessage) lastDelivery() bool {
-	return message.metadata != nil && message.metadata.NumDelivered >= uint64(listenerConsumerMaxDeliver())
 }
 
 // storedSeq is the stream sequence of a durable message, which decides whether a session's
@@ -514,35 +489,27 @@ func (message deliveryMessage) storedSeq() uint64 {
 // durable JetStream message receives an acknowledgement or retry request. A role-lane message is
 // core NATS, sent once to whoever was subscribed, so nothing acknowledges or retries it.
 // A retry takes the standard delay; a path that needs its own asks for it through finalizeAfter.
-// An acknowledgement the client sent is counted acked (bus.DurableAcks.Ack), and a retry is
-// counted as finalizeAfter counts one.
 func (message deliveryMessage) finalize(retry bool) {
 	if message.mode != durableDelivery {
 		return
 	}
 	if retry {
-		message.finalizeAfter(listenerDurableRetryDelay)
+		_ = message.msg.NakWithDelay(durableRetryDelay)
 		return
 	}
-	if message.msg.Ack() == nil {
-		message.acks.Ack(message.durable)
-	}
+	_ = message.msg.Ack()
 }
 
 // finalizeAfter asks the stream to redeliver this message after delay, for a path whose own
 // bound sets the pace of its retries rather than finalize's standard one: the agent wait of a
 // message to a session with no record, and the hold a copy takes for its session's consumer
 // (consumerCopyHold). Like finalize, it does nothing to a core message: nothing redelivers one,
-// so there is no request to make. A NAK the client sent for the last delivery the durable's
-// limit allows (lastDelivery) ends the message there, and is counted terminal
-// (bus.DurableAcks.Ended); any earlier one counts nothing.
+// so there is no request to make.
 func (message deliveryMessage) finalizeAfter(delay time.Duration) {
 	if message.mode != durableDelivery {
 		return
 	}
-	if message.msg.NakWithDelay(delay) == nil && message.lastDelivery() {
-		message.acks.Ended(message.durable)
-	}
+	_ = message.msg.NakWithDelay(delay)
 }
 
 // jetStreamDeliveryHandler is the durable's handler. It reads the message's JetStream metadata
@@ -561,20 +528,16 @@ func (message deliveryMessage) finalizeAfter(delay time.Duration) {
 // this listener never held back - a first one, or a redelivery an expired AckWait produced -
 // gives nothing back, and it answers whether the message carries a consumer-hold mark, which the
 // paths below read (deliveryMessage.heldForConsumer).
-//
-// Every answer the handler sends the durable goes through finalize or finalizeAfter, which count
-// it under the durable's name (bus.ListenerDurable of the config's machine).
 func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
-	durable := bus.ListenerDurable(cfg.machineID)
 	return func(msg *nats.Msg) {
-		message := deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg, acks: cfg.durableAcks, durable: durable}
 		// A hand-off (notifications.legion.<project>.agents.<session>) is the Legion daemon's to
 		// read, and holds no envelope, so every listener's durable acknowledges it unread.
 		if isLegionHandoffSubject(msg.Subject) {
-			message.finalize(false)
+			_ = msg.Ack()
 			return
 		}
+		message := deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg}
 		if metadata, err := msg.Metadata(); err == nil {
 			message.metadata = metadata
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
@@ -585,7 +548,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 			for range skipped {
 				cfg.messagesDelivered.Inc([2]string{"delivery_status", "skipped"})
 			}
-			message.finalize(false)
+			_ = msg.Ack()
 			return
 		case durableHoldForConsumer:
 			message.consumerCopy = true
@@ -681,8 +644,10 @@ func deliveryExceptionEnvelope(item contracts.Envelope, reason, recipientSession
 // copy reaches a session's consumer whenever that session comes back. No message on an agent
 // subject raises one: the session's own consumer delivers it (agentSubjectDelivery).
 //
-// It runs inside a delivery handler, which has no request deadline of its own, so it keeps the
-// publish's own bound and carries the original payload whatever its size.
+// It keeps the publish's own bound, which waits for a connection that is down, and carries the
+// original payload whatever its size: it runs inside a delivery handler, which has no request
+// deadline of its own, or in a report of the kept lane's walk, which runs off the role's keep guard
+// so that wait is not made with the guard held (keptCopyVerdict.publishes, keptRoleGuard.owe).
 func publishDeliveryException(client *bus.Client, item contracts.Envelope, reason, recipientSession string) error {
 	exception, err := deliveryExceptionEnvelope(item, reason, recipientSession, 0)
 	if err != nil {
@@ -740,7 +705,11 @@ type deliveryOutcome struct {
 // applyDeliveryOutcome performs the bookkeeping every delivery attempt
 // shares — metrics, duration, logging, exception publication, and
 // attempt/dedupe cache updates — and reports whether the attempt should be
-// retried (NAKed).
+// retried (NAKed). The exception's publish waits for a connection that is down
+// within its own bound (publishDeliveryException), so a caller that holds a
+// lock would hold it across that wait: the kept lane's walk, which holds the
+// role's keep guard, runs a report that publishes off that guard
+// (keptCopyVerdict.publishes, keptRoleGuard.owe).
 func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, outcome deliveryOutcome) bool {
 	if outcome.recordAttempt {
 		cfg.attemptCache.Record(item.DedupeKey, outcome.sessionID)
@@ -994,9 +963,6 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 	// same topic (roleOfLaneTopic). No caller waits on the lane for an answer to warn.
 	if lane, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
 		cfg.registry.ReadRole(lane, roles.Valid)
-	}
-	if message.mode == coreDelivery {
-		cfg.census.roleSend(cfg.logger, "core_lane", "core_unverified", item.SourceSession)
 	}
 	if forward, ok := resolveRoleForward(cfg, item); ok {
 		cfg.roleForwards.enqueue(forward)

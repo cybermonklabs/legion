@@ -458,6 +458,7 @@ func relayEndRecords(t *testing.T) {
 				c.rig = newOutcomeRig(t)
 			}
 			log, lines := withRelayLog(t, c.rig)
+			c.gate = newLoopGate(t, c.rig.relays)
 			c.rig.relays.setOwned(true)
 			c.standIn, c.open = c.rig.openReceipt(t, c.sessionID)
 			before, _ := c.rig.relayOf(c.sessionID)
@@ -927,7 +928,7 @@ func TestNoRelayRecordIsWrittenWhenTheSettingIsOff(t *testing.T) {
 	}
 	rig := newOutcomeRig(t)
 	rig.relays.setLog(log)
-	if rig.relays.registrations != nil || rig.deps.consumers.registrations != nil {
+	if rig.relays.registrations != nil || rig.deps.consumers.registrationsUnderWay != nil {
 		t.Fatal("disabled relay logging keeps start-cause registration tracking")
 	}
 	holder := rig.relays.bindings

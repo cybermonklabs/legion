@@ -237,7 +237,7 @@ func TestAPersonSignedInOnAMachineExchangesForATokenNamingBoth(t *testing.T) {
 		f.machineToken(t, signInMachine, machineAudience, true),
 		"ada-box-1"), key)
 
-	answer, err := f.provider.Introspect(context.Background(), token)
+	answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 	if err != nil {
 		t.Fatalf("Introspect: %v", err)
 	}
@@ -978,7 +978,7 @@ func TestAConfirmedSignInsTokenIsAdmittedByEveryVerifier(t *testing.T) {
 	}
 	caller = liveCaller(t, verifier, token)
 	if caller.Person != person || !caller.Approve || caller.ApproveOnly {
-		t.Errorf("Verifier.Live = %+v, want a caller for %s with Approve true and ApproveOnly false", caller, person)
+		t.Errorf("Verifier.LiveUntil = %+v, want a caller for %s with Approve true and ApproveOnly false", caller, person)
 	}
 }
 

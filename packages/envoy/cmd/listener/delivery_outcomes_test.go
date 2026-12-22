@@ -220,20 +220,23 @@ func answerByPrefix(frame relayedFrame) []string {
 }
 
 // relayView is what one relay's identity record holds, as read under framesMu; sends is the copies
-// of its unsettled messages the relay counted sent (framePublished).
+// of its unsettled messages the relay counted sent (framePublished), reading whether the relay's
+// read of its own consumer is in flight (readFloor), and generation when the server created the
+// consumer the relay's latest start left standing.
 type relayView struct {
 	id, owner                string
-	started                  bool
+	started, reading         bool
 	boundary, priorDelivered uint64
 	open, awaiting, sends    int
 	identities               []uint64
 	done                     []seqRange
 	pending                  relayConsumerFloor
+	generation               time.Time
 }
 
 func viewOf(record *relayRecord) relayView {
-	view := relayView{id: record.id, started: record.started,
-		open: record.open, awaiting: record.awaiting, pending: record.pending}
+	view := relayView{id: record.id, started: record.started, reading: record.endFloorRead != nil,
+		open: record.open, awaiting: record.awaiting, pending: record.pending, generation: record.generation}
 	for _, position := range record.positions {
 		view.boundary = max(view.boundary, position.boundary)
 		view.priorDelivered = max(view.priorDelivered, position.priorDelivered)
@@ -759,10 +762,12 @@ func TestACompletedReceiptIsNotOpen(t *testing.T) {
 
 // relayEndCase is what a row of the run-end inventory works on: an outcome rig holding its
 // binding whose session holds one open receipt (open) on its live run, the session's stand-in,
-// and, for a row that lapses a record, the clock the session registry judges records on.
+// for a row that lapses a record, the clock the session registry judges records on, and a gate
+// installed before the rig's first wake, which a row arms to keep the loop from hearing a change.
 type relayEndCase struct {
 	rig       *outcomeRig
 	clock     *stateClock
+	gate      *loopGate
 	sessionID string
 	standIn   *sessionStandIn
 	open      relayedFrame
@@ -806,14 +811,6 @@ func ownCheckAfterPause(t *testing.T, c relayEndCase, change func()) {
 	awaitEnded(t, run)
 }
 
-// unheard runs change while the relay set reads no ownership, so the session cache's change
-// callback, which enqueues only for an owner (onChange), tells the loop nothing.
-func unheard(rig *outcomeRig, change func()) {
-	rig.relays.owned.Store(false)
-	change()
-	rig.relays.owned.Store(true)
-}
-
 // moveElsewhere writes sessionID's entry as a registration through another machine's listener.
 func moveElsewhere(t *testing.T, rig *outcomeRig, sessionID string) {
 	t.Helper()
@@ -851,6 +848,7 @@ func TestARelayEndCountsItsOpenReceiptsAndARunEndDoesNot(t *testing.T) {
 			} else {
 				c.rig = newOutcomeRig(t)
 			}
+			c.gate = newLoopGate(t, c.rig.relays)
 			c.rig.relays.setOwned(true)
 			c.standIn, c.open = c.rig.openReceipt(t, c.sessionID)
 			before, _ := c.rig.relayOf(c.sessionID)
@@ -910,7 +908,12 @@ func relayEndRows() []relayEndRow {
 			}},
 		{name: "the run's own check answers not_ours", ends: true,
 			end: func(t *testing.T, c relayEndCase) {
-				ownCheckAfterPause(t, c, func() { unheard(c.rig, func() { moveElsewhere(t, c.rig, c.sessionID) }) })
+				ownCheckAfterPause(t, c, func() {
+					c.gate.holdLoop(t, c.rig.relays)
+					moveElsewhere(t, c.rig, c.sessionID)
+				})
+				awaitCounts(t, c.rig.met, outcomeCounts{openReceiptsTotalMetric: 1, openReceiptsMetric: 0})
+				c.gate.release()
 			}},
 		{name: "the run's own check answers session_gone", ends: true, lapses: true,
 			end: func(t *testing.T, c relayEndCase) {
@@ -1103,16 +1106,23 @@ func TestAStopAllEndsALiveRelayOnceAtItsRunsExit(t *testing.T) {
 
 // A relay its run's own check ended, the run returned, before the not-ours notice reached the
 // loop: the session's registration then starts a new relay, with a new id and record, and its
-// receipts count there; the ended relay's open receipt counts once.
+// receipts count there; the ended relay's open receipt counts once. The loop is held from before
+// the move until the run has returned (loopGate), so only the run's own check can end the relay.
 func TestARunAfterItsRelayEndedStartsANewRelay(t *testing.T) {
 	t.Parallel()
-	rig := startOutcomeRig(t)
+	rig := newOutcomeRig(t)
+	gate := newLoopGate(t, rig.relays)
+	rig.relays.setOwned(true)
 	const sessionID = "ses_outcome_after_end"
 	standIn, open := rig.openReceipt(t, sessionID)
 	ended, _ := rig.relayOf(sessionID)
 	ownCheckAfterPause(t, relayEndCase{rig: rig, sessionID: sessionID, standIn: standIn, open: open},
-		func() { unheard(rig, func() { moveElsewhere(t, rig, sessionID) }) })
+		func() {
+			gate.holdLoop(t, rig.relays)
+			moveElsewhere(t, rig, sessionID)
+		})
 	awaitCounts(t, rig.met, outcomeCounts{openReceiptsTotalMetric: 1, openReceiptsMetric: 0})
+	gate.release()
 
 	standIn.silent.Store(false)
 	rig.register(t, sessionID)
@@ -1298,15 +1308,16 @@ func TestAPauseProbeKeepsItsTokenLiveAndCountsEachResend(t *testing.T) {
 }
 
 // A probe exit ends its relay for the reason its own lookup gave, though the session's entry
-// changes before the finisher runs. Each row moves the session to another machine, unheard by the
-// loop, just before the exit's lookup, so that lookup alone finds the session not this listener's:
-// the settle before a rewind's (settleProbeBeforeRewind's wanted), once the session naked its
-// probe and the settle waits out the nak's delay on the relay's clock; and the probe's own first
-// lookup (probeNATS's wanted), once the pause backoff ended and the relay's check at the end of
-// the pause found the session this listener's (beforeProbe). Where the relay has that reason and
-// has not returned it (afterProbeLost), the session's entry names this machine again, so a lookup
-// made then would find the session this listener's. The relay answers the finisher the deciding
-// reason: the relay ends, its open receipt counted once, and its relay_end record names not_ours.
+// changes before the finisher runs. Each row holds the relay loop (loopGate), so the loop hears
+// none of the moves below, and moves the session to another machine just before the exit's
+// lookup, so that lookup alone finds the session not this listener's: the settle before a
+// rewind's (settleProbeBeforeRewind's wanted), once the session naked its probe and the settle
+// waits out the nak's delay on the relay's clock; and the probe's own first lookup (probeNATS's
+// wanted), once the pause backoff ended and the relay's check at the end of the pause found the
+// session this listener's (beforeProbe). Where the relay has that reason and has not returned it
+// (afterProbeLost), the session's entry names this machine again, so a lookup made then would
+// find the session this listener's. The relay answers the finisher the deciding reason: the relay
+// ends, its open receipt counted once, and its relay_end record names not_ours.
 func TestAProbeExitEndsItsRelayForTheReasonItsOwnLookupGave(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1339,6 +1350,7 @@ func TestAProbeExitEndsItsRelayForTheReasonItsOwnLookupGave(t *testing.T) {
 					<-probeGoes
 				}
 			}
+			gate := newLoopGate(t, rig.relays)
 			rig.relays.setOwned(true)
 			const sessionID = "ses_outcome_probe_exit"
 			standIn, open := rig.openReceipt(t, sessionID)
@@ -1348,32 +1360,32 @@ func TestAProbeExitEndsItsRelayForTheReasonItsOwnLookupGave(t *testing.T) {
 			unanswered, backoff := rig.pauseOn(t, standIn, sessionID)
 
 			naks := 0.0
+			gate.holdLoop(t, rig.relays)
 			if row.probeLookup {
 				rig.fake.Set(backoff)
 				testwait.Receive(t, "the probe to begin", probing)
-				unheard(rig, func() { moveElsewhere(t, rig, sessionID) })
+				moveElsewhere(t, rig, sessionID)
 				probeGoesOnce()
 			} else {
 				standIn.reply(unanswered, bus.RelayReplyNak)
 				naks = 1
 				nakUntil := rig.fake.Now().Add(rig.relays.nakDelay)
 				rig.fake.AwaitArmedAt(t, "the settle's wait for the probe's nak delay", nakUntil)
-				unheard(rig, func() { moveElsewhere(t, rig, sessionID) })
+				moveElsewhere(t, rig, sessionID)
 				rig.fake.Set(nakUntil)
 			}
 			if why := testwait.Receive(t, "the exit's lookup to find the session moved", lost); why != relayCancelNotOurs {
 				t.Fatalf("the exit's lookup answered %s, want %s", why, relayCancelNotOurs)
 			}
-			unheard(rig, func() {
-				if err := rig.harness.sessions.Put(sessionID, entry); err != nil {
-					t.Fatalf("move %s back to this machine: %v", sessionID, err)
-				}
-			})
+			if err := rig.harness.sessions.Put(sessionID, entry); err != nil {
+				t.Fatalf("move %s back to this machine: %v", sessionID, err)
+			}
 			if ours, why, _ := rig.relays.wanted(sessionID); !ours {
 				t.Fatalf("a lookup of %s after its move back answers %s, want it this listener's", sessionID, why)
 			}
 			releaseOnce()
 			awaitEnded(t, run)
+			gate.release()
 			requireRelayEnd(t, rig, sessionID, before.id, true)
 			end := awaitRelayRecords(t, lines, relayEventEnd, map[string]any{"relay_id": before.id}, 1)[0]
 			requireRecordIdentity(t, log, end)
@@ -1381,6 +1393,220 @@ func TestAProbeExitEndsItsRelayForTheReasonItsOwnLookupGave(t *testing.T) {
 				t.Fatalf("the relay end %v, want cause %s and the one open receipt", end, relayEndCause(relayCancelNotOurs))
 			}
 			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeNak): naks, outcomeSeries(outcomeReceived): 1})
+		})
+	}
+}
+
+// endOrder is a row's hold on one session's paused run, whose end a lookup of the run's own and a
+// stop of it decide in the order the row makes.
+type endOrder struct {
+	rig        *outcomeRig
+	gate       *loopGate
+	sessionID  string
+	relayID    string
+	run        *relayRun
+	standIn    *sessionStandIn
+	unanswered relayedFrame
+	backoff    time.Time
+	probing    chan struct{}
+	probeGoes  func()
+	lost       chan relayCancelReason
+	// stopping is closed once the listener's stop the row started returns, nil where it started
+	// none.
+	stopping chan struct{}
+}
+
+// replaced waits for a run other than the row's to hold a relay of the session, and answers that
+// relay's id: a new one, or the row's own where the new run joined it.
+func (o *endOrder) replaced(t *testing.T) string {
+	t.Helper()
+	return testwait.Until(t, "a new run to hold a relay of "+o.sessionID, func() (string, bool) {
+		o.rig.relays.framesMu.Lock()
+		defer o.rig.relays.framesMu.Unlock()
+		for record := range o.rig.relays.records {
+			if record.sessionID == o.sessionID && record.owner != nil && record.owner != o.run {
+				return record.id, true
+			}
+		}
+		return "", false
+	})
+}
+
+// beginProbe ends the pause's backoff and returns once the probe has begun, before its lookup.
+func (o *endOrder) beginProbe(t *testing.T) {
+	t.Helper()
+	o.rig.fake.Set(o.backoff)
+	testwait.Receive(t, "the probe to begin", o.probing)
+}
+
+// stopped waits for the loop to stop the run, which marks its relay ending (endRelayOf).
+func (o *endOrder) stopped(t *testing.T) {
+	t.Helper()
+	testwait.Eventually(t, "the loop to stop the run of "+o.sessionID, func() bool {
+		_, live := o.rig.relayOf(o.sessionID)
+		return !live
+	})
+}
+
+// requireLookup requires a lookup of the session made now to find it no longer this listener's
+// for want.
+func (o *endOrder) requireLookup(t *testing.T, want relayCancelReason) {
+	t.Helper()
+	if ours, why, _ := o.rig.relays.wanted(o.sessionID); ours || why != want {
+		t.Fatalf("a lookup of %s answers ours %t for %s, want %s", o.sessionID, ours, why, want)
+	}
+}
+
+// requireAnswer requires the run's own lookup to answer want, which the run holds, unreturned,
+// until the row releases it (afterProbeLost).
+func (o *endOrder) requireAnswer(t *testing.T, want relayCancelReason) {
+	t.Helper()
+	if why := testwait.Receive(t, "the run's own lookup to answer", o.lost); why != want {
+		t.Fatalf("the run answered %s, want %s", why, want)
+	}
+}
+
+// stopListener starts the listener's stop and returns once its cancel has reached every run's
+// context (sessionRelays.stop): context.Cause reads the set's cause under the lock its cancel holds
+// until each run's context is cancelled, which a bare Err does not wait for.
+func (o *endOrder) stopListener(t *testing.T) {
+	t.Helper()
+	o.stopping = make(chan struct{})
+	go func() {
+		defer close(o.stopping)
+		o.rig.relays.stop(context.Background())
+	}()
+	testwait.Eventually(t, "the listener's stop to cancel its relays", func() bool { return context.Cause(o.rig.relays.ctx) != nil })
+}
+
+// A run's end is decided once, by whichever of the run's own lookup of its session and a stop of
+// the run records it first, for the cause it records: its own, or the listener's stop where the
+// run's context already carries that cancel. The run and its relay end for that cause, whatever the
+// other finds. Each lookup finds the session moved to another machine, not_ours, unless the binding
+// is lost by then. The loop, held where a row must keep it from hearing the move (loopGate), stops
+// the run for the cause its own pass finds. Where the loop stops first, for not_ours, the probe's
+// lookup then finds the binding lost. Where the probe's lookup or the settle's before a rewind
+// comes first, the loop then stops the run for the binding's loss while the run has not returned
+// that lookup's reason (afterProbeLost). Where the listener's stop comes first, it has cancelled every
+// run before its loop stops each (stopAll), and the probe's lookup made after that cancel finds
+// not_ours; where the probe's lookup comes first, the listener's stop then cancels the run before
+// it returns. Where the probe's lookup comes first and a registration of a new epoch then brings
+// the session back, the new epoch's run starts a relay of its own rather than joining the one that
+// lookup ended. In each row the relay ends once, its open receipt counted, with a relay_end record
+// that names the cause recorded first.
+func TestARunEndsForTheCauseThatDecidedItFirst(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		want  relayCancelReason
+		naks  float64
+		order func(t *testing.T, o *endOrder)
+	}{
+		{name: "the loop's stop before the probe's lookup", want: relayCancelNotOurs, order: func(t *testing.T, o *endOrder) {
+			o.beginProbe(t)
+			moveElsewhere(t, o.rig, o.sessionID)
+			o.stopped(t)
+			o.rig.relays.owned.Store(false)
+			o.requireLookup(t, relayCancelBindingLost)
+			o.probeGoes()
+			o.requireAnswer(t, relayCancelNotOurs)
+		}},
+		{name: "the probe's lookup before the loop's stop", want: relayCancelNotOurs, order: func(t *testing.T, o *endOrder) {
+			o.beginProbe(t)
+			o.gate.holdLoop(t, o.rig.relays)
+			moveElsewhere(t, o.rig, o.sessionID)
+			o.probeGoes()
+			o.requireAnswer(t, relayCancelNotOurs)
+			o.rig.relays.setOwned(false)
+			o.gate.release()
+			o.stopped(t)
+		}},
+		{name: "the settle's lookup before the loop's stop", want: relayCancelNotOurs, naks: 1, order: func(t *testing.T, o *endOrder) {
+			o.gate.holdLoop(t, o.rig.relays)
+			o.standIn.reply(o.unanswered, bus.RelayReplyNak)
+			nakUntil := o.rig.fake.Now().Add(o.rig.relays.nakDelay)
+			o.rig.fake.AwaitArmedAt(t, "the settle's wait for the probe's nak delay", nakUntil)
+			moveElsewhere(t, o.rig, o.sessionID)
+			o.rig.fake.Set(nakUntil)
+			o.requireAnswer(t, relayCancelNotOurs)
+			o.rig.relays.setOwned(false)
+			o.gate.release()
+			o.stopped(t)
+		}},
+		{name: "the listener's stop before the probe's lookup", want: relayCancelListenerStopping, order: func(t *testing.T, o *endOrder) {
+			o.beginProbe(t)
+			o.gate.holdLoop(t, o.rig.relays)
+			moveElsewhere(t, o.rig, o.sessionID)
+			o.stopListener(t)
+			o.requireLookup(t, relayCancelNotOurs)
+			o.probeGoes()
+			o.requireAnswer(t, relayCancelListenerStopping)
+		}},
+		{name: "the probe's lookup before the listener's stop", want: relayCancelNotOurs, order: func(t *testing.T, o *endOrder) {
+			o.beginProbe(t)
+			o.gate.holdLoop(t, o.rig.relays)
+			moveElsewhere(t, o.rig, o.sessionID)
+			o.probeGoes()
+			o.requireAnswer(t, relayCancelNotOurs)
+			o.stopListener(t)
+		}},
+		{name: "the probe's lookup before a new epoch's run", want: relayCancelNotOurs, order: func(t *testing.T, o *endOrder) {
+			o.beginProbe(t)
+			o.gate.holdLoop(t, o.rig.relays)
+			moveElsewhere(t, o.rig, o.sessionID)
+			o.probeGoes()
+			o.requireAnswer(t, relayCancelNotOurs)
+			o.rig.subscribe(t, consumerRegistration(o.sessionID, "epoch-2"))
+			o.gate.release()
+			if id := o.replaced(t); id == o.relayID {
+				t.Fatalf("the new epoch's run joined relay %s, which the probe's lookup ended", id)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newOutcomeRig(t)
+			log, lines := withRelayLog(t, rig)
+			rig.relays.nakDelay = time.Second
+			o := &endOrder{rig: rig, gate: newLoopGate(t, rig.relays), sessionID: "ses_outcome_end_decided",
+				probing: make(chan struct{}, 1), lost: make(chan relayCancelReason, 1)}
+			release := make(chan struct{})
+			releaseOnce := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(releaseOnce)
+			rig.relays.afterProbeLost = func(_ string, why relayCancelReason) {
+				o.lost <- why
+				<-release
+			}
+			probeGoes := make(chan struct{})
+			o.probeGoes = sync.OnceFunc(func() { close(probeGoes) })
+			t.Cleanup(o.probeGoes)
+			rig.relays.beforeProbe = func(string) {
+				o.probing <- struct{}{}
+				<-probeGoes
+			}
+			rig.relays.setOwned(true)
+			standIn, open := rig.openReceipt(t, o.sessionID)
+			o.standIn = standIn
+			before, _ := rig.relayOf(o.sessionID)
+			o.relayID = before.id
+			run := rig.runOf(t, open)
+			o.run = run
+			o.unanswered, o.backoff = rig.pauseOn(t, standIn, o.sessionID)
+
+			row.order(t, o)
+			releaseOnce()
+			awaitEnded(t, run)
+			o.gate.release()
+			if o.stopping != nil {
+				testwait.Receive(t, "the listener's stop to return", o.stopping)
+			}
+			requireRelayEnd(t, rig, o.sessionID, before.id, true)
+			end := awaitRelayRecords(t, lines, relayEventEnd, map[string]any{"relay_id": before.id}, 1)[0]
+			requireRecordIdentity(t, log, end)
+			if end["cause"] != relayEndCause(row.want) || recordNumber(t, end, "open_receipts") != 1 {
+				t.Fatalf("the relay end %v, want cause %s and the one open receipt", end, relayEndCause(row.want))
+			}
+			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeNak): row.naks, outcomeSeries(outcomeReceived): 1})
 		})
 	}
 }
@@ -1601,15 +1827,15 @@ func consumerInfoReads(t *testing.T, rig *outcomeRig, sessionID string) func() i
 // Two sessions' messages interleave on one stream, so the relay of ses_floor_odd sees its session
 // complete every other sequence, and its record holds a done range for each completion, none
 // adjacent to another. Within one pass of one run, with no restart and no recreation of its
-// consumer, a heartbeat of the same epoch reads the consumer's floor, and the next message stored
-// for the session, the first the consumer delivers after that read, lets the record drop every
-// done range at or below the floor: it then holds that message's completion alone, and still the
-// message the session received and did not complete, its receipt open. The heartbeat reads the
-// consumer no more than a registration did before: a watcher of the consumer's info subject counts
-// the registration's consumer call and its confirm's repair (sessionDelivery.consumerFor,
-// confirmRegistered), each one Ensure, and nothing else from the session-consumer connection over
-// the whole window, the relay's pass included.
-func TestAnInterleavedSessionsDoneRangesShrinkWithinOnePassAtAHeartbeatsFloor(t *testing.T) {
+// consumer, a full registration of the same epoch reads the consumer's floor: the outcome rig opens
+// no known-session store, so every registration takes the full path. The next message stored for
+// the session, the first the consumer delivers after that read, lets the record drop every done
+// range at or below the floor: it then holds that message's completion alone, and still the
+// message the session received and did not complete, its receipt open. A watcher of the
+// consumer's info subject counts the registration's consumer call and its confirm's repair
+// (sessionDelivery.consumerFor, confirmRegistered), each one Ensure, and nothing else from the
+// session-consumer connection over the whole window, the relay's pass included.
+func TestAnInterleavedSessionsDoneRangesShrinkWithinOnePassAtAFullRegistrationsFloor(t *testing.T) {
 	t.Parallel()
 	rig := startOutcomeRig(t)
 	const odd, even, completions = "ses_floor_odd", "ses_floor_even", 8
@@ -1635,11 +1861,11 @@ func TestAnInterleavedSessionsDoneRangesShrinkWithinOnePassAtAHeartbeatsFloor(t 
 	lastDone := oddDone[completions-1].last
 	awaitAckState(t, rig.consumers, odd, 1, lastDone)
 	if view, _ := rig.relayOf(odd); !slices.Equal(view.done, oddDone) || !slices.Equal(view.identities, []uint64{openSeq}) {
-		t.Fatalf("before the heartbeat the relay of %s holds done ranges %v and unsettled messages %v, want %v and %d", odd, view.done, view.identities, oddDone, openSeq)
+		t.Fatalf("before the registration the relay of %s holds done ranges %v and unsettled messages %v, want %v and %d", odd, view.done, view.identities, oddDone, openSeq)
 	}
 	run := rig.ownerOf(t, odd)
 	restartedAt := run.restartedAt.Load()
-	// The consumer as the heartbeat's call will read it, nothing being stored or answered between:
+	// The consumer as the registration's call will read it, nothing being stored or answered between:
 	// an ack floor at or above the session's last completion, where the server may report the
 	// other session's message after it, and its open message, the last it delivered.
 	consumer, err := rig.consumers.Info(testwait.Context(t), odd)
@@ -1653,10 +1879,10 @@ func TestAnInterleavedSessionsDoneRangesShrinkWithinOnePassAtAHeartbeatsFloor(t 
 	infoReads := consumerInfoReads(t, rig, odd)
 
 	rig.register(t, odd)
-	floor := rig.awaitRelay(t, odd, "take the heartbeat's floor of its consumer", func(view relayView) bool { return !view.pending.created.IsZero() }).pending
+	floor := rig.awaitRelay(t, odd, "take the registration's floor of its consumer", func(view relayView) bool { return !view.pending.created.IsZero() }).pending
 	if want := (relayConsumerFloor{streamID: rig.streamID(t), created: consumer.Created, ackFloor: consumer.AckFloor.Stream, delivered: openSeq}); floor.streamID != want.streamID ||
 		!floor.created.Equal(want.created) || floor.ackFloor != want.ackFloor || floor.delivered != want.delivered {
-		t.Fatalf("the heartbeat's floor of %s's consumer is %+v, want %+v", odd, floor, want)
+		t.Fatalf("the registration's floor of %s's consumer is %+v, want %+v", odd, floor, want)
 	}
 	between, _ := storeAs(t, rig.relayRig, even, "done-")
 	late, lateSeq := storeAs(t, rig.relayRig, odd, "done-")
@@ -1665,15 +1891,15 @@ func TestAnInterleavedSessionsDoneRangesShrinkWithinOnePassAtAHeartbeatsFloor(t 
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 2*completions + 2})
 	view, _ := rig.relayOf(odd)
 	if !slices.Equal(view.done, []seqRange{{lateSeq, lateSeq}}) {
-		t.Fatalf("after the frame past the heartbeat's floor the relay of %s holds done ranges %v, want %d alone: the completions at or below the floor %d are retained",
+		t.Fatalf("after the frame past the registration's floor the relay of %s holds done ranges %v, want %d alone: the completions at or below the floor %d are retained",
 			odd, view.done, lateSeq, floor.ackFloor)
 	}
 	if !slices.Equal(view.identities, []uint64{openSeq}) || view.open != 1 || !view.pending.created.IsZero() {
-		t.Fatalf("after the frame past the heartbeat's floor the relay of %s holds unsettled messages %v, %d open receipts and a floor %+v pending; want %d, 1 and none",
+		t.Fatalf("after the frame past the registration's floor the relay of %s holds unsettled messages %v, %d open receipts and a floor %+v pending; want %d, 1 and none",
 			odd, view.identities, view.open, view.pending, openSeq)
 	}
 	if reads := infoReads(); reads != 2 {
-		t.Fatalf("the heartbeat and the pass after it read %s's consumer %d times, want 2: the registration's consumer call and its confirm's repair", odd, reads)
+		t.Fatalf("the registration and the pass after it read %s's consumer %d times, want 2: the registration's consumer call and its confirm's repair", odd, reads)
 	}
 	if owner := rig.ownerOf(t, odd); owner != run || run.restartedAt.Load() != restartedAt {
 		t.Fatalf("the relay of %s is held by run %s, last started at mark %d; want run %s from mark %d: no new run and no restart", odd, owner.id, run.restartedAt.Load(), run.id, restartedAt)
@@ -1686,6 +1912,197 @@ func TestAnInterleavedSessionsDoneRangesShrinkWithinOnePassAtAHeartbeatsFloor(t 
 		outcomeSeries(outcomeReceived): 2*completions + 3, outcomeSeries(outcomeDone): 2*completions + 2, handoverReceiptsMetric: 0,
 		openReceiptsMetric: 1, outcomeSeries(outcomeRedelivered): 0,
 	})
+}
+
+// A session whose messages fall between messages of a subject no session follows holds a done
+// range for each completion, and with no registration after its first, nothing offers its relay's
+// record a floor but the relay's own read of its consumer (floorReadDueLocked). The relay's bound
+// and interval are set low, and a watcher of the consumer's info subject counts its reads.
+//
+// First each round completes half a bound of messages at one reading of the relays' clock, waits
+// for a read the round started to finish, and steps the clock an interval. Over those rounds the
+// session completes six times the bound; after each round the record holds no more done ranges
+// than the bound and one round's completions, and the consumer was read at most once in the round.
+//
+// Then the rounds go on with the clock held, until the session has completed four times the bound
+// in that one interval: the record passes the bound, the floor the read offers is applied, and the
+// record passes the bound again. The consumer is read exactly once in the interval, and the record
+// ends it past the bound with no floor pending, so only the interval held back a second read. One
+// interval later the next round reads the consumer again, and the round after it holds no more
+// than the bound and one round's completions. The relay keeps its run and makes no restart.
+func TestARelayWhoseCompletionsInterleaveKeepsItsDoneRangesWithinTheBound(t *testing.T) {
+	t.Parallel()
+	const (
+		sessionID     = "ses_floor_bound"
+		bound         = 8
+		perRound      = bound / 2
+		steppedRounds = 12
+		heldRounds    = 8
+		interval      = time.Minute
+	)
+	rig := newOutcomeRig(t)
+	rig.relays.doneRangesBound, rig.relays.floorReadInterval = bound, interval
+	rig.relays.setOwned(true)
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
+	rig.register(t, sessionID)
+	rig.awaitStarted(t, sessionID)
+	run := rig.ownerOf(t, sessionID)
+	restartedAt := run.restartedAt.Load()
+	infoReads := consumerInfoReads(t, rig, sessionID)
+	unfollowed := contracts.LegacyAgentSubject("ses_floor_bound_unfollowed")
+
+	completed, counted := 0, 0
+	// round completes perRound more of the session's messages, each stored before a message of the
+	// unfollowed subject, and returns the record once any read those completions started has ended,
+	// with how many times the consumer was read since the round before.
+	round := func() (relayView, int) {
+		t.Helper()
+		items := make([]contracts.Envelope, 0, perRound)
+		for range perRound {
+			item, _ := storeAs(t, rig.relayRig, sessionID, "done-")
+			items = append(items, item)
+			rig.storeEvent(t, unfollowed)
+		}
+		requireFrames(t, standIn.receive(t, perRound), items...)
+		completed += perRound
+		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): float64(completed)})
+		view := rig.awaitRelay(t, sessionID, "end any read of its consumer", func(view relayView) bool { return !view.reading })
+		total := infoReads()
+		reads := total - counted
+		counted = total
+		return view, reads
+	}
+	withinOneRound := func(view relayView) {
+		t.Helper()
+		if len(view.done) > bound+perRound {
+			t.Fatalf("after %d completions the relay of %s holds %d done ranges, more than the bound %d and one round's %d completions: %v",
+				completed, sessionID, len(view.done), bound, perRound, view.done)
+		}
+	}
+
+	for range steppedRounds {
+		view, reads := round()
+		withinOneRound(view)
+		if reads > 1 {
+			t.Fatalf("after %d completions, at one reading of the relays' clock, %s's consumer was read %d times in the round, want at most 1", completed, sessionID, reads)
+		}
+		rig.fake.Advance(interval)
+	}
+	if counted == 0 {
+		t.Fatalf("over %d completions, %d times the bound, the relay of %s never read its consumer", completed, completed/bound, sessionID)
+	}
+
+	heldFrom, heldReads := completed, 0
+	var view relayView
+	for range heldRounds {
+		var reads int
+		view, reads = round()
+		heldReads += reads
+		if len(view.done) > bound+perRound+completed-heldFrom {
+			t.Fatalf("after %d completions, %d of them in one interval, the relay of %s holds %d done ranges, more than the bound %d, one round's %d completions before the interval and the interval's: %v",
+				completed, completed-heldFrom, sessionID, len(view.done), bound, perRound, view.done)
+		}
+	}
+	if heldReads != 1 || len(view.done) <= bound || !view.pending.created.IsZero() {
+		t.Fatalf("over %d completions in one interval the relay of %s read its consumer %d times and ends it holding %d done ranges and the floor %+v pending; want 1 read, its floor applied and the ranges past the bound %d again",
+			completed-heldFrom, sessionID, heldReads, len(view.done), view.pending, bound)
+	}
+	rig.fake.Advance(interval)
+	if _, reads := round(); reads != 1 {
+		t.Fatalf("one interval later, past the bound, the relay of %s read its consumer %d times in the round, want 1", sessionID, reads)
+	}
+	view, _ = round()
+	withinOneRound(view)
+	if owner := rig.ownerOf(t, sessionID); owner != run || run.restartedAt.Load() != restartedAt {
+		t.Fatalf("the relay of %s is held by run %s, last started at mark %d; want run %s from mark %d: no new run and no restart", sessionID, owner.id, run.restartedAt.Load(), run.id, restartedAt)
+	}
+}
+
+// A read the relay makes of its own consumer (readFloor) that the server answers only once the
+// consumer was made again, on a stream made again, offers nothing. The read began for the done
+// ranges of the old stream, and the consumer it finds is the one the relay's latest start left
+// standing, so floorOffered's own check would take its floor under the old stream's name in place
+// of the floor a full registration offered on the new stream (the outcome rig opens no
+// known-session store, so every registration takes the full path). A relay between the
+// session-consumer connection and the server holds the read's request while the stream is made
+// again, a registration at a new epoch makes the consumer again and restarts the relay on it, and
+// a second registration offers its floor. Once the held read is answered, the registration's floor
+// is still the one pending, and the next message of the new stream prunes the record to it.
+func TestAFloorReadAnsweredForAConsumerMadeSinceItBeganOffersNothing(t *testing.T) {
+	t.Parallel()
+	const sessionID, bound = "ses_floor_read_generation", 2
+	name, _ := bus.SessionConsumerName(sessionID)
+	url := testnats.URL(t)
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+name)
+	rig := outcomeRigOver(startUnownedRelayRig(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, relay.URL(), nil, nil), url, nil))
+	rig.relays.doneRangesBound, rig.relays.floorReadInterval = bound, time.Minute
+	rig.relays.setOwned(true)
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
+	rig.register(t, sessionID)
+	started := rig.awaitStarted(t, sessionID)
+	unfollowed := contracts.LegacyAgentSubject("ses_floor_read_generation_unfollowed")
+	completed := 0
+	// complete stores n of the session's messages, each before a message of the unfollowed
+	// subject, and returns their stream sequences once the session has completed them.
+	complete := func(n int) []uint64 {
+		t.Helper()
+		items, seqs := make([]contracts.Envelope, 0, n), make([]uint64, 0, n)
+		for range n {
+			item, seq := storeAs(t, rig.relayRig, sessionID, "done-")
+			items, seqs = append(items, item), append(seqs, seq)
+			rig.storeEvent(t, unfollowed)
+		}
+		requireFrames(t, standIn.receive(t, n), items...)
+		completed += n
+		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): float64(completed)})
+		return seqs
+	}
+
+	release := make(chan struct{})
+	var releasing sync.Once
+	answer := func() { releasing.Do(func() { close(release) }) }
+	t.Cleanup(answer)
+	relay.HoldNext(release)
+	complete(bound + 1)
+	rig.awaitRelay(t, sessionID, "start a read of its consumer", func(view relayView) bool { return view.reading })
+	testwait.Until(t, "the read of "+sessionID+"'s consumer to be held at the relay", func() (int, bool) {
+		sent := relay.Sent()
+		return sent, sent == 1
+	})
+
+	recreateStream(t, rig.harness.client, false)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	restarted := rig.awaitRelay(t, sessionID, "start on the consumer made again", func(view relayView) bool {
+		return view.started && !view.generation.Equal(started.generation)
+	})
+	if !restarted.reading {
+		t.Fatalf("the relay of %s no longer holds its read of the consumer created at %s", sessionID, started.generation)
+	}
+	newStream, err := rig.harness.client.StreamID(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the identity of the stream made again: %v", err)
+	}
+	seqs := complete(2)
+	awaitAckState(t, rig.consumers, sessionID, 0, seqs[1])
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	offered := rig.awaitRelay(t, sessionID, "take the registration's floor of the consumer made again", func(view relayView) bool {
+		return !view.pending.created.IsZero()
+	}).pending
+	if offered.streamID != newStream || !offered.created.Equal(restarted.generation) {
+		t.Fatalf("the registration's floor of %s's consumer is %+v, want one of stream %s and the consumer created at %s", sessionID, offered, newStream, restarted.generation)
+	}
+
+	answer()
+	view := rig.awaitRelay(t, sessionID, "end its read of its consumer", func(view relayView) bool { return !view.reading })
+	if view.pending.streamID != offered.streamID || !view.pending.created.Equal(offered.created) ||
+		view.pending.ackFloor != offered.ackFloor || view.pending.delivered != offered.delivered {
+		t.Fatalf("once the read begun on the consumer created at %s was answered, the relay of %s holds the floor %+v pending, want the registration's %+v on the stream made again",
+			started.generation, sessionID, view.pending, offered)
+	}
+	last := complete(1)[0]
+	if view, _ := rig.relayOf(sessionID); !slices.Equal(view.done, []seqRange{{last, last}}) {
+		t.Fatalf("after the message past the registration's floor the relay of %s holds done ranges %v, want %d alone", sessionID, view.done, last)
+	}
 }
 
 // floorRig is one relay's identity record a row drives by hand, as presenceRig does, with no NATS:
@@ -1941,9 +2358,9 @@ func TestAFloorOfAnotherConsumerOrStreamOrOneAStartDroppedPrunesNothing(t *testi
 // A floor of the same consumer and stream offered while one is pending, before a frame crossed it,
 // leaves the pending one: the first message the consumer delivered after the first read crosses
 // it, though that message lies at or below the position the later read names. Taken in its place,
-// each heartbeat's floor would move the crossing ahead of a pass that lags its consumer by a
-// heartbeat's deliveries at every heartbeat, and no floor would be applied. Once the pending floor
-// is applied, the next heartbeat's is taken, and the message past it prunes again.
+// each offered floor would move the crossing ahead of a pass that lags its consumer by the
+// deliveries between two offers at every offer, and no floor would be applied. Once the pending
+// floor is applied, the next offer's is taken, and the message past it prunes again.
 func TestAFloorOfferedWhileOneIsPendingLeavesThePendingOneToBeCrossed(t *testing.T) {
 	t.Parallel()
 	created := presenceStart.Add(-time.Hour)
@@ -1964,7 +2381,7 @@ func TestAFloorOfferedWhileOneIsPendingLeavesThePendingOneToBeCrossed(t *testing
 	next := relayConsumerFloor{streamID: floorStream, created: created, ackFloor: 9, delivered: 11}
 	rig.offer(next)
 	if pending := rig.view().pending; pending != next {
-		t.Fatalf("after the pending floor was applied the record holds %+v pending, want the next heartbeat's, %+v", pending, next)
+		t.Fatalf("after the pending floor was applied the record holds %+v pending, want the next offer's, %+v", pending, next)
 	}
 	rig.complete(floorStream, 11)
 	rig.requireDone(t, "after a message at the next floor's delivered position", floorStream, seqRange{7, 7}, seqRange{9, 9}, seqRange{11, 11})

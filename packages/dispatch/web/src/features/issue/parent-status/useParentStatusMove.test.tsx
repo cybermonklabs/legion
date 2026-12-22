@@ -332,6 +332,7 @@ const acme4WithChildInWork: Pick<IssueDetails, "children" | "parent"> = {
   children: [
     {
       active_at: "2026-09-09T00:00:00Z",
+      blockers: [],
       external_links: [],
       key: "ACME-5",
       status: "todo",

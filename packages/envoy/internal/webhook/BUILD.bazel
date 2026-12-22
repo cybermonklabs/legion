@@ -3,20 +3,20 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "webhook",
     srcs = [
+        "ci_copy.go",
         "ci_lane.go",
         "config.go",
         "github.go",
         "github_failures.go",
-        "series.go",
         "slack.go",
         "webhook.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/webhook",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/commitid",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/envconf",
@@ -24,7 +24,6 @@ go_library(
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/verify",
-        "//packages/envoy/internal/webhookseries",
         "@com_github_google_uuid//:uuid",
     ],
 )
@@ -34,6 +33,7 @@ go_test(
     srcs = [
         "auth_budget_test.go",
         "budget_test.go",
+        "ci_copy_test.go",
         "ci_lane_lines_test.go",
         "ci_lane_test.go",
         "config_test.go",
@@ -44,10 +44,7 @@ go_test(
         "github_payload_digest_test.go",
         "github_test.go",
         "main_test.go",
-        "publishes_test.go",
-        "publishes_unresolved_test.go",
-        "series_bounds_test.go",
-        "series_test.go",
+        "sha256_commits_test.go",
         "slack_test.go",
         "subject_not_deployed_test.go",
         "suite_request_test.go",
@@ -65,7 +62,6 @@ go_test(
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/ghrename",
@@ -74,9 +70,15 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/internal/webhookseries",
         "//packages/envoy/topology",
         "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
+)
+
+# The nested models command validates this path in the committed manifest.
+# keep
+exports_files(
+    ["github.go"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )

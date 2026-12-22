@@ -19,9 +19,6 @@ import (
 type Service struct {
 	MachineID string
 	NATSURLs  []string
-	// InboxPrefix is ENVOY_INBOX_PREFIX, used as written. Empty keeps NATS's default, or an
-	// edge listener's machine-scoped default; an explicit edge prefix must fit its existing grant.
-	InboxPrefix string
 	// NATSReplicas is ENVOY_NATS_REPLICAS (bus.ParseNATSReplicas): the deployment's replica count
 	// for the stream and every bucket the listener opens, which the listener raises them to at
 	// start and every keeper period after (bus.ConnectOwningStream).
@@ -29,6 +26,10 @@ type Service struct {
 	// StreamMaxBytes is ENVOY_STREAM_MAX_BYTES (bus.ParseStreamMaxBytes): the stream's byte limit,
 	// or 0 when unset, which sets none and keeps a deployed one.
 	StreamMaxBytes int64
+	// InterestRetention is ENVOY_NOTIFICATIONS_RETENTION=interest: the session listener switches the
+	// stream to interest retention once its retention durable exists (bus.WithInterestRetention).
+	// limits, the default, leaves the deployed retention as it is.
+	InterestRetention bool
 	// SessionMaxAge is ENVOY_SESSION_MAX_AGE (bus.ParseSessionMaxAge): how long the session
 	// bucket keeps a registration record, or 0 when unset, which leaves the deployed bucket's own
 	// maximum age alone. The listener applies it at open and on every pass of its session reaper.
@@ -67,10 +68,6 @@ type Service struct {
 	// ListenHost on that port, port 0 being one the kernel chooses (parseProfilePort). Empty when
 	// the variable is unset or empty, and then no profile server starts.
 	ProfileAddress string
-	// StreamCensusListInterval is ENVOY_STREAM_CENSUS_LIST_INTERVAL
-	// (parseStreamCensusListInterval): how often the stream census reads the stream's consumer
-	// list, 5 minutes when the variable is unset or empty.
-	StreamCensusListInterval time.Duration
 	// RelayLog is ENVOY_RELAY_LOG (parseRelayLog): whether the listener writes its relay log
 	// records (cmd/listener's relay_log.go). Off when the variable is unset or 0.
 	RelayLog bool
@@ -145,6 +142,10 @@ func Load(defaultPort int) (Service, error) {
 	if err != nil {
 		return Service{}, err
 	}
+	interestRetention, err := bus.ParseNotificationsRetention(os.Getenv(bus.NotificationsRetentionEnvVar))
+	if err != nil {
+		return Service{}, err
+	}
 	sessionMaxAge, err := bus.ParseSessionMaxAge(os.Getenv(bus.SessionMaxAgeEnvVar))
 	if err != nil {
 		return Service{}, err
@@ -173,31 +174,26 @@ func Load(defaultPort int) (Service, error) {
 	if err != nil {
 		return Service{}, err
 	}
-	censusListInterval, err := parseStreamCensusListInterval(os.Getenv(StreamCensusListIntervalEnvVar))
-	if err != nil {
-		return Service{}, err
-	}
 	relayLog, err := parseRelayLog(os.Getenv(RelayLogEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
 	return Service{
-		InboxPrefix:              os.Getenv(InboxPrefixEnvVar),
-		AllowedHosts:             allowedHosts,
-		MachineID:                machine,
-		NATSURLs:                 urls,
-		NATSReplicas:             replicas,
-		StreamMaxBytes:           streamMaxBytes,
-		SessionMaxAge:            sessionMaxAge,
-		ListenHost:               listenHost,
-		Port:                     port,
-		ListenSocket:             listenSocket,
-		ConsumerNames:            consumerNames,
-		HostListener:             hostListener,
-		EdgeProjects:             edgeProjects,
-		ProfileAddress:           profileAddress,
-		StreamCensusListInterval: censusListInterval,
-		RelayLog:                 relayLog,
+		AllowedHosts:      allowedHosts,
+		MachineID:         machine,
+		NATSURLs:          urls,
+		NATSReplicas:      replicas,
+		StreamMaxBytes:    streamMaxBytes,
+		InterestRetention: interestRetention,
+		SessionMaxAge:     sessionMaxAge,
+		ListenHost:        listenHost,
+		Port:              port,
+		ListenSocket:      listenSocket,
+		ConsumerNames:     consumerNames,
+		HostListener:      hostListener,
+		EdgeProjects:      edgeProjects,
+		ProfileAddress:    profileAddress,
+		RelayLog:          relayLog,
 	}, nil
 }
 
@@ -252,9 +248,6 @@ func HostName(host string) string {
 	return strings.TrimSuffix(fold.ASCII(host), ".")
 }
 
-// InboxPrefixEnvVar names the listener's NATS inbox prefix (Service.InboxPrefix).
-const InboxPrefixEnvVar = "ENVOY_INBOX_PREFIX"
-
 // ProfilePortEnvVar names the port of the listener's profile server (Service.ProfileAddress).
 const ProfilePortEnvVar = "ENVOY_PROFILE_PORT"
 
@@ -272,31 +265,6 @@ func parseProfilePort(raw, host string) (string, error) {
 		return "", fmt.Errorf("invalid %s %q: want a port from 0 to 65535", ProfilePortEnvVar, raw)
 	}
 	return net.JoinHostPort(host, strconv.FormatUint(port, 10)), nil
-}
-
-// StreamCensusListIntervalEnvVar names how often the stream census reads the stream's consumer
-// list (Service.StreamCensusListInterval).
-const StreamCensusListIntervalEnvVar = "ENVOY_STREAM_CENSUS_LIST_INTERVAL"
-
-// defaultStreamCensusListInterval is the census's list cadence when
-// ENVOY_STREAM_CENSUS_LIST_INTERVAL is unset or empty.
-const defaultStreamCensusListInterval = 5 * time.Minute
-
-// parseStreamCensusListInterval reads ENVOY_STREAM_CENSUS_LIST_INTERVAL: unset or blank is
-// defaultStreamCensusListInterval, and otherwise a positive Go duration ("90s", "10m"). Zero, a
-// negative duration or a word is refused naming the variable and the value, as
-// bus.ParseSessionMaxAge refuses its own, so a listener asked for a cadence never starts on
-// another.
-func parseStreamCensusListInterval(raw string) (time.Duration, error) {
-	value := strings.TrimSpace(raw)
-	if value == "" {
-		return defaultStreamCensusListInterval, nil
-	}
-	interval, err := time.ParseDuration(value)
-	if err != nil || interval <= 0 {
-		return 0, fmt.Errorf("invalid %s %q: want a positive Go duration such as 5m, or unset for 5m", StreamCensusListIntervalEnvVar, value)
-	}
-	return interval, nil
 }
 
 // RelayLogEnvVar names the setting that turns on the listener's relay log records

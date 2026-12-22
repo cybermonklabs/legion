@@ -2,11 +2,10 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
 // coreOutageItemsVersion is the migration that holds the Legion outage route's state: each
@@ -71,9 +70,9 @@ func TestTheCoreOutageItemsMigrationCreatesItsTables(t *testing.T) {
 	if err := insertOutageItem(ctx, store, "ACME", 1, false); err != nil {
 		t.Fatalf("open ACME's first outage item: %v", err)
 	}
-	var refusal *pgconn.PgError
-	if err := insertOutageItem(ctx, store, "ACME", 2, false); !errors.As(err, &refusal) || refusal.Code != "23505" || refusal.ConstraintName != "core_outage_one_open_per_project" {
-		t.Fatalf("a second open outage item of ACME: %v, want SQLSTATE 23505 from core_outage_one_open_per_project", err)
+	err := insertOutageItem(ctx, store, "ACME", 2, false)
+	if refusal := ReadSQLState(err); !refusal.Is(pgerrcode.UniqueViolation) || refusal.PgError().ConstraintName != "core_outage_one_open_per_project" {
+		t.Fatalf("a second open outage item of ACME: %v, want SQLSTATE %s from core_outage_one_open_per_project", err, pgerrcode.UniqueViolation)
 	}
 	if err := insertOutageItem(ctx, store, "OTHER", 1, false); err != nil {
 		t.Fatalf("open another project's outage item beside ACME's: %v", err)
@@ -88,17 +87,17 @@ func TestTheCoreOutageItemsMigrationCreatesItsTables(t *testing.T) {
 	if err := insertOutageEffect(ctx, store, "ACME", 2, 1, "join"); err != nil {
 		t.Fatalf("record a join on ACME's open item: %v", err)
 	}
-	if err := insertOutageEffect(ctx, store, "ACME", 2, 1, "end"); !isSQLState(err, "23505") {
-		t.Errorf("a second row of the same effect: %v, want SQLSTATE 23505 from the primary key", err)
+	if err := insertOutageEffect(ctx, store, "ACME", 2, 1, "end"); !ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
+		t.Errorf("a second row of the same effect: %v, want SQLSTATE %s from the primary key", err, pgerrcode.UniqueViolation)
 	}
-	if err := insertOutageEffect(ctx, store, "ACME", 9, 2, "join"); !isSQLState(err, "23503") {
-		t.Errorf("an effect on no item: %v, want SQLSTATE 23503 from the key to core_outage_items", err)
+	if err := insertOutageEffect(ctx, store, "ACME", 9, 2, "join"); !ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
+		t.Errorf("an effect on no item: %v, want SQLSTATE %s from the key to core_outage_items", err, pgerrcode.ForeignKeyViolation)
 	}
-	if err := insertOutageEffect(ctx, store, "ACME", 2, 3, "open"); !isSQLState(err, "23514") {
-		t.Errorf("an effect of an operation the route never writes: %v, want SQLSTATE 23514", err)
+	if err := insertOutageEffect(ctx, store, "ACME", 2, 3, "open"); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+		t.Errorf("an effect of an operation the route never writes: %v, want SQLSTATE %s", err, pgerrcode.CheckViolation)
 	}
-	if err := insertOutageItem(ctx, store, "ACME", 0, true); !isSQLState(err, "23514") {
-		t.Errorf("an item that is not positive: %v, want SQLSTATE 23514", err)
+	if err := insertOutageItem(ctx, store, "ACME", 0, true); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+		t.Errorf("an item that is not positive: %v, want SQLSTATE %s", err, pgerrcode.CheckViolation)
 	}
 }
 
@@ -115,8 +114,8 @@ func TestTheCoreOutageItemsDownMigrationRefusesRowsAndDropsEmptyTables(t *testin
 	if err := insertOutageEffect(ctx, store, "ACME", 1, 1, "join"); err != nil {
 		t.Fatalf("record a join on it: %v", err)
 	}
-	if err := runCoreOutageItemsDown(t, store); !isSQLState(err, "55000") {
-		t.Fatalf("the down migration over tables that hold rows: %v, want SQLSTATE 55000", err)
+	if err := runCoreOutageItemsDown(t, store); !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
+		t.Fatalf("the down migration over tables that hold rows: %v, want SQLSTATE %s", err, pgerrcode.ObjectNotInPrerequisiteState)
 	}
 	if !tableExists(t, store, "core_outage_items") || !tableExists(t, store, "core_outage_effects") || !coreOutageItemsVersionRecorded(t, store) {
 		t.Fatal("the refused down migration changed the tables or the version row")
