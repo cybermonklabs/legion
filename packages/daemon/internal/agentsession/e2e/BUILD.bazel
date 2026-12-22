@@ -48,12 +48,6 @@ exports_files(
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
-# keep
-exports_files(
-    ["BUILD.bazel"],
-    visibility = ["//packages/daemon/internal/agentsession/credentialtest:__pkg__"],
-)
-
 go_test(
     name = "e2e_test",
     size = "medium",  # keep
