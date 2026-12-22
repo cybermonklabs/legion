@@ -51,7 +51,7 @@ agent and never waits at a merge (`Progress.lean`'s `NoMergeWaits` cites the Go)
 def ContractL (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
-    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
+    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n) ∧ LoadedAttestationTargets s
 
 /-- The state the statement starts from: the loader's contract; where no hold stands, the running steps; and where no
 hold and no PR-9 state (`Writes.ReadmitStalls`) stands, every task's history. -/

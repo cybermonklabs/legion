@@ -34,7 +34,7 @@ theorem releaseFree_keeps {P : List (String × Int64)} {st : Stepping} {i : Nat}
                  outcome := Core.Started } }).mono fun x hx => List.mem_cons_of_mem _ hx
   -- the released task's wait ends first, so withdrawing its held start leaves no task waiting on nothing (the
   -- release writes both; neither reads the other)
-  have K2 := putTask_keeps K1 hF.lt (releasedT st i) rfl rfl rfl (fun _ => hF.unheld)
+  have K2 := putTask_keeps K1 hF.lt (releasedT st i) rfl rfl rfl rfl (fun _ => hF.unheld)
     (fun hp => absurd (hF.running.symm.trans hp) (by decide)) (fun _ _ _ _ => Or.inl ⟨⟨hF.running, rfl⟩, hF.step⟩)
     (fun x hx _ => hx) (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
   have hN : ((putTask st.s.tasks (heldIdx st i) (releasedT st i)).map (·.id)).Nodup := by

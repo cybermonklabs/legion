@@ -1388,6 +1388,7 @@ MODULES = {
     "Cores.Workflow.ProgressEntry": [
         "Cores.Workflow.C5Frames",
         "Cores.Workflow.C5Queue",
+        "Cores.Workflow.DoneOnly",
         "Cores.Workflow.Progress",
         "Cores.Workflow.Proofs",
         "Cores.Workflow.ProofsSettle",
