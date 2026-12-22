@@ -1,6 +1,9 @@
 # lib/proofs.bzl
 
 The live proofs of `scripts/e2e` as Bazel tests: each entry script runs whole, as it runs by hand, on inputs its target declares.
+
+`//scripts:pane_environment_tmux_test` starts the Bazel-built `legion` under tmux with a private PostgreSQL database and NATS server. It checks the environments of the pane and its worker through `/proc`.
+
 `scripts/BUILD.bazel` calls `live_proofs()`, which declares one test in `//scripts` for each entry script the file lists, named for the script (`conflict-retro.sh` is `//scripts:conflict_retro_test`).
 
 ```sh
