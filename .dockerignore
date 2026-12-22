@@ -55,9 +55,9 @@ packages/envoy/deploy/
 # context leaves it out. The worker image's target (//packages/daemon:worker_image) still holds it
 # in its data, through //packages/envoy:context_tree. No route selects that target by its data: a
 # test-x86_64 leg of ci.yaml builds it in every merge group whatever the change, so this costs no
-# run. On main, release.yaml's push paths match it (packages/envoy/**), and every release.yaml run
-# on main builds the worker image. The Envoy image, which builds envoy-infra from it, reads
-# packages/envoy/docker/Dockerfile.dockerignore in place of this file; change the two together.
+# run. A production release from a tested main tree builds the worker image. The Envoy image, which builds
+# envoy-infra from this module, reads packages/envoy/docker/Dockerfile.dockerignore in place of
+# this file; change the two together.
 packages/envoy/infra/
 
 # Every package's changelog fragments, which no build reads: a pull request writes its changelog
