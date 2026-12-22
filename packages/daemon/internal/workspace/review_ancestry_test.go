@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -198,32 +199,192 @@ func TestReviewMergeBaseRefusesWhenItCannotVerifyWhichAncestorIsBest(t *testing.
 	}
 }
 
+// Of several best common ancestors, Git's merge-base takes the newest committer date, and at a tie
+// the one its walk from the two tips reaches first: the walk takes the newest commit it has queued,
+// and of one date the one it queued first. x and y are both best common ancestors of left and right,
+// and each history dates every commit, so its tie and its walk are the same on every run.
 func TestReviewMergeBaseKeepsGitsChoiceBetweenVerifiedBases(t *testing.T) {
 	t.Parallel()
+	for _, h := range []struct {
+		name              string
+		x, y, left, right int
+		// The dates of a, b, c and d, where set: left merges a, a child of x, and b, a child of y,
+		// and right merges c, a child of x, and d, a child of y. Otherwise left merges x and y, and
+		// right merges y and x.
+		sides []int
+	}{
+		{name: "x0 y0 left0 right0"},
+		{name: "x0 y1 left1 right1", y: 1, left: 1, right: 1},
+		{name: "x0 y0 left0 right1", right: 1},
+		{name: "x10 y10 left9 right9", x: 10, y: 10, left: 9, right: 9},
+		{name: "x0 y0 a0 b0 c0 d1 left1 right1", sides: []int{0, 0, 0, 1}, left: 1, right: 1},
+		{name: "x0 y1 a1 b0 c2 d1 left1 right2", y: 1, sides: []int{1, 0, 2, 1}, left: 1, right: 2},
+	} {
+		t.Run(h.name, func(t *testing.T) {
+			t.Parallel()
+			f := newReviewFixture(t)
+			root := f.at(0).commit("root", map[string]string{"notes.txt": "root\n"})
+			x := f.at(h.x).commit("x", map[string]string{"x.txt": "x\n"})
+			f.fixture.Run(f.ws.Clone, f.git, "switch", "--quiet", "--detach", root)
+			y := f.at(h.y).commit("y", map[string]string{"y.txt": "y\n"})
+			tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", root+"^{tree}")
+			leftParents, rightParents := []string{x, y}, []string{y, x}
+			if h.sides != nil {
+				leftParents = []string{reviewFixtureCommitTree(f.at(h.sides[0]), tree, "a", x), reviewFixtureCommitTree(f.at(h.sides[1]), tree, "b", y)}
+				rightParents = []string{reviewFixtureCommitTree(f.at(h.sides[2]), tree, "c", x), reviewFixtureCommitTree(f.at(h.sides[3]), tree, "d", y)}
+			}
+			left := reviewFixtureCommitTree(f.at(h.left), tree, "left", leftParents...)
+			right := reviewFixtureCommitTree(f.at(h.right), tree, "right", rightParents...)
+			f.checkout(right)
+			candidates := strings.Fields(f.fixture.Run(f.ws.Clone, f.git, "merge-base", "--all", left, right))
+			if len(candidates) != 2 || !slices.Contains(candidates, x) || !slices.Contains(candidates, y) {
+				t.Fatalf("control: Git found bases %v, want %s and %s", candidates, x, y)
+			}
+			want := f.fixture.Run(f.ws.Clone, f.git, "-c", "core.commitGraph=false", "merge-base", left, right)
+			store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(store.close)
+			if got, err := store.mergeBase(t.Context(), left, right); err != nil || got != want {
+				t.Fatalf("merge base = %s, %v; want Git's choice %s", got, err, want)
+			}
+		})
+	}
+}
+
+// The same choice over histories drawn from a fixed seed, whose commits share a few dates. In the
+// first, both tips merge 13 to 16 bases of one date and a few a second older, so the walk holds more
+// than 12 commits of one date at once among commits of another: there, Go's unstable sorts can
+// reorder entries that compare equal. In the second, the right tip is dated 0, the date Git also
+// gives a commit whose committer line it cannot read.
+func TestReviewMergeBaseKeepsGitsChoiceOverSeededHistories(t *testing.T) {
+	t.Parallel()
 	f := newReviewFixture(t)
-	root := f.commit("root", map[string]string{"notes.txt": "root\n"})
-	x := f.commit("x", map[string]string{"x.txt": "x\n"})
-	f.fixture.Run(f.ws.Clone, f.git, "switch", "--quiet", "--detach", root)
-	y := f.commit("y", map[string]string{"y.txt": "y\n"})
+	root := f.at(0).commit("root", map[string]string{"notes.txt": "root\n"})
 	tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", root+"^{tree}")
-	merge := func(first, second, message string) string {
-		return f.fixture.Run(f.ws.Clone, f.git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
-			"commit-tree", tree, "-p", first, "-p", second, "-m", message)
+	const epoch = 1_700_000_000
+	random := rand.New(rand.NewPCG(1682, 2915))
+	dir := t.TempDir()
+	dates := map[string]int{root: epoch}
+	var paths, made []string
+	// commit writes the object of a commit of tree with parents at date, and answers the ID Git
+	// hashes it to. One hash-object command writes them all.
+	commit := func(message string, date int, parents ...string) string {
+		body := "tree " + tree + "\n"
+		for _, parent := range parents {
+			body += "parent " + parent + "\n"
+		}
+		identity := "Fixture <fixture@example.com> " + strconv.Itoa(date) + " +0000\n"
+		body += "author " + identity + "committer " + identity + "\n" + message + "\n"
+		sum := sha1.Sum([]byte("commit " + strconv.Itoa(len(body)) + "\x00" + body))
+		id := hex.EncodeToString(sum[:])
+		path := filepath.Join(dir, id)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		paths, made, dates[id] = append(paths, path), append(made, id), date
+		return id
 	}
-	left, right := merge(x, y, "left"), merge(y, x, "right")
-	f.checkout(right)
-	candidates := strings.Fields(f.fixture.Run(f.ws.Clone, f.git, "merge-base", "--all", left, right))
-	if len(candidates) != 2 || !slices.Contains(candidates, x) || !slices.Contains(candidates, y) {
-		t.Fatalf("control: Git found bases %v, want %s and %s", candidates, x, y)
+	date := func() int { return epoch + random.IntN(3) }
+	// pick is n of ids, or all of them where they are fewer, in a random order.
+	pick := func(ids []string, n int) []string {
+		picked := slices.Clone(ids)
+		random.Shuffle(len(picked), func(i, j int) { picked[i], picked[j] = picked[j], picked[i] })
+		return picked[:min(n, len(picked))]
 	}
-	want := f.fixture.Run(f.ws.Clone, f.git, "-c", "core.commitGraph=false", "merge-base", left, right)
+	type tips struct{ left, right string }
+	// oneDate is n bases on the root dated when and older ones dated a second before, with a left
+	// tip that merges them all in a random order and a right tip that merges them in the reverse of
+	// it.
+	oneDate := func(history, n, older, when, leftDate, rightDate int) tips {
+		name := "history " + strconv.Itoa(history)
+		var bases []string
+		for i := range n + older {
+			dated := when
+			if i >= n {
+				dated--
+			}
+			bases = append(bases, commit(name+" base "+strconv.Itoa(i), dated, root))
+		}
+		order := pick(bases, len(bases))
+		reverse := slices.Clone(order)
+		slices.Reverse(reverse)
+		return tips{commit(name+" left", leftDate, order...), commit(name+" right", rightDate, reverse...)}
+	}
+	histories := []tips{
+		oneDate(0, 13+random.IntN(4), 3+random.IntN(3), epoch, epoch, epoch+1),
+		oneDate(1, 2+random.IntN(4), 0, date(), date(), 0),
+	}
+	// In the rest, two or more bases that both tips reach, and some that one tip reaches, take two
+	// dates, so that bases tie often; each tip reaches each base directly or through a commit of its
+	// own that merges one to three of them, and those commits take three dates, so the walk reaches
+	// tied bases in an order that their dates decide.
+	for history := 2; history < 16; history++ {
+		name := "history " + strconv.Itoa(history)
+		var bases []string
+		for i := range 2 + random.IntN(5) {
+			parent := root
+			if len(bases) != 0 && random.IntN(4) == 0 {
+				parent = bases[random.IntN(len(bases))]
+			}
+			bases = append(bases, commit(name+" base "+strconv.Itoa(i), epoch+random.IntN(2), parent))
+		}
+		shared := pick(bases, 2+random.IntN(len(bases)-1))
+		tip := func(side string) string {
+			var reach []string
+			for _, base := range bases {
+				if slices.Contains(shared, base) || random.IntN(2) == 0 {
+					reach = append(reach, base)
+				}
+			}
+			reach = pick(reach, len(reach))
+			var parents []string
+			for i := 0; len(reach) != 0; i++ {
+				group := reach[:min(1+random.IntN(3), len(reach))]
+				reach = reach[len(group):]
+				if len(group) == 1 && random.IntN(2) == 0 {
+					parents = append(parents, group[0])
+				} else {
+					parents = append(parents, commit(name+" "+side+" "+strconv.Itoa(i), date(), group...))
+				}
+			}
+			return commit(name+" "+side, date(), parents...)
+		}
+		histories = append(histories, tips{tip("left"), tip("right")})
+	}
+	hashed := strings.Fields(f.fixture.Out(f.ws.Clone, slices.Concat([]string{f.git, "hash-object", "-t", "commit", "-w", "--"}, paths)...))
+	if !slices.Equal(hashed, made) {
+		t.Fatalf("control: Git hashed the seeded commits to %v, want %v", hashed, made)
+	}
+	f.checkout(root)
 	store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(store.close)
-	if got, err := store.mergeBase(t.Context(), left, right); err != nil || got != want {
-		t.Fatalf("merge base = %s, %v; want Git's choice %s", got, err, want)
+	tied := make([]int, len(histories))
+	ties := 0
+	for history, h := range histories {
+		bases := strings.Fields(f.fixture.Run(f.ws.Clone, f.git, "-c", "core.commitGraph=false", "merge-base", "--all", h.left, h.right))
+		newest := slices.MaxFunc(bases, func(a, b string) int { return dates[a] - dates[b] })
+		for _, base := range bases {
+			if dates[base] == dates[newest] {
+				tied[history]++
+			}
+		}
+		if tied[history] > 1 {
+			ties++
+		}
+		for _, pair := range [][2]string{{h.left, h.right}, {h.right, h.left}} {
+			want := f.fixture.Run(f.ws.Clone, f.git, "-c", "core.commitGraph=false", "merge-base", pair[0], pair[1])
+			if got, err := store.mergeBase(t.Context(), pair[0], pair[1]); err != nil || got != want {
+				t.Errorf("seeded history %d: merge base of %s and %s = %s, %v; want Git's choice %s", history, pair[0], pair[1], got, err, want)
+			}
+		}
+	}
+	if tied[0] <= 12 || tied[1] < 2 || ties < len(histories)/2 {
+		t.Errorf("control: the seeded histories hold %v best bases of their newest date, want more than 12 in the first, two or more in the second and in at least half", tied)
 	}
 }
 
