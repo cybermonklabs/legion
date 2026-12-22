@@ -19,7 +19,7 @@ diff --git a/packages/envoy/internal/dispatch/api/issue_create.go b/packages/env
 -			err = bindRequestKeyRecovery(r.Context(), tx, receiptOf(*binding))
 -		}
 +		// A successful receipt must not mask the absence of the binding on reads.
-+		binding.Revision = issue.LastSeq
++		binding.Revision = int64(issue.LastSeq)
 +		err = bindRequestKeyRecovery(r.Context(), tx, receiptOf(*binding))
  		if err != nil {
  			s.writeHandlerError(w, r, err)

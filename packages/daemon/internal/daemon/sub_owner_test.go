@@ -47,6 +47,18 @@ func runRegisteredSubOwner(t *testing.T, readGate func(*tasksRig, string, int, b
 		t.Fatalf("sub-owner report at %s: %d %s", head, status, body)
 	}
 	status, replay := r.finishInlineReport(owner, head)
+	if status != http.StatusConflict || !strings.Contains(replay, "HANDOFF_ALREADY_RECORDED") {
+		var phases, runs, keys string
+		err := r.st.Pool().QueryRow(t.Context(), `select
+			coalesce((select jsonb_agg(jsonb_build_array(step_place, role, claim, handoff_commit, handoff_record, handoff_session))
+				from phases where issue=$1 and step_task='f'), '[]')::text,
+			coalesce((select jsonb_agg(jsonb_build_array(place, role, claim, generation, starts, entry, run, end_commit))
+				from step_starts where issue=$1 and task='f'), '[]')::text,
+			coalesce((select jsonb_agg(event_id) from processed_events
+				where source='api' and event_id like 'sub-owner-handoff:' || $1 || ':f:%'), '[]')::text`, r.key).Scan(&phases, &runs, &keys)
+		t.Logf("joined report replay: session %s, phase rows %s, step runs %s, recorded report keys %s (%v)",
+			owner.session, phases, runs, keys, err)
+	}
 	wantWorkflowRefusal(t, status, replay, "HANDOFF_ALREADY_RECORDED")
 	changed := strings.Replace(r.report(owner.session, "step"), "written by ", "corrected by ", 1)
 	status, replay = r.complete(owner, api.HandoffCompleteRequest{Summary: "joined f's parts", Commit: head, Report: changed})

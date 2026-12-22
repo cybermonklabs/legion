@@ -1498,7 +1498,11 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 	if model == "" {
 		model = stepRecordsModel
 	}
-	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: r.newSession(string(role)), model: model,
+	session := resumedSession(launch)
+	if session == "" {
+		session = r.newSession(string(role))
+	}
+	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: session, model: model,
 		setModel: model, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	c.secret = c.register(launch.BootToken)
 	sh, d := c.sh, r.d
