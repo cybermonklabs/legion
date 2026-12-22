@@ -12,11 +12,12 @@ import { createPortal } from "react-dom";
 
 import { askThreadQuery } from "../../api/queries";
 import type { AskRead, InboxRow, OpenAskOwner } from "../../api/types";
-import { askUrgency } from "../../components/list/urgency-words";
+import { askUrgency, urgencyAccent, urgencyMarks } from "../../components/list/urgency-words";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
 import { dsCardFrame } from "../../theme/classes";
+import { pageLineBorder, surfaceBg } from "../../theme/shell-classes";
 import { AskBody, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
@@ -49,7 +50,9 @@ import { useAskSnoozeState } from "./useAskSnooze";
 
 export type { AskCardHead } from "./AskFrameHead";
 
-export const ASK_CARD_FRAME = `relative w-full rounded-lg border ${dsCardFrame}`;
+const CARD_FRAME_SHAPE = "relative w-full rounded-lg border";
+const MAIN_ASK_CARD_FRAME = `${CARD_FRAME_SHAPE} ${pageLineBorder} ${surfaceBg}`;
+export const ASK_CARD_FRAME = `${CARD_FRAME_SHAPE} ${dsCardFrame}`;
 
 export interface AskCardProps {
   artifactSlug?: string;
@@ -62,8 +65,8 @@ export interface AskCardProps {
    *  (`px-3 pt-3 pb-3` against `px-4 pt-4 pb-4`). Nothing else depends on the variant: the
    *  answer box stands in place in both. */
   variant?: "compact" | "full";
-  /** `card` (the default) draws the card: its frame, the question, and the link to
-   *  a block ask's document. `block` is the card hosted inside its own decision block
+  /** `card` (the default) draws its frame and urgency accent, the question, and the link to a
+   *  block ask's document. `block` is the card hosted inside its own decision block
    *  (`features/doc/AskBlockCard.tsx`): the block shell already draws the frame and accent, the
    *  editor shows the question, the block names its kind, and the block is the link's target,
    *  so the card renders only what the block lacks — who asked and when, the exchange, and the
@@ -410,12 +413,17 @@ export function AskCard({
       {keepsAnswer ? <div aria-hidden="true" ref={setRoomAbove} /> : null}
       <article
         aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
-        className={inBlock ? "relative mt-3" : ASK_CARD_FRAME}
+        className={
+          inBlock
+            ? "relative mt-3"
+            : `${palette === "main" ? MAIN_ASK_CARD_FRAME : ASK_CARD_FRAME} border-l-4 ${urgencyAccent(urgency, palette)}`
+        }
         data-ask-card={displayedAsk.id}
         data-ask-options-pending={documentLoading ? "" : undefined}
         data-testid={completed === null ? `ask-${displayedAsk.id}` : undefined}
         ref={setArticle}
         tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}
+        {...(inBlock ? undefined : urgencyMarks("accent"))}
       >
         {inBlock ? (
           <>
