@@ -12,9 +12,10 @@ body: |-
   `ci_reconcile`. The `github_read_attempts` table's check still admits `webhook_redelivery`, so a
   build before this one can record its row while it serves beside this one or after a rollback.
   The lease pool keeps the sweep's connection for the webhook redelivery gate, which holds the
-  sweep's lease (see the change note on the hold's handoff): `store.LeasePoolSize` stays 36 and a
-  serving process opens at most 128 connections to Postgres (`store.ConnectionsPerProcess`), and
-  envoy-infra's `dispatchConnectionsPerPod` stays 128 to match. envoy-infra's `gcp:Dispatch` renders
+  sweep's lease (see the change note on the hold's handoff), so removing the sweep lowers neither
+  `store.LeasePoolSize` (35), nor the 127 connections a serving process opens to Postgres at most
+  (`store.ConnectionsPerProcess`), nor envoy-infra's `dispatchConnectionsPerPod` (127), which
+  matches it. envoy-infra's `gcp:Dispatch` renders
   `ENVOY_NATS_REPLICAS` from `natsReplicas` on the listener's `envoy-listener` alone, no longer on
   the app's `envoy-dispatch`.
 time: 2026-12-20T23:31:50Z
