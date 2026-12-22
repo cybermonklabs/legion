@@ -812,7 +812,8 @@ func TestABindWhoseLeaseIsHeldElsewhereChangesNothing(t *testing.T) {
 	t.Cleanup(releaseLease)
 	testwait.Receive(t, fmt.Sprintf("the other caller to take the %s lease", consumerLease(bus.DispatchDeliveryDurable)), taken)
 
-	intake := newIntake(tuningFor(t), natsClient, pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	// Its tries move a fake hold clock past the hold's renewals (dayLongHoldRows).
+	intake := newIntake(tuningFor(t), natsClient, pool, dayLongHoldRows{leases}, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	tries := newHoldTries()
 	tries.on(intake)
 	startIntake(t, intake)
@@ -928,10 +929,8 @@ var consumerGenerations = map[int]map[string]consumerGenerationRow{
 			maxAckPending: 64,
 		},
 	},
-	// The events durable hears every kind of GitHub's lane but those a reader gets only by naming
-	// them (githubIntakeSubjects): each kind contracts.GithubTopicKinds names but ci and stream,
-	// right after the repository and with more tokens after it. A kind added to GithubTopicKinds
-	// and not named-only changes it, and takes a new generation.
+	// The events durable excludes raw CI copies and cipher's Event Streams. Adding an ordinary
+	// kind to GithubTopicKinds changes this filter list and takes a new generation.
 	3: {
 		bus.DispatchDeliveryDurable: {
 			filterSubjects: strings.Join([]string{

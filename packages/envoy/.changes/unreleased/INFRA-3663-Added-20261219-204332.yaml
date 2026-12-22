@@ -13,12 +13,12 @@ body: |-
   A copy's `github published` line names the delivery's `object_id` and `change_key` beside the
   App's `target_id`; a `workflow_job`'s identity is its job id and its status and conclusion.
   Every other envelope of the delivery is published as before, and so is the CI lane while
-  `ENVOY_CI_LANE` is on. Dispatch's delivery intake no longer receives the copies: its durable
-  `delivery-events` now filters on each other GitHub kind (consumer generation 3), and Dispatch's
-  NATS grant allows the create of that durable with no filter in its subject. A session receives a
-  copy only through a topic of GitHub's lane that names `ci` in the kind's place, such as
-  `notifications.github.<owner>.<repo>.ci.>`; a `*` there or before the owner's place, or a `>` at
-  or before the kind's place, reaches none.
+  `ENVOY_CI_LANE` is on. Dispatch's delivery intake filters for webhook and settlement kinds
+  (consumer generation 3), and Dispatch's NATS grant allows creating that durable with no filter
+  in its subject. The daemon, the retention durable and sessions on a GitHub wildcard still
+  receive cipher's Event Streams subjects. A session receives a CI copy or marker only through a
+  GitHub topic that names the `ci` kind, such as `notifications.github.<owner>.<repo>.ci.>`.
+  An edge session must also hold the repository through one of its projects.
 
   Dispatch at this release creates its delivery durable `delivery-events` with several filter
   subjects, on `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events`. Grant Dispatch that

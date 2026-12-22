@@ -2,7 +2,8 @@ import { z } from "zod";
 import type { IssueCollaboratorPerson } from "./dispatch-api.generated";
 import { ActorSchema, ExternalLinkSchema } from "./dispatch-api-core";
 import { referenceChangesFields } from "./dispatch-api-refs";
-import { ISSUE_COMPONENTS_MODES, type ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
+import type { ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
+import { ISSUE_COMPONENTS_MODES } from "./dispatch-tools-constants";
 import { legionStepRole } from "./legion-claim-recovery";
 
 /**
@@ -466,8 +467,9 @@ export const CHECK_CI_CASES_ENDED = [
 
 /** The cases of such a check whose job has not ended at the head, or whose end could not be read:
  *  its run has not concluded, no run of its name that can prove the check is on the head (a run
- *  of ci-ok's that started at or after 2026-12-19T02:00:00Z, from when a pull request's run
- *  tests nothing, counts as none), no head is held to read at,
+ *  of ci-ok's that started at or after 2026-12-19T02:00:00Z counts as none, since a check names
+ *  the job or the test target that proves it, and ci-ok, which judges every job of its run, names
+ *  neither), no head is held to read at,
  *  GitHub did not answer, a result of the job named no repository that could be resolved, or the
  *  read had not started when its batch's bound ended. Generated into Go as
  *  `contracts.CheckCICasesNotEnded`. */
@@ -497,9 +499,13 @@ export const CHECK_CI_CASES_NOT_ENDED = [
  *  and true only then, marks an event that tells a follower of no change it can act on, which
  *  reaches no follower of the issue as a card: a state a release that withheld the event stored
  *  before the publishing process started, unchanged since (the backlog the first start of a
- *  release that appends it publishes), or a state `no` for `no_result` before any CI run of its
- *  check ended, on a head that held no state (each check of a push's new head) or after a state
- *  of no result there.
+ *  release that appends it publishes); a state `no` for `no_result` before any CI run of its
+ *  check ended, where the check held no state at the head (each check of a push's new head, a
+ *  check a version of the Verification document adds) or after a state of no result there; the
+ *  `yes` of a check new at a head that already holds states, since a check added alone makes no
+ *  head ready; or the set form of a head whose set lost checks, unless the loss made the head
+ *  ready: every state it still holds is `yes`, and a check it lost was not `yes` there. At a head
+ *  a removal made ready no event is quiet, an added check's `yes` included.
  *  `fixtures/dispatch-events/check-state-changed.json` holds both forms as Go writes them. */
 export const CheckStateChangedEventPayloadSchema = z
   .strictObject({

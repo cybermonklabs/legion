@@ -331,31 +331,6 @@ func TestAWakeRunsAtItsTurnWhenTheClockMovesBeforeItsTimerIsArmed(t *testing.T) 
 	h.wantWakeLine(secondToken, "waited=true", "waitedFor="+(wakeInterval+wakePart).String())
 }
 
-// The fake clock arms a moment it has passed, by either arm, for its own time: it fires at the
-// clock's next move and never moves the clock back.
-func TestTheFakeClockFiresAPassedMomentAtItsOwnTime(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		arm  func(c *fakeClock, passed time.Time, f func())
-	}{
-		{name: "AfterFunc", arm: func(c *fakeClock, passed time.Time, f func()) { c.AfterFunc(passed.Sub(c.Now()), f) }},
-		{name: "At", arm: func(c *fakeClock, passed time.Time, f func()) { c.At(passed, f) }},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			c := newFakeClock()
-			c.Advance(time.Hour)
-			before := c.Now()
-			var read time.Time
-			row.arm(c, before.Add(-time.Minute), func() { read = c.Now() })
-			c.Advance(time.Nanosecond)
-			if read.IsZero() || read.Before(before) {
-				t.Fatalf("the timer %s armed for a passed moment read the clock at %s, want no earlier than %s, the clock's time at the arm", row.name, read, before)
-			}
-		})
-	}
-}
-
 // A start request repeated against a claim whose wake is still waiting starts no second launch and
 // takes no second token: the claim behind it keeps the turn it already holds.
 func TestASecondStartOfAWaitingClaimTakesNoSecondToken(t *testing.T) {

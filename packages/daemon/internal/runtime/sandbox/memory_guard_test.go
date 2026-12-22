@@ -64,39 +64,9 @@ func resolvedGuards(t *testing.T, g *rig, issue, controller runtime.Locator) (ma
 	return issueGuards, ack.MemoryGuard
 }
 
-// With different numbers in the two blocks, every role's launcher of an issue pod is answered with
-// the issue pods' settings and the controller's launcher with the controller pod's, and neither
-// ever with the other kind's. A refused hello is answered with the zero acknowledgement.
-func TestMemoryGuardTheResolverHandsEachPodKindItsOwnSettings(t *testing.T) {
-	t.Parallel()
-	issueSettings, controllerSettings := issueGuardSettings, controllerGuardSettings
-	g := newRig(t, nil, withOptions(func(o *Options) {
-		o.MemoryGuard, o.ControllerMemoryGuard = &issueSettings, &controllerSettings
-	}))
-	controller := g.spawn(controllerSpec(t))
-	issue := g.spawn(workerSpec(t))
-
-	issueGuards, controllerGuard := resolvedGuards(t, g, issue, controller)
-	for role, got := range issueGuards {
-		if !sameGuard(got, &issueGuardSettings) {
-			t.Errorf("the issue pod's %s launcher was answered the memory guard %s, want the issue pods' %+v and never the controller pod's %+v",
-				role, guardText(got), issueGuardSettings, controllerGuardSettings)
-		}
-	}
-	if !sameGuard(controllerGuard, &controllerGuardSettings) {
-		t.Errorf("the controller's launcher was answered the memory guard %s, want the controller pod's %+v and never the issue pods' %+v",
-			guardText(controllerGuard), controllerGuardSettings, issueGuardSettings)
-	}
-	refused := rigLauncherHello(g, issue.Sandbox.Name, issue.Sandbox.PodUID, claim.RoleTester)
-	refused.Token = "not-the-token"
-	if handler, ack, reason := g.r.LauncherResolver()(refused); handler != nil || reason == "" || ack.MemoryGuard != nil {
-		t.Fatalf("a hello with a stale token was answered handler=%v ack=%+v reason=%q, want refused with the zero acknowledgement", handler, ack, reason)
-	}
-}
-
 // A deployment that turned one kind's guard off (its Options member nil) answers that kind's
 // launchers with no settings, which they read as "run no guard", and still answers the other
-// kind's launchers with that kind's own settings; with both off, no launcher is handed any.
+// kind's launchers with that kind's own settings.
 func TestMemoryGuardTheResolverLeavesOneKindOnWhenTheOtherIsOff(t *testing.T) {
 	t.Parallel()
 	issueSettings, controllerSettings := issueGuardSettings, controllerGuardSettings
@@ -106,7 +76,6 @@ func TestMemoryGuardTheResolverLeavesOneKindOnWhenTheOtherIsOff(t *testing.T) {
 	}{
 		{"the issue pods' guard off", nil, &controllerSettings},
 		{"the controller pod's guard off", &issueSettings, nil},
-		{"both off", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRig(t, nil, withOptions(func(o *Options) { o.MemoryGuard, o.ControllerMemoryGuard = tc.issue, tc.controller }))

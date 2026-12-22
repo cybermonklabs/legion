@@ -40,6 +40,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -516,14 +517,10 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 	return payload
 }
 
-// githubIntakeSubjects are the durable's filter subjects: every GitHub event Envoy relays, of every
-// repository, but those of the kinds a reader gets only by naming them
-// (contracts.GithubFiltersWithoutNamedOnly): the copy of each CI delivery that GitHub's lane
-// carries whole under the ci kind, the busiest kinds of the lane, and GitHub's Event Streams
-// events under the stream kind, neither of which any handler here reads. A reader that comes to
-// read one names its kind, and its filters take a new generation. The subscription callback uses
-// intakeKey to identify wanted messages and acknowledges messages with unhandled subjects without
-// decoding them. route decides what to do with the rest.
+// githubIntakeSubjects excludes raw CI copies and cipher's Event Streams, the kinds a reader
+// gets only by naming them. Dispatch reads neither; its settlements and webhook deliveries have
+// their own kinds. The subscription callback uses intakeKey to acknowledge unhandled subjects
+// without decoding them, including when the durable uses its generation 2 wildcard fallback.
 //
 // The durable uses multi-filter consumers. The server version requirement is natsversion's
 // (natsversion.FixedReleases).
@@ -1123,7 +1120,7 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 func envelopeHeadMove(payload map[string]string) (before string, reopened bool) {
 	switch payload["action"] {
 	case "synchronize":
-		if given := payload["before"]; isCommit(given) && given != deletedRef {
+		if given := payload["before"]; commitid.Valid(given) && !commitid.Zero(given) {
 			return given, false
 		}
 	case "reopened":

@@ -20,11 +20,13 @@ import {
   readAgentStates,
   useAgentRegistry,
   useAgentRows,
+  useAgentStates,
 } from "./agent-registry";
 import { registryOf } from "./agent-registry-store";
 import { mentionOptions } from "./party-options";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { roleHolders } from "./role-holders";
+import { sessionMachine } from "./session-machine";
 
 function Reader({
   name,
@@ -62,6 +64,18 @@ function Citation({
   return (
     <p data-testid={name}>{sessions.map((id) => text.author({ id, kind: "session" })).join(" ")}</p>
   );
+}
+
+function MachineReader({
+  name,
+  sessionId,
+}: {
+  readonly name: string;
+  readonly sessionId: string;
+}): ReactNode {
+  const { agents } = useAgentStates({ sessions: [sessionId] });
+  const row = agents.find((agent) => agent.session_id === sessionId);
+  return <p data-testid={name}>{row === undefined ? "-" : sessionMachine(row)}</p>;
 }
 
 const text = (name: string) => screen.getByTestId(name).textContent;
@@ -374,6 +388,21 @@ test("text-only names resolve and refresh through scoped reads, release polling 
     await tick(0);
     expect(view.reads.at(-1)?.sessions).toEqual(["s-2"]);
     expect(view.fullReads).toEqual([]);
+  } finally {
+    view.end();
+  }
+});
+
+test("a poll that changes only a session's machine label redraws its states reader", async () => {
+  let listed = [session("s-1", { host: "example-pod-a", machine_label: "example-devpods" })];
+  const view = page(() => listed);
+  try {
+    await view.show(<MachineReader name="machine" sessionId="s-1" />);
+    expect(text("machine")).toBe("example-devpods");
+    listed = [session("s-1", { host: "example-pod-a", machine_label: "example-labs" })];
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads).toHaveLength(2);
+    expect(text("machine")).toBe("example-labs");
   } finally {
     view.end();
   }

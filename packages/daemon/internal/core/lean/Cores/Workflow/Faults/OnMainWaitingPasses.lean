@@ -3,19 +3,19 @@ import Cores.Workflow.OnMainRejoin
 /-!
 # OnMainWaitingPasses: the waiting rejoin that skips an attester whose own work is on main
 
-LEGION's decision of 2026-12-19 02:28:59Z (`OnMainRejoin.lean`, `rejoins_waiting_on_main`): the settle's rejoin of a
-task that implements nothing and waits for its attestation at a step whose work stands, where that work failed or
-requested changes or its join is stale, takes such a task also where its own work is on main, as main's engine does
-(`workflow/attestation.go:719` at 6ad3bb3e). The copy before the decision, as #10082's `core/workflow/attest.go` does
-(`:984` at 1f57adef, `:1030` at 0d2156a2), skipped it (`!onMain t`), so the task fell through to the move on.
+The settle's rejoin of a task that implements nothing and waits for its attestation at a step whose work stands, where
+that work failed or requested changes or its join is stale, takes such a task also where its own work is on main
+(`OnMainRejoin.lean`, `rejoins_waiting_on_main`), as the engine's rejoin does. A pass whose waiting rejoin skips a task
+on main (`!onMain t`) lets the task fall through to the move on.
 
 `waitState pull` (ProgressProof's heads case): `m` tests `a` and failed it before it ever passed (its passed head ""),
 so it waits for its attestation, its join holding `a` at head-a; its own pull request is in `pull`. `a` implements and
 passed again at head-a1, and no read of that head and no run of `a` stands in this generation, so the settle's last pass
 returns it (`unreadable`, `returnLacking`).
 
-The plant, `guardSettle`: the copy's settle of the attestations with today's guard on the waiting rejoin (the copy at
-`origin/infra-6532/acceptance-modules-build` a74a3422, `Step.lean:496`); `guardStep` is the whole `Settle` with it.
+The plant, `guardSettle`: the copy's pass of the settle of the attestations (`settlePass`) with a waiting rejoin that
+skips a task on main (`!onMain t`), the single pass that excludes `onMain` tasks from the waiting rejoin; `guardStep`
+is the whole `Settle` with that one pass in place of the copy's repeated settle.
 
 - `refutes_guard`: `RejoinsWaitingOnMain` refuses it: at `waitState PullRequestMerged` the waiting rejoin takes `m`,
   and the plant moves `m` on.
@@ -23,11 +23,11 @@ The plant, `guardSettle`: the copy's settle of the attestations with today's gua
   the plant rejoins `m` neither, since `a` runs, so at each fact's close `m` stands passed at "", a head no finish takes
   (`finishAttested` needs a joined head of a task's pass), and an attester that reads `m` waits for nothing that will
   come.
-- `controls`: the copy rejoins `m` (running at its test, waiting for its join, pass 1, its join asked at attempt 2, its
-  merged work kept) and the whole `Settle` also returns `a`. With `m`'s own pull request open (not on main) the copy and
-  the plant agree, and both rejoin `m` as before. A task that implements something, waiting for its attestation with
-  its own tester's row failed and its own pull request merged, is not taken by this rejoin: the copy and the plant
-  agree there, and neither rejoins it.
+- `controls`: the copy's pass rejoins `m` (running at its test, waiting for its join, pass 1, its join asked at attempt
+  2, its merged work kept) and the whole `Settle` also returns `a`. With `m`'s own pull request open (not on main) the
+  copy's pass and the plant agree, and both rejoin `m` as before. A task that implements something, waiting for its
+  attestation with its own tester's row failed and its own pull request merged, is not taken by this rejoin: the copy's
+  pass and the plant agree there, and neither rejoins it.
 -/
 
 namespace Workflow.Faults.OnMainWaitingPasses
@@ -36,7 +36,7 @@ open Workflow Workflow.SettleAttest Workflow.OnMainRejoin
 
 /-! ## The plant -/
 
-/-- The body of `settleAttestations`'s loop before the decision (a74a3422): its waiting rejoin skips a task on main. -/
+/-- The body of `settlePass`'s loop with a waiting rejoin that excludes `onMain` tasks (`!onMain t`). -/
 def guardBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
@@ -64,7 +64,7 @@ def guardBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepp
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
                                 body := row.report } ended worked)
 
-/-- The settle of the attestations before the decision (a74a3422). -/
+/-- One pass of the settle of the attestations with `guardBody`, the waiting rejoin that excludes `onMain` tasks. -/
 def guardSettle (st : Stepping) : Stepping :=
   if (!st.s.attests || st.s.lingers) = true then st
   else Id.run (forIn (finishAttested st).s.tasks (finishAttested st) (guardBody (finishAttested st).s))
@@ -154,30 +154,30 @@ theorem facts :
     | (unfold Rows.Contract Rows.ImplementsAtSteps; decide +kernel)
     | decide +kernel
 
-/-- **Controls.** The copy rejoins `m` on main: running at its test, waiting for its join, at pass 1, its join asked at
-attempt 2, its merged work kept; the whole `Settle` also returns `a` to its implementation (running at 1, pass 2). With
-`m`'s own pull request open, the copy and the plant leave the same state and the same effects, and both rejoin `m`. At
-`implState` the copy and the plant leave the same state and the same effects, and `x`, which implements, is not
-rejoined. -/
+/-- **Controls.** The copy's pass rejoins `m` on main: running at its test, waiting for its join, at pass 1, its join
+asked at attempt 2, its merged work kept; the whole `Settle` also returns `a` to its implementation (running at 1, pass
+2). With `m`'s own pull request open, the copy's pass and the plant leave the same state and the same effects, and both
+rejoin `m`. At `implState` the copy's pass and the plant leave the same state and the same effects, and `x`, which
+implements, is not rejoined. -/
 theorem controls :
-    ((settleAttestations (waitB PullRequestMerged)).s.tasks.getD 1 default).state = TaskRunning ∧
-      ((settleAttestations (waitB PullRequestMerged)).s.tasks.getD 1 default).wait = WaitJoin ∧
-      ((settleAttestations (waitB PullRequestMerged)).s.tasks.getD 1 default).pass = 1 ∧
-      ((settleAttestations (waitB PullRequestMerged)).s.tasks.getD 1 default).joinAttempt = 2 ∧
-      (settleAttestations (waitB PullRequestMerged)).effects.any (fun f => f.kind == EffectJoin &&
+    ((settlePass (waitB PullRequestMerged)).s.tasks.getD 1 default).state = TaskRunning ∧
+      ((settlePass (waitB PullRequestMerged)).s.tasks.getD 1 default).wait = WaitJoin ∧
+      ((settlePass (waitB PullRequestMerged)).s.tasks.getD 1 default).pass = 1 ∧
+      ((settlePass (waitB PullRequestMerged)).s.tasks.getD 1 default).joinAttempt = 2 ∧
+      (settlePass (waitB PullRequestMerged)).effects.any (fun f => f.kind == EffectJoin &&
         f.join.task == "m" && f.join.attempt == 2) = true ∧
-      KeepsMergedWork (mTask PullRequestMerged) ((settleAttestations (waitB PullRequestMerged)).s.tasks.getD 1 default) ∧
+      KeepsMergedWork (mTask PullRequestMerged) ((settlePass (waitB PullRequestMerged)).s.tasks.getD 1 default) ∧
       ((step (waitState PullRequestMerged) (NewSettle 300)).1.tasks.getD 1 default).wait = WaitJoin ∧
       ((step (waitState PullRequestMerged) (NewSettle 300)).1.tasks.getD 1 default).pass = 1 ∧
       ((step (waitState PullRequestMerged) (NewSettle 300)).1.tasks.getD 0 default).state = TaskRunning ∧
       ((step (waitState PullRequestMerged) (NewSettle 300)).1.tasks.getD 0 default).pass = 2 ∧
-      (guardSettle (waitB PullRequestOpen)).s = (settleAttestations (waitB PullRequestOpen)).s ∧
-      (guardSettle (waitB PullRequestOpen)).effects = (settleAttestations (waitB PullRequestOpen)).effects ∧
-      (settleAttestations (waitB PullRequestOpen)).s.tasks = [aTask, Rejoined (mTask PullRequestOpen)] ∧
-      (guardSettle implB).s = (settleAttestations implB).s ∧
-      (guardSettle implB).effects = (settleAttestations implB).effects ∧
-      ((settleAttestations implB).s.tasks.getD 0 default).wait ≠ WaitJoin ∧
-      ((settleAttestations implB).s.tasks.getD 0 default).pass = 0 := by
+      (guardSettle (waitB PullRequestOpen)).s = (settlePass (waitB PullRequestOpen)).s ∧
+      (guardSettle (waitB PullRequestOpen)).effects = (settlePass (waitB PullRequestOpen)).effects ∧
+      (settlePass (waitB PullRequestOpen)).s.tasks = [aTask, Rejoined (mTask PullRequestOpen)] ∧
+      (guardSettle implB).s = (settlePass implB).s ∧
+      (guardSettle implB).effects = (settlePass implB).effects ∧
+      ((settlePass implB).s.tasks.getD 0 default).wait ≠ WaitJoin ∧
+      ((settlePass implB).s.tasks.getD 0 default).pass = 0 := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- The plant's settle leaves `m` passed, at passed head "". -/
@@ -203,7 +203,7 @@ passed. -/
 theorem refutes_guard : ¬ RejoinsWaitingOnMain guardSettle := by
   intro h
   obtain ⟨hN, ha, hl, hm, hR, hok, -⟩ := facts
-  have hs := (h (waitB PullRequestMerged) hN ha hl 1 (by decide) hm hR hok).2.2.2.2.2.2.1
+  have hs := (h (waitB PullRequestMerged) hN ha hl 1 (by decide) hm hR hok (by decide +kernel)).2.2.2.2.2.2.1
   rw [guard_passes.1] at hs
   exact absurd hs (by decide)
 

@@ -796,14 +796,14 @@ const githubMentionKind = "mention"
 // repository (GithubDefaultBranchWorkflowSubject, githubDefaultBranchWorkflowCopy).
 const githubDefaultBranchKind = "default_branch"
 
-// GithubTopicKinds are the tokens that follow a GitHub topic's owner and name, sorted: every kind
-// and parent kind the two tables name, githubMentionKind, githubJobKind, githubDefaultBranchKind
-// and githubStreamKind (the push, workflow and checks topics begin `push`, `workflow` and `pr`). A
-// token there that is none of these is not a GitHub topic kind.
+// GithubEventStreamsKind separates cipher's Event Streams from webhook deliveries.
+const GithubEventStreamsKind = "stream"
+
+// GithubTopicKinds lists the kinds after a GitHub topic's owner and repository, in sorted order.
 var GithubTopicKinds = githubTopicKinds()
 
 func githubTopicKinds() []string {
-	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, githubStreamKind}
+	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, GithubEventStreamsKind}
 	for _, kind := range githubEventKinds {
 		kinds = append(kinds, kind)
 	}
@@ -814,32 +814,28 @@ func githubTopicKinds() []string {
 	return slices.Compact(kinds)
 }
 
-// GithubFiltersWithoutCI are the filter subjects of a reader of every GitHub subject under prefix,
-// the Event Streams events (githubStreamKind) among them, but the CI copies (GithubCIKind):
-// prefix.<kind> and prefix.<kind>.> for each other kind of GithubTopicKinds, in its order. prefix
-// is a repository's (GithubRepositoryPrefix), or GithubTopicPrefix followed by `*.*` for every
-// repository's. They are the keeper's, which holds every kind a reader may name but the copies; a
-// reader of the lane's events takes GithubFiltersWithoutNamedOnly.
+// GithubFiltersWithoutCI keeps normal GitHub events, including Event Streams, without the raw CI
+// copies. prefix ends at the repository token, without a trailing dot.
 func GithubFiltersWithoutCI(prefix string) []string {
-	return githubFiltersWithout(prefix, []string{GithubCIKind})
+	return githubFiltersWithoutCI(prefix, true)
 }
 
-// GithubFiltersWithoutNamedOnly are the filter subjects of a reader of every GitHub subject under
-// prefix but those of the kinds a subscriber gets only by naming them (githubKindsNamedOnly): the
-// CI copies, which carry each CI delivery's body whole, the busiest subjects of the lane, and the
-// Event Streams events, which a reader that does not decode them would give up. prefix is as
-// GithubFiltersWithoutCI's. A reader that filters on prefix.> instead takes both.
+// GithubFiltersWithoutNamedOnly keeps webhook and settlement topics without the CI copies
+// or Event Streams kinds that sessions must name explicitly.
 func GithubFiltersWithoutNamedOnly(prefix string) []string {
-	return githubFiltersWithout(prefix, githubKindsNamedOnly)
+	return githubFiltersWithoutCI(prefix, false)
 }
 
-// githubFiltersWithout are prefix.<kind> and prefix.<kind>.> for each kind of GithubTopicKinds
-// but those of left, in GithubTopicKinds' order.
-func githubFiltersWithout(prefix string, left []string) []string {
-	filters := make([]string, 0, 2*len(GithubTopicKinds))
+func githubFiltersWithoutCI(prefix string, streams bool) []string {
+	count := len(GithubTopicKinds) - 1
+	if !streams {
+		count--
+	}
+	filters := make([]string, 0, 2*count)
 	for _, kind := range GithubTopicKinds {
-		if !slices.Contains(left, kind) {
-			filters = append(filters, prefix+"."+kind, prefix+"."+kind+".>")
+		if kind != GithubCIKind && (streams || kind != GithubEventStreamsKind) {
+			filter := prefix + "." + kind
+			filters = append(filters, filter, filter+".>")
 		}
 	}
 	return filters

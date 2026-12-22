@@ -16,11 +16,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The GitHub consumer the daemon opens for the repositories it hears takes, on a real hub, every
-// subject Envoy's goldens publish for those repositories (packages/contracts/fixtures/
-// github-envelopes, which Envoy's golden test writes from its webhook fixtures), and none of the
-// copies Envoy's listener publishes of a CI delivery under the ci kind, ci.<event>.<action>. The
-// copies are stored first, so a filter that took one would hand it over ahead of the goldens.
+// The durable hears webhook subjects from Envoy's fixtures and cipher's Event Streams, without
+// reading raw CI copies. Copies are stored first so an overbroad filter hands one over before
+// the normal backlog.
 func TestTheGitHubConsumerHearsEveryGoldenSubjectButTheCICopies(t *testing.T) {
 	t.Parallel()
 	goldens, err := filepath.Glob(filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes", "*.json"))
@@ -59,6 +57,7 @@ func TestTheGitHubConsumerHearsEveryGoldenSubjectButTheCICopies(t *testing.T) {
 		for _, kind := range []string{"workflow_job.completed", "workflow_run.requested", "check_run.created", "check_suite.completed", "status.success", "merge_group.checks_requested", "pull_request.enqueued"} {
 			publish(t, js, GitHubRepositoryPrefix(repository)+".ci."+kind, []byte(`{}`))
 		}
+		wanted = append(wanted, GitHubRepositoryPrefix(repository)+".stream.7.read")
 	}
 	for _, subject := range wanted {
 		publish(t, js, subject, []byte(`{}`))
@@ -77,7 +76,7 @@ func TestTheGitHubConsumerHearsEveryGoldenSubjectButTheCICopies(t *testing.T) {
 		heard = append(heard, msg.Subject())
 	}
 	if !slices.Equal(heard, wanted) {
-		t.Fatalf("the GitHub consumer of %v handed over %q, want every golden subject but no CI copy, in order: %q", repositories, heard, wanted)
+		t.Fatalf("the GitHub consumer of %v handed over %q, want webhook and Event Streams subjects but no CI copy, in order: %q", repositories, heard, wanted)
 	}
 	if info := consumerInfo(t, stream, githubConsumerName(spec.Project)); info.NumPending != 0 {
 		t.Fatalf("the GitHub consumer leaves %d messages pending past the goldens, want none", info.NumPending)

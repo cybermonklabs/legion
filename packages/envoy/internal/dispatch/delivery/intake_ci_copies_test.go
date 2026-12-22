@@ -1,7 +1,5 @@
 package delivery
 
-// The intake's durable hears no copy of a CI delivery the listener publishes on GitHub's lane.
-
 import (
 	"slices"
 	"strings"
@@ -16,13 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The durable a real intake creates and binds takes, on a real hub, a message of every kind of
-// GitHub's lane it took before, each kind contracts.GithubTopicKinds names right after the
-// repository and with more tokens after it, a pull request's pr.<n> among them, and none of the
-// subjects of the kinds a reader gets only by naming them: the copies the listener publishes of a
-// CI delivery under the ci kind, ci.<event>.<action>, and GitHub's Event Streams events under the
-// stream kind, stream.<n>.<type>. Those are stored first, so a filter that took one would hand it
-// over ahead of the kinds it takes.
+// The real durable takes both the bare subject and a subject with trailing tokens for every
+// ordinary GitHub kind. Raw CI copies and Event Streams messages are stored first, so a filter
+// that takes either hands it over before the ordinary webhook or settlement events.
 func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -47,7 +41,7 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T
 	}
 	var wanted []string
 	for _, kind := range contracts.GithubTopicKinds {
-		if contracts.GithubKindNamedOnly(kind) {
+		if kind == contracts.GithubCIKind || kind == contracts.GithubEventStreamsKind {
 			continue
 		}
 		wanted = append(wanted, contracts.GithubSubject("acme", "widgets", kind), contracts.GithubSubject("acme", "widgets", kind+".7"))
@@ -76,7 +70,7 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T
 		heard = append(heard, msg.Subject())
 	}
 	if !slices.Equal(heard, wanted) {
-		t.Fatalf("the durable's filters %q %q take %q, want every kind but the CI copies, in order: %q",
+		t.Fatalf("the durable's filters %q %q take %q, want every kind but raw CI copies and Event Streams, in order: %q",
 			deployed.FilterSubject, deployed.FilterSubjects, heard, wanted)
 	}
 	info, err := probe.Info(t.Context())

@@ -158,3 +158,54 @@ func TestASessionFollowingGitHubAndCIReceivesBothRepresentations(t *testing.T) {
 		}
 	}
 }
+
+func TestAGitHubWildcardSessionReceivesNeitherNamedKind(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	for _, row := range []struct {
+		session, topic string
+	}{
+		{"ses_stream_wide", "notifications.github.acme.widgets.>"},
+		{"ses_stream_kind", "notifications.github.acme.widgets.*.>"},
+		{"ses_stream_named", "notifications.github.acme.widgets.stream.>"},
+	} {
+		registerFollowedSession(t, rig, row.session, row.session, contracts.LegacyAgentSubject(row.session), row.topic)
+		awaitSessionConsumerStored(t, rig.harness.client.Conn, row.session)
+	}
+	copySeq := rig.store(t, "notifications.github.acme.widgets.ci.workflow_job.completed")
+	streamSeqs := []uint64{
+		rig.store(t, "notifications.github.acme.widgets.stream.7.merge_conflict"),
+		rig.store(t, "notifications.github.acme.widgets.stream.7.read"),
+		rig.store(t, "notifications.github.acme.widgets.stream.7.unwatched"),
+	}
+	prSeq := rig.store(t, "notifications.github.acme.widgets.pr.7")
+	ctx := testwait.Context(t)
+	for _, row := range []struct {
+		session string
+		want    []uint64
+	}{
+		{"ses_stream_wide", []uint64{prSeq}},
+		{"ses_stream_kind", []uint64{prSeq}},
+		{"ses_stream_named", streamSeqs},
+	} {
+		session := row.session
+		pull, err := rig.consumers.Pull(ctx, session, fixedConsumerName(t, session))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pull.Stop()
+		for _, want := range row.want {
+			msg, err := pull.Next(ctx)
+			if err != nil {
+				t.Fatalf("%s: pull sequence %d: %v", session, want, err)
+			}
+			if msg.StreamSeq != want {
+				t.Fatalf("%s: delivered sequence %d, want %d (streams=%v, PR=%d, CI=%d)", session, msg.StreamSeq, want, streamSeqs, prSeq, copySeq)
+			}
+			if err := msg.Ack(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rig.awaitPending(t, session, 0)
+	}
+}
