@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "runner",
     srcs = [
+        "bep.go",
         "checks.go",
         "compare.go",
         "events.go",
@@ -41,7 +42,10 @@ go_test(
 
 go_test(
     name = "runner_test",
-    srcs = ["events_test.go"],
+    srcs = [
+        "bep_test.go",
+        "events_test.go",
+    ],
     data = glob(["testdata/**"]),
     embed = [":runner"],
 )

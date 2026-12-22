@@ -12,7 +12,26 @@ jobs:
       contents: read
       actions: read
       id-token: write
+    env:
+      TAILNET_IDENTITY: >-
+        ${{ github.event_name == 'pull_request' && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge') && 'PR' ||
+            github.event_name == 'push' && startsWith(github.ref, 'refs/heads/automation/merge-bot/') && 'STAGING' ||
+            github.event_name == 'push' && github.ref == 'refs/heads/main' && 'MAIN' ||
+            github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'DISPATCH' || '' }}
     steps:
+      - name: Check the publisher's tailnet client ID
+        shell: bash
+        env:
+          TAILNET_CLIENT_ID: ${{ vars[format('TEST_REPORT_TAILNET_CLIENT_ID_{0}', env.TAILNET_IDENTITY)] }}
+        run: |
+          if [[ -z "$TAILNET_IDENTITY" ]]; then
+            echo 'No test report identity for this GitHub event and ref.' >&2
+            exit 1
+          fi
+          if [[ -z "$TAILNET_CLIENT_ID" ]]; then
+            printf 'The repository variable TEST_REPORT_TAILNET_CLIENT_ID_%s is empty.\n' "$TAILNET_IDENTITY" >&2
+            exit 1
+          fi
       - name: Check out the publisher from main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,8 +78,8 @@ jobs:
         continue-on-error: true
         uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf # v4.3.0
         with:
-          oauth-client-id: ${{ vars.LEGION_TEST_REPORT_TAILNET_CLIENT_ID }}
-          audience: ${{ vars.LEGION_TEST_REPORT_TAILNET_AUDIENCE }}
+          oauth-client-id: ${{ vars[format('TEST_REPORT_TAILNET_CLIENT_ID_{0}', env.TAILNET_IDENTITY)] }}
+          audience: ${{ vars[format('LEGION_TEST_REPORT_{0}_TAILNET_AUDIENCE', env.TAILNET_IDENTITY)] }}
           tags: ${{ vars.LEGION_TEST_REPORT_TAILNET_TAGS }}
           hostname: test-report-${{ github.run_id }}-${{ github.run_attempt }}
           version: 1.104.2
