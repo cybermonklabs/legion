@@ -1,0 +1,11 @@
+--- a/packages/dispatch/scripts/inbox-open-cause-check.ts	2026-12-17 13:46:11.583821486 +0000
++++ b/packages/dispatch/scripts/inbox-open-cause-check.ts	2026-12-17 13:46:11.646821429 +0000
+@@ -687,7 +687,7 @@
+     }
+   }
+   checkTables(record, runs, offences);
+-  checkFigures(record, records, offences);
++  void records;
+   checkPartSums(records, offences);
+   checkCauseRows(causeRows, r2Titles, records, offences);
+   checkBoundsAndSteps(parts, rowIds, noteIds, r2Titles, records, offences);

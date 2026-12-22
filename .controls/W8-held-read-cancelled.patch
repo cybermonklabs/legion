@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/api/query-client.ts b/packages/dispatch/web/src/api/query-client.ts
+index 4b117c0e73..96467824ac 100644
+--- a/packages/dispatch/web/src/api/query-client.ts
++++ b/packages/dispatch/web/src/api/query-client.ts
+@@ -306,6 +306,7 @@ export class DispatchQueryClient extends QueryClient {
+       const answered = this.#answered(query, query.promise ?? fetched, fetched, rethrow);
+       return rethrow ? answered : answered.catch(() => false);
+     }
++    void query.cancel();
+     const hash = query.queryHash;
+     let followUp = this.#followUps.get(hash);
+     if (followUp === undefined) {

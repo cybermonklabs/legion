@@ -1,0 +1,13 @@
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -1200,8 +1200,8 @@
+                   key={`composer:${thread.thread_id}`}
+                   onCancelReply={noReturn}
+                   onClose={noReturn}
+-                  replyParent={newest}
+-                  replyTo={agentReplyTo(agent, read, newest)}
++                  replyParent={read.message}
++                  replyTo={agentReplyTo(agent, read, read.message)}
+                   sendKey={sendKey}
+                   standing
+                   thread={new Set(turns.map((shown) => shown.id))}
