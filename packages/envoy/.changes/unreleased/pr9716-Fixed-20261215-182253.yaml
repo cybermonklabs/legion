@@ -8,8 +8,8 @@ body: |-
   when its own production job passes; a re-run of the failed jobs alone, which GitHub lists with the
   kept production job under the re-run's attempt and a new id, moves nothing. Dispatch keeps each
   job of a deploy run as GitHub's listing names it, by its id, with every step, and when each
-  attempt of a run started, from answers that name the attempt once it runs (migration
-  `20261222053334`); a job's attempt counts only where the starts around it prove it. Where they
+  attempt of a run started, from answers that name the attempt once it runs. A job's attempt counts
+  only where the starts around it prove it. Where they
   do not and a deploy decision needs it, the reconcile reads the missing start of that attempt,
   once, under the GitHub caller kind `deploy_provenance`; and it reads a run's jobs of every
   attempt once for each passing production job row the previous release wrote while the release
