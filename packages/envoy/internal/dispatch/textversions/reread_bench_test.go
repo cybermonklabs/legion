@@ -90,7 +90,7 @@ func BenchmarkTheRulesReRead(b *testing.B) {
 			update search_text_versions_fill set rules = 1 where id = 1`); err != nil {
 			b.Fatalf("put the seeded keyword rows back: %v", err)
 		}
-		fill := newFiller(traced.Pool, nil, clock.Real(), 0)
+		fill := newFiller(traced.Pool, nil, clock.Real(), 0, versions.HeadForm)
 		b.StartTimer()
 		for {
 			result, err := fill.batch(ctx, newest)

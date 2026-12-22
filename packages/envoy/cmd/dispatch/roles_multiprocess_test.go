@@ -407,50 +407,42 @@ func requireRoleBootRefused(t *testing.T, p *dispatchProcess, database *store.St
 	}
 }
 
-func TestEachRoleRunsTheParentStatusFixAloneOnAFreshDatabase(t *testing.T) {
+// TestEachRoleRunsTheParentStatusRepairAloneOnAFreshDatabase: a process of each role, alone on a
+// database where a done parent holds an open child (closeOverAnOpenIssue), repairs that tree before
+// it serves when the rule holds its project, and leaves it as loaded when the rule holds none. The
+// repair takes no lease, so a process of a role that runs no leased work opens no lease connection.
+func TestEachRoleRunsTheParentStatusRepairAloneOnAFreshDatabase(t *testing.T) {
 	dispatchSlots.reserve(t, 1)
-	for _, setting := range []string{"api", "rooms"} {
-		for _, rule := range []string{"on", "off"} {
+	for _, setting := range []string{"api", "rooms", "worker"} {
+		for _, listed := range []bool{true, false} {
+			rule := "off"
+			if listed {
+				rule = "on"
+			}
 			t.Run(setting+"/"+rule, func(t *testing.T) {
-				database := breakTheRule(t)
-				const tag = "role-parent-fix"
-				// The API currently runs the keyword fill. Turn it off to observe only the
-				// parent-status fix's use of its role's lease pool, not that of the fill.
-				env := map[string]string{"DISPATCH_PARENT_STATUS_RULE": rule, "DISPATCH_SEARCH_FILL": "off"}
-				var held pgx.Tx
-				if rule == "on" {
-					held = holdInTransaction(t, database, `select key from issues where key = 'ACME-2' for update`)
+				database := closeOverAnOpenIssue(t)
+				const tag = "role-parent-repair"
+				// The API runs the keyword fill, the one leased work of its role. Turn it off so
+				// that no lease connection of the process can be the repair's.
+				env := map[string]string{"DISPATCH_SEARCH_FILL": "off"}
+				if listed {
+					maps.Copy(env, repairBootListed)
 				}
 				p := startTaggedRole(t, database, tag, setting, dispatchOptions{Env: env})
-				id := roleProcessID(t, p)
-				if rule == "on" {
-					waitForLockWaiter(t, p, held, "the parent-status fix to wait for the row it unlinks")
-					lease, err := duty.LeaseHeld(testwait.Context(t), database.Pool, "parent-status-fix")
-					if err != nil || !lease || roleConnectionCounts(t, database)[tag+"/dispatch-leases"] == 0 {
-						t.Fatalf("process %s waits to unlink ACME-2: parent-status-fix held = %t (%v), want a lease on its own pool", id, lease, err)
-					}
-					if roleRegistryHas(t, database, "") {
-						t.Error("the process joined the registry before it finished the parent-status fix")
-					}
-					release(t, held)
-				}
 				p.waitHealthy(t)
 				roleRegistryInstance(t, database, p)
-				if rule == "on" {
-					if got := fixBootRecords(t, database); got != "1 1" {
-						t.Errorf("process %s recorded %q, want one unlink and one status move", id, got)
-					}
-					requireFixBootIssues(t, database, fixBootFixed())
+				if listed {
+					requireRepairBootIssues(t, database, repairBootRepaired())
+					requireRepairBootComments(t, database, "ACME-1")
 				} else {
-					if got := fixBootRecords(t, database); got != "" {
-						t.Errorf("process %s recorded a fix with the rule off: %q", id, got)
-					}
-					if count := roleConnectionCounts(t, database)[tag+"/dispatch-leases"]; count != 0 {
-						t.Errorf("process %s opened %d lease connections with the rule off", id, count)
-					}
-					requireFixBootIssues(t, database, fixBootLoaded())
+					requireRepairBootIssues(t, database, repairBootLoaded())
 				}
-				stopFixBoot(t, p)
+				if setting != "worker" {
+					if count := roleConnectionCounts(t, database)[tag+"/dispatch-leases"]; count != 0 {
+						t.Errorf("process %s opened %d lease connections", roleProcessID(t, p), count)
+					}
+				}
+				stopRepairBoot(t, p)
 			})
 		}
 	}

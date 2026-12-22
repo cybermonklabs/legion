@@ -217,12 +217,9 @@ var dispatchPoolTable = [...]dispatchPoolRow{
 	{"listener: outbox LISTEN", roles.Set(roles.Worker), false, "", 1, 0, nil},
 }
 
-// leaseCallersFor mirrors store.LeaseCallersFor, including the caller shared by all roles.
+// leaseCallersFor mirrors store.LeaseCallersFor.
 func leaseCallersFor(mask roles.Set) int {
-	if mask == 0 {
-		return 0
-	}
-	count := 1 // parent status fix
+	count := 0
 	if mask.Has(roles.API) {
 		count += 2 // keyword fill and its renewal
 	}

@@ -87,10 +87,9 @@ const (
 )
 
 const (
-	apiRole               = roles.Set(roles.API)
-	roomsRole             = roles.Set(roles.Rooms)
-	workerRole            = roles.Set(roles.Worker)
-	parentStatusFixCaller = "parent status fix"
+	apiRole    = roles.Set(roles.API)
+	roomsRole  = roles.Set(roles.Rooms)
+	workerRole = roles.Set(roles.Worker)
 )
 
 // A job's role mask is inclusive: a process with any of those roles can start it.
@@ -177,9 +176,6 @@ var jobs = [...]struct {
 
 func leaseCallersOf(set roles.Set) []string {
 	callers := make([]string, 0, store.LeaseCallersFor(set))
-	if set != 0 {
-		callers = append(callers, parentStatusFixCaller)
-	}
 	for _, job := range jobs {
 		if set&job.roles != 0 {
 			callers = append(callers, job.callers...)
@@ -193,7 +189,6 @@ func leaseCallersOf(set roles.Set) []string {
 // intakes run their hold statements on the raw pool (store.LeaseCallers.ForAll).
 type bootLeases struct {
 	jobs            [len(jobs)]*store.LeasePool
-	parentStatusFix *store.LeasePool
 	keywordFill     *store.RawLeasePool
 	deliveryIntakes delivery.IntakeLeases
 	legionIntake    delivery.DurableLeases
@@ -204,10 +199,6 @@ type bootLeases struct {
 func reserveBootLeases(set roles.Set, callers *store.LeaseCallers) (bootLeases, error) {
 	var leases bootLeases
 	var err error
-	leases.parentStatusFix, err = callers.For(parentStatusFixCaller)
-	if err != nil {
-		return bootLeases{}, err
-	}
 	for id, job := range jobs {
 		if set&job.roles == 0 || len(job.callers) == 0 {
 			continue

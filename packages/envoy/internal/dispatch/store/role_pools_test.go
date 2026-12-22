@@ -287,14 +287,14 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	ctx := t.Context()
 	api := roles.Of(roles.API)
 	callers := NewLeaseCallers(api)
-	leases, err := callers.For("parent status fix")
+	leases, err := callers.For("search text versions fill")
 	if err != nil {
 		t.Fatalf("reserve a caller before opening the database: %v", err)
 	}
-	declared := []string{"parent status fix", "search text versions fill", "search text versions fill hold renewal"}
+	declared := []string{"search text versions fill", "search text versions fill hold renewal"}
 	fill, err := callers.ForAll(declared[1:]...)
 	if err != nil {
-		t.Fatalf("reserve API keyword fill callers: %v", err)
+		t.Fatalf("reserve the API keyword fill's renewal caller: %v", err)
 	}
 	beforeOpen, err := leases.Acquire(ctx)
 	if err == nil {

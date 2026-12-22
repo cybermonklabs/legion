@@ -119,7 +119,6 @@ func LeaseCallersFor(set roles.Set) int {
 		roles roles.Set
 		count int
 	}{
-		{roles.All, 1},                // parent status fix
 		{roles.Set(roles.API), 2},     // keyword fill and its renewal
 		{roles.Set(roles.Worker), 34}, // 25 local, 6 delivery and 3 Legion intake callers
 	} {
