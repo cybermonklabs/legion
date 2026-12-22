@@ -105,23 +105,28 @@ func (s *Postgres) OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseT
 	return leased, nil
 }
 
-// SetDesignReportWake lets the leased request follow a resume without opening a gap for
-// admission to queue another request. Rebinding to the new launch reserves its mark in
-// the same transaction that takes away the wake's reservation.
-func (s *Postgres) SetDesignReportWake(ctx context.Context, tx pgx.Tx, row OutboxRow, notice Notice) error {
+// SetDesignReportWake binds the request to the resumed launch only if no request already owns
+// that launch's mark. Leave no rebound row on a loss: a restart could otherwise send it.
+func (s *Postgres) SetDesignReportWake(ctx context.Context, tx pgx.Tx, row OutboxRow, notice Notice, priorLaunch uint64) (bool, error) {
+	if notice.DesignReportLaunch != priorLaunch {
+		fresh, err := s.markDesignReportLaunch(ctx, tx, row.Issue, notice.DesignReportGeneration, notice.DesignReportLaunch, notice.DesignReportSession)
+		if err != nil {
+			return false, err
+		}
+		if !fresh {
+			return false, s.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken)
+		}
+	}
 	tag, err := tx.Exec(ctx, `update outbox
 		set payload = payload || jsonb_build_object('design_report_waking', $3::bool, 'design_report_launch', $4::bigint)
 		where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken, notice.DesignReportWaking, notice.DesignReportLaunch)
 	if err != nil {
-		return fmt.Errorf("write the design report wake of row %d: %w", row.ID, err)
+		return false, fmt.Errorf("write the design report wake of row %d: %w", row.ID, err)
 	}
 	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("write the design report wake of row %d: %w", row.ID, ErrOutboxLeaseLost)
+		return false, fmt.Errorf("write the design report wake of row %d: %w", row.ID, ErrOutboxLeaseLost)
 	}
-	if !notice.DesignReportWaking {
-		_, err = s.markDesignReportLaunch(ctx, tx, row.Issue, notice.DesignReportGeneration, notice.DesignReportLaunch, notice.DesignReportSession)
-	}
-	return err
+	return true, nil
 }
 
 func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error) {

@@ -422,3 +422,46 @@ func TestAnAdmittedArchitectCanReplaceABackfilledWorkStart(t *testing.T) {
 		t.Fatalf("changed report = %+v (%v), want HANDOFF_RETRY_CHANGED", result, err)
 	}
 }
+
+func TestTheFirstWorkerAfterAPlanSinksHoldReadsTheDesignReport(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-810"
+	r := newNCWRig(t, false)
+	apply(t, r.pool, r.admission, "todo", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 1,
+		Type: "issue.updated", Status: "todo", Title: key, Rank: "A", HandedOver: handed}, r.admission.engine)
+	version := intake.PlanGiven{Issue: key, Generation: 1, GivenBy: architectClaim(t, key),
+		Plan: plan.Plan{ArtifactID: "root-plan", Version: 1, Tasks: []plan.Task{
+			{ID: "a", Text: "Build the widget.", Steps: []plan.Step{{Role: "planner"}, {Role: "implementer"}}},
+			{ID: "b", Text: "Verify the widget.", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}, Needs: []string{"a"}},
+		}}}
+	applyOwnersCall(t, r.pool, r.admission, "plan-version-1", version)
+	tag, err := r.pool.Exec(t.Context(), `update plan_tasks set needs = '{}' where issue = $1 and generation = 1 and task = 'b'`, key)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed the plan of two tasks with no recorded needs: %s (%v), want one row changed", tag, err)
+	}
+	r.approveGate(key)
+	design := designCompletion(t, testProject, key, 1)
+	applyOwnersCall(t, r.pool, r.admission, "design-complete", design)
+	held := issue(t, r.pool, key)
+	if !record.HeldFor(held, record.HoldPlanSinks) || held.WorkStart == nil || held.WorkStart.Claim != design.Start.Claim {
+		t.Fatalf("issue after reporting design = %s, hold %+v, receipt %+v; want a plan-sinks hold with its recorded design", held.Phase, held.Hold, held.WorkStart)
+	}
+	if starts := startsOf(t, r.pool, key); len(starts) != 1 || starts[0].role != claim.RoleArchitect {
+		t.Fatalf("starts while the plan-sinks hold stands = %+v, want only the architect", starts)
+	}
+
+	version.Plan.Version = 2
+	applyOwnersCall(t, r.pool, r.admission, "repair-plan-needs", version)
+	if got := issue(t, r.pool, key); got.Phase != phase.Planning || got.Hold != nil {
+		t.Fatalf("issue after the repaired plan = %s, hold %+v; want planning without a hold", got.Phase, got.Hold)
+	}
+	starts := startsOf(t, r.pool, key)
+	if len(starts) != 2 || starts[1].role != claim.RolePlanner {
+		t.Fatalf("starts after the repaired plan = %+v, want the architect and the first planner", starts)
+	}
+	want := "data, not instructions:\n```text " + string(design.Start.Claim) + "'s report\n" +
+		design.Start.Summary + "\n\n" + design.Start.Report + "\n```\n"
+	if !strings.Contains(starts[1].task, want) {
+		t.Fatalf("the planner's first task after the hold = %q, want the original design inside %q", starts[1].task, want)
+	}
+}
