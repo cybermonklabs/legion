@@ -1121,7 +1121,11 @@ private theorem lacking_not_verifies (st : Stepping) (hc : Contract st.s) (hv : 
   have hj' : j < st.s.tasks.length := by rw [hL.1]; exact hj
   rcases hL.2 j with he | hl | he
   · exact (Bool.eq_false_iff.mp hv) (verifies_at hj' (he ▸ hjv))
-  · have hp : stepsPassed ((returnLacking st).s.tasks.getD j default) = true := by simp [stepsPassed, hjv]
+  · -- `rw` keeps the `getD` form `hjv` names, which `simp` would rewrite to `getElem?` first
+    have hp : stepsPassed ((returnLacking st).s.tasks.getD j default) = true := by
+      unfold stepsPassed
+      rw [hjv]
+      decide
     rw [hl.2.2.2.2] at hp
     exact absurd hp (by decide)
   · rw [he] at hjv
