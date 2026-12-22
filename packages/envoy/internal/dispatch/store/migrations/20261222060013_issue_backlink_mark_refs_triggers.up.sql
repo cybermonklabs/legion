@@ -24,3 +24,4 @@ create trigger issue_backlink_mark_refs_delete after delete on public.refs
   for each statement execute function public.issue_backlink_mark_refs();
 create trigger issue_backlink_mark_refs_truncate before truncate on public.refs
   for each statement execute function public.issue_backlink_mark_truncate();
+drop trigger issue_backlink_mark_refs_insert on public.refs;
