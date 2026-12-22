@@ -30,7 +30,7 @@ for log in "$scratch"/dispatch-e2e-run-*/worker-*/log; do
   [[ -d "$log" ]] || continue
   worker=${log%/log}
   mkdir -p "$worker_logs/${worker##*/}/log"
-  cp -a -- "$log/." "$worker_logs/${worker##*/}/log/"
+  cp -a -- "$log/." "$worker/postgres.log" "$worker_logs/${worker##*/}/log/"
 done
 if ((status != 0)); then exit "$status"; fi
 ran="$DISPATCH_E2E_LEG_ROWS_DIR/$leg.ran.jsonl"
