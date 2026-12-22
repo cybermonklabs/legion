@@ -233,12 +233,20 @@ func reduce(samplesPath, phasesPath, backlogPath string, limit int64) (reportRes
 	if err != nil {
 		return reportResult{}, err
 	}
+	// A sample proves the catch-up only where the intake holds dispatch-ci (bound 1) and the broker
+	// reads nothing pending and nothing awaiting an acknowledgement: an intake that loses its hold
+	// writes a lag of 0 and bound 0 with work still pending (delivery/ci_event_intake.go).
 	result.Verdicts["lag_zero_within_10m_of_10x"] = "FAIL"
 	for _, s := range samples {
 		if s.at.Before(peak) || s.at.After(peak.Add(10*time.Minute)) {
 			continue
 		}
-		if lag, _ := metric(s.Metrics, "envoy_dispatch_ci_intake_lag_messages"); lag == 0 {
+		bound, okBound := metric(s.Metrics, "envoy_dispatch_ci_intake_bound")
+		if !okBound || s.Consumer.NumPending == nil || s.Consumer.NumAckPending == nil {
+			return reportResult{}, unknownError(fmt.Sprintf("a sample at %s, within 10 minutes of the 10x end, holds no bound gauge, no broker pending count or no acknowledgement-pending count", s.Time))
+		}
+		lag, _ := metric(s.Metrics, "envoy_dispatch_ci_intake_lag_messages")
+		if lag == 0 && bound == 1 && *s.Consumer.NumPending == 0 && *s.Consumer.NumAckPending == 0 {
 			seconds := s.at.Sub(peak).Seconds()
 			result.PeakCatchupSeconds = &seconds
 			result.Verdicts["lag_zero_within_10m_of_10x"] = "PASS"

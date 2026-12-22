@@ -31,7 +31,7 @@ func at(s float64) string {
 }
 
 // metricsText is one sample's Prometheus text: applied and parked counters, a one-bucket-pair
-// histogram of apply seconds, and the lag gauges.
+// histogram of apply seconds, the lag gauges, and the intake's bound gauge at 1.
 func metricsText(applied, parked, under, total float64, lag, age float64) string {
 	return strings.Join([]string{
 		"# TYPE envoy_dispatch_ci_intake_applied_total counter",
@@ -42,6 +42,7 @@ func metricsText(applied, parked, under, total float64, lag, age float64) string
 		fmt.Sprintf(`envoy_dispatch_ci_intake_apply_seconds_bucket{le="+Inf"} %g`, total),
 		fmt.Sprintf("envoy_dispatch_ci_intake_lag_messages %g", lag),
 		fmt.Sprintf("envoy_dispatch_ci_intake_oldest_pending_seconds %g", age),
+		"envoy_dispatch_ci_intake_bound 1",
 	}, "\n")
 }
 
@@ -297,6 +298,97 @@ func TestTheCatchUpBoundaryIsTenMinutesAfterTheTenXEnd(t *testing.T) {
 			verdict := written["verdicts"].(map[string]any)["lag_zero_within_10m_of_10x"]
 			if verdict != row.want || fmt.Sprint(written["peak_catchup_seconds"]) != fmt.Sprint(row.seconds) {
 				t.Fatalf("exit %d, verdict %v, catch-up %v; want %s and %v:\n%s", code, verdict, written["peak_catchup_seconds"], row.want, row.seconds, printed)
+			}
+		})
+	}
+}
+
+// The catch-up verdict counts only a sample whose intake holds dispatch-ci (bound 1) and whose
+// broker reads nothing pending and nothing awaiting an acknowledgement: an intake that loses its
+// hold writes a lag of 0 and bound 0 with work still pending (delivery/ci_event_intake.go), and that
+// sample proves no catch-up. A sample inside the window with no bound gauge or no pending count
+// makes the run UNKNOWN.
+func TestTheCatchUpCountsOnlyABoundSampleWithNothingPending(t *testing.T) {
+	const end = 200.0
+	// lagUntil makes every sample from the 10x end to end+until lag 7, so the row's own samples
+	// decide the catch-up.
+	lagUntil := func(t *testing.T, w *reportWorld, until float64) {
+		t.Helper()
+		for _, s := range w.samples {
+			stamp, err := time.Parse(time.RFC3339Nano, s["time"].(string))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if offset := stamp.Sub(reportT0).Seconds(); offset >= end && offset <= end+until {
+				s["metrics"] = strings.Replace(s["metrics"].(string), "envoy_dispatch_ci_intake_lag_messages 0", "envoy_dispatch_ci_intake_lag_messages 7", 1)
+				s["metrics"] = strings.Replace(s["metrics"].(string), "envoy_dispatch_ci_intake_lag_messages 5", "envoy_dispatch_ci_intake_lag_messages 7", 1)
+			}
+		}
+	}
+	caught := func(t *testing.T, w *reportWorld, s float64) map[string]any {
+		t.Helper()
+		sample := w.sample(t, "1x-after", s)
+		sample["metrics"] = strings.Replace(sample["metrics"].(string), "envoy_dispatch_ci_intake_lag_messages 7", "envoy_dispatch_ci_intake_lag_messages 0", 1)
+		return sample
+	}
+	for _, row := range []struct {
+		name    string
+		edit    func(t *testing.T, w *reportWorld)
+		code    int
+		verdict any
+		seconds any
+	}{
+		{"a bound sample with nothing pending", func(t *testing.T, w *reportWorld) {
+			lagUntil(t, w, 600)
+			caught(t, w, 260)
+		}, 0, "PASS", 60.0},
+		{"the hold lost with work pending, then a bound catch-up", func(t *testing.T, w *reportWorld) {
+			lagUntil(t, w, 600)
+			lost := caught(t, w, 210)
+			lost["metrics"] = strings.Replace(lost["metrics"].(string), "envoy_dispatch_ci_intake_bound 1", "envoy_dispatch_ci_intake_bound 0", 1)
+			lost["consumer"].(map[string]any)["num_pending"] = 5
+			caught(t, w, 260)
+		}, 0, "PASS", 60.0},
+		{"nothing pending but acknowledgements awaited, then a bound catch-up", func(t *testing.T, w *reportWorld) {
+			lagUntil(t, w, 600)
+			acking := caught(t, w, 210)
+			acking["consumer"].(map[string]any)["num_ack_pending"] = 3
+			caught(t, w, 260)
+		}, 0, "PASS", 60.0},
+		{"the only zero-lag sample is the lost hold", func(t *testing.T, w *reportWorld) {
+			lagUntil(t, w, 600)
+			lost := caught(t, w, 210)
+			lost["metrics"] = strings.Replace(lost["metrics"].(string), "envoy_dispatch_ci_intake_bound 1", "envoy_dispatch_ci_intake_bound 0", 1)
+			lost["consumer"].(map[string]any)["num_pending"] = 5
+		}, 1, "FAIL", nil},
+		{"a sample in the window with no bound gauge", func(t *testing.T, w *reportWorld) {
+			lagUntil(t, w, 600)
+			missing := w.sample(t, "1x-after", 210)
+			missing["metrics"] = strings.Replace(missing["metrics"].(string), "\nenvoy_dispatch_ci_intake_bound 1", "", 1)
+			caught(t, w, 260)
+		}, 2, nil, nil},
+		{"a sample in the window with no pending count", func(t *testing.T, w *reportWorld) {
+			lagUntil(t, w, 600)
+			delete(w.sample(t, "1x-after", 210)["consumer"].(map[string]any), "num_pending")
+			caught(t, w, 260)
+		}, 2, nil, nil},
+		{"a sample in the window with no acknowledgement-pending count", func(t *testing.T, w *reportWorld) {
+			lagUntil(t, w, 600)
+			delete(w.sample(t, "1x-after", 210)["consumer"].(map[string]any), "num_ack_pending")
+			caught(t, w, 260)
+		}, 2, nil, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := newReportWorld()
+			row.edit(t, w)
+			code, printed, written := w.run(t)
+			var verdict, seconds any
+			if written != nil {
+				verdict = written["verdicts"].(map[string]any)["lag_zero_within_10m_of_10x"]
+				seconds = written["peak_catchup_seconds"]
+			}
+			if code != row.code || (row.code != 2 && (verdict != row.verdict || fmt.Sprint(seconds) != fmt.Sprint(row.seconds))) {
+				t.Fatalf("exit %d, verdict %v, catch-up %v; want exit %d, %v and %v:\n%s", code, verdict, seconds, row.code, row.verdict, row.seconds, printed)
 			}
 		})
 	}

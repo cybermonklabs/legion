@@ -36,9 +36,11 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -121,7 +123,7 @@ type Intake struct {
 // holding its durable and taking it over under a hold and a lease it takes on leases, routing by
 // settings, and attributing each pull request by attributor, timed by tuning (intakeTuning):
 // production's values, which StartIntakes passes, or a test's. Each take-over first marks every
-// issue with an open head owed (markOpenHeadsOwed).
+// issue with an open head owed (cievents.MarkOpenHeadsOwed).
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
 	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, ciResults: NewCIResults(pool, github)}
 	in.ciResults.clock = tuning.clock
@@ -130,7 +132,7 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 		return intakeKey(msg, in.windowRepos, in.cancels)
 	}, in.deliver)
-	in.heldDurable.beforeTakeOver = func(ctx context.Context) error { return markOpenHeadsOwed(ctx, pool) }
+	in.heldDurable.beforeTakeOver = func(ctx context.Context) error { return cievents.MarkOpenHeadsOwed(ctx, pool) }
 	return in
 }
 
@@ -900,37 +902,6 @@ const settledPullRequestOwed = `select check_states_owe_pull_request(owed.repo, 
 		where lower(h.read_via) = any(check_states_repo_spellings($1)) and h.number = $2
 	) owed`
 
-// markOpenHeadsOwed marks owed the check states of every issue that holds an open pull request,
-// attributed (its head row's issue) or linked (a link of the issue names it, in any case of its
-// repository's name), once each, in one statement: the backfill migration's
-// (20261206090025_check_states_backfill). Each take-over of the delivery durable runs it before it
-// changes the durable (heldDurable.beforeTakeOver), and the CI intake runs it once it has bound its
-// durable under its hold, before it applies a message (CIIntake.tryBind). It covers a settlement a
-// holder before acknowledged with no mark, as a build before these marks does. Its cost is one
-// settle of each such issue; a settle that finds a state unchanged publishes nothing.
-func markOpenHeadsOwed(ctx context.Context, pool *store.Pool) error {
-	if _, err := pool.Exec(ctx, `
-		select check_states_owe(owed.issue_key)
-		from (
-		  select h.issue_key from pull_request_heads h
-		  where h.state = 'open' and h.issue_key is not null
-		  union
-		  select l.issue_key
-		  from (
-		    select issue_key, regexp_match(url, '`+pullRequestURLPattern+`') as part
-		    from issue_external_links
-		  ) l
-		  join pull_request_heads h
-		    on lower(h.repo) = any(check_states_repo_spellings(lower(l.part[1] || '/' || l.part[2])))
-		   and h.number = l.part[3]::integer and h.state = 'open'
-		  where l.part is not null and l.part[2] not in ('.', '..')
-		) owed
-		order by owed.issue_key`); err != nil {
-		return fmt.Errorf("mark the check states of every issue holding an open pull request owed: %w", err)
-	}
-	return nil
-}
-
 // handlePullRequestEnvelope processes one `kind:"pr"` envelope. Every action — opened,
 // synchronize, reopened, edited and closed — records the pull request's head first
 // (recordPullRequestHead, pull_request_heads.go), for any author and any repository, since a
@@ -1041,7 +1012,7 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 func envelopeHeadMove(payload map[string]string) (before string, reopened bool) {
 	switch payload["action"] {
 	case "synchronize":
-		if given := payload["before"]; isCommit(given) && given != deletedRef {
+		if given := payload["before"]; commitid.Valid(given) && !commitid.Zero(given) {
 			return given, false
 		}
 	case "reopened":

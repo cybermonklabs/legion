@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/jackc/pgx/v5"
 
@@ -506,5 +508,47 @@ func TestDuplicateIdentityIsSourceEventIDNotDedupeKey(t *testing.T) {
 	}
 	if got := len(calls.all()); got != 2 {
 		t.Fatalf("handler called %d times, want 2 distinct source event IDs", got)
+	}
+}
+
+// A batch decodes each message once: the Lock of its kind and its Apply are handed the same decoded
+// message, so the payload each sees is one string, not a copy a second decode made. A neighbour that
+// does not decode reaches neither the Lock nor an Apply, and is parked undecodable.
+func TestABatchDecodesEachMessageOnceForItsLockAndItsApply(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	locked := map[string]*byte{}
+	var applied, decodedAgain []string
+	handler := Handler{Kind: fakeKind, Effect: "ci_fake_decode_once", Version: 1,
+		Lock: func(_ context.Context, _ pgx.Tx, msgs []Message) error {
+			for _, msg := range msgs {
+				locked[msg.ID] = unsafe.StringData(msg.Envelope.Payload)
+			}
+			return nil
+		},
+		Apply: func(_ context.Context, _ pgx.Tx, msg Message) (Applied, error) {
+			applied = append(applied, msg.ID)
+			if locked[msg.ID] != unsafe.StringData(msg.Envelope.Payload) {
+				decodedAgain = append(decodedAgain, msg.ID)
+			}
+			return Applied{}, nil
+		}}
+	notJSON := Raw{Subject: CICopySubject("octo-org", "octo-repo", fakeKind, "completed"), Data: []byte("not json"),
+		StreamEpoch: applyEpoch, StreamSeq: 2, PublishedAt: published(2)}
+	results := applyCommitted(t, pool, NewRegistry(handler),
+		deliveryRaw(t, fakeKind, applyEpoch, 1, "delivery-1", `{"object":"run-1"}`),
+		notJSON,
+		deliveryRaw(t, fakeKind, applyEpoch, 3, "delivery-3", `{"object":"run-3"}`))
+	if got := slices.Sorted(maps.Keys(locked)); !slices.Equal(got, []string{"delivery-1", "delivery-3"}) {
+		t.Errorf("the Lock was handed %v, want delivery-1 and delivery-3 and not the message that does not decode", got)
+	}
+	if !slices.Equal(applied, []string{"delivery-1", "delivery-3"}) {
+		t.Errorf("the Apply was handed %v, want delivery-1 then delivery-3", applied)
+	}
+	if len(decodedAgain) != 0 {
+		t.Errorf("the Apply of %v was handed a payload decoded again, not the message its Lock was handed", decodedAgain)
+	}
+	if results[1].Parked != ParkedUndecodable {
+		t.Errorf("the message that does not decode = %+v, want parked undecodable", results[1])
 	}
 }

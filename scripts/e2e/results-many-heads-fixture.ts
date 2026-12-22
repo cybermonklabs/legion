@@ -525,13 +525,17 @@ export function ciRunsOf(pulls: readonly Pull[]): CIRun[] {
  *  fake's `html_url` and empty output), with a start a minute before its end; its suite's
  *  workflow_run, attempt 1 of the pull_request run of `.github/workflows/ci.yaml`, completed; and
  *  the suite's completed check_suite, which counts the one run. Without the workflow_run or the
- *  check_suite the record holds a gap at the head, and the check reads unread for read_failed. */
+ *  check_suite the record holds a gap at the head, and the check reads unread for read_failed. The
+ *  check_run and the check_suite carry the suite's `created_at`, as GitHub's do: the start of the
+ *  workflow run, before the run started, which is the GitHub time Dispatch's CI record holds the run
+ *  and the suite made at, long after the lane's activation (feedCIRecord). */
 export function ciDeliveriesOf(
   run: CIRun
 ): readonly { readonly event: string; readonly body: Record<string, unknown> }[] {
   const [owner = "", name = ""] = run.repo.split("/");
   const ended = Date.parse(run.completed_at);
   const minutes = (count: number) => new Date(ended + count * 60_000).toISOString();
+  const suiteCreated = minutes(-2);
   const app = { id: 15368, slug: "github-actions" };
   const repository = {
     default_branch: "main",
@@ -548,7 +552,12 @@ export function ciDeliveriesOf(
         action: "completed",
         check_run: {
           app,
-          check_suite: { head_branch: branch, head_sha: run.head, id: run.suite },
+          check_suite: {
+            created_at: suiteCreated,
+            head_branch: branch,
+            head_sha: run.head,
+            id: run.suite,
+          },
           completed_at: run.completed_at,
           conclusion: "success",
           head_sha: run.head,
@@ -584,7 +593,7 @@ export function ciDeliveriesOf(
           pull_requests: [],
           repository,
           run_attempt: 1,
-          run_started_at: minutes(-2),
+          run_started_at: suiteCreated,
           status: "completed",
         },
       },
@@ -596,6 +605,7 @@ export function ciDeliveriesOf(
         check_suite: {
           app,
           conclusion: "success",
+          created_at: suiteCreated,
           head_branch: branch,
           head_sha: run.head,
           id: run.suite,

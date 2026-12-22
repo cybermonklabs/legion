@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -160,7 +161,14 @@ func rulesBaseBinaries(t *testing.T) (dispatch, listener string) {
 // CI intake, which needs NATS and no GitHub App, applies each CI copy the listener publishes to
 // Dispatch's CI record in the database, and marks owed the check states of each head a copy
 // changed: the record is all a results read, the check states settler and the merge bot's gate
-// read of a head's CI, and the listener's own record does not write it.
+// read of a head's CI, and the listener's own record does not write it. The database records the
+// CI lane active since long before any time a test delivers (cieventstest.ActivateLongAgo), so the
+// record reads a head whole from the deliveries alone.
+//
+// This checkout's build runs on a clone of its own migrated template (storetest.Open). Another
+// build runs on an empty database that it migrates at its boot (storetest.Empty): the template
+// records this checkout's migrations with their checksums, and a build that knows other checksums
+// refuses that database.
 func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *rulesServer {
 	t.Helper()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
@@ -170,15 +178,31 @@ func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *ru
 	github := newRulesGitHub(t)
 	github.counter = githubtest.NewCounter(t, githubtest.Spec{Record: github.record, Handle: github.serve})
 	githubURL := github.counter.URL()
-	database := storetest.Open(t)
-	leases := holdBackgroundLeases(t, database.Pool.Config().ConnString())
+	var database *store.Store
+	var databaseURL string
+	if dispatchBinary == "" {
+		database = storetest.Open(t)
+		databaseURL = database.Pool.Config().ConnString()
+	} else {
+		databaseURL = storetest.Empty(t)
+	}
+	leases := holdBackgroundLeases(t, databaseURL)
 	_, natsURL := testnats.Start(t)
 	bustest.ProvisionURL(t, natsURL, 1)
 	env := githubAppEnv(t, githubURL)
 	env["DISPATCH_TEST_HOOKS"] = "1"
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env, Binary: dispatchBinary, SigningKey: rulesSigningKey})
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, Env: env, Binary: dispatchBinary, SigningKey: rulesSigningKey})
 	logOutputOnFailure(t, "envoy-dispatch", process)
 	process.waitHealthy(t)
+	if database == nil {
+		opened, err := store.Open(t.Context(), databaseURL)
+		if err != nil {
+			t.Fatalf("open the database %s migrated: %v", dispatchBinary, err)
+		}
+		t.Cleanup(opened.Pool.Close)
+		database = opened
+	}
+	cieventstest.ActivateLongAgo(t, database.Pool)
 	listener := startRulesListenerFrom(t, natsURL, listenerBinary, "results-rules")
 	publisher, err := bus.Connect([]string{natsURL})
 	if err != nil {

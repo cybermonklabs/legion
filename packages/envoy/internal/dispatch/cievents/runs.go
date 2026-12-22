@@ -147,6 +147,11 @@ type runRow struct {
 	ReadBoundaryAt                  *time.Time
 	Stub                            bool
 	ListedAttempt                   *int16
+	// SuiteCreatedAt is GitHub's created_at of the run's check suite, as the run's own delivery
+	// carries it (check_run.check_suite.created_at): the source time the lane's activation rule
+	// reads for the run (INFRA-7179 spec v26), never the run's started_at, which the App that
+	// creates the run may set. A message that does not carry it keeps the held one.
+	SuiteCreatedAt *time.Time
 }
 
 // runColumns are ci_check_runs's columns in runRow's order (values).
@@ -154,7 +159,7 @@ const runColumns = `check_run_id, repository_id, repo, head_sha, name, app_id, a
 	conclusion, started_at, completed_at, html_url, output_title, output_summary,
 	unresolved, unresolved_at, body_omitted, gone, first_stored_at, first_delivery_at, last_delivery_at,
 	last_message_at, read_at, read_status, read_phase, read_boundary, read_boundary_epoch, read_boundary_at,
-	stream_seq, stream_epoch, delivery, stub, listed_attempt`
+	stream_seq, stream_epoch, delivery, stub, listed_attempt, check_suite_created_at`
 
 // runSelect reads runColumns into runRow's order (scanTargets), a stub's null state as empty.
 const runSelect = `check_run_id, coalesce(repository_id, 0), repo, head_sha, coalesce(name, ''), coalesce(app_id, 0),
@@ -162,14 +167,14 @@ const runSelect = `check_run_id, coalesce(repository_id, 0), repo, head_sha, coa
 	coalesce(html_url, ''), output_title, output_summary, unresolved, unresolved_at,
 	body_omitted, gone, first_stored_at, first_delivery_at, last_delivery_at, last_message_at, read_at, read_status,
 	read_phase, read_boundary, read_boundary_epoch, read_boundary_at, stream_seq, stream_epoch, delivery, stub,
-	listed_attempt`
+	listed_attempt, check_suite_created_at`
 
 // upsertRun writes a row whole. Its last argument says whether the apply read the row it computed
 // from, for update: only then does a held row take the write, so a row another transaction inserted
 // after the read is never overwritten by a state computed without it.
 const upsertRun = `insert into ci_check_runs (` + runColumns + `)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
-		$22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34)
+		$22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35)
 	on conflict (check_run_id) do update set repository_id = excluded.repository_id, repo = excluded.repo,
 		head_sha = excluded.head_sha, name = excluded.name, app_id = excluded.app_id, app_slug = excluded.app_slug,
 		check_suite_id = excluded.check_suite_id, status = excluded.status, conclusion = excluded.conclusion,
@@ -182,15 +187,17 @@ const upsertRun = `insert into ci_check_runs (` + runColumns + `)
 		read_phase = excluded.read_phase, read_boundary = excluded.read_boundary,
 		read_boundary_epoch = excluded.read_boundary_epoch, read_boundary_at = excluded.read_boundary_at,
 		stream_seq = excluded.stream_seq, stream_epoch = excluded.stream_epoch, delivery = excluded.delivery,
-		stub = excluded.stub, listed_attempt = excluded.listed_attempt
-	where $35::boolean`
+		stub = excluded.stub, listed_attempt = excluded.listed_attempt,
+		check_suite_created_at = excluded.check_suite_created_at
+	where $36::boolean`
 
 func (r *runRow) scanTargets() []any {
 	return []any{&r.ID, &r.RepositoryID, &r.Repo, &r.HeadSHA, &r.Name, &r.AppID, &r.AppSlug, &r.CheckSuiteID,
 		&r.Status, &r.Conclusion, &r.StartedAt, &r.CompletedAt, &r.HTMLURL, &r.OutputTitle, &r.OutputSummary,
 		&r.Unresolved, &r.UnresolvedAt, &r.BodyOmitted, &r.Gone, &r.FirstStoredAt, &r.FirstDeliveryAt,
 		&r.LastDeliveryAt, &r.LastMessageAt, &r.ReadAt, &r.ReadStatus, &r.ReadPhase, &r.ReadBoundary,
-		&r.ReadBoundaryEpoch, &r.ReadBoundaryAt, &r.StreamSeq, &r.StreamEpoch, &r.Delivery, &r.Stub, &r.ListedAttempt}
+		&r.ReadBoundaryEpoch, &r.ReadBoundaryAt, &r.StreamSeq, &r.StreamEpoch, &r.Delivery, &r.Stub, &r.ListedAttempt,
+		&r.SuiteCreatedAt}
 }
 
 // values are the row's columns in runColumns' order; a stub's state columns are null.
@@ -199,7 +206,8 @@ func (r *runRow) values() []any {
 		r.Status, r.Conclusion, r.StartedAt, r.CompletedAt, r.HTMLURL, r.OutputTitle, r.OutputSummary,
 		r.Unresolved, r.UnresolvedAt, r.BodyOmitted, r.Gone, r.FirstStoredAt, r.FirstDeliveryAt,
 		r.LastDeliveryAt, r.LastMessageAt, r.ReadAt, r.ReadStatus, r.ReadPhase, r.ReadBoundary,
-		r.ReadBoundaryEpoch, r.ReadBoundaryAt, r.StreamSeq, r.StreamEpoch, r.Delivery, r.Stub, r.ListedAttempt}
+		r.ReadBoundaryEpoch, r.ReadBoundaryAt, r.StreamSeq, r.StreamEpoch, r.Delivery, r.Stub, r.ListedAttempt,
+		r.SuiteCreatedAt}
 	if r.Stub {
 		// repository_id, name, app_id, app_slug, check_suite_id, status and html_url.
 		for _, i := range []int{1, 4, 5, 6, 7, 8, 12} {
@@ -444,6 +452,9 @@ func (in incoming) onto(held runRow, found bool) (*runRow, bool) {
 			}
 		}
 	}
+	if created := suiteCreatedAt(in.fields); created != nil {
+		next.SuiteCreatedAt = created
+	}
 	changed := !found || next.served() != held.served()
 	return &next, changed
 }
@@ -514,6 +525,17 @@ func merge(held runState, fields object) runState {
 	cut := cievidence.CutOutput(s.OutputTitle, s.OutputSummary)
 	s.OutputTitle, s.OutputSummary = cut.Title, cut.Summary
 	return s
+}
+
+// suiteCreatedAt is the created_at of a run's check_suite member, nil where fields carries none.
+func suiteCreatedAt(fields object) *time.Time {
+	suite, present, _ := fields.object("check_suite")
+	if !present || suite == nil {
+		return nil
+	}
+	var created *time.Time
+	_ = suite.time("created_at", &created)
+	return created
 }
 
 // object is a JSON object's members, undecoded.

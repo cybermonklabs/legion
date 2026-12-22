@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -70,8 +71,8 @@ var _ = declareRoute(routeDecl{
 		"The check's ci {run, state, case, detail, line, commit, repo, result} then describes the highest-numbered open subject or the sole merged subject. " +
 		"Each subject carries its own CI read. state is pass, fail, no_result or unread. " +
 		"case is a GitHub conclusion (including success, failure, timed_out, action_required, startup_failure, stale, neutral, skipped and cancelled) or not_completed, absent, ambiguous, no_head, not_derived_at or read_failed. No read answers github_unreadable, which only events stored by older releases hold. " +
-		"absent means the head has no run of that name that counts: a run of ci-ok's (named ci-ok, or ci-ok (<why>)) that started at or after " + ciOKEvidenceEndText + " or carries no started_at counts for nothing, since from then a pull request's run of ci.yaml runs no test job, so ci-ok proves no check there, whatever its conclusion; of a head's runs of ci-ok's, those that started before then count, whatever later run of the name the head holds. " +
-		"ambiguous means the runs that count stand in two or more workflow files, or in one suite where no recorded attempt tells them apart, and the detail names each run. read_failed means that Dispatch could not order the merges, in the check's ci_repo where it carries one, and read no head; that it could not read the CI checks maps or its CI record; that a gap of its CI record touches the run's name (two completed states of a run that no read of GitHub settled, a delivery the CI lane carried without its body, a run GitHub answered 404 or 410 to, a read the CI repair gave up a day after it fell due, a commit status older than a gap of the CI lane, or a check suite whose completion, workflow run, attempts or runs the record lacks), where a gap of a suite the record knows touches only a name whose CI App is that suite's App; or that the record holds no row of the head or no facts of a GitHub Actions suite the check needs. The detail names the gap or the suites. read_failed has state unread. " +
+		"absent means the head has no run of that name that counts: a run of ci-ok's (named ci-ok, or ci-ok (<why>)) that started at or after " + ciOKEvidenceEndText + " or carries no started_at counts for nothing, since from then ci-ok proves no check, whatever its conclusion: a check names the job or the test target that proves it, and ci-ok, which judges every job of its run, names neither; of a head's runs of ci-ok's, those that started before then count, whatever later run of the name the head holds. " +
+		"ambiguous means the runs that count stand in two or more workflow files, or in one suite where no recorded attempt tells them apart, and the detail names each run. read_failed means that Dispatch could not order the merges, in the check's ci_repo where it carries one, and read no head; that it could not read the CI checks maps or its CI record; that a gap of its CI record touches the run's name (two completed states of a run that no read of GitHub settled, a delivery the CI lane carried without its body, a run GitHub answered 404 or 410 to, a read the CI repair gave up a day after it fell due, a commit status older than a gap of the CI lane, a check suite whose completion, workflow run, attempts or runs the record lacks, a fact made before the CI lane's latest activation that no backfill read since covered, or no activation of the lane, or its suspension, which touches every name), where a gap of a suite the record knows touches only a name whose CI App is that suite's App; or that the record holds no row of the head or no facts of a GitHub Actions suite the check needs. The detail names the gap or the suites. read_failed has state unread. " +
 		"no_head means Dispatch holds no open or merged pull request head of the issue, or none in the check's ci_repo where it carries one; ci then names no commit, and names that ci_repo as repo where the check carries one. " +
 		"detail names the case. line is the pull-request body line for the check, with one … in place of each run of consecutive dropped words. " +
 		"commit and repo identify the head, and result names the derived result for a pass or fail. " +
@@ -85,7 +86,7 @@ var _ = declareRoute(routeDecl{
 		"ci gives the first matching head's read. Use pass_stands for the verdict: a fail or a failed read at the named commit in any of those repositories prevents yes. " +
 		"If Dispatch reads heads but none match, ci answers no_result for not_derived_at, with the named commit, no repo and a detail that lists the heads read and no other. " +
 		"If the check's pull requests hold no head to read at all, ci answers no_result for no_head. Neither case reads a run at the named commit. " +
-		"A value that is not 40 lowercase hex characters is 400 INVALID_QUERY. An issue with no Verification document answers no checks." +
+		"A value that is not " + commitid.Words + ", is 400 INVALID_QUERY. An issue with no Verification document answers no checks." +
 		"\n\n" +
 		"dispatch results prints every result, including its observation. The --brief option can shorten " +
 		"readings that do not stand at a compared commit.\n\n" +

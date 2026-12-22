@@ -37,13 +37,19 @@
 # the run's own, and posts each head whole, signed: each check run's check_run delivery, the
 # workflow_run of its check suite (GitHub Actions, App 15368: the suite's workflow file, event,
 # attempt and start) and, once every run of the suite completed, the suite's completed check_suite,
-# which counts its runs. A re-run adds the next attempt's workflow_run and a workflow_job delivery
-# of each run, which places it in its attempt. Before the first post it waits until the server's CI
-# intake has bound its durable (dispatch-ci holds a position in ci_event_positions), and after each
-# head's posts until the intake has applied every one of them to the record (applied_deliveries
-# holds its claim, with no hold pending in ci_event_held; a delivery parked in ci_event_parked fails
-# the run). The fake GitHub serves no check runs, and every count of the check-runs reads it
-# answered must stay empty: Dispatch asks GitHub nothing for CI.
+# which counts its runs. Each check_run and check_suite delivery carries the suite's created_at,
+# the start of its workflow run's first attempt, as GitHub's do. A re-run adds the next attempt's
+# workflow_run and a workflow_job delivery of each run, which places it in its attempt. Before the
+# first post it waits until the server's CI intake has bound its durable (dispatch-ci holds a
+# position in ci_event_positions), and makes Dispatch's CI lane active from long before every
+# GitHub time it posts (lane_active): where the server's database holds no lane control
+# (ci_lane_controls), it records an activation on 2000-01-01, and it fails where the latest control
+# is a suspension or the latest activation is not more than 5 minutes before 2026-11-12T09:00:00Z,
+# since the record reads no head whole before an activation, nor a fact GitHub made before one.
+# After each head's posts it waits until the intake has applied every one of them to the record
+# (applied_deliveries holds its claim, with no hold pending in ci_event_held; a delivery parked in
+# ci_event_parked fails the run). The fake GitHub serves no check runs, and every count of the
+# check-runs reads it answered must stay empty: Dispatch asks GitHub nothing for CI.
 #
 # Inputs, each required: DISPATCH_URL (the server), DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an
 # agent bearer, read here and never printed), PROJECT (an existing project key), FAKE_GITHUB_PORT
@@ -69,8 +75,9 @@
 #
 # It writes nine issues in PROJECT and closes every one of them, also when a check fails; on exit
 # it deletes the pull_request_heads rows it staged, empties the fake GitHub and stops its listener.
-# The CI record rows it fed stay: each check run, check suite and workflow run carries an id of the
-# run's own (id_of) at a commit of its own, which no later run names, so it may be run again at
+# The CI record rows it fed and the lane's activation stay: each check run, check suite and
+# workflow run carries an id of the run's own (id_of) at a commit of its own, which no later run
+# names, and a later run finds the activation and records none, so it may be run again at
 # once. Each passing check prints `PASS: <section> <what>`; the first failing one prints
 # `FAIL: <section> <what>: <observed>` and the script exits 1. Every check is `cmd || fail …`, or,
 # for a refusal, `cmd && fail …`, as verification.sh writes them.
@@ -513,6 +520,7 @@ fake setup "seed the fake GitHub with $driven_repo" '.'
 pass setup "seeded the fake GitHub with $driven_repo, replacing every repository it served"
 start_listener
 intake_bound
+lane_active
 
 # --- k1: the attribute, the four refusals, the fresh id and the two sockets ----------------------
 

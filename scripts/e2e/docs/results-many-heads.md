@@ -64,10 +64,10 @@ Each item below names an input and its default, then what it means.
 
   where the run writes what it keeps (below); the hosted job sets it to the directory it uploads
 
-- `RESULTS_MANY_HEADS_DISPATCH_PORT` (`15071`), `RESULTS_MANY_HEADS_PROXY_PORT` (`15072`), `RESULTS_MANY_HEADS_ENVOY_PORT` (`15073`) and `RESULTS_MANY_HEADS_GITHUB_PORT` (`15075`)
+- `RESULTS_MANY_HEADS_DISPATCH_PORT`, `RESULTS_MANY_HEADS_PROXY_PORT`, `RESULTS_MANY_HEADS_ENVOY_PORT` and `RESULTS_MANY_HEADS_GITHUB_PORT` — unset: the run holds them
 
-  the ports of the server, the proxy, the fake Envoy and the fake GitHub, each refused when something already answers on it or when it lies in the kernel's ephemeral range (`/proc/sys/net/ipv4/ip_local_port_range`), and the four must differ.
-  A port in that range can be the local port of a client socket of the run's own when its server binds it, and the bind then fails with "address already in use": a gVisor pod's range is 16000–65535 (Linux's is 32768–60999), and 2 of 3000 client sockets in one such pod drew a port in 19071–19075, the defaults before these.
+  Unset, every stack's server serves on one port a [`lib/held-port.py`](lib/held-port.md) keeper holds for the whole run (`DISPATCH_LISTEN_FD`), so the seed's and each cell's server have the same URL, and each stack's proxy, fake Envoy and fake GitHub bind port 0 and report the port they got ([`lib/report-port.sh`](lib/report-port.md)); `stack.json` names them.
+  Set, a port is used as given, refused when something already answers on it or when it lies inside the machine's ephemeral port range ([`lib/port-range.sh`](lib/port-range.md); a gVisor pod's is 16000–65535), where a client socket of the run itself can hold it, and the ports given must differ.
 
 ## The processes
 
@@ -99,7 +99,9 @@ It drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `FAKE_*` variable
 Each stack gets a NATS of its own, the fake Envoy, the fake GitHub, the server with only the settings it names, given through its environment (`start_with_settings`), with an agent token minted for the run and a throwaway RSA App key, and the proxy.
 A head cell's stack also gets the head's real Envoy listener on its NATS, started before the server through `packages/dispatch/e2e/run-github-listener.sh`, with GitHub's webhooks and the CI copies on (`ENVOY_GITHUB_CI_COPIES=on`) and a webhook secret minted for the run.
 The head build reads a check CI proves only from Dispatch's CI record, which its CI intake fills from those copies, so before the cell's reads the driver posts each CI run of the case to that listener as GitHub delivers it, signed (`feedCIRecord`): the run's `check_run`, its suite's `workflow_run` and the suite's completed `check_suite`, with the ids, times and URL the baseline reads of the same run at the fake GitHub (`ciRunsOf`, `ciDeliveriesOf`).
-It first waits until the intake has bound `dispatch-ci` (a row of `ci_event_positions`), and then until the intake has applied each delivery (its `ci_*` claim in `applied_deliveries`, no hold of it in `ci_event_held`; a row of `ci_event_parked` fails the cell).
+The `check_run` and the `check_suite` also carry the suite's `created_at`, the workflow run's start, as GitHub's do.
+It first waits until the intake has bound `dispatch-ci` (a row of `ci_event_positions`), then records an activation of the CI lane on 2000-01-01 in the cell's database (a `ci_lane_controls` row, generation 1, as the intake writes one but for its time), and then waits until the intake has applied each delivery (its `ci_*` claim in `applied_deliveries`, no hold of it in `ci_event_held`; a row of `ci_event_parked` fails the cell).
+The record reads no head whole before an activation, and reads a fact whose GitHub time is not more than 5 minutes after the latest activation as incomplete, so without it c-ci would read unread at every head.
 Cell 7 reads no check's answer and counts the events around its first read, so its stack is fed nothing.
 No credential is printed or written.
 
@@ -138,7 +140,10 @@ The manifest the seed writes holds the case's keys, the fake's seed, and what a 
 "Equal to the oracle" means the two answers are equal as JSON after this normalization, applied to both (`normalizeAnswer` in `results-many-heads-answers.ts`):
 every UUID wherever it stands in a string becomes `<id:n>`, numbered in the order a walk of the answer with sorted keys meets them;
 every RFC 3339 time becomes `<time>`;
+every URL that has a query becomes `<url …>` with its query's parameters sorted by name, each value decoded and encoded again, so two spellings of one value (`:` and `%3A`, `%20` and `+`) compare equal and a different value still differs ([`lib/url-query.ts`](lib/url-query.md));
+each fake GitHub origin the run's stacks recorded (the `github_url` of the seed's and every cell's `stack.json`) becomes `<fake-github>`, where it stands as a whole origin, since each stack's fake GitHub listens on a port the kernel chose and a CI detail names the URL it failed on; another host or port still compares;
 and object keys are sorted.
+The URL rule is there because a query's order carries no meaning and two builds may write the same request's query in either order: since #9595 (`6261507a`) the GitHub client builds it with Go's `net/url`, whose `Encode` sorts the keys (`?filter=all&page=1&per_page=100`), where the frozen baseline wrote it by hand (`?filter=all&per_page=100&page=1`), and a CI detail names that URL.
 Nothing else changes: an answer, a reason, a commit, a pull request's number, a count and the order of every array compare as they are.
 The mapping of each id is kept beside each oracle's normalized answer.
 The printed text is compared the same way, line by line, with a printed date and time and an age (`12 minutes ago`) replaced too (`normalizeText`).
@@ -220,7 +225,7 @@ The driver's `cells` list is the order they run in.
 
 - 8, the checker's own negative controls, run by the report over what the cells kept
 
-  each planted input must be rejected for the fault it plants, or the run fails: the oracle with one open head removed (a missing basis or subject naming that head), the oracle with `c-left-behind`'s stale pass moved to `yes` (that pass), the `--at` answer in place of the default answer (a count of bases), a credential table in which the unknown bearer, refused at the base, is answered 200 at the head (that row's difference), `c5b-head`'s answer with one linked result that reads `unknown` for `read_failed` naming its linked repository, whose discoveries all answered under (b) (that result's repository, by `failedDiscoveryProblems` under (b)'s rule), `c5b-head`'s answer with `c-after`'s own result and pass put back to the oracle's, `at_basis` and `yes`, under the own repository's failed discovery (that result, by `failedDiscoveryProblems` under (b)'s rule), and `c5h-head`'s head text with `h-selectors`' words replaced by the released tally line (`h-selectors`' pass line, by `readFailedWordsProblems` under 5h's rule)
+  each planted input must be rejected for the fault it plants, or the run fails: the oracle with one open head removed (a missing basis or subject naming that head), the oracle with `c-left-behind`'s stale pass moved to `yes` (that pass), the `--at` answer in place of the default answer (a count of bases), a CI detail whose GitHub URL differs from the one it is held to in a query value and not only in its order (that detail, so the query rule moves order alone), a CI detail on one recorded fake GitHub origin whose path differs from the one it is held to on another (that detail, so the origin rule replaces the origin alone), a CI detail on a host no stack recorded, and one on `127.0.0.1` at a port no stack recorded (that detail, so only recorded origins are replaced, not any loopback port), a credential table in which the unknown bearer, refused at the base, is answered 200 at the head (that row's difference), `c5b-head`'s answer with one linked result that reads `unknown` for `read_failed` naming its linked repository, whose discoveries all answered under (b) (that result's repository, by `failedDiscoveryProblems` under (b)'s rule), `c5b-head`'s answer with `c-after`'s own result and pass put back to the oracle's, `at_basis` and `yes`, under the own repository's failed discovery (that result, by `failedDiscoveryProblems` under (b)'s rule), and `c5h-head`'s head text with `h-selectors`' words replaced by the released tally line (`h-selectors`' pass line, by `readFailedWordsProblems` under 5h's rule)
 
 The once-per-key gate holds every head cell that runs one read at a time (cells 2 to 5): a key fetched twice in that read, a page past the route's bound, or a page past three attempts fails the cell.
 Cell 6's GitHub counts are recorded and not gated.

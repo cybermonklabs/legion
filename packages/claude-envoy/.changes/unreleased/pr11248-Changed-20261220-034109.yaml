@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The `legion` tool's text names the refusal `HANDOFF_NOT_CURRENT_STEP`: the completion is not of
+  the worker's task's own current run at the step the task stands at (a run of another of its
+  steps, a role its line has no step for, or a step whose start waits for its agent), no completion
+  fact is recorded, and the worker ends its turn without completing, the same words the daemon's refusal
+  ends with. The reminder of owed work tells the worker to do nothing more for that work after
+  this refusal, as after `HANDOFF_NOT_CURRENT_PHASE`.
+time: 2026-12-20T03:41:09Z
+custom:
+    Issue: pr11248

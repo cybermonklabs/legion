@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -92,12 +93,13 @@ type ciLaneFedRig struct {
 	route     http.Handler
 }
 
-// newCILaneFedRig starts the lane of the server whose database pool is pool: the NATS server and
-// the listener's publisher, then the CI intake on a reservation of pool's lease pool, which it
-// waits for until the intake has made its durable, so the stream keeps every copy published after
-// for it.
+// newCILaneFedRig starts the lane of the server whose database pool is pool, recorded active since
+// long before any delivery (cieventstest.ActivateLongAgo): the NATS server and the listener's
+// publisher, then the CI intake on a reservation of pool's lease pool, which it waits for until the
+// intake has made its durable, so the stream keeps every copy published after for it.
 func newCILaneFedRig(t *testing.T, pool *store.Pool) *ciLaneFedRig {
 	t.Helper()
+	cieventstest.ActivateLongAgo(t, pool)
 	_, uri := testnats.Start(t)
 	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("listener-publisher"))
 	if err != nil {
@@ -241,8 +243,9 @@ func ciLaneFedActionsAppObject() map[string]any {
 }
 
 // ciLaneFedFailedRun is the check_run delivery of the failed run: completed with the conclusion
-// failure, named ciLaneFedCheck, of GitHub Actions, in suite ciLaneFedSuiteID at the head, its output
-// titled ciLaneFedTitle with no summary, completed at ciLaneFedCompletedAt.
+// failure, named ciLaneFedCheck, of GitHub Actions, in suite ciLaneFedSuiteID at the head, created
+// when its workflow run started (ciLaneFedSuiteCreatedAt), its output titled ciLaneFedTitle with no
+// summary, completed at ciLaneFedCompletedAt.
 func ciLaneFedFailedRun() map[string]any {
 	return map[string]any{
 		"action": "completed", "repository": ciLaneFedRepository(), "sender": ciLaneFedAccount(ciLaneFedCreator{login: "github-actions[bot]", id: 41898282}, "Bot"),
@@ -250,19 +253,23 @@ func ciLaneFedFailedRun() map[string]any {
 			"id": ciLaneFedRunID, "name": ciLaneFedCheck, "head_sha": ciLaneFedHead, "status": "completed", "conclusion": "failure",
 			"started_at": "2026-12-18T09:58:00Z", "completed_at": ciLaneFedCompletedAt, "html_url": ciLaneFedRunURL,
 			"app": ciLaneFedActionsAppObject(), "output": map[string]any{"title": ciLaneFedTitle, "summary": nil},
-			"check_suite": map[string]any{"id": ciLaneFedSuiteID, "head_branch": "feature", "head_sha": ciLaneFedHead}, "pull_requests": []any{ciLaneFedPullRequest()},
+			"check_suite": map[string]any{"id": ciLaneFedSuiteID, "head_branch": "feature", "head_sha": ciLaneFedHead, "created_at": ciLaneFedSuiteCreatedAt}, "pull_requests": []any{ciLaneFedPullRequest()},
 		},
 	}
 }
 
+// ciLaneFedSuiteCreatedAt is when GitHub created the failed run's suite: when its workflow run
+// started (ciLaneFedWorkflowRun).
+const ciLaneFedSuiteCreatedAt = "2026-12-18T09:55:00Z"
+
 // ciLaneFedSuite is the check_suite delivery of the failed run's suite: completed, of GitHub Actions,
-// at the head, counting one run in its newest attempt.
+// at the head, created at ciLaneFedSuiteCreatedAt, counting one run in its newest attempt.
 func ciLaneFedSuite() map[string]any {
 	return map[string]any{
 		"action": "completed", "repository": ciLaneFedRepository(), "sender": ciLaneFedAccount(ciLaneFedCreator{login: "github-actions[bot]", id: 41898282}, "Bot"),
 		"check_suite": map[string]any{
 			"id": ciLaneFedSuiteID, "head_sha": ciLaneFedHead, "head_branch": "feature", "status": "completed", "conclusion": "failure",
-			"latest_check_runs_count": 1, "app": ciLaneFedActionsAppObject(), "updated_at": "2026-12-18T10:01:30Z",
+			"latest_check_runs_count": 1, "app": ciLaneFedActionsAppObject(), "created_at": ciLaneFedSuiteCreatedAt, "updated_at": "2026-12-18T10:01:30Z",
 			"pull_requests": []any{ciLaneFedPullRequest()},
 		},
 	}
@@ -276,7 +283,7 @@ func ciLaneFedWorkflowRun() map[string]any {
 		"workflow_run": map[string]any{
 			"id": ciLaneFedWorkflowRunID, "name": "CI", "run_attempt": 1, "check_suite_id": ciLaneFedSuiteID, "head_sha": ciLaneFedHead,
 			"head_branch": "feature", "path": ".github/workflows/ci.yaml", "event": "pull_request", "status": "completed", "conclusion": "failure",
-			"run_started_at": "2026-12-18T09:55:00Z", "updated_at": "2026-12-18T10:01:00Z", "html_url": "https://github.com/acme/widgets/actions/runs/9002",
+			"run_started_at": ciLaneFedSuiteCreatedAt, "updated_at": "2026-12-18T10:01:00Z", "html_url": "https://github.com/acme/widgets/actions/runs/9002",
 			"pull_requests": []any{ciLaneFedPullRequest()},
 		},
 	}

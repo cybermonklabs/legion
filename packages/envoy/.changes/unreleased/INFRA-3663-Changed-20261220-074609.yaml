@@ -11,7 +11,9 @@ body: |-
     its runs say, and its detail names the gap: two completed states of a run that no read of
     GitHub settled, a delivery the CI lane carried without its body, a run GitHub answered 404 or
     410 to, a read the CI repair gave up a day after it fell due, a commit status older than a gap of
-    the CI lane, or a check suite whose completion, workflow run, attempts or runs the record lacks.
+    the CI lane, a check suite whose completion, workflow run, attempts or runs the record lacks, a
+    fact made before the CI lane's latest activation that no backfill read since covered, or no
+    activation of the lane, or its suspension, which touches every name.
     A gap of a suite the record knows touches only a name whose CI App is that suite's App, so
     another App's suite, such as the queued one `legion-reviewer` opens at every head, hides no
     GitHub Actions name.
@@ -30,7 +32,10 @@ body: |-
     settler reads the record again once the batch commits. Once the CI intake has bound its durable
     under its hold, and before it applies a message, it marks every issue with an open pull request
     head owed, as the delivery intake's take-over does, so a record write that a build before this
-    one made with no mark is settled; a bind that fails marks nothing. The settler no longer writes
+    one made with no mark is settled; a bind that fails marks nothing. A lane control that applies
+    (an activation or a suspension) and a gap row of the CI lane, recorded by the intake's watch or
+    by `envoy-dispatch ci-purge`, mark every issue with an open pull request head owed too, since
+    each changes what every head reads. The settler no longer writes
     `pull_request_heads.ci_record_expires_at`, the delivery intake runs no CI record watch, a
     process with no GitHub App key takes no `dispatch-ci-record-watch` hold, and Dispatch keeps no
     merged pull request's final-head runs in `ci_merged_head_runs`.

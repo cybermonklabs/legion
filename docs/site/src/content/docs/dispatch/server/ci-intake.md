@@ -11,6 +11,7 @@ Undecodable or poison messages are parked with their payload and error and are n
 
 Each batch the intake applies, and each batch of parked rows a later build replays, marks owed the check states of every issue that holds an open pull request at a head whose served facts the batch changed, in the batch's own transaction (`check_states_owe_commit`, through `cievents.MarkOwed`).
 So the check states settler reads that head's record again once the batch commits, and reads it committed; a batch that changes nothing a reader serves marks nothing.
+Three writes change what every open head reads with no fact of a head, and each marks every issue that holds an open pull request owed in its own transaction (`cievents.MarkOpenHeadsOwed`): a lane control that applies, since an activation or a suspension decides whether any head reads whole; a gap row the intake's watch inserts or extends, or one `envoy-dispatch ci-purge` writes, since a status from before the latest gap's end reads `status_before_lane_gap`; and the intake's bind under its hold, before it applies a message, which covers a record write a build before made with no mark.
 The results routes, the settler and the merge bot's gate read CI only from this record: none of them asks GitHub for a check run, a suite or a status.
 
 The record keeps one row per check suite (`ci_check_suites`) and one per attempt of a workflow run (`ci_workflow_runs`, the newest 100 attempts of a run).
@@ -49,7 +50,9 @@ The `envoy_dispatch_ci_intake_lag_messages` and `envoy_dispatch_ci_intake_oldest
 `envoy_dispatch_ci_intake_parked_total` counts parked messages by kind and reason, and `envoy_dispatch_ci_intake_refused_total` counts subject and duplicate refusals.
 `envoy_dispatch_ci_intake_applied_total` is Dispatch's own count of applied messages.
 
-To purge CI messages from `ENVOY_NOTIFICATIONS`, use `envoy-dispatch ci-purge --token-file <file>`, under a writer hold (`envoy-infra hold`): a purge is a rare operator act.
+`envoy-dispatch ci-purge (--seq <n> | --all) --token-file <file>` purges `ENVOY_NOTIFICATIONS` by stream sequence, not by subject, under a writer hold (`envoy-infra hold`): a purge is a rare operator act.
+It removes every message below its cutoff, of every subject, CI and not: `--seq <n>` every message before sequence `<n>`, and `--all` every message the stream holds when the command inspects it.
+The stream is shared, and every other consumer of it loses those messages too: the sessions' consumers, the retention keeper, ClickHouse's durable, Dispatch's own delivery and Legion-state durables, and any other reader of `ENVOY_NOTIFICATIONS` (`nats consumer ls ENVOY_NOTIFICATIONS` lists them all). Before you run the command, confirm that each of them can lose the messages below the cutoff.
 It is the only purge that writes gap rows. The one other documented purge, `legacy-subjects-purge.sh` (`packages/envoy/scripts/README.md`), removes only old-form subjects of the rename, each by its literal subject, none under `dispatch-ci`'s filters.
 The command connects as the deployment's operator: it presents the operator's platform identity token from that file to the hub's auth service, which answers with the operator's grant for the hold's phase.
 Only the held phase allows the stream's stored-message get and its purge; outside a hold the command fails before it writes a gap or purges.
@@ -57,13 +60,6 @@ That command records one closed gap row, from the first CI message above `dispat
 Do not replace the stream or change `dispatch-ci` while the command runs: its recheck and purge are not atomic.
 The ordinary Dispatch NATS user cannot purge the stream or delete `dispatch-ci`.
 
-If the listener's CI copies are turned off while this intake runs (the listener setting `ENVOY_GITHUB_CI_COPIES` off, or its pin moved back), no gap row records the window.
-When the copies are on again, insert one closed row for the window, with `<off>` and `<on>` the times the copies stopped and started:
-
-```sql
-insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
-select stream_epoch, coalesce(fetched_seq, last_applied_seq) + 1, coalesce(fetched_seq, last_applied_seq) + 1, '<off>', '<on>', now()
-from ci_event_positions where durable = 'dispatch-ci' and worker = 0;
-```
-
-Then run the full CI backfill, not its statuses-only form: with the copies off, no check run or workflow copy reached Dispatch either.
+A window in which the listener's CI copies are off (the listener setting `ENVOY_GITHUB_CI_COPIES` off, or its pin moved back) is no gap of the stream: the stream lost nothing, so no gap row records it, and none is written by hand.
+The lane's activations and suspensions record it instead ([CI lane](/legion/dispatch/server/ci-lane/)): suspend the lane with `envoy-dispatch ci-lane suspend` before the copies go off, and record a new activation with `envoy-dispatch ci-lane activate` once every serving replica copies again. While suspended, and before the first activation, the record reads no head whole; after an activation, a fact whose GitHub time is not more than 5 minutes past it holds its name, and its head, until a full backfill read covers the head ([CI backfill](/legion/dispatch/server/ci-backfill/)).
+Then run the full CI backfill, not its statuses-only form, more than 10 minutes after the activation: with the copies off, no check run or workflow copy reached Dispatch either.

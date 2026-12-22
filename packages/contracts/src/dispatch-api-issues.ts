@@ -2,7 +2,8 @@ import { z } from "zod";
 import type { IssueCollaboratorPerson } from "./dispatch-api.generated";
 import { ActorSchema, ExternalLinkSchema } from "./dispatch-api-core";
 import { referenceChangesFields } from "./dispatch-api-refs";
-import { ISSUE_COMPONENTS_MODES, type ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
+import type { ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
+import { ISSUE_COMPONENTS_MODES } from "./dispatch-tools-constants";
 import { legionStepRole } from "./legion-claim-recovery";
 
 /**
@@ -466,8 +467,9 @@ export const CHECK_CI_CASES_ENDED = [
 
 /** The cases of such a check whose job has not ended at the head, or whose end could not be read:
  *  its run has not concluded (not_completed); no run of its name that can prove the check is on the
- *  head (absent; a run of ci-ok's that started at or after 2026-12-19T02:00:00Z, from when a pull
- *  request's run tests nothing, counts as none); no head is held to read at (no_head); Dispatch's
+ *  head (absent; a run of ci-ok's that started at or after 2026-12-19T02:00:00Z counts as none,
+ *  since a check names the job or the test target that proves it, and ci-ok, which judges every
+ *  job of its run, names neither); no head is held to read at (no_head); Dispatch's
  *  CI record cannot decide the name, since a gap of the record touches it or the record holds no
  *  row of the head, or a result of the job named no repository that could be resolved
  *  (read_failed); the read had not started when its batch's bound ended (not_started); or the runs

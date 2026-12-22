@@ -504,7 +504,7 @@ func TestTheIntakeMarksTheIssueAtAHeadOwedOnlyWhenItsBatchChangedTheHead(t *test
 // The CI intake marks owed the check states of every issue that holds an open pull request when it
 // takes the hold, before it reads one message: the build before it writes the record from the CI
 // lane with no mark, and holds this durable until this process takes it over, so without the mark
-// the settler never reads those heads again (markOpenHeadsOwed, as the delivery intake's take-over
+// the settler never reads those heads again (cievents.MarkOpenHeadsOwed, as the delivery intake's take-over
 // makes it).
 //
 // Mutant: tryBind makes no mark (the issue is unmarked once the intake has bound; fails).

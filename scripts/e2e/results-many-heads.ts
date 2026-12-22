@@ -450,15 +450,24 @@ async function awaitFact(what: string, ms: number, read: () => Promise<string>):
   }
 }
 
+/** The time of the CI lane's activation feedCIRecord records: long before every GitHub time the
+ *  case's CI deliveries carry. */
+const ciLaneActivatedAt = "2000-01-01T00:00:00Z";
+
 /** Feeds a head stack's Dispatch the case's CI as GitHub delivers it: every delivery of each CI run
  *  of the manifest (ciDeliveriesOf), posted signed to the stack's real listener, which publishes
  *  each one's copy on the CI lane. The head build reads a check CI proves only from Dispatch's CI
  *  record, which only its CI intake writes from those copies, so without them c-ci would read
  *  unread at every head where the base reads the same runs at GitHub. It first waits until the
- *  intake has bound its durable (dispatch-ci holds a position in ci_event_positions), and returns
- *  once the intake has applied every delivery: applied_deliveries holds its ci_* claim, with no
- *  hold of it pending in ci_event_held. A delivery the intake parked (ci_event_parked) never
- *  applies, and fails the step at once. Answers the cell's note. */
+ *  intake has bound its durable (dispatch-ci holds a position in ci_event_positions), and records
+ *  an activation of the CI lane at ciLaneActivatedAt, generation 1, as the intake writes one from
+ *  the operator's lane control but for its time, which the intake takes from the database's clock
+ *  (packages/envoy/internal/dispatch/cievents/lanestart.go): the record reads no head whole before
+ *  an activation, nor a fact whose GitHub time is not more than 5 minutes after it. Each cell's
+ *  database is a fresh copy of the seeded one, which holds no control. It returns once the intake
+ *  has applied every delivery: applied_deliveries holds its ci_* claim, with no hold of it pending
+ *  in ci_event_held. A delivery the intake parked (ci_event_parked) never applies, and fails the
+ *  step at once. Answers the cell's note. */
 async function feedCIRecord(stack: Stack, manifest: Manifest): Promise<string> {
   if (stack.listener_url === "") throw new Error("a head stack runs no listener");
   await awaitFact("the CI intake to bind dispatch-ci", 60_000, async () =>
@@ -468,6 +477,12 @@ async function feedCIRecord(stack: Stack, manifest: Manifest): Promise<string> {
     )) === "0"
       ? "it holds no position"
       : ""
+  );
+  await psql(
+    databaseUrl,
+    `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
+     values (1, 'activate', 'results-many-heads-long-ago', 'results-many-heads', '${ciLaneActivatedAt}', 0, 0,
+       'lane-control:1:results-many-heads-long-ago', '{}')`
   );
   const posted: string[] = [];
   for (const run of manifest.ci_runs) {
@@ -1197,10 +1212,38 @@ function contentProblems(read: ReadSpec, answer: JsonValue, manifest: Manifest):
   return defaultAnswerProblems(answer, manifest);
 }
 
-/** The differences of two answers once both are normalized (normalizeAnswer), `limit` of them at
- *  most. */
-function answerDiff(got: JsonValue, want: JsonValue, limit = 20): string[] {
-  return jsonDiff(normalizeAnswer(got).value, normalizeAnswer(want).value, limit);
+/** The origin of each fake GitHub this run's stacks recorded: `new URL(github_url).origin` of the
+ *  seed's stack.json and every cell's (results-many-heads.sh writes one in each stack's directory).
+ *  Each stack's fake GitHub listens on a port the kernel chose, so the base's and the head's differ,
+ *  and a CI detail names the URL it failed on; normalizeAnswer and normalizeText replace exactly
+ *  these origins, and any other host or port still compares. Read once per process. */
+let recordedGithubOrigins: readonly string[] | undefined;
+function githubOrigins(): readonly string[] {
+  if (recordedGithubOrigins === undefined) {
+    const cells = join(evidenceDir, "cells");
+    const files = [
+      join(evidenceDir, "seed", "stack.json"),
+      ...(existsSync(cells) ? readdirSync(cells).map((id) => join(cells, id, "stack.json")) : []),
+    ];
+    const origins = new Set<string>();
+    for (const file of files) {
+      if (existsSync(file)) origins.add(new URL(readOwn<Stack>(file).github_url).origin);
+    }
+    recordedGithubOrigins = [...origins].sort();
+  }
+  return recordedGithubOrigins;
+}
+
+/** The differences of two answers once both are normalized (normalizeAnswer) with the fake GitHub
+ *  origins `origins`, the run's recorded ones unless a negative control gives its own, `limit` of
+ *  them at most. */
+function answerDiff(
+  got: JsonValue,
+  want: JsonValue,
+  limit = 20,
+  origins = githubOrigins()
+): string[] {
+  return jsonDiff(normalizeAnswer(got, origins).value, normalizeAnswer(want, origins).value, limit);
 }
 
 /** The problems of a read held to `want`: its answer, normalized, equal to want's as JSON, and for
@@ -1224,7 +1267,11 @@ function equalityProblems(
     lines.push(...diff.map((line) => `answer ${line}`));
   }
   if (read.record.form !== "v2") {
-    const diff = textDiff(normalizeText(read.stdout).value, normalizeText(want.stdout).value);
+    const origins = githubOrigins();
+    const diff = textDiff(
+      normalizeText(read.stdout, origins).value,
+      normalizeText(want.stdout, origins).value
+    );
     if (diff.length > 0)
       problems.push(`the printed text differs from ${wantId}'s: ${diff.slice(0, 2).join("; ")}`);
     lines.push(...diff.map((line) => `text ${line}`));
@@ -1513,7 +1560,7 @@ function judge(
         continue;
       }
       problems.push(...contentProblems(spec, answer, manifest));
-      writeJson(join(dir, "answer.normalized.json"), normalizeAnswer(answer));
+      writeJson(join(dir, "answer.normalized.json"), normalizeAnswer(answer, githubOrigins()));
     }
   } else if (j.kind === "equal") {
     const want = firstReadOf(j.to);
@@ -1598,7 +1645,11 @@ function judge(
         ...boundProblems(read, {}, false).map((problem) => `read ${index + 1}: ${problem}`)
       );
       if (want !== undefined) {
-        const diff = textDiff(normalizeText(read.stdout).value, normalizeText(want.stdout).value);
+        const origins = githubOrigins();
+        const diff = textDiff(
+          normalizeText(read.stdout, origins).value,
+          normalizeText(want.stdout, origins).value
+        );
         if (diff.length > 0) {
           problems.push(
             `read ${index + 1}: the printed text differs from ${j.to}'s: ${diff.slice(0, 2).join("; ")}`
@@ -1797,6 +1848,54 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
     answerOfCell("c1-at-open"),
     (value) => defaultAnswerProblems(value, manifest),
     (problem) => / bases, want \d+$/.test(problem)
+  );
+  // normalizeAnswer puts a URL's query in one normal form (its parameters sorted by name, each value
+  // decoded and encoded again): a value that differs still fails the comparison of a head read with
+  // its baseline.
+  const failedUrl = "GET https://api.github.test/repos/o/r/commits/c0ffee/check-runs";
+  plant(
+    "a CI detail whose GitHub URL differs in a query value, not only in its order",
+    { detail: `${failedUrl}?filter=all&per_page=99&page=1: 500` },
+    (value) => answerDiff(value, { detail: `${failedUrl}?filter=all&page=1&per_page=100: 500` }),
+    (problem) => problem.startsWith("$.detail")
+  );
+  // The fake GitHub origins the stacks recorded become one token, and nothing else does: with two
+  // recorded origins, a detail whose path differs, a detail on a host no stack recorded, and one
+  // on 127.0.0.1 at a port no stack recorded (which a rule for any loopback port would pass), still
+  // fail the comparison.
+  const [baseGithub, headGithub] = ["http://127.0.0.1:40001", "http://127.0.0.1:40002"];
+  const runsPath = "/repos/acme/many/commits/c0ffee/check-runs?filter=all&page=1&per_page=100";
+  plant(
+    "a CI detail on a recorded fake GitHub whose path differs",
+    {
+      detail: `GET ${headGithub}/repos/acme/other/commits/c0ffee/check-runs?filter=all&page=1&per_page=100: 500`,
+    },
+    (value) =>
+      answerDiff(value, { detail: `GET ${baseGithub}${runsPath}: 500` }, 20, [
+        baseGithub,
+        headGithub,
+      ]),
+    (problem) => problem.startsWith("$.detail")
+  );
+  plant(
+    "a CI detail on a host no stack recorded",
+    { detail: `GET http://127.0.0.2:40002${runsPath}: 500` },
+    (value) =>
+      answerDiff(value, { detail: `GET ${baseGithub}${runsPath}: 500` }, 20, [
+        baseGithub,
+        headGithub,
+      ]),
+    (problem) => problem.startsWith("$.detail")
+  );
+  plant(
+    "a CI detail on 127.0.0.1 at a port no stack recorded",
+    { detail: `GET http://127.0.0.1:40003${runsPath}: 500` },
+    (value) =>
+      answerDiff(value, { detail: `GET ${baseGithub}${runsPath}: 500` }, 20, [
+        baseGithub,
+        headGithub,
+      ]),
+    (problem) => problem.startsWith("$.detail")
   );
   // The base's own table where it holds the unknown bearer's refusal, else the table every row
   // must answer; the head's is the same table with that one row answered 200.

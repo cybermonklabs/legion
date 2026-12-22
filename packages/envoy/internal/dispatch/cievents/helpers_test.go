@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,10 +33,36 @@ var (
 )
 
 // testPool is the pool of a database of the test's own, carrying every migration (storetest.Open),
-// with the test's context; it skips the test where DISPATCH_TEST_DATABASE_URL is unset.
+// with the test's context, on a lane activated long before any GitHub time a test writes
+// (activatedLongAgo): a test of the record's other rules reads its facts as made after the
+// activation. It skips the test where DISPATCH_TEST_DATABASE_URL is unset. The lane's own tests
+// start from bareTestPool.
 func testPool(t *testing.T) (*store.Pool, context.Context) {
 	t.Helper()
+	pool, ctx := bareTestPool(t)
+	activatedLongAgo(t, pool)
+	return pool, ctx
+}
+
+// bareTestPool is testPool with no lane control applied: the record reads no head whole.
+func bareTestPool(t *testing.T) (*store.Pool, context.Context) {
+	t.Helper()
 	return storetest.Open(t).Pool, t.Context()
+}
+
+// laneActivatedAt is the time of the activation activatedLongAgo records: before every GitHub time
+// the tests write.
+var laneActivatedAt = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// activatedLongAgo records an activation of the lane, generation 1, at laneActivatedAt, as the
+// intake writes one (LaneControlHandler) but for its time, which a test cannot set through the
+// handler.
+func activatedLongAgo(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
+		values (1, 'activate', 'test-long-ago', 'test', $1, $2, 0, 'lane-control:1:test-long-ago', '{}')`, laneActivatedAt, testEpoch); err != nil {
+		t.Fatalf("record the lane's activation: %v", err)
+	}
 }
 
 // testRun names the check run of one test: its id, its suite and its head.
@@ -195,6 +222,7 @@ type storedRun struct {
 	Delivery                            string
 	Stub                                bool
 	ListedAttempt                       *int16
+	SuiteCreatedAt                      *time.Time
 }
 
 // stored is run id's row, and whether the record holds one.
@@ -217,7 +245,7 @@ func stored(t *testing.T, pool *store.Pool, id int64) (storedRun, bool) {
 		&r.OutputSummary, &r.Unresolved, &r.UnresolvedAt, &r.BodyOmitted, &r.Gone, &r.FirstStoredAt,
 		&r.FirstDeliveryAt, &r.LastDeliveryAt, &r.LastMessageAt, &r.ReadAt, &r.ReadStatus, &r.ReadPhase,
 		&r.ReadBoundary, &r.ReadBoundaryEpoch, &r.ReadBoundaryAt, &r.StreamSeq, &r.StreamEpoch, &r.Delivery,
-		&r.Stub, &r.ListedAttempt); err != nil {
+		&r.Stub, &r.ListedAttempt, &r.SuiteCreatedAt); err != nil {
 		t.Fatal(err)
 	}
 	return r, true
@@ -279,4 +307,16 @@ func deref[T any](p *T) any {
 		return "null"
 	}
 	return *p
+}
+
+// laneReasons are the gaps of the lane's activation rules (lanestart.go), which their own tests
+// read; a test of another rule of the record reads its head without them (ownRecord).
+var laneReasons = []string{GapLaneNotActive, GapLaneSuspended, GapBeforeActivation, GapHeadBeforeActivation}
+
+// ownRecord is head without the lane's gaps: what the record's other rules leave of it, for a test
+// of one of those rules whose fixture holds facts with no GitHub source time (a null run start, a
+// status marker), which the lane's rules hold by design.
+func ownRecord(head Head) Head {
+	head.Missing = slices.DeleteFunc(slices.Clone(head.Missing), func(gap Gap) bool { return slices.Contains(laneReasons, gap.Reason) })
+	return head
 }

@@ -26,7 +26,7 @@
 #   * its actor is github-actions[bot], the account of a dispatch that a verdict job's
 #     GITHUB_TOKEN makes;
 #   * its whole displayTitle matches
-#       ^CI replacement: run ([0-9]+), work ([a-z0-9_-]+), attempt ([12]), head ([0-9a-f]{40})$
+#       ^CI replacement: run ([0-9]+), work ([a-z0-9_-]+), attempt ([12]), head ([0-9a-f]{40}|[0-9a-f]{64})$
 #     where `$` is the title's end, so a title that ends in a newline does not match;
 #   * the title's head is the run's own headSha;
 #   * the run the title names is a merge-group run of RUNS on the replacement's own headBranch, at
@@ -128,7 +128,7 @@ fail() {
   exit 1
 }
 
-queue_branch='^gh-readonly-queue/(.+)/pr-[0-9]+-[0-9a-f]{7,40}$'
+queue_branch='^gh-readonly-queue/(.+)/pr-[0-9]+-[0-9a-f]{7,64}$'
 
 ref_tip() {
   local sha ref
@@ -179,7 +179,7 @@ read -r -d '' runs_program <<'JQ' || true
 def merge_group: (.event // "merge_group") == "merge_group";
 # `\z` and not `$`, which jq also matches before a newline that ends the title.
 def replacement_title:
-  [(.displayTitle // "") | capture("^CI replacement: run (?<run>[0-9]+), work (?<work>[a-z0-9_-]+), attempt (?<attempt>[12]), head (?<head>[0-9a-f]{40})\\z")][0];
+  [(.displayTitle // "") | capture("^CI replacement: run (?<run>[0-9]+), work (?<work>[a-z0-9_-]+), attempt (?<attempt>[12]), head (?<head>[0-9a-f]{40}|[0-9a-f]{64})\\z")][0];
 # kept_why($runs): null for a run the act judges, a merge-group run or a replacement of one, and
 # for any other run of $runs why it is kept.
 def kept_why($runs):
@@ -294,9 +294,9 @@ removal() {
   base=$(removed_base)
   read -ra merged <<<"${MERGED:-}"
   for sha in "${merged[@]}"; do
-    [[ $sha =~ ^[0-9a-f]{40}$ ]] || fail "MERGED holds something that is no commit sha: $sha"
+    [[ $sha =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || fail "MERGED holds something that is no commit sha: $sha"
   done
-  [[ -z ${REMOVED_HEAD:-} || $REMOVED_HEAD =~ ^[0-9a-f]{40}$ ]] ||
+  [[ -z ${REMOVED_HEAD:-} || $REMOVED_HEAD =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
     fail "REMOVED_HEAD is not a commit sha: $REMOVED_HEAD"
   check_runs 'databaseId, headBranch, headSha, status and createdAt' true
   # A merged group's runs tested the tree that landed: the reason decides before any read is judged.

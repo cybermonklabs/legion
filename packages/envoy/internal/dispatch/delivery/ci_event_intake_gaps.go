@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -159,6 +160,14 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read
 	inserted, counted, err := storeCIGaps(ctx, tx, finding)
 	if err != nil {
 		return ciGapFinding{}, nil, err
+	}
+	// A gap row inserted or extended moves the latest gap's end, which every open head's record
+	// reads (a status from before it reads status_before_lane_gap), with no fact of a head: mark
+	// every issue with an open head owed, in this transaction, so the settler reads them again.
+	if len(finding.gaps) > 0 {
+		if err := cievents.MarkOpenHeadsOwed(ctx, tx); err != nil {
+			return ciGapFinding{}, nil, err
+		}
 	}
 	rows, err := countCIGaps(ctx, tx, now, inserted)
 	if err != nil {

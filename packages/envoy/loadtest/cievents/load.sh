@@ -5,9 +5,9 @@
 #
 # It exits 0 when every check passed, 1 when a check failed, and 2 when it could not see what a
 # check reads (UNKNOWN), or on a usage error. --retention names the stream's retention the run
-# measures and checks for: interest (the default), with the listener's keeper, or limits, which
-# production runs until a NATS release passes the drain and restart gate, with no keeper. It sets
-# nothing: the listener build given must already run the stream on that retention.
+# starts the listener on and checks for: interest (the default), with the listener's keeper, or
+# limits, which production runs until a NATS release passes the drain and restart gate, with no
+# keeper. On interest, the listener build given must hold the keeper.
 set -euo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -157,16 +157,18 @@ for i in 0 1 2; do
 done
 "$DATA/bin/infra" buckets create --nats "$NATS_URL" --replicas 3 > "$OUT/buckets.log" 2>&1 || unknown "envoy-infra buckets create failed; see $OUT/buckets.log"
 
-# The listener creates ENVOY_NOTIFICATIONS itself. The listener-build contract (README.md): with
-# --retention interest, a build that holds P3 and the interest-retention keeper switches the stream
-# to interest retention once its keeper exists, and a build without the keeper leaves it on limits,
-# and the run stops here; with --retention limits, the stream stays on limits and no keeper is
-# read. The listener's API key is drawn for the run, and Dispatch presents it.
+# The listener creates ENVOY_NOTIFICATIONS itself, on the run's retention
+# (ENVOY_NOTIFICATIONS_RETENTION; unset, it keeps limits retention). The listener-build contract
+# (README.md): with --retention interest, a build that holds P3 and the interest-retention keeper
+# switches the stream to interest retention once its keeper exists, and a build without the keeper
+# leaves it on limits, and the run stops here; with --retention limits, the stream stays on limits
+# and no keeper is read. The listener's API key is drawn for the run, and Dispatch presents it.
 LISTENER_KEY=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 AGENT_KEY=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 env -i PATH="$PATH" HOME="$DATA/home" PORT=19020 ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=ci-events-rig NATS_URLS="$NATS_URLS" \
   ENVOY_API_TOKEN="$LISTENER_KEY" ENVOY_ALLOW_REMOTE_NATS=1 ENVOY_WEBHOOKS=github ENVOY_GITHUB_WEBHOOK_SECRET="$SECRET" \
   ENVOY_REVIEWER_APP_ID=1 ENVOY_NATS_REPLICAS=3 ENVOY_STREAM_MAX_BYTES="$STREAM_MAX_BYTES" ENVOY_GITHUB_CI_COPIES=on \
+  ENVOY_NOTIFICATIONS_RETENTION="$RETENTION" \
   "$DATA/bin/listener" > "$OUT/listener.log" 2>&1 &
 LPID=$!
 PIDS+=("$LPID")
@@ -190,11 +192,9 @@ stream_holds() {
   generation=$(jq -r '.config.metadata["dispatch.stream-generation"] // empty' "$file")
   for keeper in "keep-to-max-age-g$generation" keep-to-max-age; do
     if nats consumer info ENVOY_NOTIFICATIONS "$keeper" --json > "$file.keeper" 2> /dev/null; then
-      # No filter of the keeper may reach notifications.github.<owner>.<repo>.ci.<event>.<token>.
-      jq -e '[.config.filter_subjects[]?, .config.filter_subject] | map(select(. != null and . != "")) as $f | ($f | length) > 0 and
-        ($f | map(split(".")) | any(. == [">"] or (.[0] == "notifications" and (.[1] == ">" or (.[1] == "github" or .[1] == "*") and
-          ((length <= 4 and .[-1] == ">") or (length > 4 and (.[4] == "ci" or .[4] == "*" or .[4] == ">")))))) | not)' \
-        "$file.keeper" > /dev/null
+      # No filter of the keeper may reach notifications.github.<owner>.<repo>.ci.<event>.<token>: the
+      # replay tool weighs each against the observer's CI pattern with bus.SubjectsOverlap.
+      "$DATA/bin/replay" keeper -consumer "$file.keeper" > "$file.keeper-check" 2>&1
       return
     fi
   done

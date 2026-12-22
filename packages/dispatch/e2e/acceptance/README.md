@@ -28,7 +28,7 @@ carries: a comment and a message of 48,000 characters taken and read back whole,
 32,001 characters refused by name, and `dispatch limits` (A8); a passage only at the end of a block
 longer than 32,000 characters found by meaning and a one-line ask option found by its text, each
 hit naming the block (A9, skipped with one `SKIP:` line on a server with no embedder); and a
-question of 2,001 characters taken by `dispatch ask` and by a document's ask block (A14).
+question of 2,001 characters stored through the server's ask route and a document's ask block (A14).
 Each passing check prints `PASS: <section> <what>`; the first
 failure prints `FAIL: <section> <what>: <observed>` and exits 1. Its inputs:
 
@@ -75,6 +75,26 @@ Against `bun run dispatch:local`:
 DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
   COMPONENT_SOURCE=fixture FAKE_GITHUB_PORT=9022 DEV_SIGNIN_LOGIN=alice \
   bash packages/dispatch/e2e/acceptance/block-graph.sh
+```
+
+`e2e/acceptance/file-views.sh` uploads each file of `e2e/fixtures/file-kinds/` to a new issue of a
+running server, as an agent, under the type `e2e/fixtures/file-kinds/types.tsv` declares for it,
+reads each one back through its version address byte for byte, and prints `PAGE <name> <address>`
+for each file's page, so a person opens on that server each view of an uploaded file
+(INFRA-3895). Each check line names the check of INFRA-3895's `verification.md` that `types.tsv`
+names for the file. Its inputs are `DISPATCH_URL`, the bearer (`DISPATCH_TOKEN` or
+`DISPATCH_TOKEN_FILE`), `PROJECT`, and two optional ones:
+
+- `KEEP=1` leaves the issue, `File views acceptance <UTC minute>`, open for a person to read its
+  pages; unset, the script closes it on exit, also when a check fails.
+- `RECORDER`, the address written in place of `__RECORDER__` in a fixture that holds it; such a
+  fixture with `RECORDER` unset is a `FAIL`.
+
+Against `bun run dispatch:local`:
+
+```bash
+DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE KEEP=1 \
+  bash packages/dispatch/e2e/acceptance/file-views.sh
 ```
 
 `e2e/acceptance/verification.sh` drives the verification rules the same way, through the HTTP API
@@ -205,10 +225,20 @@ copies of GitHub's CI deliveries that the Envoy listener publishes on the CI lan
 builds this checkout's listener and `fixturebuckets`, starts the listener on the server's bus with
 the copies on (`e2e/run-github-listener.sh`, `ENVOY_GITHUB_CI_COPIES=on`) and a webhook secret of
 the run's own, and posts each head whole, signed: each run's `check_run`, its check suite's
-`workflow_run` and, once its runs completed, the suite's completed `check_suite`. A re-run adds the
-next attempt's `workflow_run` and each run's `workflow_job`. It waits until the server's CI intake
-has bound `dispatch-ci` (`ci_event_positions`) before the first post, and after each head until the
-intake has applied each delivery (`applied_deliveries`).
+`workflow_run` and, once its runs completed, the suite's completed `check_suite`. Each `check_run`
+and `check_suite` carries the suite's `created_at`, the start of its workflow run's first attempt,
+as GitHub's do. A re-run adds the next attempt's `workflow_run` and each run's `workflow_job`. It
+waits until the server's CI intake has bound `dispatch-ci` (`ci_event_positions`) before the first
+post, and after each head until the intake has applied each delivery (`applied_deliveries`).
+
+Dispatch's CI record reads no head whole before an activation of its CI lane is recorded
+(`ci_lane_controls`), nor while the latest control is a suspension, and reads a fact whose GitHub
+time is not more than 5 minutes after the latest activation as incomplete. So before the first post
+the script makes the lane active from long before every GitHub time it posts: where the server's
+database holds no lane control, it records an activation on 2000-01-01, as the CI intake writes one
+but for its time; it fails at setup where the latest control is a suspension, or the latest
+activation is not more than 5 minutes before `2026-11-12T09:00:00Z`, the earliest GitHub time it
+posts.
 
 Its inputs are all required: `DISPATCH_URL`, the bearer, `PROJECT`, `FAKE_GITHUB_PORT` (the fake
 GitHub the server reads), `DATABASE_URL` (the server's own database), `DEV_SIGNIN_LOGIN` (a
@@ -221,7 +251,8 @@ it has one, and otherwise one of the run's own, which is no project's default. B
 result, the run gives its own session the tester role of `k1`'s issue, as `verification.sh` does,
 since `k4` reads the tester's pass back by the role Dispatch stores. It writes nine issues in
 `PROJECT` and closes every one of them, also when a check fails; on exit it deletes the rows it
-staged, empties the fake and stops its listener. Start a JetStream NATS of your own and provision
+staged, empties the fake and stops its listener. The CI record's rows and the lane's activation
+stay, and a later run records no second activation. Start a JetStream NATS of your own and provision
 `ENVOY_NOTIFICATIONS` with `natsd -envoy-stream`, as `e2e/README.md` says, then `bun run
 dispatch:local` on that bus, with the URL, the fake GitHub's port and the database it prints:
 

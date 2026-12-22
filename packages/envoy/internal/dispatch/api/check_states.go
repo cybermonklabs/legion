@@ -88,10 +88,10 @@ import (
 // results` and the stored state name one state of a check at a head once the settle that the
 // record's last change marked has run. The selection reads a run of ci-ok's (ci-ok, or ci-ok
 // (<why>)) that started at or after contracts.CIOKEvidenceEnd, or that holds no start, as no run,
-// the case absent, since from then a pull request's run of ci.yaml runs no test job, and decides
-// among the runs of ci-ok's that started before then, whatever later run of the name the head
-// holds. The record keeps every run of the name, so a later run does not hide the one from before
-// the instant.
+// the case absent, since a check names the job or the test target that proves it, and ci-ok,
+// which judges every job of its run, names neither, and decides among the runs of ci-ok's that
+// started before then, whatever later run of the name the head holds. The record keeps every run
+// of the name, so a later run does not hide the one from before the instant.
 
 // CheckStatesOwedChannel is the Postgres channel check_states_owe notifies each time it marks an
 // issue's check states owed, and the trigger check_states_owed_notify_later (migration

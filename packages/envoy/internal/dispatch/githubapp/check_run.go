@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/go-github/v93/github"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // CheckRun is one check run as GitHub names it: its id, name, commit and creating App's id.
@@ -54,7 +56,7 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return CheckRun{}, fmt.Errorf("decode check run %d of %s: %w", id, repoFull, err)
 	}
-	if answer.ID != id || answer.Name == "" || !commitSHA.MatchString(answer.HeadSHA) {
+	if answer.ID != id || answer.Name == "" || !commitid.Valid(answer.HeadSHA) {
 		return CheckRun{}, fmt.Errorf("check run %d of %s: GitHub answered the run %d named %q at %q, not the run asked for with a name and a whole commit",
 			id, repoFull, answer.ID, answer.Name, answer.HeadSHA)
 	}

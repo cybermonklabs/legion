@@ -64,6 +64,8 @@ func throughJSON[T any](t *testing.T, value T) T {
 // its id is the contract's AppID, among the added fields. A field results_ci.go adds to ciRun fails
 // the test until the contract names where it is kept.
 func TestTheEvidenceCheckCarriesEveryFieldResultsCIReads(t *testing.T) {
+	// app is the run's App: its slug here, and its id, AppID, among the added fields. The selection
+	// of a check's runs (cichecks) reads the start, so StartedAt is among them too.
 	ciRunFields := map[string]string{
 		"id": "ID", "name": "Name", "status": "Status", "conclusion": "Conclusion",
 		"completedAt": "CompletedAt", "htmlURL": "URL", "title": "Output.Title", "summary": "Output.Summary",
