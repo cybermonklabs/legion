@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // world is what the fake kubectl and ssh answer: the pods the API lists, each node's runtime list
@@ -161,8 +163,23 @@ func created(t *testing.T, js natsgo.JetStreamContext, bucket string) time.Time 
 	return streamOf(t, js, bucket).Created
 }
 
+// brokenStdout is a stdout that takes remaining writes and refuses each after them, as a closed
+// pipe does.
+type brokenStdout struct {
+	remaining int
+}
+
+func (w *brokenStdout) Write(p []byte) (int, error) {
+	if w.remaining == 0 {
+		return 0, io.ErrClosedPipe
+	}
+	w.remaining--
+	return len(p), nil
+}
+
 // Every writer proven ended, check says so and changes nothing. The kubelet's runtime list of every
-// node is read, and the host query is taken once.
+// node is read, and the host query is taken once. A check whose stdout refuses its proof, or the
+// verdict after it, ends 1 naming the write failure.
 func TestCheckOnceEveryWriterIsProvenEnded(t *testing.T) {
 	uri, js := server(t)
 	config, _ := bus.CopiedBucketConfig(bus.SessionBucket, 1)
@@ -186,6 +203,29 @@ func TestCheckOnceEveryWriterIsProvenEnded(t *testing.T) {
 	}
 	if len(w.hostAnswers["box-1"]) != 0 {
 		t.Fatal("the host was never queried")
+	}
+	for _, c := range []struct {
+		name      string
+		remaining int
+	}{
+		{"the proof", 0},
+		{"the verdict", 1},
+	} {
+		t.Run("stdout refuses "+c.name, func(t *testing.T) {
+			w := &world{hostAnswers: map[string][]string{"box-1": {clean(212)}}}
+			var stderr bytes.Buffer
+			code := command(context.Background(), []string{"check", "--nats", uri, "--bucket", bus.SessionBucket, "--host", "box-1"},
+				&brokenStdout{remaining: c.remaining}, &stderr, w.run, http.DefaultClient)
+			if code != 1 || !strings.Contains(stderr.String(), io.ErrClosedPipe.Error()) {
+				t.Fatalf("check with stdout refusing %s = %d, want 1 naming the write failure:\n%s", c.name, code, stderr.String())
+			}
+			if len(w.hostAnswers["box-1"]) != 0 {
+				t.Fatalf("stdout refused %s before the host was queried", c.name)
+			}
+			if after := created(t, js, bus.SessionBucket); !after.Equal(before) {
+				t.Fatalf("check changed the bucket: created %s, was %s", after, before)
+			}
+		})
 	}
 }
 
@@ -342,6 +382,47 @@ func TestACreateWithEveryBucketThereTakesNoProof(t *testing.T) {
 	}
 }
 
+// A create whose stdout refuses a line before its first create ends 1, naming the write failure,
+// and makes nothing; once a create has begun, a refused line stops none of the creates after it,
+// and the run still ends 1. The session bucket is there, so its present line comes first, and the
+// two buckets after it are absent.
+func TestACreateWhoseStdoutRefusesALine(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	for _, c := range []struct {
+		name      string
+		remaining int
+		created   bool
+	}{
+		{"the present line before the first create", 0, false},
+		{"the first create's line", 1, true},
+	} {
+		t.Run("stdout refuses "+c.name, func(t *testing.T) {
+			uri, js := server(t)
+			makeBuckets(t, js, bus.SessionBucket)
+			before := created(t, js, bus.SessionBucket)
+			run, client := noProof(t)
+			var stderr bytes.Buffer
+			args := append([]string{"create", "--nats", uri}, bucketFlags(bus.SessionBucket, bus.RoleClaimBucket, bus.InterestBucket)...)
+			code := command(context.Background(), args, &brokenStdout{remaining: c.remaining}, &stderr, run, client)
+			if code != 1 || !strings.Contains(stderr.String(), io.ErrClosedPipe.Error()) {
+				t.Fatalf("create with stdout refusing %s = %d, want 1 naming the write failure:\n%s", c.name, code, stderr.String())
+			}
+			if after := created(t, js, bus.SessionBucket); !after.Equal(before) {
+				t.Fatalf("create changed an existing bucket: created %s, was %s", after, before)
+			}
+			for _, bucket := range []string{bus.RoleClaimBucket, bus.InterestBucket} {
+				_, err := js.StreamInfo("KV_" + bucket)
+				if c.created && err != nil {
+					t.Fatalf("stdout refusal interrupted the create of %s: %v", bucket, err)
+				}
+				if !c.created && !errors.Is(err, natsgo.ErrStreamNotFound) {
+					t.Fatalf("stdout refusal before the first create left %s: %v, want it still missing", bucket, err)
+				}
+			}
+		})
+	}
+}
+
 // No inventory is a usage error for check, with --first-deployment as without it: an empty server
 // is no proof that no writer runs (a hub on a new disk is empty while its old clients still run),
 // so nothing would be proven. --this-machine alone is an inventory, of the machine the command
@@ -476,7 +557,10 @@ func TestThisMachineBlocksAsProcessOneOfItsNamespace(t *testing.T) {
 		w := &world{hostAnswers: map[string][]string{here: {clean(180)}}}
 		f := fence{thisMachine: true, pid: c.pid, run: w.run}
 		var out bytes.Buffer
-		blockers := f.proveThisMachine(context.Background(), &out)
+		blockers, err := f.proveThisMachine(context.Background(), &out)
+		if err != nil {
+			t.Fatalf("print the proof: %v", err)
+		}
 		if blocked := len(blockers) > 0; blocked != c.blocked || len(w.calls) != c.calls {
 			t.Fatalf("pid %d: blockers %q, calls %q; want blocked %t and %d calls", c.pid, blockers, w.calls, c.blocked, c.calls)
 		}
@@ -954,13 +1038,13 @@ func listenerUsers(t *testing.T) (config, seed string) {
 	return gkeUsers(t, public, watcher), seed
 }
 
-// listenerUserServer starts a NATS server with listenerUsers' users, and returns its URL and the
-// listener user's seed.
-func listenerUserServer(t *testing.T) (uri, seed string) {
+// listenerUserServer starts a NATS server with listenerUsers' users, and returns it, its URL and
+// the listener user's seed.
+func listenerUserServer(t *testing.T) (server *testnats.Server, uri, seed string) {
 	t.Helper()
 	config, seed := listenerUsers(t)
-	_, uri = testnats.StartConfig(t, config, []string{"-js"}, true)
-	return uri, seed
+	server, uri = testnats.StartConfig(t, config, []string{"-js"}, true)
+	return server, uri, seed
 }
 
 // jetStream opens the watcher's JetStream on uri (listenerUserServer), or on a server with no users.
@@ -978,11 +1062,14 @@ func jetStream(t *testing.T, uri string) (*natsgo.Conn, natsgo.JetStreamContext)
 // streamRequests records each request of a stream's JetStream API ($JS.API.STREAM.<verb>.<stream>)
 // as it reaches the server.
 type streamRequests struct {
-	conn *natsgo.Conn
-	sub  *natsgo.Subscription
+	server *testnats.Server
+	conn   *natsgo.Conn
+	sub    *natsgo.Subscription
 }
 
-func watchStreamRequests(t *testing.T, conn *natsgo.Conn) *streamRequests {
+// watchStreamRequests records the stream requests that reach server, through conn, a connection
+// to it.
+func watchStreamRequests(t *testing.T, server *testnats.Server, conn *natsgo.Conn) *streamRequests {
 	t.Helper()
 	sub, err := conn.SubscribeSync("$JS.API.STREAM.>")
 	if err != nil {
@@ -991,23 +1078,49 @@ func watchStreamRequests(t *testing.T, conn *natsgo.Conn) *streamRequests {
 	if err := conn.Flush(); err != nil {
 		t.Fatalf("watch the stream requests: %v", err)
 	}
-	return &streamRequests{conn: conn, sub: sub}
+	return &streamRequests{server: server, conn: conn, sub: sub}
 }
+
+// runConnection begins the name of each connection the command makes (bus.WithName in buckets.go).
+const runConnection = "envoy-infra-buckets"
 
 // take returns each request since the last take, as <verb>.<stream> in the order they came, but
 // those of the notification stream, whose info every connect reads (bus.Connect), and a racer's own
-// (racerInbox). The flush, a round trip after the run ended, leaves each request that reached the
-// server queued here.
+// (racerInbox).
+//
+// The run's answer does not order its requests here. nats-server v2.15.1 hands a JetStream API
+// request to a pool of workers (apiDispatch, jetstream_api.go 1011-1029) while it matches the
+// request's subscriptions, and only then queues the watch's copy (processMsgResults, client.go
+// 5447), so the run can have its answer, and end, first. The server's read loop of a connection
+// queues every copy of what the connection sent before it reads the connection's end, which it
+// records as "Client Closed". So take waits until the server has so recorded each connection a
+// run made; the flush, a round trip after that, then leaves each of the run's requests queued here.
 func (r *streamRequests) take(t *testing.T) []string {
 	t.Helper()
+	testwait.Until(t, "the server to read the end of each connection a run of the command made", func() (string, bool) {
+		for _, connection := range r.server.Connections(t) {
+			switch {
+			case !strings.HasPrefix(connection.Name, runConnection):
+			case connection.Stop == nil:
+				return fmt.Sprintf("connection %d (%s) is open", connection.Cid, connection.Name), false
+			case connection.Reason != "Client Closed":
+				t.Fatalf("the server closed connection %d (%s) itself (%s), so its read loop may not have handled all it sent", connection.Cid, connection.Name, connection.Reason)
+			}
+		}
+		return "", true
+	})
 	if err := r.conn.Flush(); err != nil {
 		t.Fatalf("flush the stream request watch: %v", err)
 	}
+	queued, _, err := r.sub.Pending()
+	if err != nil {
+		t.Fatalf("count the queued stream requests: %v", err)
+	}
 	var requests []string
-	for {
+	for range queued {
 		msg, err := r.sub.NextMsg(50 * time.Millisecond)
 		if err != nil {
-			return requests
+			t.Fatalf("read a queued stream request: %v", err)
 		}
 		if strings.HasPrefix(msg.Reply, racerInbox+".") {
 			continue
@@ -1016,6 +1129,7 @@ func (r *streamRequests) take(t *testing.T) []string {
 			requests = append(requests, request)
 		}
 	}
+	return requests
 }
 
 // A --nats URL may carry its credential in its userinfo, a token or a user and password, which
@@ -1183,10 +1297,10 @@ func TestCreateMakesTheCopiedBucketsAtTheDeploymentsCopies(t *testing.T) {
 // first's bucket and refuses the run.
 func TestABucketNamedTwiceIsOneBucket(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	uri, seed := listenerUserServer(t)
+	server, uri, seed := listenerUserServer(t)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	watcher, _ := jetStream(t, uri)
-	requests := watchStreamRequests(t, watcher)
+	requests := watchStreamRequests(t, server, watcher)
 	stream := "KV_" + bus.SessionBucket
 	code, stdout, stderr := runCommand(t, &world{}, nil, "create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--bucket", bus.SessionBucket, "--nats", uri)
 	if code != 0 || stdout != "created "+bus.SessionBucket+" (1 copies)"+uncertainCreateSuffix || strings.Count(stderr, "break-glass: operator op creates") != 1 {
