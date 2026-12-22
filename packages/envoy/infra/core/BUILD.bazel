@@ -41,6 +41,7 @@ go_test(
         "lanes_test.go",
         "listener_env_test.go",
         "machine_id_test.go",
+        "nats_auth_clickhouse_test.go",
         "nats_auth_live_test.go",
         "nats_auth_test.go",
         "nats_auth_unchanged_test.go",
