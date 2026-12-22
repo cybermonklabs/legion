@@ -428,6 +428,14 @@ func TestClosingOnChecksUsesTheRecordedVerifyingTask(t *testing.T) {
 	issue := rig.issue(waitRoot)
 	issue.OwnState, issue.Phase, issue.Status = record.IssueVerifying, phase.Verifying, "testing"
 	issue.Merge = record.Merge{Repo: b.Repo, Number: b.Number, SHA: b.MergeSHA, Head: b.HeadSHA, MergedAt: b.MergedAt, Base: "main"}
+	// The fixture writes the verifying state directly, so it must also stamp that entry before the read.
+	wait, err := enteredAt(issue, rig.now.Add(-time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := putStoredWait(&issue, wait); err != nil {
+		t.Fatal(err)
+	}
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		if err := record.NewStore().PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Verifying}); err != nil {
 			return err

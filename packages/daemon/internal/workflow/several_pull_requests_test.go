@@ -507,14 +507,19 @@ func TestEnteringMergingTakesAnAlreadyRecordedLinkedMergeWithoutAnOwnPullRequest
 			const task = "review"
 			pool := migratedPool(t)
 			root := stepRoot(t, pool, phase.Retro)
-			seedTasks(t, pool, root.Key, root.Generation, planTask{id: task, steps: []string{"reviewer"},
-				agents: []claim.Agent{"reviewer"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceRetro}})
+			// The review task merges work from its input, not work from a step of its own.
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "work", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1)},
+				planTask{id: task, steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"},
+					needs: []string{"work"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceRetro}})
 			seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: "artifact-208", LatestVersion: 4, ApprovedVersion: new(4)})
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				ctx, records := t.Context(), record.NewStore()
-				id := storedTaskID(t, tx, records, root.Key, root.Generation, task)
-				if _, err := records.AssignTaskBranch(ctx, tx, id); err != nil {
-					return err
+				for _, name := range []string{"work", task} {
+					id := storedTaskID(t, tx, records, root.Key, root.Generation, name)
+					if _, err := records.AssignTaskBranch(ctx, tx, id); err != nil {
+						return err
+					}
 				}
 				if !tc.withOwn {
 					return records.DeletePullRequest(ctx, tx, root.Repo, 42)
