@@ -70,7 +70,11 @@ test("general Row keeps the host's tree attributes, ref, fold and linked words",
   const hostPress = mock(() => {});
   const { container, rerender } = render(
     <Row
-      contextLines={[{ id: "ancestor", label: "Shaped by:", text: "The requested design" }]}
+      contextLines={[
+        { id: "ancestor", label: "Shaped by:", text: "The requested design" },
+        { id: "constraint", label: "Constrained by:", text: "Keep the reviewed layout" },
+        { id: "parent", text: "Also under CORE-72" },
+      ]}
       depth={9}
       fold={{ expanded: false, label: "Expand the requirement", onToggle: toggle }}
       href="#requirement"
@@ -92,19 +96,49 @@ test("general Row keeps the host's tree attributes, ref, fold and linked words",
   expect(screen.getByRole("link", { name: "One shared row" }).getAttribute("href")).toBe(
     "#requirement"
   );
-  expect(screen.getByRole("img", { name: "Testing" })).toBeDefined();
-  expect(part(container, "context").textContent).toBe("Shaped by: The requested design");
+  const context = part(container, "context");
+  const before = [...context.querySelectorAll("[data-row-context]")];
+  expect(before.map((line) => line.getAttribute("data-row-context"))).toEqual([
+    "ancestor",
+    "constraint",
+    "parent",
+  ]);
+  expect(before.map((line) => line.textContent)).toEqual([
+    "Shaped by: The requested design",
+    "Constrained by: Keep the reviewed layout",
+    "Also under CORE-72",
+  ]);
+  for (const line of before) expect(line.closest(".text-xs.text-text-muted")).not.toBeNull();
   fireEvent.keyDown(row, { key: "ArrowDown" });
   expect(hostPress).toHaveBeenCalledTimes(1);
-  const fold = screen.getByRole("button", { name: "Expand the requirement" });
+  const mark = part(container, "mark");
+  const fold = within(mark).getByRole("button", { name: "Expand the requirement" });
+  expect(within(mark).getByRole("img", { name: "Testing" })).toBeDefined();
   expect(fold.getAttribute("aria-expanded")).toBe("false");
   expect(fold.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
   fireEvent.click(fold);
   expect(toggle).toHaveBeenCalledTimes(1);
-  rerender(<Row fold={{ expanded: true, label: "Fold the requirement", onToggle: toggle }} />);
-  expect(
-    screen.getByRole("button", { name: "Fold the requirement" }).getAttribute("aria-expanded")
-  ).toBe("true");
+  rerender(
+    <Row
+      contextLines={[
+        { id: "ancestor", label: "Shaped by:", text: "The requested design" },
+        { id: "parent", text: "Also under CORE-72" },
+      ]}
+      fold={{ expanded: true, label: "Fold the requirement", onToggle: toggle }}
+    />
+  );
+  expect(within(mark).getByRole("button", { name: "Fold the requirement" })).toBe(fold);
+  expect(fold.getAttribute("aria-expanded")).toBe("true");
+  const after = [...context.querySelectorAll("[data-row-context]")];
+  expect(after.map((line) => line.getAttribute("data-row-context"))).toEqual([
+    "ancestor",
+    "parent",
+  ]);
+  expect(after.map((line) => line.textContent)).toEqual([
+    "Shaped by: The requested design",
+    "Also under CORE-72",
+  ]);
+  for (const line of after) expect(line.closest(".text-xs.text-text-muted")).not.toBeNull();
   expect(toggle).toHaveBeenCalledTimes(1);
   rerender(<Row status={{ word: "Pending handoff", tone: "attention" }} />);
   expect(part(container, "status").textContent).toBe("Pending handoff");
@@ -142,7 +176,7 @@ test("general Row draws a bullet, a named check status, or a named kind mark", (
   expect(bullet?.getAttribute("aria-hidden")).toBe("true");
   expect(bullet?.querySelector("circle")).not.toBeNull();
   expect(bullet?.classList.contains("size-4")).toBe(true);
-  expect(part(container, "fold").childElementCount).toBe(0);
+  expect(screen.queryByRole("button")).toBeNull();
 
   rerender(<Row mark={{ domain: "check", state: "passed" }} title="Words" />);
   expect(within(mark).getByRole("img", { name: "Passed" }).classList.contains("size-4")).toBe(true);

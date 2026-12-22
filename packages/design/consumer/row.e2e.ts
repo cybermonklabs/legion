@@ -98,14 +98,25 @@ test("Proposed uses warning ink with 4.5:1 text contrast in both schemes", async
 test("the general Row follows the captured outline layout without overflow", async ({
   page,
 }, info) => {
-  for (const width of [1440, 1024, 885, 390]) {
+  // NodeRow at a159b46f: Chromium and WebKit measured these offsets from data-node-card
+  // for the same title, decision, author and date. 885 px checks reflow, not a capture.
+  for (const [width, capture] of [
+    [1440, { wordStart: 26, foldStart: 0, foldWidth: 18 }],
+    [1024, { wordStart: 26, foldStart: 0, foldWidth: 18 }],
+    [885, undefined],
+    [390, { wordStart: 22, foldStart: -4, foldWidth: 24 }],
+  ] as const) {
     await openRows(page, width);
     const row = page.getByTestId("general-row");
     await page.getByRole("button", { name: "Show Proposed", exact: true }).click();
     const status = part(row, "status").getByText("Proposed", { exact: true });
     await expect(status).toBeVisible();
     const words = await box(part(row, "words"));
+    const title = row.getByRole("link", { name: "Retain the review layout", exact: true });
+    const wordStart = await box(title);
     const mark = await box(part(row, "mark"));
+    const unfold = row.getByRole("button", { name: "Unfold requirement", exact: true });
+    const foldBox = await box(unfold);
     const actions = await box(part(row, "actions"));
     const attribution = await box(part(row, "attribution"));
     const tag = await box(row.getByText("Decision", { exact: true }));
@@ -116,6 +127,18 @@ test("the general Row follows the captured outline layout without overflow", asy
     const at = (name: string) => `${width}px: ${name}`;
     const middle = (part: { y: number; height: number }) => part.y + part.height / 2;
 
+    if (capture !== undefined) {
+      expect
+        .soft(wordStart.x - frame.x, at("words start at the captured offset"))
+        .toBeCloseTo(capture.wordStart, 0);
+      expect
+        .soft(foldBox.x - frame.x, at("fold starts in the captured mark column"))
+        .toBeCloseTo(capture.foldStart, 0);
+      expect.soft(foldBox.width, at("fold target width")).toBeCloseTo(capture.foldWidth, 0);
+      expect
+        .soft(foldBox.x + foldBox.width, at("fold target does not cover the words"))
+        .toBeLessThanOrEqual(wordStart.x);
+    }
     expect.soft(mark.x + mark.width, at("mark precedes words")).toBeLessThanOrEqual(words.x + 1);
     expect.soft(who.x, at("author follows kind")).toBeGreaterThan(tag.x);
     expect.soft(time.x, at("time follows author")).toBeGreaterThan(who.x);
@@ -155,9 +178,31 @@ test("the general Row follows the captured outline layout without overflow", asy
       )
       .toBeLessThanOrEqual(1);
     await info.attach(`general-layout-${width}`, {
-      body: JSON.stringify({ frame, words, mark, actions, attribution, tag, who, time, state }),
+      body: JSON.stringify({
+        frame, words, wordStart, mark, foldBox, actions, attribution, tag, who, time, state,
+      }),
       contentType: "application/json",
     });
+
+    const fold = row.getByRole("button", { name: "Fold requirement", exact: true });
+    const body = row.getByText("The host keeps the row open until it receives a fold press.");
+    await expect(unfold).toHaveAttribute("aria-expanded", "false");
+    await expect(body).toBeHidden();
+    await unfold.click();
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
+    await expect(body).toBeVisible();
+    // The last state-setting button precedes Row in the fixture's tab order.
+    await page.getByRole("button", { name: "Show Overtaken", exact: true }).focus();
+    await page.keyboard.press("Tab");
+    await expect(fold).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(unfold).toBeFocused();
+    await expect(unfold).toHaveAttribute("aria-expanded", "false");
+    await expect(body).toBeHidden();
+    await page.keyboard.press("Space");
+    await expect(fold).toBeFocused();
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
+    await expect(body).toBeVisible();
   }
 });
 
