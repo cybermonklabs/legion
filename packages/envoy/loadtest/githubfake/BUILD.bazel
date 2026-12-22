@@ -30,6 +30,7 @@ go_test(
         "heads_test.go",
         "hub_test.go",
         "sample_test.go",
+        "scoped_mint_test.go",
         "servercode_test.go",
         "testmain_test.go",
     ],

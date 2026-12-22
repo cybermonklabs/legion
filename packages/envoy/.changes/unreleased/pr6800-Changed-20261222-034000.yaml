@@ -42,7 +42,10 @@ body: |-
   keys, parked messages and failures and the server processes' version forms, and takes a project
   controller's status sessions as the identities its sessions are. After the multiply the copy
   reads each replica's delta versions as the server does and refuses the run, naming each, where
-  one does not read.
+  one does not read. The GitHub fake answers a token mint that names repositories, by name or id,
+  as GitHub does, with a selection of those alone, and refuses one naming a repository its
+  installation does not hold, so the merge window's check token and the merge-group cancel's
+  tokens mint on a copy.
 time: 2026-12-22T03:40:00Z
 custom:
     Issue: pr6800
