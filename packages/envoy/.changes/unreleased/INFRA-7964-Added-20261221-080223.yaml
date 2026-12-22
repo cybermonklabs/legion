@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+    Dispatch records GitHub's review decision, effective branch rules, required check outcomes
+    and conflict result for the same pull request head and target base. Check outcomes retain
+    their GitHub App. A status or check-run event can invalidate a candidate's result before
+    the combined check result settles. These events use a Dispatch-only readiness subject and
+    do not change which pull requests the bot admits.
+time: 2026-12-21T08:02:23Z
+custom:
+    Issue: INFRA-7964

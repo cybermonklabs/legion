@@ -104,21 +104,27 @@ func recordGreenSettlement(t *testing.T, ctx context.Context, pool *store.Pool, 
 // beforeQuery, when set, is called as the fake begins to answer each GraphQL query, outside its
 // lock: the place a row's query takes its time on the reconcile's clock (windowPace.query).
 type windowTestGitHub struct {
-	mu            sync.Mutex
-	requests      atomic.Int64
-	reply         func(http.ResponseWriter, string, string) bool // path and GraphQL query, if any
-	rulesETag     string
-	restRetry     bool             // answer 502 once per pull request, then serve its payload
-	pulls         []map[string]any // The repository's open pull requests, in list order.
-	direct        map[int]map[string]any
-	rest          map[int]map[string]any
-	readers       map[string]bool
-	nextReviews   map[int][]any
-	spelling      string
-	base          string // the default branch's head the queue read answers; "base" when empty
-	failListOf    string // A repository whose open pull request list GitHub refuses as a whole.
-	stackRefused  bool   // The list refuses its first node's stack fields.
-	directRefused bool   // GitHub refuses every direct read as a whole
+	mu                   sync.Mutex
+	requests             atomic.Int64
+	reply                func(http.ResponseWriter, string, string) bool // path and GraphQL query, if any
+	rulesETag            string
+	readinessRepos       map[string]bool
+	readinessPages       map[string]map[string]any
+	readinessQueryTime   func(repo, query string)
+	readinessRuleTime    func(branch string)
+	readinessBranchRules []any
+	readinessReviewNode  map[string]any
+	restRetry            bool             // answer 502 once per pull request, then serve its payload
+	pulls                []map[string]any // The repository's open pull requests, in list order.
+	direct               map[int]map[string]any
+	rest                 map[int]map[string]any
+	readers              map[string]bool
+	nextReviews          map[int][]any
+	spelling             string
+	base                 string // the default branch's head the queue read answers; "base" when empty
+	failListOf           string // A repository whose open pull request list GitHub refuses as a whole.
+	stackRefused         bool   // The list refuses its first node's stack fields.
+	directRefused        bool   // GitHub refuses every direct read as a whole
 	// refuseDirectReads is how many direct reads GitHub refuses as a whole, as directRefused does,
 	// before it answers the rest.
 	refuseDirectReads int
@@ -293,8 +299,10 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if strings.Contains(body.Query, "statusCheckRollup") {
-			t.Error("the window reconcile asked GitHub for a check rollup")
+		scope := fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"])
+		if strings.Contains(body.Query, "statusCheckRollup") &&
+			(!state.readinessRepos[scope] || strings.Contains(body.Query, "latestOpinionatedReviews")) {
+			t.Errorf("a legacy or unconfigured reconcile read asked GitHub for a check rollup: %s", scope)
 		}
 		if reads, writers := strings.Count(body.Query, "latestOpinionatedReviews("), strings.Count(body.Query, "writersOnly:true"); reads != writers {
 			t.Errorf("the window reconcile read reviews %d times and asked for the writers' alone %d times: %s", reads, writers, body.Query)
@@ -304,6 +312,9 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		beforeList := state.beforeList
 		queueOf := state.nameWithOwner(body.Variables)
 		state.mu.Unlock()
+		if state.readinessQueryTime != nil {
+			state.readinessQueryTime(scope, body.Query)
+		}
 		if beforeQuery != nil {
 			beforeQuery()
 		}
@@ -394,6 +405,10 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			nodes := make([]any, end-start)
 			for i, pull := range state.pulls[start:end] {
 				node := windowWritersPull(body.Query, pull, state.readers)
+				if pull["readinessHead"] != nil {
+					node = maps.Clone(node)
+					delete(node, "readinessHead")
+				}
 				if number, _ := pull["number"].(int); state.nodeRefused[number] != "" {
 					refused, refusal := state.refuseNode(node, state.nodeRefused[number], "repository", "pullRequests", "nodes", i)
 					if refused != nil {
@@ -421,7 +436,14 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 				errs = append(errs, state.refusal("repository", "pullRequests", "nodes", 0, "approvalCheck"))
 			}
 			data["repository"] = map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
-				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
+				"pullRequests": map[string]any{"totalCount": len(state.pulls), "pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
+		case strings.Contains(body.Query, "node(id:$id)"):
+			if state.readinessReviewNode != nil && body.Variables["id"] == state.readinessReviewNode["id"] {
+				data["node"] = state.readinessReviewNode
+			}
+		case strings.Contains(body.Query, "object(oid:$oid)"):
+			key := fmt.Sprintf("%v:%v", body.Variables["oid"], body.Variables["after"])
+			data["repository"] = map[string]any{"object": map[string]any{"statusCheckRollup": state.readinessPages[key]}}
 		case state.directRefused || state.refuseDirectReads > 0 && strings.Contains(body.Query, "latestOpinionatedReviews("):
 			if !state.directRefused {
 				state.refuseDirectReads--
@@ -454,6 +476,12 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 					repository[alias] = windowWritersPull(body.Query, pull, state.readers)
 					continue
 				}
+				if strings.Contains(body.Query, "statusCheckRollup") {
+					if i := slices.IndexFunc(state.pulls, func(p map[string]any) bool { return p["number"] == n }); i >= 0 {
+						repository[alias] = state.pulls[i]
+						continue
+					}
+				}
 				repository[alias] = nil
 				errs = append(errs, map[string]any{"type": "NOT_FOUND", "message": fmt.Sprintf("Could not resolve to a PullRequest with the number of %d.", n), "path": []any{"repository", alias}})
 			}
@@ -465,11 +493,20 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		}
 		mustEncode(t, w, response)
 	})
-	fake.handle("GET /repos/{owner}/{repo}/rules/branches/main", func(w http.ResponseWriter, req *http.Request) {
+	fake.handle("GET /repos/{owner}/{repo}/rules/branches/{branch}", func(w http.ResponseWriter, req *http.Request) {
 		state.mu.Lock()
 		etag := state.rulesETag
 		limited := state.limitRules && state.limitedInstallation != 0 && installationIDFromToken(req) == state.limitedInstallation
+		branch, ruleTime := req.PathValue("branch"), state.readinessRuleTime
+		rules := state.readinessBranchRules
 		state.mu.Unlock()
+		if branch != "main" && ruleTime == nil {
+			http.NotFound(w, req)
+			return
+		}
+		if ruleTime != nil {
+			ruleTime(branch)
+		}
 		if limited {
 			w.Header().Set("X-RateLimit-Remaining", "0")
 			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
@@ -483,6 +520,10 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 				w.WriteHeader(http.StatusNotModified)
 				return
 			}
+		}
+		if rules != nil {
+			mustEncode(t, w, rules)
+			return
 		}
 		mustEncode(t, w, []any{
 			map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}}}},

@@ -57,6 +57,7 @@ func TestTheGitHubConsumerHearsEveryGoldenSubjectButTheCICopies(t *testing.T) {
 		for _, kind := range []string{"workflow_job.completed", "workflow_run.requested", "check_run.created", "check_suite.completed", "status.success", "merge_group.checks_requested", "pull_request.enqueued"} {
 			publish(t, js, GitHubRepositoryPrefix(repository)+".ci."+kind, []byte(`{}`))
 		}
+		publish(t, js, GitHubRepositoryPrefix(repository)+".readiness", []byte(`{}`))
 		wanted = append(wanted, GitHubRepositoryPrefix(repository)+".stream.7.read")
 	}
 	for _, subject := range wanted {
@@ -76,7 +77,7 @@ func TestTheGitHubConsumerHearsEveryGoldenSubjectButTheCICopies(t *testing.T) {
 		heard = append(heard, msg.Subject())
 	}
 	if !slices.Equal(heard, wanted) {
-		t.Fatalf("the GitHub consumer of %v handed over %q, want webhook and Event Streams subjects but no CI copy, in order: %q", repositories, heard, wanted)
+		t.Fatalf("the GitHub consumer of %v handed over %q, want webhook and Event Streams subjects but no CI copy or readiness event, in order: %q", repositories, heard, wanted)
 	}
 	if info := consumerInfo(t, stream, githubConsumerName(spec.Project)); info.NumPending != 0 {
 		t.Fatalf("the GitHub consumer leaves %d messages pending past the goldens, want none", info.NumPending)
@@ -93,7 +94,7 @@ func TestTheDaemonNamesStreamWithoutFollowingCICopies(t *testing.T) {
 	if !slices.Equal(filters, want) {
 		t.Errorf("the daemon's GitHub filters of %s are %q, want %q", repository, filters, want)
 	}
-	for _, subject := range []string{prefix + ".stream", prefix + ".ci.workflow_job.completed"} {
+	for _, subject := range []string{prefix + ".stream", prefix + ".ci.workflow_job.completed", prefix + ".readiness"} {
 		if filtersTake(filters, subject) {
 			t.Errorf("the daemon's GitHub filters of %s take %s", repository, subject)
 		}

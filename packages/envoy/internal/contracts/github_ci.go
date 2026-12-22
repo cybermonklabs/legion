@@ -42,13 +42,12 @@ func GithubCICopySubject(owner, repo, event, token string) string {
 	return GithubSubject(owner, repo, GithubCIKind+"."+SanitizeSubjectSegment(event)+"."+SanitizeSubjectSegment(token))
 }
 
-// githubKindsNamedOnly are the kinds of GitHub's lane a subscriber gets only by naming them: the CI
-// kind (GithubCIKind), whose copies carry each CI delivery's body whole, the busiest subjects of the
-// lane, and the Event Streams events (GithubEventStreamsKind), which a reader that does not decode them
-// would take and give up. A topic or filter of the lane takes their subjects only by naming the kind
-// in the kind's place: one with a `*` there or a `>` at or before it takes none of them
-// (GithubSessionTopics, GithubFiltersWithoutNamedOnly, IsGithubNamedOnlySubject).
-var githubKindsNamedOnly = []string{GithubCIKind, GithubEventStreamsKind}
+// GithubReadinessKind carries the merge window's check, status and ruleset events.
+const GithubReadinessKind = "readiness"
+
+// Subscribers get CI copies, Event Streams events, and readiness deliveries only
+// by naming their kind. A wildcard at or before the kind takes none of them.
+var githubKindsNamedOnly = []string{GithubCIKind, GithubEventStreamsKind, GithubReadinessKind}
 
 // GithubKindNamedOnly reports whether kind, a kind token of GitHub's lane, is one a subscriber gets
 // only by naming it (githubKindsNamedOnly).
@@ -62,13 +61,11 @@ func IsGithubCIKindSubject(subject string) bool {
 	return ok && more && kind == GithubCIKind
 }
 
-// IsGithubNamedOnlySubject reports whether subject is under a kind of GitHub's lane a subscriber
-// gets only by naming it, notifications.github.<owner>.<repo>.ci.> or …stream.>: any subject under
-// the kind, a CI delivery's copy or another. The subject index asks it of every subject it matches,
-// so it allocates nothing.
+// IsGithubNamedOnlySubject reports whether subject belongs to a kind a subscriber
+// receives only by naming it. The subject index uses this without allocating.
 func IsGithubNamedOnlySubject(subject string) bool {
 	kind, more, ok := githubKindToken(subject)
-	return ok && more && GithubKindNamedOnly(kind)
+	return ok && (more || kind == GithubReadinessKind) && GithubKindNamedOnly(kind)
 }
 
 // NamesGithubNamedOnlyKind reports whether topic, a session's topic, names a kind a subscriber
