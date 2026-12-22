@@ -94,6 +94,11 @@ import (
 //     and prclose/close.go and records.go, the close of stale pull requests that a pass runs on
 //     its own context after its head refresh (delivery.Reconcile.ClosePullRequests), which the
 //     row leaves off.
+//   - parent_pull_requests: delivery/parent_pull_requests.go, the step of the delivery reconcile's
+//     pass that moves a fork's parent's pull request to the parent's key and reads each such open
+//     row on its timer (delivery.Reconcile.ReadParentPullRequests), with the refresh it reads
+//     through (pull_request_heads.go), on a context the step tags itself. The row drives the step
+//     alone, since the pass around it makes delivery_reconcile calls of its own.
 //   - ci_reconcile: cireconcile/pass.go, start.go, apps.go and heads.go, from the leased pass,
 //     start.go's from the start read of a process's first pass (readStart), whose query of the
 //     CI rollups of the heads it takes up (askRollups's RepositoryToken, queryRollups's GraphQL)
@@ -180,6 +185,15 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	})
 	// The counter excludes rate-limit reads, so requests counts those separately.
 	var answered, requests, rollupQueries atomic.Int64
+	// paths counts the requests the fake was sent by path, for a row that asserts which of its
+	// calls reached GitHub beside the kinds they counted under.
+	var pathsMu sync.Mutex
+	paths := map[string]int{}
+	sentTo := func(path string) int {
+		pathsMu.Lock()
+		defer pathsMu.Unlock()
+		return paths[path]
+	}
 	server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if !ciResults.serve(w, r) {
 			fake.serve(w, r)
@@ -193,6 +207,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		if r.Method == http.MethodPost && r.URL.Path == "/graphql" {
 			rollupQueries.Add(1)
 		}
+		pathsMu.Lock()
+		paths[r.URL.Path]++
+		pathsMu.Unlock()
 	}})
 	kinds := &gitHubCallKinds{row: map[string]int{}}
 	counter := githubrate.NewCounter()
@@ -544,6 +561,32 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(record).FirstPassAtStart().
 					Run(ctx, reconcileLeases)
 			})
+		}},
+		{"parent_pull_requests", "the delivery reconcile's read of a fork's parent's pull request (delivery.Reconcile.ReadParentPullRequests)", "parent_pull_requests", func(t *testing.T) {
+			// A repository no earlier row reads, so the client's repository cache holds none of it
+			// and the step's mint for it looks its installation up.
+			const fork, parent = "acme/parent-pull-requests-fork", "acme-upstream/widgets"
+			readAt := time.Now().Add(-2 * time.Hour)
+			if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+				Repo: parent, Number: 7, HeadSHA: fmt.Sprintf("%040d", 7), HeadRef: "legion/work", BaseRef: "main", State: "open",
+				AttributionSource: "none", AttributionComplete: true, Title: "the parent's work",
+				URL: "https://github.com/" + parent + "/pull/7", ReadVia: fork, EventAt: &readAt, CheckedAt: &readAt,
+			}); err != nil {
+				t.Fatalf("store the head row of %s#7: %v", parent, err)
+			}
+			// Gone when the row ends, so no other row's pass meets it.
+			defer func() {
+				if _, err := database.Pool.Exec(t.Context(), `delete from pull_request_heads where repo = $1 and number = 7`, parent); err != nil {
+					t.Errorf("delete the head row of %s#7: %v", parent, err)
+				}
+			}()
+			lookups, reads := sentTo("/repos/"+fork+"/installation"), sentTo("/repos/"+parent+"/pulls/7")
+			if err := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).ReadParentPullRequests(t.Context(), time.Now()); err != nil {
+				t.Fatalf("read the parent's pull requests: %v", err)
+			}
+			if sentTo("/repos/"+fork+"/installation") == lookups || sentTo("/repos/"+parent+"/pulls/7") == reads {
+				t.Fatalf("the step sent GitHub no installation lookup of %s or no read of %s#7", fork, parent)
+			}
 		}},
 		{"ci_reconcile", "the CI reconcile's leased pass (cireconcile.Reconciler.Pass): its start read's query of the CI rollups (readStart), its heads, and its read of the CI-results run an event missed (delivery.CIResults.Read)", "ci_reconcile", func(t *testing.T) {
 			// A second head with no record beside seedCIReconcileHead's: the start read asks for no
