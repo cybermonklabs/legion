@@ -727,9 +727,15 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 		let = m.spendKeptPlace()
 	}
 	var dropReason string
-	if waiting.pluginMark != nil && m.refreshOverturned() {
+	// A refresh over a claim that records no process any more is the launch that claim needs: the
+	// process it was to replace is let go already (a launch whose write failed, a turn the
+	// lifecycle recheck refused), so what made the claim stale decides nothing, and a drop here
+	// would leave the claim with no process and nothing to relaunch it. Only a refresh over a live
+	// process is read again (refreshOverturned, pendingWorkHolds, pluginRefreshAvailable).
+	rereads := waiting.pluginMark != nil && m.claim.Locator != nil
+	if rereads && m.refreshOverturned() {
 		dropReason = "supervise: this plugin refresh is dropped: the claim is in a turn or no longer needs a replacement for its work"
-	} else if waiting.pluginMark != nil {
+	} else if rereads {
 		holds, err := m.pendingWorkHolds(ctx)
 		if err != nil {
 			m.watchAgain()
