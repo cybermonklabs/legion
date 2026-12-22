@@ -124,7 +124,7 @@ func TestWriteClaudeMCPConfig(t *testing.T) {
 //
 // No clock decides the row. The fifo carries a held reader (testfifo.Plant), so an open of it for
 // writing returns at once and is shown to that reader, and the write's answer is waited for with
-// no span of its own (testwait.Receive).
+// testwait.Receive.
 func TestWriteClaudeMCPConfigReplacesAFifoOrALinkAtItsPath(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
