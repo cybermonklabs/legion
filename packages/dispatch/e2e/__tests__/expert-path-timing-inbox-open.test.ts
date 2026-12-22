@@ -994,6 +994,35 @@ test("format 7 gives the lower-bound count and the reader-scroll, reader-resize 
     expect(() => checkRecord(markdown.replace(from, to))).toThrow(/Inbox open lower bounds/);
 });
 
+// Main's format 6 is the current report, and the Inbox open's R1 production record is format 7.
+// The record check reads each by its own rule, so neither passes under the other's line.
+//
+// Control: FORMATS reading "7" by format 6's rule (CURRENT in place of INBOX_R1) passes the plain
+// report relabelled 7 and refuses the R1 record under its own line.
+test("the record check reads a format 6 report and the format 7 R1 record, each only under its own line", () => {
+  const plain = renderReport(makeReport(allSteps()), [], []);
+  expect(plain).toContain("Timing report format: 6.");
+  checkRecord(plain);
+  const r1 = renderReport(
+    makeReport(input([...fast(), frameEstimate("held-1", { ...missedPaint, ...heldPastTarget })])),
+    [],
+    []
+  );
+  expect(r1).toContain("Timing report format: 7.\n\nInbox open R1 production record.");
+  checkRecord(r1);
+  expect(() =>
+    checkRecord(plain.replace("Timing report format: 6.", "Timing report format: 7."))
+  ).toThrow();
+  expect(() =>
+    checkRecord(
+      r1.replace(
+        "Timing report format: 7.\n\nInbox open R1 production record.",
+        "Timing report format: 6."
+      )
+    )
+  ).toThrow();
+});
+
 test("a missing observation keeps an act its page marked as made before the out-of-view paint, says it is no cause, and a mark other than true is out of shape", () => {
   const estimate = { render_source: "frame_bound", render_bound_ms: 16 };
   const before = {
