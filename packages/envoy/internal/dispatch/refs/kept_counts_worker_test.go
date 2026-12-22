@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A worker that stores nothing, because the triggers are not the ones it trusts, while a mark
@@ -133,22 +134,23 @@ func TestAMarkedAskIsCountedWithinAPollOfItsWrite(t *testing.T) {
 	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'a-later-writer', 'ask', $1, 'mentions')`, w.ids.ask)
 	committed := time.Now()
 	limit := keptCountPoll + time.Second
-	for {
+	type reading struct {
+		counted bool
+		took    time.Duration
+	}
+	read := testwait.Until(t, "the marked ask's count stored, or a poll and its unit past", func() (reading, bool) {
 		var counted bool
 		if err := w.pools[0].QueryRow(w.ctx, `select not exists (select from backlink_marks where target_id = $1)
 			and exists (select from backlink_counts where target_id = $1 and counted_at > $2)`, w.ids.ask, before).Scan(&counted); err != nil {
 			t.Fatal(err)
 		}
 		took := time.Since(committed)
-		if counted {
-			t.Logf("the marked ask's count was stored %s after the write's commit", took)
-			break
-		}
-		if took > limit {
-			t.Fatalf("the marked ask's count was not stored %s after the write's commit, want within a poll (%s) and its unit", took, keptCountPoll)
-		}
-		time.Sleep(10 * time.Millisecond)
+		return reading{counted, took}, counted || took > limit
+	})
+	if !read.counted {
+		t.Fatalf("the marked ask's count was not stored %s after the write's commit, want within a poll (%s) and its unit", read.took, keptCountPoll)
 	}
+	t.Logf("the marked ask's count was stored %s after the write's commit", read.took)
 }
 
 // keptUnitGuard is the deadline the test gives a unit it holds, and a wait of its own on what the

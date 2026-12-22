@@ -885,7 +885,7 @@ func TestTheRetentionsDropTriesTheLocksOfItsTablesTOASTAndPausesOutsideItsTransa
 		dropped, err := dropDetachedTextTreeTable(ctx, store.Pool, "text_trees_v12")
 		result <- dropResult{dropped, err, time.Since(began)}
 	}()
-	for time.Since(began) < held {
+	testwait.Until(t, fmt.Sprintf("the %s hold on %s to pass, no session waiting past 100 ms on the drop", held, toast), func() (time.Duration, bool) {
 		var waiting int
 		if err := store.Pool.QueryRow(ctx, `select count(*) from pg_locks l join pg_stat_activity a using (pid)
 			where not l.granted and a.query ilike 'drop table%' and now() - l.waitstart > interval '100 ms'`).Scan(&waiting); err != nil {
@@ -894,8 +894,9 @@ func TestTheRetentionsDropTriesTheLocksOfItsTablesTOASTAndPausesOutsideItsTransa
 		if waiting > 0 {
 			t.Fatalf("a session waited past 100 ms on the drop of text_trees_v12 while %s was held", toast)
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		elapsed := time.Since(began)
+		return elapsed, elapsed >= held
+	})
 	if err := maintenance.Rollback(ctx); err != nil {
 		t.Errorf("end the hold on %s: %v", toast, err)
 	}

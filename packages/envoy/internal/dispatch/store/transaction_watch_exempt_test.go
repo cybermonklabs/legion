@@ -108,7 +108,21 @@ func TestTheRetentionsDropAloneIsLeftOutOfTheLogAndTheSameIdentityInATransaction
 			return err
 		})
 	}()
-	time.Sleep(longtx.After + time.Second)
+	observer, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close(context.Background())
+	past := longtx.After + time.Second
+	testwait.Until(t, "both drops waiting on the held tables in transactions open past "+past.String(), func() (int, bool) {
+		var waiting int
+		if err := observer.QueryRow(ctx, `select count(*)::int from pg_stat_activity
+			where datname = current_database() and application_name = $1 and wait_event_type = 'Lock'
+			  and clock_timestamp() - xact_start > make_interval(secs => $2)`, TextTreeRetentionApplicationName, past.Seconds()).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting == 2
+	})
 	if err := held.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
