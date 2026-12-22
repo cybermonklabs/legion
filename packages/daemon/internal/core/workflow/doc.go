@@ -32,6 +32,12 @@
 //   - Lingers: the tree's root left the workflow and the tree lingers.
 //   - MergerOwed, by Task: each task whose taken merge still owes its merger's completion, with the
 //     Entry of that merger's run (MergerDebt); the issue's other merges owe their own.
+//   - SignOffs, by (Task, Place): the marks of the owner's acceptance, including stale and unproved
+//     marks. A real merge entry consumes the mark at the task's acceptance. Only a current mark
+//     on an entry that owes a merger gives sign_off_credit, immediately before its start or wait.
+//     The same entry emits retro_beside_merge after the start and before a take if the line has
+//     no serial retro and the task's RetroOpened is false. A wake starts the saved work without
+//     giving either effect again.
 //   - Receipts, by (Claim, Commit, Generation, Entry, Task): each merger's completion the step took
 //     while its task owed it (rule 17): the Claim that sent it at Commit, the Generation it was of,
 //     the Entry of the merger's run it was recorded on, and the Task whose merge it completed. The

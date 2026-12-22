@@ -770,6 +770,9 @@ func withoutLinkedDecisions(linked []PullRequest) []PullRequest {
 // reviewer's step no linked pull request holds a decision, as at a reviewer's start
 // (withoutLinkedDecisions). It writes nothing else.
 func (st *stepping) clearRejoinedRound(t Task, place int64, step LineStep) {
+	if step.Phase == Accepting {
+		st.dropSignOff(t.ID, place)
+	}
 	rows, cloned := st.s.Rows, false
 	for i, row := range st.s.Rows {
 		if row.Task == t.ID && row.Place == place && row.Role == step.Role {
