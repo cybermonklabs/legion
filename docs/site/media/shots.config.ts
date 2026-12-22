@@ -61,12 +61,8 @@ async function settingsReady(page: Page): Promise<void> {
 }
 
 async function deliveryReady(page: Page): Promise<void> {
-  await expect(page.getByLabel("KPI targets")).toBeVisible();
-}
-
-async function pipelineReady(page: Page): Promise<void> {
-  await expect(page.locator('[data-metric="staging_e2e"]')).toContainText("55m");
-  await expect(page.locator('[data-failing-job="build / unit"]')).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
+  await expect(page.locator("tbody tr[data-pr-row]").first()).toBeVisible();
 }
 
 async function deliverySetupReady(page: Page): Promise<void> {
@@ -75,7 +71,6 @@ async function deliverySetupReady(page: Page): Promise<void> {
 
 const DELIVERY_ROUTE =
   "/delivery?mode=list&from=2026-08-30T00%3A00%3A00Z&to=2026-09-27T20%3A00%3A00Z";
-const PIPELINE_ROUTE = "/pipeline?at=2026-10-02T12%3A00%3A00Z";
 
 /** Each page that fills the room beside navigation, at 1024 px and on a phone. */
 const narrowerShots: readonly Shot<DispatchWorkspace>[] = NARROWER.flatMap((at) =>
@@ -88,7 +83,6 @@ const narrowerShots: readonly Shot<DispatchWorkspace>[] = NARROWER.flatMap((at) 
       route: "/credentials/machine",
     },
     { alt: "The Delivery page", id: "delivery", ready: deliveryReady, route: DELIVERY_ROUTE },
-    { alt: "The Pipeline page", id: "pipeline-page", ready: pipelineReady, route: PIPELINE_ROUTE },
   ].map((shot) => ({
     ...shot,
     alt: `${shot.alt}, ${at.viewport === "phone" ? "on a phone" : "in a 1024 px window"}.`,
@@ -100,7 +94,7 @@ const narrowerShots: readonly Shot<DispatchWorkspace>[] = NARROWER.flatMap((at) 
 );
 
 /** Delivery's setup form, at each width, once delivery's settings are gone: it draws only before
- *  they are written. These run last, since every Delivery and Pipeline shot reads the settings. */
+ *  they are written. These run last, since every Delivery shot reads the settings. */
 const deliverySetupShots: readonly Shot<DispatchWorkspace>[] = [
   { suffix: "1440", viewport: "desktop" } as const,
   ...NARROWER,
@@ -337,32 +331,6 @@ const dispatch: ShotSet<DispatchWorkspace> = {
         await page.keyboard.press("?");
         const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
         await expect(help.getByRole("region", { name: "Inbox" })).toBeVisible();
-      },
-    },
-    {
-      id: "delivery-measures",
-      alt: "The Delivery page's measures panel: six target cards over a strip of headline numbers.",
-      route: "/delivery?mode=list&from=2026-08-30T00%3A00%3A00Z&to=2026-09-27T20%3A00%3A00Z",
-      viewport: "desktop",
-      theme: "light",
-      ready: async (page) => {
-        const kpis = page.getByLabel("KPI targets");
-        await expect(kpis).toBeVisible();
-        await expect(kpis.locator('[data-kpi="Deploys a day"]')).toContainText("5 deploys");
-      },
-      element: (page) => page.getByLabel("KPI targets").locator(".."),
-    },
-    {
-      id: "pipeline",
-      alt: "The Pipeline page: six timing cards over the slowest-jobs and failing-jobs tables.",
-      // The e2e seed's pinned day (e2e/delivery-seed.ts PIPELINE_AT), so the fixture's runs are
-      // the seven days shown.
-      route: "/pipeline?at=2026-10-02T12%3A00%3A00Z",
-      viewport: "desktop",
-      theme: "light",
-      ready: async (page) => {
-        await expect(page.locator('[data-metric="staging_e2e"]')).toContainText("55m");
-        await expect(page.locator('[data-failing-job="build / unit"]')).toBeVisible();
       },
     },
     {

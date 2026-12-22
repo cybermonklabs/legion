@@ -2400,3 +2400,101 @@ func TestMigrateLegionCurrentHoldsTheNewestRowOfEachFieldAlreadyStoredAndKeepsIt
 		t.Fatalf("legion_current after two more rows = %v, want %v", got, kept)
 	}
 }
+
+// legionCurrentChangedAtVersion is 20261222063004_legion_current_changed_at, which gives
+// legion_current the moment each field took its value, fills it from legion_observations and
+// replaces the trigger's function so every insert after it keeps it.
+const legionCurrentChangedAtVersion = 20261222063004
+
+// TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField: a database that held
+// observations before 20261222063004 reads, for each field, the moment of the newest row whose
+// value is distinct from the row before it, and null for a field that never moved; and every
+// insert after it moves changed_at only where the value moves: a first row stays null, a moved
+// value takes its row's moment, a repeated value keeps the moment it began at, a row older than
+// the one held moves nothing, and a statement that moves a field and back takes the moment it came
+// back.
+func TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, legionCurrentChangedAtVersion-1)
+	hour := func(hours int) time.Time { return time.Date(2026, 12, 21, hours, 0, 0, 0, time.UTC) }
+	observe := func(issue, field, value string, at time.Time) {
+		t.Helper()
+		if _, err := store.Pool.Exec(ctx, `
+			insert into legion_observations (project, issue_key, field, value, observed_at)
+			values ('INFRA', $1, $2, $3::jsonb, $4)
+		`, issue, field, value, at); err != nil {
+			t.Fatalf("record %s's %s at %s: %v", issue, field, at, err)
+		}
+	}
+	if _, err := store.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('INFRA', 'Infra', 'alice@d.example')`); err != nil {
+		t.Fatalf("seed the project: %v", err)
+	}
+	// INFRA-1's phase moved twice, the newest at hour 3; its slot was observed once; its claim went
+	// to `null` and back, so it began again at hour 4; INFRA-2's phase repeats its value, which
+	// began at hour 2. The rows are inserted out of order, so the fill orders by when each row was
+	// observed.
+	observe("INFRA-1", "phase", `"implementing"`, hour(3))
+	observe("INFRA-1", "phase", `"planning"`, hour(1))
+	observe("INFRA-1", "phase", `"design"`, hour(2))
+	observe("INFRA-1", "slot", `0`, hour(1))
+	observe("INFRA-1", "claim.planner", `"working"`, hour(1))
+	observe("INFRA-1", "claim.planner", `null`, hour(2))
+	observe("INFRA-1", "claim.planner", `"working"`, hour(4))
+	observe("INFRA-2", "phase", `"testing"`, hour(1))
+	observe("INFRA-2", "phase", `"reviewing"`, hour(2))
+	observe("INFRA-2", "phase", `"reviewing"`, hour(5))
+
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate through legion_current's changed_at: %v", err)
+	}
+	current := func() []string {
+		t.Helper()
+		rows, err := store.Pool.Query(ctx, `
+			select issue_key || '/' || field || '=' || value::text
+				|| '@' || extract(hour from observed_at at time zone 'UTC')
+				|| ' changed ' || coalesce(extract(hour from changed_at at time zone 'UTC')::text, 'null')
+			from legion_current where project = 'INFRA' order by issue_key, field
+		`)
+		if err != nil {
+			t.Fatalf("read legion_current: %v", err)
+		}
+		listed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read legion_current: %v", err)
+		}
+		return listed
+	}
+	filled := []string{
+		`INFRA-1/claim.planner="working"@4 changed 4`,
+		`INFRA-1/phase="implementing"@3 changed 3`,
+		`INFRA-1/slot=0@1 changed null`,
+		`INFRA-2/phase="reviewing"@5 changed 2`,
+	}
+	if got := current(); !slices.Equal(got, filled) {
+		t.Fatalf("legion_current after the migration = %v, want the newest change of each field the history holds, %v", got, filled)
+	}
+
+	// Each statement below is the trigger's: a moved value, a repeated one, an older row, a new
+	// field, and one statement that moves a field and back.
+	observe("INFRA-1", "phase", `"testing"`, hour(6))
+	observe("INFRA-1", "slot", `0`, hour(6))
+	observe("INFRA-2", "phase", `"accepting"`, hour(0))
+	observe("INFRA-3", "phase", `"queued"`, hour(6))
+	if _, err := store.Pool.Exec(ctx, `
+		insert into legion_observations (project, issue_key, field, value, observed_at)
+		values ('INFRA', 'INFRA-1', 'claim.planner', 'null'::jsonb, $1), ('INFRA', 'INFRA-1', 'claim.planner', '"working"'::jsonb, $2)
+	`, hour(7), hour(8)); err != nil {
+		t.Fatalf("record INFRA-1's claim leaving and coming back in one statement: %v", err)
+	}
+	kept := []string{
+		`INFRA-1/claim.planner="working"@8 changed 8`,
+		`INFRA-1/phase="testing"@6 changed 6`,
+		`INFRA-1/slot=0@6 changed null`,
+		`INFRA-2/phase="reviewing"@5 changed 2`,
+		`INFRA-3/phase="queued"@6 changed null`,
+	}
+	if got := current(); !slices.Equal(got, kept) {
+		t.Fatalf("legion_current after five more statements = %v, want %v", got, kept)
+	}
+}

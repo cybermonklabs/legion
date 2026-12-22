@@ -4,13 +4,16 @@ import (
 	"context"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -33,11 +36,14 @@ type deliveryLiveConn interface {
 }
 
 // deliverySubscription is a subscribe frame for a delivery view as the socket hands it to the hub,
-// its resume decoded as a delivery view's.
+// its resume decoded as a delivery view's. Visible is the projects the socket's caller sees now,
+// as access.Resolve reads them (subscribeLive), which a legion view is refused without its project
+// among and has its board's numbers read for; every other kind reads none.
 type deliverySubscription struct {
-	Sub    string
-	View   DeliveryLiveView
-	Resume *DeliveryLiveResume
+	Sub     string
+	View    DeliveryLiveView
+	Resume  *DeliveryLiveResume
+	Visible []string
 }
 
 // Subscribe answers one subscribe frame on conn, and reports whether conn's sub now follows the
@@ -61,6 +67,9 @@ type deliverySubscription struct {
 // ended no generation starts and the frame is answered nothing, as the socket closes with 1012.
 func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscription) bool {
 	spec, refusal := parseDeliveryLiveView(frame.View)
+	if refusal == nil && spec.kind == legionBoardView {
+		refusal = spec.seenBy(frame.Visible)
+	}
 	if refusal != nil {
 		refusal.Sub = frame.Sub
 		conn.Send(*refusal)
@@ -395,10 +404,27 @@ type deliveryLiveSpec struct {
 	// view's board shows, and the one a legion_issue view's key names (parseLegionIssueLiveView).
 	// A delivery view names none.
 	project string
+	// visible is the projects a legion view's subscribers see, whose numbers its board reads
+	// (readLegionBoard), part of its key, so subscribers who see different projects hold views of
+	// their own; every other kind names none (seenBy).
+	visible []string
 	// issue is the issue a legion_issue view shows (DeliveryLiveView.Issue), which a write of one
 	// of its runs marks (dirtyLegionIssue); every other kind names none.
 	issue string
 	key   string
+}
+
+// seenBy holds a legion view to its subscriber's projects, visible: a project visible does not
+// name is refused PROJECT_NOT_FOUND, as GET /api/v2/projects/{key}/legion/board answers it
+// (telemetryScope), so a hidden project's board and its numbers reach no subscriber; otherwise the
+// view reads its board's numbers for visible, under a key that names them.
+func (spec *deliveryLiveSpec) seenBy(visible []string) *LiveError {
+	if !slices.Contains(visible, spec.project) {
+		return invalidLiveView(apicode.ProjectNotFound.V1Name(), "project not found")
+	}
+	spec.visible = visible
+	spec.key += strings.Join(visible, ",")
+	return nil
 }
 
 // deliveryFreshnessHeard is the freshness row as the hub last heard it, and the population's

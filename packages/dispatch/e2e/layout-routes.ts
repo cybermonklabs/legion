@@ -525,7 +525,6 @@ const additions: Readonly<
   machines: { minElements: shortPage(15), reuseWide: true },
   "not-found": { minElements: shortPage(4), reuseWide: true },
   person: { minElements: shortPage(27), reuseWide: true },
-  pipeline: { fillsWidth: true, reuseWide: true },
   // The priority page's issues table opens with Labels hidden, so the page as it loads draws no
   // labels list; the reader who ticks Labels under Columns gets one.
   priority: { states: [priorityLabelsShown] },
@@ -559,6 +558,10 @@ export const layoutUnread: Readonly<Record<string, string>> = {
     "It sends its reader on to Done (`/?show=done`, ROUTES, web/src/route-data.ts), which the done route reads.",
   credentials:
     "It draws InboxPage, the same component as / (the inbox entry of ROUTES, web/src/route-data.ts), which the inbox route reads.",
+  "project-delivery":
+    "Its numbers come from the telemetry store, which a layout browser's stack runs without, so the tab would read the words telemetry not configured alone; the tab's unit tests draw its tables.",
+  "project-pipeline":
+    "Its numbers come from the telemetry store, which a layout browser's stack runs without, so the tab would read the words telemetry not configured alone; the tab's unit tests draw its tables.",
   "replies-redirect":
     "It sends its reader on to the Inbox's Reply rows (ROUTES, web/src/route-data.ts), InboxPage, which the inbox route reads.",
   "unsent-edits":

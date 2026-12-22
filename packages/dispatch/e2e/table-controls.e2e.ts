@@ -64,10 +64,8 @@ import { openAskRecipients } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import {
   FIXTURE_WINDOW,
-  PIPELINE_AT,
   seedDeliveryFixture,
   seedMeasuresFixture,
-  seedPipelineFixture,
   seedSessionGroupsFixture,
   TIMELINE_FIXTURE_QUERY,
 } from "./delivery-seed";
@@ -3498,21 +3496,6 @@ test("every table with no controls draws its rows in the shared markup and offer
   ]) {
     await readPlainTable(name);
   }
-
-  await seedPipelineFixture();
-  await page.goto(`/pipeline?at=${PIPELINE_AT}`);
-  await expect(page.getByRole("heading", { level: 1, name: "Pipeline" })).toBeVisible();
-  for (const name of ["PR CI: slowest jobs", "PR CI: jobs that failed in the last 24 hours"]) {
-    await readPlainTable(name);
-  }
-
-  // No second delivery fixture: `seedPipelineFixture` already wrote the one delivery settings
-  // row, and a second insert is refused by its primary key. The measures table is behind the
-  // panel's own fold, which the page opens shut.
-  await page.goto(`/delivery?${TIMELINE_FIXTURE_QUERY}`);
-  await expect(page.getByRole("heading", { level: 1, name: "Delivery timeline" })).toBeVisible();
-  await page.getByRole("button", { name: /Definitions & alternatives/ }).click();
-  await readPlainTable("Per day (UTC), newest first");
 
   await page.goto(`/issues/${stepped.key}/steps`);
   await readPlainTable("Steps of task default");

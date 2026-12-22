@@ -1,7 +1,7 @@
-// The delivery pages' e2e fixture, written directly in Postgres: the timeline, the measures and
-// the Pipeline page read only stored facts, so these are the rows intake and reconcile would have
+// The delivery e2e fixture, written directly in Postgres: the timeline and the measures and
+// pipeline routes read only stored facts, so these are the rows intake and reconcile would have
 // written, without a live GitHub App. One module so the timeline rows, the measures rows, the
-// Pipeline rows and the docs screenshots read the same data. acme/widgets-shaped placeholders
+// pipeline rows and the docs screenshots read the same data. acme/widgets-shaped placeholders
 // throughout (AGENTS.md: "This repository is public").
 import { sql } from "./psql";
 
@@ -267,7 +267,7 @@ export async function seedMeasuresFixture(): Promise<void> {
   );
 }
 
-/** The Pipeline page's pinned "today" (`?at=`): the e2e rows and the docs screenshot show the
+/** The pipeline route's pinned "today" (`?at=`): the e2e rows and the docs screenshot show the
  *  seven days ending on its day, 2026-09-26 to 2026-10-02. */
 export const PIPELINE_AT = "2026-10-02T12:00:00Z";
 
@@ -308,7 +308,7 @@ function pipelineRun(run: {
   };
 }
 
-/** The Pipeline page's rows: the ones the prototype's collector/tests/test_pipeline.py builds in
+/** The pipeline route's rows: the ones the prototype's collector/tests/test_pipeline.py builds in
  *  code, with placeholder job names (the API test `api/delivery_pipeline_test.go` seeds the same
  *  rows), dated so `?at=PIPELINE_AT` shows them, and the three job names set on the stored
  *  settings row. PR checks: the failing-jobs runs (today, two failures and a cancelled run;
@@ -425,7 +425,7 @@ export async function seedPipelineRows(): Promise<void> {
   );
 }
 
-/** The Pipeline page's fixture on a reset database: the delivery settings, then its rows. */
+/** The pipeline route's fixture on a reset database: the delivery settings, then its rows. */
 export async function seedPipelineFixture(): Promise<void> {
   await sql(SETTINGS);
   await seedPipelineRows();

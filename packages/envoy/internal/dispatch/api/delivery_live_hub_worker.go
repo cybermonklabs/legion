@@ -319,21 +319,21 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 }
 
 // readLegionBoardView is a Legion board's read: the project's own daemon state as the Legion
-// intake recorded it, and its stored facts closed at now, the moment the body is answered as of.
-// It reads no delivery settings — its own are the project's Legion setting, and a deployment that
-// configured one and not the other still shows the board. A project that does not exist is
-// loadProject's refusal, as GET /api/v1/projects/{key}/legion/board answers it.
+// intake recorded it, and the event store's numbers for the projects the view's subscribers see
+// (deliveryLiveSpec.visible), the moment the body is answered as of. It reads no delivery settings
+// — its own are the project's Legion setting, and a deployment that configured one and not the
+// other still shows the board. A project that does not exist is loadProject's refusal, as GET
+// /api/v1/projects/{key}/legion/board answers it.
 func (h *deliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
 	if _, err := h.server.loadProject(ctx, h.server.deps.Store.Pool, spec.project); err != nil {
 		return nil, err
 	}
-	board, err := h.server.readLegionBoard(ctx, spec.project, now)
+	board, err := h.server.readLegionBoard(ctx, spec.project, spec.visible, now)
 	if err != nil {
 		return nil, err
 	}
 	computing := time.Now()
-	// Every issue the daemon reports, so an event about one marks the view (dirtyIssueLocked); a
-	// stored facts row moves it through the issue_facts change kind (touchedBy) instead, and the
+	// Every issue the daemon reports, so an event about one marks the view (dirtyIssueLocked); the
 	// board shows no session, so it names none.
 	read.issues = board.issueKeys()
 	body := legionBoardCompute(board, now)
@@ -503,16 +503,13 @@ func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 //
 //   - read, the database reads: the change position, the open P0 issues of a view that shows the
 //     unowned P0 list, and the kind's own reads, with what the kind does between them (the
-//     board's placing of its cards, the closing of its facts at now);
+//     board's placing of its cards, and its reads of the event store's numbers);
 //   - compute, the body built from what was read, and what the hub keeps of it beside the body
 //     (the issues an event marks the view by, the next expiry);
 //   - encode, the body's JSON encoding and its reading back into the list items, map entries,
-//     counts and fields a delta sends (encodeDeliveryBody), but for their revisions; for a Legion
-//     board, its issues entries' own encodings and the body written from them and the rest
-//     (legionBoardResponse's encodedMap, composeDeliveryBody), of which only the rest is read back;
-//   - revision, the revisions of those (deliveryLiveRevision, deliveryLiveRevisionWithout, and a
-//     Legion board's own of its issues map, legionBoardResponse's mapRevisions), the timeline's
-//     maps and lists among them;
+//     counts and fields a delta sends (encodeDeliveryBody), but for their revisions;
+//   - revision, the revisions of those (deliveryLiveRevision, deliveryLiveRevisionWithout), the
+//     timeline's maps and lists among them;
 //   - diff, the send to every subscriber of its snapshot or of its delta against the revisions
 //     it holds (sendLocked), each built and queued on its connection.
 //
@@ -536,23 +533,21 @@ type deliveryRecomputeTimes struct {
 // millisecond, and a whole number would log it 0, as a stage that did not run is.
 //
 // After the stages come the parts of the read stage, to a tenth of a millisecond each, as
-// read_cards_ms, read_priority_ms, read_facts_ms, read_grow_ms, read_open_ms, read_open_grow_ms,
-// read_cursor_ms and read_wait_ms (a Legion board's, legionBoardReadTimes, 0.0 for every other
-// kind and for a board read that did not reach them), and read_other_ms, the read stage less a
-// board's cards, priority, facts and grow: the change position, the project's own read
-// (loadProject), the read of the open rows or of the cursor where either outlasts the two card
-// reads beside it (readRecorded and readIssues, of which cards counts the longer), and the whole
-// of any other kind's reads. read_open_ms, read_open_grow_ms, read_cursor_ms and read_wait_ms lie
-// inside the other parts rather than beside them. Last comes marks, every mark of the view the
-// recompute took over (recomputeMarks), and expiry:1 for an expiry's, which answers no mark.
+// read_cards_ms, read_priority_ms, read_telemetry_ms and read_wait_ms (a Legion board's,
+// legionBoardReadTimes, 0.0 for every other kind and for a board read that did not reach them),
+// and read_other_ms, the read stage less a board's cards, priority and telemetry: the change
+// position, the project's own read (loadProject), and the whole of any other kind's reads.
+// read_wait_ms lies inside the other parts rather than beside them. Last comes marks, every mark
+// of the view the recompute took over (recomputeMarks), and expiry:1 for an expiry's, which
+// answers no mark.
 func (h *deliveryHub) finishRecompute(spec deliveryLiveSpec, cause string, started time.Time, prs, runs, subscribers, sent int, times deliveryRecomputeTimes, marks map[string]int) {
 	ms := func(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 	board := times.board
-	other := times.read - board.cards - board.priority - board.facts - board.grow
-	log.Printf("dispatch: delivery live recompute view=%s cause=%s elapsed_ms=%d prs=%d runs=%d subscribers=%d sent=%d read_ms=%.1f compute_ms=%.1f encode_ms=%.1f revision_ms=%.1f diff_ms=%.1f read_cards_ms=%.1f read_priority_ms=%.1f read_facts_ms=%.1f read_grow_ms=%.1f read_open_ms=%.1f read_open_grow_ms=%.1f read_cursor_ms=%.1f read_wait_ms=%.1f read_other_ms=%.1f marks=%s",
+	other := times.read - board.cards - board.priority - board.telemetry
+	log.Printf("dispatch: delivery live recompute view=%s cause=%s elapsed_ms=%d prs=%d runs=%d subscribers=%d sent=%d read_ms=%.1f compute_ms=%.1f encode_ms=%.1f revision_ms=%.1f diff_ms=%.1f read_cards_ms=%.1f read_priority_ms=%.1f read_telemetry_ms=%.1f read_wait_ms=%.1f read_other_ms=%.1f marks=%s",
 		spec.kind, cause, time.Since(started).Milliseconds(), prs, runs, subscribers, sent,
 		ms(times.read), ms(times.compute), ms(times.encode), ms(times.revision), ms(times.diff),
-		ms(board.cards), ms(board.priority), ms(board.facts), ms(board.grow), ms(board.open), ms(board.openGrow), ms(board.cursor), ms(board.wait), ms(other),
+		ms(board.cards), ms(board.priority), ms(board.telemetry), ms(board.wait), ms(other),
 		recomputeMarks(marks))
 	h.note(deliveryHubNote{what: "recompute end", view: spec.key, cause: cause, sent: sent})
 }

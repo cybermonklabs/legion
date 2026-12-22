@@ -68,8 +68,8 @@ const NOT_CONFIGURED = "DELIVERY_NOT_CONFIGURED";
 const notConfiguredMessage =
   "delivery is not configured; set delivery_settings through PUT /api/v1/settings/delivery";
 
-/** The measures panel's answer for the page's window: nothing in it, so every test that is not
- *  about the panel renders it without asserting on it. */
+/** The measures the timeline's body still carries for the page's window, with nothing in them:
+ *  the page draws none of them. */
 const emptyMeasures: DeliveryMeasuresResponse = {
   window: { from: "2024-06-01T00:00:00Z", to: "2024-06-02T00:00:00Z" },
   computed_at: "2024-06-02T00:00:00Z",
@@ -697,108 +697,28 @@ test("the deploy drill-down writes job durations in minutes and hours beside the
   }
 });
 
-test("the measures panel sits between the freshness row and the view controls and shows the timeline's own measures, subscribing no second view", async () => {
-  const user = userEvent.setup();
-  const withP0 = (key: string): DeliveryTimelineWithMeasures => ({
-    ...emptyTimeline,
-    facet_counts: { ...emptyCounts, repo: { "acme/widgets": 1 } },
-    prs: [listedPR],
-    measures: {
-      ...emptyMeasures,
-      unowned_p0: [{ key, title: "Production deploy gate flakes" }],
-    },
-  });
-
-  renderPage();
-  const socket = await answered(withP0("ACME-103"));
-  const p0 = await screen.findByRole("link", { name: "ACME-103" });
-  expect(p0).toHaveAttribute("href", "/issues/ACME-103");
-  const freshness = screen.getByRole("region", { name: "Source freshness" });
-  const panel = screen.getByLabelText("KPI targets");
-  const controls = screen.getByRole("group", { name: "View" });
-  expect(freshness.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(panel.compareDocumentPosition(controls) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-
-  await user.click(await panelFacet(user, "Repository"));
-  await user.click(
-    within(screen.getByRole("listbox", { name: "Repository options" })).getByRole("option", {
-      name: /^acme\/widgets/,
-    })
-  );
-  // The facet subscribes the timeline's new view, and the panel follows that one answer.
-  const picked = await subscriptionTo(socket, {
-    kind: "timeline",
-    window: URL_WINDOW,
-    query: "repo=acme%2Fwidgets",
-  });
-  serve(socket, snapshotFrame(picked.sub, withP0("ACME-104")));
-  expect(await screen.findByRole("link", { name: "ACME-104" })).toBeDefined();
-  expect(socket.subscribes().filter((frame) => frame.view.kind === "measures")).toHaveLength(0);
-});
-
-test("a brush window narrows the measures to it with a view of its own, leaves the timeline's view on the whole window, and clearing it returns to the timeline's measures", async () => {
-  const user = userEvent.setup();
-  const brushStart = "2024-06-01T06:00:00.000Z";
-  const brushEnd = "2024-06-01T12:00:00.000Z";
-  renderPage(
-    `${DELIVERY_URL}&ws=${encodeURIComponent(brushStart)}&we=${encodeURIComponent(brushEnd)}`
-  );
-  const socket = await openSocket();
-  const timeline = await subscriptionTo(socket, {
-    kind: "timeline",
-    window: URL_WINDOW,
-    query: "",
-  });
-  const brushed = await subscriptionTo(socket, {
-    kind: "measures",
-    window: { from: brushStart, to: brushEnd },
-    query: "",
-  });
-  serve(
-    socket,
-    snapshotFrame(timeline.sub, {
+for (const [what, url] of [
+  ["no brush", DELIVERY_URL],
+  [
+    "a brush",
+    `${DELIVERY_URL}&ws=${encodeURIComponent("2024-06-01T06:00:00.000Z")}&we=${encodeURIComponent("2024-06-01T12:00:00.000Z")}`,
+  ],
+] as const) {
+  test(`with ${what} the page draws none of the measures the timeline carries and subscribes no measures view`, async () => {
+    renderPage(url);
+    const socket = await answered({
       ...emptyTimeline,
-      measures: { ...emptyMeasures, unowned_p0: [{ key: "ACME-1", title: "the whole window" }] },
-    })
-  );
-  serve(
-    socket,
-    snapshotFrame(brushed.sub, {
-      ...emptyMeasures,
-      unowned_p0: [{ key: "ACME-2", title: "the brush window" }],
-    })
-  );
-  expect(await screen.findByRole("link", { name: "ACME-2" })).toBeDefined();
-
-  await user.click(await screen.findByRole("button", { name: "clear brush window" }));
-  expect(await screen.findByRole("link", { name: "ACME-1" })).toBeDefined();
-  // The brush's view ends with it, and the timeline's never moved.
-  expect(socket.sent).toContainEqual({ type: "unsubscribe", sub: brushed.sub });
-  expect(socket.subscribes()).toHaveLength(2);
-});
-
-test("a brushed measures failure keeps the timeline and offers its own Retry", async () => {
-  const user = userEvent.setup();
-  const brush = `&ws=${encodeURIComponent("2024-06-01T06:00:00.000Z")}&we=${encodeURIComponent("2024-06-01T12:00:00.000Z")}`;
-  renderPage(`${DELIVERY_URL}${brush}`);
-  const socket = await openSocket();
-  const timeline = await subscription(socket, "timeline");
-  const brushed = await subscription(socket, "measures");
-  serve(socket, snapshotFrame(timeline.sub, emptyTimeline));
-  serve(socket, errorFrame(brushed.sub, "INTERNAL", "database unavailable"));
-
-  expect(await screen.findByText("Couldn't load the delivery measures.")).toBeDefined();
-  expect(screen.getByText("No PRs in the current filter/window.")).toBeDefined();
-  await user.click(screen.getByRole("button", { name: "Retry" }));
-  const retried = await waitFor(() => {
-    const frame = socket.subscribed("measures");
-    expect(frame.sub).not.toBe(brushed.sub);
-    return frame;
+      measures: {
+        ...emptyMeasures,
+        unowned_p0: [{ key: "ACME-103", title: "Production deploy gate flakes" }],
+      },
+    });
+    expect(await screen.findByText("No PRs in the current filter/window.")).toBeDefined();
+    expect(screen.queryByRole("link", { name: "ACME-103" })).toBeNull();
+    expect(screen.queryByLabelText("KPI targets")).toBeNull();
+    expect(socket.subscribes().map((frame) => frame.view.kind)).toEqual(["timeline"]);
   });
-  serve(socket, snapshotFrame(retried.sub, emptyMeasures));
-  expect(await screen.findByLabelText("KPI targets")).toBeDefined();
-  expect(screen.queryByText("Couldn't load the delivery measures.")).not.toBeInTheDocument();
-});
+}
 
 test("the drill-down is a dialog: focus moves into it, Escape closes it and focus returns to the row", async () => {
   const user = userEvent.setup();
@@ -996,7 +916,7 @@ test("the window control: a preset rolls and clears the brush, a custom range wr
     `/delivery?mode=list&ws=${encodeURIComponent("2024-06-01T06:00:00Z")}&we=${encodeURIComponent("2024-06-01T12:00:00Z")}`
   );
   const socket = await openSocket();
-  const brushed = await subscription(socket, "measures");
+  await subscription(socket, "timeline");
 
   const windowList = await screen.findByLabelText("Window");
   await pickIn(user, () => windowList, "Last 7 days");
@@ -1005,7 +925,6 @@ test("the window control: a preset rolls and clears the brush, a custom range wr
   expect(currentSearch().has("we")).toBe(false);
   expect(currentSearch().has("from")).toBe(false);
   await subscriptionTo(socket, { kind: "timeline", window: { preset: 7 }, query: "" });
-  expect(socket.sent).toContainEqual({ type: "unsubscribe", sub: brushed.sub });
 
   await pickIn(user, () => windowList, "Custom range…");
   await user.click(screen.getByLabelText("From"));

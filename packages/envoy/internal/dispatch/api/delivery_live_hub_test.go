@@ -815,9 +815,15 @@ func livePipelineView(at *time.Time) DeliveryLiveView {
 	return DeliveryLiveView{Kind: deliveryLivePipeline, At: &s}
 }
 
-// subscribeFrame is a subscribe frame for a delivery view as the socket hands it to the hub.
+// subscribeFrame is a subscribe frame for a delivery view as the socket hands it to the hub. A
+// legion view's subscriber sees the view's project alone, the projects the socket would read of a
+// member of that project only (subscribeLive), so the view reads its board's numbers for it.
 func subscribeFrame(sub string, view DeliveryLiveView) deliverySubscription {
-	return deliverySubscription{Sub: sub, View: view}
+	frame := deliverySubscription{Sub: sub, View: view}
+	if view.Kind == legionBoardView && view.Project != nil {
+		frame.Visible = []string{*view.Project}
+	}
+	return frame
 }
 
 // seedHubSettings writes the delivery settings the hub tests run under.

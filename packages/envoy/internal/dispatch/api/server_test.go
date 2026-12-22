@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -197,6 +198,9 @@ type testServerOptions struct {
 	// ciStamps is the reader of the listener's CI record bucket the CI verification read is given
 	// (Deps.CIStamps); nil is a Dispatch with no NATS, whose CI verification read fails.
 	ciStamps CIStamps
+	// telemetry is the reader of the telemetry store's views (Deps.Telemetry); nil is a Dispatch
+	// with no ClickHouse, whose reads say telemetry not configured.
+	telemetry *telemetry.Reader
 	// mergeWindowRepos is the repositories the merge window runs for (DepsInput.MergeWindowRepos);
 	// nil is the window off, as every test but the merge window's runs.
 	mergeWindowRepos []string
@@ -677,6 +681,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Identity:         people,
 		AgentTokens:      sharedAgentTokens(t, "agent-token"),
 		CIStamps:         options.ciStamps,
+		Telemetry:        options.telemetry,
 		NewIssueLabel:    options.newIssueLabel,
 		NewIssueSession:  options.newIssueSession,
 		SpecForm:         specFormOn(t, options.specRoots, origins, documentService),
@@ -907,7 +912,7 @@ func waitBackgroundOf(t testing.TB, served *server) {
 // lifetime is context.Background(): a related-item check it runs starts a statistics refresh and
 // may retry its record on that lifetime, which nothing here cancels.
 func directServer(deps Deps) *server {
-	served := &server{deps: deps, lifetime: context.Background()}
+	served := &server{deps: deps, lifetime: context.Background(), telemetry: deps.Telemetry}
 	// The one broker-token check of both sockets' heartbeats, as register sets it.
 	served.brokerTokenHeartbeat = served.brokerTokenStillLive
 	return served

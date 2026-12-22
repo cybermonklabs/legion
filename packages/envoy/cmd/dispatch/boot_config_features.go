@@ -269,13 +269,23 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 // clickHouseConfig is the DISPATCH_CLICKHOUSE_* settings as the boot takes them: none set, no
 // ClickHouse; a URL, which must be an absolute http(s) URL naming no credential, with the schema
 // user beside it, or the start is refused naming the setting that is missing or malformed. The
-// password is read once, here (fileSetting). A refusal names settings, never their values.
+// read user, beside the URL alone, is the login Dispatch's reads of the store's views run as; a
+// URL with no read user runs the migrations and reads nothing (telemetry.Config.Reads). The
+// passwords and the read user are read once, here (fileSetting). A refusal names settings, never
+// their values.
 func clickHouseConfig(env settingValues) (telemetry.Config, error) {
 	raw := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL"))
 	user := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_SCHEMA_USER"))
+	reader, err := fileSetting(env, "DISPATCH_CLICKHOUSE_READ_USER")
+	if err != nil {
+		return telemetry.Config{}, err
+	}
 	if raw == "" {
 		if user != "" {
 			return telemetry.Config{}, errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is read only beside DISPATCH_CLICKHOUSE_URL; set the URL, or unset the user")
+		}
+		if reader != "" {
+			return telemetry.Config{}, errors.New("DISPATCH_CLICKHOUSE_READ_USER is read only beside DISPATCH_CLICKHOUSE_URL; set the URL, or unset the user")
 		}
 		return telemetry.Config{}, nil
 	}
@@ -290,7 +300,16 @@ func clickHouseConfig(env settingValues) (telemetry.Config, error) {
 	if err != nil {
 		return telemetry.Config{}, err
 	}
-	return telemetry.Config{URL: base, Schema: telemetry.Login{User: user, Password: password}}, nil
+	config := telemetry.Config{URL: base, Schema: telemetry.Login{User: user, Password: password}}
+	if reader == "" {
+		return config, nil
+	}
+	readPassword, err := fileSetting(env, "DISPATCH_CLICKHOUSE_READ_PASSWORD")
+	if err != nil {
+		return telemetry.Config{}, err
+	}
+	config.Read = telemetry.Login{User: reader, Password: readPassword}
+	return config, nil
 }
 
 func strictOnOffSetting(env settingValues, name string) (bool, error) {

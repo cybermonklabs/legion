@@ -436,11 +436,16 @@ func observationColumns(observations []Observation) (issueKeys, fields, values [
 	return issueKeys, fields, values
 }
 
-// Newest is one field's newest value, never `null`, and when Dispatch recorded it: when the
-// field took that value, since a row is written only where a value moved.
+// Newest is one field's newest value, never `null`, when Dispatch recorded it, and when the field
+// took that value. ObservedAt is the newest row's moment, which the intake stamps its next rows
+// after and the metrics order their observations by. ChangedAt is legion_current.changed_at where
+// Dispatch stored a change of the field, the moment of its newest row whose value moved, and
+// ObservedAt where it stored none, the field's first value as far as Dispatch knows: the moment a
+// card's phase began (IssueState.Observe takes it).
 type Newest struct {
 	Observation
 	ObservedAt time.Time
+	ChangedAt  time.Time
 }
 
 // Queryer is what ReadCurrent needs of its connection: the pool, or a transaction a reader holds
@@ -522,7 +527,7 @@ type Current struct {
 // so they report nothing.
 func ReadCurrent(ctx context.Context, db Queryer, project string) (Current, error) {
 	return readCurrent(ctx, db, project, `
-		select issue_key, field, nullif(value, 'null'::jsonb), observed_at
+		select issue_key, field, nullif(value, 'null'::jsonb), observed_at, coalesce(changed_at, observed_at)
 		from legion_current
 		where project = $1 and (value <> 'null'::jsonb or field = $2)
 	`, project, FieldPhase)
@@ -535,7 +540,7 @@ func ReadCurrent(ctx context.Context, db Queryer, project string) (Current, erro
 // holds no issue it was not given, whatever the daemon reports of the rest.
 func ReadCurrentOf(ctx context.Context, db Queryer, project string, keys []string) (Current, error) {
 	return readCurrent(ctx, db, project, `
-		select issue_key, field, nullif(value, 'null'::jsonb), observed_at
+		select issue_key, field, nullif(value, 'null'::jsonb), observed_at, coalesce(changed_at, observed_at)
 		from legion_current
 		where project = $1 and issue_key = any($3::text[]) and (value <> 'null'::jsonb or field = $2)
 	`, project, FieldPhase, append(slices.Clip(keys), AdmissionKey))
@@ -553,7 +558,7 @@ func readCurrent(ctx context.Context, db Queryer, project, statement string, arg
 	for rows.Next() {
 		var one Newest
 		var value []byte
-		if err := rows.Scan(&one.IssueKey, &one.Field, &value, &one.ObservedAt); err != nil {
+		if err := rows.Scan(&one.IssueKey, &one.Field, &value, &one.ObservedAt, &one.ChangedAt); err != nil {
 			return Current{}, fmt.Errorf("scan a current Legion observation of %s: %w", project, err)
 		}
 		if one.IssueKey != AdmissionKey {
