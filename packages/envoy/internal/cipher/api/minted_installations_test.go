@@ -44,7 +44,7 @@ func newMintedServer(t *testing.T) *profileServer {
 	file := policytest.ProfilesFile(`{"name": "TOKENS_READ", "source": "APP_TOKENS", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`)
 	s := &profileServer{}
 	s.testServer = newProfiledTestServer(t, file, func(d *api.Deps) {
-		d.Machine.Minters = map[string]requests.Minter{policy.TypeGitHubInstallations: secrets.GitHubInstallations{}.Mint}
+		d.Machine.Minters = map[string]requests.TypeMinter{policy.TypeGitHubInstallations: {Mint: secrets.GitHubInstallations{}.Mint, Metadata: secrets.GitHubInstallations{}.Metadata}}
 	})
 	s.Secrets.Put(policytest.TypeSecret("APP_TOKENS", testApprover, policy.TierAgent, policy.TypeGitHubInstallations, mintedTokensValue(t, 50*time.Minute)))
 	if status, body := s.sessionReread(t, "TOKENS_READ"); status != http.StatusOK {

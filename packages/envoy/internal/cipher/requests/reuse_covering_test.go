@@ -87,7 +87,7 @@ func (s *coverScene) asking(lifetime *int, locations []string, names ...string) 
 	m, enr, key := s.m, s.enr, s.key
 	return func(t *testing.T) (Request, error) {
 		t.Helper()
-		return m.Create(t.Context(), enr, signAsk(t, m, key, lifetime, locations, names...), "")
+		return m.Create(t.Context(), fixturePrincipal(t, m, enr), signAsk(t, m, key, lifetime, locations, names...), "")
 	}
 }
 
@@ -200,8 +200,9 @@ type atExpiry struct {
 func askAtExpiry(t *testing.T, s *coverScene, compact string, b atExpiry) (Request, time.Time, error) {
 	t.Helper()
 	ctx := t.Context()
+	principal := fixturePrincipal(t, s.m, s.enr)
 	holder, waiting := heldHead(t, s.m)
-	answered := onItsOwn(func() (Request, error) { return s.m.Create(ctx, s.enr, compact, "") })
+	answered := onItsOwn(func() (Request, error) { return s.m.Create(ctx, principal, compact, "") })
 	waiter := waiting()
 	var expiry time.Time
 	if err := s.m.Store.Pool.QueryRow(ctx, `update grants g set expires_at = a.xact_start + make_interval(secs => $3) - $4::bigint * interval '1 microsecond'
@@ -329,7 +330,7 @@ func TestALiveGrantThatCoversTheAskedLifetimeAnswersIt(t *testing.T) {
 				m, enr, key := targetFixture(t, policy.TierAgent, "")
 				m.GitHubAppFieldSecrets = []string{"APP_KEY"}
 				s := &coverScene{m: m, enr: enr, key: key, approver: fixtureOperator, judged: fakeJudge(m)}
-				req, err := m.CreateNarrowed(t.Context(), enr, signAsk(t, m, key, new(oneDay), nil, "APP_KEY"), "", GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, "")
+				req, err := m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), signAsk(t, m, key, new(oneDay), nil, "APP_KEY"), "", GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, "")
 				if err != nil || req.State != "granted" || req.GrantID == nil {
 					t.Fatalf("CreateNarrowed(APP_KEY, ada, read-only) = %+v, %v; want a grant at once", req, err)
 				}
@@ -489,7 +490,7 @@ func TestEveryCoveringReuseRetainsTheExistingChecks(t *testing.T) {
 				s := automaticGrant(t, m, enr, key, day, []string{"https://github.com/ada"}, "APP_KEY")
 				return s, func(*testing.T) {
 					s.ask = func(t *testing.T) (Request, error) {
-						return m.CreateNarrowed(t.Context(), enr, signAsk(t, m, key, nil, nil, "APP_KEY"), "", GitHubAppNarrowing{Owner: "ada"}, "")
+						return m.CreateNarrowed(t.Context(), fixturePrincipal(t, m, enr), signAsk(t, m, key, nil, nil, "APP_KEY"), "", GitHubAppNarrowing{Owner: "ada"}, "")
 					}
 				}
 			},
@@ -542,7 +543,7 @@ func TestEveryCoveringReuseRetainsTheExistingChecks(t *testing.T) {
 					left := s.ask
 					s.ask = func(t *testing.T) (Request, error) {
 						got, err := left(t)
-						moved, movedErr := s.m.Create(t.Context(), second, signAsk(t, s.m, secondKey, nil, nil, "DEEL_API_KEY"), "")
+						moved, movedErr := s.m.Create(t.Context(), fixturePrincipal(t, s.m, second), signAsk(t, s.m, secondKey, nil, nil, "DEEL_API_KEY"), "")
 						if movedErr != nil || moved.ID != s.request || moved.GrantID == nil || *moved.GrantID != s.grant {
 							t.Fatalf("the moved session's covering ask = %+v, %v; want request %s's grant %s, which moved with it", moved, movedErr, s.request, s.grant)
 						}
@@ -562,7 +563,7 @@ func TestEveryCoveringReuseRetainsTheExistingChecks(t *testing.T) {
 						t.Fatalf("move the grant's own row: %v", err)
 					}
 					s.ask = func(t *testing.T) (Request, error) {
-						return s.m.Create(t.Context(), second, signAsk(t, s.m, secondKey, nil, nil, "DEEL_API_KEY"), "")
+						return s.m.Create(t.Context(), fixturePrincipal(t, s.m, second), signAsk(t, s.m, secondKey, nil, nil, "DEEL_API_KEY"), "")
 					}
 				}
 			},
@@ -732,7 +733,7 @@ func TestEveryCoveringReuseRetainsTheExistingChecks(t *testing.T) {
 					if err != nil {
 						t.Fatalf("record.Sign: %v", err)
 					}
-					return m.Create(t.Context(), enr, compact, "")
+					return m.Create(t.Context(), fixturePrincipal(t, m, enr), compact, "")
 				}
 				return s, func(t *testing.T) {
 					retag(t, m, policytest.Judged(policytest.Secret("DEEL_API_KEY", fixtureOperator, policy.TierHuman, "deel-v1"), 600, ""))
