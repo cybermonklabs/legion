@@ -432,6 +432,15 @@ does an issue the record does not hold in the workflow (`done`, `backlog`, `iceb
 the rest of the line's own members; from an older daemon, or an older pod, read the list that
 follows.
 
+If `why` names a blocker, check its status in Dispatch.
+By default the issue waits for the blocker to reach `done`.
+If `blocker_merge_ends_wait` is on, check the pull requests against the [merge conditions](/legion/legion/concepts/#admission-and-the-legion-label).
+For a planned task, check the pull request on its merge step, not another pull request from the same branch.
+If GitHub shows the merge but the merge run is still open, that merge cannot end the wait.
+Dispatch receives the pull request when the run ends.
+A merge from before a reopen does not end the wait for an issue that has not started.
+The issue can start after a controller read confirms the merge conditions, if no other hold remains.
+
 Check, in order:
 
 1. **The label.** The issue must carry the Dispatch label `legion`. A root without it is never
@@ -1640,7 +1649,7 @@ The project's controller reads the same issue in the `silent` list of its period
 The rule is this: the claim's process is up and between turns, it holds no task, and its agent's last recorded step is older than `worker_silence_minutes`.
 That bound is 30 minutes by default, and the configuration refuses a value under 6 minutes when it loads.
 
-An issue the daemon records as waiting on another issue — one that gave its admission slot back for a Dispatch blocker that is not `done`, or for an open child its first phase waits for — is judged against `WaitSilenceBound`, 24 hours, in place of `worker_silence_minutes`.
+An issue the daemon records as waiting on another issue — one that gave its admission slot back for an unfinished Dispatch blocker or an open child its first phase waits for — is judged against `WaitSilenceBound`, 24 hours, in place of `worker_silence_minutes`.
 While that record stands, the daemon writes no start row for its worker, since the start would wait for the slot and hold the pod meanwhile.
 Past the 24 hours it writes one `worker-silent` notice that names that bound and says it sent nothing, and the controller's tick names the worker silent from then on.
 At the first pass after the issue takes a slot again the normal bound applies, so a worker quiet past `worker_silence_minutes` then gets its task at once.
