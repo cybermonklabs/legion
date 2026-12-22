@@ -14,9 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // readyChild stands waitRig's child at at with the owner's plan of two tasks: a (implementer,
@@ -163,7 +164,7 @@ func TestNoTaskStartsWhileATaskVerifies(t *testing.T) {
 			t.Parallel()
 			rig := readyChild(t, at)
 			issue := rig.issue(waitChild)
-			if err := store.Transact(rig.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(rig.pool),
+			if err := store.TransactScoped(rig.engine.OpenFact(t.Context()), testpg.ForProject(rig.pool), "the test's fact", treelock.Exclusive(),
 				func(ctx context.Context, tx pgx.Tx) error {
 					if err := rig.engine.StartReady(ctx, tx, issue, "a", claim.RoleReviewer); err != nil {
 						return err
@@ -439,7 +440,7 @@ func TestATodoOnARootStoppedWhileATaskVerifiesStartsNothing(t *testing.T) {
 				t.Fatalf("UNKNOWN: the todo was refused: %+v", result.Refusal)
 			}
 			released := rig.issue(waitRoot)
-			if err := store.Transact(rig.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(rig.pool),
+			if err := store.TransactScoped(rig.engine.OpenFact(t.Context()), testpg.ForProject(rig.pool), "the test's fact", treelock.Exclusive(),
 				func(ctx context.Context, tx pgx.Tx) error {
 					if err := rig.engine.StartReady(ctx, tx, released, "a", claim.RoleImplementer); err != nil {
 						return err

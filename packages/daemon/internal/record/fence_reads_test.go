@@ -351,6 +351,7 @@ var silentEmpty = []string{
 	"record Postgres.Gates",
 	"record Postgres.IssuesByKey",
 	"record Postgres.IssuesOf",
+	"record Postgres.MarkEndedUnmerged",
 	"record Postgres.OpenRuns",
 	"record Postgres.PhaseEntries",
 	"record Postgres.PhasesOf",
