@@ -236,6 +236,9 @@ type AppContextOptions struct {
 	AgentSecretsTokenFile string
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See api.Deps.IssueCreateScope.
 	IssueCreateScope bool
+	// OutageIssueProjects is DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS. See
+	// api.Deps.OutageIssueProjects.
+	OutageIssueProjects []string
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// api.Deps.ProjectRepositoryReaders.
 	ProjectRepositoryReaders []api.ServiceSubject
@@ -407,6 +410,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentSecretsURL:          opts.AgentSecretsURL,
 		AgentSecretsTokenFile:    opts.AgentSecretsTokenFile,
 		IssueCreateScope:         opts.IssueCreateScope,
+		OutageIssueProjects:      opts.OutageIssueProjects,
 		ProjectRepositoryReaders: opts.ProjectRepositoryReaders,
 		ExclusionRosterReaders:   opts.ExclusionRosterReaders,
 		SearchHedgeAfter:         opts.SearchHedgeAfter,

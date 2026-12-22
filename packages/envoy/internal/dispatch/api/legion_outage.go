@@ -41,7 +41,8 @@ func (s *server) replayOutage(w http.ResponseWriter, _ *http.Request, point outa
 
 // callerIsProjectDaemon is isIssueDaemon's proven branch, scoped to one project: the caller's broker
 // credential proves session legion-daemon:<key>, names project key, holds legion-status and holds
-// no person scope. Generic issue-create permission is not consulted and is unchanged.
+// no person scope. It admits the caller to the route; the outage issue's opening also takes the
+// issue-create decision, which the project's outage grant answers (outageIssueGranted).
 func (s *server) callerIsProjectDaemon(r *http.Request, key string) bool {
 	caller, _, err := s.optionalActor(r)
 	if err != nil || caller.Credential.Holds(model.ScopePerson) || !credentialProvesSession(caller) {

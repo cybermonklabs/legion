@@ -40,3 +40,34 @@ func TestTheIssueCreateScopeInputRendersTheSetting(t *testing.T) {
 		}
 	}
 }
+
+// The outage grant renders its project keys, separated by spaces as Dispatch reads them, in the
+// app alone, in every mode that runs Dispatch; unset leaves the variable out. A key that is no
+// Dispatch project key and a key named twice are refused, naming the input.
+func TestTheIssueCreateOutageProjectsInputRendersTheSetting(t *testing.T) {
+	t.Parallel()
+	for _, mode := range dispatchSwitchModes {
+		t.Run(mode.name, func(t *testing.T) {
+			args := mode.args()
+			args.IssueCreateScope = true
+			unset, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			require.NotContains(t, appEnv(t, unset), "DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS")
+
+			args = mode.args()
+			args.IssueCreateScope = true
+			args.IssueCreateOutageProjects = []string{"LEGION", "ACME"}
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			require.Equal(t, "LEGION ACME", appEnv(t, m)["DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"])
+			requireOnlyTheAppEnvDiffers(t, unset, m, "DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS")
+
+			for _, projects := range [][]string{{"legion"}, {"LEGION", "LEGION"}} {
+				args = mode.args()
+				args.IssueCreateOutageProjects = projects
+				_, err := runDispatch(t, args, true)
+				require.ErrorContains(t, err, "issueCreateOutageProjects")
+			}
+		})
+	}
+}

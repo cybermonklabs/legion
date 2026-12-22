@@ -361,6 +361,11 @@ type DispatchArgs struct {
 	// before Dispatch creates an issue. Leave it false until the setting's rollout prerequisites
 	// hold (packages/envoy/cmd/dispatch/settings_issue_create.go). False leaves the variable unset.
 	IssueCreateScope bool `pulumi:"issueCreateScope,optional"`
+	// IssueCreateOutageProjects renders DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS, the project keys
+	// whose proven Legion daemon opens its own project's outage issue while IssueCreateScope is on.
+	// The daemon's broker token holds no issue-create, so a project left out gets no outage issue
+	// under enforcement. Each is a Dispatch project key, named once. Empty leaves the variable unset.
+	IssueCreateOutageProjects []string `pulumi:"issueCreateOutageProjects,optional"`
 	// NativeRemovalStep renders DISPATCH_NATIVE_REMOVAL_STEP: on when true, off otherwise, in every
 	// mode that runs Dispatch. The variable is never absent, so that a later Dispatch build that
 	// refuses to start without the setting can reach a stack that already renders it.
@@ -978,6 +983,21 @@ func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []st
 // the server creates keys by.
 var dispatchProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
+// dispatchOutageIssueProjects is issueCreateOutageProjects as DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS
+// carries it. A key that is no Dispatch project key, and a key named twice, are refused naming the
+// input and the entry, as Dispatch refuses them at its boot.
+func dispatchOutageIssueProjects(projects []string) ([]string, error) {
+	for i, project := range projects {
+		if !dispatchProjectKey.MatchString(project) {
+			return nil, core.InputErrorf("issueCreateOutageProjects", "issueCreateOutageProjects[%d] %q is no Dispatch project key: an upper-case letter, then 1 to 9 upper-case letters or digits", i, project)
+		}
+		if slices.Contains(projects[:i], project) {
+			return nil, core.InputErrorf("issueCreateOutageProjects", "issueCreateOutageProjects names %s twice", project)
+		}
+	}
+	return slices.Clone(projects), nil
+}
+
 // dispatchSeededInput names the first plain string input that holds an nkey seed. No component
 // input takes an nkey seed here: each value reaches a cloud resource, a Kubernetes object, or the
 // pod configuration, so a seed would be disclosed or used as the wrong credential. An int input,
@@ -1287,6 +1307,7 @@ type dispatchSettings struct {
 	signInWorkspaceDomains                      []string
 	parentStatusRule                            bool
 	issueCreateScope                            bool
+	issueCreateOutageProjects                   []string
 	nativeRemovalStep                           bool
 	// legionStateTokens are the project keys of legionStateTokens, in its order, each named once,
 	// and legionStateTokenURLs the DISPATCH_LEGION_STATE_TOKEN_URLS that binds each to its stateUrl.
@@ -1561,6 +1582,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
 		{"parentStatusRule", args.ParentStatusRule},
 		{"issueCreateScope", args.IssueCreateScope},
+		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
 		{"nativeRemovalStep", args.NativeRemovalStep},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
@@ -2837,6 +2859,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.signInOutside = args.SignInOutside
 	s.parentStatusRule = args.ParentStatusRule
 	s.issueCreateScope = args.IssueCreateScope
+	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
+		return dispatchSettings{}, err
+	}
 	s.nativeRemovalStep = args.NativeRemovalStep
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err
