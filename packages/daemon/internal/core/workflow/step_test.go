@@ -80,7 +80,7 @@ func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 			t.Parallel()
 			opened := map[string]bool{}
 			for _, o := range c.start.Owed {
-				opened[episodeOf(ObligationStep, subjectOf(c.start.Issue, o.Task, o.Place, o.Role, o.Entry), int64(o.Effect))] = true
+				opened[episodeOf(ObligationStep, SubjectOf(c.start.Issue, o.Task, o.Place, o.Role, o.Entry), int64(o.Effect))] = true
 			}
 			for _, w := range c.start.AgentWaiters {
 				if w.Episode != 0 {

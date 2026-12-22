@@ -260,7 +260,7 @@ func StepEntryRepairs(ctx context.Context, tx pgx.Tx, records record.Store, proj
 		o := f.Owe
 		if kept.Part == composed.PartWorkflow && kept.Issue == d.issue && int64(f.ID) == d.id.Episode &&
 			string(f.Kind) == kind && !o.Resent && o.Place > 0 && o.Entry > 0 &&
-			d.id.Subject == fmt.Sprintf("%s/%s/%d/%s/%d", d.issue, o.Task, o.Place, o.Role, o.Entry) {
+			d.id.Subject == workflow.SubjectOf(d.issue, o.Task, o.Place, o.Role, o.Entry) {
 			d.effect = f
 			if o.Task == "" {
 				if plansNeeded == nil {

@@ -569,7 +569,7 @@ func (st *stepping) tellEnded(ended Notice) {
 // until its delivery, its step's report or its withdrawal settles it.
 func (st *stepping) owe(kind EffectKind, o Owe) {
 	id := st.emit(Effect{Kind: kind, Owe: o})
-	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
+	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationStep, Subject: SubjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
 		Episode: int64(id), Owner: st.s.Owner, WorkLimit: core.DeliverBound}})
 	st.s.Owed = append(slices.Clone(st.s.Owed), Owed{Effect: id, Claim: o.Claim, Task: o.Task, Place: o.Place, Role: o.Role, Entry: o.Entry})
 }
@@ -583,7 +583,7 @@ func (st *stepping) closeOwed(match func(Owed) bool, outcome core.Outcome) {
 			kept = append(kept, o)
 			continue
 		}
-		st.emit(Effect{Kind: EffectClose, Close: core.Close{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
+		st.emit(Effect{Kind: EffectClose, Close: core.Close{Kind: ObligationStep, Subject: SubjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
 			Episode: int64(o.Effect), Outcome: outcome}})
 	}
 	if len(kept) != len(st.s.Owed) {
@@ -600,7 +600,7 @@ func (st *stepping) mootOwed(match func(Owed) bool, by core.Withdrawal) {
 			kept = append(kept, o)
 			continue
 		}
-		st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
+		st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: ObligationStep, Subject: SubjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
 			Episode: int64(o.Effect), By: by}})
 	}
 	if len(kept) != len(st.s.Owed) {
@@ -608,9 +608,11 @@ func (st *stepping) mootOwed(match func(Owed) bool, by core.Withdrawal) {
 	}
 }
 
-// subjectOf is the subject of the obligation of a task owed for the run of role at place of task, at
-// entry: one run's task, which the issue's key makes the project's.
-func subjectOf(issue, task string, place int64, role string, entry int64) string {
+// SubjectOf is the subject of the obligation of a task owed for the run of role at place of task, at
+// entry: one run's task, which the issue's key makes the project's. It is the one spelling of that
+// subject: the core writes it, and the loader's reads of the kept obligations
+// (corerun/workflowcore's owed and the step effects it reads back) compare against it.
+func SubjectOf(issue, task string, place int64, role string, entry int64) string {
 	return fmt.Sprintf("%s/%s/%d/%s/%d", issue, task, place, role, entry)
 }
 
