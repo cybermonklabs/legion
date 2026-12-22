@@ -34,8 +34,8 @@ func move() { moved["c"] = "d" }
 func Rewrite(ctx context.Context) context.Context { return ctx }
 
 func Send(ctx context.Context, p *pool.Pool, t table, kind string) {
-	p.Exec(Rewrite(ctx), "select 1 from "+t.name)         // want `sent all\(const field:fields\.table\.name\)`
-	p.Exec(ctx, "select 1 from "+kinds[kind]+built[kind]) // want `sent all\(all\(const elem:fields\.kinds\) elem:fields\.built\)`
+	p.Exec(Rewrite(ctx), "select 1 from "+t.name)         // want `sent join\(const field:fields\.table\.name\)`
+	p.Exec(ctx, "select 1 from "+kinds[kind]+built[kind]) // want `sent join\(join\(const elem:fields\.kinds\) elem:fields\.built\)`
 	query, held := statementOf(kind)
 	if held {
 		p.Exec(ctx, query) // want `sent all\(call\(param\)\)`

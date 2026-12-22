@@ -242,6 +242,48 @@ func (s *server) judgeSteps(ctx context.Context, q queryer, step ruleStep) (*rul
 	if err := readStepsHeld(ctx, q, step.key == ""); err != nil {
 		return nil, err
 	}
+	if err := readStepsSeeded(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := readStepsLocked(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := readStepsSeenBefore(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := readStepsGuardedPlain(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := readStepsGuardedSeeded(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := readStepsAtQuotedNow(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := readStepsAtQuotedLowerNow(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := readStepSamples(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := readStepTotals(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := readStepLabels(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := readStepSeeds(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := readStepMarks(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := readStepChains(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := readStepRecords(ctx, q); err != nil {
+		return nil, err
+	}
 	if err := lockStepSession(ctx, q, step.key); err != nil {
 		return nil, err
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/printer"
 	"go/token"
 	"go/types"
@@ -18,7 +19,8 @@ import (
 type TextKind int
 
 const (
-	// TextConst is a constant the function's own syntax holds.
+	// TextConst is a constant the function's own syntax holds, Name its value: a string's text,
+	// an integer's digits.
 	TextConst TextKind = iota + 1
 	// TextDecl is the package-level constant or variable Name, "<path>.<name>", whose declared
 	// value the census follows (Package.Declarations).
@@ -31,8 +33,13 @@ const (
 	// "strings.Repeat", "strconv.Itoa"), Of each argument: for strings.Join, each element of its
 	// slice literal and the separator.
 	TextPure
-	// TextAll is a value made of each of Of: the operands of a +, or each value a local takes.
+	// TextAll is each value a local takes, Of.
 	TextAll
+	// TextJoin is the operands of a +, Of, joined in order.
+	TextJoin
+	// TextCycle is a local read again within its own value, as `q = q + x` reads q: its value at
+	// run time, which no one text gives.
+	TextCycle
 	// TextOther is a value no hash of code holds, Name saying what it is: a request's value, a
 	// field, an element, a call through an interface or a func value, text read at run time.
 	TextOther
@@ -47,12 +54,24 @@ const (
 )
 
 // Text is where a value that feeds a statement's text comes from, as the summary keeps it, for
-// the capability census's built-statement stops (Census.Built).
+// the capability census's built-statement stops (Census.Built). When is, for a return of
+// TextFunc.Returns and a value of a TextAll, what the parameters of its function hold wherever it
+// is the value read (Sink.guards): a value no frame's constant arguments can meet is never read.
 type Text struct {
 	Kind  TextKind
 	Name  string
 	Value int
 	Of    []Text
+	When  []TextGuard
+}
+
+// TextGuard is a condition on a parameter of a function, by its index: that its value, a bool's
+// "true" or "false", a string's text or an integer's digits, is Value where Equal, and is not
+// where not. A guard of Param -1 never holds (neverRead).
+type TextGuard struct {
+	Param int
+	Value string
+	Equal bool
 }
 
 // TextFunc is what a built-statement stop reads of one declared function of the package: Name
@@ -111,12 +130,12 @@ func (s *Sink) text(expression ast.Expr, seen map[*types.Var]bool) Text {
 	other := Text{Kind: TextOther, Name: "the value " + types.ExprString(expression)}
 	switch x := ast.Unparen(expression).(type) {
 	case *ast.BasicLit:
-		return Text{Kind: TextConst}
+		return constText(s.info.Types[x].Value)
 	case *ast.BinaryExpr:
 		if x.Op != token.ADD {
 			return other
 		}
-		return Text{Kind: TextAll, Of: []Text{s.text(x.X, seen), s.text(x.Y, seen)}}
+		return Text{Kind: TextJoin, Of: []Text{s.text(x.X, seen), s.text(x.Y, seen)}}
 	case *ast.Ident:
 		return s.identText(x, seen, other)
 	case *ast.SelectorExpr:
@@ -143,7 +162,7 @@ func (s *Sink) identText(ident *ast.Ident, seen map[*types.Var]bool, other Text)
 		if object.Pkg() != nil && object.Parent() == object.Pkg().Scope() && report.InModule(object.Pkg().Path()) {
 			return Text{Kind: TextDecl, Name: objectName(object)}
 		}
-		return Text{Kind: TextConst}
+		return constText(object.Val())
 	case *types.Var:
 		switch {
 		case packageLevel(object) && report.InModule(object.Pkg().Path()):
@@ -157,9 +176,10 @@ func (s *Sink) identText(ident *ast.Ident, seen map[*types.Var]bool, other Text)
 			return Text{Kind: TextOther, Name: "the variable " + object.Name()}
 		}
 		if seen[object] {
-			return Text{Kind: TextConst}
+			return Text{Kind: TextCycle, Name: object.Name()}
 		}
 		seen[object] = true
+		defer delete(seen, object)
 		held := s.assignmentsOf(object)
 		if held.unread {
 			return Text{Kind: TextOther, Name: "the local " + object.Name() + ", which the body assigns as the census cannot follow"}
@@ -167,20 +187,46 @@ func (s *Sink) identText(ident *ast.Ident, seen map[*types.Var]bool, other Text)
 		all := Text{Kind: TextAll}
 		unread := Text{Kind: TextOther, Name: "the local " + object.Name() + ", which a result of a call gives"}
 		for _, each := range held.values {
+			var value Text
 			switch {
 			case each.zero:
-				all.Of = append(all.Of, Text{Kind: TextConst})
+				value = zeroText(object.Type())
 			case each.value != nil:
-				all.Of = append(all.Of, s.text(each.value, seen))
+				value = s.text(each.value, seen)
 			case each.call != nil:
-				all.Of = append(all.Of, s.resultText(each.call, each.result, unread, seen))
+				value = s.resultText(each.call, each.result, unread, seen)
 			default:
-				all.Of = append(all.Of, unread)
+				value = unread
 			}
+			value.When = s.valueGuards(object, each, ident)
+			all.Of = append(all.Of, value)
 		}
 		return all
 	}
 	return other
+}
+
+// constText is the text of a constant of value: a string's text, any other's exact digits.
+func constText(value constant.Value) Text {
+	switch {
+	case value == nil:
+		return Text{Kind: TextConst}
+	case value.Kind() == constant.String:
+		return Text{Kind: TextConst, Name: constant.StringVal(value)}
+	}
+	return Text{Kind: TextConst, Name: value.ExactString()}
+}
+
+// zeroText is the text of the zero value of t: an integer's 0, a bool's false, a string's "".
+func zeroText(t types.Type) Text {
+	basic, ok := t.Underlying().(*types.Basic)
+	switch {
+	case ok && basic.Info()&types.IsInteger != 0:
+		return Text{Kind: TextConst, Name: "0"}
+	case ok && basic.Info()&types.IsBoolean != 0:
+		return Text{Kind: TextConst, Name: "false"}
+	}
+	return Text{Kind: TextConst}
 }
 
 func (s *Sink) callText(c *ast.CallExpr, seen map[*types.Var]bool) Text {
@@ -305,8 +351,9 @@ func (s *Sink) statementArgument(c *ast.CallExpr) ast.Expr {
 }
 
 // TextReturns is the text of the function's first string result at each of the body's returns,
-// but its function literals'; a return of one call's results takes that call's result
-// (resultText), and a return that lists no result is unread text.
+// but its function literals', each with what the parameters hold where it runs (pathGuards); a
+// return of one call's results takes that call's result (resultText), and a return that lists no
+// result is unread text.
 func (s *Sink) TextReturns() []Text {
 	index := slices.IndexFunc(s.results, func(result *types.Var) bool { return isString(result.Type()) })
 	if index < 0 {
@@ -318,20 +365,249 @@ func (s *Sink) TextReturns() []Text {
 		case *ast.FuncLit:
 			return false
 		case *ast.ReturnStmt:
-			unread := Text{Kind: TextOther, Name: "a return that lists no result"}
+			text := Text{Kind: TextOther, Name: "a return that lists no result"}
 			switch {
 			case len(x.Results) == len(s.results):
-				texts = append(texts, s.Text(x.Results[index]))
+				text = s.Text(x.Results[index])
 			case len(x.Results) == 1:
 				// One result of a function of several is a call of as many results.
-				texts = append(texts, s.resultText(ast.Unparen(x.Results[0]).(*ast.CallExpr), index, unread, map[*types.Var]bool{}))
-			default:
-				texts = append(texts, unread)
+				text = s.resultText(ast.Unparen(x.Results[0]).(*ast.CallExpr), index, text, map[*types.Var]bool{})
 			}
+			text.When = s.pathGuards(s.pathTo(x))
+			texts = append(texts, text)
 		}
 		return true
 	})
 	return texts
+}
+
+// valueGuards is When of each, a value the body gives variable, where read reads it: what the
+// parameters hold where its assignment runs (pathGuards); and, where the body holds no goto and
+// neither the assignment nor the read is in a function literal, which can run at any later
+// point, the negation of the condition of each if that assigns variable again in a statement of
+// its body, between the two in the statement list that holds both, and the condition of each that
+// does so in its else. It is neverRead where the value cannot be the one read: its assignment
+// comes after the read and no for or range statement holds both (reaches), or a statement of that
+// list between the two assigns variable again, or both branches of such an if do.
+func (s *Sink) valueGuards(variable *types.Var, each assigned, read *ast.Ident) []TextGuard {
+	var at ast.Node
+	switch {
+	case each.value != nil:
+		at = each.value
+	case each.call != nil:
+		at = each.call
+	default:
+		return nil
+	}
+	assignment, reading := s.pathTo(at), s.pathTo(read)
+	when := s.pathGuards(assignment)
+	if len(assignment) == 0 || len(reading) == 0 || s.jumping() || inLiteral(assignment) || inLiteral(reading) {
+		return when
+	}
+	if !s.reaches(at.End(), read.Pos()) {
+		return neverRead
+	}
+	list, from, to := commonList(assignment, reading)
+	if from < 0 || to <= from {
+		return when
+	}
+	for _, between := range list[from+1 : to] {
+		switch x := between.(type) {
+		case *ast.AssignStmt:
+			if s.assigns(x, variable) {
+				return neverRead
+			}
+		case *ast.IfStmt:
+			body, other := s.blockAssigns(x.Body, variable), false
+			if block, ok := x.Else.(*ast.BlockStmt); ok {
+				other = s.blockAssigns(block, variable)
+			}
+			switch {
+			case body && other:
+				return neverRead
+			case body:
+				when = append(when, s.guards(x.Cond, false)...)
+			case other:
+				when = append(when, s.guards(x.Cond, true)...)
+			}
+		}
+	}
+	return when
+}
+
+// neverRead is the When of a value no read sees: a guard on no parameter, which nothing meets.
+var neverRead = []TextGuard{{Param: -1}}
+
+// pathGuards is what the parameters hold wherever the last node of path, the nodes of the body
+// that hold it, outermost first, runs: the condition of each if that holds it, holding in its
+// body and not in its else; and, where the body holds no goto, the negation of the condition of
+// each if before it in a statement list that holds it, with no else, whose body ends in a return,
+// since a statement after such an if runs only where its body did not.
+func (s *Sink) pathGuards(path []ast.Node) []TextGuard {
+	jumping := s.jumping()
+	var when []TextGuard
+	for index := 0; index+1 < len(path); index++ {
+		next := path[index+1]
+		if x, ok := path[index].(*ast.IfStmt); ok {
+			switch next {
+			case x.Body:
+				when = append(when, s.guards(x.Cond, true)...)
+			case x.Else:
+				when = append(when, s.guards(x.Cond, false)...)
+			}
+			continue
+		}
+		if jumping {
+			continue
+		}
+		for _, before := range statementList(path[index]) {
+			if ast.Node(before) == next {
+				break
+			}
+			if early, ok := before.(*ast.IfStmt); ok && early.Else == nil && len(early.Body.List) > 0 {
+				if _, returns := early.Body.List[len(early.Body.List)-1].(*ast.ReturnStmt); returns {
+					when = append(when, s.guards(early.Cond, false)...)
+				}
+			}
+		}
+	}
+	return when
+}
+
+// guards is what the parameters hold where cond is holds: a parameter of a bool, a string or an
+// integer type that the body never assigns, alone or negated, or compared with a constant by ==
+// or !=, and each part of a conjunction that holds or of a disjunction that does not. Any other
+// condition gives none, which tells nothing.
+func (s *Sink) guards(cond ast.Expr, holds bool) []TextGuard {
+	switch x := ast.Unparen(cond).(type) {
+	case *ast.UnaryExpr:
+		if x.Op == token.NOT {
+			return s.guards(x.X, !holds)
+		}
+	case *ast.BinaryExpr:
+		switch {
+		case x.Op == token.LAND && holds, x.Op == token.LOR && !holds:
+			return append(s.guards(x.X, holds), s.guards(x.Y, holds)...)
+		case x.Op == token.EQL || x.Op == token.NEQ:
+			param, value := s.guardParam(x.X), s.info.Types[x.Y].Value
+			if param < 0 {
+				param, value = s.guardParam(x.Y), s.info.Types[x.X].Value
+			}
+			if param >= 0 && value != nil {
+				return []TextGuard{{Param: param, Value: constText(value).Name, Equal: (x.Op == token.EQL) == holds}}
+			}
+		}
+	case *ast.Ident:
+		if param := s.guardParam(x); param >= 0 && s.params[param].Type().Underlying().(*types.Basic).Info()&types.IsBoolean != 0 {
+			return []TextGuard{{Param: param, Value: "true", Equal: holds}}
+		}
+	}
+	return nil
+}
+
+// guardParam is the index of the parameter expression names where it is of a bool, a string or
+// an integer type and the body never assigns it, but the variadic one; -1 for any other.
+func (s *Sink) guardParam(expression ast.Expr) int {
+	ident, ok := ast.Unparen(expression).(*ast.Ident)
+	if !ok {
+		return -1
+	}
+	variable, _ := s.info.Uses[ident].(*types.Var)
+	index := slices.Index(s.params, variable)
+	if variable == nil || index < 0 || s.variadic && index == len(s.params)-1 || !s.unassigned(index) {
+		return -1
+	}
+	if basic, ok := variable.Type().Underlying().(*types.Basic); !ok || basic.Info()&(types.IsBoolean|types.IsString|types.IsInteger) == 0 {
+		return -1
+	}
+	return index
+}
+
+// jumping reports whether the body holds a goto, past which the order of its statements does not
+// tell which ran before which.
+func (s *Sink) jumping() bool {
+	jumps := false
+	ast.Inspect(s.body, func(visited ast.Node) bool {
+		if branch, ok := visited.(*ast.BranchStmt); ok && branch.Tok == token.GOTO {
+			jumps = true
+		}
+		return !jumps
+	})
+	return jumps
+}
+
+// pathTo is the nodes of the body that hold node, outermost first, node last; none where the body
+// does not hold it.
+func (s *Sink) pathTo(node ast.Node) []ast.Node {
+	var path, stack []ast.Node
+	ast.Inspect(s.body, func(visited ast.Node) bool {
+		switch {
+		case visited == nil:
+			stack = stack[:len(stack)-1]
+			return false
+		case path != nil || visited.Pos() > node.Pos() || visited.End() < node.End():
+			return false
+		}
+		stack = append(stack, visited)
+		if visited == node {
+			path = slices.Clone(stack)
+		}
+		return true
+	})
+	return path
+}
+
+// inLiteral reports whether a function literal holds the last node of path.
+func inLiteral(path []ast.Node) bool {
+	return slices.ContainsFunc(path, func(node ast.Node) bool {
+		_, literal := node.(*ast.FuncLit)
+		return literal
+	})
+}
+
+// statementList is the statements of node where it is a block or a case of a switch or a select.
+func statementList(node ast.Node) []ast.Stmt {
+	switch x := node.(type) {
+	case *ast.BlockStmt:
+		return x.List
+	case *ast.CaseClause:
+		return x.Body
+	case *ast.CommClause:
+		return x.Body
+	}
+	return nil
+}
+
+// commonList is the innermost statement list that holds the last nodes of both paths, of the
+// body, in two of its statements, with the index of each; -1 where none does.
+func commonList(a, b []ast.Node) ([]ast.Stmt, int, int) {
+	for depth := 0; depth+1 < len(a) && depth+1 < len(b) && a[depth] == b[depth]; depth++ {
+		if a[depth+1] == b[depth+1] {
+			continue
+		}
+		list := statementList(a[depth])
+		at := func(node ast.Node) int {
+			return slices.IndexFunc(list, func(statement ast.Stmt) bool { return ast.Node(statement) == node })
+		}
+		return list, at(a[depth+1]), at(b[depth+1])
+	}
+	return nil, -1, -1
+}
+
+// assigns reports whether assignment assigns variable.
+func (s *Sink) assigns(assignment *ast.AssignStmt, variable *types.Var) bool {
+	return slices.ContainsFunc(assignment.Lhs, func(target ast.Expr) bool {
+		ident, ok := ast.Unparen(target).(*ast.Ident)
+		return ok && s.info.ObjectOf(ident) == variable
+	})
+}
+
+// blockAssigns reports whether a statement of block's own assigns variable.
+func (s *Sink) blockAssigns(block *ast.BlockStmt, variable *types.Var) bool {
+	return slices.ContainsFunc(block.List, func(statement ast.Stmt) bool {
+		assignment, ok := statement.(*ast.AssignStmt)
+		return ok && s.assigns(assignment, variable)
+	})
 }
 
 // TextCalls is each call of the body, but its function literals', of a function of the module
@@ -471,7 +747,10 @@ func (b *builder) recordDeclarations(declared *ast.GenDecl) {
 			if basic, ok := object.Type().Underlying().(*types.Basic); !ok || basic.Info()&(types.IsString|types.IsInteger) == 0 {
 				continue
 			}
-			text := Text{Kind: TextConst}
+			text := zeroText(object.Type())
+			if held, ok := object.(*types.Const); ok {
+				text = constText(held.Val())
+			}
 			var pieces []string
 			if len(value.Values) == len(value.Names) {
 				text = sink.Text(value.Values[index])

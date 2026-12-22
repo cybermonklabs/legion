@@ -268,6 +268,15 @@ type Census struct {
 	// statements of that name), each with the hash of the code that builds its text, as a
 	// built-statement stop pins it, and why every text it builds only reads.
 	BuiltReads map[SiteKey]BuiltRead
+	// Views are the views the migrations create, each with each call of its query, and of each
+	// view it reads, that provenCall cannot prove: a statement that names one runs those calls,
+	// which its text does not show (writesWalk.throughViews).
+	Views map[string][]string
+	// ReadFunctions are the functions the migrations create that the census proves change nothing
+	// outside the statement that calls them: written in SQL, their body only reads, and each
+	// function it calls is proven, a built-in readOnlyBuiltins names or one of these
+	// (readOnlyFunctions). provenCall passes a call of one by its name alone or in public.
+	ReadFunctions []string
 	// CheckLayers are the rows of routeLayerTable that wrap the capability route's request, each
 	// by its wrap function's census name ("api.server.drainBeforeAnswer"), which a test of package
 	// api holds to the rows whose applies holds for the mounted route. The walk of the
@@ -356,14 +365,19 @@ type Mapping struct {
 
 // BuiltRead is a statement whose SQL is built at run time that the walk of the capability route's
 // writes passes (Census.BuiltReads): Code, the hash of the code that builds its text, and the
-// reason. It holds only while the walk cannot read the text, the code still hashes to Code, and
-// no string literal of that code reads as a write, a lock or a transaction's begin or end.
+// reason. It holds only while the walk cannot read the text, the code still hashes to Code, no
+// string literal of that code reads as a write, a lock or a transaction's begin or end, and each
+// text the code builds, each part built at run time standing as one token, passes as a statement
+// the walk reads does.
 //
 // Where the text takes a leaf no hash holds, the entry names each such leaf in Leaves, as the
-// census words it, and the reason says why the text is a read whatever the leaf holds; Code then
-// also holds the code of each function of Functions, which builds the text behind those leaves,
-// and the entry holds only while no non-test file of the program calls, or takes as a value, any
-// function of Uncalled. Functions and Uncalled name functions as program.TextName does.
+// census words it, and the reason says why the text is a read whatever the leaf holds: the census
+// reads the text the leaf stands in as one token, and the code behind it, its string literals one
+// by one, for a write, a lock or a transaction's begin or end alone, so what that code calls rests
+// on the reason, which Code pins. Code then also holds the code of each function of Functions,
+// which builds the text behind those leaves, and the entry holds only while no non-test file of
+// the program calls, or takes as a value, any function of Uncalled. Functions and Uncalled name
+// functions as program.TextName does.
 type BuiltRead struct {
 	Code, Reason string
 	Functions    []string
@@ -540,6 +554,8 @@ var Stops = Census{
 	ValueMethods:    valueMethods,
 	ResolutionCalls: resolutionCalls,
 	BuiltReads:      builtReads,
+	Views:           viewCalls,
+	ReadFunctions:   readOnlyFunctions,
 	CheckLayers: []string{
 		"api.server.drainBeforeAnswer", "api.server.varyOnDisplayTreesLayer", "api.server.refuseLimitedToken", "api.server.asOfGate",
 		"api.server.readV2QueryLayer", "api.server.refuseUnstorableParametersLayer", "api.server.resolveIDPrefixes", "api.server.withinSeenTarget",

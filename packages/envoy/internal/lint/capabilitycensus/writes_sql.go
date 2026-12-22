@@ -9,6 +9,7 @@ import (
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 	pgquery "github.com/wasilibs/go-pgquery"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/program"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
@@ -184,56 +185,70 @@ func (w *writesWalk) judgeText(statement writeStatement, at reading, text string
 		}
 		return
 	}
-	read := w.readSQL(text)
+	w.judgeRead(statement, at, strconv.Quote(text), text, w.readSQL(text))
+}
+
+// unprovenAdvice ends the report of a statement that calls what provenCall cannot prove.
+const unprovenAdvice = "which the census cannot show changes nothing outside the statement's transaction, as a call such as pg_current_xact_id's or " +
+	"setseed's does: the capability route changes nothing, so call only a built-in readOnlyBuiltins names, with why it changes nothing, or a function " +
+	"of readOnlyFunctions, which the census proves from the migrations"
+
+// judgeRead judges text, one SQL a reading of statement sends, which read reads and what names,
+// and reports whether it reported it.
+func (w *writesWalk) judgeRead(statement writeStatement, at reading, what, text string, read sqlRead) bool {
+	fault := ""
 	switch {
 	case read.control:
 		if !w.admits(statement, at, "", nil) {
-			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", which begins or ends a transaction: a commit would end the check's read-only mode, and the capability route "+
-				"begins and ends its own transaction alone")
+			fault = "it sends " + what + ", which begins or ends a transaction: a commit would end the check's read-only mode, and the capability route " +
+				"begins and ends its own transaction alone"
 		}
 	case read.locks || slices.ContainsFunc(read.calls, lockingFunction):
 		if !w.admits(statement, at, "", nil) {
-			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", which takes a lock, notifies, moves a sequence or sets the session, as a read-only transaction "+
-				"still lets it: a judge takes no lock and changes nothing another transaction sees")
+			fault = "it sends " + what + ", which takes a lock, notifies, moves a sequence or sets the session, as a read-only transaction " +
+				"still lets it: a judge takes no lock and changes nothing another transaction sees"
 		}
 	case read.unread != "":
 		if !w.admits(statement, at, "", nil) {
-			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", "+read.unread+", so the census cannot tell the functions it calls, which can take a lock or write "+
-				"on any transaction: send SQL the scanner reads, with block comments alone")
+			fault = "it sends " + what + ", " + read.unread + ", so the census cannot tell the functions it calls, which can take a lock or write " +
+				"on any transaction: send SQL the scanner reads, with block comments alone"
 		}
 	case len(read.unproven) > 0:
 		if !w.admits(statement, at, "", nil) {
-			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", which calls "+strings.Join(read.unproven, ", ")+", which the census cannot show changes nothing "+
-				"outside the statement's transaction, as a call such as pg_current_xact_id's or setseed's does: the capability route changes nothing, so call only a "+
-				"built-in readOnlyBuiltins names, with why it changes nothing")
+			fault = "it sends " + what + ", which calls " + strings.Join(read.unproven, ", ") + ", " + unprovenAdvice
 		}
 	case at.onTx:
 		if !read.readOnly && !w.admits(statement, at, "", nil) {
-			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", which is neither a read nor DDL, so the check's read-only transaction can run it: a write reaches "+
-				"a temporary table, which a name with no schema can be, and a set, a prepare or a listen changes what the check's later statements read or outlives "+
-				"the check on its connection: send only reads there")
+			fault = "it sends " + what + ", which is neither a read nor DDL, so the check's read-only transaction can run it: a write reaches " +
+				"a temporary table, which a name with no schema can be, and a set, a prepare or a listen changes what the check's later statements read or outlives " +
+				"the check on its connection: send only reads there"
 		}
 	case keyedwrite.Writes(text):
 		table, columns := writeColumns(text)
 		if runtimeTable(at.fn, text) || !w.admits(statement, at, table, columns) {
-			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", a write off the check's read-only transaction: the capability route writes nothing, so read on the check's "+
-				"transaction, or move the write out of the judge's path; only the caller resolution's writes Census.Resolution names pass, reached from the handler alone")
+			fault = "it sends " + what + ", a write off the check's read-only transaction: the capability route writes nothing, so read on the check's " +
+				"transaction, or move the write out of the judge's path; only the caller resolution's writes Census.Resolution names pass, reached from the handler alone"
 		}
 	case read.reads:
 	default:
-		w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", which is neither a read nor a write the census reads: the capability route reads alone")
+		fault = "it sends " + what + ", which is neither a read nor a write the census reads: the capability route reads alone"
 	}
+	if fault != "" {
+		w.report(at.fn, at.at, fault)
+	}
+	return fault != ""
 }
 
 // sqlRead is what Postgres's scanner reads of a statement's text: the name of each function the
 // text calls (calledName), each of those it calls that provenCall cannot show changes nothing
 // outside the statement's transaction (unproven), why the census cannot read those, "" where it
-// can, and what it reads of the text's statements, each as statementReads reads it: whether each
-// only reads, whether a read-only transaction runs each as a read or refuses it, and whether any
-// begins or ends a transaction, or takes a lock or notifies.
+// can, each name the text holds, an identifier or a keyword no grammar reserves, once (names), and
+// what it reads of the text's statements, each as statementReads reads it: whether each only
+// reads, whether a read-only transaction runs each as a read or refuses it, and whether any begins
+// or ends a transaction, or takes a lock or notifies.
 type sqlRead struct {
-	calls, unproven []string
-	unread          string
+	calls, unproven, names []string
+	unread                 string
 	statementRead
 }
 
@@ -248,23 +263,42 @@ func (read sqlRead) takes() bool {
 	return read.control || read.locks || slices.ContainsFunc(read.calls, lockingFunction)
 }
 
-// readSQL reads text, a statement's collapsed text, with Postgres's scanner, once for each text.
-// The scanner reads it token by token, where the parser reads whole statements: the text is the
-// fold's (sqltext.Result.Text), which stands each part built at run time by the string literals
-// within it, so the parser cannot read many a statement whose every token the scanner reads. The
-// census cannot read the functions of a text the scanner does not read, nor of one that holds a
-// line comment: the collapsed text no longer holds the line end that ends it, so the comment runs
-// on over what follows it.
+// readSQL reads text, a statement's collapsed text, with Postgres's scanner, once for each text,
+// and adds the calls of each view it names (throughViews). The scanner reads it token by token,
+// where the parser reads whole statements: the text is the fold's (sqltext.Result.Text), which
+// stands each part built at run time by the string literals within it, so the parser cannot read
+// many a statement whose every token the scanner reads. The census cannot read the functions of a
+// text the scanner does not read, nor of one that holds a line comment: the collapsed text no
+// longer holds the line end that ends it, so the comment runs on over what follows it.
 func (w *writesWalk) readSQL(text string) sqlRead {
-	if read, ok := w.scanned[text]; ok {
-		return read
+	read, ok := w.scanned[text]
+	if !ok {
+		read = scanSQL(text, w.table.ReadFunctions)
+		w.scanned[text] = read
 	}
-	read := scanSQL(text)
-	w.scanned[text] = read
+	return w.throughViews(read)
+}
+
+// throughViews is read with each call of each view it names that provenCall cannot prove
+// (Census.Views): a statement that reads a view runs the view's calls, which its text does not
+// show. A name is read as the view's wherever the text holds it, in any schema and as a column's
+// too.
+func (w *writesWalk) throughViews(read sqlRead) sqlRead {
+	var through []string
+	for _, name := range read.names {
+		for _, call := range w.table.Views[name] {
+			through = append(through, call+" (through the view "+name+")")
+		}
+	}
+	if len(through) > 0 {
+		read.unproven = append(slices.Clone(read.unproven), through...)
+	}
 	return read
 }
 
-func scanSQL(text string) (read sqlRead) {
+// scanSQL is what Postgres's scanner reads of text (sqlRead), each call of a function of
+// functions (Census.ReadFunctions) read as proven.
+func scanSQL(text string, functions []string) (read sqlRead) {
 	const unscanned = "which Postgres's scanner does not read"
 	if !utf8.ValidString(text) {
 		return sqlRead{unread: unscanned}
@@ -290,10 +324,14 @@ func scanSQL(text string) (read sqlRead) {
 			}
 			if name != "" {
 				read.calls = append(read.calls, name)
-				if !provenCall(text, tokens[:index]) {
+				if !provenCall(text, tokens, index, functions) && !slices.Contains(read.unproven, name) {
 					read.unproven = append(read.unproven, name)
 				}
 			}
+		}
+		if name := tokenName(text, token); (token.GetToken() == pg_query.Token_IDENT || token.GetKeywordKind() == pg_query.KeywordKind_UNRESERVED_KEYWORD) &&
+			!slices.Contains(read.names, name) {
+			read.names = append(read.names, name)
 		}
 	}
 	read.reads, read.readOnly = true, true
@@ -333,8 +371,11 @@ var (
 // Postgres refuses DDL and a select into there, of a temporary table too. Postgres runs a write
 // there where its table is temporary, which a name with no schema is once the session has made
 // one, so a write is neither, and nor is any other statement, such as a set, a prepare or a
-// listen. control is whether it begins or ends a transaction or a part of one, and locks whether
-// it takes a lock or notifies: a lock or a notify, or a select's locking clause anywhere in it.
+// listen. A statement that starts with a parameter, and holds no write's keyword, reads as a
+// select does: Postgres runs no such statement, and in a built text it is one a part built at run
+// time begins, which the statement's entry of Census.BuiltReads names, with why that part reads.
+// control is whether it begins or ends a transaction or a part of one, and locks whether it takes
+// a lock or notifies: a lock or a notify, or a select's locking clause anywhere in it.
 func statementReads(tokens []*pg_query.ScanToken) statementRead {
 	var kinds []pg_query.Token
 	for _, token := range tokens {
@@ -360,7 +401,7 @@ func statementReads(tokens []*pg_query.ScanToken) statementRead {
 		first = kinds[at]
 	}
 	switch {
-	case slices.Contains(readKeywords, first) && !writes:
+	case (slices.Contains(readKeywords, first) || first == pg_query.Token_PARAM) && !writes:
 		read.reads, read.readOnly = !into, true
 	case slices.Contains(ddlKeywords, first):
 		read.readOnly = true
@@ -415,14 +456,18 @@ var namesNoCall = []pg_query.Token{pg_query.Token_AS, pg_query.Token_TYPECAST, p
 var grammarPairs = [][2]pg_query.Token{{pg_query.Token_ON, pg_query.Token_CONFLICT}, {pg_query.Token_ORDER, pg_query.Token_BY},
 	{pg_query.Token_GROUP_P, pg_query.Token_BY}, {pg_query.Token_PARTITION, pg_query.Token_BY}}
 
-// provenCall reports whether the parenthesis after tokens, tokens of text, calls a built-in of
-// readOnlyBuiltins, by its name alone or in pg_catalog, or no function: where the name is a keyword
-// Postgres's grammar reads there itself (a reserved or a column-name keyword, unquoted and with no
-// schema, which no function can be named, or the second of grammarPairs), or follows a token of
-// namesNoCall. A function the migrations create is none of these, though it writes nothing, since
+// provenCall reports whether the parenthesis tokens[open], of text, calls a built-in of
+// readOnlyBuiltins, by its name alone or in pg_catalog, a function of functions
+// (Census.ReadFunctions), by its name alone or in public, or no function: where the name is a
+// keyword Postgres's grammar reads there itself (a reserved or a column-name keyword, unquoted and
+// with no schema, which no function can be named, or the second of grammarPairs), follows a token
+// of namesNoCall, or names a common table expression whose column list the parenthesis opens
+// (commonTableColumns), or where the parenthesis opens a common table expression's query after as
+// not materialized, where not before a call of a function named materialized cannot follow as.
+// Any other function the migrations create is none of these, though it can write nothing, since
 // one can still take a lock or notify (priority_members_lock, the *_notify functions).
-func provenCall(text string, tokens []*pg_query.ScanToken) bool {
-	at := previousToken(tokens, len(tokens))
+func provenCall(text string, tokens []*pg_query.ScanToken, open int, functions []string) bool {
+	at := previousToken(tokens, open)
 	if at < 0 {
 		return true
 	}
@@ -441,9 +486,103 @@ func provenCall(text string, tokens []*pg_query.ScanToken) bool {
 		return true
 	case schema == "" && before >= 0 && slices.Contains(grammarPairs, [2]pg_query.Token{tokens[before].GetToken(), name.GetToken()}):
 		return true
+	case schema == "" && commonTableColumns(tokens, at, open):
+		return true
+	case schema == "" && name.GetToken() == pg_query.Token_MATERIALIZED && before >= 0 && tokens[before].GetToken() == pg_query.Token_NOT:
+		if as := previousToken(tokens, before); as >= 0 && tokens[as].GetToken() == pg_query.Token_AS {
+			return true
+		}
 	}
-	_, builtin := readOnlyBuiltins[tokenName(text, name)]
-	return builtin && (schema == "" || schema == "pg_catalog")
+	called := tokenName(text, name)
+	_, builtin := readOnlyBuiltins[called]
+	return builtin && (schema == "" || schema == "pg_catalog") || slices.Contains(functions, called) && (schema == "" || schema == "public")
+}
+
+// commonTableColumns reports whether tokens[name], before the parenthesis tokens[open], names a
+// common table expression of a with list, past its first, whose column list that parenthesis
+// opens: the list closes before as, [not] materialized and the parenthesis of its query, and a
+// comma comes before the name, after the query of the list's common table expression before it,
+// and so on back to the with or the recursive that starts the list. A call can close before as
+// and a parenthesis too, a function's in a from list with its column definitions, so the name's
+// place in a with list is what tells them apart; a list whose query a search or a cycle clause
+// follows is read as no such list. The first's name follows with or recursive (namesNoCall).
+func commonTableColumns(tokens []*pg_query.ScanToken, name, open int) bool {
+	is := func(at int, kinds ...pg_query.Token) bool {
+		return at >= 0 && at < len(tokens) && slices.Contains(kinds, tokens[at].GetToken())
+	}
+	after := nextToken(tokens, matchingParenthesis(tokens, open))
+	if !is(after, pg_query.Token_AS) {
+		return false
+	}
+	if after = nextToken(tokens, after); is(after, pg_query.Token_NOT) {
+		if after = nextToken(tokens, after); !is(after, pg_query.Token_MATERIALIZED) {
+			return false
+		}
+	}
+	if is(after, pg_query.Token_MATERIALIZED) {
+		after = nextToken(tokens, after)
+	}
+	if !is(after, pg_query.Token_ASCII_40) {
+		return false
+	}
+	for at := previousToken(tokens, name); ; at = previousToken(tokens, at) {
+		switch {
+		case is(at, pg_query.Token_WITH, pg_query.Token_RECURSIVE):
+			return true
+		case !is(at, pg_query.Token_ASCII_44):
+			return false
+		}
+		if at = previousToken(tokens, at); !is(at, pg_query.Token_ASCII_41) {
+			return false
+		}
+		at = previousToken(tokens, matchingParenthesis(tokens, at))
+		if is(at, pg_query.Token_MATERIALIZED) {
+			if at = previousToken(tokens, at); is(at, pg_query.Token_NOT) {
+				at = previousToken(tokens, at)
+			}
+		}
+		if !is(at, pg_query.Token_AS) {
+			return false
+		}
+		if at = previousToken(tokens, at); is(at, pg_query.Token_ASCII_41) {
+			at = previousToken(tokens, matchingParenthesis(tokens, at))
+		}
+		if at < 0 || tokens[at].GetToken() != pg_query.Token_IDENT && tokens[at].GetKeywordKind() == pg_query.KeywordKind_NO_KEYWORD {
+			return false
+		}
+	}
+}
+
+// matchingParenthesis is the index of the parenthesis of tokens that closes the one tokens[at]
+// opens, or opens the one it closes; len(tokens) where none does, which no token follows, and -1
+// where none does before it.
+func matchingParenthesis(tokens []*pg_query.ScanToken, at int) int {
+	step, depth := 1, 0
+	if tokens[at].GetToken() == pg_query.Token_ASCII_41 {
+		step = -1
+	}
+	for ; at >= 0 && at < len(tokens); at += step {
+		switch tokens[at].GetToken() {
+		case pg_query.Token_ASCII_40:
+			depth += step
+		case pg_query.Token_ASCII_41:
+			depth -= step
+		}
+		if depth == 0 {
+			return at
+		}
+	}
+	return at
+}
+
+// nextToken is the index of the first token of tokens after after that is no block comment,
+// len(tokens) where there is none.
+func nextToken(tokens []*pg_query.ScanToken, after int) int {
+	at := after + 1
+	for at < len(tokens) && tokens[at].GetToken() == pg_query.Token_C_COMMENT {
+		at++
+	}
+	return at
 }
 
 // previousToken is the index of the last token of tokens before before that is no block
@@ -472,9 +611,9 @@ func lockingFunction(name string) bool {
 }
 
 // postgresMajors are the major versions of Postgres whose documentation each entry of
-// readOnlyBuiltins was read against: each the Dispatch server's database runs
+// readOnlyBuiltins was read against: each the Dispatch server's database can run
 // (TestEachBuiltinIsReadForThePostgresDispatchRuns).
-var postgresMajors = []string{"16", "18"}
+var postgresMajors = []string{"16", "17", "18"}
 
 // readOnlyBuiltins are the built-in functions a statement the capability route sends may call,
 // each with why it changes nothing outside the statement: it computes its result from its
@@ -482,24 +621,90 @@ var postgresMajors = []string{"16", "18"}
 // transaction, assigns that transaction no id, and leaves no state of the session or the cluster
 // behind. Each was read against the documentation of each major of postgresMajors.
 var readOnlyBuiltins = map[string]string{
-	"array_agg":              "an aggregate: its rows' values gathered into one array",
-	"bool_or":                "an aggregate: whether any of its rows' values is true",
-	"cardinality":            "the count of an array's elements, computed from the array alone",
-	"count":                  "an aggregate: the count of its rows, or of its argument's non-null values",
-	"jsonb_agg":              "an aggregate: its rows' values gathered into one jsonb array",
-	"jsonb_build_array":      "a jsonb array of its arguments",
-	"jsonb_build_object":     "a jsonb object of its arguments' keys and values",
-	"jsonb_path_exists":      "whether a jsonb path matches its jsonb argument",
-	"jsonb_path_query_array": "the items a jsonb path matches in its jsonb argument, as an array",
-	"lag":                    "a window function: a value of an earlier row of its window",
-	"lower":                  "its text argument in lower case",
-	"make_interval":          "an interval of its arguments' parts",
-	"max":                    "an aggregate: the greatest of its rows' values",
-	"now":                    "the start time of the statement's transaction, which it reads",
-	"row_number":             "a window function: its row's number in its window",
-	"starts_with":            "whether its first text argument starts with its second",
-	"to_jsonb":               "its argument as jsonb",
-	"unnest":                 "the rows of its array arguments' elements",
+	"array_agg":                 "an aggregate: its rows' values gathered into one array",
+	"array_remove":              "its array argument less each element equal to its second argument",
+	"bool_or":                   "an aggregate: whether any of its rows' values is true",
+	"btrim":                     "its text argument less the longest run of the given characters, or of spaces, at its start and its end",
+	"cardinality":               "the count of an array's elements, computed from the array alone",
+	"count":                     "an aggregate: the count of its rows, or of its argument's non-null values",
+	"json_agg":                  "an aggregate: its rows' values gathered into one json array",
+	"json_build_object":         "a json object of its arguments' keys and values",
+	"jsonb_agg":                 "an aggregate: its rows' values gathered into one jsonb array",
+	"jsonb_array_elements":      "the rows of a jsonb array's elements",
+	"jsonb_array_elements_text": "the rows of a jsonb array's elements, as text",
+	"jsonb_build_array":         "a jsonb array of its arguments",
+	"jsonb_build_object":        "a jsonb object of its arguments' keys and values",
+	"jsonb_path_exists":         "whether a jsonb path matches its jsonb argument",
+	"jsonb_path_query_array":    "the items a jsonb path matches in its jsonb argument, as an array",
+	"lag":                       "a window function: a value of an earlier row of its window",
+	"length": "the length of its argument, computed from it alone: a text's characters, a byte or a bit string's bytes or bits, a geometric " +
+		"value's length, a tsvector's lexemes",
+	"lower":         "its text argument in lower case",
+	"make_interval": "an interval of its arguments' parts",
+	"max":           "an aggregate: the greatest of its rows' values",
+	"min":           "an aggregate: the least of its rows' values",
+	"now":           "the start time of the statement's transaction, which it reads",
+	"pg_input_is_valid": "whether its text argument is valid input for the type its second argument names, read by that type's input function in " +
+		"its soft-error mode: a built-in type's or an extension's (migrationExtensions), each of which computes from the text, or a domain's, " +
+		"whose check the migrations hold to what provenCall proves (TestViewCallsAreTheMigrations)",
+	"row_number":  "a window function: its row's number in its window",
+	"split_part":  "the field of its text argument between the occurrences of a delimiter the count names",
+	"starts_with": "whether its first text argument starts with its second",
+	"strpos":      "the position of a substring in its text argument, or zero",
+	"substr":      "the part of its text or byte string argument from a start, for a count",
+	"to_char":     "its time stamp, interval or number argument as text by its format argument, read with the session's locale settings",
+	"to_jsonb":    "its argument as jsonb",
+	"unnest":      "the rows of its array arguments' elements",
+}
+
+// viewCalls are the views the migrations create (Census.Views), each with each call of its query,
+// and of each view it reads, that provenCall cannot prove, as the latest migration to define it
+// leaves it (TestViewCallsAreTheMigrations).
+var viewCalls = map[string][]string{}
+
+// readOnlyFunctions are the functions the migrations create that the census proves change
+// nothing outside the statement that calls them (Census.ReadFunctions), sorted: each definition
+// of the name the migrations leave is written in SQL with no SET clause, its body's every
+// statement only reads, takes no lock and calls only what provenCall proves, these functions
+// included, and no function Postgres or an extension the migrations create defines has its name,
+// which a call by the name alone could resolve to (TestViewCallsAreTheMigrations).
+var readOnlyFunctions = []string{
+	"artifact_version_search", "backlink_ask_of_part", "block_pointer_targets", "block_ref_listed", "check_states_issue_repo", "decisions_documents",
+	"issue_embedding_spec", "issue_embedding_text", "meaning_vectors_owner", "meaning_vectors_partition_name", "merge_bot_claimed_issue",
+	"merge_bot_linked_issue", "owner_lock_fleet_read", "pull_request_head_in_repo", "search_coverage_issue_inputs", "search_items_bm25_config",
+	"user_threads_login",
+}
+
+// migrationExtensions are the extensions the migrations create, each read in its install script at
+// version, the one the test Postgres installs (TestEachExtensionIsReadAtItsPinnedVersion), with why
+// nothing of it that a statement of the capability route can reach changes anything outside the
+// statement: no function or aggregate of it has a name of readOnlyBuiltins, nor of
+// readOnlyFunctions (testdata/postgres_functions.txt lists its functions), so no call the census
+// proves resolves to it, and a statement reaches one of its casts or operators only where its text
+// names a type of the extension's or an operator name no built-in operator has
+// (TestViewCallsAreTheMigrations refuses an extension this does not name).
+var migrationExtensions = map[string]extensionRead{
+	"btree_gin": {version: "1.3", reason: "GIN operator classes over built-in types, whose support functions, each named gin_..., " +
+		"run only in a GIN index's build and scans and compute from their arguments (btree_gin--1.0.sql to btree_gin--1.2--1.3.sql, " +
+		"PostgreSQL 16's, 17's and 18's contrib). It creates no cast and no operator"},
+	"pg_textsearch": {version: "1.5.1", reason: "the access method bm25; the types bm25vector and bm25query with their input and output " +
+		"functions; to_bm25query; = on bm25vector and on bm25query; <@>, scoring text or text[] against a bm25query or a text from its " +
+		"arguments and the index it reads; and maintenance and test functions named bm25_..., which write the index and which a " +
+		"statement runs only by a call that names them, which provenCall refuses (pg_textsearch--1.5.1.sql). It creates no cast; " +
+		"its = takes only its own types, and no built-in operator is named <@>"},
+	"vector": {version: "0.8.7", reason: "pgvector: the types vector, halfvec and sparsevec with their input and output functions; " +
+		"casts between them and from integer, real, double precision and numeric arrays to them, and from vector and halfvec to " +
+		"real[]; their distance, arithmetic and comparison operators; <~> and <%> on bit, names no built-in operator has; the " +
+		"aggregates avg and sum over them; and the access methods hnsw and ivfflat (vector--0.8.7.sql, to which " +
+		"20261220063613_vector_0_8_7 moves an older install). Each cast and each other operator takes or gives one of its types, " +
+		"and each computes from its arguments"},
+}
+
+// extensionRead is an extension the census read: the version of its install script it read, and
+// why nothing of it a statement of the capability route can reach changes anything outside the
+// statement.
+type extensionRead struct {
+	version, reason string
 }
 
 // runtimeTable reports whether text, a statement fn's code sends, writes a table that code builds
@@ -523,8 +728,9 @@ func runtimeTable(fn *node, text string) bool {
 // unread judges a reading of statement whose SQL the census cannot read: only an entry of
 // Census.BuiltReads passes it, while the code that builds its text hashes as the entry pins it, no
 // leaf of that text is one no hash holds but those the entry names, no string literal of that
-// code reads as a write, a lock or a transaction's begin or end, and no non-test file calls a
-// function the entry holds uncalled.
+// code reads as a write, a lock or a transaction's begin or end, no non-test file calls a
+// function the entry holds uncalled, and each text that code builds passes as a whole statement
+// does (judgeBuilt).
 func (w *writesWalk) unread(statement writeStatement, at reading) {
 	const unread = "it sends a statement whose SQL the census cannot read, so it cannot tell it from a write"
 	entry, named := w.table.BuiltReads[statement.key]
@@ -561,28 +767,90 @@ func (w *writesWalk) unread(statement writeStatement, at reading) {
 	case built.hash != entry.Code:
 		w.report(at.fn, at.at, "Census.BuiltReads pins the code that builds its statement as "+entry.Code+", and that code now hashes to "+built.hash+
 			": read again each function and declaration the statement's text is built from, and pin its hash where the entry's reason holds for it, or take the entry off")
+	default:
+		w.judgeBuilt(statement, at, built)
 	}
 }
 
+// judgeBuilt judges each text the code that builds statement's text gives (builtTexts) by the
+// rules of a statement the census reads, up to the first that reports, and then the calls of
+// them all that provenCall cannot prove, in one report. A string literal of that code that no
+// text holds, one behind a leaf the entry names, is still read alone (pieceTakes).
+func (w *writesWalk) judgeBuilt(statement writeStatement, at reading, built builtText) {
+	texts, more := w.c.code.builtTexts(built.in, built.text)
+	if more {
+		w.report(at.fn, at.at, "it sends a statement whose SQL is built at run time, and the code that builds it can build more than "+strconv.Itoa(maxBuiltTexts)+
+			" texts, which the census does not read, so it cannot tell each from a write: build fewer")
+		return
+	}
+	standing := ", a text its code builds, " + strings.TrimSpace(builtPart) + " standing for each part built at run time"
+	var unproven, calling []string
+	for _, text := range texts {
+		read := w.readSQL(text)
+		if len(read.unproven) > 0 {
+			calling = append(calling, text)
+			for _, name := range read.unproven {
+				if !slices.Contains(unproven, name) {
+					unproven = append(unproven, name)
+				}
+			}
+			read.unproven = nil
+		}
+		if w.judgeRead(statement, at, strconv.Quote(text)+standing, text, read) {
+			return
+		}
+	}
+	if len(calling) == 0 || w.admits(statement, at, "", nil) {
+		return
+	}
+	calls := ", which calls "
+	if len(calling) > 1 {
+		calls = ", and " + strconv.Itoa(len(calling)-1) + " more texts it builds, which between them call "
+	}
+	w.report(at.fn, at.at, "it sends "+strconv.Quote(calling[0])+standing+calls+strings.Join(unproven, ", ")+", "+unprovenAdvice)
+}
+
 // builtText is the code that builds a statement's text at run time, as Census.BuiltReads pins it:
-// its hash (builtCode.closure), each leaf of the text no hash holds, and each string literal of
-// that code that reads as a write, a lock or a transaction's begin or end, quoted; read is false
-// where the census holds no text of the statement (program.TextFunc.Sent), and missing is each
-// function an entry pins besides that the census holds no text of.
+// its hash (builtCode.closure), each leaf of the text no hash holds, each string literal of that
+// code that reads as a write, a lock or a transaction's begin or end, quoted, and the function
+// that sends the statement and the text it sends, which judgeBuilt reads; read is false where the
+// census holds no text of the statement (program.TextFunc.Sent), and missing is each function an
+// entry pins besides that the census holds no text of.
 type builtText struct {
 	read    bool
 	hash    string
 	others  []string
 	writes  []string
 	missing []string
+	in      *program.TextFunc
+	text    *program.Text
 }
 
-// builder is the code that builds statement's text, with the code of each of functions besides.
+// builtKey is a statement built at run time, as builtCode keeps its code: its site, and the
+// functions its entry of Census.BuiltReads pins besides, one to a line.
+type builtKey struct {
+	site      SiteKey
+	functions string
+}
+
+// builder is the code that builds statement's text, with the code of each of functions besides,
+// once for each.
 func (w *writesWalk) builder(statement writeStatement, functions []string) builtText {
 	if w.c.code == nil {
 		w.c.code = newBuiltCode(w.c.prog)
 	}
 	code := w.c.code
+	key := builtKey{site: statement.key, functions: strings.Join(functions, "\n")}
+	if built, ok := code.built[key]; ok {
+		return built
+	}
+	built := w.build(code, statement, functions)
+	code.built[key] = built
+	return built
+}
+
+// build is what builder reads of statement's code.
+func (w *writesWalk) build(code *builtCode, statement writeStatement, functions []string) builtText {
 	fn := code.funcs[textName(statement.fn)]
 	if fn == nil || statement.fn.fn == nil {
 		return builtText{}
@@ -591,12 +859,13 @@ func (w *writesWalk) builder(statement writeStatement, functions []string) built
 	if statement.at.at.IsValid() {
 		site, _ = report.SiteOf(w.c.pass, statement.at.at)
 	}
-	for _, sent := range fn.Sent {
+	for index := range fn.Sent {
+		sent := &fn.Sent[index]
 		if statement.fn.fn.Package.Site(sent.At) != site {
 			continue
 		}
 		lines := map[string]bool{"func " + fn.Name + " " + fn.Code: true}
-		built := builtText{read: true, others: code.follow(fn, sent.Text, lines)}
+		built := builtText{read: true, others: code.follow(fn, sent.Text, lines), in: fn, text: &sent.Text}
 		for _, name := range functions {
 			if pinned := code.funcs[name]; pinned != nil {
 				lines["func "+pinned.Name+" "+pinned.Code] = true
@@ -622,7 +891,12 @@ func (w *writesWalk) builder(statement writeStatement, functions []string) built
 				}
 			}
 			for _, piece := range pieces {
-				if keyedwrite.Writes(piece) || pieceTakes(piece) {
+				takes, ok := code.takes[piece]
+				if !ok {
+					takes = keyedwrite.Writes(piece) || pieceTakes(piece)
+					code.takes[piece] = takes
+				}
+				if takes {
 					built.writes = append(built.writes, strconv.Quote(piece))
 				}
 			}
@@ -643,7 +917,7 @@ func (w *writesWalk) builder(statement writeStatement, functions []string) built
 func pieceTakes(piece string) bool {
 	scanned := false
 	for _, reading := range []string{piece, "'" + piece, piece + "'", "'" + piece + "'"} {
-		read := scanSQL(reading)
+		read := scanSQL(reading, nil)
 		if read.unread != "" {
 			continue
 		}
@@ -698,6 +972,36 @@ func (entry ResolutionWrite) writes() string {
 		return "nothing"
 	}
 	return entry.Table + " (" + strings.Join(entry.Columns, ", ") + ")"
+}
+
+// lineCommentsCut is text, a built statement's text before the fold collapses it, with each line
+// comment Postgres's scanner reads in it cut, which still ends at its line end, but one that holds
+// a part built at run time, which can hold a line end of its own; text as it is where the scanner
+// does not read it. The collapsed text holds no line end, so a line comment there would run on
+// over what follows it (scanSQL).
+func lineCommentsCut(text string) (cut string) {
+	defer func() {
+		if recover() != nil {
+			cut = text
+		}
+	}()
+	scanned, err := pgquery.Scan(text)
+	if err != nil || !utf8.ValidString(text) {
+		return text
+	}
+	var out strings.Builder
+	from := 0
+	for _, token := range scanned.GetTokens() {
+		comment := text[token.GetStart():token.GetEnd()]
+		if token.GetToken() != pg_query.Token_SQL_COMMENT || strings.Contains(comment, strings.TrimSpace(builtPart)) {
+			continue
+		}
+		out.WriteString(text[from:token.GetStart()])
+		out.WriteString(" ")
+		from = int(token.GetEnd())
+	}
+	out.WriteString(text[from:])
+	return out.String()
 }
 
 // uncommented is text less the block comments it starts with. Only those are cut: no string

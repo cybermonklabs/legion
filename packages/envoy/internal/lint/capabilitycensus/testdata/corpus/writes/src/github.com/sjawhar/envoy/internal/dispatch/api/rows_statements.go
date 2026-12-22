@@ -452,6 +452,140 @@ func heldStepsStatement(table string, held bool) string {
 	return "select key from " + table
 }
 
+// A statement built at run time, under its entry of Census.BuiltReads, whose text calls setseed in
+// a string literal of the code that builds it.
+// corpus: writes/built-read-piece-setseed
+func readStepsSeeded(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, seededStepsStatement(heldStepsTable))
+	return err
+}
+
+// seededStepsStatement is a read of the keys of table that seeds the session's random numbers.
+// corpus+: writes/built-read-piece-setseed
+func seededStepsStatement(table string) string {
+	return "select setseed(0.5), key from " + table
+}
+
+// A statement built at run time, under its entry of Census.BuiltReads, whose locking clause the
+// code that builds it splits across two string literals.
+// corpus: writes/built-read-split-for-update
+func readStepsLocked(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, lockedStepsStatement(heldStepsTable))
+	return err
+}
+
+// lockedStepsStatement is a read of the keys of table that locks its rows.
+// corpus+: writes/built-read-split-for-update
+func lockedStepsStatement(table string) string {
+	return "select key from " + table + " for" + " update"
+}
+
+// A statement built at run time, under its entry of Census.BuiltReads, whose every text reads and
+// calls a listed built-in.
+// corpus: writes/admitted-built-read-texts
+func readStepsSeenBefore(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, seenStepsStatement(heldStepsTable))
+	return err
+}
+
+// seenStepsStatement is a read of the keys of table seen before the transaction began.
+// corpus+: writes/admitted-built-read-texts
+func seenStepsStatement(table string) string {
+	return "select key from " + table + " where seen_at < now()"
+}
+
+// A statement built at run time, under its entry of Census.BuiltReads, whose code calls setseed
+// only where its caller's constant argument asks for it, which this caller does not.
+// corpus: writes/admitted-built-read-refuted-branch
+func readStepsGuardedPlain(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, guardedStepsStatement(heldStepsTable, false))
+	return err
+}
+
+// The same statement where the caller's constant argument asks for setseed.
+// corpus: writes/built-read-guarded-branch-taken
+func readStepsGuardedSeeded(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, guardedStepsStatement(heldStepsTable, true))
+	return err
+}
+
+// guardedStepsStatement is a read of the keys of table that seeds the session's random numbers
+// where seeded.
+func guardedStepsStatement(table string, seeded bool) string {
+	clause := ""
+	if seeded {
+		clause = ", setseed(0.5)"
+	}
+	return "select key" + clause + " from " + table
+}
+
+// A call of a function whose quoted name is NOW, which Postgres reads as no built-in now.
+// corpus: writes/quoted-uppercase-now
+func readStepsAtQuotedNow(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, `select key from steps where seen_at < "NOW"()`)
+	return err
+}
+
+// A call of the built-in now by its quoted name.
+// corpus: writes/admitted-quoted-lowercase-now
+func readStepsAtQuotedLowerNow(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, `select key from steps where seen_at < "now"()`)
+	return err
+}
+
+// A read of a view whose query calls setseed (testdata/corpus/writes/migrations).
+// corpus: writes/view-calls-setseed
+func readStepSamples(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, `select key from step_samples`)
+	return err
+}
+
+// A read of a view whose query calls a listed built-in alone.
+// corpus: writes/admitted-view-listed-calls
+func readStepTotals(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, `select total from step_totals`)
+	return err
+}
+
+// A call of a function the migrations create whose body only reads, which the census proves
+// (testdata/corpus/writes/migrations).
+// corpus: writes/admitted-migration-function-read
+func readStepLabels(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, `select step_label(key) from steps`)
+	return err
+}
+
+// A call of a function the migrations create whose body calls setseed.
+// corpus: writes/migration-function-calls-setseed
+func readStepSeeds(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, `select step_seeded(key) from steps`)
+	return err
+}
+
+// A call of a function the migrations create whose body writes a row.
+// corpus: writes/migration-function-writes
+func readStepMarks(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, `select step_marked(key) from steps`)
+	return err
+}
+
+// Common table expressions past the first of a with list, each with its column list, which
+// names no function.
+// corpus: writes/admitted-cte-column-list-after-comma
+func readStepChains(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, `with firsts (key) as (select key from steps), seconds (key) as not materialized (select key from firsts),
+		thirds (key) as materialized (select key from seconds) select key from thirds`)
+	return err
+}
+
+// A function of a from list, after a comma, with its column definitions and no alias, which
+// still calls it.
+// corpus: writes/from-list-call-with-column-definitions
+func readStepRecords(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, `select s.key, n from steps s, json_to_recordset(s.payload) as (n int)`)
+	return err
+}
+
 // A session lock on the check's transaction's connection, sent by ExecParams, no statement method.
 // corpus: writes/pgx-conn-execparams
 func lockStepSession(ctx context.Context, q queryer, key string) error {

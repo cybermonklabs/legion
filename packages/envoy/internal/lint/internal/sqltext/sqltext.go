@@ -1,14 +1,14 @@
 // Package sqltext folds the text of each string expression of a package of the module, as the
 // code rules that read SQL read a statement: a string literal, or a + chain of literals,
-// constants and package-level string variables, lower-cased with each run of whitespace
-// collapsed to one space (Collapse), so a clause written across several lines of a raw string,
-// or split between constants, reads as one statement. A constant's value comes from go/types, of
-// whichever package of the module declares it, and a package-level variable of another package
-// from the fact its own package's pass exports. Only the module's own files are read, so a
-// package of another module gives the fold no text: its constants and variables are no part of a
-// statement's known text. Printf reads the directives of a printf format as package fmt does, for
-// the rules that read a statement a formatting function of fmt builds, and TablePattern names a
-// table in the patterns the rules read a statement with.
+// constants and package-level string variables, lower-cased but for what Postgres reads by its
+// case, with each run of whitespace collapsed to one space (Collapse), so a clause written across
+// several lines of a raw string, or split between constants, reads as one statement. A
+// constant's value comes from go/types, of whichever package of the module declares it, and a
+// package-level variable of another package from the fact its own package's pass exports. Only
+// the module's own files are read, so a package of another module gives the fold no text: its
+// constants and variables are no part of a statement's known text. Printf reads the directives of
+// a printf format as package fmt does, for the rules that read a statement a formatting function
+// of fmt builds, and TablePattern names a table in the patterns the rules read a statement with.
 //
 // Analyzer holds no rule and reports nothing. The rules that read folded text require it and
 // read its Result; it stays out of lint.Analyzers, and the multichecker runs it because they
@@ -123,9 +123,117 @@ func (r *Result) In(node ast.Node) []Statement {
 // whitespace is a run of whitespace, which a statement's text collapses to one space.
 var whitespace = regexp.MustCompile(`\s+`)
 
-// Collapse is text as a statement's Text reads it: lower-cased, each run of whitespace one space.
+// Collapse is text as a statement's Text reads it: each run of whitespace one space, and
+// lower-cased but for a double-quoted identifier and a dollar quote's tag, which Postgres reads by
+// their case (caseKept), so a quoted "NOW" stays a name other than now.
 func Collapse(text string) string {
-	return whitespace.ReplaceAllString(strings.ToLower(text), " ")
+	return whitespace.ReplaceAllString(caseKept(text), " ")
+}
+
+// caseKept is text lower-cased but for each double-quoted identifier and each dollar quote's tag,
+// read as Postgres's scanner reads text from a statement's start: past comments, which nest, and
+// string literals, whose escape form an E before the quote marks, a quote within neither starts an
+// identifier, and a $ that no identifier's character comes before starts a dollar quote where a
+// tag follows it, which only the same tag ends.
+func caseKept(text string) string {
+	var out strings.Builder
+	lowered := 0
+	keep := func(from, to int) {
+		out.WriteString(strings.ToLower(text[lowered:from]))
+		out.WriteString(text[from:to])
+		lowered = to
+	}
+	for at := 0; at < len(text); {
+		switch rest := text[at:]; {
+		case strings.HasPrefix(rest, "--"):
+			end := strings.IndexByte(rest, '\n')
+			if end < 0 {
+				end = len(rest)
+			}
+			at += end
+		case strings.HasPrefix(rest, "/*"):
+			at += blockCommentLength(rest)
+		case rest[0] == '\'':
+			escaped := at > 0 && (text[at-1] == 'e' || text[at-1] == 'E') && (at == 1 || !identifierByte(text[at-2]))
+			at += literalLength(rest, '\'', escaped)
+		case rest[0] == '"':
+			end := at + literalLength(rest, '"', false)
+			keep(at, end)
+			at = end
+		case rest[0] == '$' && (at == 0 || !identifierByte(text[at-1])) && dollarTag(rest) != "":
+			tag := dollarTag(rest)
+			keep(at, at+len(tag))
+			at += len(tag)
+			if closing := strings.Index(text[at:], tag); closing >= 0 {
+				at += closing
+				keep(at, at+len(tag))
+				at += len(tag)
+			} else {
+				at = len(text)
+			}
+		default:
+			at++
+		}
+	}
+	out.WriteString(strings.ToLower(text[lowered:]))
+	return out.String()
+}
+
+// blockCommentLength is the length of the block comment text starts with, the comments nested in
+// it included, or of text where it does not end.
+func blockCommentLength(text string) int {
+	depth := 0
+	for at := 0; at+1 < len(text); at++ {
+		switch text[at : at+2] {
+		case "/*":
+			depth++
+			at++
+		case "*/":
+			depth--
+			at++
+			if depth == 0 {
+				return at + 1
+			}
+		}
+	}
+	return len(text)
+}
+
+// literalLength is the length of the literal text starts with, quoted by quote, which a doubled
+// quote does not end, nor, where escaped, a quote after a backslash; or of text where it does not
+// end.
+func literalLength(text string, quote byte, escaped bool) int {
+	for at := 1; at < len(text); at++ {
+		switch {
+		case escaped && text[at] == '\\':
+			at++
+		case text[at] == quote && at+1 < len(text) && text[at+1] == quote:
+			at++
+		case text[at] == quote:
+			return at + 1
+		}
+	}
+	return len(text)
+}
+
+// dollarTag is the tag text starts with, "$$" or "$" with an identifier and a "$" after it, as
+// Postgres's scanner reads a dollar quote's delimiter; "" where text starts with none.
+func dollarTag(text string) string {
+	for at := 1; at < len(text); at++ {
+		switch b := text[at]; {
+		case b == '$':
+			return text[:at+1]
+		case b == '_' || b >= 0x80 || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || at > 1 && '0' <= b && b <= '9':
+		default:
+			return ""
+		}
+	}
+	return ""
+}
+
+// identifierByte reports whether b can be a byte of an identifier Postgres reads past its first.
+func identifierByte(b byte) bool {
+	return b == '_' || b == '$' || b >= 0x80 || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9'
 }
 
 // TablePattern is the source of a regular expression that matches table as a statement names it:

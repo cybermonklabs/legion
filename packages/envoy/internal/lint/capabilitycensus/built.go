@@ -18,6 +18,10 @@ import (
 // the fields it stores into; each package-level map of strings and the maps it writes; each
 // exported function the module calls or takes as a value; and the code hash of each declared
 // function that keeps no text (program.Package.Hashes), which a stop's code pin reads (Facts.Code).
+// It keeps, once read, what the walk of the writes reads of each statement built at run time:
+// its code (writesWalk.builder), by its site and the functions its entry pins; the texts it
+// builds (builtTexts), by the text the statement sends; and whether each string literal of that
+// code reads as a write, a lock or a transaction's begin or end.
 type builtCode struct {
 	funcs     map[string]*program.TextFunc
 	decls     map[string]*program.TextDeclaration
@@ -30,6 +34,9 @@ type builtCode struct {
 	maps      map[string]*program.TextMap
 	mapWrites map[string]bool
 	called    map[string]bool
+	built     map[builtKey]builtText
+	rendered  map[*program.Text]rendering
+	takes     map[string]bool
 }
 
 // textCall is a call that hands a function text: the code that makes it, its line in a closure
@@ -45,7 +52,8 @@ type textCall struct {
 func newBuiltCode(prog *program.Program) *builtCode {
 	code := &builtCode{funcs: map[string]*program.TextFunc{}, decls: map[string]*program.TextDeclaration{}, hashes: map[string]string{},
 		assigned: map[string]bool{}, taken: map[string]bool{}, callers: map[string][]textCall{}, fields: map[string][]program.FieldLiteral{},
-		stored: map[string]bool{}, maps: map[string]*program.TextMap{}, mapWrites: map[string]bool{}, called: map[string]bool{}}
+		stored: map[string]bool{}, maps: map[string]*program.TextMap{}, mapWrites: map[string]bool{}, called: map[string]bool{},
+		built: map[builtKey]builtText{}, rendered: map[*program.Text]rendering{}, takes: map[string]bool{}}
 	for _, pkg := range prog.Packages {
 		for index := range pkg.Texts {
 			fn := &pkg.Texts[index]
@@ -273,7 +281,7 @@ func (code *builtCode) follow(in *program.TextFunc, text program.Text, lines map
 				}
 				visit(&frame{fn: each.caller}, each.call.Of[text.Value])
 			}
-		case program.TextPure, program.TextAll:
+		case program.TextPure, program.TextAll, program.TextJoin:
 			for _, each := range text.Of {
 				visit(at, each)
 			}

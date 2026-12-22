@@ -145,5 +145,11 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
+# The pins of the test Postgres's extensions, which the capability census's tests read.
+exports_files(
+    ["extensions.bzl"],
+    visibility = ["//packages/envoy/internal/lint/capabilitycensus:__pkg__"],
+)
+
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

@@ -27,8 +27,9 @@ import (
 //
 // The route's transaction is the variable the handler's read-only BeginTx answers, followed down
 // each call that hands it to a parameter. Wherever it is sent, a statement reports that calls a
-// function but a built-in readOnlyBuiltins names (provenCall), a function the migrations create
-// included, since a call can change what outlives its transaction, as pg_current_xact_id's
+// function but a built-in readOnlyBuiltins names or a function of the migrations whose SQL the
+// census proves only reads (readOnlyFunctions, provenCall), since a call can change what
+// outlives its transaction, as pg_current_xact_id's
 // assignment of a transaction id or setseed's seed does. A statement sent on the route's
 // transaction passes where each of its statements reads, or is one read-only mode refuses whatever
 // it names: DDL, a select into among it, of a temporary table too (statementReads). Any other

@@ -331,17 +331,18 @@ var constantTexts = &analysis.Analyzer{
 	},
 }
 
-// textKinds renders text by its kinds: "const", "decl", "param", "other", "field:<field>" and
-// "elem:<map>", and "all(…)", "call(…)" and "pure(…)" around what it is made of.
+// textKinds renders text by its kinds: "const", "decl", "param", "cycle", "other",
+// "field:<field>" and "elem:<map>", and "all(…)", "join(…)", "call(…)" and "pure(…)" around what
+// it is made of.
 func textKinds(text program.Text) string {
 	name := map[program.TextKind]string{
-		program.TextConst: "const", program.TextDecl: "decl", program.TextCall: "call", program.TextParam: "param",
-		program.TextPure: "pure", program.TextAll: "all", program.TextOther: "other", program.TextField: "field", program.TextElem: "elem",
+		program.TextConst: "const", program.TextDecl: "decl", program.TextCall: "call", program.TextParam: "param", program.TextPure: "pure",
+		program.TextAll: "all", program.TextJoin: "join", program.TextCycle: "cycle", program.TextOther: "other", program.TextField: "field", program.TextElem: "elem",
 	}[text.Kind]
 	switch text.Kind {
 	case program.TextField, program.TextElem:
 		return name + ":" + text.Name[strings.LastIndex(text.Name, "/")+1:]
-	case program.TextCall, program.TextPure, program.TextAll:
+	case program.TextCall, program.TextPure, program.TextAll, program.TextJoin:
 	default:
 		return name
 	}

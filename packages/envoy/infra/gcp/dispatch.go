@@ -120,6 +120,14 @@ const (
 	dispatchStopGraceSeconds = 30
 )
 
+// dispatchDatabaseVersions are the databaseVersion values the component accepts: the Cloud SQL
+// majors that offer cloudsql.enable_pg_textsearch, which Dispatch's migrations need, and that the
+// Postgres built-ins Dispatch's capability check calls were read against. The capability census's
+// TestEachBuiltinIsReadForThePostgresDispatchRuns (packages/envoy/internal/lint/capabilitycensus)
+// reads this list from this file, so a major added here fails there until each built-in is read
+// against it.
+var dispatchDatabaseVersions = []string{"POSTGRES_17", "POSTGRES_18"}
+
 // dispatchConnectionsPerPod is the most connections one app pod opens to Postgres: envoy-dispatch's
 // store.ConnectionsPerProcess (packages/envoy/internal/dispatch/store/pool.go), the sum of its
 // counted pools, permanent listeners and the direct HNSW freeze connection. The listener's and the front door's pods open none.
@@ -2928,13 +2936,12 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		if *args.DatabaseVersion == "" {
 			return dispatchSettings{}, core.InputErrorf("databaseVersion", "databaseVersion is empty; leave it unset for %s", defaultDispatchDatabaseVersion)
 		}
-		majorText, postgres := strings.CutPrefix(*args.DatabaseVersion, "POSTGRES_")
-		major, err := strconv.ParseUint(majorText, 10, 64)
-		if !postgres || err != nil || major < 17 || majorText[0] == '0' {
-			return dispatchSettings{}, core.InputErrorf("databaseVersion", "databaseVersion %q cannot take cloudsql.enable_pg_textsearch, which the component sets on its instance. "+
-				"Dispatch's migrations need this flag, which Cloud SQL offers on POSTGRES_17 and later. "+
-				"Set POSTGRES_17 or later (a major-version upgrade of an existing instance), or leave it unset for %s",
-				*args.DatabaseVersion, defaultDispatchDatabaseVersion)
+		if !slices.Contains(dispatchDatabaseVersions, *args.DatabaseVersion) {
+			return dispatchSettings{}, core.InputErrorf("databaseVersion", "databaseVersion %q is none of %s. "+
+				"Dispatch's migrations need cloudsql.enable_pg_textsearch, which the component sets on its instance and Cloud SQL offers on POSTGRES_17 and later, "+
+				"and Dispatch's capability check calls Postgres built-ins that were read against those majors alone. "+
+				"Set one of them (a major-version upgrade of an existing instance), or leave it unset for %s",
+				*args.DatabaseVersion, strings.Join(dispatchDatabaseVersions, " and "), defaultDispatchDatabaseVersion)
 		}
 		s.databaseVersion = *args.DatabaseVersion
 	}
