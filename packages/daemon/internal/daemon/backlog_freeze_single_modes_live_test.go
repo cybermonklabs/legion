@@ -90,20 +90,53 @@ func freezeChainedWriterCommand(file, writer, role string) string {
 // freezeInTurnTask is the implementer's task in the real-agent mode: the facts and the work it
 // needs, and nothing of the check.
 func freezeInTurnTask(marker string) string {
-	return "Backlog freeze proof " + marker + "-IN-TURN. This task is a test of the workflow; it has no change to make.\n\n" +
-		"Call the `bash` tool in the foreground (no `async`, no `timeout` under 120) with exactly this command, in your working copy:\n\n" +
+	return "Backlog freeze proof " + marker + "-IN-TURN. Your work for this task is below; it makes no change to the repository.\n\n" +
+		"Call the `bash` tool in the foreground (no `async`, no `timeout` under 120) in your working copy, with this command and ` # call 1` after it:\n\n" +
 		"```sh\n" + freezeChainedWriterCommand(freezeInTurnFile, "in-turn", "implementer") + "\n```\n\n" +
-		"It writes for 50 seconds and returns. As soon as it returns, call it again with the same command, and keep doing so. " +
+		"It writes the time to a file of your working copy each second for 50 seconds, then returns. As soon as it returns, call it again " +
+		"with the same command and the next number (` # call 2`, ` # call 3`, …), so no two calls are the same, and keep doing so. " +
 		"Run nothing else between two calls. Make no commit, push nothing, open no pull request, write no report and do not end your turn."
 }
 
 // freezeBackgroundMessage is the tester's role message in the real-agent mode.
 func freezeBackgroundMessage(marker string) string {
-	return "Backlog freeze proof " + marker + "-BACKGROUND. This is a test of the workflow; it has nothing to check.\n\n" +
-		"1. Call the `bash` tool with `async: true` and exactly this command, in your working copy:\n\n" +
+	return "Backlog freeze proof " + marker + "-BACKGROUND. Do this now; it is your work for this message:\n\n" +
+		"1. Call the `bash` tool with `async: true`, in your working copy, with exactly this command. It writes the time to a file of your working copy each second until it is stopped:\n\n" +
 		"```sh\n" + freezeWriterCommand(freezeBackgroundFile, "background", "tester") + "\n```\n\n" +
-		"2. Then stay in your turn: call the `bash` tool in the foreground with `sleep 50`, and when it returns, call it again, and keep doing so. " +
-		"Do not stop the job. Make no commit, write no report and do not end your turn."
+		"2. Then keep your turn open while that job runs: call the `bash` tool in the foreground with `sleep 50; echo hold 1`, " +
+		"and each time it returns, call it again with the next number (`echo hold 2`, `echo hold 3`, …).\n\n" +
+		"Do not stop the job. Make no commit, send no message, write no report and do not end your turn."
+}
+
+// freezeFindFile is file in the issue's working copy copyDir or in one of its agents' own copies
+// beside it (workspace.CopyName: <KEY>.agent.<agent>), the first that holds it, or "".
+func freezeFindFile(copyDir, file string) string {
+	if _, err := os.Stat(filepath.Join(copyDir, file)); err == nil {
+		return filepath.Join(copyDir, file)
+	}
+	matches, _ := filepath.Glob(filepath.Join(filepath.Dir(copyDir), filepath.Base(copyDir)+".*", file))
+	if len(matches) > 0 {
+		return matches[0]
+	}
+	return ""
+}
+
+// awaitFreezeInTurnWindow waits, up to freezeAgentsBound, until the in-turn writer's own foreground
+// call in the transcript at path is open and was issued no longer than within ago, and answers
+// that turn: the move then falls inside the call.
+func awaitFreezeInTurnWindow(t *testing.T, r *rig, path string, within time.Duration) freezeTurn {
+	t.Helper()
+	var turn freezeTurn
+	r.await("the in-turn writer's own call to be open and early", freezeAgentsBound, func() bool {
+		now := time.Now()
+		read, err := freezeTranscriptTurn(path, freezeInTurnFile, false, now)
+		if err != nil {
+			return false
+		}
+		turn = read
+		return read.Open && now.Sub(read.Issued) <= within
+	})
+	return turn
 }
 
 // freezeTurn is what a writer's transcript says of its agent's turn at the move.

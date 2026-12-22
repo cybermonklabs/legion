@@ -226,22 +226,37 @@ func TestBacklogFreezeSingleNode(t *testing.T) {
 	// The two agents, each in its turn, and each writer writing.
 	r.awaitReady(implementer)
 	impl := freezeSingleClaim(t, r, implementer)
-	r.note("the implementer's pane %s; both agents' working copy is %s, the issue's own, so the two writers write two files in it", impl.Locator.Label(), copyDir)
-	inTurnRead := streamFreezeLocalFile(t, filepath.Join(copyDir, freezeInTurnFile), filepath.Join(r.evidence, "in-turn-stream.log"))
-	backgroundRead := streamFreezeLocalFile(t, filepath.Join(copyDir, freezeBackgroundFile), filepath.Join(r.evidence, "background-stream.log"))
+	r.note("the implementer's pane %s; the issue's working copy is %s", impl.Locator.Label(), copyDir)
+	var inTurnRead, backgroundRead *freezeFileStream
+	if !realAgents {
+		// The scripted agents' commands run in the pane's own directory, the issue's copy.
+		inTurnRead = streamFreezeLocalFile(t, filepath.Join(copyDir, freezeInTurnFile), filepath.Join(r.evidence, "in-turn-stream.log"))
+		backgroundRead = streamFreezeLocalFile(t, filepath.Join(copyDir, freezeBackgroundFile), filepath.Join(r.evidence, "background-stream.log"))
+	}
 
 	ctx := testwait.Context(t)
 	if err := rigPublishKept(ctx, r.front.url, r.listenerToken, "notifications.role."+string(tester), backgroundMessage, nil, "backlog-freeze-"+issue, rigLaunchSession); err != nil {
 		t.Fatalf("send the tester its message: %v", err)
 	}
 	if realAgents {
+		// A real agent writes in its own working copy (workspace.CopyName, <KEY>.agent.<agent>
+		// beside the issue's), which its prompt names: each file is read where it appears, from its
+		// first line.
+		var inTurnPath, backgroundPath string
+		r.await("the tester's background writer's file", freezeAgentsBound, func() bool {
+			backgroundPath = freezeFindFile(copyDir, freezeBackgroundFile)
+			return backgroundPath != ""
+		})
+		backgroundRead = streamFreezeLocalFile(t, backgroundPath, filepath.Join(r.evidence, "background-stream.log"))
 		r.await("the tester's background writer to write three lines", freezeAgentsBound, func() bool { return backgroundRead.count() >= freezeLinesBefore })
-		r.note("the tester's background job writes %s", freezeBackgroundFile)
-		// A real agent's in-turn writer is not gated: it writes from its first call, and each call
-		// returns within the minute Oh My Pi lets a foreground command run, so the queue and the
-		// move come once it writes.
+		r.note("the tester's background job writes %s", backgroundPath)
+		r.await("the implementer's in-turn writer's file", freezeAgentsBound, func() bool {
+			inTurnPath = freezeFindFile(copyDir, freezeInTurnFile)
+			return inTurnPath != ""
+		})
+		inTurnRead = streamFreezeLocalFile(t, inTurnPath, filepath.Join(r.evidence, "in-turn-stream.log"))
 		r.await("the implementer's in-turn writer to write three lines", freezeAgentsBound, func() bool { return inTurnRead.count() >= freezeLinesBefore })
-		r.note("the implementer's turn runs its command, which writes %s", freezeInTurnFile)
+		r.note("the implementer's turn runs its command, which writes %s", inTurnPath)
 	} else {
 		r.await("the tester's background writer to write three lines while its turn stays open", freezeAgentsBound, func() bool {
 			return backgroundRead.count() >= freezeLinesBefore && model.agent("background").heldSince() != (time.Time{})
@@ -256,6 +271,12 @@ func TestBacklogFreezeSingleNode(t *testing.T) {
 	// the scripted in-turn writer starts; GitHub's queue holds it alone, for the rule's wait, so the
 	// move follows at once.
 	queue.controlRead(t)
+	if realAgents {
+		// The move comes while the in-turn writer's command is its turn's own call, early in that
+		// call, so the enqueue, the queue's read and the person's CLI all fall inside it.
+		turn := awaitFreezeInTurnWindow(t, r, freezeSingleClaim(t, r, implementer).SessionFile, 15*time.Second)
+		r.note("the in-turn writer's call %s, issued %s, is open: the queue and the move go now", turn.CallID, clockAt(turn.Issued))
+	}
 	queued := []int{pull}
 	if !gitHubMode {
 		queued = []int{freezeQueuedAhead, pull}
@@ -751,7 +772,8 @@ func freezeWriterProcessesIn(copyDir string) []freezeWriterProcess {
 		}
 		dir := filepath.Join("/proc", entry.Name())
 		cwd, err := os.Readlink(filepath.Join(dir, "cwd"))
-		if err != nil || filepath.Clean(cwd) != filepath.Clean(copyDir) {
+		// The issue's copy, or an agent's own copy beside it (<KEY>.agent.<agent>).
+		if err != nil || (filepath.Clean(cwd) != filepath.Clean(copyDir) && !strings.HasPrefix(filepath.Clean(cwd), filepath.Clean(copyDir)+".")) {
 			continue
 		}
 		raw, err := os.ReadFile(filepath.Join(dir, "cmdline"))
