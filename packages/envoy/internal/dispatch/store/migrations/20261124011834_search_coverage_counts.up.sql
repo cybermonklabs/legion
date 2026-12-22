@@ -113,8 +113,10 @@
 -- every issue's row in the same release, as it must empty embedding_issue_sources: inputs names
 -- the inputs, not the function that turns them into text.
 --
--- Every name is written with its schema and every function the bodies call with pg_catalog, as
--- 20261115200014 writes its own: these functions run under the caller's search_path.
+-- Every table and function name is written with its schema, and every function the bodies call
+-- by name with pg_catalog (search_coverage_issue_inputs writes extract in its SQL syntax, which
+-- Postgres resolves in pg_catalog), as 20261115200014 writes its own: these functions run under
+-- the caller's search_path.
 --
 -- What it locks. Each create trigger takes SHARE ROW EXCLUSIVE on its table and holds it to the
 -- commit: a read of the table waits for nothing, and a write of it waits for the migration to
