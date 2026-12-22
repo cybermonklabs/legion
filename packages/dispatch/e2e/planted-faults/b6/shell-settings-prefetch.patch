@@ -1,0 +1,21 @@
+diff --git a/packages/dispatch/web/src/main.tsx b/packages/dispatch/web/src/main.tsx
+--- a/packages/dispatch/web/src/main.tsx
++++ b/packages/dispatch/web/src/main.tsx
+@@ -56,6 +56,17 @@ installChunkFailureRecovery();
+ // Markdown engine's load here too, so the engine downloads beside the page's own chunk and before
+ // its reads; a page that draws none downloads none of it. The shell starts it after a move inside
+ // the app (`app.tsx`).
++
++// B6 control: request a real Markdown chunk after Settings draws its heading.
++if (window.location.pathname === "/settings") {
++  const headings = new MutationObserver(() => {
++    if (![...document.querySelectorAll("h1")].some((node) => node.textContent === "Settings")) return;
++    headings.disconnect();
++    window.setTimeout(() => void warmMarkdownRenderer(), 1_250);
++  });
++  headings.observe(document, { subtree: true, childList: true, characterData: true });
++}
++
+ const firstRoute = routeAt(window.location.pathname);
+ void preloadRoute(firstRoute);
+ if (firstRoute?.markdown) void warmMarkdownRenderer().catch(() => undefined);
