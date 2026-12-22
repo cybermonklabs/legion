@@ -749,6 +749,14 @@ type refusedDestination struct {
 // A held-back copy so blocks the event only when no send of it failed or was lost: a denied or
 // failed send backs the event off with its attempt counted, and a lost one releases it, as they
 // would without the mention.
+//
+// Unless the pass releases the event, it writes the role-send line of each role route it settles
+// by itself, whatever the event comes to (writeRoleSend): a route reached - forwarded, kept, or
+// skipped as the echo of its holder's own event or as a role name no claim can name - one NATS
+// refused for good, one backed off, and one the batch dropped because a mention leaves its copy to
+// that mention (batchEvent.leftToAMention). A pass that releases the event writes none, since the
+// pass that settles it writes them, and neither does a route that waits on a mention or is held
+// back.
 func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 	result := outcome{id: event.event.ID}
 	if event.failure != nil {
@@ -784,11 +792,22 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 			release = true
 		}
 	}
-	switch {
-	case release:
+	if release {
 		d.log().Info("dispatch outbox: event released", "event_id", event.event.ID, "error", errors.Join(failures...))
 		result.state = released
 		return result
+	}
+	// An event the pass does not release has no send it lost or left unsent, so each send not
+	// held back was reached, refused or failed.
+	for _, send := range event.sends {
+		if send.dest.role != "" && send.state != held {
+			writeRoleSend(event.event, send.dest.role)
+		}
+	}
+	if event.leftToAMention != "" {
+		writeRoleSend(event.event, event.leftToAMention)
+	}
+	switch {
 	case len(failures) > 0:
 		if len(holds) == len(failures) {
 			return d.waitForHolders(result, event.pendingEvent, holds, errors.Join(failures...))
@@ -1158,6 +1177,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	for _, event := range resolvable {
 		to, err := eventDestinations(ctx, deps, event, found)
 		event.destinationsOf, event.mentionPending, event.resolveErr = to.list, to.mentionPending, err
+		event.leftToAMention = to.leftToAMention
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
 		var unanswered *unansweredRecipients
 		event.incomplete = errors.As(event.resolveErr, &unanswered)
@@ -1167,7 +1187,8 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 
 // destinations separates selection from mention effects, so a write answer cannot settle an
 // attempt or keep a fallback copy. Each subject is selected once, excluding copies already
-// owned by the fallback pass.
+// owned by the fallback pass. leftToAMention is the role of the owner's route where a mention
+// leaves that route's copy to the mention (suppressesCurrentRoute), and empty otherwise.
 type destinations struct {
 	list           []destination
 	seen           map[string]struct{}
@@ -1175,6 +1196,7 @@ type destinations struct {
 	delivered      map[string]struct{}
 	mentions       mentionDeliveries
 	mentionPending bool
+	leftToAMention string
 }
 
 func (d *destinations) add(subject, label, id string) {
@@ -1353,10 +1375,12 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
 		payloadString(event.Payload, "target") != ""
 	if event.Notify && !targeted {
-		if !suppressesCurrentRoute(event.Payload, routing.route, d) {
-			if err := addRoute(d, routing.route); err != nil {
-				return d, err
+		if suppressesCurrentRoute(event.Payload, routing.route, d) {
+			if parsed, err := model.ParseRoute(*routing.route); err == nil && parsed.Kind == "role" {
+				d.leftToAMention = parsed.ID
 			}
+		} else if err := addRoute(d, routing.route); err != nil {
+			return d, err
 		}
 		addClaimantRoute(event, routing.claimant, d)
 		if err := addPrimaryDocumentAuthors(event, routing, look, d); err != nil {

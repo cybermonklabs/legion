@@ -59,7 +59,7 @@ func tuningFor(t testing.TB) *intakeTuning {
 	if tuning, ok := tunings.byTest[name]; ok {
 		return tuning
 	}
-	tuning := newIntakeTuning()
+	tuning := newIntakeTuning(IntakeLimits{})
 	tuning.callWait.Store(math.MaxInt64)
 	for ancestor := name; strings.Contains(ancestor, "/"); {
 		ancestor = ancestor[:strings.LastIndex(ancestor, "/")]

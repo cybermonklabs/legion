@@ -44,6 +44,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/outbox",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
@@ -127,6 +128,7 @@ go_test(
         "role_expiry_test.go",
         "role_forward_late_test.go",
         "role_keep_test.go",
+        "role_send_lines_test.go",
         "role_test.go",
         "role_undelivered_notes_test.go",
         "role_window_unchanged_test.go",
@@ -170,6 +172,8 @@ go_test(
     # binary with its own args, compiled and linked once.
     shared_inner = True,  # keep
     deps = [
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/clock",

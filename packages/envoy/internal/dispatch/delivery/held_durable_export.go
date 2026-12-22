@@ -6,6 +6,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -47,7 +48,7 @@ func NewHeldDurable(natsClient *bus.Client, leases DurableLeases, config func() 
 	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(HeldMessage), subscribing, bound func(),
 ) *HeldDurable {
 	consumer := func(*intakeTuning) natsgo.ConsumerConfig { return config() }
-	held := &HeldDurable{heldDurable: newHeldDurable(newIntakeTuning(), natsClient, leases, consumer, key, func(delivery *intakeDelivery, message intakeMessage) {
+	held := &HeldDurable{heldDurable: newHeldDurable(newIntakeTuning(IntakeLimits{}), natsClient, leases, consumer, key, func(delivery *intakeDelivery, message intakeMessage) {
 		handle(HeldMessage{Msg: message.msg, Envelope: message.envelope, Key: message.key, delivery: delivery})
 	})}
 	held.subscribing, held.bound = subscribing, bound
@@ -110,7 +111,13 @@ func (m HeldMessage) Context() context.Context {
 // Ack acknowledges the message, and hands it back for redelivery when the acknowledgement does not
 // reach the server (intakeDelivery.acknowledge).
 func (m HeldMessage) Ack() {
-	m.delivery.acknowledge(m.Msg)
+	m.delivery.acknowledge(m.Msg, eventline.AckAck)
+}
+
+// GiveUp acknowledges the message as Ack does, for a message the handler stops trying without
+// handling it, so its line is a give-up rather than an acknowledgement (eventline.AckGiveUp).
+func (m HeldMessage) GiveUp() {
+	m.delivery.acknowledge(m.Msg, eventline.AckGiveUp)
 }
 
 // HandBack hands the message back for redelivery at once, while the hold still covers this

@@ -89,7 +89,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// merge-group cancel (mergecancel.RecordEvent). The window's journal needs the plain
 		// CI reader because it does not retry and uses the incoming message's deadline.
 		// Held duties with a woken settings cache.
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels)
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels,
+			delivery.WithIntakeLimits(state.intakeLimits))
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			os.Exit(1)

@@ -61,9 +61,12 @@ type startupState struct {
 	approvalCheck      mergewindow.ApprovalCheck
 	mergeableReadSince time.Time
 	attributor         *delivery.Attributor
-	webDistDir         string
-	dashboardBuild     dashboard.Published
-	fileStore          files.Store
+	// intakeLimits is the delivery intake's limits the build's settings lower (buildSettings), the
+	// zero value, production's, in every other build.
+	intakeLimits   delivery.IntakeLimits
+	webDistDir     string
+	dashboardBuild dashboard.Published
+	fileStore      files.Store
 	// searchIndexesInBackground is that openDatabase left the search indexes to the background
 	// task, which startStoreLoops starts (buildSearchIndexesAtBoot).
 	searchIndexesInBackground bool

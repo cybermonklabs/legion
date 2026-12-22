@@ -976,7 +976,7 @@ func TestTheConsumerConfigEqualsItsGenerationsPinnedRow(t *testing.T) {
 	if !ok {
 		t.Fatalf("generation %d has no pinned rows; add them with the configs it ships", consumerConfigGeneration)
 	}
-	tuning := newIntakeTuning()
+	tuning := newIntakeTuning(IntakeLimits{})
 	delivery := newIntake(tuning, nil, nil, nil, nil, nil, nil, NewAttributor())
 	jobs := newJobIntake(tuning, nil, nil, nil, nil, nil, nil)
 	for _, config := range []natsgo.ConsumerConfig{delivery.config(delivery.tuning), jobs.config(jobs.tuning)} {
@@ -1009,7 +1009,7 @@ func TestTheConsumerConfigEqualsItsGenerationsPinnedRow(t *testing.T) {
 // generation 2 delivered.
 func TestTheDeliveryFallbackConfigIsGenerationTwosPinnedRow(t *testing.T) {
 	t.Parallel()
-	tuning := newIntakeTuning()
+	tuning := newIntakeTuning(IntakeLimits{})
 	config := deliveryFallbackConfig(deliveryConsumerConfig(tuning))
 	row := consumerGenerations[deliveryFallbackGeneration][bus.DispatchDeliveryDurable]
 	got := consumerGenerationRow{

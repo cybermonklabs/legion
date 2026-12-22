@@ -574,9 +574,10 @@ const (
 // is not made, so deliver logs no heldLine for it: HandBackAfter logs its own line, and the next
 // holder's take-over delivers the message again. A message that went back stateMaxHolds times is
 // acknowledged at its next delivery, which logs releasedLine at WARN only where it ends the hold
-// with the read still owed. A message whose hold a write of the setting ended is acknowledged
-// unapplied, and logged at INFO (writeReleasedLine). A message on its project's crowded key is
-// judged there and applies nothing (judgeCrowded): it is
+// with the read still owed, and that acknowledgement gives the message up (HeldMessage.GiveUp):
+// the intake stops trying it. A message whose hold a write of the setting ended is acknowledged
+// unapplied, superseded by the write, and logged at INFO (writeReleasedLine). A message on its
+// project's crowded key is judged there and applies nothing (judgeCrowded): it is
 // acknowledged, or goes back to the stream where it holds the read it owes. A message that does
 // not decode is acknowledged and logged: the next one of its project is then a gap, which a whole
 // read covers. A message the runner could not apply before the handling ended is handed back
@@ -615,10 +616,12 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 		}
 		return
 	}
-	m.Ack()
 	if attempt.released {
+		m.GiveUp()
 		in.logger().Warn(releasedLine, append([]any{"project", message.Project, "streamSeq", attempt.seq, "delivery", attempt.delivered,
 			"handBacks", attempt.holds}, sequences...)...)
+	} else {
+		m.Ack()
 	}
 	if refusal := attempt.refusal; refusal != nil {
 		in.logger().Warn(refusedLine, append([]any{"project", message.Project, "sqlstate", refusal.Code, "error", refusal.Message},

@@ -1063,7 +1063,9 @@ func payloadHasMentions(payload any) bool {
 
 // holdFallbackCopy records the fallback row of the copy of the comment at destination, decided by
 // the attempts under key of kind, unless the destination has one already (publishFallbackCopies).
-// It commits before the batch that holds the copy back can mark the event published.
+// It commits before the batch that holds the copy back can mark the event published. The insert
+// that writes the row of a role's topic is the batch's first hold of that role route as a row, and
+// writes the route's role-send line (writeRoleSend), whatever ends the row later.
 //
 // Its insert runs inside the statement gate the batches of one scan share (lanes.statement): the
 // scan's batches read and write on one tracked context, so a statement run beside another's would
@@ -1071,15 +1073,20 @@ func payloadHasMentions(payload any) bool {
 // it. The gate is a no-op for a batch run by itself and for the fallback pass, neither of which
 // has lanes.
 func (c mentionComment) holdFallbackCopy(kind mentionKind, key, destination string) error {
+	inserted := false
 	if err := c.deps.lanes.statement(func() error {
-		_, err := c.deps.Store.Pool.Exec(c.ctx, `
+		tag, err := c.deps.Store.Pool.Exec(c.ctx, `
 		insert into comment_fallback_copies (comment_id, destination, event_id, `+kind.fallbackColumn()+`)
 		values ($1, $2, $3, $4)
 		on conflict (comment_id, destination) do nothing
 	`, c.id, destination, c.event.ID, key)
+		inserted = err == nil && tag.RowsAffected() == 1
 		return err
 	}); err != nil {
 		return fmt.Errorf("hold the fallback copy of comment %q at %s: %w", c.id, destination, err)
+	}
+	if role, isRole := strings.CutPrefix(destination, contracts.RoleTopicPrefix); inserted && isRole {
+		writeRoleSend(c.event, role)
 	}
 	return nil
 }

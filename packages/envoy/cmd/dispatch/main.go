@@ -1,11 +1,55 @@
 package main
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
+	"time"
 
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
+
+// The settings a test build of the server sets with -ldflags -X (cmd/dispatch/BUILD.bazel's
+// dispatch_test_event_lines); each is empty in every other build, which keeps production's value.
+var (
+	// eventMarkIntervalBuild is the interval between the marks of the process's Log
+	// (eventline.MarkEvery), a duration.
+	eventMarkIntervalBuild string
+	// headWriteMaxDeliveriesBuild and headWriteRedeliverAfterBuild lower the delivery intake's
+	// head-write cap, a count, and the delay of its hand-backs, a duration
+	// (delivery.IntakeLimits).
+	headWriteMaxDeliveriesBuild  string
+	headWriteRedeliverAfterBuild string
+)
+
+// buildSettings is what the build's settings ask for: the options of the process's Log and the
+// delivery intake's limits, or why a setting does not parse.
+func buildSettings() (marks []eventline.Option, limits delivery.IntakeLimits, err error) {
+	if eventMarkIntervalBuild != "" {
+		every, err := time.ParseDuration(eventMarkIntervalBuild)
+		if err != nil || every <= 0 {
+			return nil, limits, fmt.Errorf("main.eventMarkIntervalBuild=%q is no duration above zero", eventMarkIntervalBuild)
+		}
+		marks = append(marks, eventline.MarkEvery(every))
+	}
+	if headWriteMaxDeliveriesBuild != "" {
+		deliveries, err := strconv.ParseUint(headWriteMaxDeliveriesBuild, 10, 64)
+		if err != nil || deliveries == 0 {
+			return nil, limits, fmt.Errorf("main.headWriteMaxDeliveriesBuild=%q is no count above zero", headWriteMaxDeliveriesBuild)
+		}
+		limits.HeadWriteMaxDeliveries = deliveries
+	}
+	if headWriteRedeliverAfterBuild != "" {
+		after, err := time.ParseDuration(headWriteRedeliverAfterBuild)
+		if err != nil || after <= 0 {
+			return nil, limits, fmt.Errorf("main.headWriteRedeliverAfterBuild=%q is no duration above zero", headWriteRedeliverAfterBuild)
+		}
+		limits.HeadWriteRedeliverAfter = after
+	}
+	return marks, limits, nil
+}
 
 // Background work is classified at each start in this command. Woken loops run on a wake,
 // retry or due time and may also run at startup. Boot passes and fills start at boot and may
@@ -14,14 +58,20 @@ import (
 // deliveries. Per-process workers serve one process's own connections or memory. Synchronous
 // boot repairs marked unleased are idempotent and can run safely in concurrent boots.
 func main() {
+	marks, limits, err := buildSettings()
+	if err != nil {
+		slog.Error("dispatch: read the build's settings", "error", err)
+		os.Exit(1)
+	}
 	startup := prepareStartup()
+	startup.intakeLimits = limits
 	// The host name, the pod's, is the name the rate reading, the document sockets and the
 	// outbox's holds give this process; its registry instance exists only once NATS is connected.
 	replica, err := os.Hostname()
 	if err != nil {
 		slog.Warn("dispatch: the event lines name no replica: the host name could not be read", "error", err)
 	}
-	eventline.Start(eventline.Dispatch, replica)
+	eventline.Start(eventline.Dispatch, replica, marks...)
 	runDispatch(startup)
 }
 

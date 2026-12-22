@@ -12,6 +12,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -88,6 +89,9 @@ type intakeDelivery struct {
 	// tuning is the intake's own (heldDurable.tuning): its stop's waits, its calls' wait and the
 	// steps a test hooks.
 	tuning *intakeTuning
+	// durable is the logical name of the durable this delivery is of (heldDurable.name), which the
+	// line of each answer it sends the durable names (answered).
+	durable string
 }
 
 // intakeMessage is one message on its way to its key's handler, with its envelope when keying
@@ -120,6 +124,7 @@ func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, er
 	delivery := &intakeDelivery{
 		nats: d.nats, key: d.key, hold: d.hold, holdClock: d.holdClock, settled: d.settled, subject: deliverSubject,
 		handling: handling, abandon: abandon, clock: d.clock, sealedSignal: make(chan struct{}), tuning: d.tuning,
+		durable: d.name,
 	}
 	delivery.keys = newKeyedRunner(func(message intakeMessage) {
 		if message.work != nil {
@@ -576,7 +581,11 @@ func (d *intakeDelivery) publishHandBack(msg *natsgo.Msg, after time.Duration) b
 			}
 			d.mu.Unlock()
 		}()
-		return struct{}{}, msg.NakWithDelay(after)
+		if err := msg.NakWithDelay(after); err != nil {
+			return struct{}{}, err
+		}
+		d.answered(msg, eventline.AckNak)
+		return struct{}{}, nil
 	}, "subject", msg.Subject, "delay", after)
 	return true
 }
@@ -682,15 +691,32 @@ func (d *intakeDelivery) natsConnected() bool {
 // waits for the handler that makes it, whether that acknowledgement began before the stop or after.
 // An acknowledgement NATS has not taken by then goes on without the caller, which is sound whenever
 // it lands, since the message's handling is done; if it then fails, the message stays outstanding
-// for the ack wait. One NATS refused in time is handed back, under handBack's rule.
-func (d *intakeDelivery) acknowledge(msg *natsgo.Msg) {
+// for the ack wait. One NATS refused in time is handed back, under handBack's rule. outcome is what
+// the acknowledgement's line says it is: an acknowledgement (eventline.AckAck), or the end of a
+// message the intake stops trying (eventline.AckGiveUp), which the server takes as an
+// acknowledgement all the same.
+func (d *intakeDelivery) acknowledge(msg *natsgo.Msg, outcome eventline.AckOutcome) {
 	failed, answered := callNATS(d.tuning, "acknowledge message", func() (bool, error) {
-		err := msg.Ack()
-		return err != nil, err
+		if err := msg.Ack(); err != nil {
+			return true, err
+		}
+		d.answered(msg, outcome)
+		return false, nil
 	}, "subject", msg.Subject)
 	if answered && failed {
 		d.handBack(msg)
 	}
+}
+
+// answered writes the line of outcome, the answer NATS took of this delivery for msg
+// (eventline.DurableAck), with msg's stream sequence and delivery count as its metadata names
+// them.
+func (d *intakeDelivery) answered(msg *natsgo.Msg, outcome eventline.AckOutcome) {
+	var seq, delivered uint64
+	if meta, err := msg.Metadata(); err == nil {
+		seq, delivered = meta.Sequence.Stream, meta.NumDelivered
+	}
+	eventline.NewDurableAck(d.durable, seq, msg.Subject, outcome, delivered).Write()
 }
 
 // receive is the subscription's callback, and only routes: a message once stopping is set, or once
@@ -706,7 +732,7 @@ func (d *intakeDelivery) receive(msg *natsgo.Msg) {
 	}
 	key, envelope, wanted := d.key(msg)
 	if !wanted {
-		d.acknowledge(msg)
+		d.acknowledge(msg, eventline.AckAck)
 		return
 	}
 	if !d.keys.run(key, intakeMessage{msg: msg, envelope: envelope, key: key}) {

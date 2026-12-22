@@ -154,8 +154,32 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 // and a workflow file, whose repositories' merge group events the event intake records for the
 // cancel before it acknowledges each (cancel.RecordEvent); empty records none. Either list alone
 // has the intake take its repositories' merge group events.
-func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry) (stop func(), err error) {
-	return startIntakes(ctx, newIntakeTuning(), connect, pool, leases, github, broker, settingsWake, pushes, attributor, windowRepos, windowCI, cancels)
+//
+// options set how the intakes run (WithIntakeLimits); with none they run as production does.
+func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry, options ...IntakeOption) (stop func(), err error) {
+	var limits IntakeLimits
+	for _, option := range options {
+		option(&limits)
+	}
+	return startIntakes(ctx, newIntakeTuning(limits), connect, pool, leases, github, broker, settingsWake, pushes, attributor, windowRepos, windowCI, cancels)
+}
+
+// IntakeLimits lowers the delivery intake's head-write bounds for a test build of the server
+// (cmd/dispatch's build settings): the deliveries an envelope whose own write failed gets before
+// the intake gives it up (headWriteMaxDeliveries), and the delay of each of its hand-backs
+// (headWriteRedeliverAfter). A zero field keeps production's bound, so the zero IntakeLimits is
+// production's.
+type IntakeLimits struct {
+	HeadWriteMaxDeliveries  uint64
+	HeadWriteRedeliverAfter time.Duration
+}
+
+// IntakeOption is an option of StartIntakes.
+type IntakeOption func(*IntakeLimits)
+
+// WithIntakeLimits runs the intakes under limits.
+func WithIntakeLimits(limits IntakeLimits) IntakeOption {
+	return func(set *IntakeLimits) { *set = limits }
 }
 
 // startIntakes is StartIntakes with both intakes, and the settings cache they route by, timed by

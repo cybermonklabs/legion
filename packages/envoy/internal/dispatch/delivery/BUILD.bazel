@@ -170,6 +170,7 @@ go_test(
         "deployed_test.go",
         "deploys_test.go",
         "deploys_two_builds_test.go",
+        "durable_acks_test.go",
         "explain_test.go",
         "export_test.go",
         "failures_test.go",
@@ -311,6 +312,8 @@ go_test(
     tags = ["resources:memory:1600"],  # keep
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

@@ -97,6 +97,16 @@ _STAMPED = {
     "dispatch_test_nats_down": ("envoy-dispatch-nats-down", "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"),
 }
 
+# The build of envoy-dispatch TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute asks
+# cmdtest for (event_lines_live_test.go, eventLinesCommand), by the main variables it sets with -X:
+# a short mark interval, and the delivery intake's lowered head-write cap and redelivery delay.
+# keep
+_EVENT_LINES = {
+    "main.eventMarkIntervalBuild": "2s",
+    "main.headWriteMaxDeliveriesBuild": "2",
+    "main.headWriteRedeliverAfterBuild": "10ms",
+}
+
 # The build tag of every server build the tests start, the tag serverTag (main_test.go) gives
 # cmdtest: the go_binary rules of those builds below build with it, and _TEST_BINARIES declares them
 # under its flag, so both name one tag.
@@ -143,6 +153,19 @@ _TEST_BINARIES = [
         "command": stamp[0],
     }
     for binary, stamp in _STAMPED.items()
+] + [
+    {
+        "binaries": [{
+            "flags": [
+                "-tags",
+                _SERVER_TAG,
+                "-ldflags",
+                " ".join(["-X %s=%s" % (name, value) for name, value in _EVENT_LINES.items()]),
+            ],
+            "path": "$(rlocationpath :dispatch_test_event_lines)",
+        }],
+        "command": "envoy-dispatch-event-lines",
+    },
 ]
 
 # What the external two-build scenarios read beyond their inner test's data: the
@@ -351,6 +374,15 @@ go_binary(
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_nats_down"][1]},
 )
 
+# keep
+go_binary(
+    name = "dispatch_test_event_lines",
+    embed = [":dispatch_lib"],
+    gotags = [_SERVER_TAG],
+    race = "off",
+    x_defs = _EVENT_LINES,
+)
+
 # The sources of the server's package and of every package of this repository it imports
 # (bazel/go:srcs.bzl), which :checkout_builds and :dispatch_go_sources build from.
 # keep
@@ -548,6 +580,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/linequery",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",

@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -138,8 +139,8 @@ type intakeTuning struct {
 }
 
 // newIntakeTuning is production's tuning, a new one for each call, logging to the default logger
-// as it is when newIntakeTuning is called.
-func newIntakeTuning() *intakeTuning {
+// as it is when newIntakeTuning is called, with the head-write bounds limits lowers.
+func newIntakeTuning(limits IntakeLimits) *intakeTuning {
 	tuning := &intakeTuning{
 		messageTimeout:          intakeMessageTimeout,
 		maxAckPending:           intakeMaxAckPending,
@@ -147,8 +148,8 @@ func newIntakeTuning() *intakeTuning {
 		stopBudget:              intakeStopBudget,
 		clock:                   clock.Real(),
 		callClock:               clock.Real(),
-		headWriteMaxDeliveries:  headWriteMaxDeliveries,
-		headWriteRedeliverAfter: headWriteRedeliverAfter,
+		headWriteMaxDeliveries:  cmp.Or(limits.HeadWriteMaxDeliveries, headWriteMaxDeliveries),
+		headWriteRedeliverAfter: cmp.Or(limits.HeadWriteRedeliverAfter, headWriteRedeliverAfter),
 		createDurable:           addDurable,
 		fallbackRetry:           intakeFallbackRetry,
 		log:                     slog.Default(),
