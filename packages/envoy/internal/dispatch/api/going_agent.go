@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
 const (
@@ -347,6 +348,9 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	}
 	rows, err := a.pendingGoingRows(ctx, caller, run.ID)
 	if err != nil {
+		if errors.Is(err, identity.ErrSignInUnavailable) {
+			return nil, a.finishRefusedClaim(ctx, run, goingAgentRefusal(agentwire.CodeSignInUnavailable, "the server could not confirm the reviewer's sign-in"))
+		}
 		return nil, a.finishRefusedClaim(ctx, run, goingAgentRefusal(agentwire.CodeCallRefused, "the approved plan is no longer available to its owner"))
 	}
 	if _, refusal := a.authorizeCall(ctx, authority); refusal != nil {

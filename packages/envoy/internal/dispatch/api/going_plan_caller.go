@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -93,6 +94,9 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	// A token can keep the run alive, but only the person who approved it can
 	// renew the sign-in that permits the write. Do that outside the write lock.
 	if err := a.s.renewGoingApproval(ctx, request.Run, request.Row.Plan, admitted.actor.ID, &request.Row.Row); err != nil {
+		if errors.Is(err, identity.ErrSignInUnavailable) {
+			return none, goingAgentRefusal(agentwire.CodeSignInUnavailable, "the server could not confirm the reviewer's sign-in")
+		}
 		return denied("the reviewer's sign-in is no longer current")
 	}
 	guard, err := a.s.serializeGoingWrites(ctx, request.Run)
