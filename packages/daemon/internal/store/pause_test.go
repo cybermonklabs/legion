@@ -381,7 +381,7 @@ func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 	// The tester's stop ends after the resume: its stop row, which the resume cancelled, ends
 	// stopped, with the launch it was owed.
 	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := RecordPauseStoppedTx(ctx, tx, pause, tester, resumedAt.Add(time.Minute), true)
+		_, err := RecordPauseStoppedTx(ctx, tx, pause, tester, "", resumedAt.Add(time.Minute), true)
 		return err
 	}); err != nil {
 		t.Fatalf("record the tester's late stop: %v", err)
@@ -698,7 +698,7 @@ func TestTheResumeNamesTheOperatorsSpawnsItsPauseStoppedOwingALaunch(t *testing.
 	stopped := func(pause Pause, stop PauseStopClaim, at time.Time, owed bool) {
 		t.Helper()
 		if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := RecordPauseStoppedTx(ctx, tx, pause, stop, at, owed)
+			_, err := RecordPauseStoppedTx(ctx, tx, pause, stop, "", at, owed)
 			return err
 		}); err != nil {
 			t.Fatalf("record the stop of %s: %v", stop.Claim, err)
@@ -911,7 +911,7 @@ func TestAPausesStopOfARoleIsRecordedOnItsNewestStopRow(t *testing.T) {
 		var recorded bool
 		inTx(t, st, func(tx pgx.Tx) error {
 			var err error
-			recorded, err = RecordPauseStoppedTx(ctx, tx, pause, implementer, at, launchOwed)
+			recorded, err = RecordPauseStoppedTx(ctx, tx, pause, implementer, "", at, launchOwed)
 			return err
 		})
 		return recorded
