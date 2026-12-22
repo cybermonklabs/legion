@@ -141,6 +141,11 @@ type listenerDeps struct {
 	// resolve to (the broker's GET /v1/project-repositories, edge_repositories.go), nil on every
 	// listener but an edge one.
 	repositories *edgeRepositories
+	// privateProjects is the listener's copy of Dispatch's private projects (private_projects.go):
+	// on a listener that is not an edge it holds a request made with a broker token to the private
+	// projects that token names. nil holds no request so, which is what an edge listener and every
+	// test that builds listenerDeps itself without one run with.
+	privateProjects *privateProjects
 	// registrationBudget is the budget of POST /v1/interests/subscribe (subscribeHandler): its
 	// store work and every consumer call it makes, the repair after its entry included, timed from
 	// the request's arrival. Zero uses the listener's route budget (sendRequestBudget in production).
@@ -1210,7 +1215,8 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused, ciLane *metrics.Counter,
 		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver) http.Handler {
 			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.VerdictAppID, publisher, ciStore, bodies,
 				webhook.WithCILane(lane, ciLane), webhook.WithCICopies(github.CICopies), webhook.WithStatusApp(github.MergeWindowAppID),
-				webhook.WithMergeState(mergeState))
+				webhook.WithMergeState(mergeState),
+				webhook.WithBodies(github.Bodies))
 		}})
 	}
 	if slack := cfg.Slack; slack != nil {
@@ -1327,6 +1333,7 @@ func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
 	return []bus.ConnectOption{
 		bus.WithReplicas(cfg.NATSReplicas),
 		bus.WithStreamMaxBytes(cfg.StreamMaxBytes),
+		bus.WithStreamMessageTTL(cfg.NotificationsAllowMsgTTL),
 		bus.WithInterestRetention(cfg.InterestRetention),
 		bus.WithKeptBuckets(bus.ListenerBuckets()...),
 		bus.WithCopiedBucketNoGrantBackoff(listenerCopiedBucketNoGrantBackoff),
@@ -1543,6 +1550,12 @@ var processStart = time.Now()
 // listenerCredentialWait (newNATSStart, Phase 5;
 // TestTheProductionStartWaitsTheBoundAndNoOtherCallerWaits reads its start in the source).
 func main() {
+	// The binary's one command besides serving, read off its first argument before anything of
+	// the listener's own start, config.Load included: envoy-listener raise-holder-epochs
+	// (runRaiseHolderEpochs).
+	if len(os.Args) > 1 && os.Args[1] == raiseHolderEpochsCommand {
+		os.Exit(runRaiseHolderEpochs(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	instance, err := listenerInstance()
 	if err != nil {
 		log.Fatal(err)
@@ -1987,6 +2000,11 @@ func main() {
 		}
 		line, attributes := ciCopiesLine(webhookCfg.GitHub)
 		logger.Info(line, attributes...)
+		if webhookCfg.GitHub.Bodies {
+			logger.Info(webhook.BodiesEnvVar + "=on: each non-CI envelope on GitHub's lane carries GitHub's body (github_body), or its marker (github_body_omitted) for a body too large")
+		} else {
+			logger.Info(webhook.BodiesEnvVar + " unset: no envelope on GitHub's lane carries GitHub's body")
+		}
 	} else {
 		logger.Info("CI store not opened: no GitHub webhook route, so this listener records and settles no checks")
 	}
@@ -2482,20 +2500,62 @@ func main() {
 		// sends it again.
 		repositories.refresh(context.Background())
 	}
+	// Every listener but an edge one holds a broker token to the private projects it names, from
+	// Dispatch's list of them, read once before /v1 serves and then on each tick of its refresh
+	// loop. While the bucket does not exist and this listener has never seen it exist, no project
+	// is private, as before the private projects, and envoy_private_projects_absent reads 1: a
+	// listener rolled out before the Dispatch that creates the bucket acts as before. Once the
+	// bucket exists there is no list until a read lists it holding the writer's completion marker -
+	// an unfinished bucket, a grant that refuses the read and a bucket missing after it existed
+	// included - and each request that would act for a project its token does not name is answered
+	// 503 until a read answers; envoy_private_projects_unknown reads 1 meanwhile. A listener that
+	// connects as a static NATS user reads nothing: only the auth service grants the bucket's read,
+	// and no project is private on a hub that runs none. The loop starts here, with /v1, and not
+	// with the loops below that wait for the durable binding: a rolling deploy holds that binding
+	// for most of a minute, longer than a list may age before the rules stop acting on it, while
+	// /v1 already serves. The shutdown ends it with the other parts (stopListener).
+	var private *privateProjects
+	var stopPrivate func()
+	var privateDone chan struct{}
+	if len(cfg.EdgeProjects) == 0 {
+		private = newPrivateProjects(client.Connection, logger)
+		private.static = bus.ConnectsAsStaticUser(os.LookupEnv)
+		private.refresh(context.Background())
+		var privateCtx context.Context
+		privateCtx, stopPrivate = context.WithCancel(context.Background())
+		privateDone = make(chan struct{})
+		go func() {
+			defer close(privateDone)
+			ticker := time.NewTicker(privateProjectsRefresh)
+			defer ticker.Stop()
+			private.run(privateCtx, ticker.C)
+		}()
+		// The relay holds each session's frames of private projects to the token it registered
+		// with (private_frames.go), from the first frame it relays.
+		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
+		met.NewGaugeFunc("envoy_private_projects_unknown",
+			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
+			private.unknown)
+		met.NewGaugeFunc("envoy_private_projects_absent",
+			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects; 0 otherwise",
+			private.absent)
+	}
 	// The parts a shutdown ends, gathered once: every end of a start that serves /v1 passes them
 	// to shutdownListener.
 	parts := listenerParts{
-		server:    server,
-		client:    client,
-		lane:      lane,
-		delivery:  delivery,
-		relays:    relays,
-		sockets:   sockets,
-		caches:    caches,
-		known:     known,
-		stopWakes: stopWakeReports,
-		rewrites:  rewrites,
-		handovers: deliveryConfig.roleKeepDrains,
+		server:      server,
+		client:      client,
+		lane:        lane,
+		delivery:    delivery,
+		relays:      relays,
+		sockets:     sockets,
+		caches:      caches,
+		known:       known,
+		stopWakes:   stopWakeReports,
+		rewrites:    rewrites,
+		handovers:   deliveryConfig.roleKeepDrains,
+		stopPrivate: stopPrivate,
+		privateDone: privateDone,
 	}
 
 	// From here a SIGTERM or SIGINT is an ordered shutdown: /v1 serves from the next step, and the
@@ -2533,6 +2593,7 @@ func main() {
 		dispatchPrincipal:   dispatchPrincipal,
 		relaySockets:        sockets,
 		repositories:        repositories,
+		privateProjects:     private,
 		repositoryWarnings:  &repositoryWarningCache{},
 		// A test build's registration budget (storeRequestWait); 0 in every deployed build, which
 		// keeps the route budget.
@@ -2551,8 +2612,9 @@ func main() {
 	// after the connect could not read the durable (logged at WARN above), and it also catches a
 	// durable made refusable since that check.
 	bind, err := bindListenerDurable(stopping, clock.Real(), client, consumer, jetStreamDeliveryHandler(deliveryConfig), logger, listenerDurableBindInterval, durableBindDeadline)
-	// A start the bind ends shuts down in order: /v1 and the role lane already serve, and no
-	// background loop has started yet. shutdownListener exits, so nothing below runs on an error.
+	// A start the bind ends shuts down in order: /v1 and the role lane already serve, the private
+	// projects' refresh runs (listenerParts.stopPrivate ends it), and no loop of listenerLoops has
+	// started yet. shutdownListener exits, so nothing below runs on an error.
 	if err != nil {
 		switch {
 		case durableRefused(err):
@@ -2951,6 +3013,11 @@ type listenerParts struct {
 	// clients they write through drain: end cancels those startHandover started, and
 	// listenerLoops.stop the sweep's.
 	handovers *roleKeepGuards
+	// stopPrivate ends the private projects' refresh loop (privateProjects.run), which starts
+	// before /v1 serves, and privateDone is closed once it has returned; both nil on an edge
+	// listener, which runs none.
+	stopPrivate func()
+	privateDone <-chan struct{}
 }
 
 // The listener's stop budget: the deadlines shutdownListener spends after SIGTERM, one after
@@ -2963,11 +3030,12 @@ const (
 	// every socket at once, each write bounded at relaySocketCloseGrace), the relays' stop, the
 	// HTTP server's shutdown, the consumer deletes still in flight, the session-consumer drain,
 	// the wait for a self-health rebuild still running (loops.monitorDone), the wait for each
-	// KV bucket pass still running (loops.kvLoopsDone), the wait for role handovers
-	// (roleKeepGuards.await) and the wait for each rewrite of a session's entry still pending
-	// (sessionRewrites.await), whose retries the stop has sent with no wait between them since its
-	// start (sessionRewrites.stopping). The last four are the ones that most plausibly spend it on
-	// a loaded node or an unreachable bucket, so whoever sizes this number reads them too.
+	// KV bucket pass still running (loops.kvLoopsDone, and the private projects' refresh,
+	// listenerParts.privateDone), the wait for role handovers (roleKeepGuards.await) and the wait
+	// for each rewrite of a session's entry still pending (sessionRewrites.await), whose retries the
+	// stop has sent with no wait between them since its start (sessionRewrites.stopping). The last
+	// four are the ones that most plausibly spend it on a loaded node or an unreachable bucket, so
+	// whoever sizes this number reads them too.
 	stopHTTPGrace = 10 * time.Second
 	// stopLaneDrain is what roleLane.drain is given for the role lane's own client.
 	stopLaneDrain = 3 * time.Second
@@ -3024,6 +3092,9 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	if parts.stopWakes != nil {
 		parts.stopWakes()
 	}
+	if parts.stopPrivate != nil {
+		parts.stopPrivate()
+	}
 	parts.handovers.end()
 
 	// Ordered shutdown:
@@ -3077,6 +3148,9 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 		if !closedWithin(shutdownCtx, done) {
 			logger.Warn("a KV bucket pass still running at shutdown")
 		}
+	}
+	if parts.privateDone != nil && !closedWithin(shutdownCtx, parts.privateDone) {
+		logger.Warn("a read of the private projects still running at shutdown")
 	}
 	// Handovers write cursors and forward copies through the main client and read the caches
 	// stopped below. Join them before the main client drains or the caches stop, within the same

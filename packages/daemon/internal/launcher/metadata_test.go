@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The placeholders the recording carries (testdata/gke-metadata.json): the pool of a project named
@@ -862,7 +863,7 @@ func serveBoundedMetadata(t *testing.T, readTimeout, idleTimeout time.Duration) 
 	}
 	t.Cleanup(func() {
 		cancel()
-		<-stopped
+		testwait.Receive(t, "the metadata endpoint's stop", stopped)
 	})
 	return address
 }

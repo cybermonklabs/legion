@@ -26,9 +26,10 @@ import (
 // beside it says. Every other run of this binary takes the package's migrated Postgres template,
 // which the one test that records calls in the store clones (testpg.Main), and gives the bounds
 // the tool's waits on a program take through programbound, its help reads' (ghroute.ReadHelp) and
-// its leak guard's reads among them, what is left of the binary's deadline
-// (testwait.BinaryDeadline) less 30 s when the wait starts, so a stand-in a loaded machine makes
-// slow is not stopped at a product bound. Under -timeout 0 the product's bounds hold.
+// its leak guard's reads among them, testwait.DefaultSpan from when the wait starts, or what is left
+// of the binary's deadline (testwait.BinaryDeadline) less 30 s where that comes first, so a stand-in
+// a loaded machine makes slow is not stopped at a product bound. Under -timeout 0 the product's
+// bounds hold.
 //
 // Only TestMain makes the stand-in of a copy a test starts. standInGH refuses to link a copy
 // from a process already started under the name gh so a missing hook does not recurse.
@@ -37,7 +38,7 @@ func TestMain(m *testing.M) {
 		os.Exit(standIn())
 	}
 	if deadline, ok := testwait.BinaryDeadline(); ok {
-		programbound.SetDeadline(deadline)
+		programbound.SetDeadline(deadline, testwait.DefaultSpan)
 	}
 	os.Exit(testpg.Main("legion_ghtool_test", func() int { return testwait.Run(m) }))
 }

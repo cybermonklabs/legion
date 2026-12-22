@@ -178,6 +178,7 @@ def ReasonNotYetDue := "not_yet_due"
 
 def BasisNamed := "named"
 def BasisBranch := "branch"
+def BasisPullRequest := "pull_request"
 
 def CheckBeforeMerge := "before_merge"
 def CheckAfterMerge := "after_merge"

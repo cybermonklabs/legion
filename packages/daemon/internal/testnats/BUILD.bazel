@@ -53,6 +53,7 @@ go_test(
     env_inherit = [],
     services = ["nats_jetstream"],
     deps = [
+        "//packages/daemon/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
