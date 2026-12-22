@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/core/taskwork"
 )
 
 // WaitStep is a selected step with the type its plan or deployment gives it.
@@ -79,6 +81,7 @@ func (g *waitGraph) done(task int) int {
 // waitInputTask holds the selected step groups and their actual attestation targets. Its indices
 // refer to the plan's task and step order; the Lean wire normalizes the task lists by ID.
 type waitInputTask struct {
+	task               *Task
 	line               []WaitStep
 	lastImplementation int
 	targets            []int
@@ -103,15 +106,22 @@ func (t waitInputTask) reportTargets(p int) []int {
 func resolveWaits(tasks []Task, needs [][]int, stepsOf func(Task) []WaitStep) []waitInputTask {
 	input := make([]waitInputTask, len(tasks))
 	needed := neededIDs(tasks)
-	for i, task := range tasks {
+	for i := range tasks {
 		in := &input[i]
-		in.line, in.lastImplementation = stepsOf(task), -1
+		in.task = &tasks[i]
+		in.line, in.lastImplementation = stepsOf(tasks[i]), -1
 		for p, step := range in.line {
 			if step.Type == TypeImplementation {
 				in.lastImplementation = p
 			}
 		}
-		in.merges = TaskMerges(task, needed[task.ID], in.lastImplementation >= 0)
+	}
+	work := taskwork.New(input, func(in *waitInputTask) string { return in.task.ID }, func(in *waitInputTask) ([]string, bool) {
+		return in.task.Needs, len(in.line) == 0 || in.lastImplementation >= 0
+	})
+	for i := range input {
+		in := &input[i]
+		in.merges = TaskMerges(*in.task, needed[in.task.ID], work.HasWork(in))
 	}
 	seen := make([]int, len(tasks))
 	var queue []int

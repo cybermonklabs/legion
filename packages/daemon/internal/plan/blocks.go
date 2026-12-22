@@ -135,8 +135,9 @@ func taskOf(block Block) (Task, error) {
 	if value, ok := attributes["attests"]; ok {
 		task.Attests = strings.Fields(value)
 	}
-	if merges, ok := attributes["merges"]; ok && merges != "false" {
-		task.Merges = true
+	if merges, ok := attributes["merges"]; ok {
+		task.SkipsMerge = merges == "false"
+		task.Merges = !task.SkipsMerge
 	}
 	steps, err := ParseSteps(attributes["steps"])
 	if err != nil {
@@ -463,7 +464,8 @@ func sameBlock(a, b Task) bool {
 // (the workflow's heldPlan), holds none, so in Legion the three compare empty with empty; a caller
 // of RunningChange on two versions FromBlocks read sees all four.
 func sameBesideText(a, b Task) bool {
-	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner && a.Merges == b.Merges &&
+	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner &&
+		a.Merges == b.Merges && a.SkipsMerge == b.SkipsMerge &&
 		slices.Equal(a.Needs, b.Needs) && slices.Equal(a.ElementNeeds, b.ElementNeeds) &&
 		(a.Attests == nil) == (b.Attests == nil) && sameSet(a.Attests, b.Attests) &&
 		slices.Equal(a.OutsideIssue, b.OutsideIssue) && slices.Equal(a.Unresolved, b.Unresolved) &&

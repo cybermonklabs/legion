@@ -2772,6 +2772,9 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
+	if task, _ := s.plan.TaskOf(s.walk.Task); task.SkipsMerge {
+		return intake.Result{}, nil
+	}
 	at := s.at()
 	role, standing := claim.RoleImplementer, "in implementing"
 	if at != phase.Implementing {

@@ -170,7 +170,7 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 	if err != nil {
 		return fmt.Errorf("make the branch %s of task %s of %s: %w", branch, task.Task, issue.Key, err)
 	}
-	if !stored.Implements(task.Task) {
+	if !task.SkipsMerge && !stored.Implements(task.Task) {
 		base, err := stored.BaseOf(issue, task.Task)
 		if err != nil {
 			return err

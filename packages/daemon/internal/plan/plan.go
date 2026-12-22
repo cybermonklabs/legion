@@ -181,8 +181,9 @@ type Task struct {
 	// or a heading's, which the version Dispatch gives holds no id of. The block is then a task at
 	// the top, and Validate refuses it.
 	MissingParent string
-	// Merges is `merges`: true unless the block leaves the attribute out or writes `false`.
-	Merges bool
+	// Neither flag is set when the block omits merges, so the task uses the plan's default rule.
+	Merges     bool
+	SkipsMerge bool
 	// Steps are the steps the block names, in order; none where its `steps` has no word or it has
 	// no `steps`, and then the task runs the project's default steps (StepsOf).
 	Steps []Step

@@ -328,9 +328,9 @@ const (
 //
 //   - Beneath, OpenChildren and PullRequests are taken as the facts give them.
 //   - The read counts only where it answered and began after the issue's newest entry into
-//     verifying. Each check's basis must count for the recorded merge under its class's rule
-//     (checkAtNewestMerge). A before_merge check that names branches and has no subject at the
-//     final head of the merge it proves (CheckMerge) counts by its state at the final head of the
+//     verifying. Each check's basis must count under its class's rule (checkForClose).
+//     A before_merge check that names branches but not the final head of the merge it proves
+//     (CheckMerge) counts by its state at the final head of the
 //     pull request on its branches that merged last, once every pull request on its branches has
 //     merged, and where it carries ci_repo only if that head is in the merge's repository
 //     (checkAtMergeHead). A check that does not count makes the read Unread and is not
@@ -464,6 +464,8 @@ func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
 //     a merge_commit only where a pull request that landed that branch holds the newest merge.
 //     That rests on Dispatch's landing rule, so the entry is fresh, and where it names none the
 //     work has not reached the default branch and Dispatch's answer is no result.
+//     Where the issue never merged, Dispatch names the issue repository's default branch
+//     with no merge requirement and determines whether the result stands there.
 //   - A before_merge check: an ordinary-read not_yet_due answer remains deferred, even beside a
 //     diagnostic read at the newest merge's final head. A check that names branches is fresh only
 //     once every subject has merged, then uses its subject at the final head of the merge it
@@ -479,6 +481,18 @@ func (f CloseFacts) checkForClose(check dispatch.CheckBlock, answer CheckReadAns
 		_, counts := f.AfterMergeBasis(check, answer.MergeAncestry)
 		return CloseCheckOf(check), counts
 	case dispatch.CheckDefaultBranch:
+		if f.Merge == (Merge{}) && len(f.Merges) == 0 {
+			scope := strings.TrimSpace(check.CIRepo)
+			if f.Repo == "" || scope != "" && !f.Renames.Same(ghconfig.RepositoryName(scope), f.Repo) {
+				return CheckWait{}, false
+			}
+			for _, basis := range check.ComparedWith {
+				if basis.Kind == dispatch.CheckBasisBranch && basis.Branch != "" && f.Renames.Same(f.basisRepository(basis), f.Repo) {
+					return CloseCheckOf(check), basis.MergeCommit == ""
+				}
+			}
+			return CheckWait{}, false
+		}
 		basis, named := f.mergeBranchBasis(check, false)
 		if !named {
 			return CheckWait{}, false

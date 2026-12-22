@@ -88,17 +88,22 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   a retry after a lost answer advances nothing twice, and a retry with another report is refused (`HANDOFF_RETRY_CHANGED`).
 
 - The plan is the issue's `plan.md`.
-  It may hold several tasks. A task with `merges="true"`, or one no other task needs, merges its own pull request.
+  A task with work merges its own pull request if it says `merges="true"`, or if no other task needs it and it leaves `merges` out.
+  `merges="false"` skips the task's merge and retro, even when no other task needs it.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
   A task can name the same role at several positions: steps with no key each start their own agent, and steps of the same role with one key reuse one agent and session.
-  A task that implements work includes an `implementer` step to open its pull request and may name other implementation roles too.
+  An implementation step can be the built-in `implementer` or a role of type implementation.
+  An implementation step of a task with `merges="false"` can hand off its branch without opening a pull request.
   All testing and review steps follow its last implementation step.
   The owner's acceptance, `acceptance:owner`, may stand anywhere and more than once; each sign-off completes the acceptance its task stands at.
-  A task with no implementation step must need other tasks. Legion opens its pull request from the joined work.
+  A task without implementation work of its own can need other tasks and work from their joined branches.
+  A task with no implementation work of its own or through its needs starts without a task branch and merges nothing.
+  A review step of such a task records its own verdict without a pull request.
+  An issue with no merge enters verifying once all its tasks finish and none calls for a merge.
+  It waits on its goal's checks without opening a production check for a merge it did not make.
   An unnamed return from a test or review of its own task goes to the last implementation step before it.
   An unnamed return from a non-attesting step goes to the first.
-  The last implementation step's agent does the retro.
-  For a task with no implementation step, the owner does it.
+  For a task that merges, the agent of its last implementation step does the retro, or the owner if no step implements.
   A plan may omit testing and review steps.
   When a plan has them, the engine uses the stored step type to decide which steps can attest; the owner's sign-off does not attest.
 

@@ -349,6 +349,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 		return t, nil
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
+	t.SkipsMerge = l.task.SkipsMerge
 	t.Needs = slices.Clone(l.task.Needs)
 	t.AttestationTargets = l.task.Attests
 	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead

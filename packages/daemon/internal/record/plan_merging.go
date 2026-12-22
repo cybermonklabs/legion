@@ -17,7 +17,8 @@ func (p StoredPlan) TaskMerges(task PlanTask) bool {
 			}
 		}
 	}
-	return plan.TaskMerges(task.Block(), needed, len(task.Needs) == 0 && stepsImplement(p.Steps[task.Task]))
+	work := p.workGraph()
+	return plan.TaskMerges(task.Block(), needed, work.HasWork(&task))
 }
 
 // stepsImplement says whether a task on steps, its stored steps, does work of the type
@@ -44,7 +45,7 @@ func (p *StoredPlan) MergingTasks() []string {
 	if p == nil {
 		return nil
 	}
-	return mergingOf(p.Tasks, func(id string) bool { return stepsImplement(p.Steps[id]) })
+	return mergingOf(p.Tasks, p.ownsWork)
 }
 
 // WorksLinks says whether task of p works the pull requests its issue links that no task holds:

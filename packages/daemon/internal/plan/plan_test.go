@@ -430,23 +430,24 @@ func TestRoleOfTakesThePlansDefinitionForANameOfItsOwnAlone(t *testing.T) {
 	}
 }
 
-// A task block's `merges` is true unless the block leaves the attribute out or writes `false`.
 func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		attrs map[string]string
-		want  bool
+		name       string
+		attrs      map[string]string
+		merges     bool
+		skipsMerge bool
 	}{
-		{name: "true", attrs: map[string]string{"merges": "true"}, want: true},
-		{name: "false", attrs: map[string]string{"merges": "false"}, want: false},
-		{name: "absent", want: false},
-		{name: "bare", attrs: map[string]string{"merges": ""}, want: true},
+		{name: "true", attrs: map[string]string{"merges": "true"}, merges: true},
+		{name: "false", attrs: map[string]string{"merges": "false"}, skipsMerge: true},
+		{name: "absent"},
+		{name: "bare", attrs: map[string]string{"merges": ""}, merges: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := planOf(t, 1, Block{ID: "a", Type: TaskBlockType, Attributes: tc.attrs})
-			if len(p.Tasks) != 1 || p.Tasks[0].Merges != tc.want {
-				t.Fatalf("FromBlocks with attributes %v returned %+v; want one task with Merges=%v", tc.attrs, p.Tasks, tc.want)
+			if len(p.Tasks) != 1 || p.Tasks[0].Merges != tc.merges || p.Tasks[0].SkipsMerge != tc.skipsMerge {
+				t.Fatalf("FromBlocks with attributes %v returned %+v; want one task with Merges=%t and SkipsMerge=%t",
+					tc.attrs, p.Tasks, tc.merges, tc.skipsMerge)
 			}
 		})
 	}

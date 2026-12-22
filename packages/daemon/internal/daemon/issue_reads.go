@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -360,7 +360,7 @@ func (r issueRecords) implementing() (record.StepPlace, claim.Role) {
 		return record.StepPlace{}, ""
 	}
 	task, found := r.plan.TaskOf(r.task)
-	if !found || task.StepWait != record.StepWaitNone {
+	if !found || task.SkipsMerge || task.StepWait != record.StepWaitNone {
 		return record.StepPlace{}, ""
 	}
 	steps := r.plan.Steps[task.Task]
@@ -368,7 +368,7 @@ func (r issueRecords) implementing() (record.StepPlace, claim.Role) {
 	if at == phase.Implementing {
 		return task.Place.StepPlace(task.Task), claim.RoleImplementer
 	}
-	if step, ok := record.StepAt(steps, task.Place); at == phase.Step && ok && step.Type == plan.TypeImplementation {
+	if step, ok := record.StepAt(steps, task.Place); at == phase.Step && ok && step.Type == stepplan.TypeImplementation {
 		return task.Place.StepPlace(task.Task), claim.Role(step.Role)
 	}
 	return record.StepPlace{}, ""

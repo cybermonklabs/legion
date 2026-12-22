@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/core/taskwork"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow/attesttarget"
 )
 
@@ -455,30 +456,29 @@ func carriedUnmerged(u Task) bool {
 	return u.EndedUnmerged && stepsPassed(u)
 }
 
-// noWork says whether t implements nothing, needs no task and has no pull request, as an
-// `acceptance:owner` alone does (record.StoredPlan.NoWork): its line holds no merge, it is done at
-// its last step (doneState), and a join of a task that needs it reads none of it (joinsAsNothing).
-// A line with a review step reads a pull request, which registration refuses for such a task
-// (plan's reviewNoPullRequest), so a task whose line reviews is never one with no work.
-func noWork(t Task) bool {
-	return len(t.Needs) == 0 && len(t.Line) > 0 && !implements(t) && t.PullState == "" && t.PullHead == "" &&
-		!slices.ContainsFunc(t.Line, func(step LineStep) bool { return step.Phase == Reviewing })
+func workGraph(tasks []Task) taskwork.Graph[Task] {
+	return taskwork.New(tasks, func(t *Task) string { return t.ID }, func(t *Task) ([]string, bool) {
+		return t.Needs, len(t.Line) == 0 || implements(*t)
+	})
 }
 
-// joinsAsNothing says whether u, a need, passed its steps with nothing for a join to read
-// (record.StoredPlan.JoinsAsNothing): carried from an ended change whose work did not merge
-// (carriedUnmerged), or with no work at all (noWork) and no head its pass named. Until it passes,
-// a join waits for it as for any need.
-func joinsAsNothing(u Task) bool {
-	return carriedUnmerged(u) || noWork(u) && stepsPassed(u) && u.PassedHead == ""
+func noWork(tasks []Task, t Task) bool {
+	work := workGraph(tasks)
+	return !work.HasWork(&t)
+}
+
+// A passed need with no work contributes nothing, even if its report named a head.
+func joinsAsNothing(work *taskwork.Graph[Task], u *Task) bool {
+	return carriedUnmerged(*u) || stepsPassed(*u) && !work.HasWork(u)
 }
 
 // joinIds is the ids t's join reads: each need and each implementation input, but a need that
 // joins as nothing (joinsAsNothing).
 func joinIds(tasks []Task, t Task) []string {
 	var ids []string
+	work := workGraph(tasks)
 	for _, id := range slices.Concat(t.Needs, implementationInputs(tasks, t)) {
-		if need, _ := taskOf(tasks, id); !joinsAsNothing(need) {
+		if need, ok := taskOf(tasks, id); !ok || !joinsAsNothing(&work, &need) {
 			ids = append(ids, id)
 		}
 	}
@@ -974,7 +974,7 @@ func (st *stepping) passAttested(ti int) bool {
 // attesting plan where t does not merge, since only the merge's gate attests the task that merges;
 // done where t has no work (noWork), since no step attests it and no head of it is read.
 func doneState(s State, t Task) TaskState {
-	if s.Attests && !Merges(t) && !noWork(t) {
+	if s.Attests && !Merges(t) && !noWork(s.Tasks, t) {
 		return TaskPassed
 	}
 	return TaskDone
@@ -1248,16 +1248,14 @@ func (st *stepping) settleAttestations() {
 	}
 }
 
-// verifyUnmerged enters verifying after every task in a no-work plan finishes (R22). No task
-// has a merge, so the issue waits only for the checks of its goal. The runner opens no
-// production check. An issue already verifying or done, a run with no plan rows, and a
-// lingering tree are left as they stand.
+// Without a merge place, the last finished task has no merge event to start the issue's
+// check wait. Start it here without opening a production check.
 func (st *stepping) verifyUnmerged() {
 	if st.s.OwnState != "" || st.s.Lingers || len(st.s.Tasks) == 0 {
 		return
 	}
 	for _, t := range st.s.Tasks {
-		if t.ID == "" || t.State != TaskDone || Merges(t) || !noWork(t) {
+		if t.ID == "" || t.State != TaskDone || Merges(t) {
 			return
 		}
 	}

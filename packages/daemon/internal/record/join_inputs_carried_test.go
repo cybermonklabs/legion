@@ -43,10 +43,8 @@ func TestAJoinReadsACarriedUnmergedNeedAsNoInput(t *testing.T) {
 	}
 }
 
-// A join reads a need with no work (StoredPlan.NoWork: a, the owner's acceptance alone, needing no
-// task) as no input once its steps passed, so x joins the base; before a passed, the join waits for
-// it as for any need. The fault it catches is a join that waits for ever for the head of a need
-// that has none. Its control: the same need with an implementation step, passed at h1, joins at h1.
+// A need without implementation or input work contributes no commit after its steps passed.
+// A need that performs implementation still contributes its passed head.
 func TestAJoinReadsANeedWithNoWorkAsNoInput(t *testing.T) {
 	t.Parallel()
 	x := PlanTask{Task: "x", Needs: []string{"a"}, State: TaskRunning}

@@ -664,13 +664,14 @@ func (e *Engine) readTaskPull(ctx context.Context, tx pgx.Tx, s TaskScope, pull 
 // and unmerged, whether GitHub refused as a conflict the merge of the task's join branch into its
 // branch (record.PlanTask.JoinUnmerged), false for a task with no join branch.
 type planTold struct {
-	base      string
-	join      string
-	from      string
-	merged    []string
-	needs     []needBranch
-	conflicts []needBranch
-	unmerged  bool
+	base       string
+	join       string
+	from       string
+	merged     []string
+	needs      []needBranch
+	conflicts  []needBranch
+	unmerged   bool
+	skipsMerge bool
 }
 
 // needBranch is a need of a task and the need's branch.
@@ -693,7 +694,7 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (pla
 	if err != nil {
 		return planTold{}, err
 	}
-	var told planTold
+	told := planTold{skipsMerge: of.SkipsMerge}
 	if base != issue.DefaultBranch {
 		told.base = base
 	}
@@ -815,7 +816,11 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 		lines += startsFrom(told) + joinToRepair(issue.Key, w.Branch, at.where, w.Needs, told)
 	}
 	if w.Steps[place.Position-1].Type == plan.TypeImplementation {
-		lines += pullRequestBase(told.base)
+		if told.skipsMerge {
+			lines += " This task does not merge. Push your work to its branch and report the commit without opening a pull request."
+		} else {
+			lines += pullRequestBase(told.base)
+		}
 	}
 	lines += reportsBefore(rows, w, words, place.Position)
 	at.lines, at.owners, at.reports = lines, ownersText(strings.TrimSpace(w.Text)), priorReports{task: w.Task, place: place.Position}

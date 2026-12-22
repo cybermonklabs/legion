@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // A role defined by the plan can do all the implementation. The owner can register
@@ -48,12 +47,10 @@ func TestACustomImplementationRoleCanMergeWithoutAnImplementerStep(t *testing.T)
 	}
 
 	const summary = "Implemented task a"
-	if status, body := r.complete(coder, api.HandoffCompleteRequest{Summary: summary, Commit: head});
-		status != http.StatusBadRequest || !strings.Contains(body, "STEP_VERDICT_REQUIRED") {
+	if status, body := r.complete(coder, api.HandoffCompleteRequest{Summary: summary, Commit: head}); status != http.StatusBadRequest || !strings.Contains(body, "STEP_VERDICT_REQUIRED") {
 		t.Fatalf("coder completion without a verdict = %d %s, want 400 STEP_VERDICT_REQUIRED", status, body)
 	}
-	if status, body := r.complete(coder, api.HandoffCompleteRequest{Summary: summary, Verdict: "pass"});
-		status != http.StatusBadRequest || !strings.Contains(body, "commit is required") {
+	if status, body := r.complete(coder, api.HandoffCompleteRequest{Summary: summary, Verdict: "pass"}); status != http.StatusBadRequest || !strings.Contains(body, "commit is required") {
 		t.Fatalf("coder completion without a commit = %d %s, want 400 requiring a commit", status, body)
 	}
 	if status, body := r.complete(coder, api.HandoffCompleteRequest{Summary: summary, Verdict: "pass", Commit: head}); status != http.StatusOK {

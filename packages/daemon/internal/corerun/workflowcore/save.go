@@ -49,7 +49,7 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 	if err := c.saveRows(ctx, tx, issue.Key, lines, was.Rows, next.Rows); err != nil {
 		return err
 	}
-	standing, err := c.saveTasks(ctx, tx, *issue, lines, was.Tasks, next)
+	standing, err := c.saveTasks(ctx, tx, *issue, stored, lines, was.Tasks, next)
 	if err != nil {
 		return err
 	}
@@ -257,7 +257,7 @@ func recordRowOf(phases []record.PhaseRow, issue string, l line, at int64, role 
 // ready (queueReady). A move into the wait on open children is the await_children carrier's to
 // stand the issue in, so it puts the issue nowhere here. The task of a run with no plan rows has no
 // row, and the step moves it nowhere.
-func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (string, error) {
+func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, lines []line, was []workflow.Task, next workflow.State) (string, error) {
 	standing, awaiting := "", false
 	for _, task := range next.Tasks {
 		before, _ := taskIn(was, task.ID)
@@ -276,7 +276,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		}
 		if task.State == workflow.TaskRunning && l.task.Branch == "" &&
 			(task.At != before.At || task.Wait != before.Wait || task.State != before.State) &&
-			!record.NoWork(l.task.Needs, l.steps) {
+			!stored.NoWork(l.task.Task) {
 			if _, err := c.store.AssignTaskBranch(ctx, tx, l.task.ID); err != nil {
 				return "", err
 			}

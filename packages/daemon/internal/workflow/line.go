@@ -574,7 +574,7 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		w.Place, w.State, w.HoldOriginUnknown, w.Wait, w.WaitSince = place, state, false, record.StepWaitNone, nil
 		s.run = record.StepRef{}
 		if starts && (w.Branch != claim.IssueBranch(issue.Key) || len(w.Needs) != 0 || w.BranchAllocation != 0) &&
-			!record.NoWork(w.Needs, w.Steps) {
+			!s.plan.NoWork(w.Task) {
 			since := e.now()
 			attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, w.Task, since)
 			if err != nil {

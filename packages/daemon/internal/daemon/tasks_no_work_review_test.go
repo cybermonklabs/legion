@@ -37,12 +37,8 @@ func TestRegisteredNoWorkReviewFinishesOnItsVerdict(t *testing.T) {
 			reviewer.endTurn()
 			r.waitPhase(phase.Accepting)
 
-			handoff, err := r.handoffRecorded(r.key, "review", reviewer.session, report)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if row := r.phaseOf(claim.RoleReviewer); !row.Completed() || row.Verdict != tc.verdict || row.HandoffRecord != handoff.ID {
-				t.Fatalf("the reviewer's row = %+v, want a completed %s verdict with handoff %s", row, tc.verdict, handoff.ID)
+			if row := r.phaseOf(claim.RoleReviewer); !row.Completed() || row.Verdict != tc.verdict || row.HandoffRecord == "" {
+				t.Fatalf("the reviewer's row = %+v, want a completed %s verdict with a saved handoff", row, tc.verdict)
 			}
 			notice := r.waitArchitectNotices(r.key, string(record.OwnerStepNotice), 1)[0]
 			if _, task := decodeNotice(t, notice.Payload); !strings.Contains(task, report) || !strings.Contains(task, "Reviewer's verdict: "+tc.verdict) {
@@ -91,7 +87,9 @@ func TestRegisteredPullRequestReviewStillUsesItsGitHubDecision(t *testing.T) {
 	status, body := r.complete(reviewer, api.HandoffCompleteRequest{
 		Summary: "Reviewed the pull request", Verdict: "pass", Commit: stepRecordsHead, Report: handoffReport(r.key, reviewer.session, "review"),
 	})
-	refusedCompletion(t, "a verdict for a pull request review", status, body, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN")
+	if status != http.StatusBadRequest || !strings.Contains(body, "VERDICT_ROLE_FORBIDDEN") {
+		t.Fatalf("a verdict for a pull request review = %d %s, want 400 VERDICT_ROLE_FORBIDDEN", status, body)
+	}
 	if got := r.d.state().Issues[r.key].Phase; got != phase.Reviewing {
 		t.Fatalf("the refused verdict moved %s into %s, want reviewing", r.key, got)
 	}

@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -44,7 +44,7 @@ func seedTasksWithImplementationRole(t *testing.T, pool *store.Pool, ids []strin
 		suffix := strings.Repeat("-2", i)
 		rows = append(rows, record.PlanTask{Issue: "CAPTURE-1", Generation: 1, Task: id, PlanVersion: 1, BlockText: "Task " + id + ".", State: record.TaskWaiting})
 		steps = append(steps,
-			record.PlanStep{Issue: "CAPTURE-1", Generation: 1, Task: id, Position: 1, Role: string(implementation), Type: plan.TypeImplementation, Agent: claim.Agent(string(implementation) + suffix)},
+			record.PlanStep{Issue: "CAPTURE-1", Generation: 1, Task: id, Position: 1, Role: string(implementation), Type: stepplan.TypeImplementation, Agent: claim.Agent(string(implementation) + suffix)},
 			record.PlanStep{Issue: "CAPTURE-1", Generation: 1, Task: id, Position: 2, Role: "reviewer", Type: "review", Agent: claim.Agent("reviewer" + suffix)})
 	}
 	if len(ids) > 1 {
@@ -79,7 +79,7 @@ func seedTasksWithImplementationRole(t *testing.T, pool *store.Pool, ids []strin
 				return err
 			}
 		}
-		at := plan.RunsAs(string(implementation))
+		at := stepplan.RunsAs(string(implementation))
 		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1",
 			Project: "CAPTURE", Title: "root", Phase: at, Generation: 1, Status: "in_progress", Rank: "U"}, at); err != nil {
 			return err

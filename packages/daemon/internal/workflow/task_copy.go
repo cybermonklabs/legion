@@ -21,7 +21,7 @@ import (
 // working copy (standingPart) with no read of its own, and the move that follows reads the branch
 // the wait for a join is judged by.
 func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
-	if record.NoWork(s.walk.Needs, s.walk.Steps) {
+	if s.plan.NoWork(s.walk.Task) {
 		return nil
 	}
 	issue, task := s.issue, s.walk.Task

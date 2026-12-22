@@ -1729,7 +1729,7 @@ func (e *Engine) judgeEachOnChecks(ctx context.Context, tx pgx.Tx, issues []reco
 		if err := e.askCloseRead(ctx, tx, *issue); err != nil {
 			return err
 		}
-		if issue.Phase != phase.Verifying {
+		if worksOpenChange(*issue) {
 			if err := e.judgeOpenChange(ctx, tx, *issue, nil); err != nil {
 				return err
 			}

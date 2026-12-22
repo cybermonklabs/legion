@@ -275,7 +275,7 @@ type ReturnCounts struct {
 }
 
 // PlanTask is one task of a plan. PlanVersion is the version that wrote its text; BlockText, Needs,
-// Merges and StepsByDefault are what that version's block says. Dispatch owns the block's part,
+// Merges, SkipsMerge and StepsByDefault come from that version. Dispatch owns the block's part,
 // parent and owner. The task row stores its runtime state, counts, branch and join results.
 // HoldOriginUnknown preserves a legacy hold whose origin was not recorded.
 // The issue alone stores a start held for open children (Issue.ChildrenWait).
@@ -301,6 +301,7 @@ type PlanTask struct {
 	Needs       []string
 	Attests     []string
 	Merges      bool
+	SkipsMerge  bool
 	// StepsByDefault says that the block names no step, so the task's steps (PlanStep) are the
 	// default steps it runs (plan.StepsOf), not steps its block names: a later version is compared
 	// with the block as it was given, which names none (plan.ChangedTasks).
@@ -612,6 +613,8 @@ type StoredPlan struct {
 	RetroBesideMerge bool
 	// TaskAttestations selects the run's completion rules, never a plan version's.
 	TaskAttestations bool
+	// Rows-only branch and pull request readers supply the implementation facts without loading steps.
+	ownWork map[string]bool
 }
 
 // TaskOf is the task of p whose id is id, and whether p holds one: a nil plan, of a generation with
@@ -627,9 +630,7 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 	return p.Tasks[at], true
 }
 
-// Sinks is each task of p that no task of p needs (plan.Sinks), in id order: none where p is nil
-// or holds no task. Each of them that has work merges by itself (TaskMerges), beside each task that
-// says it merges.
+// Sinks returns the IDs of the tasks no task needs, independent of whether those tasks merge.
 func (p *StoredPlan) Sinks() []string {
 	if p == nil {
 		return nil
@@ -643,13 +644,6 @@ func sinksOf(tasks []PlanTask) []string {
 		shape[i] = plan.Task{ID: row.Task, Needs: row.Needs}
 	}
 	return plan.Sinks(shape)
-}
-
-// NoWork reports whether a task implements nothing and has no needs, as an acceptance-only task
-// does. It needs neither a task branch nor a join. Missing steps do not establish that a task
-// has no work.
-func NoWork(needs []string, steps []PlanStep) bool {
-	return len(needs) == 0 && len(steps) != 0 && !implements(steps)
 }
 
 // VerifyingTask is the task of p the issue's verifying stands over, as the workflow core's loader
@@ -779,9 +773,10 @@ type taskBranchNames struct {
 
 func (p StoredPlan) taskBranchNames(issue string, readmitted map[string]string) taskBranchNames {
 	names := taskBranchNames{issue: issue, bare: claim.IssueBranch(issue), readmitted: readmitted}
+	work := p.workGraph()
 	for i := range p.Tasks {
 		task := &p.Tasks[i]
-		names.observe(task.Task, task.Branch, !task.unstarted())
+		names.observe(task.Task, task.Branch, task.Branch == "" && !task.unstarted() && work.HasWork(task))
 	}
 	return names
 }
@@ -836,10 +831,11 @@ func ProposedTaskBranches(ctx context.Context, tx pgx.Tx, issue string, generati
 		return nil, err
 	}
 	names := taskBranchNames{issue: issue, bare: claim.IssueBranch(issue), readmitted: readmitted}
+	work := stored.workGraph()
 	branches := make(map[string]TaskBranchChoice, len(ids))
 	for _, id := range ids {
 		task, ok := stored.TaskOf(id)
-		names.observe(id, task.Branch, ok && !task.unstarted())
+		names.observe(id, task.Branch, ok && task.Branch == "" && !task.unstarted() && work.HasWork(&task))
 		branches[id] = TaskBranchChoice{Ref: task.Branch}
 	}
 	for id, branch := range branches {
@@ -861,7 +857,7 @@ func (p StoredPlan) PullRequestTask(issue Issue, repo, branch string) (string, b
 	return p.AssignedTaskOfBranch(issue.Key, branch)
 }
 
-// AssignedTaskOfBranch resolves a written branch or the sole started legacy task on the issue's branch.
+// AssignedTaskOfBranch resolves a written branch or infers the bare branch for one started legacy task with work.
 func (p StoredPlan) AssignedTaskOfBranch(issue, branch string) (string, bool) {
 	if branch == "" {
 		return "", false
@@ -873,8 +869,9 @@ func (p StoredPlan) AssignedTaskOfBranch(issue, branch string) (string, bool) {
 	}
 	var matched string
 	if branch == claim.IssueBranch(issue) {
+		work := p.workGraph()
 		for _, task := range p.Tasks {
-			if task.Branch == "" && !task.unstarted() {
+			if task.Branch == "" && !task.unstarted() && work.HasWork(&task) {
 				if matched != "" {
 					return "", false
 				}
@@ -940,11 +937,12 @@ func NamedSteps(steps []PlanStep) []plan.Step {
 // document's alone, which no row stores.
 func (t *PlanTask) Block() plan.Task {
 	return plan.Task{
-		ID:      t.Task,
-		Needs:   t.Needs,
-		Attests: t.Attests,
-		Merges:  t.Merges,
-		Text:    t.BlockText,
+		ID:         t.Task,
+		Needs:      t.Needs,
+		Attests:    t.Attests,
+		Merges:     t.Merges,
+		SkipsMerge: t.SkipsMerge,
+		Text:       t.BlockText,
 	}
 }
 
@@ -1141,12 +1139,13 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		if needs == nil {
 			needs = []string{}
 		}
-		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, merges,
+		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, merges, skips_merge,
 			steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
-			needs = excluded.needs, attests = excluded.attests, merges = excluded.merges, steps_by_default = excluded.steps_by_default`,
-			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Attests, task.Merges,
+			needs = excluded.needs, attests = excluded.attests, merges = excluded.merges, skips_merge = excluded.skips_merge,
+			steps_by_default = excluded.steps_by_default`,
+			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Attests, task.Merges, task.SkipsMerge,
 			task.StepsByDefault, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
 			task.Counts.Pass, moves); err != nil {
 			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
@@ -1586,7 +1585,7 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 // planTaskColumns is the columns of a plan_tasks row, named by their table so a read joined to
 // another table names no column twice, in the order scanPlanTasks reads them.
 const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.task, plan_tasks.plan_version,
-	plan_tasks.block_text, plan_tasks.needs, plan_tasks.attests, plan_tasks.merges,
+	plan_tasks.block_text, plan_tasks.needs, plan_tasks.attests, plan_tasks.merges, plan_tasks.skips_merge,
 	plan_tasks.steps_by_default, plan_tasks.state, plan_tasks.stopped_reason, plan_tasks.running_kind, plan_tasks.position,
 	plan_tasks.pass, plan_tasks.backward_moves,
 	plan_tasks.branch, plan_tasks.branch_allocation, plan_tasks.join_conflicts, plan_tasks.hold_reason, plan_tasks.hold_origin_unknown,
@@ -1631,7 +1630,7 @@ type planTaskScan struct {
 func (s *planTaskScan) targets() []any {
 	task := &s.read
 	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs, &task.Attests,
-		&task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
+		&task.Merges, &task.SkipsMerge, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
 		&task.Counts.Pass, &s.moves,
 		&task.Branch, &task.BranchAllocation, &task.JoinConflicts, &task.HoldReason, &task.HoldOriginUnknown,
 		&task.StepWait, &task.StepWaitSince, &task.StartReason,
@@ -1831,20 +1830,20 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	if taken {
 		return fmt.Errorf("%s: generation %d holds a plan already", describe, to)
 	}
-	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, merges, steps_by_default, state, readded_refs)
-		select issue, $3, task, plan_version, block_text, needs, attests, merges, steps_by_default, 'waiting',
+	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, merges, skips_merge, steps_by_default, state, readded_refs)
+		select issue, $3, task, plan_version, block_text, needs, attests, merges, skips_merge, steps_by_default, 'waiting',
 			case when $2 = 0 then readded_refs end
 		from plan_tasks where issue = $1 and generation = $2`
 	var names []string
 	if carried {
-		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, merges,
+		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, merges, skips_merge,
 			steps_by_default, state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, branch_allocation, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
 			join_reported, join_return_to, ended_unmerged, started_base, readded_refs)
-			select issue, $3, task, plan_version, block_text, needs, attests, merges, steps_by_default,
+			select issue, $3, task, plan_version, block_text, needs, attests, merges, skips_merge, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, branch_allocation, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,

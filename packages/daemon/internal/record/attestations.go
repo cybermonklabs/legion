@@ -178,10 +178,9 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 
 // JoinsAsNothing says whether need, a task of p that another task needs, has passed its steps
 // with nothing for a join to read: it was carried from an ended change whose work did not merge
-// (CarriedUnmerged), or it has no work at all (NoWork) and its pass named no head. A need of either
-// kind that has not passed yet still holds the join, which waits for its pass as for any need's.
+// (CarriedUnmerged), or it has no work at all (NoWork). A need that has not passed holds the join.
 func (p StoredPlan) JoinsAsNothing(need PlanTask) bool {
-	return need.CarriedUnmerged() || NoWork(need.Needs, p.Steps[need.Task]) && need.State.StepsPassed() && need.PassedHead == ""
+	return need.CarriedUnmerged() || need.State.StepsPassed() && p.NoWork(need.Task)
 }
 
 // PassedFor says whether the work of need stands passed for task, which reads it: its steps passed

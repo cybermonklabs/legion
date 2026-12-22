@@ -178,6 +178,7 @@ type Task struct {
 	State                   TaskState
 	Pass                    int64
 	OwnersRetro             bool
+	SkipsMerge              bool
 	RetroHeldTold           []string
 	Needs                   []string
 	PassedHead              string

@@ -37,14 +37,13 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinke
 // json_agg gives for no row. A retired number or a ref being prepared for new work cannot belong
 // to a current task.
 const pullRequestPlan = `(select json_build_object('githubRepo', i.github_repo, 'repo', i.repo, 'defaultBranch', i.default_branch, 'tasks',
-	(select json_agg(json_build_object('task', t.task, 'branch', t.branch, 'needs', t.needs, 'merges', t.merges,
-	'implements', exists (select 1 from plan_steps s where s.issue = t.issue and s.generation = t.generation and s.task = t.task
-		and s.type = 'implementation')
-		or not exists (select 1 from plan_steps s where s.issue = t.issue and s.generation = t.generation and s.task = t.task),
-	'state', t.state, 'place', json_build_object('kind', t.running_kind, 'position', t.position)) order by t.task)
-	from plan_tasks t where t.issue = i.key and t.generation = i.generation),
-	'unowned', ` + pullRequestRetired + ` or ` + pullRequestRefPreparing + `)
+	` + taskBranchPlanSQL + `, 'unowned', ` + pullRequestRetired + ` or ` + pullRequestRefPreparing + `)
 	from issues i where i.key = pull_requests.issue)`
+
+const taskBranchPlanSQL = `(select json_agg(json_build_object('task', t.task, 'branch', t.branch, 'needs', t.needs, 'merges', t.merges, 'skipsMerge', t.skips_merge,
+	'implements', ` + ownWorkSQL + `,
+	'state', t.state, 'place', json_build_object('kind', t.running_kind, 'position', t.position)) order by t.task)
+	from plan_tasks t where t.issue = i.key and t.generation = i.generation)`
 
 const pullRequestRetired = `exists (select from cleared_pull_requests p where lower(p.repo) = lower(pull_requests.repo)
 	and p.number = pull_requests.number and p.retired_task)`
@@ -1169,39 +1168,17 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	}
 	pr.DraftAt, pr.DraftChangedAt = utcOrZero(draftAt), utcOrZero(draftChangedAt)
 	var of struct {
-		GitHubRepo    string `json:"githubRepo"`
-		Repo          string `json:"repo"`
-		DefaultBranch string `json:"defaultBranch"`
-		Unowned       bool   `json:"unowned"`
-		Tasks         *[]struct {
-			Task       string    `json:"task"`
-			Branch     string    `json:"branch"`
-			Needs      []string  `json:"needs"`
-			Merges     bool      `json:"merges"`
-			Implements bool      `json:"implements"`
-			State      TaskState `json:"state"`
-			Place      struct {
-				Kind     string `json:"kind"`
-				Position int    `json:"position"`
-			} `json:"place"`
-		} `json:"tasks"`
+		GitHubRepo    string          `json:"githubRepo"`
+		Repo          string          `json:"repo"`
+		DefaultBranch string          `json:"defaultBranch"`
+		Unowned       bool            `json:"unowned"`
+		Tasks         []taskBranchRow `json:"tasks"`
 	}
 	if err := json.Unmarshal(plan, &of); err != nil {
 		return nil, fmt.Errorf("decode the plan of %s: %w", pr.Issue, err)
 	}
-	var stored *StoredPlan
-	var merging []string
-	if of.Tasks != nil {
-		tasks := make([]PlanTask, len(*of.Tasks))
-		implementing := make(map[string]bool, len(tasks))
-		for i, task := range *of.Tasks {
-			tasks[i] = PlanTask{Task: task.Task, Branch: task.Branch, Needs: task.Needs, Merges: task.Merges, State: task.State,
-				Place: TaskPlace{Kind: task.Place.Kind, Position: task.Place.Position}}
-			implementing[task.Task] = task.Implements
-		}
-		stored = &StoredPlan{Tasks: tasks}
-		merging = mergingOf(tasks, func(id string) bool { return implementing[id] })
-	}
+	stored := storedBranchPlan(of.Tasks)
+	merging := stored.MergingTasks()
 	scanned.unowned = of.Unowned
 	scanned.classify(Issue{Key: pr.Issue, Repo: of.Repo, GitHubRepo: of.GitHubRepo, DefaultBranch: of.DefaultBranch}, stored, merging)
 	if err := json.Unmarshal(failing, &pr.Failing); err != nil {

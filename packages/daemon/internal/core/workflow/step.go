@@ -249,6 +249,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		st.moveOn(ti, carried, ended, worked)
 	case implementationCompletion(t, stands, r.Verdict):
 		switch {
+		case t.SkipsMerge:
+			st.moveOn(ti, carried, ended, worked)
 		case r.GitHubUnread && pr.State == PullRequestOpen && pr.Head != r.Commit:
 			st.tellPullRequestAtAnotherHead(t, stands, row, pr)
 		case appliesImplementation(pr):

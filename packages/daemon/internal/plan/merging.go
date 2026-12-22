@@ -1,14 +1,22 @@
 package plan
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/sjawhar/legion/daemon/internal/core/taskwork"
+)
 
 // Merging returns the sorted IDs of tasks whose work merges by itself. The caller resolves
 // implementation types from the steps that will run, which may be the project's defaults.
 func Merging(tasks []Task, implements func(Task) bool) []string {
 	needed := neededIDs(tasks)
+	work := taskwork.New(tasks, func(t *Task) string { return t.ID }, func(t *Task) ([]string, bool) {
+		return t.Needs, implements(*t)
+	})
 	var merging []string
-	for _, task := range tasks {
-		if TaskMerges(task, needed[task.ID], len(task.Needs) == 0 && implements(task)) {
+	for i := range tasks {
+		task := &tasks[i]
+		if TaskMerges(*task, needed[task.ID], work.HasWork(task)) {
 			merging = append(merging, task.ID)
 		}
 	}
@@ -16,20 +24,7 @@ func Merging(tasks []Task, implements func(Task) bool) []string {
 	return merging
 }
 
-// MergingOf is Merging of p's tasks, each typed by the steps it will run under d (RolesOf): the
-// tasks of a version that merge by themselves, as intake reads them.
-func MergingOf(p Plan, d Deployment) []string {
-	roles := RolesOf(p, d)
-	return Merging(p.Tasks, func(task Task) bool { return taskImplements(task, roles) })
-}
-
-// TaskMerges classifies one task from its own work and whether another task needs it.
-func TaskMerges(task Task, needed, implements bool) bool {
-	return (implements || len(task.Needs) != 0) && (task.Merges || task.PartOf == "" && !needed)
-}
-
-func taskImplements(task Task, roles map[string]RoleDef) bool {
-	return slices.ContainsFunc(StepsOf(task, defaultSteps), func(step Step) bool {
-		return roles[step.Role].Type == TypeImplementation
-	})
+// TaskMerges classifies one task from its work, including the work it needs.
+func TaskMerges(task Task, needed, hasWork bool) bool {
+	return hasWork && !task.SkipsMerge && (task.Merges || task.PartOf == "" && !needed)
 }

@@ -32,4 +32,5 @@ const (
 	PlanNeedsRecordedVersion        = planNeedsRecordedVersion
 	TaskStartedBaseVersion          = taskStartedBaseVersion
 	ReleasedForDeclaredWaitVersion  = releasedForDeclaredWaitVersion
+	PlanTaskSkipsMergeVersion       = planTaskSkipsMergeVersion
 )

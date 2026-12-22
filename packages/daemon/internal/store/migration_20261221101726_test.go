@@ -58,6 +58,7 @@ func TestPlanTaskAttestsMigrationKeepsTheOldImplementationInputs(t *testing.T) {
 	applyVersion(t, st, taskMergerDebtsVersion)
 	applyVersion(t, st, planNeedsRecordedVersion)
 	applyVersion(t, st, taskStartedBaseVersion)
+	applyVersion(t, st, planTaskSkipsMergeVersion)
 	if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		planned, err := record.NewStore().Plan(ctx, tx, "LEGION-208", 1)
 		if err != nil {

@@ -231,7 +231,6 @@ func TestAPlanOfSeveralTasksIsTaken(t *testing.T) {
 	}
 }
 
-// Legion accepts either value on a one-task plan. The task still merges as the plan's sink.
 func TestAOneTaskPlanThatSaysWhetherItMergesIsTaken(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"true", "false"} {

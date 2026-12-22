@@ -628,7 +628,8 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			step, _ := record.StepOfPlace(position.steps, position.at)
 			implementation = step.Type == plan.TypeImplementation
 		}
-		if implementation && !position.lingers {
+		task, _ := position.plan.TaskOf(position.task)
+		if implementation && !position.lingers && !task.SkipsMerge {
 			if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
 				return
 			}

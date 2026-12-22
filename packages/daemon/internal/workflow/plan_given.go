@@ -733,14 +733,12 @@ func (e *Engine) startedTasksMoved(issue record.Issue, fact intake.PlanGiven, gi
 		return nil, nil
 	}
 	_, tasks, steps := givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
-	next := record.StoredPlan{Tasks: tasks, Steps: make(map[string][]record.PlanStep, len(tasks)), TaskAttestations: given.stored.TaskAttestations}
+	next := selectedPlan(tasks, steps)
+	next.TaskAttestations = given.stored.TaskAttestations
 	for i, task := range next.Tasks {
 		if before, ok := given.stored.TaskOf(task.Task); ok {
 			next.Tasks[i].Branch = before.Branch
 		}
-	}
-	for _, step := range steps {
-		next.Steps[step.Task] = append(next.Steps[step.Task], step)
 	}
 	proposed := attestsForComparison(fact.Plan, &next)
 	var reasons []plan.Refusal
@@ -773,6 +771,14 @@ func (e *Engine) startedTasksMoved(issue record.Issue, fact intake.PlanGiven, gi
 		}
 	}
 	return reasons, nil
+}
+
+func selectedPlan(tasks []record.PlanTask, steps []record.PlanStep) record.StoredPlan {
+	p := record.StoredPlan{Tasks: tasks, Steps: make(map[string][]record.PlanStep, len(tasks))}
+	for _, step := range steps {
+		p.Steps[step.Task] = append(p.Steps[step.Task], step)
+	}
+	return p
 }
 
 // refusalUnless is refusal where err is nil, and nil where a read failed, which answers the error
@@ -824,7 +830,8 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	// the task removed here no longer has once its rows go (nameRetroEnd). Each task that merged by
 	// itself and merges no more under the version ends its retro beside its merge.
 	if given.recorded && given.stored != nil {
-		next := plan.MergingOf(fact.Plan, e.cfg.Deployment)
+		planned := selectedPlan(tasks, steps)
+		next := planned.MergingTasks()
 		for _, merging := range given.stored.MergingTasks() {
 			if slices.Contains(next, merging) {
 				continue
@@ -1136,7 +1143,7 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 	var steps []record.PlanStep
 	for _, task := range fact.Plan.Tasks {
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
-			BlockText: task.Text, Needs: task.Needs, Attests: task.Attests, Merges: task.Merges,
+			BlockText: task.Text, Needs: task.Needs, Attests: task.Attests, Merges: task.Merges, SkipsMerge: task.SkipsMerge,
 			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting})
 		if !given.writesAnew(task.ID) {
 			steps = append(steps, given.stored.Steps[task.ID]...)
