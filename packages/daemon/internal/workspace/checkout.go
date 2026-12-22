@@ -27,9 +27,9 @@ import (
 // workspace, which no role may start in while the marker is there, or an agent's later sparse
 // clear would read as a stopped checkout: Provision and ProvisionTask remove it from a workspace
 // CheckedOut finds whole (prepareCheckoutMarker), an issue pod runs Provision at every start, a
-// task's working copy runs ProvisionTask at every adoption, and a tmux launch sends a whole
-// workspace that still carries the marker through Provision (HasCheckoutMarker; the daemon's
-// outbox.unprovisioned) before its pane starts.
+// role's `legion working-copy` runs ProvisionTask each time it makes or brings up a task's working
+// copy, and a tmux launch sends a whole workspace that still carries the marker through Provision
+// (HasCheckoutMarker; the daemon's outbox.unprovisioned) before its pane starts.
 const checkoutMarkerFile = "legion-checkout"
 
 func writeCheckoutMarker(dir string) error {

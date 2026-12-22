@@ -120,12 +120,14 @@ filegroup(
 
 # The module's Go files for gofmt: every *.go file of :tree, test files and testdata among them,
 # the files gofmt -l reads (bazel/tree_files.bzl), so an edit to any other file of the module
-# leaves the check cached.
+# leaves the check cached. The check that every TestMain runs its tests through testwait.Run
+# (//packages/envoy/testwait:testwait_test) reads them too.
 # keep
 tree_files(
     name = "gofmt_files",
     srcs = [":tree"],
     name_suffixes = [".go"],
+    visibility = ["//packages/envoy/testwait:__pkg__"],
 )
 
 # Job test-arm64: the gofmt check of this module, which no other target formats:

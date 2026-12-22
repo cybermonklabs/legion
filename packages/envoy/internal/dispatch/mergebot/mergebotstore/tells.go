@@ -41,11 +41,7 @@ const untoldLeftQuery = `with departures as materialized(
 )
 select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.log,l.detail,l.unknown_count,l.retry_after
 from(
- select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.log,
- case when l.reason='conflict' then coalesce((select '#' || (m->>'number') || ' (' || (m->>'order_link') || ')'
- from jsonb_array_elements(s.members) with ordinality as ordered(m,position)
- where coalesce(m->'order_holders','[]'::jsonb) @> jsonb_build_array(l.number)
- and coalesce(m->>'order_link','') <> '' order by position limit 1),'') else '' end as detail,0 as unknown_count,
+ select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.log,''::text as detail,0 as unknown_count,
  case when l.reason='cancelled_three_times' then ` + stagingCooldownUntil + ` else null end as retry_after
  from departures l left join merge_bot_stagings s on s.repo=l.repo and s.id=l.staging
  union all
