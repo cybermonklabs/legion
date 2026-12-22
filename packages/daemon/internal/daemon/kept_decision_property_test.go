@@ -3999,15 +3999,12 @@ func (r *keptRun) rows(dueOnly bool) []record.OutboxRow {
 	return r.listRows(query+" order by id", args...)
 }
 
-// keptDrivenRows reads the supervise and notice rows of the driven trees ($1, with keptDrivenKinds
-// as $2), each with the four columns listRows scans.
 const keptDrivenRows = `select id, kind, issue, payload from outbox where issue = any($1) and kind = any($2)`
 
 var keptDrivenKinds = []string{string(record.OutboxKindSupervise), string(record.OutboxKindNotice)}
 
-// listRows runs query, a read of outbox rows' id, kind, issue and payload, and scans the rows it
-// lists. The payload is scanned as the bytes PostgreSQL sends, which a jsonb column holds valid:
-// scanned into a json.RawMessage, pgx would parse each payload only to copy it.
+// The payload is scanned as the bytes PostgreSQL sends, which a jsonb column holds valid: scanned
+// into a json.RawMessage, pgx would parse each payload only to copy it.
 func (r *keptRun) listRows(query string, args ...any) []record.OutboxRow {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, query, args...)
