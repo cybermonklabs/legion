@@ -355,6 +355,12 @@ type PlanTask struct {
 	// migration), the engine names the task the loader reads as verifying before it writes a version
 	// (workflow's planGiven). A carry to a new generation copies no mark (CarryPlan).
 	VerifyingOver bool
+	// MergerOwedEntry is the entry of the merger's run whose completion the task's taken merge still
+	// owes (the workflow core's MergerDebt), 0 for none: each task that merges owes its own, and the
+	// completion of one merge clears no other's (SetMergerOwed, which also keeps
+	// Issue.MergerCompletionOwed true while any task of the generation owes one). A carry to a new
+	// generation copies none (CarryPlan).
+	MergerOwedEntry int64
 }
 
 // WaitedStart is what the start of the step at a running task's place keeps on the task's row when
@@ -386,7 +392,11 @@ type PlanTask struct {
 // (step_wait_since) where its move ended the wait the core's save wrote, so the core's next load
 // orders its waiters as it decided them. StartFresh says a retry asked the held start to begin its
 // claim in a session of its own (the workflow core's Owe.Fresh, plan_tasks.start_fresh): the core
-// reads it as its wait's start, and the start after the wait asks for that session.
+// reads it as its wait's start, and the start after the wait asks for that session. AfterSignOff
+// says the start is the merger's start the owner's sign-off was owed (workflow's followsSignOff,
+// SuperviseRequest.AfterSignOff, plan_tasks.start_after_sign_off), held while the merger's agent
+// does another merge: the start after the wait carries the mark, and a retry's hold of the start
+// again carries none.
 type WaitedStart struct {
 	StepWaitFrom   phase.Phase
 	StartReport    string
@@ -396,6 +406,7 @@ type WaitedStart struct {
 	StartFirst     bool                `json:"-"`
 	StartMovedBack bool
 	StartFresh     bool `json:",omitempty"`
+	AfterSignOff   bool `json:",omitempty"`
 	Readmission    *Readmission
 	// AgentWaitEffect and AgentWaitSince are not read back with the kept start; they write the
 	// marker column and the wait's moment alone.
@@ -1464,7 +1475,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
 	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect, plan_tasks.start_fresh,
-	plan_tasks.ended_unmerged, plan_tasks.verifying_over`
+	plan_tasks.ended_unmerged, plan_tasks.verifying_over, plan_tasks.merger_owed_entry, plan_tasks.start_after_sign_off`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -1506,7 +1517,8 @@ func (s *planTaskScan) targets() []any {
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,
-		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.StartFresh, &task.EndedUnmerged, &task.VerifyingOver}
+		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.StartFresh, &task.EndedUnmerged, &task.VerifyingOver,
+		&task.MergerOwedEntry, &task.AfterSignOff}
 }
 
 func (s *planTaskScan) task() (PlanTask, error) {
@@ -1936,7 +1948,7 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason 
 // grows (WaitForJoin): the task_branch row of a join that a stop replaced is told from the join
 // that came after it by it.
 const endsStepWait = `step_wait = '', step_wait_since = null, start_reason = '',
-	step_wait_from = '', start_report = '', start_task = '', start_moved_back = false, start_fresh = false, start_readmission = null,
+	step_wait_from = '', start_report = '', start_task = '', start_moved_back = false, start_fresh = false, start_after_sign_off = false, start_readmission = null,
 	start_pull_known = false, start_pull_repo = '', start_pull_number = 0, start_first = false`
 
 // endsJoin is the assignments of an update of plan_tasks that end what a task keeps of the reports

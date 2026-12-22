@@ -124,7 +124,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		return workflow.State{}, err
 	}
 	s := workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation), Owner: string(owner),
-		Lingers: lingers, MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
+		Lingers: lingers, Attests: stored != nil && stored.TaskAttestations,
 		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted, PlanRoles: planRolesOf(stored),
 		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait),
 		AwaitingPerson: issue.Awaiting != nil, OwnState: string(issue.OwnState)}
@@ -160,6 +160,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.Runs, err = c.runs(ctx, tx, *issue, lines, s.Tasks, e.Report.Claim); err != nil {
 		return workflow.State{}, err
 	}
+	s.MergerOwed = mergerDebts(*issue, stored, s.Tasks, s.Runs)
 	if s.Entries, err = c.entries(ctx, tx, issue.Key); err != nil {
 		return workflow.State{}, err
 	}
@@ -618,11 +619,38 @@ func lostWorkers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow
 // receipts is the newest receipt of the merger's completion r reports (record.ReadMergerCompletion),
 // the one the core reads, none where the record keeps none.
 func receipts(ctx context.Context, tx pgx.Tx, issue record.Issue, r workflow.Report) ([]workflow.MergerReceipt, error) {
-	generation, entry, err := record.ReadMergerCompletion(ctx, tx, issue.Key, claim.Token(r.Claim), r.Commit)
+	generation, entry, task, err := record.ReadMergerCompletion(ctx, tx, issue.Key, claim.Token(r.Claim), r.Commit)
 	if err != nil || generation == 0 {
 		return nil, err
 	}
-	return []workflow.MergerReceipt{{Claim: r.Claim, Commit: r.Commit, Generation: int64(generation), Entry: entry}}, nil
+	return []workflow.MergerReceipt{{Claim: r.Claim, Commit: r.Commit, Generation: int64(generation), Entry: entry, Task: task}}, nil
+}
+
+// mergerDebts is the merger's completion each task's taken merge owes, as the record keeps it
+// (record.PlanTask.MergerOwedEntry), in task order. A run with no plan rows keeps only the issue's
+// mark (record.Issue.MergerCompletionOwed): its one task owes it, at the highest entry of its
+// merger's runs, 0 where the load holds none.
+func mergerDebts(issue record.Issue, stored *record.StoredPlan, tasks []workflow.Task, runs []workflow.Run) []workflow.MergerDebt {
+	var debts []workflow.MergerDebt
+	if stored != nil && len(stored.Tasks) > 0 {
+		for _, t := range stored.Tasks {
+			if t.MergerOwedEntry > 0 {
+				debts = append(debts, workflow.MergerDebt{Task: t.Task, Entry: t.MergerOwedEntry})
+			}
+		}
+		slices.SortFunc(debts, func(x, y workflow.MergerDebt) int { return cmp.Compare(x.Task, y.Task) })
+		return debts
+	}
+	if !issue.MergerCompletionOwed || len(tasks) != 1 {
+		return nil
+	}
+	var entry int64
+	for _, r := range runs {
+		if r.Task == tasks[0].ID && r.Role == workflow.Merger && r.Entry > entry {
+			entry = r.Entry
+		}
+	}
+	return []workflow.MergerDebt{{Task: tasks[0].ID, Entry: entry}}
 }
 
 // rows is each phases row of issue that stands at a place of a task's line, as the core reads it,

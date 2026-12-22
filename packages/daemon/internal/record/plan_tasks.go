@@ -306,11 +306,12 @@ func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string,
 	describe := fmt.Sprintf("keep the start of the step of task %s of %s at generation %d for after its wait", task, issue, generation)
 	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait_from = $4, start_report = $5, start_reason = $6, start_task = $7, start_moved_back = $8,
 		start_readmission = $9, start_pull_known = $10, start_pull_repo = $11, start_pull_number = $12, start_first = $13, agent_wait_effect = $18,
-		start_fresh = $19
+		start_fresh = $19, start_after_sign_off = $20
 		where issue = $1 and generation = $2 and task = $3 and state = $14 and step_wait in ($15, $16, $17)`,
 		issue, int64(generation), task, string(start.StepWaitFrom), start.StartReport, start.StartReason, start.StartTask, start.StartMovedBack,
 		readmissionColumn(start.Readmission), start.StartPull.Known, start.StartPull.Repo, start.StartPull.Number, start.StartFirst,
-		string(TaskRunning), string(StepWaitJoin), string(StepWaitAgent), string(StepWaitAttestation), start.AgentWaitEffect, start.StartFresh)
+		string(TaskRunning), string(StepWaitJoin), string(StepWaitAgent), string(StepWaitAttestation), start.AgentWaitEffect, start.StartFresh,
+		start.AfterSignOff)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -319,6 +320,30 @@ func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string,
 	}
 	noteRecordWrite(ctx)
 	return nil
+}
+
+// SetMergerOwed writes entry as the entry of the merger's run whose completion the taken merge of
+// task of the plan of issue at generation owes (PlanTask.MergerOwedEntry, 0 for none), and answers
+// whether any task of that generation still owes one, which the caller keeps as
+// Issue.MergerCompletionOwed. A run with no plan rows holds no task row: nothing is written, and the
+// answer is entry's alone, its one task's.
+func (s *Postgres) SetMergerOwed(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, entry int64) (bool, error) {
+	describe := fmt.Sprintf("write the merger's completion task %s of %s at generation %d owes", task, issue, generation)
+	if entry < 0 {
+		return false, fmt.Errorf("%s: entry %d names no run", describe, entry)
+	}
+	if _, err := tx.Exec(ctx, `update plan_tasks set merger_owed_entry = $4 where issue = $1 and generation = $2 and task = $3`,
+		issue, int64(generation), task, entry); err != nil {
+		return false, fmt.Errorf("%s: %w", describe, err)
+	}
+	var owed bool
+	if err := tx.QueryRow(ctx, `select $4::bigint > 0 or exists (select 1 from plan_tasks
+		where issue = $1 and generation = $2 and task <> $3 and merger_owed_entry > 0)`,
+		issue, int64(generation), task, entry).Scan(&owed); err != nil {
+		return false, fmt.Errorf("%s: %w", describe, err)
+	}
+	noteRecordWrite(ctx)
+	return owed, nil
 }
 
 // KeepStartAtNoAct writes reason and r as what the next start of task of the plan of issue at

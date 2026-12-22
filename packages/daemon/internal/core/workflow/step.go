@@ -218,9 +218,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		st.keepAttestations(ti, r, kept)
 	}
 	if !current {
-		if r.Role == Merger && stands == Verifying && s.MergerOwed {
-			st.s.MergerOwed = false
-			st.mergerCompleted(r, entry)
+		if r.Role == Merger && (stands == Verifying || stands == Done) && owesMerger(s, t.ID) {
+			st.mergerCompleted(t, r, entry)
 		}
 		if row.Record != "" {
 			st.emit(Effect{Kind: EffectReportStep, Step: StepRecord{Task: entry.Task, Place: entry.Place, Role: r.Role, Claim: row.Claim,
@@ -494,15 +493,18 @@ const EffectAwaitAgent EffectKind = "await_agent"
 
 // agentBusyUnder says whether the step of t at its place waits for the agent identity rather than
 // starts (the engine's waitForAgent): a claim of it works the step of another task, running there
-// with no wait, or another task already waits for it. A task with no plan rows, a merge and a step
-// its owner works reserve no agent (stepAgentsAt). It reads the one step at the task's place: no
-// plan the daemon registers runs two steps together (plan.Refusals refuses every join), and the
-// pull request that turns joins back on gives this read the join's steps first.
+// with no wait (agentHeld), or another task already waits for it. A merge reserves its merger's
+// agent, so a second merge waits for the first to release it (D4); a merge GitHub already made, or
+// one into another issue's branch, starts no merger and so neither waits nor reserves
+// (startsNoMerger). A task with no plan rows and a step its owner works reserve no agent
+// (stepAgentsAt). It reads the one step at the task's place: no plan the daemon registers runs two
+// steps together (plan.Refusals refuses every join), and the pull request that turns joins back on
+// gives this read the join's steps first.
 func agentBusyUnder(s State, t Task, step LineStep, claim string, identity agentIdentity) bool {
-	if t.ID == "" || claim == "" || step.Phase == Merging || step.Owner {
+	if t.ID == "" || claim == "" || step.Owner || step.Phase == Merging && startsNoMerger(s, t) {
 		return false
 	}
-	if agentRunning(s, t.ID, identity) {
+	if agentHeld(s, t.ID, step, identity) {
 		return true
 	}
 	if s.RunningAgentsKnown {
@@ -522,6 +524,40 @@ func agentBusyUnder(s State, t Task, step LineStep, claim string, identity agent
 		}
 	}
 	return false
+}
+
+// agentHeld says whether a task other than except holds identity, the agent of step: for a merge,
+// another task's merge whose merger works it (mergerHeld); for any other step, the running agents
+// (agentRunning).
+func agentHeld(s State, except string, step LineStep, identity agentIdentity) bool {
+	if step.Phase == Merging {
+		return mergerHeld(s, except, identity)
+	}
+	return agentRunning(s, except, identity)
+}
+
+// mergerHeld says whether a task other than except stands at its merge with its merger at work, on
+// identity's agent: running or held there, waiting for nothing, and a merge that starts a merger
+// (startsNoMerger). The task's move out of its merge, its take included, releases the agent.
+func mergerHeld(s State, except string, identity agentIdentity) bool {
+	for _, u := range s.Tasks {
+		step, ok := stepAt(u, u.At)
+		if u.ID == except || !ok || step.Phase != Merging || u.State != TaskRunning && u.State != TaskHeld || u.Wait != "" ||
+			startsNoMerger(s, u) {
+			continue
+		}
+		if agentsMatch(identity, agentOfStep(step, claimOf(s, u, u.At))) {
+			return true
+		}
+	}
+	return false
+}
+
+// startsNoMerger says whether t's merge starts no merger: GitHub already merged t's own pull
+// request, which its move into the merge takes (takesMergeAtMove), or merged it into another
+// issue's branch, where t stands with no worker (enterReady).
+func startsNoMerger(s State, t Task) bool {
+	return takesMergeAtMove(s, t) || t.PullState == PullRequestMerged && t.PullMergedIntoIssueBase
 }
 
 // agentBusy is the busy read of a move's own entry, under the agents the line gives the step: enter
@@ -547,18 +583,37 @@ func takesMergeAtMove(s State, t Task) bool {
 }
 
 // takeMerge takes, at t's move into its merge, the merge GitHub already made of t's own pull request:
-// no merger is owed, t stands in verifying at its merge, the merger's completion is owed only where a
-// run of the merger given its task stands there (the engine's mergedEntry), and the runner takes the
-// merge after the owner is told of the step the move ended.
+// no merger is owed, the merger's completion is owed for t's merge alone and only where a run of the
+// merger given its task stands there (the engine's mergedEntry), and the runner takes the merge after
+// the owner is told of the step the move ended. t stands done at its merge, and the issue goes on
+// with its other tasks; the take that leaves no other task unfinished (lastToFinish) stands t in
+// verifying, the issue's final phase.
 func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice) {
-	entry, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role)
-	st.s.MergerOwed = ran && entry.Given
+	st.s.MergerOwed = slices.DeleteFunc(slices.Clone(st.s.MergerOwed), func(d MergerDebt) bool { return d.Task == t.ID })
+	if len(st.s.MergerOwed) == 0 {
+		st.s.MergerOwed = nil
+	}
+	if entry, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role); ran && entry.Given {
+		st.oweMerger(t.ID, entry.Entry)
+	}
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
-	t.State = TaskVerifying
+	t.State = TaskDone
+	if lastToFinish(st.s.Tasks, t.ID) {
+		t.State = TaskVerifying
+	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.tellEnded(ended)
 	st.emit(Effect{Kind: EffectTakeMerge, Step: StepRecord{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim},
 		Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}})
+}
+
+// lastToFinish says whether every task of tasks but task has its steps passed (stepsPassed: passed,
+// verifying or done), so the take of task's merge is the issue's last and the issue enters verifying
+// (D2), as the engine's derivation of the issue over its tasks reads it (ownStateAfter): a task that
+// merges by itself stands at its merge until its own take, and it, or any task still working,
+// waiting or held, keeps the issue running.
+func lastToFinish(tasks []Task, task string) bool {
+	return !slices.ContainsFunc(tasks, func(u Task) bool { return u.ID != task && !stepsPassed(u) })
 }
 
 // tellEnded tells the owner of the step a move ended, where the move ended one: a task an
@@ -793,7 +848,7 @@ func ranUnreported(row Row, entry Run, claim string) bool {
 
 func leftItsPhase(s State, t Task, row Row, entry Run, r Report) bool {
 	at := stoodAt(t)
-	if r.Role == Merger && at == Verifying && s.MergerOwed {
+	if r.Role == Merger && (at == Verifying || at == Done) && owesMerger(s, t.ID) {
 		return ranUnreported(row, entry, r.Claim)
 	}
 	if at == Admitted {

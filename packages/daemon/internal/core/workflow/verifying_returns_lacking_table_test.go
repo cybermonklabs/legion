@@ -26,7 +26,9 @@ func verifyingMerger(needs ...string) Task {
 // until its close.
 func whileVerifying(s State, owed bool, needs ...string) State {
 	s.Tasks = append(slices.Clone(s.Tasks), verifyingMerger(needs...))
-	s.MergerOwed = owed
+	if owed {
+		s.MergerOwed = []MergerDebt{{Task: "m", Entry: 1}}
+	}
 	return s
 }
 

@@ -11,17 +11,20 @@
 //
 // # What each State field is read from and written to
 //
-//   - Issue, Tree, Generation, MovedAt, MergerOwed, ChildrenWait, ChildrenWaitedAt, OutOfWorkflow:
-//     the issues row. Save writes MovedAt (MarkIssueMoved) and, where a task moved or its wait went
-//     into or out of a verifying, the issue where its tasks put it with the status of the phase
-//     entered (Engine.PutTaskStanding), else a cleared MergerOwed through Engine.WriteIssue. The
-//     wait on children is the await_children carrier's.
+//   - Issue, Tree, Generation, MovedAt, ChildrenWait, ChildrenWaitedAt, OutOfWorkflow: the issues
+//     row. Save writes MovedAt (MarkIssueMoved) and, where a task moved or its wait went into or out
+//     of a verifying, the issue where its tasks put it with the status of the phase entered
+//     (Engine.PutTaskStanding), else, where the issue's mark of a merger's completion owed changed,
+//     the issue through Engine.WriteIssue. The wait on children is the await_children carrier's.
+//   - MergerOwed: each task's plan row (record.PlanTask.MergerOwedEntry); a run with no plan rows,
+//     the issue's mark (record.Issue.MergerCompletionOwed) on its one task. Save writes each debt
+//     that changed (record.Store.SetMergerOwed), which keeps the issue's mark of any debt.
 //   - Owner (record.ReadOwnerWalk; none where the walk ends at a key that makes no claim token),
 //     OwnArchitect (record.OwnerClaim), Lingers (record.TreeLingers),
 //     PlanRoles and Attests (the stored plan), CloseHeld
 //     (Engine.CloseHeld: a link holds the close of a merge already made, or the boot is awaited).
-//   - Receipts: for a report, the newest receipt of its claim and commit (record.ReadMergerCompletion);
-//     Save marks each new one (record.MarkMergerCompletion).
+//   - Receipts: for a report, the newest receipt of its claim and commit (record.ReadMergerCompletion),
+//     with the task it names; Save marks each new one (record.MarkMergerCompletion).
 //   - Evidence: task_attestations (PutAttestation per new row). Told: the attestation's marks of the
 //     issue's generation (record.ProcessedUnder; MarkProcessed per new mark).
 //   - PullRequest, Linked, Implementer: for a report or a pull request event, the task's pull request
