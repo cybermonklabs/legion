@@ -524,6 +524,13 @@ DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443
   DISPATCH_E2E_PG_STALL_DIR="$(mktemp -d)" bun run e2e:multiprocess
 ```
 
+The Bazel target `//packages/dispatch:e2e_multiprocess` keeps the image when the
+job names it. Otherwise, if no provider is named, it sets `DISPATCH_E2E_PG_BIN`
+to the bin directory of the declared PostgreSQL tool. That directory must
+provide `initdb`, `pg_ctl`, `psql`, `pg_dump` and `pg_restore`. The
+previous-release preparation and Playwright output paths are the same for both
+providers.
+
 It builds the contracts and the dashboard (`web/dist`), then runs Playwright with `DISPATCH_E2E_PROCESSES=2`.
 `bun run e2e:multiprocess:run` is that last part alone, over a dashboard that is already built, which CI's Bazel browser targets run over `//packages/dispatch:web_dist`, the dist they name in `DISPATCH_E2E_WEB_DIST`.
 The run is: Dispatch A on `DISPATCH_E2E_PORT_A` serving this tree's web dist (`DISPATCH_E2E_WEB_DIST`, else `web/dist`), Dispatch B on `DISPATCH_E2E_PORT_B` serving `DISPATCH_E2E_WEB_DIST_B` (A's dist where it is unset), and `e2e/round-robin-proxy.ts` on `DISPATCH_E2E_PORT`, which alternates requests and websockets between them.
