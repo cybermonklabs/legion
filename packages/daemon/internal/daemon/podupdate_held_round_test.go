@@ -94,12 +94,13 @@ func toldOn(t *testing.T, told map[string][]record.Notice, topic string) record.
 // notice and no controller notice.
 func TestPodUpdateTellsTheControllerAloneOfItsOwnOrTheOperatorsHold(t *testing.T) {
 	t.Parallel()
+	implementer := holdName(t, claim.RoleImplementer)
 	for _, tc := range []struct {
 		by    supervise.SuspendSource
 		words string
 	}{
-		{by: supervise.SuspendedByOperator, words: "An operator suspended implementer (suspended). Only the operator can resume it."},
-		{by: supervise.SuspendedByController, words: "The controller suspended implementer (suspended). The controller can resume it."},
+		{by: supervise.SuspendedByOperator, words: "An operator suspended " + implementer + " (suspended). Only the operator can resume it."},
+		{by: supervise.SuspendedByController, words: "The controller suspended " + implementer + " (suspended). The controller can resume it."},
 	} {
 		t.Run(string(tc.by), func(t *testing.T) {
 			rig := heldRoundRig(t, tc.by)
