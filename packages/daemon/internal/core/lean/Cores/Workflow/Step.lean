@@ -1272,6 +1272,7 @@ every other refusal spends its fact (Go's `backwardRefused`). -/
 inductive BackwardJudged where
   | refused (r : Refusal)
   | applied (ti : Nat) (target : Int64)
+  | mergeReturn (ti : Nat)
   deriving DecidableEq, Repr, Inhabited
 
 /-- Go's `backwardRoles`: the roles running the step `t` stands at, as the move back's guard reads them: the role of
@@ -1353,6 +1354,11 @@ def backwardJudge (s : State) (b : Backward) : BackwardJudged :=
     let stands := actStanding t
     if stands == AwaitingChildren then
       .refused { status := 409, code := waitingOnChildren, words := waitingRefusalWords s t b.role }
+    else if stands == Merging && b.role == Merger && b.to == Implementing &&
+        b.returnTo == 0 && t.pullRequestWork && !implements t then
+      match backwardGuard s b ti t.«at» [] with
+      | .refused r => .refused r
+      | _ => .mergeReturn ti
     else if b.returnTo > 0 && b.to != "" then
       if !backwardReturnFits t b.returnTo then
         .refused { status := 409, code := "BACKWARD_REFUSED", words := backwardReturnRefusal s.issue t stands b.returnTo }
@@ -1388,6 +1394,28 @@ def applyBackward (st : Stepping) (ti : Nat) (target : Int64) (b : Backward) : S
   else (emit st { (default : Effect) with
     kind := EffectPost, message := { to := "", role := b.role, body := backwardMoveReason stands toPhase b.role b.reason } }).2
 
+/-- Go picks the first attester's run claim, falling back to its planned claim; a task without
+an attester tells its owner (`workflow/requests.go:379-396`). -/
+def mergeReturnRecipient (s : State) (t : Task) (why : String) : Tell ⊕ Notice := Id.run do
+  let mut place : Int64 := 1
+  for step in t.line do
+    if step.attests then
+      let (run, found) := entryRun s.runs t.id place step.role
+      let claim := if found && run.claim != "" then run.claim else claimOf s t place
+      return .inl { claim, role := step.role, task := t.id, why }
+    place := place + 1
+  return .inr { (default : Notice) with to := s.owner, kind := "merge-returned", task := t.id, place := t.«at», role := Merger, phase := Merging, why }
+
+/-- Post the reason and tell the selected recipient, leaving the merger's run open. -/
+def tellMergeReturn (st : Stepping) (t : Task) (reason : String) : Stepping :=
+  let body := "The merger could not merge the pull request: " ++ reason
+  let message : Message := { to := "", role := Merger, body }
+  let st := (emit st { (default : Effect) with kind := EffectPost, message }).2
+  let why := s!"The merger could not merge {t.pullRepo}#{t.pullNumber}: {reason}"
+  match mergeReturnRecipient st.s t why with
+  | .inl tell => (emit st { (default : Effect) with kind := EffectTell, tell }).2
+  | .inr notice => (emit st { (default : Effect) with kind := EffectNotice, notice }).2
+
 /-- Go's `backward`: a move back (`request_backward_move`): its refusal changes nothing, else it moves
 (`applyBackward`). -/
 def backward (s : State) («at» : Core.Time) (b : Backward) : State × List Effect :=
@@ -1395,6 +1423,9 @@ def backward (s : State) («at» : Core.Time) (b : Backward) : State × List Eff
   | .refused r => refuse { s, effects := [], «at» } r.status r.code r.words r.unspent
   | .applied ti target =>
     let st := applyBackward { s, effects := [], «at» } ti target b
+    (st.s, st.effects)
+  | .mergeReturn ti =>
+    let st := tellMergeReturn { s, effects := [], «at» } (s.tasks.getD ti default) b.reason
     (st.s, st.effects)
 
 /-- Go's `retryRole`: the role a retry reads as the one working `t`'s `step`: the retro's role, the implementer, for a

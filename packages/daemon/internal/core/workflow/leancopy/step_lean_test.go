@@ -3428,6 +3428,53 @@ func existingPullRequestCases() []stepCase {
 			},
 		})
 	}
+	for _, tc := range []struct {
+		name    string
+		kind    workflow.EffectKind
+		own     bool
+		attests bool
+	}{
+		{"existing_pull_merge_return_tells_reviewer", workflow.EffectTell, true, true},
+		{"existing_pull_merge_return_notifies_owner", workflow.EffectNotice, true, false},
+		{"ordinary_pull_merge_return_without_target_refuses", workflow.EffectRefuse, false, false},
+	} {
+		s := start(tc.own)
+		if tc.attests {
+			s.Runs[0].Claim = "reviewer-of-the-pull-request"
+		} else {
+			s.Tasks[0].Line = s.Tasks[0].Line[1:]
+			s.Runs = nil
+		}
+		place := int64(len(s.Tasks[0].Line))
+		s.Tasks[0].At = place
+		s.Runs = append(s.Runs, caseRun("a", place, workflow.Merger, 2))
+		event := workflow.NewBackward(203, workflow.Backward{Task: "a", Role: workflow.Merger,
+			By: genClaim(workflow.Merger), Entry: 2, To: workflow.Implementing, Reason: "Merge conflict in x.txt"})
+		cases = append(cases, stepCase{
+			name: tc.name, start: s, events: []workflow.Event{event},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if !reflect.DeepEqual(states[0].Tasks, s.Tasks) || !reflect.DeepEqual(states[0].Runs, s.Runs) {
+					t.Fatalf("merge return changed the task or ended the merger's run: %+v", states[0])
+				}
+				got := effects[0]
+				if !tc.own {
+					if len(got) != 1 || got[0].Kind != workflow.EffectRefuse {
+						t.Fatalf("ordinary return without a target must be refused: %+v", got)
+					}
+					return
+				}
+				if len(got) != 2 || got[0].Kind != workflow.EffectPost || got[1].Kind != tc.kind {
+					t.Fatalf("merge return must post the reason and send %s: %+v", tc.kind, got)
+				}
+				if tc.attests && got[1].Tell.Claim != "reviewer-of-the-pull-request" {
+					t.Fatalf("merge return told the wrong reviewer: %+v", got[1].Tell)
+				}
+				if !tc.attests && (got[1].Notice.To != s.Owner || got[1].Notice.Kind != "merge-returned") {
+					t.Fatalf("merge return did not notify the owner: %+v", got[1].Notice)
+				}
+			},
+		})
+	}
 	return cases
 }
 
