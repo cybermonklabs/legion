@@ -75,9 +75,9 @@ type speedTimings struct {
 // speedCustomPlans times on its connection before them, or when none of those statements ran
 // (assertSpeedPlansSettled). The times are the machine's as much as the read's, so CI never opens
 // the lane; the work each read costs is TestPrioritiesReadSpeed's, which every run holds.
+//
+//nolint:paralleltest // it holds readings of the machine's clock to their bounds, which the load of the package's parallel tests could push past.
 func TestPrioritiesReadTimeOnTheClock(t *testing.T) {
-	// Not parallel: it holds readings of the machine's clock to their bounds, which the load of the
-	// package's parallel tests could push past.
 	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
 	corpus := seedSpeedCorpus(t)
 	// A time of a request that answered the wrong thing is worth nothing.
