@@ -276,8 +276,8 @@ func (s *server) heldTaskOfClaim(ctx context.Context, recorded *record.Issue, ro
 // read-only transaction, what the start that restart wrote waits for: the issue's admission slot,
 // where the issue's phase keeps one (record.KeepsSlot) and no slot row names the issue
 // (record.Store.Slots), which is the rule the outbox holds such a start by; and then the issues the
-// mirror of Dispatch says it waits on that are not done (blockers.Load, blockers.Unfinished),
-// which is what keeps a started issue from getting its slot back. waits is nil where the start
+// mirror of Dispatch says still hold that started issue (blockers.Load, blockers.UnfinishedStarted).
+// Those links explain why it cannot take a slot back. waits is nil where the start
 // waits for no slot, and for an issue the daemon does not record.
 func (s *server) restartedIssue(ctx context.Context, issue string, working phase.Phase) (recorded *record.Issue, waits *slotWait, err error) {
 	err = store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -299,15 +299,15 @@ func (s *server) restartedIssue(ctx context.Context, issue string, working phase
 		if err != nil {
 			return err
 		}
-		waits = &slotWait{issue: issue, phase: working, waitsOn: blockers.Unfinished(rows, issue)}
+		waits = &slotWait{issue: issue, phase: working, waitsOn: blockers.UnfinishedStarted(rows, issue)}
 		return nil
 	})
 	return recorded, waits, err
 }
 
 // slotWait is a phase start the workflow queued behind its issue's admission slot
-// (restartWorkedPhase): the issue, the phase the start is for, and the issues the issue waits on
-// that are not done, in the order Dispatch lists them.
+// (restartWorkedPhase): the issue, the phase the start is for, and the links that still hold
+// the started issue, in the order Dispatch lists them.
 type slotWait struct {
 	issue   string
 	phase   phase.Phase
