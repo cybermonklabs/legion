@@ -10,7 +10,7 @@ import { expectHosted } from "./ask-blocks-rows";
 import { sendAskBack } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { documentEditor, indexedBlockAsk } from "./editor";
-import { drawer } from "./inbox-drawer";
+import { openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { askCard, inboxRow, readingView } from "./inbox-pane";
 import { asSession } from "./inbox-threads";
 import { type KeyedWrite, keptWrites, watchWrites } from "./keyed-writes";
@@ -110,83 +110,118 @@ function conversationTurn(page: Page, askId: string): Locator {
  *  words, and a row that read the words alone would tell them apart. */
 const ASKED_BEFORE_MS = 45 * 60_000;
 
-/** Every `data-ask-*` field the headers inside `place` hold, with the place's own anchor quote,
- *  the state label as the reader sees it - the rendered text (`innerText`) of each label the
- *  browser draws, so a label the place leaves out, or hides, is missing here whatever its
- *  attributes say - and the instant its time names, its `<time>`'s `dateTime`. A decision block
- *  draws two headers - the block's own urgency and state, and the hosted card's, which adds the
- *  provenance, the reference and the label - so the fields are collected across them. A field
- *  two headers of one place disagree about is reported as both values, which fails the row with
- *  the disagreement in it. The labels are not deduplicated: a place draws one, so two read
- *  `Open + Open` and fail a row that expects `Open`.
- *
- *  The time's words are the form the place draws at its own width (`Timestamp`'s `shortUnder`:
- *  the card's short form under 32rem of body), so the places compare the instant, and each
- *  time's drawn words are checked here as one reported check each: they are `relativeTimeLabel`
- *  of that instant in the form the place draws, at the page's own clock.
- *
- *  A session asker's name comes from the agent registry (`GET /api/v1/agents/states`), which a fresh
- *  page reads once a session name is drawn (`SessionName.tsx`). Until the page has taken that
- *  read's answer, the name is the session's short id and its mark inside the header carries
- *  `data-agent-state="unknown"`, so each place is read once no session its headers draw is
- *  unknown. */
-async function headerFacts(place: Locator): Promise<Record<string, string | undefined>> {
-  const drawnHeaders = place.locator("[data-ask-header]");
-  // A header first, so the count below reads a drawn header and not a place still empty.
-  await expect(drawnHeaders.first()).toBeAttached();
-  await expect(
-    drawnHeaders.locator('[data-agent-state="unknown"]'),
-    "a session the header names is unknown until the page takes the agent registry's answer"
-  ).toHaveCount(0);
-  // One read is enough: each row holds the page's clock, so a drawn time's words do not move
-  // once the header is drawn, and the read returns that clock beside them.
-  const { held, now, times } = await place.evaluate((node) => {
-    const names = ["urgency", "asker", "at", "copy", "state"];
-    const held: Record<string, string | undefined> = {};
-    const headers = [...node.querySelectorAll<HTMLElement>("[data-ask-header]")];
-    const joined = (values: readonly string[]) => {
-      const distinct = [...new Set(values)];
-      return distinct.length === 0 ? undefined : distinct.join(" ≠ ");
+type HeaderFacts = {
+  ask: { id: string; created_at: string };
+  asker: string;
+  issue: { key: string; title: string };
+  state: "open" | "answered" | "resolved";
+  urgency: "med" | "high";
+};
+
+async function expectByline(byline: Locator, { ask, asker }: HeaderFacts): Promise<void> {
+  const name = byline.locator("[data-ask-asker-name]");
+  await expect(name).toBeVisible();
+  // The session's full name replaces its short ID when the agent registry read settles.
+  await expect(name).toHaveText(asker);
+  const time = byline.locator("[data-byline-time] time");
+  await expect(time).toBeVisible();
+  await expect(time).toHaveAttribute("datetime", ask.created_at);
+  const { at, now, short, text } = await time.evaluate((element: HTMLTimeElement) => {
+    const drawn = [...element.querySelectorAll<HTMLElement>("[data-time-form]")].find((part) =>
+      part.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    );
+    return {
+      at: element.dateTime,
+      now: Date.now(),
+      short: drawn?.dataset.timeForm === "short",
+      text: element.innerText.trim(),
     };
-    const shown = (element: Element) =>
-      element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
-    for (const name of names) {
-      held[name] = joined(
-        headers
-          .map((header) => header.dataset[`ask${name[0]?.toUpperCase()}${name.slice(1)}`])
-          .filter((value) => value !== undefined)
-      );
-    }
-    const labels = headers
-      .flatMap((header) => [...header.querySelectorAll<HTMLElement>("[data-ask-state-label]")])
-      .filter(shown)
-      .map((label) => label.innerText.trim());
-    held.label = labels.length === 0 ? undefined : labels.join(" + ");
-    // The time a header says the ask was asked at is its first: every place draws who asked and
-    // when before anything it draws after them, such as a record's "Answered by" and its time.
-    // A header with no `data-ask-at` draws no provenance, and its time is not the ask's.
-    const times = headers.flatMap((header) => {
-      const time = header.querySelector("time");
-      if (header.dataset.askAt === undefined || time === null) return [];
-      // A time whose two forms are the same words draws them once, with no form of its own.
-      const drawn = [...time.querySelectorAll<HTMLElement>("[data-time-form]")].find(shown);
-      return [
-        { at: time.dateTime, short: drawn?.dataset.timeForm === "short", text: time.innerText },
-      ];
-    });
-    held.time = joined(times.map((time) => time.at));
-    const quote = node.querySelector("blockquote");
-    held.anchor = quote?.textContent ?? undefined;
-    // Run in the page by `evaluate`: the page's own clock, which each time's words were read at.
-    return { held, now: Date.now(), times };
   });
-  for (const { at, short, text } of times) {
-    const form: RelativeTimeForm = short ? "short" : "long";
-    expect
-      .soft(text.trim(), `the time of ${at} says its ${form} form`)
-      .toBe(relativeTimeLabel(new Date(at), now, form));
+  const form: RelativeTimeForm = short ? "short" : "long";
+  expect(text, `the time of ${at} says its ${form} form`).toBe(
+    relativeTimeLabel(new Date(at), now, form)
+  );
+}
+
+const URGENCY_WORDS = { med: "Medium", high: "High" } as const;
+
+/** Read the selected card's own head and byline, not another decision inside its document. */
+async function expectFrameFacts(
+  card: Locator,
+  facts: HeaderFacts,
+  phoneBar?: Locator
+): Promise<void> {
+  const { ask, issue, state, urgency } = facts;
+  await expect(card).toBeVisible();
+  await expect(card).toHaveAccessibleName(`Urgency: ${URGENCY_WORDS[urgency]}`);
+  const head = card.locator(":scope > div > [data-ask-card-head]");
+  await expect(head).toBeVisible();
+  await expect(head).toHaveAttribute("data-ask-copy", `dispatch://${issue.key}/ask/${ask.id}`);
+  const owner = phoneBar ?? head.locator("[data-ask-head-issue]");
+  const ownerLink = owner.getByRole("link", { exact: true, name: `${issue.key} ${issue.title}` });
+  await expect(ownerLink).toBeVisible();
+  await expect(ownerLink).toHaveAttribute("href", `/issues/${issue.key}`);
+  const stateLabel = head.locator("[data-ask-state]");
+  if (state === "open") {
+    const urgencyMark = head.locator("[data-ask-head-urgency]");
+    await expect(urgencyMark).toBeVisible();
+    await expect(urgencyMark).toHaveAttribute("data-ask-urgency", urgency);
+    await expect(urgencyMark).toHaveText(URGENCY_WORDS[urgency]);
+    // The shared head draws no closed-state chip on an open card. Its live answer form is
+    // checked with the options, including when that form stands inside a decision block.
+    await expect(stateLabel).toHaveCount(0);
+  } else {
+    await expect(stateLabel).toBeVisible();
+    await expect(stateLabel).toHaveAttribute("data-ask-state", state);
+    await expect(stateLabel).toHaveText(state === "answered" ? "Answered" : "Resolved");
+    await expect(card.locator(`[data-ask-answer-form="${ask.id}"]`)).toHaveCount(0);
   }
-  return held;
+  const body = state === "open" ? ":scope > div > [data-ask-body]" : ":scope > div";
+  await expectByline(card.locator(`${body} > [data-ask-byline]`), facts);
+}
+
+async function expectOpenOptions(place: Locator, askId: string, labels: readonly string[]) {
+  await expect(place.locator(`[data-ask-answer-form="${askId}"]`)).toBeVisible();
+  const options = place.getByRole("group", { exact: true, name: "Answer options" });
+  await expect(options.locator("[data-ask-option]")).toHaveCount(labels.length);
+  for (const name of labels) {
+    await expect(options.getByRole("radio", { exact: true, name })).toBeVisible();
+  }
+}
+
+async function expectRecordedOptions(record: Locator, labels: readonly string[], chosen?: string) {
+  const options = record.getByRole("list", { exact: true, name: "Options" });
+  const rows = options.getByRole("listitem");
+  await expect(rows).toHaveCount(labels.length);
+  for (const [index, label] of labels.entries()) {
+    const row = rows.nth(index);
+    await expect(row.getByText(label, { exact: true })).toBeVisible();
+    await expect(row.getByRole("img", { exact: true, name: "Selected" })).toHaveCount(
+      label === chosen ? 1 : 0
+    );
+  }
+}
+
+async function expectBlockFacts(block: Locator, facts: HeaderFacts): Promise<void> {
+  const { ask, issue, state, urgency } = facts;
+  const head = block.locator(":scope > [data-dispatch-ask-header]");
+  const fields = head.locator("header[data-ask-header]");
+  await expect(fields).toBeVisible();
+  await expect(fields).toHaveAttribute("data-ask-state", state);
+  await expect(fields).toHaveAttribute("data-ask-urgency", urgency);
+  const pill = fields.locator(`[data-dispatch-ask-pill="${urgency}"]`);
+  await expect(pill).toBeVisible();
+  await expect(pill).toHaveText(URGENCY_WORDS[urgency]);
+  const label = block.locator("[data-ask-state-label]").filter({ visible: true });
+  await expect(label).toHaveText(state === "open" ? "Open" : "Resolved");
+  const reference = `dispatch://${issue.key}/ask/${ask.id}`;
+  await expect(fields).toHaveAttribute("data-ask-copy", reference);
+  await expect(
+    fields.getByRole("button", { exact: true, name: `Copy reference ${reference}` })
+  ).toBeVisible();
+  await expectByline(head.locator("[data-ask-block-byline] > [data-ask-byline]"), facts);
+  // A decision block is its own anchor; its options and provenance must not add a quote.
+  await expect(block.locator("blockquote")).toHaveCount(0);
 }
 
 test("one ask header says the same of an open, an answered and a resolved ask wherever it is drawn @phone", async ({
@@ -199,24 +234,30 @@ test("one ask header says the same of an open, an answered and a resolved ask wh
     title: "Header everywhere",
   });
   const quote = "replays the ledger";
+  const labels = ["Left", "Right"];
+  const options = labels.map((label) => ({ label }));
   const open = await createAsk(
     issue.key,
-    { anchor: { artifact: "spec", quote }, question: "Does a cold start replay the ledger?" },
+    {
+      anchor: { artifact: "spec", quote },
+      options,
+      question: "Does a cold start replay the ledger?",
+    },
     asker
   );
   const answeredAsk = await createAsk(
     issue.key,
-    { anchor: { artifact: "spec", quote }, question: "Which mirror keeps the budget?" },
+    { anchor: { artifact: "spec", quote }, options, question: "Which mirror keeps the budget?" },
     asker
   );
   await answerAsk(answeredAsk.id, {
     expected_edited_at: null,
-    selected: [],
+    selected: ["Left"],
     text: "The left one.",
   });
   const resolved = await createAsk(
     issue.key,
-    { anchor: { artifact: "spec", quote }, question: "Should the mirror retry?" },
+    { anchor: { artifact: "spec", quote }, options, question: "Should the mirror retry?" },
     asker
   );
   await resolveAsk(resolved.id, { kind: "resolved", reason: "Decided elsewhere." });
@@ -224,67 +265,41 @@ test("one ask header says the same of an open, an answered and a resolved ask wh
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // Every header's time says 45 minutes, each in the form its place draws (`headerFacts`).
+    // Every byline says 45 minutes, in the form its place draws.
     await page.clock.setFixedTime(Date.now() + ASKED_BEFORE_MS);
-    // The Inbox, which draws the open ask's card: in the reading column at desktop width, in the
-    // row itself on a phone.
-    await page.goto("/");
-    const inboxFacts = await headerFacts(await askCard(page, open.id));
-    expect(inboxFacts, "the Inbox card's header").toMatchObject({
-      anchor: quote,
-      asker: "Planner",
-      at: open.created_at,
-      copy: `dispatch://${issue.key}/ask/${open.id}`,
-      label: "Open",
-      state: "open",
-      time: open.created_at,
-      urgency: "med",
-    });
+    const openFacts = { ask: open, asker: "Planner", issue, state: "open", urgency: "med" } as const;
+    const phoneBar = hasReadingPane(page)
+      ? undefined
+      : readingView(page).locator("[data-inbox-reading-bar]");
+    const expectOpen = async (card: Locator, owner?: Locator) => {
+      await expectFrameFacts(card, openFacts, owner);
+      await expect(card.locator("[data-ask-about] blockquote")).toHaveText(quote);
+      await expectOpenOptions(card, open.id, labels);
+    };
 
-    // The Inbox drawer, over whatever page the reader is on, draws the same card.
+    // Open the exact ask from the Inbox list and from the drawer's own list.
+    await page.goto("/");
+    await expectOpen(await askCard(page, open.id), phoneBar);
     await page.goto(`/issues/${issue.key}`);
-    await page
-      .getByRole("button", { name: /^(Open inbox|Peek at the inbox)/ })
-      .first()
-      .click();
-    const inbox = drawer(page);
-    await expect(inbox.getByTestId(`ask-${open.id}`)).toBeVisible();
-    expect(
-      await headerFacts(inbox.getByTestId(`ask-${open.id}`)),
-      "the Inbox drawer card's header"
-    ).toMatchObject(inboxFacts);
+    await peekTrigger(page).click();
+    const row = await openDrawerRow(page, open.id);
+    await expectOpen(row.locator(`[data-ask-card="${open.id}"]`));
     await page.keyboard.press("Escape");
 
-    // The Conversation tab, where all three are drawn: the open card, the answered record and the
-    // resolved record.
+    // In Conversation the outer card owns the head; the inner record owns the settled options.
     await page.goto(`/issues/${issue.key}/conversation`);
     const conversation = page.locator("#issue-conversation-panel");
-    expect(
-      await headerFacts(conversation.getByTestId(`ask-${open.id}`)),
-      "the Conversation tab's open card's header"
-    ).toMatchObject(inboxFacts);
-    const answeredFacts = await headerFacts(conversation.getByTestId(`ask-${answeredAsk.id}`));
-    expect(answeredFacts, "the Conversation tab's answered record's header").toMatchObject({
-      anchor: quote,
-      asker: "Planner",
-      at: answeredAsk.created_at,
-      copy: `dispatch://${issue.key}/ask/${answeredAsk.id}`,
-      label: "Answered",
-      state: "answered",
-      time: answeredAsk.created_at,
-      urgency: "med",
-    });
-    const resolvedFacts = await headerFacts(conversation.getByTestId(`ask-${resolved.id}`));
-    expect(resolvedFacts, "the Conversation tab's resolved record's header").toMatchObject({
-      anchor: quote,
-      asker: "Planner",
-      at: resolved.created_at,
-      copy: `dispatch://${issue.key}/ask/${resolved.id}`,
-      label: "Resolved",
-      state: "resolved",
-      time: resolved.created_at,
-      urgency: "med",
-    });
+    await expectOpen(conversation.locator(`[data-ask-card="${open.id}"]`));
+    for (const [state, ask, chosen] of [
+      ["answered", answeredAsk, "Left"],
+      ["resolved", resolved, undefined],
+    ] as const) {
+      const frame = conversation.locator(`[data-ask-card="${ask.id}"]`);
+      await expectFrameFacts(frame, { ...openFacts, ask, state });
+      const record = frame.locator(`[data-ask-record="${ask.id}"]`);
+      await expect(record.locator("[data-ask-about] blockquote")).toHaveText(quote);
+      await expectRecordedOptions(record, labels, chosen);
+    }
   } finally {
     await alice.close();
   }
@@ -307,40 +322,42 @@ test("a decision block draws the same header fields as the ask's other places, w
     const page = await alice.newPage();
     await page.clock.setFixedTime(Date.now() + ASKED_BEFORE_MS);
     await page.goto("/");
-    const inboxFacts = await headerFacts(await askCard(page, blockAsk.id));
-    expect(inboxFacts, "the Inbox card's header").toMatchObject({
+    const openFacts = {
+      ask: blockAsk,
       asker: "alice",
-      at: blockAsk.created_at,
-      copy: `dispatch://${issue.key}/ask/${blockAsk.id}`,
-      label: "Open",
+      issue,
       state: "open",
-      time: blockAsk.created_at,
       urgency: "high",
-    });
+    } as const;
+    const inboxCard = await askCard(page, blockAsk.id);
+    await expectFrameFacts(
+      inboxCard,
+      openFacts,
+      hasReadingPane(page) ? undefined : readingView(page).locator("[data-inbox-reading-bar]")
+    );
+    const inboxBlock = inboxCard.locator('[data-dispatch-ask-block="decide"]');
+    await expectOpenOptions(inboxBlock, blockAsk.id, ["Left", "Right"]);
 
-    // The block is its own anchor, so the block draws no quote; every other field is the same,
-    // and the block's two headers hold each field once between them - its label too, for an
-    // open ask and a resolved one alike. Each block is its own reported check (`expect.soft`),
-    // so a run where both draw a second label says so of both.
+    // The document owns both blocks. Each has its own head, byline and exact set of options.
     await page.goto(`/issues/${issue.key}`);
-    const block = documentEditor(page).locator('[data-dispatch-ask-block="decide"]');
-    await expectHosted(block);
-    expect.soft(await headerFacts(block), "the open decision block's headers").toEqual({
-      ...inboxFacts,
-      anchor: undefined,
-    });
-    const settledBlock = documentEditor(page).locator('[data-dispatch-ask-block="settle"]');
-    await expectHosted(settledBlock);
-    expect.soft(await headerFacts(settledBlock), "the resolved decision block's headers").toEqual({
-      anchor: undefined,
-      asker: "alice",
-      at: settled.created_at,
-      copy: `dispatch://${issue.key}/ask/${settled.id}`,
-      label: "Resolved",
+    const issueHead = page.getByTestId("issue-header");
+    await expect(issueHead).toContainText(issue.key);
+    await expect(issueHead.getByRole("heading", { exact: true, name: issue.title })).toBeVisible();
+    const editor = documentEditor(page);
+    const block = editor.locator('[data-dispatch-ask-block="decide"]');
+    const openCard = await expectHosted(block);
+    await expectBlockFacts(block, openFacts);
+    await expectOpenOptions(openCard, blockAsk.id, ["Left", "Right"]);
+    const settledBlock = editor.locator('[data-dispatch-ask-block="settle"]');
+    const settledCard = await expectHosted(settledBlock);
+    await expectBlockFacts(settledBlock, {
+      ...openFacts,
+      ask: settled,
       state: "resolved",
-      time: settled.created_at,
       urgency: "med",
     });
+    await expect(settledBlock.locator(`[data-ask-answer-form="${settled.id}"]`)).toHaveCount(0);
+    await expectRecordedOptions(settledCard, ["Ship", "Hold"]);
   } finally {
     await alice.close();
   }
