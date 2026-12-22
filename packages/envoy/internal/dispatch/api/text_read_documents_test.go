@@ -78,6 +78,11 @@ func TestEachTextReadNamesItsDocument(t *testing.T) {
 							response.Body.String(), read.wantStatus())
 					}
 					answers[reader.login] = decodeScopedAnswer(t, reader.login+" reads "+read.target(f), scopedBody(t, response))
+					if read.countsOnly {
+						requireScopedInboxCounts(t, reader, answers[reader.login])
+					} else if read.asOf && read.route == "/api/v2/me/inbox" {
+						requireScopedInboxAtCut(t, reader, answers[reader.login])
+					}
 				}
 				for _, kind := range read.kinds {
 					t.Run(kind, func(t *testing.T) {
@@ -141,6 +146,45 @@ func TestEachTextReadNamesItsDocument(t *testing.T) {
 	t.Run("the decisions read's open questions name a spec reserved for its author to its author alone", func(t *testing.T) {
 		requireReservedSpecOpenQuestions(t, rig)
 	})
+}
+
+// requireScopedInboxCounts holds the textless read to the counts report, not an empty list.
+func requireScopedInboxCounts(t *testing.T, reader scopedReader, answer any) {
+	t.Helper()
+	root, _ := answer.(map[string]any)
+	items, isArray := root["items"].([]any)
+	_, hasTotal := root["total"]
+	if !isArray || len(items) != 0 || hasTotal {
+		t.Errorf("%s's Inbox counts report must have an empty items array and no total; got %v", reader.login, root)
+	}
+	counts, _ := root["counts"].(map[string]any)
+	for _, field := range []string{"asks_waiting", "threads_unread", "needs_you", "by_type"} {
+		if _, ok := counts[field]; !ok {
+			t.Errorf("%s's Inbox counts report has no counts.%s", reader.login, field)
+		}
+	}
+}
+
+// requireScopedInboxAtCut keeps the cut's ask entries distinct from the current thread rows and
+// counts. The ask's own replies at items[].ask.thread.replies[] still have historical records.
+func requireScopedInboxAtCut(t *testing.T, reader scopedReader, answer any) {
+	t.Helper()
+	root, _ := answer.(map[string]any)
+	if _, hasTotal := root["total"]; hasTotal {
+		t.Errorf("%s's Inbox at a cut carries a total", reader.login)
+	}
+	counts, _ := root["counts"].(map[string]any)
+	if len(counts) != 0 {
+		t.Errorf("%s's Inbox at a cut carries counts: %v", reader.login, counts)
+	}
+	items, _ := root["items"].([]any)
+	for index, item := range items {
+		entry, _ := item.(map[string]any)
+		_, hasThread := entry["thread"]
+		if entry["kind"] != "ask" || hasThread {
+			t.Errorf("%s's Inbox at a cut has a non-ask entry or thread at items[%d]: %v", reader.login, index, entry)
+		}
+	}
 }
 
 // requireReservedSpecOpenQuestions: the v1 decisions read's open questions (specOpenQuestions)
