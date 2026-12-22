@@ -80,7 +80,7 @@ func queryGitHubPage(ctx context.Context, waits pageClock, client *githubapp.Cli
 func askGitHubGraphQLPage(ctx context.Context, waits pageClock, ask func(context.Context) ([]byte, int, http.Header, githubapp.GraphQLTimes, error)) ([]byte, int, http.Header, error) {
 	return askRetryableGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, bool, error) {
 		body, status, header, times, err := ask(asked)
-		return body, status, header, times.Sent, err
+		return body, status, header, times.Sent || true, err
 	})
 }
 
