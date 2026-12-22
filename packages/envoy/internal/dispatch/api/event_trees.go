@@ -159,11 +159,9 @@ func askEventPayloadTexts(raw json.RawMessage, visit func(path, text string, mod
 	var payload askEventTexts
 	_ = json.Unmarshal(raw, &payload)
 	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix, "body", payload.Body)
-	visitAskContentTexts(visit, eventPayloadPrefix, texttrees.AskContentOf(payload.Ask))
+	visitAskContentTexts(visit, eventPayloadPrefix, askContentOf(payload.Ask))
 	if payload.Previous != nil {
-		visitAskContentTexts(
-			visit, eventPayloadPrefix+".previous", texttrees.AskEditPreviousContent(*payload.Previous),
-		)
+		visitAskContentTexts(visit, eventPayloadPrefix+".previous", askEditPreviousContent(*payload.Previous))
 	}
 	if previous := payload.PreviousAnswer; previous != nil {
 		if previous.Text != nil {
@@ -177,7 +175,7 @@ func askEventPayloadTexts(raw json.RawMessage, visit func(path, text string, mod
 
 // visitAskContentTexts visits the texts of one ask-shaped object standing at path, each under
 // the path its field answers by (texttrees.AskText.Path) and in the latest mode.
-func visitAskContentTexts(visit func(path, text string, mode pmdoc.DisplayMode), path string, content texttrees.AskContent) {
+func visitAskContentTexts(visit func(path, text string, mode pmdoc.DisplayMode), path string, content texttrees.AskContent[model.AskOption]) {
 	texttrees.VisitAskTexts(content, func(text texttrees.AskText) { visit(text.Path(path), text.Text, pmdoc.DisplayLatest) })
 }
 

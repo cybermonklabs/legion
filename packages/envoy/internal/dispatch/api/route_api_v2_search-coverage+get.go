@@ -3,8 +3,8 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchwire/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -29,7 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.searchCoverage,
 		Resource: "search-coverage", Kind: kindReport,
 		Shape: routeShape{
-			Status: http.StatusOK, Response: model.SearchCoverage{},
+			Status: http.StatusOK, Response: search.SearchCoverage{},
 			NoETag: "Its oldest_lacking_seconds, in total and in each kind, is the seconds from the oldest item that " +
 				"lacks a vector to the read's now() (embedqueue's coverageReadStatement), so it moves each second " +
 				"while any item waits.",

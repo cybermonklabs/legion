@@ -120,7 +120,7 @@ func (s questionMapETagSeal) openOpaque(aad []byte, opaque string) (questionMapT
 // kind and canonical id, and the acting credential that the map's visibility rule reads.
 func (s *server) questionMapAAD(trees bool, kind, canonicalID string, who model.Actor) []byte {
 	// ActingCredential answers nil or the proved author's JSON, which binds as it is written.
-	cred, _ := graphstore.ActingCredential(who).([]byte)
+	cred, _ := graphstore.ActingCredential(who).(json.RawMessage)
 	return fmt.Appendf(nil,
 		"trees=%t\nparser=%d\nbuild=%q\nroute=%q\nkind=%q\nid=%q\ncred=%q\n",
 		trees, pmdoc.DisplayTreeVersionNow(), s.deps.BuildCommit,

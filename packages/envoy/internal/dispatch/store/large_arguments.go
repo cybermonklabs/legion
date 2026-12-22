@@ -131,7 +131,7 @@ func (argumentReleaser) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseD
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), argumentReleaseTimeout)
 	defer cancel()
-	sql, args := overwriteArguments(slots)
+	sql, args := OverwriteArguments(slots)
 	if _, err := conn.Exec(ctx, sql, args...); err != nil {
 		// A healthy connection that missed the bound under load is closed too, so the log says
 		// why the pool dialled another.
@@ -210,10 +210,10 @@ func knownArgumentBytes(arg any, elementBytes int) (int, bool) {
 	return 0, false
 }
 
-// overwriteArguments is the statement that overwrites slots kept arguments, and its arguments:
+// OverwriteArguments is the statement that overwrites slots kept arguments, and its arguments:
 // slots NULLs after pgx.QueryExecModeExec. That mode sends the statement unnamed, in one round trip,
 // so no connection's statement cache keeps one statement per number of slots.
-func overwriteArguments(slots int) (string, []any) {
+func OverwriteArguments(slots int) (string, []any) {
 	var sql strings.Builder
 	sql.WriteString("select cardinality(array[")
 	for slot := 1; slot <= slots; slot++ {

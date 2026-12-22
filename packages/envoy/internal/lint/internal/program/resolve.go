@@ -526,6 +526,14 @@ func (p *Program) render(fn *Func) string {
 		if pool.SQL != nil {
 			item += sql(*pool.SQL)
 		}
+		switch {
+		case pool.BatchKnown:
+			for _, statement := range pool.Batch {
+				item += sql(statement)
+			}
+		case pool.Method == "SendBatchInOneTrip":
+			item += " unread"
+		}
 		items = append(items, item)
 	}
 	for _, statement := range f.Interfaces {

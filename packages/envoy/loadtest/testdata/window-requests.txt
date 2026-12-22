@@ -1,0 +1,4 @@
+41 shared GET /api/v1/asks/open?project={project}
+42 shared GET /api/v1/asks/{ask_id}
+43 shared GET /api/v1/references?to={ref_target}
+44 shared GET /api/v2/asks?state=open

@@ -281,7 +281,7 @@ mkdir -p "$work/planted/$(dirname -- "$planted_path")"
 cp -- "$root/$planted_path" "$work/planted/$planted_path"
 printf '\nThe planted line moves the answered asks into %s.\n' "decisions.md" >>"$work/planted/$planted_path"
 planted_line="$(wc -l <"$work/planted/$planted_path")"
-# The rig's mirror of model.RoleDocumentSlugs, with the retired slug's entry put back: a role mirror
+# The rig's mirror of documents.RoleDocumentSlugs, with the retired slug's entry put back: a role mirror
 # that names the decisions document again must be a hit, not test material.
 readonly slug_path=packages/pi-legion/scripts/skill-scenarios/dispatch-model.ts
 [[ -f "$root/$slug_path" ]] || fail literal "read $slug_path to plant the retired slug in" "the checkout holds no such file"

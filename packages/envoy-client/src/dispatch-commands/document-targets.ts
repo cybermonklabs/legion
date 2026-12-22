@@ -603,7 +603,7 @@ export function anchor(
 }
 /** Whether a document is its issue's plan, read off the artifact as Dispatch answers it: its role
  *  is `plan`, or it is an issue's document that carries no role and its slug is `plan-md`. It is
- *  the server's own rule, `documentPlays(artifact, model.ArtifactRolePlan)` in
+ *  the server's own rule, `documentPlays(artifact, documentwire.ArtifactRolePlan)` in
  *  packages/envoy/internal/dispatch/api/artifacts.go, slug fallback included: an issue's row whose
  *  role column is still null, because the build that created it did not know the column, is a
  *  plan by its slug there and so here. A role belongs to an issue's documents alone, so a project

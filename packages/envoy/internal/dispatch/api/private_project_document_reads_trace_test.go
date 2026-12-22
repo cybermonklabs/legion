@@ -299,12 +299,12 @@ func TestAHiddenDocumentsHandlerReadsNothingOfIt(t *testing.T) {
 // answers as it answers a comment id no row holds (answerDifferences), and before that answer
 // sends no statement naming the document, by its id in any spelling or by its address, but the read
 // of its project the refusal is made of (artifactProject), and none of the statements that read the
-// thread's side tables (hydrateCommentSideTables: its comments' mentions and delivery attempts, and
-// the blocks its replies answer). Only the comment's row, read by its id, comes before the refusal
-// (loadComment); its replies, the side tables, the cut and the anchor's block come after it. The
-// route names no document, so each request is marked with it (heardDocumentKey) for the trace to
-// hear. The control: the owner's read of the same comment, marked the same way, is heard reading
-// the side tables.
+// thread's side tables (queueCommentSideTables: its comments' mentions and delivery attempts, and
+// the blocks its replies answer). Only the comment's row and its replies, read by the comment's
+// id, come before the refusal (commentThreadOptions.hold); the side tables, the cut and the
+// anchor's block come after it. The route names no document, so each request is marked with it
+// (heardDocumentKey) for the trace to hear. The control: the owner's read of the same comment,
+// marked the same way, is heard reading the side tables.
 func TestAHiddenDocumentsCommentIsRefusedBeforeItsDocumentOrItsThreadsSideTablesAreRead(t *testing.T) {
 	t.Parallel()
 	trace := &hiddenDocumentStatements{}
@@ -326,19 +326,19 @@ func TestAHiddenDocumentsCommentIsRefusedBeforeItsDocumentOrItsThreadsSideTables
 	replied := dispatchRequest(t, rig.handler, http.MethodPost, comments, map[string]any{"body": "Noted.", "reply_to": comment.ID}, brokerTestPerson)
 	requireTaken(t, "reply to the comment", replied, http.StatusCreated)
 
-	heardContext := context.WithValue(context.Background(), heardDocumentKey{}, rig.private.document)
-	trace.take()
-	if _, err := rig.served.hydrateCommentSideTables(heardContext, rig.database.Pool, model.Actor{}, []model.Comment{comment, decodeBody[model.Comment](t, replied)}); err != nil {
-		t.Fatalf("read the thread's side tables: %v", err)
+	var sides pgx.Batch
+	if _, err := queueCommentSideTables(&sides, model.Actor{}, []model.Comment{comment, decodeBody[model.Comment](t, replied)}); err != nil {
+		t.Fatalf("queue the thread's side tables: %v", err)
 	}
-	sideTableStatements, _ := trace.take()
 	sideTables := map[string]bool{}
-	for _, statement := range sideTableStatements {
-		sideTables[statement] = true
+	for _, queued := range sides.QueuedQueries {
+		sideTables[queued.SQL] = true
 	}
 	if len(sideTables) == 0 {
-		t.Fatal("the read of the thread's side tables was heard sending nothing")
+		t.Fatal("the thread's side tables queued no statement")
 	}
+	heardContext := context.WithValue(context.Background(), heardDocumentKey{}, rig.private.document)
+	trace.take()
 	if _, _, err := artifactProject(heardContext, rig.database.Pool, rig.private.document); err != nil {
 		t.Fatalf("read the private document's project: %v", err)
 	}
