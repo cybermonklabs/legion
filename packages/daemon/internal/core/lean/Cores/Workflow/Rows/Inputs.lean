@@ -17,11 +17,13 @@ open Workflow
 
 set_option linter.unusedSimpArgs false
 
-/-- A step of the type implementation is a step place: never the acceptance, the retro or the merge.
-The adapter sets `Implements` only on a step place (`corerun/workflowcore/line.go`, `lineSteps`). -/
+/-- A step of the type implementation is a step place, not an attestation. The loader reads both
+flags at the stored type (`corerun/workflowcore/line.go:166-184`, `record/attestations.go:19-21`);
+`plan/validate_steps.go:50-52` attests only at the types testing and review. The plan cases are in
+`plan/unattested_test.go:74-110` and the stored-type control starts at line 287. -/
 def ImplementsAtSteps (u : Task) : Prop :=
   ∀ step ∈ u.line, step.implements = true →
-    step.phase ≠ Accepting ∧ step.phase ≠ Retro ∧ step.phase ≠ Merging
+    step.phase ≠ Accepting ∧ step.phase ≠ Retro ∧ step.phase ≠ Merging ∧ step.attests = false
 
 /-! ## One input -/
 
@@ -392,7 +394,7 @@ theorem returnInputs_spec (st : Stepping) (ids : List String) (base : FailedInpu
       simpa using hc
     have hX0mem : X0 ∈ st.s.tasks := getD_mem hj0
     obtain ⟨hok, himp⟩ := (lastImplementation_spec X0 (hN X0 hX0mem)).1 hc'.2
-    obtain ⟨ha, hr, hm⟩ := hsteps X0 hX0mem _ (mem_of_stepAt himp) himp
+    obtain ⟨ha, hr, hm, -⟩ := hsteps X0 hX0mem _ (mem_of_stepAt himp) himp
     refine ⟨returnInput b a (lastImplementation X0) { base with input := a, head := X0.passedHead } carried, ?_, ?_⟩
     · simp only [hbj0, hbX0, hc, Bool.false_eq_true, ↓reduceIte, hX0]
       rfl

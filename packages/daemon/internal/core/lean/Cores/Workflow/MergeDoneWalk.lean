@@ -1345,8 +1345,8 @@ theorem KeepsMain.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : 
   · rw [returnAttested_input_trace x ti c ha himp hins hf' hv, returnInputTrace_loop]
     exact forIn_inv (KeepsMain a) htells fun _ _ p hp => KeepsMain.returnInputStep hp
 
-/-- A return of the step's own task `ti`, which stands in the list: it writes the task at an earlier place, waiting
-for nothing, its state kept, where the attested work claims nothing. -/
+/-- If none of the failed inputs returns, enter the step's task forward or at its return place,
+keeping its state and clearing its wait. -/
 theorem KeepsMain.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : KeepsMain a x) (hti : ti < x.s.tasks.length) :
     KeepsMain a (returnWork x ti rt c reason n w) := by

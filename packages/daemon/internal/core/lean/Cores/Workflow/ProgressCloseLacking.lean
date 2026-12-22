@@ -390,10 +390,10 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
     refine ⟨rfl, fun j hj => ⟨fun hr _ => ?_, fun hu _ => ?_, fun _ _ => rfl, fun _ _ => SettleAttest.RowsOf.refl _ _⟩⟩
     · exfalso
       unfold returnsLacking at hr
-      rcases hg with hg | hg <;> simp [hg] at hr
+      rcases hg with (hg | hg) | hg <;> simp [hg] at hr
     · exfalso
       unfold rejoinsUnread at hu
-      rcases hg with hg | hg <;> simp [hg] at hu
+      rcases hg with (hg | hg) | hg <;> simp [hg] at hu
   · refine hfin _ (SettleFrame.forIn_pos st.s.tasks st _ P ⟨hc, rfl, fun j _ => ⟨fun h => absurd h (Nat.not_lt_zero _),
       fun h => absurd h (Nat.not_lt_zero _), fun _ => rfl, fun _ => SettleAttest.RowsOf.refl _ _⟩⟩ ?_)
     intro n hn x hx
@@ -414,7 +414,7 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
       have hXmem : X n ∈ st.s.tasks := Rows.getD_mem hn
       have h0 : lastImplementation (X n) ≠ 0 := (Rows.lastImplementation_spec (X n) (hc.2.2 _ hXmem)).2 himp
       have hstep := (Rows.lastImplementation_spec (X n) (hc.2.2 _ hXmem)).1 h0
-      obtain ⟨ha, hrr, hm⟩ := hc.2.1 _ hXmem _ (Rows.mem_of_stepAt hstep.2) hstep.2
+      obtain ⟨ha, hrr, hm, -⟩ := hc.2.1 _ hXmem _ (Rows.mem_of_stepAt hstep.2) hstep.2
       have hguard : (returnsLacking st.s (st.s.tasks.getD n default) &&
           lastImplementation (lackingTask x (st.s.tasks.getD n default)) != 0) = true := by
         rw [hlt]
@@ -719,7 +719,7 @@ and a task the rule moves on would move unless its merge's gate is read and shut
 Only the task that merges can read a gate (`GateRead`, `hM`), so before it the pass moves no task. At that task the
 stepping is the finish of `Z`, which makes no task done, so the gate is read on `Z` itself. -/
 theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.attests = true)
-    (hl : Z.s.lingers = false) (hfix : settlePass Z = Z)
+    (hl : Z.s.lingers = false) (hactive : Z.s.outOfWorkflow = false) (hfix : settlePass Z = Z)
     (hM : ∀ t ∈ Z.s.tasks, ∀ u ∈ Z.s.tasks, merges t = true → merges u = true → t.id = u.id)
     (j : Nat) (hj : j < Z.s.tasks.length) :
     ((Z.s.tasks.getD j default).state = TaskPassed →
@@ -731,7 +731,7 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
       (SettleAttest.MovesOn Z.s (Z.s.tasks.getD j default) →
         SettleAttest.GateRead (Z.s.tasks.getD j default) ∧
           ¬ SettleAttest.GateOpen Z.s (Z.s.tasks.getD j default)) := by
-  obtain ⟨m, -, hR⟩ := SettleAttest.settle_rule Z hN ha hl
+  obtain ⟨m, -, hR⟩ := SettleAttest.settle_rule Z hN ha hl hactive
   have hout : ∀ k, (settlePass Z).s.tasks.getD k default = Z.s.tasks.getD k default := fun k => by
     rw [hfix]
   -- no task the rule rejoins at its first attesting place; while a task verifies, its hold is already recorded
@@ -793,7 +793,7 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
         rw [hout] at h5
         exact (h5 (by rw [h])).symm
     -- before `j` the pass moves no task: only `j`'s task merges, so only its gate is read
-    have hL := SettleAttest.settle_loop Z hN ha hl
+    have hL := SettleAttest.settle_loop Z hN ha hl hactive
     have hlenF : (finishAttested Z).s.tasks.length = Z.s.tasks.length := by
       rw [SettleAttest.finishAttested_tasks, hfin]
     have hstay : ∀ k, k ≤ j → SettleAttest.settleAt Z k = finishAttested Z := by

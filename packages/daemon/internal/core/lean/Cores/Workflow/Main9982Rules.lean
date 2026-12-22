@@ -149,11 +149,7 @@ theorem unready_not_returned {s : State} {t : Task} (hr : (readInputs s t).2 = f
   have hl : readLacksInput s t = false := by
     unfold readLacksInput
     simp [hs]
-  constructor
-  · unfold returnsLacking
-    simp [hl, hu]
-  · unfold rejoinsUnread
-    simp [hu]
+  simp [returnsLacking, rejoinsUnread, hl, hu]
 
 /-- The copy's settle waits for a task's join. -/
 theorem unread_waits_for_join : WaitsWhileJoinUnready returnLacking := by

@@ -734,11 +734,12 @@ theorem close_progress (reaches : Notice → Prop) (s : State) («at» : Core.Ti
     (hK : Kept (closeFact step s «at» mid post))
     (hX' : Excluded (closeFact step s «at» mid post))
     (hR : ∀ t n, NoticeOwed (closeFact step s «at» mid post) t n → reaches n) :
-    Progressing reaches (closeFact step s «at» mid post) :=
-  progressing_of_settled reaches _ hS hX'
+    Progressing reaches (closeFact step s «at» mid post) := by
+  intro hactive
+  exact progressing_of_settled reaches _ hS hX'
     (attestSettled_of_rel hS hK.passReadHead hX' (closeRel s «at» mid post hs hS hM).1
-      (fixRel s «at» mid post hs hS hM) (close_verifying s «at» mid post hs hS hM)) hR
-    (close_heldBlocked s «at» mid post hX hM) (close_verifying s «at» mid post hs hS hM)
+      (fixRel s «at» mid post hs hS hM) hactive (close_verifying s «at» mid post hs hS hM)) hR
+    (close_heldBlocked s «at» mid post hX hM) (close_verifying s «at» mid post hs hS hM) hactive
 
 /-- `CloseProgress stepFn` (`ProgressWhole.lean`) where the close's result keeps `Kept`: the close's part of guarantee 1,
 in full, with no exclusion. -/

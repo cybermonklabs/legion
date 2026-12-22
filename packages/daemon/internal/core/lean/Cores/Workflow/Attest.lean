@@ -502,11 +502,11 @@ def closedPullRequestWords (task : String) (pr : PullRequest) : String :=
 /-- The words of the refusal of `task`'s completion at `commit` on a pull request merged at another head, `pr` the
 merged pull request as the state holds it: they name the merged head and the route that works. A merge into another
 issue's branch is no merge of the task, so a pull request of the task's branch to its base takes its place; after a
-merge to main the implementer tells its architect what the merged head lacks, which stops the task with stop_task and
-gives a plan version with a new task in its place. -/
+merge to main the implementer tells its architect what the merged head lacks. The architect adds a task for that
+work in a later plan version, and the implementer completes the original task again at the merged head. -/
 def mergedAtAnotherHeadWords (task commit : String) (pr : PullRequest) : String :=
   let next := if pr.mergedIntoIssueBase then "otherwise open a pull request of the task's branch to its base and complete again."
-    else s!"otherwise tell your architect what {pr.head} lacks: it stops task {task} with stop_task, then gives a plan version with a new task in its place for that work."
+    else s!"otherwise tell your architect what {pr.head} lacks: it adds a new task for that work in a later plan version, and you complete task {task} again with a report whose head is {pr.head}."
   s!"pull request {pr.repo}#{pr.number} of task {task} is merged at head {pr.head}, not at this completion's commit {commit}, so this completion cannot move the task; nothing was recorded. " ++
     s!"If {pr.head} holds your work, complete again with a report whose head is {pr.head}; " ++ next
 

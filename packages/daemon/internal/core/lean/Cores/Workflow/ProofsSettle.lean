@@ -1200,6 +1200,9 @@ theorem pass_idle (st : Stepping) (h : st.s.attests = false ∨ st.s.lingers = t
   unfold settlePass
   rcases h with h | h <;> simp [h]
 
+theorem pass_idle_backlog (st : Stepping) (h : st.s.outOfWorkflow = true) : settlePass st = st := by
+  simp [settlePass, h]
+
 /-- The task at the start of pass `k` is either the original task, or the result of an ordinary attestation wait.
 That pass has a verifier and writes only the wait on this task. Later passes leave that task value in the output. -/
 def HoldBy (a : Stepping) (j n : Nat) (out : Task) : Prop :=

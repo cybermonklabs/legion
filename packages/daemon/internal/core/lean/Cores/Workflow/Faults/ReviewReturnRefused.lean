@@ -16,18 +16,20 @@ open Workflow Workflow.Rows Workflow.Rows.ReturnRule Workflow.Faults.ReviewRetur
 /-- The corrupted start names another place, role, claim and entry. -/
 theorem wrong_starts_refused : ¬ ReturnWhole wrongReturnStarts := by
   intro h
-  have := (h.2 fixing 0 0 default "" default default (by decide) (by decide) (by decide)
+  have hback := h.2 fixing 0 0 default "" default default (by decide) (by decide) (by decide)
     (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
-    (fun h => absurd h (by decide))).2.1
-  exact absurd this (by decide)
+    (fun h => absurd h (by decide))
+  simp only [fixing_goesOn, Bool.false_eq_true, ↓reduceIte] at hback
+  exact absurd hback.2.1 (by decide)
 
 /-- The start owed twice. -/
 theorem duplicate_starts_refused : ¬ ReturnWhole duplicateReturnStarts := by
   intro h
-  have := (h.2 fixing 0 0 default "" default default (by decide) (by decide) (by decide)
+  have hback := h.2 fixing 0 0 default "" default default (by decide) (by decide) (by decide)
     (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
-    (fun h => absurd h (by decide))).1 "b"
-  exact absurd this (by decide)
+    (fun h => absurd h (by decide))
+  simp only [fixing_goesOn, Bool.false_eq_true, ↓reduceIte] at hback
+  exact absurd (hback.1 "b") (by decide)
 
 /-- info: 'Workflow.Faults.ReviewReturnRefused.wrong_starts_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms wrong_starts_refused

@@ -26,6 +26,8 @@ def fixing : Stepping :=
             rows := [coded] },
     effects := [], «at» := 200 }
 
+theorem fixing_goesOn : goesOn fixing.s (fixing.s.tasks.getD 0 default) 0 = false := rfl
+
 /-- Keep the kind and the task the rule reads; corrupt the rest of the start and drop its open's payload. -/
 def wrongPayload (e : Effect) : Effect :=
   { e with owe := { e.owe with place := 99, role := "wrong-role", claim := "wrong-claim", entry := 99,
@@ -46,15 +48,19 @@ theorem wrong_ends {l : List Effect} {d : Int64} (h : EndsFailed l d) : EndsFail
 
 theorem wrong_starts_satisfy_return_rule : ReturnRule wrongReturnStarts := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  obtain ⟨hd, hp, hs, hc0, he, hn⟩ :=
-    return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  refine ⟨hd, hp, ?_, hc0, wrong_ends he, ?_⟩
-  · change starts _ st < ((returnWork st ti rt c reason ended worked).effects.map wrongPayload).countP (isStart _)
-    rw [wrong_count]
-    exact hs
-  · intro hkind
-    obtain ⟨e, he, hk, hn⟩ := hn hkind
-    exact ⟨wrongPayload e, List.mem_map.mpr ⟨e, he, rfl⟩, hk, hn⟩
+  have hcopy := return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  cases hg : goesOn st.s (st.s.tasks.getD ti default) rt <;>
+    simp only [hg, Bool.false_eq_true, ↓reduceIte] at hcopy ⊢
+  all_goals
+    obtain ⟨hd, hp, hs, hc0, he, hn⟩ := hcopy
+    refine ⟨hd, hp, ?_, hc0, wrong_ends he, ?_⟩
+    · try intro hWorking
+      change starts _ st < ((returnWork st ti rt c reason ended worked).effects.map wrongPayload).countP (isStart _)
+      rw [wrong_count]
+      first | exact hs | exact hs (by assumption)
+    · intro hkind
+      obtain ⟨e, he, hk, hn⟩ := hn hkind
+      exact ⟨wrongPayload e, List.mem_map.mpr ⟨e, he, rfl⟩, hk, hn⟩
 
 theorem wrong_start_payloads :
     let out := wrongReturnStarts fixing 0 0 default "" default default
@@ -125,17 +131,23 @@ def duplicateReturnStarts : ReturnFn := fun st ti rt c reason ended worked =>
 
 theorem duplicate_starts_satisfy_return_rule : ReturnRule duplicateReturnStarts := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  obtain ⟨hd, hp, hs, hc0, ⟨e, he, hek, her, hed⟩, hn⟩ :=
-    return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  refine ⟨hd, hp, ?_, hc0, ⟨e, duplicate_last he hek, hek, her, hed⟩, ?_⟩
-  · change starts _ st < (duplicateStarts _).countP (isStart _)
-    rw [duplicate_count]
-    change count _ _ < count _ _ at hs
-    simp only [count] at hs ⊢
-    omega
-  · intro hkind
-    obtain ⟨e, he, hk, hn⟩ := hn hkind
-    exact ⟨e, duplicate_keeps _ e he, hk, hn⟩
+  have hcopy := return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  cases hg : goesOn st.s (st.s.tasks.getD ti default) rt <;>
+    simp only [hg, Bool.false_eq_true, ↓reduceIte] at hcopy ⊢
+  all_goals
+    obtain ⟨hd, hp, hs, hc0, ⟨e, he, hek, her, hed⟩, hn⟩ := hcopy
+    refine ⟨hd, hp, ?_, hc0, ⟨e, duplicate_last he hek, hek, her, hed⟩, ?_⟩
+    · try intro hWorking
+      have hlt : starts (st.s.tasks.getD ti default).id st <
+          starts (st.s.tasks.getD ti default).id (returnWork st ti rt c reason ended worked) := by
+        first | exact hs | exact hs (by assumption)
+      change starts _ st < (duplicateStarts _).countP (isStart _)
+      rw [duplicate_count]
+      simp only [starts, count] at hlt ⊢
+      omega
+    · intro hkind
+      obtain ⟨e, he, hk, hn⟩ := hn hkind
+      exact ⟨e, duplicate_keeps _ e he, hk, hn⟩
 
 theorem two_return_starts :
     (returnWork fixing 0 0 default "" default default).effects.countP (isStart "b") = 1 ∧

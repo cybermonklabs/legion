@@ -272,8 +272,8 @@ task it returns (`returnsLacking`: its own head's read lacks an input, or it imp
 current generation, passed or at the merge's gate) stands returned to its last implementation step, its start owed or
 held; each task it rejoins (`rejoinsUnread`: a task that implements nothing and cannot be read, passed, LEGION's
 decision of 2026-12-17 08:05Z, or waiting for attestation at the merge's gate, 2026-12-18 08:34Z) stands rejoined
-(`RejoinedBy`); every other task is as it was, also while a task verifies; no start is removed. While a task verifies
-the pass returns and rejoins nothing (`SettleAttest.returnLacking_verifying`, LEGION's rule). -/
+(`RejoinedBy`); every other task is as it was, and no start is removed. The pass does not move tasks in backlog or
+while a task verifies (`SettleAttest.returnLacking_verifying`, LEGION's rule). -/
 theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
     let out := returnLacking st
     out.s.tasks.length = st.s.tasks.length ∧
@@ -320,10 +320,10 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
     refine ⟨rfl, fun j hj => ⟨fun hr _ => ?_, fun hu _ => ?_, fun _ _ => rfl⟩, fun _ => Nat.le_refl _⟩
     · exfalso
       unfold returnsLacking at hr
-      rcases hg with hg | hg <;> simp [hg] at hr
+      rcases hg with (hg | hg) | hg <;> simp [hg] at hr
     · exfalso
       unfold rejoinsUnread at hu
-      rcases hg with hg | hg <;> simp [hg] at hu
+      rcases hg with (hg | hg) | hg <;> simp [hg] at hu
   · refine hfin _ (SettleFrame.forIn_pos st.s.tasks st _ P ⟨hc, rfl, fun j _ => ⟨fun h => absurd h (Nat.not_lt_zero _),
       fun h => absurd h (Nat.not_lt_zero _), fun _ => rfl⟩, fun _ => Nat.le_refl _⟩ ?_)
     intro n hn x hx
@@ -344,7 +344,7 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
       have hXmem : X n ∈ st.s.tasks := getD_mem hn
       have h0 : lastImplementation (X n) ≠ 0 := (lastImplementation_spec (X n) (hc.2.2 _ hXmem)).2 himp
       have hstep := (lastImplementation_spec (X n) (hc.2.2 _ hXmem)).1 h0
-      obtain ⟨ha, hrr, hm⟩ := hc.2.1 _ hXmem _ (mem_of_stepAt hstep.2) hstep.2
+      obtain ⟨ha, hrr, hm, -⟩ := hc.2.1 _ hXmem _ (mem_of_stepAt hstep.2) hstep.2
       have hguard : (returnsLacking st.s (st.s.tasks.getD n default) &&
           lastImplementation (lackingTask x (st.s.tasks.getD n default)) != 0) = true := by
         rw [hlt]

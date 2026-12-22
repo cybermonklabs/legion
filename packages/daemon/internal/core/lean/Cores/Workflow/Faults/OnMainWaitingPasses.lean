@@ -66,7 +66,7 @@ def guardBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepp
 
 /-- One pass of the settle of the attestations with `guardBody`, the waiting rejoin that excludes `onMain` tasks. -/
 def guardSettle (st : Stepping) : Stepping :=
-  if (!st.s.attests || st.s.lingers) = true then st
+  if (!st.s.attests || st.s.lingers || st.s.outOfWorkflow) = true then st
   else Id.run (forIn (finishAttested st).s.tasks (finishAttested st) (guardBody (finishAttested st).s))
 
 /-- The whole `Settle` with the plant's settle of the attestations (`settle`, Step.lean). -/
@@ -203,7 +203,7 @@ passed. -/
 theorem refutes_guard : ¬ RejoinsWaitingOnMain guardSettle := by
   intro h
   obtain ⟨hN, ha, hl, hm, hR, hok, -⟩ := facts
-  have hs := (h (waitB PullRequestMerged) hN ha hl 1 (by decide) hm hR hok (by decide +kernel)).2.2.2.2.2.2.1
+  have hs := (h (waitB PullRequestMerged) hN ha hl rfl 1 (by decide) hm hR hok (by decide +kernel)).2.2.2.2.2.2.1
   rw [guard_passes.1] at hs
   exact absurd hs (by decide)
 

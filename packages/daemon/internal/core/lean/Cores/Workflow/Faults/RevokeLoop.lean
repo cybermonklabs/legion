@@ -21,11 +21,17 @@ namespace Workflow.Faults.RevokeLoop
 
 open Workflow Workflow.Witnesses.DoneInputs Workflow.Witnesses.RevokeInputs Workflow.RevokeRules
 
-/-- `returnWork` after `returnAttested` answered false: the return to `returnPlace`, entered moved back. -/
+/-- `returnWork` after `returnAttested` answered false. -/
 def returnPlaceWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
+  if goesOn st.s t returnTo then
+    st := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
+    t := { t with wait := "", «at» := t.«at» + 1 }
+    st := { st with s.tasks := putTask st.s.tasks ti t }
+    st := enter st t false carried reason ended
+    return (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultFailed } }).2
   let target := returnPlace t returnTo
   if target == 0 then
     return st

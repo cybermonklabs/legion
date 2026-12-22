@@ -50,7 +50,7 @@ def body (move : Stepping → Nat → Task → Handoff → Notice → StepRecord
 /-- The settle's pass (`settlePass`) with its move on `move`. -/
 def settleWith (move : Stepping → Nat → Task → Handoff → Notice → StepRecord → Stepping) (st : Stepping) :
     Stepping :=
-  if (!st.s.attests || st.s.lingers) = true then st
+  if (!st.s.attests || st.s.lingers || st.s.outOfWorkflow) = true then st
   else Id.run (forIn (finishAttested st).s.tasks (finishAttested st) (body move (finishAttested st).s))
 
 /-- Holds the task wherever the merge's gate is read. -/
@@ -83,15 +83,16 @@ def endsInPlace (st : Stepping) (_ : Nat) (_ : Task) (_ : Handoff) (_ : Notice) 
 each pass, so `copy_settles` reads the pass. -/
 def Settles (settle : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
+    st.s.outOfWorkflow = false →
     ∃ m, (settle st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
       AttestRule st j ((settle st).s.tasks.getD j default) m
 
-theorem copy_settles : Settles settlePass := fun st hN ha hl => settle_rule st hN ha hl
+theorem copy_settles : Settles settlePass := fun st hN ha hl hactive => settle_rule st hN ha hl hactive
 
 /-- On `gateOpenCase` the gate opens at `m`'s move, so the rule ends its step; `holdsOpen` writes no `end_step`. -/
 theorem holdsOpen_refuted : ¬ Settles (settleWith holdsOpen) := by
   intro h
-  obtain ⟨m, hm, hj⟩ := h gateOpenCase (by decide) rfl rfl
+  obtain ⟨m, hm, hj⟩ := h gateOpenCase (by decide) rfl rfl rfl
   have h1 := hj 0 (by decide)
   unfold AttestRule at h1
   obtain ⟨-, -, h3, -⟩ := h1
@@ -107,7 +108,7 @@ theorem holdsOpen_refuted : ¬ Settles (settleWith holdsOpen) := by
 `ignoresGate` moves it on. -/
 theorem ignoresGate_refuted : ¬ Settles (settleWith ignoresGate) := by
   intro h
-  obtain ⟨m, -, hj⟩ := h gateCase (by decide) rfl rfl
+  obtain ⟨m, -, hj⟩ := h gateCase (by decide) rfl rfl rfl
   have h1 := hj 0 (by decide)
   unfold AttestRule at h1
   obtain ⟨-, -, -, h4, -⟩ := h1
@@ -119,7 +120,7 @@ theorem ignoresGate_refuted : ¬ Settles (settleWith ignoresGate) := by
 `endsInPlace` leaves it waiting for attestation. -/
 theorem endsInPlace_refuted : ¬ Settles (settleWith endsInPlace) := by
   intro h
-  obtain ⟨m, hm, hj⟩ := h soloCase (by decide) rfl rfl
+  obtain ⟨m, hm, hj⟩ := h soloCase (by decide) rfl rfl rfl
   have h1 := hj 0 (by decide)
   unfold AttestRule at h1
   obtain ⟨-, -, h3, -⟩ := h1
