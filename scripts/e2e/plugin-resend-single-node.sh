@@ -28,7 +28,7 @@ usage() {
 }
 
 b0_tree='' b2_tree='' models_file='' model='' envoy_image_tag='' older='' work_root=${TMPDIR:-/tmp} evidence_copy=''
-wait_minutes=120 bin_cache='' keep=''
+wait_minutes=120 bin_cache='' keep='' tools_tree=''
 while [ $# -gt 0 ]; do
   case "$1" in
   --b0) b0_tree=$2 && shift 2 ;;
@@ -41,6 +41,8 @@ while [ $# -gt 0 ]; do
   --evidence-copy) evidence_copy=$2 && shift 2 ;;
   --wait-minutes) wait_minutes=$2 && shift 2 ;;
   --bin-cache) bin_cache=$2 && shift 2 ;;
+  # The checkout the GitHub stand-in and ghshim are built from: B0's tree unless named.
+  --tools-tree) tools_tree=$2 && shift 2 ;;
   --keep) keep=1 && shift ;;
   *) usage ;;
   esac
@@ -500,8 +502,8 @@ svc=$work/svc
 mkdir -p "$svc"
 cp "$(build "$b0_tree" testhooks packages/envoy ./cmd/dispatch envoy-dispatch)" "$svc/envoy-dispatch"
 cp "$(build "$b0_tree" "" packages/envoy ./cmd/dev-oidc-issuer dev-oidc-issuer)" "$svc/dev-oidc-issuer"
-cp "$(build "$b0_tree" "" packages/daemon ./internal/githubtest/cmd/standin standin)" "$svc/standin"
-cp "$(build "$b0_tree" "" packages/daemon ./internal/githubtest/cmd/ghshim ghshim)" "$svc/ghshim"
+cp "$(build "${tools_tree:-$b0_tree}" "" packages/daemon ./internal/githubtest/cmd/standin standin)" "$svc/standin"
+cp "$(build "${tools_tree:-$b0_tree}" "" packages/daemon ./internal/githubtest/cmd/ghshim ghshim)" "$svc/ghshim"
 # Both daemons carry the seam (legion_stagefault) and the e2e build of their tree, as the PR heads'
 # own staging builds are made.
 legion_b0=$(build "$b0_tree" e2e,legion_stagefault packages/daemon ./cmd/legion legion)
