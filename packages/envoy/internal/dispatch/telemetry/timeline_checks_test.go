@@ -101,7 +101,7 @@ func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
 	const checksQuery = "SELECT issue_key, stage, visit, vid LIKE 'check/%', formatDateTime(started_at, '%H:%i'), start_record, " +
 		"formatDateTime(ended_at, '%H:%i'), end_record, session, step_id, attempt, length(handoff_ids), " +
 		"arrayMap(x -> (formatDateTime(x.at, '%H:%i'), x.stage, x.session, x.check_issue, x.check, x.commit, x.verdict, x.retracted), checks) " +
-		"FROM events.stage_visits WHERE project = 'TL' AND issue_key = '%s' ORDER BY stage, visit"
+		"FROM events.stage_visits WHERE project = 'TL' AND issue_key = '%s' ORDER BY stage, vid LIKE 'check/%', visit"
 	visits := func() string {
 		t.Helper()
 		var rows []string
@@ -117,9 +117,9 @@ func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
 		"TL-31\tcheck\t2\t1\t\\N\tmissing\t12:30\tcheck\t\t\t\\N\t0\t[('12:30','','','TL-31','live','cccccccc','pass',false)]",
 		"TL-31\tmerger\t1\t0\t11:00\tstep\t11:30\tstep\tses_m31\tstep-31m\t4\t0\t" +
 			"[('11:05','merger','ses_m31','TL-31','unit','bbbbbbbb','pass',false),('11:10','merger','ses_m31','TL-31','live','bbbbbbbb','fail',true)]",
-		"TL-31\tmerger\t2\t1\t\\N\tmissing\t12:05\tcheck\tses_m31\t\t\\N\t0\t" +
+		"TL-31\tmerger\t1\t1\t\\N\tmissing\t12:05\tcheck\tses_m31\t\t\\N\t0\t" +
 			"[('12:00','merger','ses_m31','TL-31','unit','bbbbbbbb','pass',false),('12:05','merger','ses_m31','TL-31','live','bbbbbbbb','pass',false)]",
-		"TL-31\tmerger\t3\t1\t\\N\tmissing\t12:10\tcheck\tses_m31\t\t\\N\t0\t[('12:10','merger','ses_m31','TL-31','unit','cccccccc','fail',false)]",
+		"TL-31\tmerger\t2\t1\t\\N\tmissing\t12:10\tcheck\tses_m31\t\t\\N\t0\t[('12:10','merger','ses_m31','TL-31','unit','cccccccc','fail',false)]",
 		"TL-31\treviewer\t1\t0\t\\N\tmissing\t13:00\thandoff\tses_r31\t\t\\N\t1\t[]",
 		"TL-31\ttester\t1\t0\t10:00\tstep\t10:30\tstep\tses_t31\tstep-31t\t1\t1\t[('10:10','tester','ses_t31','TL-31','unit','aaaaaaaa','pass',false)]",
 		"TL-32\tcheck\t1\t1\t\\N\tmissing\t09:40\tcheck\t\t\t\\N\t0\t[('09:40','','','TL-32','unit','aaaaaaaa','pass',false)]",
@@ -194,8 +194,8 @@ func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
 
 	refreshUntilStored(t, store)
 	const storedQuery = "SELECT issue_key, v.stage, v.visit, v.handoff_ids, v.checks FROM events.issue_timeline_rows FINAL ARRAY JOIN visits AS v " +
-		"WHERE project = 'TL' ORDER BY issue_key, v.stage, v.visit"
-	const liveQuery = "SELECT issue_key, stage, visit, handoff_ids, checks FROM events.stage_visits WHERE project = 'TL' ORDER BY issue_key, stage, visit"
+		"WHERE project = 'TL' ORDER BY issue_key, v.stage, v.vid"
+	const liveQuery = "SELECT issue_key, stage, visit, handoff_ids, checks FROM events.stage_visits WHERE project = 'TL' ORDER BY issue_key, stage, vid"
 	if stored, live := store.Query(t, telemetrytest.Admin, storedQuery), store.Query(t, telemetrytest.Admin, liveQuery); stored != live {
 		t.Errorf("the stored visits' checks differ from the live view's:\nstored %s\n  live %s", stored, live)
 	}
@@ -308,5 +308,116 @@ func TestACheckResultIsItsRecordingIssuesOwn(t *testing.T) {
 	}
 	if got, want := store.Query(t, telemetrytest.Admin, changes), "PRIV\tPRIV-3"; got != want {
 		t.Errorf("the change feed's marks of PRIV-3 after the fill: got %q, want %q", got, want)
+	}
+}
+
+// A result recorded on public PUB-3 against the check of private PRIV-1 (review 11958's case) is
+// an event Dispatch appends on PRIV-1, a private project's row: Dispatch's login reads it in
+// PUB-3's visits, but legion_reader reads nothing of it. PUB-3's tester visit, which the first
+// such result joined, stays public with its checks empty; the check run the second makes is left
+// out whole; a check run of public PUB-1's check stays, numbered 1 among PUB's check runs. The
+// control is the public view as #11906 made it, every column of every row of a public project,
+// which shows `PUB PUB-3 [('PRIV-1','private-check-id','bbbbbbbb','pass')]`.
+func TestAPrivateChecksResultReachesNoPublicVisit(t *testing.T) {
+	store := migratedStoreWith(t, telemetrytest.EnvOptions())
+	holdTimelineRefreshes(t, store)
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: "PUB", EventID: 1, Visibility: model.ProjectPublic}, {Project: "PRIV", EventID: 1, Visibility: "private"}}); err != nil {
+		t.Fatal(err)
+	}
+	f := newTimelineFixture(t)
+	d := func(hm string) string { return "2026-12-20T" + hm + ":00Z" }
+	for _, key := range []string{"PUB-1", "PUB-3", "PRIV-1"} {
+		project := strings.Split(key, "-")[0]
+		f.dispatchIn(project, key, "issue.created", d("09:00"), person, map[string]any{"key": key, "title": key, "status": "todo",
+			"labels": []string{"type:spec-change"}, "blocked_by": []string{}, "assignee": "", "created_at": d("09:00")})
+	}
+	result := func(checkIssue, when, check, commit string) {
+		t.Helper()
+		f.dispatchIn(strings.Split(checkIssue, "-")[0], checkIssue, "result.recorded", when, session("ses_pub3"), f.payload(model.CheckResultEventPayload{
+			ResultID: uuid.NewString(), Issue: "PUB-3", CheckIssue: checkIssue, CheckArtifactID: uuid.NewString(), CheckBlockID: check,
+			CheckVersion: 1, When: "before_merge", Verdict: "pass", Role: "tester", CommitSHA: commit}))
+	}
+	f.dispatchIn("PUB", "PUB-3", "comment.created", d("10:00"), session("ses_pub3"), map[string]any{"id": uuid.NewString(), "body": "Testing notes."})
+	result("PRIV-1", d("10:30"), "private-check-id", "bbbbbbbb")
+	f.dispatchIn("PUB", "PUB-3", "handoff.recorded", d("11:00"), session("ses_pub3"), map[string]any{"handoff_id": uuid.NewString(), "phase": "test", "version": 1})
+	result("PRIV-1", d("12:00"), "private-check-id", "bbbbbbbb")
+	result("PUB-1", d("12:10"), "open-check", "cccccccc")
+	f.send(store)
+
+	const visits = "SELECT project, issue_key, stage, visit, vid LIKE 'check/%', arrayMap(c -> (c.check_issue, c.check, c.commit, c.verdict), checks) " +
+		"FROM events.%s WHERE project = 'PUB' AND issue_key = 'PUB-3' ORDER BY stage, vid LIKE 'check/%', visit, ended_at"
+	trusted := strings.Replace(visits, "events.%s", "events.stage_visits", 1)
+	public := strings.Replace(visits, "events.%s", "events.stage_visits_public", 1)
+	wantTrusted := strings.Join([]string{
+		"PUB\tPUB-3\ttester\t1\t0\t[('PRIV-1','private-check-id','bbbbbbbb','pass')]",
+		"PUB\tPUB-3\ttester\t1\t1\t[('PRIV-1','private-check-id','bbbbbbbb','pass')]",
+		"PUB\tPUB-3\ttester\t1\t1\t[('PUB-1','open-check','cccccccc','pass')]",
+	}, "\n")
+	if got := timelineRows(t, store, trusted); got != wantTrusted {
+		t.Errorf("PUB-3's visits as Dispatch's login reads them:\n got %s\nwant %s", got, wantTrusted)
+	}
+	const wantPublic = "PUB\tPUB-3\ttester\t1\t0\t[]\nPUB\tPUB-3\ttester\t1\t1\t[('PUB-1','open-check','cccccccc','pass')]"
+	if got := store.Query(t, telemetrytest.Reader, public); got != wantPublic {
+		t.Errorf("PUB-3's visits as legion_reader reads them:\n got %s\nwant %s", got, wantPublic)
+	}
+	restore := changedView(t, store, "stage_visits_public",
+		"SELECT * REPLACE (arrayFilter(c -> has(public_keys, splitByChar('-', c.check_issue)[1]), checks) AS checks)", "SELECT *",
+		"\n    AND (NOT startsWith(vid, 'check/') OR has(public_keys, splitByChar('-', checks[1].check_issue)[1]))", "")
+	if got := store.Query(t, telemetrytest.Reader, public); !strings.Contains(got, "('PRIV-1','private-check-id','bbbbbbbb','pass')") {
+		t.Errorf("control: the public view of every column of a public project's rows gives PUB-3's visits with nothing of PRIV-1:\n%s", got)
+	}
+	restore()
+}
+
+// events.check_results keeps exactly the row events.issue_facts keeps. A result's history copy
+// names check issue PA-1 and its live copy PB-1 (the check's issue moved), both recorded on R-5:
+// the live copy's superseding row hides the history row's key in events.issue_facts, and with the
+// check's project and issue in events.check_results' key it hides the history row there alone, so
+// R-5's visit holds the live copy. The history load's repair (REFERENCE.md's step (b)) then writes
+// the superseding row again, after the live row, as an agent runs it. The control is the table
+// keyed by the recording issue and the event id alone, where the superseding row and the live row
+// share a key: the later superseding row deletes the live result there, while events.issue_facts
+// keeps it.
+func TestCheckResultsKeepTheRowIssueFactsKeeps(t *testing.T) {
+	store := migratedStore(t)
+	schema := store.Client(telemetrytest.Schema)
+	for _, statement := range []string{
+		strings.NewReplacer("events.check_results (", "events.check_results_control (",
+			"ORDER BY (project, issue_key, event_id, check_project, check_issue)", "ORDER BY (project, issue_key, event_id)").
+			Replace(timelineStatement(t, "CREATE TABLE IF NOT EXISTS events.check_results (")),
+		strings.Replace(timelineStatement(t, "CREATE MATERIALIZED VIEW IF NOT EXISTS events.check_results_mv "),
+			"events.check_results_mv TO events.check_results\n", "events.check_results_control_mv TO events.check_results_control\n", 1),
+	} {
+		if err := schema.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("control: %s: %v", statement, err)
+		}
+	}
+	payload := func(checkIssue string) string {
+		return `{"result_id":"r-5-1","issue":"R-5","check_issue":"` + checkIssue + `","check_artifact_id":"a","check_block_id":"unit",` +
+			`"check_version":1,"when":"before_merge","verdict":"pass","role":"tester","commit_sha":"aaaaaaaa"}`
+	}
+	historyPair(t, store, true, 9300001, "result.recorded", "2026-12-15 10:00:00",
+		historyCopy{"PA", "PA-1", payload("PA-1")}, historyCopy{"PB", "PB-1", payload("PB-1")})
+	for _, statement := range referenceSQL(t, "-- (a)") {
+		if strings.HasPrefix(statement, "-- (b)\nINSERT INTO events.issue_facts ") {
+			if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
+				t.Fatalf("REFERENCE.md's repair statement %q: %v", statement, err)
+			}
+		}
+	}
+
+	if got, want := store.Query(t, telemetrytest.Admin, "SELECT project, issue_key FROM events.issue_facts FINAL WHERE event_id = 9300001"), "PB\tPB-1"; got != want {
+		t.Errorf("events.issue_facts keeps %q of the result, want %q", got, want)
+	}
+	const kept = "SELECT check_project, check_issue FROM events.%s FINAL WHERE project = 'R' AND issue_key = 'R-5'"
+	if got, want := store.Query(t, telemetrytest.Admin, strings.Replace(kept, "%s", "check_results", 1)), "PB\tPB-1"; got != want {
+		t.Errorf("events.check_results keeps %q of the result, want %q", got, want)
+	}
+	if got, want := timelineRows(t, store, "SELECT arrayMap(c -> c.check_issue, checks) FROM events.stage_visits WHERE project = 'R' AND issue_key = 'R-5'"), "['PB-1']"; got != want {
+		t.Errorf("R-5's visit holds the checks %q, want %q", got, want)
+	}
+	if got := store.Query(t, telemetrytest.Admin, strings.Replace(kept, "%s", "check_results_control", 1)); got == "PB\tPB-1" {
+		t.Errorf("control: the table keyed by the recording issue and the event id alone still keeps the live row alone")
 	}
 }

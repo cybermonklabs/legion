@@ -36,12 +36,15 @@ ALTER TABLE events.issue_facts
 -- (Dispatch's resultRoleOf), so the child's stage visits read it. The project is the recording
 -- issue's own, its key's prefix before the `-` (a project key holds no `-`), never the check's:
 -- so a result recorded on a private issue against a public issue's check stays the private
--- issue's, and each view's public twin keeps or leaves it out by that project. The check's issue
--- is an attribute (check_issue). One row for each Dispatch event id, filled by its materialized
--- view from each insert into events.issue_facts: the live table's, the history twin's and the
--- superseding view's alike, so its version (source_rank, is_deleted) is events.issue_facts', and
--- FINAL keeps each event once as there. An event that names no result id (no result Dispatch
--- wrote) is not stored.
+-- issue's, and each view's public twin keeps or leaves it out by that project. The check's
+-- project and issue (the event's own, events.issue_facts' key) are attributes, check_project and
+-- check_issue, and the end of the sort key: one row for each row of events.issue_facts, filled by
+-- its materialized view from each insert into events.issue_facts (the live table's, the history
+-- twin's and the superseding view's alike), with events.issue_facts' key in its own and its
+-- version (source_rank, is_deleted). So FINAL keeps here exactly the rows it keeps there: where a
+-- history copy and a live copy of one result name two check issues, the superseding view's
+-- deleted row hides the history copy's row alone, as it does there, and never the live one. An
+-- event that names no result id (no result Dispatch wrote) is not stored.
 CREATE TABLE IF NOT EXISTS events.check_results (
     project LowCardinality(String),
     issue_key String,
@@ -51,6 +54,7 @@ CREATE TABLE IF NOT EXISTS events.check_results (
     actor_id String,
     issued_at DateTime64(3, 'UTC'),
     result_id String,
+    check_project LowCardinality(String),
     check_issue String,
     check_id String,
     commit_sha String,
@@ -60,14 +64,15 @@ CREATE TABLE IF NOT EXISTS events.check_results (
     source_rank UInt8 DEFAULT 1,
     is_deleted UInt8 DEFAULT 0
 ) ENGINE = ReplicatedReplacingMergeTree(source_rank, is_deleted)
-ORDER BY (project, issue_key, event_id)
+ORDER BY (project, issue_key, event_id, check_project, check_issue)
 SETTINGS index_granularity = 256, fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.check_results_mv TO events.check_results
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT if(f.result_issue = '', f.project, splitByChar('-', f.result_issue)[1]) AS project,
     if(f.result_issue = '', f.issue_key, f.result_issue) AS issue_key, f.event_id AS event_id, f.type AS type,
-    f.actor_kind AS actor_kind, f.actor_id AS actor_id, f.issued_at AS issued_at, f.result_id AS result_id, f.issue_key AS check_issue,
+    f.actor_kind AS actor_kind, f.actor_id AS actor_id, f.issued_at AS issued_at, f.result_id AS result_id, f.project AS check_project,
+    f.issue_key AS check_issue,
     f.check_id AS check_id, f.commit_sha AS commit_sha, f.verdict AS verdict, f.result_role AS role, f.written_at AS written_at,
     f.source_rank AS source_rank, f.is_deleted AS is_deleted
 FROM events.issue_facts AS f
@@ -164,7 +169,11 @@ SELECT project, issue_key, issue_type, issue_done,
     v.wait_at AS wait_at, v.waits_for AS waits_for, v.handoff_ids AS handoff_ids, v.checks AS checks
 FROM (
     SELECT project, issue_key, issue_type, issue_done, claims, visits,
-        arrayMap((x, k) -> countEqual(arrayMap(y -> y.stage, arraySlice(visits, 1, k)), x.stage), visits, arrayEnumerate(visits)) AS numbers,
+        -- Each visit's number among the issue's visits of its stage, in start order; a check run's
+        -- among the check runs of its stage and check project, so that the public twin, which
+        -- leaves out a check run of a private project's check, moves no other visit's number.
+        arrayMap(y -> (y.stage, if(startsWith(y.vid, 'check/'), concat('check/', splitByChar('-', y.checks[1].check_issue)[1]), '')), visits) AS number_keys,
+        arrayMap((x, k) -> countEqual(arraySlice(number_keys, 1, k), x), number_keys, arrayEnumerate(number_keys)) AS numbers,
         -- The next visit's stage, '' after the last visit; each visit's place in the daemon's phase
         -- order where a phase starts it (planning 1 to merging 7, else 0), and the next visit's. A
         -- check run is no next visit, and no return marks it, so it moves no return of the visits
@@ -203,10 +212,11 @@ FROM (
                     arrayFilter((c, m) -> m = k, checks, check_matches)),
                 visit_row),
                 found, arrayEnumerate(found)) AS checked_rows,
-            -- The results that joined no visit are check runs: those of one session, role and
-            -- revision are a visit of their own, which the last of them ends.
+            -- The results that joined no visit are check runs: those of one session, role, revision
+            -- and check project (the check's issue key's prefix before the `-`) are a visit of
+            -- their own, which the last of them ends.
             arrayFilter((c, m) -> m = 0, checks, check_matches) AS loose_checks,
-            arrayMap(c -> (c.session, c.stage, c.commit), loose_checks) AS run_of,
+            arrayMap(c -> (c.session, c.stage, c.commit, splitByChar('-', c.check_issue)[1]), loose_checks) AS run_of,
             arrayMap(n -> arrayFilter((c, r) -> r = run_of[n], loose_checks, run_of),
                 arrayFilter(n -> indexOf(run_of, run_of[n]) = n, arrayEnumerate(loose_checks))) AS runs,
             arrayMap(r -> CAST((concat('check/', r[1].id), if(r[1].stage = '', 'check', r[1].stage), 'missing', NULL, toNullable(r[-1].at), 'check',
@@ -491,11 +501,22 @@ ARRAY JOIN visits AS v, arrayEnumerate(visits) AS i, visit_returns AS r, next_st
     next_ranks AS next_rank
 );
 
--- The public twin, made again so that it carries the view's new columns.
+-- The public twin, made again so that it carries the view's new columns. A visit of a public
+-- project's issue can hold a result recorded against the check of a private project's issue (a
+-- child's run of its parent's check, across projects). Dispatch appends that result's event on
+-- the check's issue, so the event is a private project's row, and no field of it reaches
+-- legion_reader: the visit's checks leave out each result whose check's project (its issue key's
+-- prefix before the `-`) is not marked public, and a check run of such results is left out whole.
+-- A check run holds the results of one check project alone, and is numbered among the check runs
+-- of its stage and check project (events.stage_visits), so leaving it out moves no other visit's
+-- number.
 CREATE OR REPLACE VIEW events.stage_visits_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * FROM events.stage_visits
-WHERE project IN (SELECT project_key FROM events.public_projects);
+WITH (SELECT groupArray(project_key) FROM events.public_projects) AS public_keys
+SELECT * REPLACE (arrayFilter(c -> has(public_keys, splitByChar('-', c.check_issue)[1]), checks) AS checks)
+FROM events.stage_visits
+WHERE project IN (SELECT project_key FROM events.public_projects)
+    AND (NOT startsWith(vid, 'check/') OR has(public_keys, splitByChar('-', checks[1].check_issue)[1]));
 
 -- legion_dispatch_reader reads every table of the timeline, as 20261222030000_issue_timeline grants
 -- it; legion_reader reads none, and sees a result through events.stage_visits_public alone.
