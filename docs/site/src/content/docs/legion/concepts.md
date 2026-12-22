@@ -212,7 +212,7 @@ after origin rewrote or deleted its branch may not be kept.
 | `testing` | tester | Runs the changed surface for real, tries to break it, judges whether the tests would catch what breaks, and reads CI for everything static; reports `pass` or `fail`. | review App |
 | `reviewing` | reviewer | Reviews the task's own pull request and each open linked pull request that is not a draft on GitHub, and submits on each an approval of its head, or changes requested. | review App |
 | `step` | the role of the issue's plan the step names | Runs each step of a role the issue's plan defines (a `plan_role` block, or a role file of the issue's repository, below). Its agent does what the role's prompt asks, writes no handoff, and reports `pass` or `fail` with the commit its workspace stands on. The issue's Dispatch status is `in_progress`. | the implement App for the type implementation, the review App for another type or for none |
-| `accepting` | the architect | Where the issue's plan has the step `acceptance:owner`: reads each check of the issue's Verification document with its latest result, the tester's handoff and the reviewer's approval of the head where those steps come before the acceptance, and accepts the issue (on to the task's next step, or, where the acceptance is its last step, to the merge and the retro, which start together) or sends it back to an earlier step of its task. The acceptance is the step of the issue's own architect, never of an architect above it: the daemon tells that architect the acceptance as an `owner-step` notice at the move into `accepting`, and tells it again when no turn of it heard the step (see [An acceptance waits and its architect says nothing](/legion/legion/troubleshooting/#an-acceptance-waits-and-its-architect-says-nothing)). The daemon refuses the acceptance while an issue beneath it is still in the workflow and not in `verifying`, and an open child moves it to `awaiting_children`. No worker holds this phase; the issue's Dispatch status stays `needs_review`. | review App |
+| `accepting` | the task's owner | Runs `acceptance:owner`. The owner reads the required checks and the earlier steps' results, then accepts the task or sends it back to an earlier step. The daemon sends an `owner-step` notice. The issue's architect accepts ordinary tasks; a group's sub-owner accepts the group and its parts. An architect above that owner cannot accept in their place. An ordinary open child can hold acceptance; a group view is not work that must finish separately. Dispatch shows `needs_review`. | review App |
 | `retro` | the agent of the last implementation step, or the owner if none | Writes one comment on the issue about what the work taught and updates the pull request description as the repository requires. If the task has no acceptance step, the agent reports any unmet requirement it finds as a defect. It commits nothing, moves no work back and holds neither the merge nor the close. The pass of the task's last step gives it to its agent as a task with no phase, beside the merger's start. Only an issue whose run started before the retro moved beside the merge stands in this phase, before its merge. | the agent's App |
 | `merging` | merger | Reads each pull request of the issue and merges the task's own and each ready linked one whose approval stands at its head, under the base branch's own rules. A draft linked pull request does not merge in this round, but still holds the move to `verifying` and the close while open. | implement App |
 | `verifying` | none | The issue's pull request has merged, and its close waits ([the close](#the-close)): for each check of its Verification document to pass, for its production check, for each issue beneath it, for a defect or for a next change. It holds no admission slot, and its Dispatch status is `testing`. A retro beside the merge that still runs goes on while the issue verifies, and the close does not wait for it. | none |
@@ -242,7 +242,7 @@ Two steps of the same role with the same key use the same agent and session.
 If a task implements work, its first `implementer` step opens the task's pull request.
 The task can also name other roles of the type `implementation`, before or after `implementer`.
 Steps of the types `testing` and `review` must follow the last implementation step.
-The architect does `acceptance:owner` in the `accepting` phase; a task may name it before its implementation and again later.
+The task's owner does `acceptance:owner` in the `accepting` phase; a task may name it before its implementation and again later.
 Each sign-off completes the acceptance its task stands at, and `sign_off`'s `place` names that acceptance's step, so a sign-off of an earlier acceptance sent again later is refused `SIGNOFF_STALE_ENTRY`.
 The plan defines each of its roles in a `plan_role` block such as `:::plan_role{#prober type="testing" model="<a listed model>"}`, whose text is the role's prompt.
 Dispatch writes such a block from the block schema version that its manifest names as `plan_role`'s `creatable_since` and refuses one before that; Legion reads and runs each role a stored plan's blocks define.
@@ -265,6 +265,16 @@ project loader for `default_steps`. The grammar and stored plans retain their jo
 A plan can name several tasks and their `needs`. A task starts after the tasks it needs pass their
 steps. Each task has its own branch; a later task can join the work of its needed tasks for testing
 and review, and its attestation of their joined work gates the merge.
+
+An inline group, such as `:::plan_task{#f owner="architect"}`, starts a sub-owner for that task.
+The sub-owner gives the group's parts in the same plan, each with a `parent` reference such as `dispatch://PROJ-123/artifact/plan-md#b-f`.
+It joins the parts' work, opens the group's pull request if the group merges, and reports the joined commit before any steps the group lists.
+Dispatch creates a child issue that shows the group's records without running the work again.
+
+A task such as `:::plan_task{#f issue="dispatch://PROJ-124"}` refers to an existing child issue's workflow.
+Legion selects the version that adds the reference only after Dispatch commits the move of that child's management.
+The child keeps its own task and attempt records; its sub-owner uses `report_sub_workflow` to report the joined work.
+A current report can let dependent tasks start, but required verification still holds the close.
 
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
 such as `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and
@@ -303,11 +313,10 @@ that attests work, Legion uses that step's stored role type to decide what it
 attests. `acceptance:owner` is not an attestation.
 For an issue whose experiment group runs the project's default steps, the version is refused `PLAN_NOT_TAKEN`, as any version that changes more than the text of the task `default` is.
 A plan given before the issue's work starts, over a plan in force that only earlier owners gave, is a new plan, since the issue's first step passes that plan over.
-An issue whose owner gives it no plan, or a task with
-no steps, runs the project's default steps, `projects.<KEY>.default_steps` in `legion.yaml`,
-which are `planner implementer tester reviewer acceptance:owner` unless the project sets others;
-so does an issue whose work started before its owner gave it a plan, until the owner stops that
-task with `stop_task` and gives a plan whose one task replaces it.
+An issue whose owner gives it no plan, or an ordinary task with no steps, runs the project's default steps, `projects.<KEY>.default_steps` in `legion.yaml`.
+They are `planner implementer tester reviewer acceptance:owner` unless the project sets others.
+An inline group starts with its sub-owner instead, and a child reference with no listed steps runs no steps of its own.
+An issue whose work started before its owner gave it a plan keeps the default steps until the owner stops that task with `stop_task` and gives a plan whose one task replaces it.
 Set `default_steps` only once every daemon that reads the file runs a release that knows it: an
 earlier daemon refuses the whole file (`Unknown key "projects.<KEY>.default_steps"`).
 A version of `plan.md` that Dispatch serves as a stored file's bytes, one the document keeps from the file it was before a Markdown upload under `plan.md` made it the plan, is no plan: `register_plan` refuses it `409 PLAN_VERSION_STORED_FILE`, which names the version and asks for a version of the plan written as Markdown, and records nothing, never a plan with no tasks.
