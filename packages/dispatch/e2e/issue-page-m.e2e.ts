@@ -117,7 +117,6 @@ import {
   DESKTOP,
   expectIssuePageDrawn,
   expectOpeningLanded,
-  expectViewDrawn,
   focusRow,
   focusThePage,
   nodeRow,
@@ -5076,29 +5075,74 @@ test("t o after the history is read down by Show more leaves the focused Collabo
   expect(outOfView, outOfView.join("; ")).toEqual([]);
 });
 
+async function seedTallHistory(): Promise<{ key: string }> {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({ project: "CORE", title: "History after a pending read" });
+  await createComment(key, { body: "The issue has a row in Conversation." });
+  // One long entry makes the answered History taller than the viewport. The address
+  // fixture's 25 messages and backdated event test a different claim.
+  await createMessage(
+    key,
+    {
+      body: Array.from({ length: 24 }, (_, index) => `History note, paragraph ${index + 1}.`).join(
+        "\n\n"
+      ),
+    },
+    asDaemon
+  );
+  return { key };
+}
+
+// The unfiltered event log can load first. Hold every read of the filtered History
+// page until its own pending state is visible; a feed update can start another read.
+async function holdInitialHistoryLog(page: Page, key: string) {
+  const gate = Promise.withResolvers<void>();
+  let requested = false;
+  await page.route(
+    (url) =>
+      url.pathname === `/api/v1/issues/${key}/events` &&
+      url.searchParams.has("exclude_types") &&
+      !url.searchParams.has("before"),
+    async (route) => {
+      requested = true;
+      await gate.promise;
+      await route.fallback().catch(() => undefined);
+    }
+  );
+  return {
+    async waitForPendingState() {
+      await expect.poll(() => requested, { message: "History never asked for its log" }).toBe(true);
+      await expect(historyHeading(page)).toBeAttached();
+      await expect(historyPanel(page).getByText(ANSWER_LINES.loading_history)).toBeVisible();
+      await expect(historyEntries(page)).toHaveCount(0);
+    },
+    release: () => gate.resolve(),
+  };
+}
+
 // `/issues/<key>/activity` opens Details at the history. The page
 // arrives with the log unread, so the history's heading has its box while the list under it is
 // still the loading line, and Details cannot yet scroll it to the top: the landing must still
-// leave the heading at the top of Details' view once the list is drawn. The log's answer is
-// held for 1.5 s, which a cold load over a slow link gives, and the window is short, so what
-// Details draws above the history is taller than its view.
+// leave the heading at the top of Details' view once the list is drawn. Keep the filtered log
+// pending until the heading and loading line draw. The short viewport leaves taller content above
+// History.
 test("/activity read cold opens Details with the history's heading at the top of its view", async ({
   browser,
 }) => {
-  await phase(browser, seedAgentsThread, async (page, seeded) => {
+  await phase(browser, seedTallHistory, async (page, seeded) => {
     await page.setViewportSize({ height: 520, width: 1280 });
-    await page.route(new RegExp(`/api/v1/issues/${seeded.key}/events`), async (route) => {
-      const held = Promise.withResolvers<void>();
-      setTimeout(held.resolve, 1_500);
-      await held.promise;
-      await route.continue();
-    });
+    const log = await holdInitialHistoryLog(page, seeded.key);
     await gotoIssue(page, `/issues/${seeded.key}/activity`);
     await expect(marginShell(page), "/activity did not open Details").toBeVisible();
+    const heading = historyHeading(page);
+    try {
+      await log.waitForPendingState();
+    } finally {
+      log.release();
+    }
     await newestHistoryEntry(page);
     await expect(historyEntries(page).first(), "the history drew no entry").toBeAttached();
     await nextFrames(page);
-    const heading = historyHeading(page);
     await expect
       .poll(
         async () => {
@@ -5120,14 +5164,9 @@ test("/activity read cold opens Details with the history's heading at the top of
 test("t v from a load with Details shut opens Details with the history's heading at the top of its view", async ({
   browser,
 }) => {
-  await phase(browser, seedAgentsThread, async (page, seeded) => {
+  await phase(browser, seedTallHistory, async (page, seeded) => {
     await page.setViewportSize({ height: 520, width: 1280 });
-    await page.route(new RegExp(`/api/v1/issues/${seeded.key}/events`), async (route) => {
-      const held = Promise.withResolvers<void>();
-      setTimeout(held.resolve, 1_500);
-      await held.promise;
-      await route.continue();
-    });
+    const log = await holdInitialHistoryLog(page, seeded.key);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expect(tree(page)).toBeVisible();
     await expect(marginShell(page)).toBeHidden();
@@ -5139,10 +5178,15 @@ test("t v from a load with Details shut opens Details with the history's heading
       new RegExp(`/issues/${seeded.key}/activity$`)
     );
     await expect(marginShell(page), "t v did not open Details").toBeVisible();
+    const heading = historyHeading(page);
+    try {
+      await log.waitForPendingState();
+    } finally {
+      log.release();
+    }
     await newestHistoryEntry(page);
     await expect(historyEntries(page).first(), "the history drew no entry").toBeAttached();
     await nextFrames(page);
-    const heading = historyHeading(page);
     await expect
       .poll(
         async () => {
@@ -6985,12 +7029,11 @@ const stepAt = (time: string) => `2026-11-16T${time}:00Z`;
  * which passed; a review that failed and sent the task back to step 2; the implementation's
  * second run, which runs and names no model yet; and a merge GitHub made, which names no type,
  * agent, model or start. The server reads a run with no start first, so `default`, the merge's
- * task, comes before `docs`, which no sort by name gives. And an issue no step ran on.
+ * task, comes before `docs`, which no sort by name gives.
  */
-async function seedSteps(): Promise<{ key: string; never: string; runs: readonly SeededRun[] }> {
+async function seedSteps(): Promise<{ key: string; runs: readonly SeededRun[] }> {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Runs of two tasks" });
-  const never = await createIssue({ project: "CORE", title: "Never ran in Legion" });
   const agent = (role: string) => `legion-core-${issue.key.toLowerCase()}-${role}`;
   const { none, step_results: results } = CONTROL_LABELS;
   const run = (input: SeededRun["input"], fields: SeededRun["fields"]): SeededRun => ({
@@ -7114,7 +7157,7 @@ async function seedSteps(): Promise<{ key: string; never: string; runs: readonly
     ),
   ];
   for (const seeded of runs) await putStep(issue.key, seeded.id, seeded.input);
-  return { key: issue.key, never: never.key, runs };
+  return { key: issue.key, runs };
 }
 
 /** The ids of `runs` in the order the history draws them, newest first: each at its start, and a
@@ -7170,202 +7213,6 @@ test("the history draws each run of each task as its record holds it, whole at e
   });
 });
 
-/**
- * An issue whose runs Legion's daemon wrote after the issue was made, so each stands above the
- * issue's own creation in the history, with a handoff of the tester's that no run reports: an
- * implementation that passed, a review that failed and sent the task back to step 2, and the
- * implementation's second run, which runs.
- */
-async function seedRecentRuns(): Promise<{
-  handoff: string;
-  key: string;
-  runs: readonly string[];
-}> {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Runs whose read is refused" });
-  const handoff = await createHandoff(
-    issue.key,
-    "test",
-    { phase: "test", summary: "A test pass no run reports." },
-    implementer
-  );
-  const agent = (role: string) => `legion-core-${issue.key.toLowerCase()}-${role}`;
-  const later = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
-  const inputs: Parameters<typeof putStep>[2][] = [
-    {
-      agent: agent("implementer"),
-      ended_at: later(2),
-      generation: 1,
-      kind: "step",
-      model: "anthropic/claude-opus-5",
-      result: "passed",
-      role: "implementer",
-      started_at: later(1),
-      step: 2,
-      task: "default",
-      type: "implementation",
-    },
-    {
-      agent: agent("reviewer"),
-      ended_at: later(4),
-      generation: 1,
-      kind: "step",
-      model: "openai/gpt-6.1-sol",
-      result: "failed",
-      returned_to: 2,
-      role: "reviewer",
-      started_at: later(3),
-      step: 4,
-      task: "default",
-      type: "review",
-    },
-    {
-      agent: agent("implementer"),
-      generation: 1,
-      kind: "step",
-      role: "implementer",
-      started_at: later(5),
-      step: 2,
-      task: "default",
-      type: "implementation",
-    },
-  ];
-  const runs: string[] = [];
-  for (const input of inputs) {
-    const id = crypto.randomUUID();
-    await putStep(issue.key, id, input);
-    runs.push(id);
-  }
-  return { handoff: handoff.id, key: issue.key, runs };
-}
-
-// The runs are read only once Details opens. A read Dispatch refuses is not asked again on its
-// own: the history says so at once with its Retry under its heading, and every other entry it
-// reads stays drawn - the issue's creation and the handoff no run reports - with no run entry.
-// Only the catch-up's next reads, 2 and 5 s after the opening, ask again - refused here too -
-// never retries 500 ms apart. Retry, pressed after those two reads and long before the
-// catch-up's next at 15 s, reads the runs again, and each run's entry is drawn above the entries
-// drawn before, as each is newer than all of them (the check b-c-runs-failed, its runs half).
-// Then, on a load of its own, a read of the bodies Dispatch refuses says so in the entry of the
-// handoff it was for, with a Retry, and the handoff's phase, version, author and time stay; its
-// Retry, with the read let through, reads the body and the fields appear (its bodies half).
-// SLOW(>=2s): three step records and a handoff written, and the catch-up's two refused reads.
-test("the history says when the runs fail to read, with a Retry", async ({ browser }) => {
-  await phase(browser, seedRecentRuns, async (page, seeded) => {
-    const reads: number[] = [];
-    let refusing = true;
-    await page.route(`**/api/v1/issues/${seeded.key}/steps`, (route) => {
-      reads.push(Date.now());
-      if (!refusing) return route.fallback();
-      return route.fulfill({
-        body: JSON.stringify({ code: "INTERNAL", error: "refused" }),
-        contentType: "application/json",
-        status: 500,
-      });
-    });
-    // The bare address opens the Dashboard, whose part loads and reads after the page's column,
-    // so the load is waited for until the Dashboard has drawn what waits on the reader.
-    const settling = await watchLoad(page);
-    await expectNothingLater(page, settling, async () => {
-      await gotoIssue(page, `/issues/${seeded.key}`);
-      await expectViewDrawn(page, "dashboard");
-    });
-    expect(reads, "the runs were read on a load that left Details shut").toEqual([]);
-
-    await openDetails(page);
-    const history = historyPanel(page);
-    await expect(history.getByRole("alert")).toHaveText(ANSWER_LINES.steps_unreadable);
-    await expect(historyHeading(page)).toBeVisible();
-    await expect(
-      handoffLineOf(page, seeded.handoff),
-      "the handoff no run reports went with the runs' failed read"
-    ).toBeVisible();
-    await expect(
-      historyEntries(page).filter({ hasText: "created the issue" }),
-      "the issue's creation went with the runs' failed read"
-    ).toHaveCount(1);
-    await expect(history.locator("[data-step-run]")).toHaveCount(0);
-    // The catch-up's reads 2 and 5 s after the opening, inside the default wait of 15 s.
-    await expect
-      .poll(() => reads.length, { message: "the catch-up did not read again after the refusal" })
-      .toBe(3);
-    const gaps = reads.slice(1).map((at, index) => at - (reads[index] ?? at));
-    expect(
-      gaps.every((gap) => gap >= 1_500),
-      `a refused read was asked again ${gaps.join(" ms and ")} ms after the one before`
-    ).toBe(true);
-    await expect(history.getByRole("alert")).toHaveText(ANSWER_LINES.steps_unreadable);
-    await expect(history.locator("[data-step-run]")).toHaveCount(0);
-
-    refusing = false;
-    await history.getByRole("button", { exact: true, name: CONTROL_LABELS.retry }).click();
-    for (const run of seeded.runs) {
-      await expect(stepRun(page, run), `Retry did not draw run ${run}`).toHaveCount(1);
-    }
-    expect(await historyRuns(page)).toEqual([...seeded.runs].reverse());
-    await expect(history.getByRole("alert")).toHaveCount(0);
-    await expect(handoffLineOf(page, seeded.handoff)).toBeVisible();
-    expect(reads, "Retry did not read the runs once more").toHaveLength(4);
-
-    // The bodies half, on a load of its own, whose page holds no body read yet.
-    const fields = handoffFieldsOf(page, seeded.handoff);
-    const summary = fields.filter({ hasText: "A test pass no run reports." });
-    await expect(summary).toHaveCount(1);
-    const line = (await handoffLineOf(page, seeded.handoff).textContent()) ?? "";
-    const bodiesReads: number[] = [];
-    let refusingBodies = true;
-    await page.route(
-      (url) => url.pathname === `/api/v1/issues/${seeded.key}/handoffs/bodies`,
-      (route) => {
-        bodiesReads.push(Date.now());
-        if (!refusingBodies) return route.fallback();
-        return route.fulfill({
-          body: JSON.stringify({ code: "INTERNAL", error: "refused" }),
-          contentType: "application/json",
-          status: 500,
-        });
-      }
-    );
-    // A load of the history's own address, which opens Details at the history, with the handoff
-    // brought into the view, where its body is read: the runs now drawn above it take it more
-    // than one screen below the top of Details at the issue's own address.
-    await gotoIssue(page, `/issues/${seeded.key}/activity`);
-    await handoffLineOf(page, seeded.handoff).scrollIntoViewIfNeeded();
-    const entry = history.locator(`[data-history-entry="handoff:${seeded.handoff}"]`);
-    await expect(entry.getByRole("alert")).toHaveText(ANSWER_LINES.handoff_unreadable);
-    await expect(
-      handoffLineOf(page, seeded.handoff),
-      "the handoff's phase, version, author or time went with its failed read"
-    ).toHaveText(line);
-    await expect(handoffLineOf(page, seeded.handoff).locator("time")).toHaveCount(1);
-    await expect(fields).toHaveCount(0);
-    expect(bodiesReads, "the bodies were not read once").toHaveLength(1);
-
-    refusingBodies = false;
-    await entry.getByRole("button", { exact: true, name: CONTROL_LABELS.retry }).click();
-    await expect(summary, "Retry did not draw the handoff's fields").toHaveCount(1);
-    await expect(entry.getByRole("alert")).toHaveCount(0);
-    await expect(handoffLineOf(page, seeded.handoff)).toHaveText(line);
-    expect(bodiesReads, "Retry did not read the bodies once more").toHaveLength(2);
-  });
-});
-
-// An issue no step ran on draws no run entry and says no failure: its history holds its own
-// creation alone.
-// SLOW(>=2s): five step records written, and an issue loaded with Details opened.
-test("an issue with no run draws no run entry", async ({ browser }) => {
-  await phase(browser, seedSteps, async (page, seeded) => {
-    const reads = watchStepsReads(page, seeded.never);
-    await gotoIssue(page, `/issues/${seeded.never}`);
-    await openDetails(page);
-    await expect(historyEntries(page).filter({ hasText: "created the issue" })).toHaveCount(1);
-    await expect.poll(() => reads.answered(0), { message: "the runs were never read" }).toBe(true);
-    await expect(historyPanel(page).locator("[data-step-run]")).toHaveCount(0);
-    await expect(historyPanel(page).getByRole("alert")).toHaveCount(0);
-    await expect(marginShell(page).getByTestId("issue-steps")).toHaveCount(0);
-  });
-});
-
 /** How long the steps' reads stay quiet before the row below acts on the issue: longer than each
  *  of the first two gaps of the catch-up Details' opening starts (2 s, then 3 s) and far shorter
  *  than its third (10 s), so the act falls seconds before that catch-up would read again. */
@@ -7373,27 +7220,40 @@ const STEPS_QUIET_MS = 3_500;
 
 // A step record leaves Legion's daemon on a lane of its own and sends no event, so the event of
 // the phase it ends can reach the page, and the read that event's refresh starts can answer,
-// before the record reaches the server. The history draws the run all the same, at a later read
-// of the catch-up that refresh started, with no other event and no reload: here the record is
-// written only once that read has answered, and its entry is then drawn, above the entries drawn
-// before, as its start is newer than all of them.
-// SLOW(>=2s): five step records written, the opening's catch-up waited out, and an event's.
+// before the record reaches the server. The history must still draw the run after a fresh read,
+// with no other event or reload. The event's catch-up and the live runs revision can both cause
+// that read. Write the record only once the status event's first read has answered.
+// SLOW(>=2s): writes five step records and waits for a real event, its first read and catch-up.
 test("the history draws a run whose record reaches the server after its event's refresh has read", async ({
   browser,
 }) => {
   await phase(browser, seedSteps, async (page, seeded) => {
     const reads = watchStepsReads(page, seeded.key);
+    await page.clock.install();
     await gotoIssue(page, `/issues/${seeded.key}`);
+    const beforeOpening = await page.evaluate(() => Date.now());
     await openDetails(page);
     for (const run of seeded.runs) await expect(stepRun(page, run.id)).toHaveCount(1);
-    // The opening's catch-up reads at once and 2 and 5 s on, then at 15 s: the quiet comes after
-    // its 5 s read, and so no read of that catch-up's falls between the act below and its event's.
+    // Use the page's clock for the opening catch-up. Wait for its three real responses,
+    // then keep the full quiet interval before the next (15 s) read can start.
     await expect
-      .poll(() => reads.quietFor(STEPS_QUIET_MS), {
-        message: "the reads of the steps never went quiet after Details opened",
-        timeout: 30_000,
-      })
+      .poll(
+        async () => {
+          if (reads.answered(2)) return true;
+          if (reads.sent() < 3 && reads.quietFor(0)) await page.clock.runFor(500);
+          return false;
+        },
+        {
+          intervals: [50],
+          message: "the opening catch-up did not answer its first three steps reads",
+          timeout: 30_000,
+        }
+      )
       .toBe(true);
+    await page.clock.runFor(STEPS_QUIET_MS);
+    expect(reads.sent(), "the opening catch-up read during the quiet interval").toBe(3);
+    expect(reads.quietFor(0), "a steps read is still out before the status change").toBe(true);
+    await page.clock.resume();
 
     // A move of the status, an event the feed refreshes the steps for (`changesSteps` in
     // `web/src/api/event-refresh.ts`): the first read after it is the one that refresh starts.
@@ -7404,6 +7264,11 @@ test("the history draws a run whose record reaches the server after its event's 
         message: "no read of the steps after the status moved has answered",
       })
       .toBe(true);
+    const eventAnswerAt = await page.evaluate(() => Date.now());
+    expect(
+      eventAnswerAt - beforeOpening,
+      "the status refresh did not answer before the opening's next scheduled read"
+    ).toBeLessThan(15_000);
 
     const late = crypto.randomUUID();
     await putStep(seeded.key, late, {
@@ -7417,8 +7282,8 @@ test("the history draws a run whose record reaches the server after its event's 
       task: "default",
       type: "review",
     });
-    // The catch-up the event started reads again 2 and 5 s after it: 10 s from here covers both
-    // reads and the drawing of the second's answer, and ends before that catch-up's 15 s read.
+    // Ten real seconds cover both follow-up reads the event schedules (2 and 5 s). A fresh
+    // read driven by the changed runs revision may also draw the record within that window.
     await expect(
       stepRun(page, late),
       "the run written after its event's read was never drawn"

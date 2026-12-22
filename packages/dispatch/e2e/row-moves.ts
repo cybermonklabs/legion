@@ -18,4 +18,14 @@ export type RowMove =
   /** Gone, with the class of defect it caught and the identity of the row that still catches it. */
   | { readonly kind: "deleted"; readonly defectClass: string; readonly caughtBy: string };
 
-export const rowMoves: Readonly<Record<string, RowMove>> = {};
+export const rowMoves: Readonly<Record<string, RowMove>> = {
+  "e2e/issue-page-m.e2e.ts › an issue with no run draws no run entry › chromium › ": {
+    kind: "dom",
+    test: "web/src/__tests__/issue-page-m-claims.test.tsx › History draws no run or failure for an answered empty steps list",
+  },
+  "e2e/issue-page-m.e2e.ts › the history says when the runs fail to read, with a Retry › chromium › ":
+    {
+      kind: "dom",
+      test: "web/src/__tests__/issue-page-m-claims.test.tsx › History isolates a refused steps read and catches up after 2 and 5 seconds",
+    },
+};

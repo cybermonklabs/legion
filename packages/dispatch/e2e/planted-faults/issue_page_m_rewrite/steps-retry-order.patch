@@ -1,0 +1,23 @@
+diff --git a/packages/dispatch/web/src/features/issue-page/history-model.ts b/packages/dispatch/web/src/features/issue-page/history-model.ts
+--- a/packages/dispatch/web/src/features/issue-page/history-model.ts
++++ b/packages/dispatch/web/src/features/issue-page/history-model.ts
+@@ -386,7 +386,19 @@
+   );
+ 
+   // Newest first, by when each happened; one instant by the log's own order, then by id.
++  const incomingOrder = new Map(
++    (input.runs?.tasks ?? [])
++      .flatMap(({ steps }) => steps ?? [])
++      .map((record, index) => [record.id, index])
++  );
++  const incomingRuns = entries
++    .filter((entry) => entry.kind === "run")
++    .sort((a, b) => (incomingOrder.get(a.row.id) ?? 0) - (incomingOrder.get(b.row.id) ?? 0));
+   entries.sort((one, other) => comparePlaces(other, one));
++  let incomingIndex = 0;
++  for (const [index, entry] of entries.entries()) {
++    if (entry.kind === "run") entries[index] = incomingRuns[incomingIndex++] ?? entry;
++  }
+   // Whether an entry is new to the reader: an event, a run of uploads or a handoff whose recorded
+   // event the log holds by its place in the log, past the read mark or not; a thread, whose first
+   // turn's event the log read never holds (`seq` 0) and which is dated by that turn, and a run of
