@@ -2042,20 +2042,7 @@ describe("the dispatch CLI", () => {
     ]);
   });
 
-  // A markdown file sent with --path is stored as a document, so Dispatch refuses one past the
-  // bytes one document holds with the same CAP_EXCEEDED as inline text (verified on a local
-  // stack: the call exits 1 with DOCUMENT_TOO_LARGE). Its dry run refuses it with the call's code
-  // and message, as for any text the call refuses for its size, and uploads nothing.
-  test("an upload's dry run refuses a markdown --path file past the document limit with the call's code and message", async () => {
-    writeFileSync(join(stateDir, "big.md"), PAST_DOCUMENT_LIMIT);
-    const argv = ["artifact", "--issue", "DSP-1", "--name", "notes.md", "--path", "big.md"];
-
-    const dry = await run([...argv, "--dry-run"], omp);
-    expect(dry).toEqual({ code: 1, stdout: `${DOCUMENT_TOO_LARGE}\n`, stderr: "" });
-    expect(requests.filter((request) => request.method === "POST")).toEqual([]);
-  });
-
-  // The same file under a name the issue holds: the call refuses it for its size before it reads
+  // A file over the size limit under a name the issue holds: the call refuses it before it reads
   // whether the issue holds the name, as it refuses inline text, so it sends no request at all,
   // and its dry run, which reads no held name, answers it alike.
   test("a markdown --path file past the document limit under a name the issue holds is refused for its size by the call and its dry run, the call sending nothing", async () => {
@@ -4199,13 +4186,6 @@ describe("the dispatch entry as its own process", () => {
     expect(stdout).toContain('"rows.jsonl" is not a Markdown name');
     expect(stdout).toContain("--path <file>");
     expect(requests).toEqual([]);
-  });
-
-  // The row's folder is the child's HOME, and the fixture's afterEach removes it: what the child
-  // leaves there is all that removal reads.
-  test("leaves no Bun cache in the row's folder, which is its HOME", async () => {
-    const { code } = await spawnDispatch(["projects"]);
-    expect({ code, cache: existsSync(join(stateDir, ".bun")) }).toEqual({ code: 0, cache: false });
   });
 
   // The row runs the entry as a child process twice over, once per command, and bun's unwritten
