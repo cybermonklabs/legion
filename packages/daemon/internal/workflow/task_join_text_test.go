@@ -1,8 +1,11 @@
 package workflow
 
 import (
+	"context"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -70,7 +73,7 @@ func placeText(t *testing.T, stored *record.StoredPlan, id string, place record.
 	w := walkOfTask(joinTextKey, stored, row, merging)
 	w.Place = place
 	issue.Phase = record.PhaseAt(w.Line, w.Place, record.TaskRunning)
-	told, err := planToldOf(issue, stored, id)
+	told, err := planToldOf(issue, stored, id, record.QualifiedInputs{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,4 +202,90 @@ func TestAnImplementationStepNamesItsPullRequestsBase(t *testing.T) {
 	}
 	lacks(t, "implementer of a", stepText(t, stored, "a", 1), opens)
 	lacks(t, "implementer of z", stepText(t, stored, "z", 1), opens)
+}
+
+func TestTheFirstStepNamesQualifiedWorkAndSuppliedRevisions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, repo, want string
+	}{
+		{"same repository", "Acme/Widgets", ""},
+		{"another repository", "acme/tools", " Before your step's work, fetch revision passed-head of acme/tools into your working copy for task build of ACME-2; Legion does not merge history from other repositories."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stored := textPlan(textTask{id: "consume", roles: []string{"implementer"}}, textTask{id: "ship", needs: []string{"consume"}})
+			row := &stored.Tasks[0]
+			row.Qualified = []record.TaskRef{{Issue: "ACME-2", Block: "b-build", Task: "build"}}
+			row.Place = record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+			issue := record.Issue{Key: joinTextKey, Repo: "acme/widgets", DefaultBranch: "main", Phase: phase.Implementing}
+			source := qualifiedBriefRows{repo: tc.repo}
+			e := &Engine{store: source}
+			at, err := e.standingPart(t.Context(), nil, scopeOfTask(issue, stored, *row, "ship"), []record.PhaseRow{}, readPull(nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			holds(t, "first step", at.lines, " This task starts from the work of task build of ACME-2."+tc.want)
+			if tc.want == "" && strings.Contains(at.lines, "fetch revision") {
+				t.Fatalf("same-repository brief tells the agent to fetch another repository: %q", at.lines)
+			}
+		})
+	}
+}
+
+type qualifiedBriefRows struct {
+	record.Store
+	repo string
+}
+
+func (r qualifiedBriefRows) Issue(_ context.Context, _ pgx.Tx, key string) (*record.Issue, error) {
+	return &record.Issue{Key: key, Repo: r.repo, Generation: 3}, nil
+}
+
+func (r qualifiedBriefRows) Plan(context.Context, pgx.Tx, string, uint64) (*record.StoredPlan, error) {
+	return &record.StoredPlan{Tasks: []record.PlanTask{
+		{Task: "build", BlockID: "b-build", State: record.TaskPassed, PassedHead: "passed-head"},
+		{Task: "ship", Needs: []string{"build"}},
+	}}, nil
+}
+
+func (r qualifiedBriefRows) PullRequestRowOfTask(context.Context, pgx.Tx, record.TaskID) (*record.PullRequest, error) {
+	return nil, nil
+}
+
+func TestAttestationReadMustCompareTheCurrentQualifiedRevision(t *testing.T) {
+	t.Parallel()
+	ref := record.TaskRef{Issue: "ACME-2", Block: "b-build", Task: "build"}
+	for _, tc := range []struct {
+		name     string
+		compared map[string]string
+		want     bool
+	}{
+		{name: "local only", compared: map[string]string{}},
+		{name: "old qualified revision", compared: map[string]string{"ACME-2/build": "old-head"}},
+		{name: "current qualified revision", compared: map[string]string{"ACME-2/build": "passed-head"}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stored := textPlan(textTask{id: "consume", roles: []string{"implementer"}})
+			task := &stored.Tasks[0]
+			task.Qualified, task.JoinedHead = []record.TaskRef{ref}, "head"
+			task.JoinedInputs = record.ReadAnswered(map[string]string{"head:consume": "head"}, task.Task, tc.compared)
+			issue := record.Issue{Key: joinTextKey, Repo: "acme/widgets"}
+			e := &Engine{store: qualifiedBriefRows{repo: "acme/widgets"}}
+			qualified, err := record.ReadQualifiedInputs(t.Context(), e.store, nil, issue, task.Qualified)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inputs := stored.AttestationReadInputs(task.Task, nil, qualified)
+			got, err := e.passedHeadCurrent(t.Context(), nil, issue, stored, *task, inputs)
+			if err != nil || got != tc.want {
+				t.Fatalf("ancestry read stands = %t, %v; want %t", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func (r qualifiedBriefRows) MergePullRequestRow(context.Context, pgx.Tx, string) (*record.PullRequest, error) {
+	return nil, nil
 }

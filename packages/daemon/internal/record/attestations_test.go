@@ -392,13 +392,13 @@ func TestAStepBeforeTheLastImplementationStepAttestsNothing(t *testing.T) {
 	if got := p.AttestedInputs("a", 1); len(got) != 0 {
 		t.Fatalf("the critic before the implementer attests %v, want nothing", got)
 	}
-	if _, ready := p.CompletionInputs("a", 1); !ready {
+	if _, ready := p.CompletionInputs("a", 1, QualifiedInputs{}); !ready {
 		t.Fatal("the critic's completion before the implementer is not ready, want it ready with the task's joined inputs")
 	}
 	if got := p.AttestedInputs("a", 3); !reflect.DeepEqual(got, []string{"a"}) {
 		t.Fatalf("the reviewer after the implementer attests %v, want its own task a", got)
 	}
-	if _, ready := p.CompletionInputs("a", 3); ready {
+	if _, ready := p.CompletionInputs("a", 3, QualifiedInputs{}); ready {
 		t.Fatal("the reviewer's completion is ready with no passed head of a, want it to wait for the implementation's pass")
 	}
 }
@@ -462,10 +462,10 @@ func TestAReadNamesTheInputsItComparedBesideTheirDigest(t *testing.T) {
 		t.Fatalf("ReadCompared of the row the engine writes = %v, %t; want %v", got, ok, compared)
 	}
 	b, _ := p.TaskOf("b")
-	if !p.ReadStands(b, nil) {
+	if !ReadStands(b, p.AttestationReadInputs("b", nil, QualifiedInputs{Ready: true})) {
 		t.Fatalf("the read of b does not stand by its digest on the row the engine writes, as a daemon that reads only the digest reads it")
 	}
-	if got, ok := p.CompletionInputs("b", 1); !ok || !reflect.DeepEqual(got, compared) {
+	if got, ok := p.CompletionInputs("b", 1, QualifiedInputs{}); !ok || !reflect.DeepEqual(got, compared) {
 		t.Fatalf("b's completion inputs = %v, %t; want %v: the inputs a read compared are no input of the completion", got, ok, compared)
 	}
 	digestOnly := map[string]string{"head:b": "hb", "a": "ha", ReadInputsKey("b"): ReadInputsDigest(compared)}
@@ -562,6 +562,121 @@ func TestPlanTaskReadsRunRequiresItsStoredIdentityPlaceAndEntry(t *testing.T) {
 			if got := tc.task.ReadsRun(tc.run, tc.position, tc.entry); got != tc.want {
 				t.Fatalf("ReadsRun = %t, want %t for task %+v, run %+v, position %d and entry %d",
 					got, tc.want, tc.task, tc.run, tc.position, tc.entry)
+			}
+		})
+	}
+}
+
+func TestReadQualifiedInputsUsesTheSelectedTaskAndItsMilestone(t *testing.T) {
+	t.Parallel()
+	const issue = "ACME-2"
+	consumer := Issue{Key: "ACME-1", Repo: "acme/widgets"}
+	merged := &PullRequest{State: PullRequestMerged, HeadSHA: "pull-head", MergeSHA: "main-head"}
+	cases := []struct {
+		name, repo, block string
+		state             TaskState
+		needsBuild        bool
+		verifying         bool
+		pr                *PullRequest
+		wantJoin          map[string]string
+		wantSupply        string
+		ready, done       bool
+	}{
+		{name: "same repository merged", repo: "Acme/Widgets", block: "b-build", state: TaskDone, pr: merged,
+			wantJoin: map[string]string{"ACME-2/build": "main-head"}, ready: true, done: true},
+		{name: "same repository passed", repo: "acme/widgets", block: "b-build", state: TaskPassed, needsBuild: true, pr: merged,
+			wantJoin: map[string]string{"ACME-2/build": "passed-head"}, ready: true, done: true},
+		{name: "same repository running", repo: "acme/widgets", block: "b-build", state: TaskRunning, needsBuild: true},
+		{name: "another repository passed", repo: "acme/tools", block: "b-build", state: TaskPassed, needsBuild: true,
+			wantSupply: "passed-head", ready: true},
+		{name: "block mismatch", repo: "acme/widgets", block: "b-replaced", state: TaskDone, pr: merged},
+		{name: "empty block matches task id", repo: "acme/widgets", state: TaskPassed, needsBuild: true,
+			wantJoin: map[string]string{"ACME-2/build": "passed-head"}, ready: true},
+		{name: "passed merge task must merge", repo: "acme/widgets", block: "b-build", state: TaskPassed},
+		{name: "stacked merge is not on main", repo: "acme/widgets", block: "b-build", state: TaskDone,
+			pr: &PullRequest{State: PullRequestMerged, MergeSHA: "stacked-head", MergedIntoIssueBase: true}, done: true},
+		{name: "verifying task keeps its own merge", repo: "acme/widgets", block: "b-build", state: TaskDone, needsBuild: true,
+			verifying: true, pr: merged, wantJoin: map[string]string{"ACME-2/build": "main-head"}, ready: true, done: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			needed := Issue{Key: issue, Repo: tc.repo, Generation: 4}
+			id := TaskID{issue: needed.Key, generation: needed.Generation, id: "build"}
+			stored := &StoredPlan{Tasks: []PlanTask{{ID: id, Task: "build", BlockID: "b-build", State: tc.state,
+				PassedHead: "passed-head", VerifyingOver: tc.verifying}}}
+			if tc.needsBuild {
+				stored.Tasks = append(stored.Tasks, PlanTask{Task: "ship", Needs: []string{"build"}})
+			}
+			rows := qualifiedInputRows{issue: needed, plan: stored, id: id, pull: tc.pr}
+			ref := TaskRef{Issue: issue, Block: tc.block, Task: "build"}
+			got, err := ReadQualifiedInputs(t.Context(), rows, nil, consumer, []TaskRef{ref})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := QualifiedInputs{Join: tc.wantJoin, Ready: tc.ready, Done: tc.done}
+			if tc.wantSupply != "" {
+				want.Supplied = []SuppliedRevision{{Ref: ref, Repository: tc.repo, Revision: tc.wantSupply}}
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("qualified inputs = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+type qualifiedInputRows struct {
+	Store
+	issue Issue
+	plan  *StoredPlan
+	id    TaskID
+	pull  *PullRequest
+}
+
+func (r qualifiedInputRows) Issue(_ context.Context, _ pgx.Tx, key string) (*Issue, error) {
+	if key != r.issue.Key {
+		return nil, fmt.Errorf("fixture has no issue %s", key)
+	}
+	return &r.issue, nil
+}
+
+func (r qualifiedInputRows) Plan(_ context.Context, _ pgx.Tx, key string, generation uint64) (*StoredPlan, error) {
+	if key != r.issue.Key || generation != r.issue.Generation {
+		return nil, fmt.Errorf("fixture has no plan for %s at generation %d", key, generation)
+	}
+	return r.plan, nil
+}
+
+func (r qualifiedInputRows) PullRequestRowOfTask(_ context.Context, _ pgx.Tx, id TaskID) (*PullRequest, error) {
+	if id != r.id {
+		return nil, fmt.Errorf("fixture has no pull request read for %+v", id)
+	}
+	return r.pull, nil
+}
+
+func TestQualifiedCompletionUsesFreshHeadsOnlyWithoutImplementation(t *testing.T) {
+	t.Parallel()
+	ref := TaskRef{Issue: "ACME-2", Block: "b-build", Task: "build"}
+	for _, tc := range []struct {
+		name, role, want string
+		stepType         plan.Type
+		ready            bool
+	}{
+		{name: "non-implementer reads the current inputs", role: "tester", stepType: "testing", want: "fresh-head", ready: true},
+		{name: "implementer reads the inputs it started with", role: "implementer", stepType: "implementation", want: "old-head", ready: true},
+		{name: "non-implementer waits for a missing input", role: "tester", stepType: "testing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := &StoredPlan{Tasks: []PlanTask{{Task: "consume", Qualified: []TaskRef{ref}, JoinedInputs: map[string]string{"ACME-2/build": "old-head"}}},
+				Steps: map[string][]PlanStep{"consume": {{Position: 1, Role: tc.role, Type: tc.stepType}}}}
+			q := QualifiedInputs{}
+			if tc.ready {
+				q = QualifiedInputs{Ready: true, Join: map[string]string{"ACME-2/build": "fresh-head"}}
+			}
+			inputs, ready := p.CompletionInputs("consume", 1, q)
+			if ready != tc.ready || inputs["ACME-2/build"] != tc.want {
+				t.Fatalf("completion inputs = %v, ready %t; want qualified revision %q, ready %t", inputs, ready, tc.want, tc.ready)
 			}
 		})
 	}

@@ -91,14 +91,27 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 		return nil
 	}
 	var stored *record.StoredPlan
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	var task record.PlanTask
+	var found, current bool
+	var qualified record.QualifiedInputs
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err = r.records.Plan(ctx, tx, issue.Key, payload.Generation)
+		if err != nil {
+			return err
+		}
+		task, found = stored.TaskOf(payload.Task)
+		if !found || payload.ReadAttestations {
+			return nil
+		}
+		current = task.State == record.TaskRunning && task.StepWait == record.StepWaitJoin && task.JoinAttempt == payload.Attempt
+		if current {
+			qualified, err = record.ReadQualifiedInputs(ctx, r.records, tx, issue, task.Qualified)
+		}
 		return err
 	}); err != nil {
 		return fmt.Errorf("read the plan of %s for the branch of its task %s: %w", issue.Key, payload.Task, err)
 	}
-	task, ok := stored.TaskOf(payload.Task)
-	if !ok {
+	if !found {
 		r.log.Info("outbox task branch of a task the plan no longer holds; finished without acting", "row", row.ID, "issue", issue.Key,
 			"task", payload.Task, "generation", payload.Generation)
 		return nil
@@ -106,12 +119,15 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 	if payload.ReadAttestations {
 		return r.readTaskAttestations(ctx, payload, issue, stored, task)
 	}
-	if task.State != record.TaskRunning || task.StepWait != record.StepWaitJoin || task.JoinAttempt != payload.Attempt {
+	if !current {
 		r.log.Info("outbox task branch of a join the task's step does not wait for; finished without acting", "row", row.ID, "issue", issue.Key,
 			"task", payload.Task, "state", task.State, "wait", task.StepWait, "attempt", task.JoinAttempt, "row_attempt", payload.Attempt)
 		return nil
 	}
-	needs := make([]record.PlanTask, 0, len(task.Needs))
+	if !qualified.Ready {
+		return wait.Errorf("join task %s of %s: its qualified inputs have not passed at recorded revisions", task.Task, issue.Key)
+	}
+	needs := make([]record.PlanTask, 0, len(task.Needs)+len(qualified.Join))
 	var inputs map[string]string
 	var sourceHeads map[string]string
 	if stored.TaskAttestations {
@@ -123,7 +139,15 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 			return wait.Errorf("join task %s of %s: its inputs have not passed at recorded heads", task.Task, issue.Key)
 		}
 	}
-	sourceHeads = maps.Clone(inputs)
+	if inputs == nil {
+		inputs = qualified.Join
+	} else {
+		maps.Copy(inputs, qualified.Join)
+	}
+	sourceHeads = inputs
+	if stored.TaskAttestations {
+		sourceHeads = maps.Clone(inputs)
+	}
 	for _, id := range task.Needs {
 		need, ok := stored.TaskOf(id)
 		if !ok {
@@ -144,6 +168,12 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 			}
 		}
 		needs = append(needs, need)
+	}
+	for _, ref := range task.Qualified {
+		key := ref.Key()
+		if head := qualified.Join[key]; head != "" {
+			needs = append(needs, record.PlanTask{Task: key, Branch: head})
+		}
 	}
 	branch := task.BranchOf(issue.Key)
 	conflicts, unmerged, github, repo, err := r.joinBranchAt(ctx, row, payload.Heads, issue, task.Task, branch, needs, stored.TaskAttestations)
@@ -442,35 +472,20 @@ func (r *outbox) joinCannotEnd(ctx context.Context, row record.OutboxRow, issue 
 	return fmt.Errorf("%s%s: %w", taskJoinToldPrefix, words, missing.err)
 }
 
-// needHeads is the commit each need's branch is merged at, by branch: under task attestations
-// (immutable) each need's BranchOf is already the commit its record holds, so it is its own head
-// and nothing is read or kept; else the one the row kept (record.TaskBranch.Heads), else the one
-// GitHub answers for the branch now, and a branch GitHub does not have is a *needBranchMissing.
-// GitHub's merge API takes no idempotency key, so the commits read here are kept on the row, under
-// its lease, before any write is sent (store.CheckpointTaskBranch): a run of the row after an
-// answer that was lost then merges the commit its first run merged, never one pushed to the need
-// since. A newer row of the task takes the heads off the older rows when it is queued (record's
-// supersedeTaskBranchHeads), and an older row keeps none while the newer one is queued, so an
-// older row joins the needs as they stand when it runs and never writes a join of heads read
-// before the newer row's over the newer row's. The join branch's head is kept beside these once the
-// needs are merged into it (joinHead).
+// needHeads keeps moving branch tips across retries, but reads recorded inputs from the
+// current plan so a checkpoint cannot hide a new pass. Task branches are namespaced under
+// legion/, so a full commit ID cannot name a moving task branch.
 func (r *outbox) needHeads(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, row record.OutboxRow, kept map[string]string, needs []record.PlanTask, immutable bool) (map[string]string, error) {
-	if immutable {
-		heads := make(map[string]string, len(needs))
-		for _, need := range needs {
-			commit := need.BranchOf(row.Issue)
-			heads[commit] = commit
-		}
-		return heads, nil
-	}
-	heads := maps.Clone(kept)
-	if heads == nil {
-		heads = map[string]string{}
-	}
+	heads := make(map[string]string, len(needs))
 	read := false
 	for _, need := range needs {
 		branch := need.BranchOf(row.Issue)
-		if heads[branch] != "" {
+		if immutable || commitid.Valid(branch) {
+			heads[branch] = branch
+			continue
+		}
+		if head := kept[branch]; head != "" {
+			heads[branch] = head
 			continue
 		}
 		head, err := ghbranch.Head(ctx, github, repo, branch)

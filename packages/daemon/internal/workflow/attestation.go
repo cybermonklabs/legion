@@ -72,9 +72,8 @@ func taskAttested(stored *record.StoredPlan, task string, evidence []record.Atte
 	return true
 }
 
-func joinedCurrent(stored *record.StoredPlan, task record.PlanTask) bool {
-	inputs, ready := stored.JoinInputs(task.Task)
-	if !ready {
+func joinedCurrent(task record.PlanTask, inputs map[string]string) bool {
+	if inputs == nil {
 		return false
 	}
 	for id, head := range inputs {
@@ -85,11 +84,8 @@ func joinedCurrent(stored *record.StoredPlan, task record.PlanTask) bool {
 	return true
 }
 
-// A final head is the head of the last own-step pass, not a branch tip an ancestry read found, and
-// it counts only where a read of it stands for the inputs the task needs now (record.StoredPlan.
-// ReadStands).
-func (e *Engine) passedHeadCurrent(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) (bool, error) {
-	if !stored.ReadStands(task, evidence) {
+func (e *Engine) passedHeadCurrent(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, inputs map[string]string) (bool, error) {
+	if !record.ReadStands(task, inputs) {
 		return false, nil
 	}
 	s, _ := scopeOn(issue, stored, task.Task)
@@ -112,14 +108,21 @@ func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Iss
 			return err
 		}
 		for _, task := range stored.Tasks {
-			if task.State == record.TaskPassed {
-				if err := e.queueAttestationRead(ctx, tx, issue, stored, task, evidence); err != nil {
-					return err
-				}
+			if task.State != record.TaskPassed {
+				continue
 			}
-			if task.State != record.TaskPassed || !joinedCurrent(stored, task) ||
-				!taskAttested(stored, task.Task, evidence) || !attesterCovered(stored, task.Task, evidence) ||
-				!containsAttestationHeads(stored, task, evidence) {
+			qualified, err := record.ReadQualifiedInputs(ctx, e.store, tx, issue, task.Qualified)
+			if err != nil {
+				return err
+			}
+			if !qualified.Done {
+				continue
+			}
+			inputs := stored.AttestationReadInputs(task.Task, evidence, qualified)
+			if err := e.queueAttestationRead(ctx, tx, issue, stored, task, inputs); err != nil {
+				return err
+			}
+			if !joinedCurrent(task, inputs) || !taskAttested(stored, task.Task, evidence) || !attesterCovered(stored, task.Task, evidence) {
 				continue
 			}
 			done, err := e.inputsDone(ctx, tx, issue, stored, task)
@@ -129,7 +132,7 @@ func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Iss
 			if !done {
 				continue
 			}
-			current, err := e.passedHeadCurrent(ctx, tx, issue, stored, task, evidence)
+			current, err := e.passedHeadCurrent(ctx, tx, issue, stored, task, inputs)
 			if err != nil {
 				return err
 			}
@@ -415,8 +418,14 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 	if err != nil {
 		return false, err
 	}
+	var inputs map[string]string
 	if !merged {
-		if err := e.queueAttestationRead(ctx, tx, s.issue, stored, task, evidence); err != nil {
+		qualified, err := record.ReadQualifiedInputs(ctx, e.store, tx, s.issue, task.Qualified)
+		if err != nil || !qualified.Done {
+			return false, err
+		}
+		inputs = stored.AttestationReadInputs(task.Task, evidence, qualified)
+		if err := e.queueAttestationRead(ctx, tx, s.issue, stored, task, inputs); err != nil {
 			return false, err
 		}
 	}
@@ -432,11 +441,10 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 	if merged {
 		return true, nil
 	}
-	if !joinedCurrent(stored, task) || !taskAttested(stored, task.Task, evidence) || !attesterCovered(stored, task.Task, evidence) ||
-		!containsAttestationHeads(stored, task, evidence) {
+	if !joinedCurrent(task, inputs) || !taskAttested(stored, task.Task, evidence) || !attesterCovered(stored, task.Task, evidence) {
 		return false, nil
 	}
-	return e.passedHeadCurrent(ctx, tx, s.issue, stored, task, evidence)
+	return e.passedHeadCurrent(ctx, tx, s.issue, stored, task, inputs)
 }
 
 // ownPullRequestMerged is whether task's own pull request merged as the issue's work, whoever merged
@@ -646,19 +654,10 @@ func (e *Engine) tellOwnWorkOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	return e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
 
-func containsAttestationHeads(stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) bool {
-	for key, head := range stored.NeededAttestationHeads(task.Task, evidence) {
-		if task.JoinedHead != head && task.JoinedInputs[key] != head {
-			return false
-		}
-	}
-	return true
-}
-
 // queueAttestationRead asks the ancestry read of task's own head where no read of it stands for the
 // inputs it needs now, its needs are done, and its place has a run of its own.
-func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) error {
-	if stored.ReadStands(task, evidence) {
+func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, inputs map[string]string) error {
+	if record.ReadStands(task, inputs) {
 		return nil
 	}
 	if done, err := e.inputsDone(ctx, tx, issue, stored, task); err != nil || !done {
@@ -705,8 +704,12 @@ func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.
 	if err != nil {
 		return intake.Result{}, err
 	}
-	expected, ready := stored.ReadInputs(task.Task, evidence)
-	if !ready {
+	qualified, err := record.ReadQualifiedInputs(ctx, e.store, tx, issue, task.Qualified)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	expected := stored.AttestationReadInputs(task.Task, evidence, qualified)
+	if expected == nil {
 		return intake.Result{Refusal: refused("ATTESTATION_STALE_READ", "an input is running").Refusal, Unspent: true}, nil
 	}
 	if !maps.Equal(expected, fact.SourceHeads) {
@@ -728,10 +731,7 @@ func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.
 	if pr != nil && pr.HeadSHA != fact.Head {
 		return intake.Result{Refusal: refused("ATTESTATION_STALE_READ", "the pull request moved during the ancestry read").Refusal, Unspent: true}, nil
 	}
-	// The read compared every input with this head, so its answer replaces what a pass carried, and
-	// it names the inputs it compared, the ones it answers for: their digest (record.StoredPlan.ReadStands,
-	// the outbox's key of the next read) and the inputs themselves beside it, which the core's loader
-	// names as ReadCompared whatever the inputs are when it loads (record.ReadCompared).
+	// Persist the compared set even if the head lacked some of it.
 	covered := record.ReadAnswered(fact.Inputs, task.Task, expected)
 	if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task.Task, task.JoinedHead, covered); err != nil {
 		return intake.Result{}, err

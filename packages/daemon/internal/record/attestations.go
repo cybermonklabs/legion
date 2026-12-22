@@ -140,6 +140,100 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	return inputs, true
 }
 
+type QualifiedInputs struct {
+	Join     map[string]string
+	Supplied []SuppliedRevision
+	Ready    bool
+	Done     bool
+}
+
+type SuppliedRevision struct {
+	Ref        TaskRef
+	Repository string
+	Revision   string
+}
+
+func (r TaskRef) Key() string { return r.Issue + "/" + r.Task }
+
+// ReadQualifiedInputs reads the referenced tasks from their issues' selected plans.
+// A task that merges supplies its own merge on main, not its pull request head;
+// other tasks supply their passed head only after their steps pass. Ready covers
+// the join: a missing task or a same-repository need with no revision holds it.
+// A revision from another repository is supplied to the agent, never to the join.
+// Done means every source task is done or its passed work stands on main.
+func ReadQualifiedInputs(ctx context.Context, store Store, tx pgx.Tx, issue Issue, refs []TaskRef) (QualifiedInputs, error) {
+	inputs := QualifiedInputs{Ready: true, Done: true}
+	if len(refs) == 0 {
+		return inputs, nil
+	}
+	repository, err := issue.Repository()
+	if err != nil {
+		return QualifiedInputs{}, err
+	}
+	repo := repository.String()
+	type source struct {
+		plan           *StoredPlan
+		repo, merging  string
+		same, hasMerge bool
+	}
+	sources := make(map[string]source)
+	for _, ref := range refs {
+		src, read := sources[ref.Issue]
+		if !read {
+			needed, err := store.Issue(ctx, tx, ref.Issue)
+			if err != nil {
+				return QualifiedInputs{}, err
+			}
+			if needed != nil {
+				neededRepo, err := needed.Repository()
+				if err != nil {
+					return QualifiedInputs{}, err
+				}
+				src.plan, err = store.Plan(ctx, tx, needed.Key, needed.Generation)
+				if err != nil {
+					return QualifiedInputs{}, err
+				}
+				src.repo = neededRepo.String()
+				src.same = strings.EqualFold(repo, src.repo)
+				src.merging, src.hasMerge = src.plan.MergingTask()
+			}
+			sources[ref.Issue] = src
+		}
+		task, ok := src.plan.TaskOf(ref.Task)
+		if !ok || ref.Block != "" && task.BlockID != ref.Block || task.State == TaskLeft {
+			inputs.Ready, inputs.Done = false, false
+			continue
+		}
+		pr, err := store.PullRequestRowOfTask(ctx, tx, task.ID)
+		if err != nil {
+			return QualifiedInputs{}, err
+		}
+		merged := IssueMerged(pr)
+		inputs.Done = inputs.Done && (task.State == TaskDone || task.State.StepsPassed() && merged)
+		var revision string
+		if task.Task == src.merging || task.VerifyingOver || !src.hasMerge &&
+			(task.Place.Kind == PlaceMerge || task.Place.Kind == PlaceRetro) {
+			if merged {
+				revision = pr.MergeSHA
+			}
+		} else if task.State.StepsPassed() {
+			revision = task.PassedHead
+		}
+		switch {
+		case !src.same:
+			inputs.Supplied = append(inputs.Supplied, SuppliedRevision{Ref: ref, Repository: src.repo, Revision: revision})
+		case revision == "":
+			inputs.Ready = false
+		default:
+			if inputs.Join == nil {
+				inputs.Join = make(map[string]string)
+			}
+			inputs.Join[ref.Key()] = revision
+		}
+	}
+	return inputs, nil
+}
+
 // CarriedUnmerged says whether t, a need, was carried from an ended change whose work did not merge
 // (EndedUnmerged) and stands as that change left it, its steps passed: no join reads it. A carried
 // task the running change sends back to work loses the mark with that move (MoveTask), so a join
@@ -152,7 +246,7 @@ func (t PlanTask) CarriedUnmerged() bool {
 // repairs. Its active steps read its joined inputs: the snapshot that started that work, until
 // an ancestry read of its passed head replaces them with the inputs that head was found to
 // contain. A task that only attests must instead read the latest passed implementation inputs.
-func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]string, bool) {
+func (p *StoredPlan) CompletionInputs(task string, position int, qualified QualifiedInputs) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
 		return nil, false
@@ -171,9 +265,10 @@ func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]str
 	} else {
 		var ready bool
 		inputs, ready = p.JoinInputs(task)
-		if !ready {
+		if !ready || len(row.Qualified) != 0 && !qualified.Ready {
 			return nil, false
 		}
+		maps.Copy(inputs, qualified.Join)
 	}
 	for _, id := range p.AttestedInputs(task, position) {
 		input, _ := p.TaskOf(id)
@@ -264,9 +359,8 @@ func ReadAnswered(answer map[string]string, task string, compared map[string]str
 	return joined
 }
 
-// ReadInputs is what an ancestry read of task's own head compares with it: the inputs its join
-// takes now and the heads at which its inputs were attested (NeededAttestationHeads). It is not
-// ready while an input is running.
+// ReadInputs computes the inputs an ancestry read compares for a plan without
+// qualified needs. Old digest-only reads contain only those inputs.
 func (p *StoredPlan) ReadInputs(task string, evidence []Attestation) (map[string]string, bool) {
 	inputs, ready := p.JoinInputs(task)
 	if !ready {
@@ -276,15 +370,22 @@ func (p *StoredPlan) ReadInputs(task string, evidence []Attestation) (map[string
 	return inputs, true
 }
 
-// ReadStands is whether an ancestry read of task's own current head stands for the inputs task
-// needs now: the read covered the joined head (HeadReadKey), and compared ReadInputs as they are
-// (ReadInputsKey). Only that read says which inputs the head contains: a pass carries its join's
-// inputs to its new head unread, and a merge at that head proves where the branch stood, not what
-// it holds. An input added after the read, by a later pass of an input or a later attestation, is
-// one it never compared.
-func (p *StoredPlan) ReadStands(task PlanTask, evidence []Attestation) bool {
-	inputs, ready := p.ReadInputs(task.Task, evidence)
-	return ready && task.JoinedHead != "" && task.JoinedInputs[HeadReadKey(task.Task)] == task.JoinedHead &&
+func (p *StoredPlan) AttestationReadInputs(task string, evidence []Attestation, qualified QualifiedInputs) map[string]string {
+	if !qualified.Ready {
+		return nil
+	}
+	inputs, ready := p.ReadInputs(task, evidence)
+	if !ready {
+		return nil
+	}
+	maps.Copy(inputs, qualified.Join)
+	return inputs
+}
+
+// ReadStands distinguishes the inputs a read compared from those it found.
+// A read stays valid for its compared inputs even when the head lacked one of them.
+func ReadStands(task PlanTask, inputs map[string]string) bool {
+	return inputs != nil && task.JoinedHead != "" && task.JoinedInputs[HeadReadKey(task.Task)] == task.JoinedHead &&
 		task.JoinedInputs[ReadInputsKey(task.Task)] == ReadInputsDigest(inputs)
 }
 

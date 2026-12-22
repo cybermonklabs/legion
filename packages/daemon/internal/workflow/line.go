@@ -52,7 +52,8 @@ type Walk struct {
 	Steps []record.PlanStep
 	// Needs are the tasks the task needs, each by its id (record.PlanTask.Needs), which the run's
 	// plan node carries (planNode); nil where it needs none or the run has no plan rows.
-	Needs []string
+	Needs     []string
+	Qualified []record.TaskRef
 	// Line is the phases the task walks: one for each step, then, where the task merges, retro and
 	// merging, or merging alone where RetroBesideMerge.
 	Line []phase.Phase
@@ -169,7 +170,8 @@ func walksOf(key string, stored *record.StoredPlan) []Walk {
 // of its role (plan.RunsAs), so two steps of roles the deployment defines both run as step, at two
 // places of the line.
 func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, merging string) Walk {
-	w := Walk{Stored: true, Task: task.Task, ID: task.ID, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task], Needs: task.Needs,
+	w := Walk{Stored: true, Task: task.Task, ID: task.ID, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task],
+		Needs: task.Needs, Qualified: task.Qualified,
 		Merges: task.Task == merging, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
 		HoldReason: task.HoldReason, HoldOriginUnknown: task.HoldOriginUnknown, VerifyingOver: task.VerifyingOver, Wait: task.StepWait,
 		WaitSince: task.StepWaitSince, JoinAttempt: task.JoinAttempt, Version: stored.Version, TaskAttestations: stored.TaskAttestations,
@@ -566,12 +568,19 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 	}
 	if place != w.Place || state != w.State {
 		starts := state == record.TaskRunning && (w.State == record.TaskWaiting || w.State == record.TaskStopped)
+		var joins bool
+		if starts {
+			var err error
+			if joins, err = e.joinsNeeds(ctx, tx, *w, *issue); err != nil {
+				return err
+			}
+		}
 		if err := e.store.MoveTask(ctx, tx, s.taskID, place, state); err != nil {
 			return err
 		}
 		w.Place, w.State, w.HoldOriginUnknown, w.Wait, w.WaitSince = place, state, false, record.StepWaitNone, nil
 		s.run = record.StepRef{}
-		if starts && joinsNeeds(*w, issue.Key) {
+		if joins {
 			since := e.now()
 			attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, w.Task, since)
 			if err != nil {
@@ -672,9 +681,15 @@ func (e *Engine) runningAt(ctx context.Context, tx pgx.Tx, issue record.Issue, a
 	return e.store.RunningSteps(ctx, tx, issue, record.PhaseCopy{Phase: at, Hold: hold})
 }
 
-// joinsNeeds includes a task's new branch and every task with prerequisites.
-func joinsNeeds(w Walk, key string) bool {
-	return w.Branch != claim.IssueBranch(key) || len(w.Needs) > 0
+func (e *Engine) joinsNeeds(ctx context.Context, tx pgx.Tx, w Walk, issue record.Issue) (bool, error) {
+	if w.Branch != claim.IssueBranch(issue.Key) || len(w.Needs) > 0 {
+		return true, nil
+	}
+	if len(w.Qualified) == 0 {
+		return false, nil
+	}
+	inputs, err := record.ReadQualifiedInputs(ctx, e.store, tx, issue, w.Qualified)
+	return !inputs.Ready || len(inputs.Join) > 0, err
 }
 
 // readRunning refreshes the steps at the task's canonical standing.

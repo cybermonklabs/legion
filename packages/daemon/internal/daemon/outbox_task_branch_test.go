@@ -18,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -866,5 +868,28 @@ func TestATaskBranchRowThatServesNoStartingTaskFinishesWithoutActing(t *testing.
 				t.Fatalf("the refs after the %s's row:\n%s\nwant them as they were:\n%s", name, after, before)
 			}
 		})
+	}
+}
+
+func TestLegacyJoinUsesQualifiedCommitBesideKeptLocalBranch(t *testing.T) {
+	t.Parallel()
+	const localBranch = "legion/ACME-1.local"
+	local := strings.Repeat("1", 40)
+	qualified := strings.Repeat("2", 40)
+	staleQualified := strings.Repeat("3", 40)
+	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		http.NotFound(w, req)
+	}})
+	repo := ghrepo.MustParse("acme/widgets")
+	github := githubrest.Client{Token: "test", API: githubrest.RepositoryAPI(api, repo)}
+	needs := []record.PlanTask{{Task: "local", Branch: localBranch}, {Task: "ACME-2/build", Branch: qualified}}
+	kept := map[string]string{localBranch: local, staleQualified: staleQualified}
+	got, err := (&outbox{}).needHeads(t.Context(), github, repo, record.OutboxRow{Issue: "ACME-1"}, kept, needs, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{localBranch: local, qualified: qualified}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("join heads = %v, want %v", got, want)
 	}
 }

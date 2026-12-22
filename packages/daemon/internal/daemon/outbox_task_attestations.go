@@ -27,14 +27,11 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 		!(task.State == record.TaskPassed || task.State == record.TaskRunning && task.StepWait == record.StepWaitAttestation) {
 		return nil
 	}
-	if _, ready := stored.JoinInputs(task.Task); !ready {
-		return wait.Errorf("read attestation ancestry of task %s: an input is running", task.Task)
-	}
-	var evidence []record.Attestation
+	var inputs map[string]string
 	var current bool
 	var starts int64
 	var mergedHead string
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		run, found, err := r.records.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
 		if err != nil {
 			return err
@@ -47,9 +44,21 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 			return nil
 		}
 		starts = run.Ref.Starts()
-		evidence, err = r.records.Attestations(ctx, tx, issue.Key, issue.Generation)
+		evidence, err := r.records.Attestations(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return err
+		}
+		qualified, err := record.ReadQualifiedInputs(ctx, r.records, tx, issue, task.Qualified)
+		if err != nil {
+			return err
+		}
+		inputs = stored.AttestationReadInputs(task.Task, evidence, qualified)
+		if inputs == nil {
+			return wait.Errorf("read attestation ancestry of task %s: an input is running or has no recorded revision", task.Task)
+		}
+		if record.ReadStands(task, inputs) {
+			current = false
+			return nil
 		}
 		pr, err := r.records.PullRequestRowOfRun(ctx, tx, run.Ref)
 		if err != nil {
@@ -65,10 +74,6 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 	if !current {
 		return nil
 	}
-	if stored.ReadStands(task, evidence) {
-		return nil
-	}
-	inputs, _ := stored.ReadInputs(task.Task, evidence)
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
 	github, repo, err := r.branchClient(ctx, issue)

@@ -1,10 +1,13 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -12,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func failedTasksKey(tasks []string) string {
@@ -56,7 +60,19 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_WAITING", attestationWaitingMessage(p.plan, task))
 		return nil, false
 	}
-	inputs, ready := p.plan.CompletionInputs(p.task, place.Position)
+	var qualified record.QualifiedInputs
+	if len(task.Qualified) != 0 && !p.plan.Implements(task.Task) {
+		err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			qualified, err = record.ReadQualifiedInputs(ctx, s.records, tx, *p.issue, task.Qualified)
+			return err
+		})
+		if err != nil {
+			s.writeFailure(w, r, http.StatusBadGateway, "ATTESTATION_READ_FAILED", fmt.Sprintf("could not read qualified inputs: %v; nothing was recorded; retry this completion", err))
+			return nil, false
+		}
+	}
+	inputs, ready := p.plan.CompletionInputs(p.task, place.Position, qualified)
 	if !ready {
 		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_INPUT_RUNNING", "An input has no usable recorded pass. Nothing was recorded.")
 		return nil, false

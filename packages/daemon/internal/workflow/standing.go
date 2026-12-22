@@ -471,7 +471,14 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 			return Standing{}, err
 		}
 	}
-	told, err := planToldOf(issue, s.plan, w.Task)
+	var qualified record.QualifiedInputs
+	if w.Stored && w.Place.Kind == record.PlaceStep && w.Place.Position == 1 && len(w.Qualified) != 0 {
+		var err error
+		if qualified, err = record.ReadQualifiedInputs(ctx, e.store, tx, issue, w.Qualified); err != nil {
+			return Standing{}, err
+		}
+	}
+	told, err := planToldOf(issue, s.plan, w.Task, qualified)
 	if err != nil {
 		return Standing{}, err
 	}
@@ -618,16 +625,17 @@ type planTold struct {
 	join      string
 	conflicts []joinConflict
 	unmerged  bool
+	supplied  []record.SuppliedRevision
 }
 
 // joinConflict is a need of a task whose join GitHub refused as a conflict, and the need's branch.
 type joinConflict struct {
-	task, branch string
+	task, branch, revision string
 }
 
 // planToldOf is planTold of task of stored, the plan of issue's run, and nothing for no plan. A
 // task or a need the plan does not hold is an error (record.StoredPlan.BaseOf).
-func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (planTold, error) {
+func planToldOf(issue record.Issue, stored *record.StoredPlan, task string, qualified record.QualifiedInputs) (planTold, error) {
 	if stored == nil {
 		return planTold{}, nil
 	}
@@ -636,15 +644,30 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (pla
 		return planTold{}, err
 	}
 	of, _ := stored.TaskOf(task)
-	var told planTold
+	told := planTold{supplied: qualified.Supplied}
 	if base != issue.DefaultBranch {
 		told.base = base
 	}
-	if len(of.Needs) > 1 {
+	joined := len(of.Needs)
+	if len(qualified.Join) > 0 {
+		joined = len(qualified.Join)
+		for _, need := range of.Needs {
+			row, _ := stored.TaskOf(need)
+			if !row.CarriedUnmerged() {
+				joined++
+			}
+		}
+	}
+	if joined > 1 {
 		told.join = of.JoinBranchOf(issue.Key)
 		told.unmerged = of.JoinUnmerged
 	}
 	for _, need := range of.JoinConflicts {
+		if revision := qualified.Join[need]; revision != "" {
+			key, id, _ := strings.Cut(need, "/")
+			told.conflicts = append(told.conflicts, joinConflict{task: id + " of " + key, revision: revision})
+			continue
+		}
 		row, _ := stored.TaskOf(need)
 		told.conflicts = append(told.conflicts, joinConflict{task: need, branch: row.BranchOf(issue.Key)})
 	}
@@ -746,7 +769,7 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
 	lines += stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge)
 	if place.Position == 1 {
-		lines += startsFrom(w.Needs) + joinToRepair(issue.Key, w.Branch, at.where, w.Needs, told)
+		lines += startsFrom(w.Needs, w.Qualified, told.supplied) + joinToRepair(issue.Key, w.Branch, at.where, w.Needs, told)
 	}
 	if w.Steps[place.Position-1].Type == plan.TypeImplementation {
 		lines += pullRequestBase(told.base)
@@ -799,7 +822,11 @@ func joinToRepair(key, branch, where string, needs []string, told planTold) stri
 		heads := make([]string, len(told.conflicts))
 		for i, conflict := range told.conflicts {
 			tasks[i] = "task " + conflict.task
-			heads[i] = jjrevset.OneOriginShell(conflict.branch)
+			if conflict.revision != "" {
+				heads[i] = shellprefix.Literal(conflict.revision)
+			} else {
+				heads[i] = jjrevset.OneOriginShell(conflict.branch)
+			}
 		}
 		named := strings.Join(tasks, ", ")
 		joins := fmt.Sprintf("%s: join the work of %s", key, named)
@@ -951,12 +978,29 @@ func stepsLine(words []string, steps []record.PlanStep, merges, besideMerge bool
 	return fmt.Sprintf(" %s: %s then %s.", stepsLabel, named.String(), after)
 }
 
-// startsFrom tells the first step which needed tasks supply its working copy's starting work
-// (Walk.Needs), without claiming those tasks are already attested. Several needs are named in the
-// order the task's block gives them, as joined work; one need supplies its work alone. A task
-// that needs none gets no sentence. It stands before what the step is told of a join GitHub could
-// not make (joinToRepair).
-func startsFrom(needs []string) string {
+func startsFrom(needs []string, qualified []record.TaskRef, supplied []record.SuppliedRevision) string {
+	if len(qualified) != 0 {
+		names := make([]string, 0, len(needs)+len(qualified))
+		for _, need := range needs {
+			names = append(names, "task "+need)
+		}
+		for _, need := range qualified {
+			names = append(names, "task "+need.Task+" of "+need.Issue)
+		}
+		var text strings.Builder
+		fmt.Fprintf(&text, " This task starts from the work of %s.", strings.Join(names, ", "))
+		for _, input := range supplied {
+			if input.Revision == "" {
+				fmt.Fprintf(&text, " Before your step's work, fetch the work of task %s of %s from %s into your working copy: Legion recorded no revision of it; Legion does not merge history from other repositories.",
+					input.Ref.Task, input.Ref.Issue, input.Repository)
+				continue
+			}
+			fmt.Fprintf(&text, " Before your step's work, fetch revision %s of %s into your working copy for task %s of %s; Legion does not merge history from other repositories.",
+				input.Revision, input.Repository, input.Ref.Task, input.Ref.Issue)
+		}
+		return text.String()
+	}
+
 	switch len(needs) {
 	case 0:
 		return ""

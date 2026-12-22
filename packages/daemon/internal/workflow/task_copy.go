@@ -97,15 +97,23 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 			"place", placeWords(before.walk.Place), "attempt", fact.Attempt)
 		return intake.Result{}, nil
 	}
-	if stored.TaskAttestations {
-		current, ready := stored.JoinInputs(fact.Task)
-		// The join runs again with a new attempt (requeueJoin) for either of two reasons. An input
-		// went back to its implementer before this join's end was applied (!ready): the step never
-		// started, so it joins again with its whole kept start, a person's re-admission included,
-		// and the new attempt's row waits until every input has passed again. Or this operation
-		// read a source that changed before its fact acquired the lock: the new attempt joins the
-		// current passed SHAs, and the old result starts nobody.
-		if !ready || fact.Head == "" || !maps.Equal(current, fact.SourceHeads) {
+	if stored.TaskAttestations || len(joined.Qualified) > 0 {
+		var current map[string]string
+		ready := true
+		if stored.TaskAttestations {
+			current, ready = stored.JoinInputs(fact.Task)
+		}
+		qualified, err := record.ReadQualifiedInputs(ctx, e.store, tx, *issue, joined.Qualified)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if current == nil {
+			current = qualified.Join
+		} else {
+			maps.Copy(current, qualified.Join)
+		}
+		// Requeue with the whole kept start if a source changed while the join was out of the fact lock.
+		if !ready || !qualified.Ready || stored.TaskAttestations && fact.Head == "" || !maps.Equal(current, fact.SourceHeads) {
 			return intake.Result{}, e.requeueJoin(ctx, tx, *issue, stored, joined)
 		}
 		for id, head := range fact.Inputs {
@@ -113,6 +121,8 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 				return intake.Result{}, nil
 			}
 		}
+	}
+	if stored.TaskAttestations {
 		if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, fact.Task, fact.Head, fact.Inputs); err != nil {
 			return intake.Result{}, err
 		}
