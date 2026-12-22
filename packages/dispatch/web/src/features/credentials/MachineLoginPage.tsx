@@ -122,9 +122,9 @@ interface ApprovalPress {
  * their own machines', their own pods' and every service's.
  *
  * A Dispatch sign-in is looked up and decided here too. Its boxes start ticked for the scopes it
- * asked for that the page draws in its own words, but `p0`, which starts unticked so the person
- * ticks it for that sign-in themselves; a word the page does not know is drawn as itself,
- * unticked. Approve sends only ticked boxes of scopes the record asked for, so the page never
+ * asked for that the page draws in its own words, but `p0` and `settings`, which start unticked
+ * so the person ticks each for that sign-in themselves; a word the page does not know is drawn as
+ * itself, unticked. Approve sends only ticked boxes of scopes the record asked for, so the page never
  * sends a scope it did not show. The list below marks each sign-in with its approved scopes; it
  * starts no agent session and reads no secret.
  *
@@ -142,8 +142,8 @@ export function MachineLoginPage(): ReactNode {
     inline: true,
     label: () => "Lookup of a machine login code",
     onSettled: () => submitGuard.release(),
-    // A sign-in's boxes start ticked for the asked scopes the page knows, but p0: it and a scope
-    // drawn as a bare word start unticked (signInScopeStartsTicked).
+    // A sign-in's boxes start ticked for the asked scopes the page knows, but p0 and settings:
+    // they and a scope drawn as a bare word start unticked (signInScopeStartsTicked).
     onSuccess: (lookedUp) =>
       setTicked(
         (lookedUp === null ? null : signInScopes(lookedUp))?.filter(signInScopeStartsTicked) ?? []

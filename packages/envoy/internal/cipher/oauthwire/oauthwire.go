@@ -58,8 +58,8 @@ const (
 	ScopeApprove = "approve"
 	// ScopePerson is the OAuth scope a token narrowed to reading holds beside ScopeRead when it
 	// acts for its person: a ProjectScopeReadPerson token that names a person, whose answer's
-	// scope is "read person". A ProjectScopeConsented token holds it, alone or beside ScopeP0,
-	// when its person approved it for that Dispatch sign-in (ConsentableScopes). A confirmed box
+	// scope is "read person". A ProjectScopeConsented token holds it, alone or beside the other
+	// ConsentableScopes, when its person approved it for that Dispatch sign-in. A confirmed box
 	// sign-in's ordinary exchange holds it beside ScopeApprove. No other token holds it.
 	ScopePerson = "person"
 	// ScopeResults is the one OAuth scope a token minted from a result entry
@@ -76,8 +76,10 @@ const (
 	// it, alone or beside ScopePerson, and only when its person ticked it for that Dispatch sign-in
 	// (ConsentableScopes); the exchange grants it to no other token.
 	ScopeP0 = "p0"
-	// ScopeSettings permits changing Dispatch settings. It is read on a consented token before the
-	// sign-in flow can grant it, so it stays out of ConsentableScopes.
+	// ScopeSettings is Dispatch's scope that lets a credential write Dispatch settings. Of the
+	// broker's tokens only a ProjectScopeConsented token holds it, alone or beside the other
+	// ConsentableScopes, and only when its person ticked it for that Dispatch sign-in; the exchange
+	// grants it to no other token.
 	ScopeSettings = "settings"
 	// ScopeIssueCreate lets a credential create issues within its existing project access, without
 	// granting person or bypassing the P0 rules. Where DISPATCH_ISSUE_CREATE_SCOPE is on, Dispatch
@@ -374,19 +376,20 @@ const (
 
 // ConsentableScopes are the Dispatch scopes a person may approve for a Dispatch sign-in, in the
 // order a page lists them. ScopePerson lets the token act as its person on the routes a
-// person's own credential reaches, and ScopeP0 lets it make work P0: set P0, or move, clear or
-// file work under a P0 issue. Dispatch's page starts ScopeP0 unticked, so a sign-in holds it only
-// where its person ticks it. ScopeIssueCreate lets it create issues within its existing project
-// access, without granting ScopePerson or bypassing P0 rules, regardless of Dispatch's
-// issue-creation enforcement setting. Every other word is outside the set, Dispatch's approve
-// first: it settles what only the person settles, so no token traded from a Dispatch sign-in
-// holds it. The one broker token that holds approve is the approve capability's, which the
-// broker mints and holds itself for a person's own sign-in (oauth.Provider.grantApprove), and
-// which no Dispatch sign-in is traded for.
+// person's own credential reaches, ScopeP0 lets it make work P0: set P0, or move, clear or file
+// work under a P0 issue, and ScopeSettings lets it write Dispatch settings. Dispatch's page starts
+// ScopeP0 and ScopeSettings unticked, so a sign-in holds each only where its person ticks it.
+// ScopeIssueCreate lets it create issues within its existing project access, without granting
+// ScopePerson or bypassing P0 rules, regardless of Dispatch's issue-creation enforcement setting.
+// Every other word is outside the set, Dispatch's approve first: it settles what only the person
+// settles, so no token traded from a Dispatch sign-in holds it. The one broker token that holds
+// approve is the approve capability's, which the broker mints and holds itself for a person's own
+// sign-in (oauth.Provider.grantApprove), and which no Dispatch sign-in is traded for.
 //
 // It is contracts.DispatchSignInScopes, generated from DISPATCH_SIGN_IN_SCOPES in
-// packages/contracts, so the broker that takes a sign-in's scopes and the clients and page that
-// ask for them hold one list.
+// packages/contracts, so the broker that takes a sign-in's scopes, the verifiers that read a
+// consented token (ciphertoken's consentedScope) and the clients and page that ask for them hold
+// one list.
 var ConsentableScopes = contracts.DispatchSignInScopes
 
 // Consentable reports whether word is one of ConsentableScopes.

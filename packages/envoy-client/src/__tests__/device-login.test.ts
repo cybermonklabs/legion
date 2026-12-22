@@ -105,32 +105,34 @@ test("dispatch login --device --scope person requests a Dispatch sign-in and pri
   expect(stdout).toContain("approved Dispatch scopes: person");
 });
 
-// `--scope person,p0` asks for these two sign-in scopes, sorted as the request object names
-// them, and keeps the ones its person approved: both where the person ticked p0, and person alone
-// where they left it unticked.
-test("dispatch login --device --scope person,p0 asks for both and keeps the scopes its person approved", async () => {
-  for (const approved of [["p0", "person"], ["person"]]) {
-    const stub = broker({ dispatchScopes: approved, scope: "dispatch" });
-    const file = path.join(tempDir(), "legion", "device-login.json");
-    const { code, stdout } = await dispatch(
-      ["login", "--device", "--person", PERSON, "--scope", "person,p0"],
-      { HOME: tempDir(), AGENT_SECRETS_DEVICE_LOGIN_FILE: file, AGENT_SECRETS_URL: stub.url }
-    );
+// `--scope person,<scope>` asks for both scopes, sorted as the request object names them, and
+// keeps the ones its person approved: both where the person ticked the second, and person alone
+// where they left it unticked. p0 and settings are each a scope a person ticks for one sign-in.
+test.each(["p0", "settings"])(
+  "dispatch login --device --scope person,%s asks for both and keeps the scopes its person approved",
+  async (scope) => {
+    const asked = [scope, "person"].sort();
+    for (const approved of [asked, ["person"]]) {
+      const stub = broker({ dispatchScopes: approved, scope: "dispatch" });
+      const file = path.join(tempDir(), "legion", "device-login.json");
+      const { code, stdout } = await dispatch(
+        ["login", "--device", "--person", PERSON, "--scope", `person,${scope}`],
+        { HOME: tempDir(), AGENT_SECRETS_DEVICE_LOGIN_FILE: file, AGENT_SECRETS_URL: stub.url }
+      );
 
-    expect(code, stdout).toBe(0);
-    const request = stub.authorizations[0]?.form;
-    expect(request?.get("scope")).toBe("dispatch");
-    const payload = (request?.get("request") ?? "").split(".")[1] ?? "";
-    const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as {
-      authorization_details: { actions?: string[] }[];
-    };
-    expect(claims.authorization_details.map((detail) => detail.actions)).toEqual([
-      ["p0", "person"],
-    ]);
-    expect(stdout).toContain(`approved Dispatch scopes: ${approved.join(", ")}.`);
-    expect(JSON.parse(readFileSync(file, "utf8")).dispatch_scopes).toEqual(approved);
+      expect(code, stdout).toBe(0);
+      const request = stub.authorizations[0]?.form;
+      expect(request?.get("scope")).toBe("dispatch");
+      const payload = (request?.get("request") ?? "").split(".")[1] ?? "";
+      const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as {
+        authorization_details: { actions?: string[] }[];
+      };
+      expect(claims.authorization_details.map((detail) => detail.actions)).toEqual([asked]);
+      expect(stdout).toContain(`approved Dispatch scopes: ${approved.join(", ")}.`);
+      expect(JSON.parse(readFileSync(file, "utf8")).dispatch_scopes).toEqual(approved);
+    }
   }
-});
+);
 
 // A Dispatch sign-in names itself as one, with the session or tool its reason names: no word of
 // this machine's device login, which would read as a machine login's sessions and secrets. Its
@@ -353,20 +355,14 @@ test("a login kept whose lock is not let go says so, and asks for no revoke", as
 
 // What a sign-in may not ask for is refused as a usage error before any request: a scope its
 // person may not approve, and a reason longer than the broker takes. Each is startDeviceLogin's
-// one check, which the command reads as its usage error. `settings` is a token scope a sign-in
-// cannot hold: an older Dispatch refuses a whole consented token that carries a scope it does not
-// know, so neither the refusal nor the help offers it.
+// one check, which the command reads as its usage error. The help's --scope line names every
+// scope a sign-in may ask for, settings among them.
 test("dispatch login --device refuses a scope a Dispatch sign-in cannot hold, and a reason too long", async () => {
   const stub = broker();
   for (const [name, flags, says] of [
     [
       "approve",
       ["--scope", "approve"],
-      `a Dispatch sign-in may ask only for these scopes: ${DISPATCH_SIGN_IN_SCOPES.join(", ")}`,
-    ],
-    [
-      "settings",
-      ["--scope", "person,settings"],
       `a Dispatch sign-in may ask only for these scopes: ${DISPATCH_SIGN_IN_SCOPES.join(", ")}`,
     ],
     ["an empty word", ["--scope", "person,"], "a Dispatch sign-in may ask only for these scopes"],
@@ -385,10 +381,9 @@ test("dispatch login --device refuses a scope a Dispatch sign-in cannot hold, an
     expect(stdout, name).toContain(`dispatch login was not called: ${says}`);
   }
   expect(stub.authorizations).toHaveLength(0);
-  expect(DISPATCH_SIGN_IN_SCOPES).not.toContain("settings");
   const scopeFlag = loginHelp().split("\n").indexOf("  --scope <list>");
   expect(loginHelp().split("\n")[scopeFlag + 1]).toBe(
-    "      Create a Dispatch sign-in for the comma-separated scopes person, p0, issue-create, or none. Omit it for a machine login."
+    `      Create a Dispatch sign-in for the comma-separated scopes ${DISPATCH_SIGN_IN_SCOPES.join(", ")}, or none. Omit it for a machine login.`
   );
 });
 

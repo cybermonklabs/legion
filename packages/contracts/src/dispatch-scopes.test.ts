@@ -11,12 +11,12 @@ test("ActorActSchema reads an act that records p0", () => {
   });
 });
 
-// Every reader accepts settings before any writer grants it at sign-in, so a sign-in does not
-// offer it in the release that teaches readers the word.
-test("settings is a token scope that sign-ins do not grant yet, and may be recorded on an act", () => {
+// A person may tick settings for a Dispatch sign-in, so the sign-in list names it, and the act of
+// its token records it.
+test("settings is a token scope a sign-in may grant, and may be recorded on an act", () => {
   expect(DISPATCH_SCOPES).toContain("settings");
   expect(DISPATCH_TOKEN_SCOPES).toContain("settings");
-  expect(DISPATCH_SIGN_IN_SCOPES).not.toContain("settings");
+  expect(DISPATCH_SIGN_IN_SCOPES).toContain("settings");
   expect(ActorActSchema.parse({ scopes: ["settings"] })).toEqual({ scopes: ["settings"] });
 });
 
