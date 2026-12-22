@@ -282,6 +282,41 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	}
 }
 
+// A report shared with the worker of a task on a branch of its own goes after the offer of that
+// task's working copy (workingCopyOffer), which follows the working copy line directly, so the two
+// lines the daemon writes first stay together, and a send still writes the first line again for the
+// repository of the process it goes to. A task on the issue's own branch carries no offer and gets
+// the report right after its first line.
+//
+// The fault it catches is a report placed between the working copy line and the offer, as the
+// first line break alone placed it: the first check fails there.
+func TestASharedReportFollowsTheOfferOfTheTasksWorkingCopy(t *testing.T) {
+	t.Parallel()
+	const line = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n"
+	offer := workingCopyOffer(claim.IssueBranch("LEGION-208.b"), "LEGION-208.b")
+	const rest = "Continue root. Issue: LEGION-208. Phase: implementing. Task: b. Step 1 of 2: implementer.\n"
+	owners := ownersText("Fix the widget.") + "Report when you are done."
+	const report = "Task t failed task b at head abc123 and shares the return already under way.\n\nThe report.\n\n"
+
+	shared := WithTaskPreface(line+offer+rest+owners, "LEGION-208", report)
+	if want := line + offer + report + rest + owners; shared != want {
+		t.Fatalf("task of b with a shared report = %q,\nwant %q: the report after the offer of b's working copy", shared, want)
+	}
+	sender := textEngine()
+	sender.cfg.WorkspaceDir = func(key string, repo ghrepo.Repository) string {
+		return "/work/" + repo.String() + "/" + key
+	}
+	sent := sender.WorkingCopyAtSend(shared, "LEGION-208", ghrepo.MustParse("zeta/tools"))
+	if want := "Working copy: branch legion/LEGION-208.b, directory /work/zeta/tools/LEGION-208.b.\n" + offer + report + rest + owners; sent != want {
+		t.Fatalf("task of b with a shared report sent to a process of zeta/tools = %q,\nwant %q", sent, want)
+	}
+
+	const own = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\n"
+	if got, want := WithTaskPreface(own+rest+owners, "LEGION-208", report), own+report+rest+owners; got != want {
+		t.Fatalf("task on the issue's own branch with a shared report = %q,\nwant %q: the report after its first line", got, want)
+	}
+}
+
 // copyFallbackLabel is what the offer of a task's working copy writes before the plain jj it gives
 // a worker whose `legion` has no working-copy command, up to the backtick that opens it.
 const copyFallbackLabel = "With a `legion` that has no working-copy command: `"

@@ -114,8 +114,14 @@ func taskWorkingCopy(issue record.Issue, at phase.Phase, branch string, dir Work
 // workingCopyEnd, so the working copy line before it stays the task's first line
 // (workingCopyLine), and a send writes that line again and leaves this one as it was composed.
 func workingCopyOffer(branch, name string) string {
-	return "`legion working-copy --branch " + branch + "` makes this task's working copy where it is not there yet and prints its directory." +
+	return workingCopyOfferOpening(branch) + " makes this task's working copy where it is not there yet and prints its directory." +
 		" With a `legion` that has no working-copy command: `" + taskCopyFallback(branch, name) + "`." + workingCopyEnd
+}
+
+// workingCopyOfferOpening is how the offer of the working copy of the task on branch begins
+// (workingCopyOffer), which WithTaskPreface reads to keep that line next to the working copy line.
+func workingCopyOfferOpening(branch string) string {
+	return "`legion working-copy --branch " + branch + "`"
 }
 
 // taskCopyFallback is the working copy named name of the task on branch in plain jj, where it is not
@@ -254,22 +260,28 @@ func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository) str
 	return task[:start] + line + task[end:]
 }
 
-// WithTaskPreface keeps the working-copy line where WorkingCopyAtSend can find it.
+// WithTaskPreface keeps the working-copy line where WorkingCopyAtSend can find it, and the offer
+// that follows that line in a task on a branch of its own (workingCopyOffer) next to it.
 // The task must hold an owner's part, which marks where the label and fence must stay together.
 func WithTaskPreface(task, key, preface string) string {
 	if preface == "" {
 		return task
 	}
 	before, _, _, _ := ownersPart(task)
-	key = keptWorkingCopy(before, key)
-	start, end, ok := workingCopyLine(before, key)
+	name := keptWorkingCopy(before, key)
+	start, end, ok := workingCopyLine(before, name)
 	if ok && start == 0 {
 		at := end + len(workingCopyEnd)
+		if name != key && strings.HasPrefix(before[at:], workingCopyOfferOpening(claim.IssueBranch(name))) {
+			if offer, _, found := strings.Cut(before[at:], workingCopyEnd); found {
+				at += len(offer) + len(workingCopyEnd)
+			}
+		}
 		return task[:at] + preface + task[at:]
 	}
 	if !ok {
 		// An inline line whose directory end is not unique still opens the task after the continue line.
-		if start, ok = earlierWorkingCopy(before, key, workingCopyOpening(key)); !ok {
+		if start, ok = earlierWorkingCopy(before, name, workingCopyOpening(name)); !ok {
 			return preface + task
 		}
 	}
