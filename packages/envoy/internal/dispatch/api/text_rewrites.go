@@ -23,7 +23,7 @@ import (
 //     the wording before the run's first rewrite, which the refine's record holds.
 //   - A person's Rewrite that runs, or failed after the wording was last written, reads from
 //     ask_rewrites as its row was committed. A run past askRewriteBound reads rewriting until it
-//     is ended (expireAskRewrite), which its own timer, a press or the maintenance pass does; the
+//     is ended (expireAskRewriteTx), which its own timer, a press or the maintenance pass does; the
 //     pass, which ends a run whose process stopped, runs about once a minute.
 
 // askRewriteBound is how long a person's Rewrite may run before it is ended as failed with

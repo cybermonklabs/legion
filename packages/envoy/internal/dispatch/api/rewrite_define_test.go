@@ -1338,11 +1338,14 @@ func TestARewriteEndsAtItsBoundOnceTheDatabaseHasPassedIt(t *testing.T) {
 // The maintenance pass ends a run whose process stopped: its row names a run no process runs, past
 // its bound, and the pass ends it failed, "the rewrite did not finish", with one
 // ask.rewrite_failed. A run inside its bound on another ask stays rewriting, with no event. Until
-// the pass, a read reports the dead run's row as it stands, rewriting.
+// the pass, a read reports the dead run's row as it stands, rewriting. The stand-in holds both
+// runs' model answers to the test's end, and the model's calls end after an hour, so no held call
+// gives up and fails the fresh run while the test reads it.
 func TestTheMaintenancePassEndsARunWhoseProcessStopped(t *testing.T) {
 	t.Parallel()
 	hold, _ := heldReply(t)
-	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Hold: hold}})
+	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{timeout: time.Hour,
+		rules: []modeltest.Rule{{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Hold: hold}}}})
 	dead, fresh := rig.ask(rewriteQuestion), rig.ask(rewriteQuestion+" The store holds it.")
 	rig.rewrite(dead)
 	rig.rewrite(fresh)
@@ -1371,11 +1374,11 @@ func TestTheMaintenancePassEndsARunWhoseProcessStopped(t *testing.T) {
 	}
 }
 
-// The maintenance pass waits for no ask's owner: a run past its bound whose ask's owner another
-// transaction holds is left to the next pass, so that write never holds back the sends after the
-// pass's step. The test holds the owner's lock and runs a pass, which returns without queueing on
-// that lock, logs that it left the run, and leaves its row rewriting with no event. Let go, the
-// next pass ends the run.
+// The maintenance pass's step that ends Rewrite runs past their bound waits for no ask's owner: a
+// run past its bound whose ask's owner another transaction holds is left to the next pass, so that
+// write never holds back the sends after the step. The test holds the owner's lock and runs a
+// pass, which returns without queueing on that lock, logs that it left the run, and leaves its row
+// rewriting with no event. Let go, the next pass ends the run.
 func TestTheMaintenancePassLeavesARunWhoseOwnerIsBusyToTheNextPass(t *testing.T) {
 	t.Parallel()
 	w := newRewriteWindow(t, false, false)
@@ -1395,7 +1398,7 @@ func TestTheMaintenancePassLeavesARunWhoseOwnerIsBusyToTheNextPass(t *testing.T)
 		default:
 		}
 		seen, queued := queuedBehind(t, w.database, holder, ownerLockWaitStatement)
-		if queued == 0 {
+		if len(queued) == 0 {
 			return fmt.Sprintf("the pass runs; queued behind the hold: %v", seen), false
 		}
 		return fmt.Sprintf("%v", seen), true
@@ -1453,11 +1456,14 @@ func TestAPressEndsARunPastItsBoundBeforeItTakesTheRow(t *testing.T) {
 
 // No read reports a run failed while its row is rewriting, however old the run: the single-ask
 // read, the issue read and the Inbox report a run past its bound rewriting until a write ends it.
-// Define's own read of an ask's rewrite takes only its original.
+// Define's own read of an ask's rewrite takes only its original. The stand-in holds the run's
+// model answer to the test's end, and the model's calls end after an hour, so no held call gives
+// up and fails the run before the reads.
 func TestNoReadReportsARunFailedWhileItsRowIsRewriting(t *testing.T) {
 	t.Parallel()
 	hold, _ := heldReply(t)
-	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Hold: hold}})
+	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{timeout: time.Hour,
+		rules: []modeltest.Rule{{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Hold: hold}}}})
 	id := rig.ask(rewriteQuestion)
 	rig.rewrite(id)
 	rig.ageRun(id)
@@ -1527,6 +1533,13 @@ func TestARunAPressReplacedStopsWaitingForItsSideQuestionAtItsBound(t *testing.T
 	second := rig.runRow(id).run
 	// The press's run has had its model's answer, so the move below cuts short no model call.
 	rig.awaitRunEndOrWait(logged, id, second)
+	// The press's run's side question insert queues behind the hold beside the old run's, so its
+	// listener lookup, whose window runs on the server's clock, has answered before that clock moves.
+	holder := int32(hold.tx.Conn().PgConn().PID())
+	testwait.Until(t, "the press's run's side question insert to queue behind the hold beside the old run's (the sessions queued behind it, last read)", func() ([]string, bool) {
+		seen, inserts := queuedBehind(t, rig.database, holder, sideQuestionInsert)
+		return seen, len(inserts) == 2
+	})
 	fake.Advance(askRewriteBound())
 	if record := awaitRunRecord(t, logged, first); record["outcome"] != "failed" {
 		t.Fatalf("run %s's record is %v, want failed", first, record)
@@ -1869,21 +1882,21 @@ func waitForStatementBlockedBy(t *testing.T, database *store.Store, blocker int3
 	t.Helper()
 	type reading struct {
 		Seen   []string
-		Queued int32
+		Queued []int32
 	}
 	return testwait.Until(t, fmt.Sprintf("a session whose statement starts %q to queue behind backend %d (the sessions queued behind it, last read)", collapsedSpace(prefix), blocker), func() (reading, bool) {
 		var read reading
 		read.Seen, read.Queued = queuedBehind(t, database, blocker, prefix)
-		return read, read.Queued != 0
-	}).Queued
+		return read, len(read.Queued) != 0
+	}).Queued[0]
 }
 
 // queuedBehind reads once, through the pool and so from a fresh view, each session of database
 // that waits on a lock the backend blocker holds (pg_blocking_pids), with its statement, and
-// answers them and the backend of the first whose statement starts with prefix, 0 for none. Each
-// statement is read with its white space collapsed (collapsedSpace), since a statement's literal
-// spans lines and indents.
-func queuedBehind(t *testing.T, database *store.Store, blocker int32, prefix string) ([]string, int32) {
+// answers them and the backends of those whose statement starts with prefix, in backend order.
+// Each statement is read with its white space collapsed (collapsedSpace), since a statement's
+// literal spans lines and indents.
+func queuedBehind(t *testing.T, database *store.Store, blocker int32, prefix string) ([]string, []int32) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select pid, coalesce(query, '') from pg_stat_activity
@@ -1895,15 +1908,15 @@ func queuedBehind(t *testing.T, database *store.Store, blocker int32, prefix str
 	var (
 		want   = collapsedSpace(prefix)
 		seen   []string
-		queued int32
+		queued []int32
 		pid    int32
 		query  string
 	)
 	if _, err := pgx.ForEachRow(rows, []any{&pid, &query}, func() error {
 		statement := collapsedSpace(query)
 		seen = append(seen, fmt.Sprintf("backend %d: %s", pid, statement))
-		if queued == 0 && strings.HasPrefix(statement, want) {
-			queued = pid
+		if strings.HasPrefix(statement, want) {
+			queued = append(queued, pid)
 		}
 		return nil
 	}); err != nil {

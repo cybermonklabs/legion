@@ -13,7 +13,7 @@ The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/referen
 `internal/dispatch/reviewer/preserve.go` holds the rules for what a rewrite keeps, and `internal/dispatch/api/text_rewrites.go` describes how a run that does not end is ended.
 A run still `rewriting` once it is older than `askRewriteBound` (five minutes) is ended as `failed`, "the rewrite did not finish", with its quiet `ask.rewrite_failed`: by its own timer, by a press that finds it, or by the maintenance pass, which runs about once a minute, for a run whose process stopped.
 Each of those ends, and the run's own outcome, decides on the run's row under the ask's owner's lock, so the first to take it writes and the others write nothing; a read reports only what was committed, so a run whose process stopped reads `rewriting` until a pass ends it.
-The pass waits for no owner's lock: it leaves a run whose ask's owner another write holds to its next pass.
+The pass's step that ends these runs waits for no owner's lock: it leaves a run whose ask's owner another write holds to the next pass.
 
 Every read of an ask carries `rewrite {state, by, at, original, reason?}` where a rewrite touched it: `rewriting`, `rewritten` or `failed`, and `original` the wording before it.
 It comes from the ask's newest `ask.edited` that is a rewrite, or from a person's Rewrite that runs or failed after the wording was last written (`text_rewrites.go`).

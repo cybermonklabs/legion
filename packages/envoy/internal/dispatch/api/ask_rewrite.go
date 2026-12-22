@@ -50,7 +50,7 @@ import (
 //     run's rewrite; else the refine writes nothing and fails nothing. The message thread keeps
 //     the reply.
 //   - A run that has not ended once it is older than askRewriteBound by the database's clock is
-//     ended as failed, "the rewrite did not finish" (expireAskRewrite): by its own timer
+//     ended as failed, "the rewrite did not finish" (expireAskRewriteTx): by its own timer
 //     (endAtBound), by a press that finds it, or by the maintenance pass for a run whose process
 //     stopped. Every write that ends a run decides on its row under the ask's owner's lock, so of
 //     the expiry and the run's own outcome the first to take that lock writes and the other

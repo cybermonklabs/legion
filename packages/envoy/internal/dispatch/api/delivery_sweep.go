@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -294,27 +293,6 @@ func (s *server) expireLeftAskRewrites(ctx context.Context) {
 // run past askRewriteBound it leaves to its next pass because another transaction holds the ask's
 // owner.
 const askRewriteOwnerBusyLine = "dispatch: a rewrite run past its bound is left to the next pass: its ask's owner is busy"
-
-// errOwnerBusy is a tried owner read's answer for an owner whose lock another transaction holds
-// (triedOwnerRead).
-var errOwnerBusy = errors.New("another transaction holds the owner's lock")
-
-// triedOwnerRead reads under the owner's lock in tx, as lockedOwnerRead does, only where no other
-// transaction holds that lock: it tries the lock (store.TryLockOwners), waiting for nobody, and
-// answers errOwnerBusy for an owner it could not take. The read runs in the statement after the
-// lock, so it sees every commit of the lock's previous holder.
-func triedOwnerRead(tx pgx.Tx) ownerRead {
-	return func(ctx context.Context, owner store.Owner, sql string, args []any, dest ...any) error {
-		taken, err := store.TryLockOwners(ctx, tx, owner)
-		if err != nil {
-			return err
-		}
-		if len(taken) == 0 {
-			return errOwnerBusy
-		}
-		return tx.QueryRow(ctx, sql, args...).Scan(dest...)
-	}
-}
 
 // resumeOwedDelivery sends one owed attempt, as a repeat under its write's key sends it, bound to
 // its number and holding no claim of its own: an attempt a live sender took in the meantime, or

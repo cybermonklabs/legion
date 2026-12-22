@@ -191,8 +191,8 @@ func ownerInvalid() error {
 
 // ownerRead makes the read an owner check decides on: the statement, the arguments it takes and
 // the destinations its one row is scanned into, for the owner named. The check that guards a
-// write takes that owner's lock ahead of it (lockedOwnerRead); the one that only spares work
-// takes no lock (pooledOwnerRead).
+// write takes that owner's lock ahead of it, waiting for it (lockedOwnerRead) or only trying it
+// (triedOwnerRead); the one that only spares work takes no lock (pooledOwnerRead).
 type ownerRead func(ctx context.Context, owner store.Owner, sql string, args []any, dest ...any) error
 
 // lockedOwnerRead reads under the owner's lock in tx: the lock first and the read in the next
@@ -200,6 +200,27 @@ type ownerRead func(ctx context.Context, owner store.Owner, sql string, args []a
 func lockedOwnerRead(tx pgx.Tx) ownerRead {
 	return func(ctx context.Context, owner store.Owner, sql string, args []any, dest ...any) error {
 		return store.LockOwnerAndRead(ctx, tx, owner, sql, args, dest...)
+	}
+}
+
+// errOwnerBusy is a tried owner read's answer for an owner whose lock another transaction holds
+// (triedOwnerRead).
+var errOwnerBusy = errors.New("another transaction holds the owner's lock")
+
+// triedOwnerRead reads under the owner's lock in tx, as lockedOwnerRead does, only where no other
+// transaction holds that lock: it tries the lock (store.TryLockOwners), waiting for nobody, and
+// answers errOwnerBusy for an owner it could not take. The read runs in the statement after the
+// lock, so it sees every commit of the lock's previous holder.
+func triedOwnerRead(tx pgx.Tx) ownerRead {
+	return func(ctx context.Context, owner store.Owner, sql string, args []any, dest ...any) error {
+		taken, err := store.TryLockOwners(ctx, tx, owner)
+		if err != nil {
+			return err
+		}
+		if len(taken) == 0 {
+			return errOwnerBusy
+		}
+		return tx.QueryRow(ctx, sql, args...).Scan(dest...)
 	}
 }
 
@@ -216,9 +237,10 @@ func pooledOwnerRead(q queryer) ownerRead {
 // that does not exist, or, when deleted is refusesDeleted, a project document its delete marked
 // (410 ARTIFACT_DELETED, artifactDeletedError). It answers an issue owner's status and whether
 // that issue is open - a project document is always open - and leaves refusing a closed issue to
-// each write that does. The check that decides reads under the owner's lock (lockedOwnerRead),
-// the one made before any transaction opens reads through the pool (pooledOwnerRead); the two
-// differ in read alone, so both refuse exactly the same.
+// each write that does. The check that decides reads under the owner's lock (lockedOwnerRead, or
+// triedOwnerRead, which answers errOwnerBusy for an owner another transaction holds), the one made
+// before any transaction opens reads through the pool (pooledOwnerRead); they differ in read
+// alone, so each refuses exactly what the others refuse.
 func ownerStatus(ctx context.Context, owner owner, read ownerRead, deleted deletedDocument) (*string, bool, error) {
 	if (owner.IssueKey == nil) == (owner.ArtifactID == nil) {
 		return nil, false, ownerInvalid()
