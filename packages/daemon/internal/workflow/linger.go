@@ -1093,7 +1093,8 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 
 // Recheck each waiting task before asking the core whether the issue can enter verifying.
 // Each take changes the record that the next task reads. Keep a held merge's snapshot complete
-// so the close checks read the same merge before and after the hold clears.
+// so the close checks read the same merge before and after the hold clears. An issue a person moved
+// out of the workflow is not rechecked, so no recheck writes testing over that move.
 func (e *Engine) recheckMerges(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
 	if movedOutOfWorkflow(issue) {
 		return judgedMerge{}, nil

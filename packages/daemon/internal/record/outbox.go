@@ -47,7 +47,8 @@ const (
 	// runner time, which the core's runner applies when it comes due (CorePoint,
 	// outbox_core_point.go).
 	OutboxKindCorePoint OutboxKind = "core_point"
-	// OutboxKindTaskPullRequestsClose keeps queued task-close rows readable across an upgrade.
+	// OutboxKindTaskPullRequestsClose is a task-close row: the daemon still runs the rows earlier
+	// releases queued, and nothing queues new ones.
 	OutboxKindTaskPullRequestsClose OutboxKind = "task_pull_requests_close"
 	// OutboxKindTaskCopyRemove removes the working copy of a task that a later version of the
 	// plan removed (TaskCopyRemove).

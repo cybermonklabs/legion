@@ -70,7 +70,7 @@ func TestOnMainTable(t *testing.T) {
 				"effect owe_task task=t place=1", "effect open", "effect notice",
 				"effect end_step task=t result=failed returnedTo=1"}},
 		// Sites 2a and 3: a task's own tester fails it where its work is on main. The failure sends
-		// back only m's current head, so it reads onMain alone (CHECK 2026-12-22 17:10Z: a task's own
+		// back only m's current head, so it reads onMain alone (a task's own
 		// failing report at its new head concerns new work, not work on main), and WasOnMain alone
 		// returns m as the control does (TestAnOwnFailureAtTheNewHeadOfATaskWhoseWorkWasOnMainReturnsIt
 		// on a plan that does not attest).
@@ -251,7 +251,7 @@ func TestARejectionAtTheNewHeadOfATaskWhoseWorkWasOnMainReturnsIt(t *testing.T) 
 	}
 }
 
-// A task's own failing report at its new head returns it as today (CHECK 2026-12-22 17:10Z: a
+// A task's own failing report at its new head returns it as today (a
 // task's own failing report at its new head concerns new work, not work on main). m stands at its
 // testing step on a plan that does not attest, its own pull request open at m1, and its tester fails
 // it at m1. With the on-main fact (m1 on main) the failure is refused as main's (ownOnMainFailure)

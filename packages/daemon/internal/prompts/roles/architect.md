@@ -108,7 +108,7 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.
 
 - **The merge and the phase:** Each merging task has its own merge.
   An early merge ends only that task and leaves the other tasks and their pull requests alone.
-  The issue enters `verifying` when all its tasks are finished and nothing holds its final move.
+  The issue enters `verifying` when all its tasks are done and nothing holds its final move.
   Accept each task's work at the head in its `Pull request:` notice.
   `pr-holds-close` and `pr-link-refused` name a linked pull request and what to do about it.
   `pr-closed-others-open` names a pull request that closed without merging and the ones still open.

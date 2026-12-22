@@ -896,7 +896,7 @@ Pinning the head prevents the merger from merging a new push it has not read.
 
 An issue can have several merging tasks.
 Each early merge finishes only its task; sibling tasks continue and their open pull requests stay open.
-The issue enters `verifying` when its tasks are finished and nothing holds the final move.
+The issue enters `verifying` when its tasks are done and nothing holds the final move.
 
 The merge carries a message the merger writes itself,
 `--subject '<pull request title> (#<n>)' --body ''`. GitHub's own default

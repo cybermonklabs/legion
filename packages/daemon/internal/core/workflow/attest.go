@@ -328,8 +328,7 @@ func revocable(t Task) bool {
 // standsOnMain says whether t's steps passed and its work is on main (onMain), whoever put it
 // there. No return can bring an input its head lacks (revocable is false), and it holds no task that
 // needs it nor the merge's gate (inputDone), so the issue reaches verifying, whose checks raise a
-// defect of main's. It is done only as any task is, through finishAttested (LEGION's decision of
-// 2026-12-16 22:42Z, INFRA-3570).
+// defect of main's. It is done only as any task is, through finishAttested.
 func standsOnMain(t Task) bool {
 	return stepsPassed(t) && onMain(t)
 }
@@ -1160,7 +1159,7 @@ func readInputsReady(s State, t Task) bool {
 // WaitsAtMergeGate says whether t waits for attestation at its merge's gate: its line merges, its
 // place is its last step with a place of its line after it, and its step's Wait is attestation (the
 // copy's GateRead and wait). The runner loads such a task's own pull request at a Settle, so the move
-// into its merge takes a merge already made (LEGION's decision of 2026-12-17 05:01Z, INFRA-3570).
+// into its merge takes a merge already made.
 func WaitsAtMergeGate(t Task) bool {
 	return t.Wait == WaitAttestation && Merges(t) && isStepPlace(t, t.At) && !isStepPlace(t, t.At+1) &&
 		t.At < int64(len(t.Line))
@@ -1170,7 +1169,7 @@ func WaitsAtMergeGate(t Task) bool {
 // still owed at the task's place and role (moot, entry superseded), as an entry does before it waits
 // for an agent, then forgets the task's occupant; the wait's release owes a fresh entry. A start left
 // owed would still be sent while no occupant holds its agent, so a second task could start on that
-// agent (INFRA-3570 S2; the copy's Faults/AttestWaitKeepsOwed).
+// agent (the copy's Faults/AttestWaitKeepsOwed).
 func (st *stepping) waitAttestation(ti int) {
 	if t := st.s.Tasks[ti]; t.Wait != WaitAttestation {
 		st.mootOwed(func(o Owed) bool {
@@ -1381,15 +1380,15 @@ func (st *stepping) settleAttestations() {
 // on a person's approval only where its reviewer's row holds a report, a Commit or a Record, as the
 // round reads a person's approval (pullRound): the rejoin keeps of the row's report only what this
 // settle's rejoin reads (rejoinedRow), so the report of the round before it passes nothing. The wait of
-// a task whose work is on main is not held for its review (LEGION 2026-12-17 22:52Z, INFRA-3570). A
+// a task whose work is on main is not held for its review. A
 // task that has not started (At 0, its first step not yet entered), passed or running, is not
 // rejoined: its first start reads its inputs, and a rejoin in its place would count a pass and move a
 // start back that never ran (the copy's FirstStartRejoin). A task that only attests and waits for
 // attestation before its first join (no joined head, and no run of its own at its first attesting
 // place), where a request for changes sent an input back before its step ever ran, has no work that
 // stands on a join: once its join is ready it reads its inputs again, and since its step never
-// started, the start its first join kept stands for the new join (Carried; LEGION 2026-12-19
-// 11:30:16Z; the copy's RejoinsUnjoined). While a task verifies, rejoinAttester holds such a task
+// started, the start its first join kept stands for the new join (Carried; the copy's
+// RejoinsUnjoined). While a task verifies, rejoinAttester holds such a task
 // for the verifying instead, as it holds every rejoin (aTaskVerifies, waitVerifying).
 //
 // Obligations (C5): it opens, closes and withdraws only what the moves it makes do. A task sent back
@@ -1918,8 +1917,8 @@ func lackingInputs(s State, t Task) []Input {
 // for the inputs it needs now (readStands), and that read lacks one of them: one its join takes now
 // (joinedCurrent), or the head at which an input was attested by an attester that does not read t
 // (containsAttestationHeads). The head cannot change, so no read of it says otherwise: the settle
-// returns t to its last implementation step (returnLacking), unless it stands as on main (LEGION's
-// decision of 2026-12-16 22:36Z, INFRA-3570; main's workflow/attestation.go:216-229 at 22fa0ba1).
+// returns t to its last implementation step (returnLacking), unless it stands as on main (main's
+// workflow/attestation.go:216-229 at 22fa0ba1).
 func readLacksInput(s State, t Task) bool {
 	return implements(t) && readInputsReady(s, t) && readStands(s, t) &&
 		(!joinedCurrent(s.Tasks, t) || !containsAttestationHeads(s, t))
@@ -1933,9 +1932,9 @@ func readLacksInput(s State, t Task) bool {
 // (queueAttestationRead). While an input t reads through an attester still runs, its join is not
 // ready and t waits. The settle's last pass returns such a task that implements, passed or waiting for
 // attestation at the merge's gate, to its last implementation step through the ordinary start
-// (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), and rejoins such a task that implements
-// nothing, passed or waiting at the gate (rejoinAttester, 08:05Z; main's workflow/attestation.go:800-804
-// at 22fa0ba1), unless it stands as on main (returnLacking). Main's unreadable, :1037-1054. INFRA-3570.
+// and rejoins such a task that implements
+// nothing, passed or waiting at the gate (rejoinAttester; main's workflow/attestation.go:800-804
+// at 22fa0ba1), unless it stands as on main (returnLacking). Main's unreadable, :1037-1054.
 func unreadable(s State, t Task) bool {
 	_, ready := readInputs(s, t)
 	_, ran := latestRunAt(s.Runs, t.ID, t.At)

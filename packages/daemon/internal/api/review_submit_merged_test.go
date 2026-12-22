@@ -184,7 +184,7 @@ func mainFailureTells(t *testing.T, h *harness, reviewer claim.Token) int {
 
 // A request for changes at the merged head of the task's own pull request reaches the workflow as
 // any review does: the daemon posts it as the review App at that head and records it. The
-// workflow then refuses it as it refuses every failure of work on main (LEGION 2026-12-17): merged
+// workflow then refuses it as it refuses every failure of work on main: merged
 // work never returns, so the task's pass is unchanged and the task stays at its reviewer's step,
 // and the reviewer is told once that the failure is main's, and to approve the pull request and
 // pass the step. The reviewer's approval at the merged head then decides the round: the task moves
