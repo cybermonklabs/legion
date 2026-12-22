@@ -135,7 +135,7 @@ DAEMON_PROOFS = {
 
 # The entry scripts whose driver also runs this checkout's `dispatch` command under bun, as a
 # person or a session runs it, on a scratch Dispatch it starts: what each reads beyond the CLI's
-# sources, and whether it runs the operator's `legion`.
+# sources, whether it runs the operator's `legion`, and its size where it is not medium.
 CLI_PROOFS = {
     "experiment.sh": struct(legion = True),
     "forward-count-control.sh": struct(data = ["//packages/pi-legion:reads_live_proofs"]),
@@ -200,10 +200,11 @@ def live_proofs():
     for script, size in DAEMON_PROOFS.items():
         daemon_proof_test(script = script, size = size, deadline = _DEADLINES[size])
     for script, proof in CLI_PROOFS.items():
+        size = getattr(proof, "size", "medium")
         daemon_proof_test(
             script = script,
-            size = "large",
-            deadline = _DEADLINES["large"],
+            size = size,
+            deadline = _DEADLINES[size],
             cli = True,
             legion = getattr(proof, "legion", False),
             data = getattr(proof, "data", []),
