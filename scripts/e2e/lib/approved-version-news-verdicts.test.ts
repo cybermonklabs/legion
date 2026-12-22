@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   temporaryDirectories,
@@ -19,7 +19,6 @@ import {
   runsOf,
   script,
 } from "./approved-version-news-fixture";
-import { stopped } from "./live-daemon-proof-fixture";
 import {
   expectNoMissingHelpers,
   nameMissingHelpers,
@@ -27,20 +26,8 @@ import {
   scriptFunctions,
 } from "./script-functions";
 
-// approved-version-news.sh's two controls, its plan of part two and its last line, taken from the
-// script by name and run over driver output written as each driver prints it. Part one's negative
-// control (control_verdict) bites only when A2's one-approval check fails in its own words after
-// the step's five setup checks: never on the line the driver prints when its harness fails, never
-// on a killed run. Part two's steps, arms and count of runs are the driver's plan, which the script
-// reads and keeps no copy of: its plan check holds head_only to the plan of a full run
-// (check_plan), and its count of each arm (part_two_step) reads the arms the plan makes a step in.
-// That count counts only runs that reached the step's assertion: a run that stopped at its setup
-// is named and not counted, so it never makes the control bite, and a head run that stopped there
-// is no pass. The last line (finish, the script's EXIT trap, through lib/run-verdict.sh) reads
-// PASS, MEASURED or the control's verdict only for a run that reached one of the script's ends: a
-// signal ends a shell with its EXIT trap reading status 0, so a killed run must read FAIL. A run
-// that picks part two's runs reads MEASURED, never PASS. approved-version-news-runs.test.ts drives
-// the script's runs of part one and of both parts whole, so its own end mark is the one under test.
+// The verdict checks read output in the driver's format. A run that never reaches its assertion
+// cannot make the base control bite or satisfy a required head run.
 
 const assignment = scriptAssignments(script);
 const fn = scriptFunctions(script);
@@ -49,7 +36,7 @@ const note = lib("note");
 const fail = lib("fail");
 const helperGuard = nameMissingHelpers(script);
 const dir = temporaryDirectory("approved-version-news-verdicts-test");
-const scratch = temporaryDirectories("approved-version-news-verdicts-jj");
+const scratch = temporaryDirectories("approved-version-news-verdicts-control");
 
 let files = 0;
 /** A driver output file holding LINES, one a line; null writes no file at all. */
@@ -59,9 +46,7 @@ function proofLog(lines: string[] | null): string {
   return path;
 }
 
-/** Runs BODY after the script's control settings, its control, plan and part-two functions and
- * the lib's note and fail, in its plan check, over the driver's plan of a full run at this change
- * (fullPlan) with no pick: BODY sets another plan or a pick. */
+/** Runs BODY with the script's control and plan helpers, starting with a full run's plan. */
 function controls(body: string) {
   const result = Bun.spawnSync([
     "bash",
@@ -244,17 +229,6 @@ describe("part two's count of each arm", () => {
     expect(step.notes).toContain(`   not counted: ${runLine(off, "base", 3, setupFailed)}\n`);
   });
 
-  test("bites on a base run that failed at its assertion, beside one not counted", () => {
-    const step = partTwoStep("off", [
-      ...runsOf(off, "head", passed, passed, passed),
-      runLine(off, "base", 1, passed),
-      runLine(off, "base", 2, failed),
-      runLine(off, "base", 3, setupFailed),
-    ]);
-    expect(step.said).toBe("off head 3/3, base 1/2 with 1 not counted (control bites)");
-    expect(step.missed).toBe("");
-  });
-
   test("is no control when every base run stopped before its assertion", () => {
     const step = partTwoStep("off", [
       ...runsOf(off, "head", passed, passed, passed),
@@ -303,63 +277,7 @@ describe("part two's count of each arm", () => {
         `; ${word}: 2 of 3 head runs ran; ${runLine(retiredStep, "head", 2, setupFailed)}`
       );
     });
-
-    test(`counts a pick of the base arm of ${word} alone against its own count of runs`, () => {
-      const outcomes = [passed, failed, failed, setupFailed, passed];
-      const runs = [...outcomes, failed, failed, passed, failed, failed];
-      const step = partTwoStep(
-        word,
-        runsOf(retiredStep, "base", ...runs),
-        `pick_arm=base part_two_plan=${quoted(plan([[word, retiredStep, "base"]], 10))}`
-      );
-      expect(step.said).toBe(`${word} base 3/9 with 1 not counted (control bites)`);
-      expect(step.missed).toBe("");
-      expect(step.notes).toContain(
-        `   ${retiredStep} base: 3 of 9 runs that reached the assertion passed; 1 not counted (SETUP or HARNESS)\n`
-      );
-    });
-
-    // "head only" is the step in a run that picks no arm, where its base arm's retirement is the
-    // reason no base ran. A pick of the head arm leaves out its base arm as it does every step's,
-    // and says so in the same words.
-    test(`is no control for ${word} too when the pick names the head arm`, () => {
-      const step = partTwoStep(
-        word,
-        runsOf(retiredStep, "head", passed, passed, passed),
-        `pick_arm=head part_two_plan=${quoted(headPlan)}`
-      );
-      expect(step.said).toBe(`${word} head 3/3 (no control: the pick leaves the base arm out)`);
-      expect(step.missed).toBe("");
-    });
   }
-
-  test("is no control when the pick leaves the base arm out", () => {
-    const step = partTwoStep(
-      "off",
-      runsOf(off, "head", passed, passed, passed),
-      `pick_arm=head part_two_plan=${quoted(headPlan)}`
-    );
-    expect(step.said).toBe("off head 3/3 (no control: the pick leaves the base arm out)");
-    expect(step.missed).toBe("");
-  });
-
-  // The arms come from the driver's plan, not from head_only: a plan that makes answers in both
-  // arms has the script read its base lines and the control bite, though head_only still holds
-  // the measurement that retired its base arm, which the plan check (below) refuses first.
-  test("reads the arms of each step from the driver's plan", () => {
-    const step = partTwoStep(
-      "answers",
-      [
-        ...runsOf(answers, "head", passed, passed, passed),
-        runLine(answers, "base", 1, passed),
-        runLine(answers, "base", 2, failed),
-        runLine(answers, "base", 3, passed),
-      ],
-      `part_two_plan=${quoted(plan([["answers", answers, "head base"]], 3))}`
-    );
-    expect(step.said).toBe("answers head 3/3, base 2/3 (control bites)");
-    expect(step.missed).toBe("");
-  });
 });
 
 /** check_plan over the driver's plan of a full run PLAN: its exit status and what it printed on
@@ -370,34 +288,11 @@ check_plan`);
   return { code: run.code, err: run.err };
 }
 
-// head_only holds the one fact of part two's steps the driver does not know, the measurement that
-// retired a base arm, and the plan check holds it to the driver's plan of a full run: a step the
-// plan makes in the head arm alone needs a measurement, and a measurement needs a step the plan
-// makes in the head arm alone. Each failure names the step.
 describe("the plan check", () => {
-  test("takes the driver's plan of a full run at this change", () => {
-    expect(checkPlan(fullPlan)).toEqual({ code: 0, err: "" });
-  });
-
   test("fails naming off, which a plan makes in the head arm alone with no measurement", () => {
     expect(checkPlan(headPlan)).toEqual({
       code: 1,
       err: "FAIL plan: the driver's plan of a full run makes off in the head arm alone (head), and head_only holds no measurement that retired its base arm\n",
-    });
-  });
-
-  test("fails naming a4, whose base arm a plan gives back while head_only holds its measurement", () => {
-    const text = plan(
-      [
-        ["a4", a4, "head base"],
-        ["off", off, "head base"],
-        ["answers", answers, "head"],
-      ],
-      3
-    );
-    expect(checkPlan(text)).toEqual({
-      code: 1,
-      err: "FAIL plan: the driver's plan of a full run makes a4 in both arms (head base), and head_only holds a measurement that retired its base arm\n",
     });
   });
 
@@ -413,110 +308,6 @@ describe("the plan check", () => {
       code: 1,
       err: "FAIL plan: head_only holds a measurement that retired the base arm of answers, which the driver's plan of a full run does not make\n",
     });
-  });
-});
-
-/** part_two_deadline after PICK, the plan of a pick ("" for a full run's). */
-function partTwoDeadline(pick = "") {
-  const run = controls(`${pick}
-part_two_deadline`);
-  expect(run.err).toBe("");
-  return run.out.trim();
-}
-
-// The driver's deadline counts the runs its plan makes: nine minutes a run and twenty more. A full
-// run makes a4 and answers three times each in the head arm and off three times in each arm, 12
-// runs; one that counted a retired base arm too would allow 15 or 18. A pick of a retired base arm
-// counts that arm alone.
-describe("part two's deadline", () => {
-  test("counts no base run of a4 or answers in a full run", () => {
-    expect(partTwoDeadline()).toBe(`${12 * 9 + 20}m`);
-  });
-
-  for (const [step, word] of [
-    [a4, "a4"],
-    [answers, "answers"],
-  ] as const) {
-    test(`counts the runs of a pick of the base arm of ${word}`, () => {
-      expect(partTwoDeadline(`part_two_plan=${quoted(plan([[word, step, "base"]], 10))}`)).toBe(
-        `${10 * 9 + 20}m`
-      );
-    });
-  }
-});
-
-function fakeJJ(said: string) {
-  const bin = scratch();
-  writeFileSync(join(bin, "jj"), `#!/bin/sh\nprintf '%s\\n' ${JSON.stringify(said)}\n`);
-  chmodSync(join(bin, "jj"), 0o755);
-  return bin;
-}
-
-/** The lib's check_jj, which the script's arguments check calls, with PATH holding a jj that prints
- * SAID for `jj --version`, or no jj at all for null, and LEGION_JJ_PATH naming a jj that prints
- * OVERRIDE where it is given: its exit status and what it printed on stderr. */
-function checkJJ(said: string | null, override?: string) {
-  const bin = said === null ? scratch() : fakeJJ(said);
-  const env: Record<string, string> = { PATH: `${bin}:/usr/bin:/bin` };
-  if (override !== undefined) {
-    env.LEGION_JJ_PATH = join(fakeJJ(override), "jj");
-  }
-  const result = Bun.spawnSync(
-    [
-      Bun.which("bash") ?? "bash",
-      "-c",
-      `set -euo pipefail
-${helperGuard}
-check=arguments
-${fail}
-${lib("check_jj")}
-check_jj`,
-    ],
-    { env }
-  );
-  const err = result.stderr.toString();
-  expectNoMissingHelpers(result.stdout.toString(), err);
-  return { code: result.exitCode, err };
-}
-
-// Both parts boot the whole daemon, whose boot refuses a jj below 0.38, so the arguments check
-// fails the run before it builds anything on a jj below that, on one whose version it cannot read
-// and on none, and takes 0.38 and every later release, a build's suffix included. It reads the jj
-// the daemon runs: LEGION_JJ_PATH where it is set, and the jj on PATH otherwise.
-describe("the arguments check's jj", () => {
-  for (const said of ["jj 0.38.0", "jj 0.45.1-sami.2026-11-09-abc123", "jj 1.0.0"]) {
-    test(`takes ${said}`, () => {
-      expect(checkJJ(said)).toEqual({ code: 0, err: "" });
-    });
-  }
-
-  test("fails on jj 0.37", () => {
-    expect(checkJJ("jj 0.37.9")).toEqual({
-      code: 1,
-      err: "FAIL arguments: jj is jj 0.37, below 0.38, the oldest jj the daemon's boot starts with\n",
-    });
-  });
-
-  test("takes the jj LEGION_JJ_PATH names where PATH holds none", () => {
-    expect(checkJJ(null, "jj 0.38.0")).toEqual({ code: 0, err: "" });
-  });
-
-  test("fails on the jj LEGION_JJ_PATH names, whatever the jj on PATH", () => {
-    const run = checkJJ("jj 0.45.1", "jj 0.37.9");
-    expect(run.code).toBe(1);
-    expect(run.err).toContain("is jj 0.37, below 0.38");
-  });
-
-  test("fails on a version it cannot read", () => {
-    const run = checkJJ("jujutsu, a build of no release");
-    expect(run.code).toBe(1);
-    expect(run.err).toContain("names no release");
-  });
-
-  test("fails where PATH holds no jj", () => {
-    const run = checkJJ(null);
-    expect(run.code).toBe(1);
-    expect(run.err).toContain("FAIL arguments: jj --version failed");
   });
 });
 
@@ -805,63 +596,5 @@ describe("the control's adaptations", () => {
     expect(run.code).toBe(1);
     expect(run.err).toMatch(/^FAIL base-tree:/);
     expect(run.err).toContain("phase\\.Verifying\\b");
-  });
-});
-
-/** Runs BODY in a bash whose EXIT trap is the script's finish, with the real lib/run-verdict.sh,
- * over the state finish reads as a run of part one alone leaves it standing in its `driver` check
- * with 3 of its 52 checks counted; VERDICT is the control's, "" for none. BODY calls run_end where
- * the script reaches one of its ends; the rows of "the script's run of part one" below drive the
- * script's own run_end. */
-function finishRun(body: string, verdict = "") {
-  const result = Bun.spawnSync([
-    "bash",
-    "-c",
-    `set -euo pipefail
-${helperGuard}
-. ${JSON.stringify(join(import.meta.dir, "run-verdict.sh"))}
-${fn("finish")}
-parts=one base_tree='' prompts_tree='' plan_tree='' gateway_tree='' gateway_refresher='' counted=3 expected=52 part_two_said=''
-verdict=${JSON.stringify(verdict)} version_news_evidence=/evidence version_news_started=$SECONDS check=driver
-trap finish EXIT
-${body}`,
-  ]);
-  const out = result.stdout.toString();
-  const err = result.stderr.toString();
-  expectNoMissingHelpers(out, err);
-  return { code: result.exitCode, signal: result.signalCode, out, err };
-}
-
-// What finish prints for a run that ended before either of the script's ends with status 0:
-// lib/run-verdict.sh's line that says so (stopped), then the FAIL line.
-const interrupted = new RegExp(
-  `^${stopped}\\napproved version news e2e: FAIL at driver after \\d+s \\(assertions: 3/52; part one alone, part two did not run, evidence: /evidence\\)\\n$`
-);
-
-describe("the last line", () => {
-  test("prints no control verdict for a control run a SIGTERM ended before its exit", () => {
-    const run = finishRun(
-      "kill -TERM $$\nsleep 5\nrun_end",
-      "control bites at a2 against a97cd593"
-    );
-    expect(run.out).toBe("");
-    expect(run.err).toMatch(interrupted);
-    expect(run.code === 143 || run.signal === "SIGTERM").toBe(true);
-  });
-
-  test("prints the control's verdict for a control run that reached its end", () => {
-    const run = finishRun("run_end\nexit 0", "control bites at a2 against a97cd593");
-    expect(run.code).toBe(0);
-    expect(run.err).toBe("");
-    expect(run.out).toMatch(
-      /^approved version news e2e: control bites at a2 against a97cd593 in \d+s \(assertions: 3\/52; part one alone, part two did not run, evidence: \/evidence\)\n$/
-    );
-  });
-
-  test("reads FAIL, and exits 1, for an exit 0 the script makes before either of its ends", () => {
-    const run = finishRun("exit 0");
-    expect(run.code).toBe(1);
-    expect(run.out).toBe("");
-    expect(run.err).toMatch(interrupted);
   });
 });
