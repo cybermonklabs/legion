@@ -13,7 +13,7 @@
 -- drop trigger if exists recoveries_tree_fence on recoveries;
 -- drop table recoveries;
 -- alter table claims drop column provider_error_at, drop column clean_turn_at;
--- delete from schema_version where version = 20261222053042;
+-- delete from schema_version where version = 20261222141137;
 -- commit;
 
 create table recoveries (

@@ -10,7 +10,7 @@ import (
 // keeps older work and restores the earlier database. The same migration then runs again.
 func TestTheDaemonRecoveryMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
-	const version = 20261222053042 // 20261222053042_daemon_recoveries.up.sql
+	const version = 20261222141137 // 20261222141137_daemon_recoveries.up.sql
 	st := emptyStore(t)
 	migrateThrough(t, st, version-1)
 

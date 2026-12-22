@@ -24,7 +24,7 @@ const (
 )
 
 // daemonRecoveriesVersion installs a fence trigger on recoveries and needs the fence function.
-const daemonRecoveriesVersion = 20261222053042
+const daemonRecoveriesVersion = 20261222141137
 
 // migrateBeforeTreeFence applies only migrations before the fence and returns the fence itself.
 // This leaves listener_reports in place and lets the tests apply or roll back only the migrations

@@ -242,7 +242,7 @@ const treeFenceMigration = 20261222035058
 const (
 	treeScopeHeadsMigration   = 20261222045321
 	treeLocksMigration        = 20261222045352
-	daemonRecoveriesMigration = 20261222053042
+	daemonRecoveriesMigration = 20261222141137
 )
 
 // storeWithholding opens a database with every embedded migration applied as Store.Migrate
