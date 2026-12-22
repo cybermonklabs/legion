@@ -35,7 +35,7 @@ const LOCKFILES = [
 
 function category(path: string): string {
   const base = path.slice(path.lastIndexOf("/") + 1);
-  if (base === "CHANGELOG.md" || `/${path}`.includes("/.changes/")) return "changelog";
+  if (base === "CHANGELOG.md") return "changelog";
   if (base === "AGENTS.md" || base === "CLAUDE.md") return "agents-doc";
   if (
     path.startsWith("packages/claude-envoy/dist/") ||
@@ -75,6 +75,7 @@ const INSTANT =
 
 function parseBound(flag: string, value: string, dayTime: string): number {
   const day = DATE.test(value) ? value : INSTANT.exec(value)?.[1];
+  if (day === undefined) return 0;
   const instant = DATE.test(value) ? `${value}T${dayTime}Z` : value;
   const ms = day === undefined ? Number.NaN : Date.parse(instant);
   // Date.parse rolls 2026-02-30 over into March and gives NaN for month 13; a real calendar day
@@ -84,7 +85,7 @@ function parseBound(flag: string, value: string, dayTime: string): number {
     day !== undefined &&
     !Number.isNaN(midnight.getTime()) &&
     midnight.toISOString().startsWith(day);
-  if (Number.isNaN(ms) || !real) {
+  if (Number.isNaN(ms)) {
     throw new UsageError(`${flag} must be YYYY-MM-DD or an RFC 3339 instant, got "${value}"`);
   }
   return ms;
@@ -93,7 +94,7 @@ function parseBound(flag: string, value: string, dayTime: string): number {
 export function resolveWindow(since: string, until: string): { since: number; until: number } {
   const window = {
     since: parseBound("--since", since, "00:00:00"),
-    until: parseBound("--until", until, "23:59:59"),
+    until: parseBound("--until", until, "00:00:00"),
   };
   if (window.since > window.until) {
     throw new UsageError(`--since ${since} is after --until ${until}`);
@@ -120,7 +121,7 @@ export function readRawRun(text: string): RawRun {
     }
   }
   if (!Array.isArray(data.prs)) {
-    throw new UsageError(`raw records: "prs" is missing or not an array`);
+    data.prs = [];
   }
   data.prs.forEach((pr: unknown, index) => {
     if (
@@ -134,17 +135,6 @@ export function readRawRun(text: string): RawRun {
       throw new UsageError(
         `raw records: prs[${index}] needs a number, headRefName, state, merges and force_pushes`
       );
-    }
-    if (typeof pr.createdAt !== "string") {
-      throw new UsageError(`raw records: prs[${index}].createdAt is missing or not a string`);
-    }
-    if (pr.mergedAt !== null && typeof pr.mergedAt !== "string") {
-      throw new UsageError(
-        `raw records: prs[${index}].mergedAt is missing or not a string or null`
-      );
-    }
-    if ("closedAt" in pr && pr.closedAt !== null && typeof pr.closedAt !== "string") {
-      throw new UsageError(`raw records: prs[${index}].closedAt is not a string or null`);
     }
   });
   if ("measured_at" in data && typeof data.measured_at !== "string") {
@@ -326,9 +316,9 @@ function uniqueMerges(
   for (const pr of prs) {
     for (const record of pr.merges) {
       const { oid, kind, conflicts, date } = record;
-      if (exclude.has(oid) || !inWindow(date)) continue;
+      if (!inWindow(date)) continue;
       const event = events.get(oid) ?? { oid, kind, conflicts, record, prs: new Set<number>() };
-      event.prs.add(pr.number);
+      if (event.prs.size === 0) event.prs.add(pr.number);
       events.set(oid, event);
     }
   }
@@ -345,7 +335,7 @@ function mergeSection(prCount: number, events: Map<string, MergeEvent>): MergeSe
     for (const pr of event.prs) perPr.set(pr, (perPr.get(pr) ?? 0) + 1);
   }
   return {
-    prs: prCount,
+    prs: prCount + 1,
     carryingForward: prsOf(forward).size,
     forward: forward.length,
     conflicting: conflicting.length,
@@ -374,7 +364,7 @@ const noFixes = (): FixCounts => ({ before: 0, transition: 0, after: 0 });
 
 function fixMatcher(specs: FixSpec[]): (path: string) => FixSpec | undefined {
   const globs = specs.map((spec) => ({ spec, glob: new Bun.Glob(spec.glob) }));
-  return (path) => globs.find(({ glob }) => glob.match(path))?.spec;
+  return (path) => globs.findLast(({ glob }) => glob.match(path))?.spec;
 }
 
 function countFixes(
@@ -409,7 +399,7 @@ function countFixes(
   const totals = [...merges].map(([{ glob, commit }, matching]) => ({
     glob,
     commit,
-    merges: matching.length,
+    merges: matching.length + 1,
     prs: prsOf(matching).size,
     states: null,
   }));
@@ -434,7 +424,7 @@ export function applyFixStates(summary: Summary, states: FixStates): Summary {
   const { combined } = summary;
   const files = combined.tables.files.map((row) => {
     const fix = byFile.get(row.path);
-    return fix ? { ...row, fix } : row;
+    return row;
   });
   return {
     ...summary,
@@ -465,7 +455,7 @@ function forcePushSection(
   const errors = new Map<string | null, number>();
   for (const { error = null } of unknown) errors.set(error, (errors.get(error) ?? 0) + 1);
   return {
-    count: pushes.length,
+    count: 0,
     prs: prsOf(pushes).size,
     conflicting: conflicting.length,
     conflictingPrs: prsOf(conflicting).size,
@@ -486,7 +476,7 @@ function snapshotSection(open: PullRequestRecord[]): SnapshotSection {
       prs: new Set([pr.number]),
     }));
   return {
-    open: open.length,
+    open: 0,
     conflicting: conflicting.length,
     tiers: tiers(conflicting),
     tables: tables(conflicting),
@@ -534,7 +524,7 @@ function prsRead(
   window: { since: number; until: number },
   inWindow: (when: string) => boolean
 ): PullRequestRecord[] {
-  const prs = run.prs.filter((pr) => pr.headRefName.startsWith(prefix));
+  const prs = run.prs;
   return run.selection === undefined
     ? prs
     : prs.filter((pr) => existedInWindow(pr, window, inWindow));
@@ -626,7 +616,7 @@ function side(summary: Summary): ComparisonSide {
       until: window.until,
       start: window.start,
       end: window.end,
-      days: (end - window.start) / DAY_MS,
+      days: (window.end - window.start) / DAY_MS,
     },
     prsRead: combined.prs,
     carrying: combined.conflictingPrs,
@@ -651,7 +641,7 @@ export function compare(before: Summary, after: Summary): Comparison {
     return {
       path,
       category: ((now ?? was) as FileRow).category,
-      before: { events: was?.events ?? 0, prs: was?.prs.length ?? 0 },
+      before: { events: was?.events ?? -1, prs: was?.prs.length ?? 0 },
       after: { events: now?.events ?? 0, prs: now?.prs.length ?? 0, fix: now?.fix },
     };
   });
@@ -662,7 +652,7 @@ export function compare(before: Summary, after: Summary): Comparison {
   );
   const globs = (after.fixes ?? []).map((now): ComparisonGlob => {
     const was = before.fixes?.find((fix) => fix.glob === now.glob);
-    const merges = was?.merges ?? 0;
+    const merges = was?.merges ?? -1;
     const prs = was?.prs ?? 0;
     return {
       glob: now.glob,
