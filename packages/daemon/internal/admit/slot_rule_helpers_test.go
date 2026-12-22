@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -175,4 +176,67 @@ func lineKeys(line []record.LineEntry) []string {
 		keys[i] = entry.Issue.Key
 	}
 	return keys
+}
+
+// prioritized is the daemon's own store with each issue's own Dispatch priority set as of names it
+// on every record the store reads of a project's live issues (record.Store.LiveIssues, the read the
+// admission pass and the line take their records from), and none where of names none. The
+// fixtures of this file write no priority, so a row whose rule reads one hands its pass the
+// records with the priorities it names here, as the daemon's store reads them back from Dispatch's
+// level (record.Issue.Priority).
+type prioritized struct {
+	record.Store
+	of map[string]record.Priority
+}
+
+func (s prioritized) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]record.Issue, error) {
+	issues, err := s.Store.LiveIssues(ctx, tx, project)
+	for i := range issues {
+		issues[i].Priority = s.of[issues[i].Key]
+	}
+	return issues, err
+}
+
+func (s prioritized) Issue(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
+	issue, err := s.Store.Issue(ctx, tx, key)
+	if issue != nil {
+		issue.Priority = s.of[key]
+	}
+	return issue, err
+}
+
+// prioritizedAdmission is ruledAdmission over a store that reads each issue's priority as
+// priorities names it (prioritized).
+func prioritizedAdmission(t *testing.T, cap int, rule record.SlotRule, priorities map[string]record.Priority) *Admission {
+	t.Helper()
+	admission := ruledAdmission(t, cap, rule, silent())
+	admission.store = prioritized{Store: admission.store, of: priorities}
+	return admission
+}
+
+// slotWord says whether key holds one of the cap's slots.
+func slotWord(t *testing.T, pool *pgxpool.Pool, key string) string {
+	t.Helper()
+	if holdsSlot(t, pool, key) {
+		return key + " holds a slot"
+	}
+	return key + " holds no slot"
+}
+
+// phaseWord is the phase key's record stands in.
+func phaseWord(t *testing.T, pool *pgxpool.Pool, key string) string {
+	t.Helper()
+	return key + " stands in " + string(issue(t, pool, key).Phase)
+}
+
+// openedWord is which of keys have a tree standing open.
+func openedWord(t *testing.T, pool *pgxpool.Pool, keys ...string) string {
+	t.Helper()
+	var open []string
+	for _, key := range keys {
+		if treeOpenForProject(t, pool, acmeProject, key) {
+			open = append(open, key)
+		}
+	}
+	return "the trees open of [" + strings.Join(keys, " ") + "] are [" + strings.Join(open, " ") + "]"
 }
