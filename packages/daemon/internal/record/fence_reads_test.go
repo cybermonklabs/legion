@@ -440,7 +440,7 @@ func methodCalls(pkg string, receiver any) map[string]readCall {
 func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 	t.Parallel()
 	trace := &sqlcheck.Tracer{All: true}
-	st, err := store.OpenTraced(context.Background(), testpg.Clone(t, "legion_record_test"), trace)
+	st, err := store.OpenGated(context.Background(), testpg.Clone(t, "legion_record_test"), pg.Gate{}, trace)
 	if err != nil {
 		t.Fatalf("open the traced store: %v", err)
 	}
