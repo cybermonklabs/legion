@@ -485,12 +485,12 @@ const gateKeyWarning = `level=WARN msg="dispatch: webhook redelivery gate: the l
 // A Dispatch of this release takes the earlier sweep's lease only once it is admitted to serve, so
 // a start that fails, at any of the fatal steps before admission, leaves the earlier sweep
 // unfenced. Here a live peer with another signing key, and no NATS so no gate of its own, keeps
-// the process waiting for admission (processes.Register's wait); for ten seconds of that wait, two
-// tries for the lease and five renewals, the lease stays free and no period of the earlier sweep is
-// served. Once the peer stops, the process is admitted, takes the lease and opens the gate over a
-// listener hold of ten minutes; at its SIGTERM it hands the lease back, the GitHub rate limits the
-// earlier sweep reads hold the listener's hold, and the fence ends with that hold. As its gate
-// starts it warns which key the listener's sweep must wait on.
+// the process waiting for admission (processes.Register's wait, which gives up after
+// processes.LiveWindow and a heartbeat); for five seconds of that wait, a try for the lease and
+// two renewals, the lease stays free and no period of the earlier sweep is served, and a SIGTERM
+// then stops the process cleanly with the lease still free. As its gate starts it warns which key
+// the listener's sweep must wait on. Admitted processes taking the lease and handing it back are
+// the two-image rows' (twobuild_redelivery_gate_test.go).
 func TestAProcessTakesTheEarlierSweepsLeaseOnlyOnceAdmitted(t *testing.T) {
 	t.Parallel()
 	// Two Dispatch processes at once: the live peer, and the one waiting for admission beside it.
@@ -506,17 +506,13 @@ func TestAProcessTakesTheEarlierSweepsLeaseOnlyOnceAdmitted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
-	state, err := redeliver.OpenState(t.Context(), conn, js, 1)
-	if err != nil {
+	if _, err := redeliver.OpenState(t.Context(), conn, js, 1); err != nil {
 		t.Fatalf("open the redelivery bucket as the listener's sweep does: %v", err)
-	}
-	until := time.Now().Add(10 * time.Minute).UTC().Truncate(time.Second)
-	if _, _, err := redeliver.CarryHold(state, "", redeliver.Hold{Until: until, Strikes: 1, StruckAt: time.Now().UTC().Truncate(time.Second)}); err != nil {
-		t.Fatalf("write the listener's hold: %v", err)
 	}
 	waiting := startDispatchProcessWith(t, dsn, dispatchOptions{NATSURL: natsURL, SkipProvision: true, SigningKey: "a-key-the-peer-does-not-share"})
 	waiting.WaitForOutput(t, registryRefusalLine)
-	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+	free := func(when string) {
+		t.Helper()
 		held, err := duty.LeaseHeld(t.Context(), database.Pool, earlierSweepLease)
 		if err != nil {
 			t.Fatalf("read the earlier sweep's lease: %v", err)
@@ -526,41 +522,22 @@ func TestAProcessTakesTheEarlierSweepsLeaseOnlyOnceAdmitted(t *testing.T) {
 			t.Fatalf("read the earlier sweep's period: %v", err)
 		}
 		if held || served {
-			t.Fatalf("while it waits for admission the process holds the earlier sweep's lease %v, and that sweep's period an hour on is served %v: a start that fails now leaves the earlier sweep fenced:\n%s",
-				held, served, waiting.Output.String())
+			t.Fatalf("%s the process holds the earlier sweep's lease %v, and that sweep's period an hour on is served %v: a start that fails now leaves the earlier sweep fenced:\n%s",
+				when, held, served, waiting.Output.String())
 		}
 	}
-	peer.Terminate(t)
-	peer.WaitExit(t, "SIGTERM")
-	waiting.WaitForOutput(t, "dispatch: registered this server process", "dispatch: webhook redelivery gate open")
-	if gate, _, err := redeliver.ReadGate(state, ""); err != nil || !gate.Until.After(time.Now()) {
-		t.Fatalf("once admitted the gate reads %+v, %v; want it open", gate, err)
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+		free("while it waits for admission")
 	}
 	waiting.Terminate(t)
 	waiting.WaitExit(t, "SIGTERM")
+	free("after its SIGTERM in the admission wait")
 	output := waiting.Output.String()
-	if !strings.Contains(output, "dispatch: webhook redelivery gate: handed the earlier sweep back its lease") {
-		t.Fatalf("the admitted process logged no hand-back at its SIGTERM:\n%s", output)
+	if !strings.Contains(output, `level=INFO msg="dispatch: stopped while waiting for admission to the registry of live server processes"`) {
+		t.Fatalf("the process did not stop in its admission wait:\n%s", output)
 	}
 	if !strings.Contains(output, gateKeyWarning) {
 		t.Fatalf("the process did not warn which key the listener's sweep must wait on, want %s:\n%s", gateKeyWarning, output)
-	}
-	limit, found, err := ratelimit.New(database.Pool).Get(t.Context(), ratelimit.RedeliveryScope(""))
-	if err != nil || !found || !limit.Until.Equal(until) {
-		t.Fatalf("after the stop the earlier sweep's backoff reads %+v (found %v, %v), want the listener's hold until %s:\n%s",
-			limit, found, err, until.Format(time.RFC3339), output)
-	}
-	if held, err := duty.LeaseHeld(t.Context(), database.Pool, earlierSweepLease); err != nil || held {
-		t.Fatalf("after the stop the earlier sweep's lease is held %v, %v; want it free", held, err)
-	}
-	for _, tick := range []struct {
-		due    time.Time
-		served bool
-	}{{until.Add(-earlierSweepPeriod), true}, {until.Add(earlierSweepPeriod), false}} {
-		if served, err := duty.PeriodServed(t.Context(), database.Pool, earlierSweepLease, tick.due, earlierSweepPeriod); err != nil || served != tick.served {
-			t.Fatalf("after the stop a tick due %s is served %v, %v; want %v: the fence ends with the listener's hold %s",
-				tick.due.Format(time.RFC3339), served, err, tick.served, until.Format(time.RFC3339))
-		}
 	}
 }
 
