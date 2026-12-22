@@ -5,6 +5,8 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/program"
 )
 
 // readLayerUses reads each use of table and of a row's field in the non-test files: the table is
@@ -206,54 +208,18 @@ type varWrite struct {
 	addressed bool
 }
 
-// varWrites is each place fn's body, its literals' among them, writes variable, a parameter or a
-// local of fn: an assignment, a step, a range into it, a declaration, or the taking of its address.
+// varWrites is each place fn's body, its literals' among them, writes variable itself, a parameter
+// or a local of fn: an assignment, a step, a range into it, a declaration, or the taking of its
+// address. It reads the writes program.ReadThrough reads, the one reading of a body's writes the
+// census holds, but those of what the variable reaches (program.VarWrite.Through), which the
+// later call's check reads (laterChanged).
 func (r *reader) varWrites(fn *node, variable *types.Var) []varWrite {
-	info := r.pass.TypesInfo
-	names := func(expression ast.Expr) bool {
-		ident, ok := ast.Unparen(expression).(*ast.Ident)
-		return ok && info.ObjectOf(ident) == variable
-	}
 	var writes []varWrite
-	ast.Inspect(fn.body, func(visited ast.Node) bool {
-		switch x := visited.(type) {
-		case *ast.AssignStmt:
-			for index, target := range x.Lhs {
-				if !names(target) {
-					continue
-				}
-				write := varWrite{at: x.Pos(), defines: info.Defs[ast.Unparen(target).(*ast.Ident)] == variable}
-				if len(x.Lhs) == len(x.Rhs) && (x.Tok == token.ASSIGN || x.Tok == token.DEFINE) {
-					write.value = x.Rhs[index]
-				}
-				writes = append(writes, write)
-			}
-		case *ast.ValueSpec:
-			for index, name := range x.Names {
-				if info.Defs[name] != variable {
-					continue
-				}
-				write := varWrite{at: name.Pos(), defines: true}
-				if len(x.Names) == len(x.Values) {
-					write.value = x.Values[index]
-				}
-				writes = append(writes, write)
-			}
-		case *ast.UnaryExpr:
-			if x.Op == token.AND && names(x.X) {
-				writes = append(writes, varWrite{at: x.Pos(), addressed: true})
-			}
-		case *ast.IncDecStmt:
-			if names(x.X) {
-				writes = append(writes, varWrite{at: x.Pos()})
-			}
-		case *ast.RangeStmt:
-			if x.Key != nil && names(x.Key) || x.Value != nil && names(x.Value) {
-				writes = append(writes, varWrite{at: x.Pos(), defines: x.Tok == token.DEFINE})
-			}
+	for _, write := range program.ReadThrough(r.pass.TypesInfo, fn.body).Writes {
+		if write.Var == variable && !write.Through {
+			writes = append(writes, varWrite{at: write.At, value: write.Value, defines: write.Defines, addressed: write.Addressed})
 		}
-		return true
-	})
+	}
 	return writes
 }
 
