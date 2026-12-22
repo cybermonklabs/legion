@@ -385,7 +385,7 @@ func (dr *openDocsDrive) createIssue(ctx context.Context, d int, doc *openDocsDo
 	return nil
 }
 
-// storedSize is the size of id's newest version (model.VersionSize).
+// storedSize is the size of id's newest version (versions.SizeOf).
 func (dr *openDocsDrive) storedSize(ctx context.Context, id string) (int64, error) {
 	return openDocsFetchArtifactSizeAt(ctx, dr.api.client, dr.api.base, dr.api.token, id, openDocsNewestVersion)
 }
