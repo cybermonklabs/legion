@@ -199,7 +199,7 @@ func TestTheClaimPrunesTakeAPanesAgentSecretsDirectoryWithItsClaim(t *testing.T)
 	store.written(supervise.Claim{Token: ended})
 	store.written(supervise.Claim{Token: live, Locator: liveLocator})
 
-	want := []string{string(crashed), string(crashed) + "-agent_secrets", string(live), string(live) + "-agent_secrets"}
+	want := []string{string(live), string(live) + "-agent_secrets", string(crashed), string(crashed) + "-agent_secrets"}
 	if got := secretEntries(t, stateDir); !slices.Equal(got, want) {
 		t.Fatalf("after the claims' writes the secrets directory holds %v, want %v", got, want)
 	}

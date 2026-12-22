@@ -118,7 +118,8 @@ func (b *paneBrokerLog) order() []string {
 }
 
 // brokerEnviron is a daemon environment under dispatch_token_broker: the broker at url, and the
-// box's machine identity, a projected token in tokenFile.
+// box's machine identity, a projected token in tokenFile, with an audience beside it, which the
+// kubernetes identity does not read and no pane may be told either.
 func brokerEnviron(t *testing.T, url string) (environ []string, tokenFile string) {
 	t.Helper()
 	bin, err := stubTmuxBin()
@@ -129,7 +130,8 @@ func brokerEnviron(t *testing.T, url string) (environ []string, tokenFile string
 	if err := os.WriteFile(tokenFile, []byte(paneMachineToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return []string{"PATH=" + bin, "AGENT_SECRETS_URL=" + url, "AGENT_SECRETS_MACHINE_IDENTITY=kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE=" + tokenFile}, tokenFile
+	return []string{"PATH=" + bin, "AGENT_SECRETS_URL=" + url, "AGENT_SECRETS_MACHINE_IDENTITY=kubernetes",
+		"AGENT_SECRETS_MACHINE_TOKEN_FILE=" + tokenFile, "AGENT_SECRETS_MACHINE_AUDIENCE=https://broker.example"}, tokenFile
 }
 
 // brokerPaneRuntime is a fake server runtime under dispatch_token_broker, its Dispatch at
@@ -190,9 +192,11 @@ func readPaneKey(t *testing.T, dir string) *ecdsa.PrivateKey {
 // session the pane starts under, and registers at the secrets broker, under the box's machine
 // identity, that the session may trade with that key at the launch's generation — and only then
 // opens the pane. The pane starts Oh My Pi with `--session-id <that session>`, and is told the
-// broker, the box's machine identity, its key directory and DISPATCH_TOKEN_BROKER=1, and no
-// DISPATCH_TOKEN_FILE: its `dispatch` trades for a token of its own session and reads no shared
-// bearer.
+// broker, the pane identity kind (AGENT_SECRETS_MACHINE_IDENTITY=pane), the registrar the broker
+// answered at that registration (AGENT_SECRETS_PANE_REGISTRAR), its key directory and
+// DISPATCH_TOKEN_BROKER=1. It is told nothing of the box's machine identity — no token file, no
+// audience — and no DISPATCH_TOKEN_FILE, and no file the launch wrote holds the machine token: a
+// pane holding that token could trade it for the daemon's own entry, legion-daemon:<project>.
 func TestABrokerPaneRegistersItsOwnKeyAndSessionBeforeItOpens(t *testing.T) {
 	t.Parallel()
 	b, url := newPaneBrokerLog(t)
@@ -216,15 +220,31 @@ func TestABrokerPaneRegistersItsOwnKeyAndSessionBeforeItOpens(t *testing.T) {
 	pairs := f.pairs(t)
 	for name, want := range map[string]string{
 		"DISPATCH_URL": "https://dispatch.example", "DISPATCH_TOKEN_BROKER": "1", "AGENT_SECRETS_URL": url,
-		"AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE": tokenFile,
+		"AGENT_SECRETS_MACHINE_IDENTITY": "pane", "AGENT_SECRETS_PANE_REGISTRAR": "system:serviceaccount:legion:box",
 	} {
 		if got, ok := pairValue(pairs, name); !ok || got != want {
 			t.Errorf("the pane is told %s=%q (told: %v), want %q", name, got, ok, want)
 		}
 	}
-	if got, ok := pairValue(pairs, "DISPATCH_TOKEN_FILE"); ok {
-		t.Errorf("the pane is told DISPATCH_TOKEN_FILE=%s, want no shared bearer under the broker", got)
+	for _, name := range []string{"DISPATCH_TOKEN_FILE", "AGENT_SECRETS_MACHINE_TOKEN_FILE", "AGENT_SECRETS_MACHINE_AUDIENCE", "AGENT_SECRETS_POOL_ACCOUNT", "AGENT_SECRETS_POOL_AUDIENCE"} {
+		if got, ok := pairValue(pairs, name); ok {
+			t.Errorf("the pane is told %s=%s, want no machine identity and no shared bearer under the broker", name, got)
+		}
 	}
+	for _, pair := range pairs {
+		if strings.Contains(pair, tokenFile) || strings.Contains(pair, paneMachineToken) {
+			t.Errorf("the pane is told %s, which names the box's machine token", pair)
+		}
+	}
+	_ = filepath.WalkDir(f.stateDir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		if raw, err := os.ReadFile(path); err == nil && strings.Contains(string(raw), paneMachineToken) {
+			t.Errorf("the launch wrote %s, which holds the box's machine token", path)
+		}
+		return nil
+	})
 	keyDir, ok := pairValue(pairs, "AGENT_SECRETS_KEY_DIR")
 	if want := filepath.Join(f.stateDir, "secrets", string(spec.Claim)+"-agent_secrets"); !ok || keyDir != want {
 		t.Fatalf("the pane is told AGENT_SECRETS_KEY_DIR=%q (told: %v), want %s, the claim's directory the daemon prunes with its other secret files", keyDir, ok, want)
