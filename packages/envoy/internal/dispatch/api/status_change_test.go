@@ -586,7 +586,11 @@ func TestAScopedStatusChangeWritesADescendantOfAnotherProject(t *testing.T) {
 	}
 
 	// Out of work to icebox, not backlog: a move to backlog is a person's or the project controller's
-	// alone (refuseStopWriter), and a token scoped to ALPHA is neither for BETA's child.
+	// alone (refuseStopWriter), judged for each issue it writes in that issue's own project, and no
+	// credential scoped to ALPHA can be either for BETA's child: a token that names a project holds
+	// no person scope (brokerTokenActor), and is the controller of no project but the one it names
+	// (canUseControllerRole). A writer that may stop BETA's child names no project, or names BETA,
+	// so it is not the case this test is about.
 	t.Run("include_children out of work moves the child before the parent", func(t *testing.T) {
 		named, child := family(t, "Put on ice", true)
 		seq := issueLastSeqs(t, rig.database, named, child)
