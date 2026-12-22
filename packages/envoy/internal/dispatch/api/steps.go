@@ -557,7 +557,7 @@ func (s *server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pg
 // (workflowstore.IssuesPlans), in the plan's order, each with the needs its node records (null
 // where the node recorded none), the steps the plan gives it and every run of them ([] where none
 // ran); then every other task with a run, in the order of each such task's first run. It reads the
-// plan nodes and the runs alone, and no document. A closed issue's runs read as an open one's, and a
+// plan nodes, task reservations and runs, and no document. A closed issue's runs read as an open one's, and a
 // key no issue carries answers as GET /api/v1/issues/{key} does, 404 NOT_FOUND, so a mistyped key
 // never reads as an issue Legion never ran. Only a read that finds no run looks for the issue: the
 // write reads the issue before it records a run (404 ISSUE_NOT_FOUND), and no issue is ever
@@ -584,12 +584,75 @@ func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
+	read, err := readStepTasks(r.Context(), s.deps.Store.Pool, key, steps)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, issueStepTasks(key, plans[key].Versions, steps))
+	WriteJSON(w, http.StatusOK, read)
+}
+
+func readStepTasks(ctx context.Context, q store.Queryer, issue string, steps []workflowstore.StepRead) (model.IssueSteps, error) {
+	all, err := workflowstore.IssuesPlans(ctx, q, []string{issue})
+	if err != nil {
+		return model.IssueSteps{}, err
+	}
+	plans := all[issue].Versions
+	claims, err := readStepTaskClaims(ctx, q, issue, plans)
+	if err != nil {
+		return model.IssueSteps{}, err
+	}
+	return issueStepTasks(issue, plans, steps, claims), nil
+}
+
+type stepTaskClaimKey struct {
+	plan *workflowstore.Plan
+	task string
+}
+
+// A reservation owns a block of one generation, not a task slug or a worker token.
+// Match it against each recorded plan once so a run can read the claim of its own plan.
+func readStepTaskClaims(ctx context.Context, q store.Queryer, issue string, plans []workflowstore.MadePlan) (map[stepTaskClaimKey]*model.StepTaskClaim, error) {
+	if len(plans) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `select generation, block_id, tree, operation::text from task_reservations where issue_key = $1`, issue)
+	if err != nil {
+		return nil, fmt.Errorf("read task reservations on %s: %w", issue, err)
+	}
+	defer rows.Close()
+	type reservedBlock struct {
+		generation int64
+		block      string
+	}
+	var reservations map[reservedBlock]*model.StepTaskClaim
+	for rows.Next() {
+		var key reservedBlock
+		var claim model.StepTaskClaim
+		if err := rows.Scan(&key.generation, &key.block, &claim.Tree, &claim.Operation); err != nil {
+			return nil, fmt.Errorf("scan task reservation on %s: %w", issue, err)
+		}
+		if reservations == nil {
+			reservations = make(map[reservedBlock]*model.StepTaskClaim)
+		}
+		reservations[key] = &claim
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read task reservations on %s: %w", issue, err)
+	}
+	if len(reservations) == 0 {
+		return nil, nil
+	}
+	claims := make(map[stepTaskClaimKey]*model.StepTaskClaim)
+	for i := range plans {
+		plan := &plans[i].Plan
+		for _, task := range plan.Tasks {
+			if claim := reservations[reservedBlock{plan.Generation, task.BlockID}]; claim != nil {
+				claims[stepTaskClaimKey{plan, task.ID}] = claim
+			}
+		}
+	}
+	return claims, nil
 }
 
 // issueStepTasks is what GET /api/v1/issues/{key}/steps answers of issue: the tasks of its newest
@@ -598,7 +661,7 @@ func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 // task with its runs in the order they ran. GET
 // /api/v2/issues/{key}/step-tasks pages its Tasks, and GET /api/v2/issues/{key}/steps lists the
 // runs in that order (readIssueStepTasksV2).
-func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workflowstore.StepRead) model.IssueSteps {
+func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workflowstore.StepRead, claims map[stepTaskClaimKey]*model.StepTaskClaim) model.IssueSteps {
 	read := model.IssueSteps{Issue: issue, Tasks: []model.StepTask{}}
 	tasks := map[string]int{}
 	var plan *workflowstore.Plan
@@ -631,6 +694,7 @@ func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workfl
 		for _, task := range plan.Tasks {
 			tasks[task.ID] = len(read.Tasks)
 			planned := model.StepTask{Task: task.ID, Document: document, Planned: make([]model.PlannedStep, 0, len(task.Steps)), Steps: []model.StepRecord{}}
+			planned.TaskClaim = claims[stepTaskClaimKey{plan, task.ID}]
 			for _, word := range task.Steps {
 				for _, name := range workflowstore.JoinedSteps(word) {
 					place := len(planned.Planned) + 1
@@ -657,25 +721,26 @@ func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workfl
 			read.Tasks = append(read.Tasks, model.StepTask{Task: step.Task})
 		}
 		record := step.Record()
-		record.PlanDocument = stepPlanDocument(planInForce(plans, step))
+		if plan := planInForce(plans, step); plan != nil {
+			if document := plan.Document; document != nil && document.Version != 0 {
+				record.PlanDocument = stepPlanDocument(document)
+			}
+			if step.Kind == workflowstore.StepKindStep {
+				record.TaskClaim = claims[stepTaskClaimKey{plan, step.Task}]
+			}
+		}
 		read.Tasks[index].Steps = append(read.Tasks[index].Steps, record)
 	}
 	return read
 }
 
 // planInForce finds the newest version of a run's generation that was made by its start. A run
-// without a start takes the newest version of its generation. A matching plan with no document
-// does not fall back to an older plan.
-func planInForce(plans []workflowstore.MadePlan, step workflowstore.StepRead) *workflowstore.PlanDocument {
+// without a start takes the newest version of its generation.
+func planInForce(plans []workflowstore.MadePlan, step workflowstore.StepRead) *workflowstore.Plan {
 	for index := len(plans) - 1; index >= 0; index-- {
 		plan := &plans[index]
 		if plan.Plan.Generation == step.Generation && (step.StartedAt == nil || !plan.Made.After(*step.StartedAt)) {
-			document := plan.Plan.Document
-			// Version 0 is the default plan's version.
-			if document == nil || document.Version == 0 {
-				return nil
-			}
-			return document
+			return &plan.Plan
 		}
 	}
 	return nil

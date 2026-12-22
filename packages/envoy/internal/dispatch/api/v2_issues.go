@@ -1339,12 +1339,12 @@ func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (t
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
+	read, err := readStepTasks(r.Context(), s.deps.Store.Pool, key, steps)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	return issueStepTasks(key, plans[key].Versions, steps).Tasks, true
+	return read.Tasks, true
 }
 
 // listIssueStepsV2 answers GET /api/v2/issues/{key}/steps: one page of the runs GET

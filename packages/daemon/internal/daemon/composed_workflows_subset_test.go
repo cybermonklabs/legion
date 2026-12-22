@@ -382,12 +382,49 @@ func (r *composedSubsetRig) readySubset(destination string) map[string]any {
 		runs = append(runs, actual)
 	}
 	attestation := r.awaitSubsetAttestation(original, runs[2].ID, head)
+	visibleClaim := r.readSubsetClaim(source, destination, operation)
 	return map[string]any{"issue": source, "task_id": original.ID.String(), "block_id": original.BlockID, "branch": b.branch,
 		"generation": gen, "operation": operation, "replayed_outbox_row": receiptRow, "dispatch_replays": r.replays.Load(),
 		"manager_session": r.architects[source].session, "continuing_step": continuedRun,
 		"executor_claims": []string{string(bWorker.launch.Claim), string(early.launch.Claim), string(final.launch.Claim)},
 		"steps":           runs, "head": head, "attestation": attestation, "plan_refusal": planRefusal, "completion_refusal": rejected.Code,
-		"author_refusal": "VERDICT_ROLE_FORBIDDEN", "source_status": r.issue(source).Status}
+		"author_refusal": "VERDICT_ROLE_FORBIDDEN", "source_status": r.issue(source).Status, "visible_claim": visibleClaim}
+}
+
+type visibleSubsetClaim struct {
+	Tree      string `json:"tree"`
+	Operation string `json:"operation"`
+}
+
+func (r *composedSubsetRig) readSubsetClaim(source, destination, operation string) visibleSubsetClaim {
+	r.t.Helper()
+	var answer struct {
+		Tasks []struct {
+			Task  string              `json:"task"`
+			Claim *visibleSubsetClaim `json:"task_claim"`
+		} `json:"tasks"`
+	}
+	dispatchCallAs(r.t, r.baseURL, http.MethodGet, "/api/v1/issues/"+source+"/steps", nil, &answer, asPerson)
+	want := visibleSubsetClaim{Tree: destination, Operation: operation}
+	var claimed, unclaimed bool
+	for _, task := range answer.Tasks {
+		switch task.Task {
+		case "a":
+			if task.Claim != nil {
+				r.t.Fatalf("subset visibility: the unclaimed task a shows a reservation: %+v", task.Claim)
+			}
+			unclaimed = true
+		case "b":
+			if task.Claim == nil || *task.Claim != want {
+				r.t.Fatalf("subset visibility: the original b shows reservation %+v, want %+v", task.Claim, want)
+			}
+			claimed = true
+		}
+	}
+	if !claimed || !unclaimed {
+		r.t.Fatalf("subset visibility: the source's Steps omitted either a or b: %+v", answer.Tasks)
+	}
+	return want
 }
 
 func (r *composedSubsetRig) checkSourceManager(source, destination string, gen uint64, worker *handoverWorker, task string, place int) {

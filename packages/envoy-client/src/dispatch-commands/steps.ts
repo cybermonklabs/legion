@@ -146,8 +146,14 @@ export async function stepsCommand(context: CommandContext): Promise<DispatchToo
   const lines = tasks.flatMap((task) => {
     const runs = task.steps.map(stepLine);
     const planned = task.planned ?? [];
-    if (planned.length === 0) return runs;
-    return [taskLine(task.task, task.needs ?? null, planned), ...runs];
+    const claim = task.task_claim;
+    if (planned.length === 0 && claim == null) return runs;
+    const line = taskLine(task.task, task.needs ?? null, planned);
+    const claimed =
+      claim == null
+        ? ""
+        : `${planned.length === 0 ? "" : "; "}claimed by ${claim.tree} (reservation ${claim.operation})`;
+    return [line + claimed, ...runs];
   });
   return {
     text: [

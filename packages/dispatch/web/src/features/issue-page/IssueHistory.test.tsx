@@ -5347,6 +5347,26 @@ function found<T>(value: T | null, what: string): T {
   return value;
 }
 
+test("the plan task group draws the original task's reservation, not one for its sibling", async () => {
+  const operation = "c1abe141-ec65-466b-9d6f-93464ea51b69";
+  const steps = drawRuns(async () => ({
+    issue: KEY,
+    tasks: [
+      { ...waitingTask("build"), task_claim: { operation, tree: "CORE-9" } },
+      waitingTask("test"),
+    ],
+  }));
+  try {
+    await drawnWithRuns(0);
+    expect(within(group("test")).queryByText(/claimed by/i)).toBeNull();
+    expect(
+      within(group("build")).getByText(`Claimed by CORE-9 (reservation ${operation})`)
+    ).toBeDefined();
+  } finally {
+    steps.restore();
+  }
+});
+
 // Each task draws the tasks of the plan it needs on a line of its own in its group, above its
 // planned steps and its runs' entries, in the Steps tab's words (`taskNeedsLine`): `Needs docs,
 // default` for the task that needs two, and `Needs not recorded` for a task of the plan whose node

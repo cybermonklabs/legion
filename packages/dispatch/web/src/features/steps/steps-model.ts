@@ -4,6 +4,7 @@ import type { IssueSteps, StepRecord } from "../../api/types";
 
 /** One planned step as the server answers it. */
 type AnsweredStep = NonNullable<NonNullable<IssueSteps["tasks"]>[number]["planned"]>[number];
+type TaskClaim = NonNullable<NonNullable<IssueSteps["tasks"]>[number]["task_claim"]>;
 
 /** Where the server says a step of the plan stands: the enum of the contract's planned step states
  *  (`PLANNED_STEP_STATES`), `not started`, `running`, or the result its newest run ended with. */
@@ -78,9 +79,14 @@ export type PlannedStep = { step: number; name: string } & ({ state: "not starte
  *  plan does not hold; and its runs in the order the server read them. */
 export interface StepTaskRows {
   task: string;
+  taskClaim?: TaskClaim;
   needs: string[] | null;
   planned: PlannedStep[];
   rows: StepRow[];
+}
+
+export function taskClaimLine(claim: TaskClaim | undefined): string | null {
+  return claim === undefined ? null : `Claimed by ${claim.tree} (reservation ${claim.operation})`;
 }
 
 /** The label of each kind no plan names, keyed by the contract's kinds, so a kind the contract
@@ -170,6 +176,7 @@ export function stepTasks(steps: IssueSteps): StepTaskRows[] {
     planned: (task.planned ?? []).map(plannedStep),
     rows: (task.steps ?? []).map(stepRow),
     task: task.task,
+    ...(task.task_claim == null ? {} : { taskClaim: task.task_claim }),
   }));
 }
 

@@ -844,6 +844,25 @@ describe("dispatch steps", () => {
     expect(result.details).toEqual({ issue: "LEG-1", tasks: answer.tasks });
   });
 
+  test("the task's text names its reservation before it runs, and omits it for an unclaimed task", async () => {
+    const operation = "c1abe141-ec65-466b-9d6f-93464ea51b69";
+    const pending = { document: null, needs: [], steps: [] };
+    const answer = {
+      issue: "LEG-1",
+      tasks: [
+        { ...pending, task: "build", task_claim: { operation, tree: "LEG-9" } },
+        { ...pending, task: "test" },
+      ],
+    };
+
+    const { result } = await readSteps(answer);
+
+    expect(result.text.split("\n")).toEqual([
+      "LEG-1: 0 steps in 2 tasks",
+      `task build needs []: claimed by LEG-9 (reservation ${operation})`,
+    ]);
+  });
+
   // A plan node that recorded no needs (a daemon of the release before wrote it, or a Dispatch of
   // the release before took the write) answers them null: the line prints `-` for them, as a run's
   // line prints a field its record does not hold, never `[]`, the list of a task that needs none.

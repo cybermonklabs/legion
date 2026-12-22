@@ -1,6 +1,7 @@
 kind: Added
 body: |-
   Dispatch's take-in route accepts kind `subset` with a source generation and task block IDs. The receipt returns the generation and the reserved block IDs in sorted order.
+  Issue Steps reads include an optional `task_claim` with the claiming `tree` and reservation `operation`.
 time: 2026-12-22T04:10:03Z
 custom:
   Issue: INFRA-3570

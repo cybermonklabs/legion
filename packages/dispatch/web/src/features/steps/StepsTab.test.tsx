@@ -103,6 +103,26 @@ test("the Steps tab draws each task's runs as a table, a running run as running"
   }
 });
 
+test("the Steps tab names the claiming tree and reservation only for the claimed task", async () => {
+  const operation = "c1abe141-ec65-466b-9d6f-93464ea51b69";
+  const pending = { document: null, needs: [], steps: [] };
+  const tab = renderTab(async () => ({
+    issue: "CORE-1",
+    tasks: [
+      { ...pending, task: "build", task_claim: { operation, tree: "CORE-9" } },
+      { ...pending, task: "test" },
+    ],
+  }));
+  try {
+    const build = await screen.findByRole("region", { name: "Task build" });
+    const testTask = screen.getByRole("region", { name: "Task test" });
+    expect(within(testTask).queryByText(/claimed by/i)).toBeNull();
+    expect(within(build).getByText(`Claimed by CORE-9 (reservation ${operation})`)).toBeDefined();
+  } finally {
+    tab.restore();
+  }
+});
+
 // The five records the route's test writes and reads back, as `dispatch steps` prints them, with
 // the tab's own dash for no set model: one with only the fields a record held before the set model
 // and the answers, and the model X, one still running, and three set to the model A, with no

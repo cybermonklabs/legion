@@ -15,6 +15,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"order of its first run - and each task's runs in the order they ran: each " + stepRecordText +
 			". Each run's plan_document is the plan's {artifact_id, version} in force when it started, or null if no " +
 			"plan was in force or it has no document; without a start it is the newest plan of that generation. " +
+			"task_claim, when present, names the claiming tree and reservation operation of the run's task block " +
+			"in that generation. " +
 			"GET /api/v2/issues/{key}/step-tasks reads each task's document, needs and planned steps. A closed issue's " +
 			"read too; an issue no step ran on reads []. limit 1 to 200 (default 50) and offset; " +
 			"{items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",

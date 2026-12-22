@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "operation": {
+      "type": "string"
+    },
+    "tree": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "tree",
+    "operation"
+  ],
+  "type": "object"
+}

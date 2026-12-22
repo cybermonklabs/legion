@@ -4783,8 +4783,10 @@ type HandoffRecordedEventPayload struct {
 // start; null when its generation has no plan version made at or before its start, or that
 // version has no document. A run with no start takes the newest plan of its generation. A write
 // answers null because it does not read the plan.
+// TaskClaim is the reservation of the same task block and generation in that plan, if present.
 type StepRecord struct {
 	PlanDocument *StepPlanDocument `json:"plan_document"`
+	TaskClaim    *StepTaskClaim    `json:"task_claim,omitempty"`
 	ID           string            `json:"id"`
 	Issue        string            `json:"issue"`
 	Task         string            `json:"task"`
@@ -4879,12 +4881,20 @@ type IssueAttestations struct {
 // none of whose steps ran.
 // Document is the document and version of the newest workflow plan for a task it holds, and null
 // for a task only runs name or a plan with no document.
+// TaskClaim is the reservation of the task's block in the newest plan's generation, if present.
 type StepTask struct {
-	Document *StepPlanDocument `json:"document"`
-	Task     string            `json:"task"`
-	Needs    *[]string         `json:"needs"`
-	Planned  []PlannedStep     `json:"planned,omitempty"`
-	Steps    []StepRecord      `json:"steps"`
+	Document  *StepPlanDocument `json:"document"`
+	TaskClaim *StepTaskClaim    `json:"task_claim,omitempty"`
+	Task      string            `json:"task"`
+	Needs     *[]string         `json:"needs"`
+	Planned   []PlannedStep     `json:"planned,omitempty"`
+	Steps     []StepRecord      `json:"steps"`
+}
+
+// StepTaskClaim names the tree holding a task block and the operation that reserved it.
+type StepTaskClaim struct {
+	Tree      string `json:"tree"`
+	Operation string `json:"operation"`
 }
 
 // PlannedStep is one step a plan gives a task, as the steps read answers it: its place in the task,

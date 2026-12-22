@@ -36,6 +36,9 @@
     },
     "task": {
       "type": "string"
+    },
+    "task_claim": {
+      "$ref": "#/components/schemas/StepTaskClaim"
     }
   },
   "required": [

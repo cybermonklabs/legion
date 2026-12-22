@@ -869,6 +869,84 @@ func TestIssueSubsetClaimReservesOnlyItsOriginalBlocks(t *testing.T) {
 	}
 }
 
+func TestIssueStepsShowThePersistedSubsetClaim(t *testing.T) {
+	t.Parallel()
+	rig := newIssueTakeInRig(t, true, true)
+	parent := rig.issue(t, nil, "", "in_progress")
+	tree := rig.issue(t, []string{"legion"}, parent, "in_progress")
+	source := rig.issue(t, []string{"legion"}, parent, "in_progress")
+	rig.publishRoles(t, tree, architectOf(childStatusArchitect))
+	rig.publishRoles(t, source, architectOf(oldTakeInArchitect))
+	path := "/issues/" + source
+	project := legionProjectOf(source)
+	artifact := uuid.NewString()
+	writePlan := func(generation int) {
+		t.Helper()
+		putPlanRecordOK(t, rig.handler, source, uuid.NewString(), map[string]any{
+			"actor": daemonSessionOf(project), "generation": generation, "source": "owner",
+			"artifact_id": artifact, "version": 1, "tasks": []map[string]any{
+				{"id": "build", "block_id": "b-build", "steps": []string{"implementer"}},
+				{"id": "test", "block_id": "b-test", "steps": []string{"tester"}},
+			},
+		})
+	}
+	type row struct {
+		Task  string          `json:"task"`
+		Claim json.RawMessage `json:"task_claim"`
+	}
+	read := func(target string) []row {
+		t.Helper()
+		response := dispatchRequest(t, rig.handler, http.MethodGet, target, nil, "alice")
+		requireTaken(t, target, response, http.StatusOK)
+		body := decodeBody[struct {
+			Tasks []row `json:"tasks"`
+			Items []row `json:"items"`
+		}](t, response)
+		return append(body.Tasks, body.Items...)
+	}
+	check := func(target, operation string) {
+		t.Helper()
+		rows := read(target)
+		if len(rows) != 2 || rows[0].Task != "build" || rows[1].Task != "test" {
+			t.Fatalf("%s: want build and test, got %+v", target, rows)
+		}
+		if len(rows[1].Claim) != 0 {
+			t.Errorf("%s: unclaimed test shows task_claim=%s", target, rows[1].Claim)
+		}
+		if operation == "" {
+			if len(rows[0].Claim) != 0 {
+				t.Errorf("%s: unclaimed build shows task_claim=%s", target, rows[0].Claim)
+			}
+			return
+		}
+		var got map[string]string
+		if err := json.Unmarshal(rows[0].Claim, &got); err != nil ||
+			len(got) != 2 || got["tree"] != tree || got["operation"] != operation {
+			t.Errorf("%s: build task_claim=%s, want tree=%s operation=%s", target, rows[0].Claim, tree, operation)
+		}
+	}
+	v1, v2 := "/api/v1"+path+"/steps", "/api/v2"+path+"/step-tasks"
+	writePlan(1)
+	check(v1, "")
+	check(v2, "")
+	body := subsetClaimBody(tree, childStatusArchitect, "b-build")
+	taken := issueTakeInKeyedDaemon(t, rig)(t, "/api/v2"+path+"/take-in", body)
+	requireTaken(t, "claim a task before its first step", taken, http.StatusOK)
+	operation := decodeBody[issueTakeInAnswer](t, taken).TakenIn.Operation
+	check(v1, operation)
+	check(v2, operation)
+
+	startRun(t, rig.handler, project, source, "build", "implementer", 1, 1, databaseClock(t, rig.database))
+	startRun(t, rig.handler, project, source, "test", "tester", 1, 1, databaseClock(t, rig.database))
+	check("/api/v2"+path+"/steps", operation)
+	// The next generation's plan may reuse the same block IDs without inheriting its claim.
+	writePlan(2)
+	check(v1, "")
+	check(v2, "")
+	// The recorded runs still name the old generation and read that generation's reservation.
+	check("/api/v2"+path+"/steps", operation)
+}
+
 func TestIssueSubsetClaimReservesEachSourceGenerationSeparately(t *testing.T) {
 	t.Parallel()
 	rig := newIssueTakeInRig(t, true, true)

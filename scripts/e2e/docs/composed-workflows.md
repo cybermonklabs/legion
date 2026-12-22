@@ -117,13 +117,14 @@ The source keeps its own architect, plan and work.
   An earlier worker's completion cannot advance the claimed task's current step.
   The implementation author cannot record a pass.
   Dispatch shows the actual worker sessions and their head, and the independent checker's attestation.
+  A person's Steps read shows the claiming tree and reservation on the original task, not on the unrelated source task.
   The source remains open after the claimed task passes.
 
 - The claiming tree's approval cannot start an unapproved source task.
   That task starts on the claim's agent after its own approval.
   A claim outside the composition does not reserve or start work.
 
-`subset-complete.json` records the operations, original task identities, executor claims, step runs, heads and verdicts.
+`subset-complete.json` records the operations, original task identities, executor claims, step runs, heads, verdicts and the reservation a person reads.
 Its dependent-result row is not exercised because it requires qualified cross-issue needs.
 `producer-manifest.json` records the subset harness hash.
 

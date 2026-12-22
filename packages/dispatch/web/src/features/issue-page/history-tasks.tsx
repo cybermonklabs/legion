@@ -10,7 +10,13 @@ import {
 } from "../../theme/shell-classes";
 import { standsFailed } from "../refs/reference-target";
 import { noRunLine, plannedStepsName, taskNeedsLine } from "../steps/StepsTab";
-import { type PlannedStep, type StepTaskRows, stepTasks, stepVariant } from "../steps/steps-model";
+import {
+  type PlannedStep,
+  type StepTaskRows,
+  stepTasks,
+  stepVariant,
+  taskClaimLine,
+} from "../steps/steps-model";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import { StateWords } from "./history-entries";
 import { authorText, pageChrome } from "./page-structure";
@@ -115,6 +121,7 @@ export function HistoryTasks({
  */
 function TaskGroup({ task }: { task: StepTaskRows }): ReactNode {
   const needs = taskNeedsLine(task);
+  const claimLine = taskClaimLine(task.taskClaim);
   return (
     <section
       aria-label={`${CONTROL_LABELS.steps_task} ${task.task}`}
@@ -124,6 +131,14 @@ function TaskGroup({ task }: { task: StepTaskRows }): ReactNode {
       <h3 className={`text-xs leading-[18px] font-semibold ${pageMutedText}`} {...pageChrome}>
         {CONTROL_LABELS.steps_task} <span {...authorText}>{task.task}</span>
       </h3>
+      {claimLine === null ? null : (
+        <p
+          className={`min-w-0 text-xs leading-[18px] break-words ${pageMutedText}`}
+          {...authorText}
+        >
+          {claimLine}
+        </p>
+      )}
       {needs === null ? null : (
         <p
           className={`min-w-0 text-xs leading-[18px] break-words ${pageMutedText}`}

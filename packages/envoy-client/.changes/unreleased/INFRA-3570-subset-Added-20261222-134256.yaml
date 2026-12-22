@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `dispatch steps` names the claiming tree and reservation when another tree holds a task.
+time: 2026-12-22T13:42:56Z
+custom:
+  Issue: INFRA-3570

@@ -1,6 +1,7 @@
 kind: Added
 body: |-
   A Legion tree can reserve selected task blocks on an open issue in the same composition. Dispatch leaves the source issue and its management unchanged.
+  The source issue's Steps and plan task groups identify the claiming tree and reservation.
 time: 2026-12-22T04:10:03Z
 custom:
   Issue: INFRA-3570
