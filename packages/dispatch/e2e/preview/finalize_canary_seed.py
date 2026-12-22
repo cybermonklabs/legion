@@ -148,6 +148,8 @@ def finalize(runtime, checkout, expected_head):
             require(size <= METADATA_LIMIT, 'content manifest size limit exceeded')
             temp.write(line)
         temp.flush()
+        # The builder owns the manifest; the non-root server must be able to read it.
+        os.fchmod(temp.fileno(), 0o644)
         os.link(temp.name, manifest)
 
 

@@ -121,6 +121,8 @@ class CanarySeedRuntimeTest(unittest.TestCase):
 
             accepted = finalize()
             self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
+            # CI seals as root; the staged server reads this manifest as UID 1000.
+            self.assertEqual(manifest.stat().st_mode & 0o7777, 0o644)
             self.assertEqual(list(output.iterdir()), [runtime])
             self.assertEqual(set(run.iterdir()), {output, library, checkout})
             for name, data in inputs.items():
