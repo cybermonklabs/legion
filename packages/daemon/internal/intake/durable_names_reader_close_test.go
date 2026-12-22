@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/testnatsinprocess"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // readerCloseRig is a fresh daemon's creator on the hooked in-process server, with the record of
@@ -102,7 +103,7 @@ func TestForcedOrderARepositoriesChangeOutlivesAReaderThatAbandonsItsCandidate(t
 	}
 	r.requireOpenConnection(t, abandoned, "the reader's abandon")
 	held.Release()
-	r.requireSettled(t, <-opened, abandoned)
+	r.requireSettled(t, testwait.Receive(t, "the repositories change's open to end", opened), abandoned)
 }
 
 // Two readers under a repositories change's own create: the change's create of its candidate is
@@ -142,5 +143,5 @@ func TestForcedOrderARepositoriesChangeOutlivesTwoReadersAfterItsCreateOutlivesT
 	}
 	r.requireOpenConnection(t, candidate, "the second reader")
 	held.Release()
-	r.requireSettled(t, <-opened, candidate)
+	r.requireSettled(t, testwait.Receive(t, "the repositories change's open to end", opened), candidate)
 }

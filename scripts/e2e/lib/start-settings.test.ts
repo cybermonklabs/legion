@@ -2213,6 +2213,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   test("every start's settings can be read, but for the words named here", () => {
     const exceptions: { why: string; refused: string[] }[] = [
       {
+        why: "The Go Job forms TESTNATS_SERVER_<release> from a validated numeric release. Its value is the path to the digest-checked server executable, not a credential.",
+        refused: [
+          `scripts/e2e/lib/daemon-go-job-run.sh:223: "TESTNATS_SERVER_\${release//./_}=$scratch/bin/nats-server": a declaration whose name this reader cannot read, of a tainted value`,
+        ],
+      },
+      {
         why: "process-tree.sh:822-839 assigns local batch fixed single-quoted shell text. The sh -c at :908 takes procs_naming as argv[0], then -e patterns and environment-file paths as positional inputs, not shell source. NAMING_SNAP holds the fixed local snap awk program (:844-852), or the literal BEGIN { exit } (:859), and NAMING_MOVED holds the fixed local moved awk program (:853-854). No caller text is interpolated into shell or awk source; these settings hold programs, not credentials.",
         refused: [
           'scripts/e2e/lib/process-tree.sh:908: sh "$batch": a command string that is not literal text, which this reader does not read',
@@ -2319,9 +2325,9 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "reading is the literal array at claude-backend-tmux.sh:1098-1103: timeout, env and bash run step-models-check.sh. Its settings hold paths, URLs and identifiers, with credentials given by *_FILE paths.",
+        why: "reading is the literal array at claude-backend-tmux.sh:651-656: timeout, env and bash run step-models-check.sh. Its settings hold paths, URLs and identifiers, with credentials given by *_FILE paths.",
         refused: [
-          ...[1104, 1105].map(
+          ...[657, 658].map(
             (line) =>
               "scripts/e2e/claude-backend-tmux.sh:" +
               line +
@@ -2391,11 +2397,11 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The command strings run readiness checks (a container log, a port, an issue and its claim), record a process's pid, enter a role's namespaces, mount an NFS server, compare package versions, or remove a scratch path. share-volumes-kind.sh:263's token is a written-by-pod timestamp, not a credential. github-apps.sh:489 runs the operator's token command, whose output is the credential, not its command text. The claim token used at claude-backend-tmux.sh:1440 is not a NAME= setting; this rule does not cover credentials in other argument forms.",
+        why: "The command strings run readiness checks (a container log, a port, an issue and its claim), record a process's pid, enter a role's namespaces, mount an NFS server, compare package versions, or remove a scratch path. share-volumes-kind.sh:263's token is a written-by-pod timestamp, not a credential. github-apps.sh:489 runs the operator's token command, whose output is the credential, not its command text. The claim token used at claude-backend-tmux.sh:1019 is not a NAME= setting; this rule does not cover credentials in other argument forms.",
         refused: [
-          "scripts/e2e/claude-backend-tmux.sh:1310: sh \"'$work/legion' state --json --config '$work/legion.yaml' | jq -e --arg issue '$issue' '.admission.active == [\\$issue]' >/dev/null\": a command string that is not literal text, which this reader does not read",
-          "scripts/e2e/claude-backend-tmux.sh:1440: sh \"'$work/legion' claims list --json --config '$work/legion.yaml' --operator-token-file '$work/operator-token' |\n    jq -e --arg token '$token' --argjson gen '$generation' '.claims[] | select(.token == \\$token) | .generation > \\$gen' >/dev/null\": a command string that is not literal text, which this reader does not read",
-          "scripts/e2e/claude-backend-tmux.sh:364: sh \"docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'\": a command string that is not literal text, which this reader does not read",
+          "scripts/e2e/claude-backend-tmux.sh:879: sh \"'$work/legion' state --json --config '$work/legion.yaml' | jq -e --arg issue '$issue' '.admission.active == [\\$issue]' >/dev/null\": a command string that is not literal text, which this reader does not read",
+          "scripts/e2e/claude-backend-tmux.sh:1019: sh \"'$work/legion' claims list --json --config '$work/legion.yaml' --operator-token-file '$work/operator-token' |\n    jq -e --arg token '$token' --argjson gen '$generation' '.claims[] | select(.token == \\$token) | .generation > \\$gen' >/dev/null\": a command string that is not literal text, which this reader does not read",
+          "scripts/e2e/lib/tmux-deployment.sh:122: sh \"docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'\": a command string that is not literal text, which this reader does not read",
           'scripts/e2e/clean-session-stop-tmux.sh:302: sh "$record_pid_sh": a command string that is not literal text, which this reader does not read',
           "scripts/e2e/dispatch-session-settings.sh:320: sh \"curl -fsS http://127.0.0.1:$dispatch_port/healthz | jq -e '.ok and .nats'\": a command string that is not literal text, which this reader does not read",
           ...[1244, 372].map(
@@ -2480,7 +2486,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port, a DSN variable's name, and a build's process ID and registry instance. envoy-session-states.sh's check 9 gathers each failed wait's or read's reason into failed and joins them into its one refusal (:2079, :2167), and two of its refusals add to a wait's reason (:2047, :2316): session ids, counts, and the tail of Claude Code's stderr or of the entry watcher's log. judge_arm in stale-plugin-background-controls.sh:269-274 captures a check name in BASH_REMATCH[1] and its detail in BASH_REMATCH[4], then writes both into its global why (:276, :306, :311, :315, :321). The reader propagates that provenance through shared names to other scripts' why and forwarded diagnostic arguments; those scripts do not read judge_arm's runtime value. model_base_url_refusal (lib/model-endpoint.sh:17-25) returns fixed URL-shape messages to claude-backend-tmux.sh:1199-1200, clean-session-stop-tmux.sh:653-654, envoy-session-delivery.sh:562-563, envoy-session-states.sh:721-722, install-key-file-model-route.sh:127-128 and nats-callout-sessions.sh:266-267, :295-296. The remaining uses of why in nats-callout-sessions.sh test and report the session-channel probe's diagnostics (:953-972); shared-clone-kind.sh:303-312 reports loose-ref counts or a failed listing. forward-count.sh:106-107 reads an operator-dispatch error; the installers read only the key command's preflight stderr (install-key-file-model-route.sh:250-255, install-model-gateway.sh:321-329), not its stdout key. These messages supply no secret-named setting.",
+        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port, a DSN variable's name, and a build's process ID and registry instance. envoy-session-states.sh's check 9 gathers each failed wait's or read's reason into failed and joins them into its one refusal (:2079, :2167), and two of its refusals add to a wait's reason (:2047, :2316): session ids, counts, and the tail of Claude Code's stderr or of the entry watcher's log. judge_arm in stale-plugin-background-controls.sh:269-274 captures a check name in BASH_REMATCH[1] and its detail in BASH_REMATCH[4], then writes both into its global why (:276, :306, :311, :315, :321). The reader propagates that provenance through shared names to other scripts' why and forwarded diagnostic arguments; those scripts do not read judge_arm's runtime value. model_base_url_refusal (lib/model-endpoint.sh:17-25) returns fixed URL-shape messages to claude-backend-tmux.sh:1199-1200, clean-session-stop-tmux.sh:653-654, envoy-session-delivery.sh:562-563, envoy-session-states.sh:721-722, install-key-file-model-route.sh:127-128, multi-task-release.sh:1046-1047 and nats-callout-sessions.sh:266-267, :295-296. The remaining uses of why in nats-callout-sessions.sh test and report the session-channel probe's diagnostics (:953-972); shared-clone-kind.sh:303-312 reports loose-ref counts or a failed listing. forward-count.sh:106-107 reads an operator-dispatch error; the installers read only the key command's preflight stderr (install-key-file-model-route.sh:250-255, install-model-gateway.sh:321-329), not its stdout key. These messages supply no secret-named setting.",
         refused: [
           ...[2047, 2316].map(
             (line) =>
@@ -2520,6 +2526,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
               ': "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"'
           ),
           'scripts/e2e/lib/install-key-file-model-route.sh:128: "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"',
+          ...[1046, 1047].map(
+            (line) =>
+              "scripts/e2e/multi-task-release.sh:" +
+              line +
+              ': "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"'
+          ),
           ...[261, 262, 290, 291, 925, 926, 929, 937, 939, 940, 943].map(
             (line) =>
               "scripts/e2e/nats-callout-sessions.sh:" +
@@ -2713,7 +2725,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "until_true shifts the seconds and description at rig.sh:106, then runs the readiness command at :112 and :122. Its sh -c callers inspect NATS logs, admission and claim generation (claude-backend-tmux.sh:364, :1310-1311, :1440-1442), or Dispatch health (dispatch-session-settings.sh:320). These command strings contain no secret-named NAME= setting; the claim token passed to jq --arg at :1442 is outside this rule. Their separate command-string refusals remain above; these two refusals retain the shell taint at the forwarding sites.",
+        why: "until_true shifts the seconds and description at rig.sh:106, then runs the readiness command at :112 and :122. Its sh -c callers inspect NATS logs (tmux-deployment.sh:122), admission and claim generation (claude-backend-tmux.sh:879-880, :1019-1021), or Dispatch health (dispatch-session-settings.sh:320). These command strings contain no secret-named NAME= setting; the claim token passed to jq --arg at :1021 is outside this rule. Their separate command-string refusals remain above; these two refusals retain the shell taint at the forwarding sites.",
         refused: [
           ...[112, 122].map(
             (line) =>
@@ -2790,11 +2802,14 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // dispatch-spec-job-container.sh is the Job's `bash -c` body, run from the checked-out tree's root.
   // Its relative ci-tools.sh path belongs to that working directory, with no script file of its own
   // there to name that path by.
+  // multi-task-release.sh's scenario runs the one check function each of its calls names, after
+  // `--`; every call names a function of that script, and none names `source` or `.`.
   test("every library a script of scripts/e2e sources can be read, but for the sources named here", () => {
     expect(withoutLines(unreadable())).toEqual(
       withoutLines([
         "scripts/e2e/lib/dispatch-spec-job-container.sh:110: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
         'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
+        'scripts/e2e/multi-task-release.sh:694: "$@": its name may be `source`: the arguments here are not known',
         'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
       ])
     );
@@ -4261,7 +4276,7 @@ describe("start settings controls", () => {
   // or the list's row could hold a site the scan no longer reads.
   const listShapes: { title: string; lines: string[]; names: string[] }[] = [
     {
-      title: "a wrapper script's text that names GH_TOKEN (claude-backend-tmux.sh:500)",
+      title: "a wrapper script's text that names GH_TOKEN (lib/tmux-deployment.sh:207)",
       lines: [
         `q() { local s="'"; printf "'%s'" "\${1//$s/$s\\\\$s$s}"; }`,
         'run_gh="GH_TOKEN=\\"\\$$name\\" exec gh \\"\\$@\\""',
