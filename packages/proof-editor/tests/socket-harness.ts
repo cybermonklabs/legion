@@ -11,6 +11,7 @@ import * as Y from "yjs";
 import type { BlockSchema } from "../src/block-schema";
 import {
   type ConnectionCallbacks,
+  type ConnectionStatus,
   createDocumentConnection,
   type DocumentConnection,
   type RefusalOutcome,
@@ -75,6 +76,8 @@ export interface Harness {
   refused: Promise<RefusalOutcome>[];
   /** How many times each 4409 callback fired. */
   closes: { outsideSchema: number; outsideSchemaClose: number };
+  /** Each status the connection reported to the host, in order. */
+  statuses: ConnectionStatus[];
   /** The `index`th socket the provider opened, once it has written to it. */
   socket(index: number): Promise<OpenSocket>;
   /** How many sockets the provider has opened. */
@@ -98,6 +101,7 @@ export async function withConnection(
   const random = spyOn(Math, "random").mockReturnValue(0);
   const refused: Promise<RefusalOutcome>[] = [];
   const closes = { outsideSchema: 0, outsideSchemaClose: 0 };
+  const statuses: ConnectionStatus[] = [];
   const callbacks: ConnectionCallbacks = {
     blockSchema,
     deleteCount: undefined,
@@ -107,7 +111,7 @@ export async function withConnection(
       closes.outsideSchema += 1;
     },
     onPending: () => {},
-    onStatus: () => {},
+    onStatus: (status) => statuses.push(status),
     onSynced: () => {},
     onUpdateRefused: (outcome) => refused.push(outcome),
     schemaCreatable: blockSchema.version,
@@ -132,6 +136,7 @@ export async function withConnection(
       connection,
       opened: () => OpenSocket.opened.length,
       refused,
+      statuses,
       async socket(index) {
         await until(`socket ${index} written to`, () => {
           const socket = OpenSocket.opened[index];

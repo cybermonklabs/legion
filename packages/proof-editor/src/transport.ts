@@ -8,7 +8,12 @@
  * the connection's `doc` and `awareness`.
  */
 
-import { HocuspocusProvider, HocuspocusProviderWebsocket, MessageType } from "@hocuspocus/provider";
+import {
+  HocuspocusProvider,
+  HocuspocusProviderWebsocket,
+  MessageType,
+  WebSocketStatus,
+} from "@hocuspocus/provider";
 import type { BlockSchema } from "@legion/contracts";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import {
@@ -416,6 +421,10 @@ export function createDocumentConnection({
           return;
         }
         stoppedOutsideSchema = true;
+        // The provider reports `disconnected` only for a socket it saw answer; one the server
+        // closed before its first message would stay `connecting` while the connection waits on
+        // `reconnect`.
+        callbacks.onStatus("offline");
         if (callbacks.onOutsideSchemaClose === undefined) {
           callbacks.onOutsideSchema();
         } else {
@@ -517,7 +526,14 @@ export function createDocumentConnection({
         return;
       }
       stoppedOutsideSchema = false;
+      // The provider's attach opens a socket only from `Disconnected`. A socket the server closed
+      // before its first message, as a process of another build refuses one, leaves the websocket
+      // `Connecting` with its retry stopped, so the websocket is connected here itself.
+      const refusedBeforeAnswering = websocket.status === WebSocketStatus.Connecting;
       void provider.connect();
+      if (refusedBeforeAnswering) {
+        void websocket.connect();
+      }
     },
     readmit() {
       const socket = websocket.webSocket;

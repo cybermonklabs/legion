@@ -16,7 +16,7 @@ import {
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
 } from "@legion/contracts/dispatch-api-limits";
-import { until } from "@legion/test-fixtures/wait";
+import { span, until } from "@legion/test-fixtures/wait";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
@@ -479,6 +479,43 @@ test("after an outside-schema close typing is kept as pending rows, and reconnec
     expect(opened()).toBe(beforeReconnect + 1);
     expect(server.getXmlFragment("prosemirror").toString()).toContain("Typed while closed.");
   });
+});
+
+test("after a restart's reconnect is refused as outside the schema before any message, the connection is offline, and reconnect opens one socket that sends the rows typed since", async () => {
+  const name = NAME();
+  await withConnection(
+    name,
+    serverBlockSchema,
+    async ({ closes, connection, opened, socket, statuses }) => {
+      const server = new Y.Doc();
+      const first = await socket(0);
+      admit(first, server, name, creationWord({ state: "allowed" }, name));
+      first.closeWith(1001, "going away");
+      const second = await socket(1);
+      second.closeWith(DOCUMENT_SCHEMA_CLOSE_CODE, "DOC_SCHEMA");
+      expect(closes).toEqual({ outsideSchema: 0, outsideSchemaClose: 1 });
+      expect(statuses.at(-1), "the refused connection is offline").toBe("offline");
+      const fragment = connection.doc.getXmlFragment("prosemirror");
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.insert(0, [new Y.XmlText("Typed while refused.")]);
+      fragment.insert(fragment.length, [paragraph]);
+      await until("the edit kept as a pending row", async () => {
+        const { rows } = await readKeptRows(name, "alice");
+        return rows.some((row) => !row.parked);
+      });
+      await span(
+        1_500,
+        "the provider retries a socket refused before any message after its least delay, 1 s with Math.random held at 0, and the page reconnects only after the reads of its refusal schedule, once that retry has stopped"
+      );
+      const beforeReconnect = opened();
+      expect(beforeReconnect, "the stopped connection opens no socket on its own").toBe(2);
+      connection.reconnect();
+      const third = await socket(beforeReconnect);
+      admit(third, server, name, creationWord({ state: "allowed" }, name));
+      expect(opened()).toBe(beforeReconnect + 1);
+      expect(server.getXmlFragment("prosemirror").toString()).toContain("Typed while refused.");
+    }
+  );
 });
 
 test("a host that gives no onOutsideSchemaClose is told of an outside-schema close as before", async () => {
