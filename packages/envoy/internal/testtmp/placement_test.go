@@ -22,6 +22,8 @@ var exceptions = map[string]string{
 	"internal/testtmp": "this package, where both shapes belong: Place reads os.TempDir and makes the directory " +
 		"itself, naming /tmp when it falls back, and Dir calls it, so that no other test has to; its own tests make " +
 		"their bases under /tmp",
+	"internal/headadds/builds_test.go": "the base builds of TestTheHeadAddsNoSeriesStateOrRequests, one directory " +
+		"for each base commit under os.TempDir that every later run of the test reuses, which binds no socket",
 }
 
 // Every test of this module that wants a temporary directory of its own takes it from this

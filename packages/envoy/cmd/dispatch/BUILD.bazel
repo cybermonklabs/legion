@@ -418,6 +418,7 @@ dispatch_checkout_builds(
 _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     ":dispatch_test_c1",
     ":dispatch_test_c2",
+    ":dispatch_test_event_lines",
     ":dispatch_test_facts_c1",
     ":dispatch_test_facts_c2",
     ":dispatch_test_merge_group_cancel",

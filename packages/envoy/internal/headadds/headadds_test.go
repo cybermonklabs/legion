@@ -16,13 +16,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testwait"
 )
 
 // The Dispatch and daemon runs each take a database of their own from the test server
 // DISPATCH_TEST_DATABASE_URL names, and at most two of the test's processes hold connections there
 // at once: the daemon's run starts a Dispatch beside it.
 func TestMain(m *testing.M) {
-	os.Exit(storetest.RunProcesses(2, 1, func(int) int { return m.Run() }, false))
+	os.Exit(storetest.RunProcesses(2, 1, func(int) int { return testwait.Run(m) }, false))
 }
 
 // program is one of the programs the test runs, and how a run of it starts, provisions and drives
