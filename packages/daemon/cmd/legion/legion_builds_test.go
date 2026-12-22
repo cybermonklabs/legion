@@ -80,10 +80,9 @@ var legionBuildsReachingNoGuardRead = map[string]string{
 }
 
 // Every place a test of this module builds `legion` from ./cmd/legion either links
-// leakguardtest.NoNetworkLinked, alone or through leakguardtest.LegionLinkFlags, in the declaration
-// that makes the build, or says in legionBuildsReachingNoGuardRead why the legion it builds needs
-// no link there. A legion a test builds has no other way to learn of an origin a test names
-// (NoGitHub), so a build that runs `legion gh` without the link asks github.com from the test
+// leakguardtest.NoNetworkLinked in the declaration that makes the build or says in
+// legionBuildsReachingNoGuardRead why it needs no link. A legion a test builds has no other
+// way to learn of NoGitHub, so a build that runs `legion gh` without the link asks github.com
 // whenever its guard reads with ls-remote, and the network decides the test. The module's test
 // files are walked, the e2e build's included (legionBuildSites), and the check fails for a build
 // that does neither, for a listed build that links, and for a listed build the walk no longer
@@ -427,8 +426,7 @@ func malformed() { exec.Command("go", "bu\ild", "./cmd/legion") }`},
 
 // legionBuildSite is a declaration of a test file that builds legion from ./cmd/legion: at is the
 // file's path from the module root, "#", and the declaration's name (a method's as
-// <type>.<method>); links is whether it names leakguardtest.NoNetworkLinked or
-// leakguardtest.LegionLinkFlags, which composes it.
+// <type>.<method>); links is whether it names leakguardtest.NoNetworkLinked.
 type legionBuildSite struct {
 	at    string
 	links bool
@@ -729,7 +727,7 @@ func legionBuildsIn(file *ast.File, objectOf func(*ast.Ident) types.Object, rel 
 				}
 			}
 			if n, ok := node.(*ast.SelectorExpr); ok {
-				if x, ok := n.X.(*ast.Ident); ok && leakguardtest != "" && x.Name == leakguardtest && (n.Sel.Name == "NoNetworkLinked" || n.Sel.Name == "LegionLinkFlags") {
+				if x, ok := n.X.(*ast.Ident); ok && leakguardtest != "" && x.Name == leakguardtest && n.Sel.Name == "NoNetworkLinked" {
 					links = true
 				}
 			}
