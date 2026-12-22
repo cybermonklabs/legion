@@ -18,18 +18,20 @@ import (
 )
 
 // staleGateRead is the bucket as a listener whose read of one key is slow sees it: its first read
-// of key reads the bucket, closes read, and answers what it read only once release closes, so its
-// answer can come after a write that changed the key.
+// of key from the stream's leader (bus.KeyValue.NewestFromLeader, which the sweep reads the gate
+// and the hold with) reads the bucket, closes read, and answers what it read only once release
+// closes, so its answer can come after a write that changed the key.
 type staleGateRead struct {
 	natsgo.KeyValue
+	leader  bus.KeyValue
 	key     string
 	once    sync.Once
 	read    chan struct{}
 	release chan struct{}
 }
 
-func (s *staleGateRead) Get(key string) (natsgo.KeyValueEntry, error) {
-	entry, err := s.KeyValue.Get(key)
+func (s *staleGateRead) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	entry, err := s.leader.NewestFromLeader(ctx, key)
 	if key != s.key {
 		return entry, err
 	}
@@ -77,7 +79,7 @@ func TestAHandBackOutlastsARequestSentOnAGateReadBeforeTheClose(t *testing.T) {
 		t.Fatalf("open the gate: %v", err)
 	}
 	h.webhook.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {"600"}})
-	stale := &staleGateRead{KeyValue: h.state.Legacy(), key: "gate", read: make(chan struct{}), release: make(chan struct{})}
+	stale := &staleGateRead{KeyValue: h.state.Legacy(), leader: h.state, key: "gate", read: make(chan struct{}), release: make(chan struct{})}
 	listener := &redeliver.Sweeper{
 		GitHub: slowListing{GitHub: h.listener.GitHub, delay: githubapp.RequestTimeout - time.Second},
 		Hook:   h.hook, Clock: clock.Real(), Gate: true,
