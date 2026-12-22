@@ -1,7 +1,15 @@
 package e2e
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/gif"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -344,6 +352,167 @@ func TestADuplicateDeliveryCommitsOnce(t *testing.T) {
 			t.Errorf("the model was called %d times for the delivery, want 2 (the call, then the answer)", len(got))
 		}
 	})
+}
+
+func TestUnsupportedPromptContentLeavesSessionUsable(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		r := newRig(t, m)
+		r.startAll()
+		c := r.dial()
+		uri := "https://example.invalid/image.png"
+		// A 1×1 PNG.
+		const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+		broken := base64.StdEncoding.EncodeToString(append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 1024)...))
+		large := pngFixture(t, 64, 64)
+		long := base64.StdEncoding.EncodeToString(large)
+		still := gifFixture(t, 1)
+		attach := func(block acp.ContentBlock) []acp.ContentBlock {
+			return []acp.ContentBlock{acp.TextBlock("Consider this attachment."), block}
+		}
+		for _, tc := range []struct {
+			name   string
+			prompt []acp.ContentBlock
+		}{
+			{"embedded blob", attach(acp.ResourceBlock(acp.EmbeddedResourceResource{
+				BlobResourceContents: &acp.BlobResourceContents{Uri: "file:///sample.bin", Blob: "AAE="},
+			}))},
+			{"URI image", attach(acp.ContentBlock{Image: &acp.ContentBlockImage{
+				Type: "image", Uri: &uri, MimeType: "image/png",
+			}})},
+			{"file media type", attach(acp.ImageBlock(png, "application/zip"))},
+			{"unsupported image media type", attach(acp.ImageBlock(png, "image/heic"))},
+			{"incorrect image media type", attach(acp.ImageBlock(png, "image/jpeg"))},
+			{"invalid base64", attach(acp.ImageBlock("not base64!", "image/png"))},
+			{"incomplete base64 after image prefix", attach(acp.ImageBlock(png+"A", "image/png"))},
+			{"incomplete base64 beyond sniffed header", attach(acp.ImageBlock(long+"A", "image/png"))},
+			{"PNG signature without image data", attach(acp.ImageBlock(broken, "image/png"))},
+			{"PNG cut short", attach(acp.ImageBlock(base64.StdEncoding.EncodeToString(large[:len(large)-20]), "image/png"))},
+			{"image wider than the provider limit", attach(acp.ImageBlock(base64.StdEncoding.EncodeToString(pngFixture(t, 8001, 1)), "image/png"))},
+			{"animated GIF", attach(acp.ImageBlock(gifFixture(t, 2), "image/gif"))},
+			{"blank prompt", []acp.ContentBlock{acp.TextBlock(""), acp.TextBlock(" \n\t")}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				sid := r.session(c)
+				_, err := c.conn.Prompt(r.ctx, acp.PromptRequest{
+					SessionId: acp.SessionId(sid.String()),
+					Prompt:    tc.prompt,
+				})
+				var refusal *acp.RequestError
+				if !errors.As(err, &refusal) || refusal.Code != -32602 {
+					t.Errorf("prompt answered %v, want an invalid params refusal", err)
+				}
+				if n := len(ofKind(r.events(sid), event.KindInput)); n != 0 {
+					t.Errorf("unsupported prompt committed %d inputs, want none", n)
+				}
+
+				end := c.prompt(sid, "An ordinary follow-up prompt.", "").wait(t, time.Minute)
+				if end.Code != string(event.CodeDone) || end.Turn != 1 {
+					t.Errorf("follow-up prompt ended %s on turn %d, want done on turn 1", end.Code, end.Turn)
+				}
+			})
+		}
+
+		t.Run("supported content", func(t *testing.T) {
+			const prompt = "Look at this image and this note."
+			sid := r.session(c)
+			note := acp.ResourceBlock(acp.EmbeddedResourceResource{
+				TextResourceContents: &acp.TextResourceContents{Uri: "file:///notes.txt", Text: "The note says plum."},
+			})
+			req := acp.PromptRequest{
+				SessionId: acp.SessionId(sid.String()),
+				Prompt:    []acp.ContentBlock{acp.TextBlock(prompt), acp.TextBlock(" "), note, acp.ImageBlock(png, "image/png"), acp.ImageBlock(still, "image/gif")},
+			}
+			resp, err := c.conn.Prompt(r.ctx, req)
+			if err != nil {
+				t.Fatalf("prompt with supported content answered %v", err)
+			}
+			var end legionacp.TurnEnded
+			if err := resp.Meta.Get(legionacp.KeyTurnEnded, &end); err != nil || end.Code != string(event.CodeDone) {
+				t.Fatalf("prompt with supported content ended %+v (%v), want done", end, err)
+			}
+			inputs := ofKind(r.events(sid), event.KindInput)
+			if len(inputs) != 1 {
+				t.Fatalf("the log has %d inputs, want one", len(inputs))
+			}
+			in := decode[event.Input](t, inputs[0])
+			if len(in.Items) != 1 || len(in.Items[0].Content) != len(req.Prompt) ||
+				in.Items[0].Content[1].Type != "input_text" || in.Items[0].Content[1].Text != " " {
+				t.Errorf("the log did not preserve the original blank text block")
+			}
+
+			record := testwait.Until(t, "the mock model to record the image prompt", func() (modelRequest, bool) {
+				for _, request := range r.model.requests(t) {
+					if strings.HasPrefix(request.Prompt, prompt) {
+						return request, true
+					}
+				}
+				return modelRequest{}, false
+			})
+			var wire struct {
+				Messages []struct {
+					Role    string `json:"role"`
+					Content []struct {
+						Type   string `json:"type"`
+						Text   string `json:"text"`
+						Source struct {
+							MediaType string `json:"media_type"`
+							Data      string `json:"data"`
+						} `json:"source"`
+					} `json:"content"`
+				} `json:"messages"`
+			}
+			if err := json.Unmarshal(record.Request, &wire); err != nil {
+				t.Fatal(err)
+			}
+			pngSeen, gifSeen, noted := false, false, false
+			for _, msg := range wire.Messages {
+				for _, part := range msg.Content {
+					switch {
+					case part.Type == "text" && strings.TrimSpace(part.Text) == "":
+						t.Errorf("the model request held a blank %s text block", msg.Role)
+					case msg.Role == "user" && part.Type == "text" && part.Text == "file:///notes.txt:\nThe note says plum.":
+						noted = true
+					case msg.Role == "user" && part.Type == "image" && part.Source.MediaType == "image/png" && part.Source.Data == png:
+						pngSeen = true
+					case msg.Role == "user" && part.Type == "image" && part.Source.MediaType == "image/gif" && part.Source.Data == still:
+						gifSeen = true
+					}
+				}
+			}
+			if !pngSeen {
+				t.Error("the model request did not carry the prompt's PNG as a user image")
+			}
+			if !gifSeen {
+				t.Error("the model request did not carry the prompt's GIF as a user image")
+			}
+			if !noted {
+				t.Error("the model request did not carry the note with its URI")
+			}
+		})
+	})
+}
+
+func pngFixture(t *testing.T, width, height int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	encoder := png.Encoder{CompressionLevel: png.NoCompression}
+	if err := encoder.Encode(&buf, image.NewGray(image.Rect(0, 0, width, height))); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func gifFixture(t *testing.T, frames int) string {
+	t.Helper()
+	g := gif.GIF{Image: make([]*image.Paletted, frames), Delay: make([]int, frames)}
+	for i := range g.Image {
+		g.Image[i] = image.NewPaletted(image.Rect(0, 0, 1, 1), color.Palette{color.Black})
+	}
+	var buf bytes.Buffer
+	if err := gif.EncodeAll(&buf, &g); err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes())
 }
 
 // child is the one child session of parent.

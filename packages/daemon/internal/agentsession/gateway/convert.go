@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path"
 	"strings"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -14,9 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
-// promptInput is the input a prompt's content blocks commit as: one user message. An image
-// becomes an input_image, an embedded text resource its text, an embedded blob an input_file and a
-// resource link a line of text naming it; audio, which initialize does not offer, is refused.
+// Convert every block before committing so an unsupported attachment cannot enter model history.
 func promptInput(blocks []acp.ContentBlock, deliveryID string, wake *bool, source string) (event.Input, error) {
 	in := event.Input{DeliveryID: deliveryID, Source: event.SourceACP, Wake: wake == nil || *wake}
 	switch event.Source(source) {
@@ -30,12 +27,17 @@ func promptInput(blocks []acp.ContentBlock, deliveryID string, wake *bool, sourc
 		return event.Input{}, invalidParams("the prompt holds no content block")
 	}
 	parts := make(event.Parts, 0, len(blocks))
+	hasContent := false
 	for i, b := range blocks {
 		part, err := promptPart(b)
 		if err != nil {
 			return event.Input{}, invalidParams("prompt block %d: %v", i, err)
 		}
 		parts = append(parts, part)
+		hasContent = hasContent || part.Type != "input_text" || strings.TrimSpace(part.Text) != ""
+	}
+	if !hasContent {
+		return event.Input{}, invalidParams("the prompt holds only blank text")
 	}
 	in.Items = []event.Item{{Type: event.ItemMessage, Role: event.RoleUser, Content: parts}}
 	return in, nil
@@ -46,11 +48,13 @@ func promptPart(b acp.ContentBlock) (event.Part, error) {
 	case b.Text != nil:
 		return event.Part{Type: "input_text", Text: b.Text.Text}, nil
 	case b.Image != nil:
-		url := "data:" + b.Image.MimeType + ";base64," + b.Image.Data
-		if b.Image.Data == "" && b.Image.Uri != nil {
-			url = *b.Image.Uri
+		if b.Image.Data == "" {
+			return event.Part{}, fmt.Errorf("images must include inline base64 data; a URI alone is not supported")
 		}
-		return event.Part{Type: "input_image", ImageURL: url}, nil
+		if err := checkImage(b.Image.MimeType, b.Image.Data); err != nil {
+			return event.Part{}, err
+		}
+		return event.Part{Type: "input_image", ImageURL: "data:" + b.Image.MimeType + ";base64," + b.Image.Data}, nil
 	case b.ResourceLink != nil:
 		text := b.ResourceLink.Uri
 		if name := b.ResourceLink.Name; name != "" && name != text {
@@ -58,14 +62,14 @@ func promptPart(b acp.ContentBlock) (event.Part, error) {
 		}
 		return event.Part{Type: "input_text", Text: text}, nil
 	case b.Resource != nil && b.Resource.Resource.TextResourceContents != nil:
-		return event.Part{Type: "input_text", Text: b.Resource.Resource.TextResourceContents.Text}, nil
-	case b.Resource != nil && b.Resource.Resource.BlobResourceContents != nil:
-		blob := b.Resource.Resource.BlobResourceContents
-		mime := "application/octet-stream"
-		if blob.MimeType != nil {
-			mime = *blob.MimeType
+		res := b.Resource.Resource.TextResourceContents
+		text := res.Text
+		if strings.TrimSpace(res.Uri) != "" {
+			text = res.Uri + ":\n" + text
 		}
-		return event.Part{Type: "input_file", FileData: "data:" + mime + ";base64," + blob.Blob, Filename: path.Base(blob.Uri)}, nil
+		return event.Part{Type: "input_text", Text: text}, nil
+	case b.Resource != nil && b.Resource.Resource.BlobResourceContents != nil:
+		return event.Part{}, fmt.Errorf("embedded binary resources are not supported")
 	case b.Audio != nil:
 		return event.Part{}, fmt.Errorf("this agent takes no audio")
 	}
@@ -204,12 +208,6 @@ func partBlock(p event.Part) (acp.ContentBlock, bool) {
 			return acp.ImageBlock(data, mime), true
 		}
 		return acp.ResourceLinkBlock("image", p.ImageURL), true
-	case p.Type == "input_file":
-		name := p.Filename
-		if name == "" {
-			name = "file"
-		}
-		return acp.TextBlock("[" + name + "]"), true
 	case partText(p) != "":
 		return acp.TextBlock(partText(p)), true
 	}
