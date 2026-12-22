@@ -23,7 +23,6 @@ go_library(
 # The tests that start the store (migratedStore, sharedStore.Start), each in one list of
 # CONTAINER_PARTS, a part of its own below. telemetry_test, which loads no image, skips them all
 # (CONTAINERS); a container test in no list runs there and fails, as it finds no image helper.
-# .github/scripts/go_name_lists.py fails a name that two lists hold or that no test declares.
 #
 # Tests within a part are serial. They reuse one pair of servers and start
 # with fresh databases and streams; tests that use the reader start their own.
@@ -128,7 +127,6 @@ filegroup(
 # leg's only test; 1,337 MB in run 50592398535's test-arm64 (9) at 07:04:28Z), a lower bound, since
 # the line lists three processes and its NATS and Redpanda Connect containers were not among them;
 # with a tenth more (INFRA-6469). Bazel would otherwise count a medium test's 100 MB.
-# .github/scripts/go_name_lists.py checks the reservation on every public part.
 # keep
 [
     go_test_part(

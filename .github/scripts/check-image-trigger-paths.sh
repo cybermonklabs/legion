@@ -2017,8 +2017,7 @@ for problem in problems:
 if problems:
     print(f"::error::{len(problems)} image trigger problem(s)", file=sys.stderr)
     raise SystemExit(1)
-print(
-    f"every image trigger covers every input its build reads ({len(builds)} image build(s)), and "
-    f"each of the {len(images)} image target(s) holds the files its build reads and nothing more"
-)
+print(f"every image trigger covers every input its build reads ({len(builds)} workflow image build(s))")
+if not workflows_only:
+    print(f"each of the {len(images)} image target(s) holds the files its build reads and nothing more")
 PY

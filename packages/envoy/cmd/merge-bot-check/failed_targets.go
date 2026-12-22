@@ -24,9 +24,8 @@ import (
 const failedTargetsSummary = "Writes a test leg's failed-target file (mergebot.FailedTargetsFile) after its verdict failed."
 
 const failedTargetsDescription = failedTargetsSummary + `
-It runs in a test leg of ci.yaml on a merge group, and on the merge bot's staging run, after the
-leg's verdict step (.github/scripts/leg-failed-targets.sh), and its file is the artifact
-bazel-failed-<check run id> that ci-ok (merge-bot-check untouched) and the merge bot read.
+The leg-based CI used this command after a failed test leg. It writes the matching
+bazel-failed-<check run id> artifact that untouched and the merge bot read.
 Evidence: the verdict step's judgment (leg/ordinary/verdict.json, from bazel-cache verdict: each
 target's outcome and native status, and the packages the command deleted), one file of bazel
 query labels for each failed target (its line 1 the label, then the source files and BUILD files
@@ -55,8 +54,7 @@ var globalNames = []string{
 
 var starlarkLabel = regexp.MustCompile(`"(?:@@)?//([^":]*):([^"]+)"`)
 
-// legVerdict mirrors nativeReport in tools/bazelci/cmd/bazel-cache/verdict.go, which envoy cannot
-// import: the tools module depends on envoy.
+// legVerdict is the subset of the recorded native verdict that this reader uses.
 type legVerdict struct {
 	Outcome  string      `json:"outcome"`
 	Complete bool        `json:"complete"`
