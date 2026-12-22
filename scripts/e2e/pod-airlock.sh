@@ -217,7 +217,15 @@ c2_status=0
 c2_out=$(agent-secrets POD_GITHUB_WRITE=GH_TOKEN --target "$OWNER/$REPOSITORY" --reason "pod-airlock c2" -- \
   gh api "repos/$OWNER/$REPOSITORY" 2>"$work/c2.err") || c2_status=$?
 c2_name=$(printf '%s' "$c2_out" | jq -r '.full_name // empty' 2>/dev/null || true)
-c2_calls=$(call_lines "/repos/$OWNER/$REPOSITORY" | jq -sc '[.[] | select(.host == "api.github.com")]')
+# The broker logs the upstream status after ServeHTTP returns. gh can see
+# the last byte before that point. Wait for the log, not another request.
+for _ in {1..100}; do
+  c2_calls=$(call_lines "/repos/$OWNER/$REPOSITORY" | jq -sc '[.[] | select(.host == "api.github.com")]')
+  if jq -e 'any(.[]; .upstream_status != null)' <<<"$c2_calls" >/dev/null; then
+    break
+  fi
+  sleep 0.05
+done
 c2_stand=$(calls_since "$c2_mark" | jq -sc '[.[] | select(.path == "/repos/'"$OWNER/$REPOSITORY"'") | {host, minted, status}]')
 observe c2 "agent-secrets exited $c2_status; gh answered full_name=${c2_name:-nothing}; its stderr: $(tr '\n' ' ' <"$work/c2.err")"
 observe c2 "the brokers' call lines for the read: $c2_calls"
