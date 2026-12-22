@@ -1930,10 +1930,15 @@ A session name another principal holds is refused, unless that principal is a se
 paired with the enrolling pod's (below): the enrollment is refused `SESSION_HELD`, naming the
 session and no holder, and writes nothing (`enroll.go`, `bindSessionName`).
 A token exchange under that name is also refused, unless its entry fixes the name, an account
-pair or declared handover admits it, or it proves the key the holder enrolled under the name
-(below).
+pair or declared handover admits it, it proves the key the holder enrolled under the name, or it
+is a person's sign-in admitted under its machine account's name (below).
 Without such a take, the name stays its principal's for 90 days past the last lease or token under it
 (`packages/envoy/internal/cipher/oauthstore/session_bindings.go`, `ErrSessionHeld` and `SessionRetention`).
+The refusal of a token exchange names the holder by its kind alone (the configuration, another
+person, a machine's own Google identity, a Kubernetes service account's pods, a GitHub Actions
+workflow), names the person only where the holder is the trading person's own other identity,
+and says what to do; it never names another person, an account or a credential id
+(`packages/envoy/internal/cipher/oauth/exchange.go`, `heldNameHint`).
 A pod's name is held under its service account alone, though, so a pod another daemon enrolled
 under the name, running as the same account, is not refused it: its grants follow another pair,
 so it is admitted under the name and takes none of what the session holds (`enroll.go`, `adopt`).
@@ -1942,6 +1947,32 @@ revoked credential does not authenticate, and an enrollment already under way fi
 revoked and is refused `LAUNCHER_INVALID`.
 A session enrolling under a name of its own has no earlier enrollment of that pair, so it starts with
 nothing but the grants it asks for.
+
+A session that traded as its machine before its person ran `agent-secrets login` there keeps
+writing under its name once it trades as the person.
+A person's sign-in is admitted under a live name the machine account its actor token proves holds,
+where that machine's own trade under the name would be granted now: its entry, the session its
+entry fixes, the hold of the person its entry names and that person's sight of its project
+(`packages/envoy/internal/cipher/oauth/exchange.go`, `actingMachine`).
+The admission takes nothing: the machine account keeps holding the name, each admitted token
+carries that hold forward as the machine's own token would, the machine's own trades under it go on
+passing, and no token minted under it before is revoked or narrowed.
+The machine's authorization is read at each trade and not again until the next, so what a trade
+admitted this way mints under the name, its token or its approve grant and the tokens minted for
+that grant, ends within five minutes of that read, and no later than the moment Dispatch serves the
+person the machine's entry names until: a hold of that person, or their loss of the project,
+reaches the session at its next trade.
+That bound is not on the person's own launcher credential, which every ordinary sign-in trade
+mints to the sign-in's expiry, admitted or not, and a read trade reads without minting: it is
+theirs, and it enrols nothing under the machine's name, since an enrollment's claim of a name
+carries no machine and is refused one another principal holds.
+Where that person's hold or project cannot be decided, as when Dispatch cannot be asked and the
+broker cannot read the standing it kept, the trade is refused `temporarily_unavailable`, and the
+client trades again; only a failed read of the name's holder is `server_error`.
+It is account-wide, not one person's or one machine's: every person whose sign-in proves a machine
+of that account, at a trade where that machine's own trade would be granted, is admitted the same
+way, and none of them can exclude another or the machine.
+It reaches no name the configuration fixes or reserves, and an enrollment gets none.
 
 Two Kubernetes service accounts can be paired so that either takes a session name the other holds:
 `BROKER_SESSION_ACCOUNT_PAIRS`, which an operator sets before moving a deployment's pods from one
