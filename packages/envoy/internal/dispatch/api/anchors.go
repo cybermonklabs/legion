@@ -45,6 +45,11 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 	}
 	mutation := goingMutation(ctx)
 	if mutation != nil && kind == docs.MarkSuggestion {
+		// Command suggestions target the reviewed text by quote. MarkQuote
+		// checks its content token on the document fork before adding the mark.
+		if input.Quote == nil {
+			return nil, "", nil, errGoingMutation
+		}
 		ctx, err = mutation.guardDocument(ctx, artifact)
 		if err != nil {
 			return nil, "", nil, err
@@ -93,10 +98,6 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 	snapshot, err := s.deps.Docs.SnapshotVersion(ctx, artifact.ID, actor)
 	if err != nil {
 		return &anchor, artifact.Name, nil, err
-	}
-	if mutation != nil && kind == docs.MarkSuggestion &&
-		(snapshot.Wrote || snapshot.Version.Number != mutation.document.Version) {
-		return nil, "", nil, goingDocumentChanged()
 	}
 	anchor.Version = snapshot.Version.Number
 	if snapshot.Wrote {

@@ -2524,8 +2524,10 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	}
 	var keep func(context.Context, pgx.Tx) error
 	if mutation != nil {
-		if version == nil || version.Number != mutation.document.Version+1 {
-			s.writeHandlerError(w, r, goingDocumentChanged())
+		// ApplyOps already checked the reviewed content token on its write
+		// fork. Settlement may have saved that same text as another version.
+		if version == nil {
+			s.writeHandlerError(w, r, errGoingMutation)
 			return
 		}
 		keep = func(ctx context.Context, tx pgx.Tx) error {

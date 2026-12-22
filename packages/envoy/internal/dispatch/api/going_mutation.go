@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -67,10 +66,6 @@ func (m *goingRouteMutation) guardDocument(ctx context.Context, artifact model.A
 		return ctx, errGoingMutation
 	}
 	return docs.WithReviewedDocument(ctx, m.document.Token), nil
-}
-
-func goingDocumentChanged() error {
-	return errorf(apicode.GoingPlanChanged, "the document changed after review")
 }
 
 // goingIssueCommit returns nil for ordinary writes. The callback reads after
