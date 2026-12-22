@@ -105,4 +105,5 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+export LEGION_E2E_RIG_LEAVE_OUT=listener
 live_rig_proof 'live rig smoke' live-rig-smoke '^TestTheRigBootsAndItsPartsWorkTogetherLive$' "${LIVE_RIG_SMOKE_EVIDENCE_DIR:-}" pass either
