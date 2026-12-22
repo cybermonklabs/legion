@@ -17,15 +17,16 @@ import (
 
 // A start that names a phase and gives no task, as a re-admission's start of a member's other role
 // writes it (admit's startMidPhaseMembers: no task, plan task or entry), is judged by the outbox at
-// the claim's run of that phase, and its launch must keep that run's task (StartWork.PlanTask): the
-// launch gate and every relaunch then judge the launch at that task, not at the claim's history.
-// Here the claim ran task a, whose run has ended, and runs task b, whose run raised no entry. The
-// start launches for b's run and stores task b; the daemon's automatic relaunch of it after a death
-// then stands on b's run at the gate (store.AdmitTry), where a launch of no plan task on a claim
-// that ran two tasks binds to none (runfence.BoundTaskSQL).
+// the claim's run of that phase, and its launch must keep that run's task (StartWork.PlanTask), so
+// the launch gate judges the launch at that task and never picks one again from the claim's runs.
+// Here the outbox judges the start at the claim's open run of task a, which raised no entry. While
+// the start's spawn spec is built, after the outbox's fence and before the gate's read, a's run ends
+// and the same claim opens a run of task b. The stored start names task a, and the gate refuses the
+// launch: nothing is spawned.
 //
-// The negative control is the outbox without the pin (the three lines that set work.PlanTask for a
-// start that gives no task): the launch stores no plan task, and the gate refuses the relaunch.
+// The negative control is the outbox without the pin (the lines that set work.PlanTask for a start
+// that gives no task): the stored start names no task, the gate's blank task adds no restriction,
+// and b's open run lets the launch start, so the runtime is asked for one process.
 func TestAWorkFreeStartKeepsTheTaskOfTheRunItsFenceJudged(t *testing.T) {
 	t.Parallel()
 	const (
@@ -51,6 +52,29 @@ func TestAWorkFreeStartKeepsTheTaskOfTheRunItsFenceJudged(t *testing.T) {
 		steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task, Position: 1, Role: string(role),
 			Type: "implementation", AgentKey: "worker", Agent: "implementer"})
 	}
+	// openRun opens the claim's run of task at place, one whose start raised no entry, as
+	// admission's start of a member's step and the boot's run of a step no start counted open one.
+	openRun := func(ctx context.Context, tx pgx.Tx, task string, at time.Time) (record.Run, error) {
+		id := storedTaskID(t, tx, records, key, generation, task)
+		if err := records.MoveTask(ctx, tx, id, place, record.TaskRunning); err != nil {
+			return record.Run{}, err
+		}
+		opened, err := records.OpenUncountedStep(ctx, tx, id, place, record.RunStart{Claim: token, StartedAt: at,
+			Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: task, Step: 1, Kind: record.PlaceStep, Role: string(role), Agent: string(token),
+					Generation: generation, StartedAt: &at}
+			}})
+		if err != nil || !opened {
+			return record.Run{}, fmt.Errorf("open task %s's uncounted run: opened=%t, error=%v", task, opened, err)
+		}
+		run, found, err := records.LatestRun(ctx, tx, key, place.StepPlace(task))
+		if err != nil || !found || run.Entry.Entry != 0 || run.Mark != record.RunOpen {
+			return record.Run{}, fmt.Errorf("read task %s's entry-less open run: found=%t, entry=%d, mark=%q, error=%v",
+				task, found, run.Entry.Entry, run.Mark, err)
+		}
+		return run, nil
+	}
+	var runA record.Run
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: issue.Phase}); err != nil {
 			return err
@@ -58,33 +82,8 @@ func TestAWorkFreeStartKeepsTheTaskOfTheRunItsFenceJudged(t *testing.T) {
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		runs := map[string]record.Run{}
-		for i, task := range []string{"a", "b"} {
-			id := storedTaskID(t, tx, records, key, generation, task)
-			if err := records.MoveTask(ctx, tx, id, place, record.TaskRunning); err != nil {
-				return err
-			}
-			at := now.Add(time.Duration(i-2) * time.Second)
-			// A run whose start raised no entry, as admission's start of a member's step and the
-			// boot's run of a step no start counted open one.
-			opened, err := records.OpenUncountedStep(ctx, tx, id, place, record.RunStart{Claim: token, StartedAt: at,
-				Record: func(record.StepRef) record.StepRecord {
-					return record.StepRecord{Task: task, Step: 1, Kind: record.PlaceStep, Role: string(role), Agent: string(token),
-						Generation: generation, StartedAt: &at}
-				}})
-			if err != nil || !opened {
-				return fmt.Errorf("open task %s's uncounted run: opened=%t, error=%v", task, opened, err)
-			}
-			run, found, err := records.LatestRun(ctx, tx, key, place.StepPlace(task))
-			if err != nil || !found || run.Entry.Entry != 0 {
-				return fmt.Errorf("read task %s's entry-less run: found=%t, entry=%d, error=%v", task, found, run.Entry.Entry, err)
-			}
-			runs[task] = run
-		}
-		if _, ended, err := records.EndRun(ctx, tx, runs["a"].Ref, ""); err != nil || !ended {
-			return fmt.Errorf("end task a's run: ended=%t, error=%v", ended, err)
-		}
-		if err := records.MoveTask(ctx, tx, runs["a"].Ref.Task(), place, record.TaskDone); err != nil {
+		var err error
+		if runA, err = openRun(ctx, tx, "a", now.Add(-2*time.Second)); err != nil {
 			return err
 		}
 		row, err := record.NewOutboxRow(key, record.SuperviseRequest{Op: "start", Tree: key, Role: role, Generation: generation,
@@ -95,13 +94,35 @@ func TestAWorkFreeStartKeepsTheTaskOfTheRunItsFenceJudged(t *testing.T) {
 		_, err = records.EnqueueID(ctx, tx, row)
 		return err
 	}); err != nil {
-		t.Fatalf("seed the claim's two runs and the work-free start: %v", err)
+		t.Fatalf("seed the claim's run of task a and the work-free start: %v", err)
 	}
 	holdSlot(t, pool, key)
 	claims := outboxTreeStore(t, pool, key)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = claims
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
+	stored, moved := "", false
+	sup.deps.Specs = finalTaskFenceSpecs{base: sup.deps.Specs, after: func(ctx context.Context, _ supervise.Claim) error {
+		if moved {
+			return nil
+		}
+		moved = true
+		got, found, err := claims.ReadClaim(ctx, token)
+		if err != nil || !found {
+			return fmt.Errorf("read the stored start at its spawn spec: found=%t, error=%v", found, err)
+		}
+		stored = got.Start.PlanTask
+		return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			if _, ended, err := records.EndRun(ctx, tx, runA.Ref, ""); err != nil || !ended {
+				return fmt.Errorf("end task a's run: ended=%t, error=%v", ended, err)
+			}
+			if err := records.MoveTask(ctx, tx, runA.Ref.Task(), place, record.TaskDone); err != nil {
+				return err
+			}
+			_, err := openRun(ctx, tx, "b", now.Add(-time.Second))
+			return err
+		})
+	}}
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
 		Role: role, State: supervise.StateQueued}, "")
 	if err != nil {
@@ -114,28 +135,14 @@ func TestAWorkFreeStartKeepsTheTaskOfTheRunItsFenceJudged(t *testing.T) {
 		t.Fatalf("run the work-free start: %v", err)
 	}
 	machine.Wait()
-	if left := outboxRowsOfKind(t, pool, key, record.OutboxKindSupervise); left != 0 || len(rt.CallsOf("Spawn")) != 1 {
-		t.Fatalf("the work-free start left %d supervise rows and made %d spawns, want it run and launched once: the case's own premise",
-			left, len(rt.CallsOf("Spawn")))
+	if !moved {
+		t.Fatalf("the start's spawn spec was never built, so task a's run never ended there: the case's own premise")
 	}
-	got, found, err := claims.ReadClaim(ctx, token)
-	if err != nil || !found {
-		t.Fatalf("read the claim after the start: found=%t, error=%v", found, err)
+	if stored != "a" {
+		t.Errorf("the work-free start's launch stores plan task %q at its spawn spec, want %q, the task of the run its fence judged", stored, "a")
 	}
-	if got.Start.PlanTask != "b" {
-		t.Errorf("the work-free start's launch stores plan task %q, want %q, the task of the run its fence judged", got.Start.PlanTask, "b")
-	}
-
-	got.LaunchFrom, got.State = supervise.AutomaticLaunch(), supervise.StateLaunching
-	if err := claims.PutClaim(ctx, got); err != nil {
-		t.Fatalf("record the automatic relaunch after a death: %v", err)
-	}
-	facts, err := claims.AdmitTry(ctx, token)
-	if err != nil || facts.LaunchFrom != supervise.AutomaticLaunch() {
-		t.Fatalf("read the gate's facts of the relaunch: launch %+v, error %v; want the automatic launch", facts.LaunchFrom, err)
-	}
-	if !facts.StartStands {
-		t.Errorf("the gate refuses the automatic relaunch of the work-free start (stored plan task %q); want it standing on task b's open run",
-			facts.Start.PlanTask)
+	if n := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume")); n != 0 {
+		t.Errorf("the launch of the work-free start judged at task a asked the runtime for %d processes after a's run ended and b's opened; want none",
+			n)
 	}
 }
