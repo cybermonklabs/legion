@@ -335,26 +335,25 @@ func newGatedProc(t *testing.T, pids ...int) *gatedProc {
 // Every wait of the package's tests for a fact whose span is not the claim is bounded by it, or by
 // cleanupBound in a cleanup, in the test process and in every process the test binary re-enters
 // alike (a *Helper test, the role stage, role-init, the session-peer stand-ins, the PID 1 helpers).
-// The exceptions are main's own: the sites #4901 wrote bound their waits with testwait.Bounded of
-// three years and a margin of their own, 30 s at reaperBound (the waits on PID 1's reaper), at
-// pidNamespace's probe, at runAsPIDOne's wait for sudo and at the put-back case's checks of the
-// restored workspaces, and 15 s at the put-back helper's wait for a put-back, which must give up
-// after the waits on the reaper. Each has waitBound's latest end and no testwait.DefaultSpan, or is
-// ordered against that end, but hands back a bound already spent where waitBound fails t; each site
-// names its margin in its own failure. A re-entered process is given a -test.timeout that ends
-// reentryMargin before its starter's own deadline (reentry), or helperDeadlineGap before it for
-// runAsPIDOne's helpers, so waitBound there ends before the starter's own waitBound where the
-// starter's deadline, not testwait.DefaultSpan, sets that end. A starter's wait for a child's end
-// ends no sooner than the child's own deadline, so the child's failure, its cleanups and its alarm
-// all come while the starter still waits (reentry). A child started with too little time for a wait
-// of its own fails at that wait, on the line above, which its starter prints with the rest of what
-// it said. The re-entries whose argv the test does not write wait on nothing of their own: the
-// session peer's shim (roleShim's `worker-shim`) hands its agent the deadline its plan carries
-// (peerPlan.End), and mainHelpers, the controller guard's shim, agent and eval kernel, which
-// TestMain runs with no testing.T, live until their parent's pipe ends (untilStdinEnds), with two
-// minutes as a cap on what a failed run leaves behind, never a wait a case reads. The role stage
-// and its agents wait to the Deadline their plan carries (stagePlan): the case's waitBound, read
-// once in the case, which ends before the stage's own.
+// The exceptions hand back a bound already spent where waitBound fails t, so each names its end in
+// its own failure: the waits on PID 1's reaper share one end (reaperEnd), testwait.DefaultSpan from
+// the reaper's start or 30 s before the test binary's deadline where that comes first, and the
+// install helper's wait for an install ends 15 s after it; pidNamespace's probe ends with
+// testwait.Context; and runAsPIDOne's wait for sudo ends 30 s after its helper's own deadline. A
+// re-entered process is given a -test.timeout that ends reentryMargin before its starter's own
+// deadline (reentry), or, for runAsPIDOne's helpers, helperSpan from their start or
+// helperDeadlineGap before the starter's deadline where that comes first, so waitBound there ends
+// before the starter's own waitBound where the starter's deadline, not testwait.DefaultSpan, sets
+// that end. A starter's wait for a child's end ends no sooner than the child's own deadline, so the
+// child's failure, its cleanups and its alarm all come while the starter still waits (reentry). A
+// child started with too little time for a wait of its own fails at that wait, on the line above,
+// which its starter prints with the rest of what it said. The re-entries whose argv the test does
+// not write wait on nothing of their own: the session peer's shim (roleShim's `worker-shim`) hands
+// its agent the deadline its plan carries (peerPlan.End), and mainHelpers, the controller guard's
+// shim, agent and eval kernel, which TestMain runs with no testing.T, live until their parent's
+// pipe ends (untilStdinEnds), with two minutes as a cap on what a failed run leaves behind, never a
+// wait a case reads. The role stage and its agents wait to the Deadline their plan carries
+// (stagePlan): the case's waitBound, read once in the case, which ends before the stage's own.
 //
 // Not hang guards, so not bounded by it: a span that is part of a case's claim, or an answer a
 // re-entered process prints and then goes on from. These are the race cases' two-minute search

@@ -151,6 +151,31 @@ var children = map[string]child{
 		Receive(t, "a closed channel", closed, Span(DefaultSpan))
 		t.Log(childEnd)
 	}},
+	"teardown/span": {timeout: "1h", run: func(t *testing.T) {
+		before := time.Now()
+		ctx, cancel := TeardownContext(t)
+		defer cancel()
+		deadline, ok := ctx.Deadline()
+		if after := time.Now(); !ok || deadline.Before(before.Add(DefaultSpan)) || deadline.After(after.Add(DefaultSpan)) {
+			t.Fatalf("TeardownContext's deadline is %s (%t), want the end of DefaultSpan %s from the call, from %s to %s",
+				deadline, ok, DefaultSpan, before.Add(DefaultSpan), after.Add(DefaultSpan))
+		}
+		t.Log(childEnd)
+	}},
+	"teardown/deadline": {timeout: "40s", run: func(t *testing.T) {
+		binary, _ := t.Deadline()
+		before := time.Now()
+		ctx, cancel := TeardownContext(t)
+		defer cancel()
+		deadline, _ := ctx.Deadline()
+		after := time.Now()
+		earliest, latest := binary.Add(-binary.Sub(before)/4), binary.Add(-binary.Sub(after)/4)
+		if deadline.Before(earliest) || deadline.After(latest) {
+			t.Fatalf("TeardownContext's deadline is %s, want the test binary's deadline %s less a quarter of what was left at the call, from %s to %s",
+				deadline, binary, earliest, latest)
+		}
+		t.Log(childEnd)
+	}},
 }
 
 // TestAChildRunOfOneCase runs, in a child run of this test binary, the case of children that its
@@ -509,5 +534,21 @@ func TestASecondSpanOrOneNotLongerThanTheDefaultFailsAtOnce(t *testing.T) {
 		t.Parallel()
 		requireFailedOnce(t, runChild(t, "spans/short"), fmt.Sprintf(
 			"testwait.Receive: Span %s is not longer than the default span %s; a shorter bound is Bounded's or WithinPolling's", DefaultSpan, DefaultSpan))
+	})
+}
+
+// A cleanup's TeardownContext ends DefaultSpan from the call where the test binary's deadline less
+// the reserve comes later, so a drop that never ends fails its cleanup within the span: under a
+// -timeout of an hour its deadline is the end of that span. Under a -timeout of 40 s the deadline
+// less the reserve, a quarter of what is left at the call, comes first and ends it.
+func TestTeardownContextEndsAtItsSpanOrAtTheDeadlineLessItsReserve(t *testing.T) {
+	t.Parallel()
+	t.Run("a -timeout of an hour", func(t *testing.T) {
+		t.Parallel()
+		requirePassed(t, runChild(t, "teardown/span"))
+	})
+	t.Run("a -timeout of 40 s", func(t *testing.T) {
+		t.Parallel()
+		requirePassed(t, runChild(t, "teardown/deadline"))
 	})
 }

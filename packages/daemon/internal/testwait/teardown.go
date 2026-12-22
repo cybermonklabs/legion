@@ -28,18 +28,23 @@ func TeardownDeadline() time.Time {
 }
 
 // TeardownContext bounds a test cleanup that drops its database. It is taken inside the cleanup,
-// so its reserve starts when the cleanup runs, not when the deadline nears: a run under a short
-// -timeout still gives the drop its remaining time less the reserve. The reserve leaves the drop's
-// last holder read and the cleanup's own error time before go test's alarm. Under -timeout 0 the
-// bound is teardownUnbounded from the call, so a backend that never exits fails by name rather
-// than retrying for ever. The caller cancels it after the cleanup.
+// so its span and its reserve start when the cleanup runs, not when the deadline nears. It ends
+// DefaultSpan from the call, or at the test binary's deadline less the reserve where that comes
+// first: a drop that never ends fails its cleanup within the span rather than holding the run
+// until its deadline, and a run under a short -timeout still gives the drop its remaining time
+// less the reserve. The reserve leaves the drop's last holder read and the cleanup's own error
+// time before go test's alarm. Under -timeout 0 the span alone ends it, so a backend that never
+// exits fails by name rather than retrying for ever. The caller cancels it after the cleanup.
 func TeardownContext(t testing.TB) (context.Context, context.CancelFunc) {
-	deadline, bounded := teardownDeadlineOf(t)
-	if !bounded {
-		return context.WithTimeout(context.Background(), teardownUnbounded)
+	now := time.Now()
+	end := now.Add(defaultSpan)
+	if deadline, bounded := teardownDeadlineOf(t); bounded {
+		reserve := min(TeardownGrace, max(deadline.Sub(now), 0)/4)
+		if limit := deadline.Add(-reserve); limit.Before(end) {
+			end = limit
+		}
 	}
-	reserve := min(TeardownGrace, max(time.Until(deadline), 0)/4)
-	return context.WithDeadline(context.Background(), deadline.Add(-reserve))
+	return context.WithDeadline(context.Background(), end)
 }
 
 // teardownDeadlineOf is the test binary's deadline: a *testing.T names its own; another testing.TB

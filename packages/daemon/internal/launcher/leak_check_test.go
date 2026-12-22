@@ -713,11 +713,12 @@ func testerRolesDir(t *testing.T) string {
 // takes it begins after the call, and send n+4 completes only once the reaper has taken send n+3,
 // after that pass ended.
 //
-// Neither waits on the reaper past 30 s before the test binary's deadline (reaperBound): a pass
+// Every wait on the reaper in t ends at one moment, taken as the reaper starts (reaperEnd): a pass
 // that never ends fails t by name there, in stop, or answers false from passed, rather than hold
 // the test until Go's alarm.
-func relentlessReaper(t *testing.T, managers []*manager, guard *pidGuard) (stop func(), passed func() bool) {
+func relentlessReaper(t *testing.T, managers []*manager, guard *pidGuard) (stop func(), passed func() bool, end reaperEnd) {
 	t.Helper()
+	end = newReaperEnd(t)
 	orphan := exec.Command("/bin/sh", "-c", "exit 0")
 	if err := orphan.Start(); err != nil {
 		t.Fatal(err)
@@ -745,8 +746,8 @@ func relentlessReaper(t *testing.T, managers []*manager, guard *pidGuard) (stop 
 		began := time.Now()
 		select {
 		case <-ended:
-		case <-time.After(reaperBound(t)):
-			t.Errorf("the reaper's goroutines had not ended %s after its stop, to 30 s before the test binary's deadline: a pass of it never ended", time.Since(began).Round(time.Millisecond))
+		case <-time.After(end.left()):
+			t.Errorf("the reaper's goroutines had not ended %s after its stop, at %s: a pass of it never ended", time.Since(began).Round(time.Millisecond), end)
 			return
 		}
 		if err := orphan.Wait(); !reapedByAnother(err) {
@@ -755,17 +756,39 @@ func relentlessReaper(t *testing.T, managers []*manager, guard *pidGuard) (stop 
 	}
 	passed = func() bool {
 		from := sent.Load()
-		return testwait.Holds(reaperBound(t), time.Millisecond, func() bool { return sent.Load() >= from+4 })
+		return testwait.Holds(end.left(), time.Millisecond, func() bool { return sent.Load() >= from+4 })
 	}
-	return stop, passed
+	return stop, passed, end
 }
 
-// reaperBound is how long a wait on PID 1's reaper that begins now may last: until 30 s before
-// the test binary's deadline, three years at most under -timeout 0, so every such wait in a row
-// gives up at the same moment however many there are, and the failure and the row's cleanups
-// still run before Go's alarm.
-func reaperBound(t *testing.T) time.Duration {
-	return testwait.Bounded(t, 3*365*24*time.Hour, 30*time.Second)
+// reaperEnd is when every wait on PID 1's reaper in a test ends: testwait.DefaultSpan from the
+// moment relentlessReaper starts, or testwait.Margin before the test binary's deadline where that
+// comes first (testwait.Context). The waits share it because a row makes many, one after another,
+// and a span of each wait's own would let a reaper whose passes never end hold the row to its
+// deadline; a wait that begins after it asks once.
+type reaperEnd struct {
+	began, at time.Time
+	bySpan    bool
+}
+
+func newReaperEnd(t *testing.T) reaperEnd {
+	began := time.Now()
+	at, _ := testwait.Context(t).Deadline()
+	return reaperEnd{began: began, at: at, bySpan: !at.Before(began.Add(testwait.DefaultSpan))}
+}
+
+// left is how long a wait on the reaper that begins now may last.
+func (e reaperEnd) left() time.Duration {
+	return time.Until(e.at)
+}
+
+// String names the end and what set it, so a failure says whether the span or the deadline ended
+// the row.
+func (e reaperEnd) String() string {
+	if e.bySpan {
+		return fmt.Sprintf("the reaper's end, testwait.DefaultSpan (%s) after it started", testwait.DefaultSpan)
+	}
+	return fmt.Sprintf("the reaper's end, %s before the test binary's deadline, %s after it started", testwait.Margin, e.at.Sub(e.began).Round(time.Millisecond))
 }
 
 // metTheReaper is start with the race between PID 1's reaper and a command's own wait run to its
@@ -776,20 +799,20 @@ func reaperBound(t *testing.T) time.Duration {
 // needed a pass to land between an unguarded command's exit and its wait, and failed whenever none
 // did (TestPutBacksUnderThePodsReaperKeepTheirExitStatus in CI's daemon-go, 2026-11-21: "none of 5
 // put-backs with no guard lost an exit to the reaper"). A command that never exits, or a reaper
-// that never finishes a pass, fails t by name at 30 s before the test binary's deadline
-// (reaperBound), naming how long the wait took. A start that begins once that moment has passed
-// waits for nothing: the first such start in t says so, once (deadlinePassed), since the row then
-// ran out of time, whatever the reaper did.
-func metTheReaper(t *testing.T, start procgroup.Starter, passed func() bool) procgroup.Starter {
+// that never finishes a pass, fails t by name at the reaper's end (reaperEnd), naming how long the
+// wait took. A start that begins once that end has passed waits for nothing: the first such start
+// in t says so, once (reaperEndPassed), since the row then ran out of time, whatever the reaper
+// did.
+func metTheReaper(t *testing.T, start procgroup.Starter, passed func() bool, end reaperEnd) procgroup.Starter {
 	return func(cmd *exec.Cmd) (func(), error) {
 		done, err := start(cmd)
 		if err != nil {
 			return done, err
 		}
 		pid := cmd.Process.Pid
-		if reaperBound(t) <= 0 {
-			if _, said := deadlinePassed.LoadOrStore(t, true); !said {
-				t.Errorf("the test binary's deadline less 30 s had passed before the command %d (%s) started, so it and every later command met the reaper unwaited", pid, strings.Join(cmd.Args, " "))
+		if end.left() <= 0 {
+			if _, said := reaperEndPassed.LoadOrStore(t, true); !said {
+				t.Errorf("the command %d (%s) started after %s, so it and every later command met the reaper unwaited", pid, strings.Join(cmd.Args, " "), end)
 			}
 			return done, nil
 		}
@@ -798,21 +821,21 @@ func metTheReaper(t *testing.T, start procgroup.Starter, passed func() bool) pro
 			return errors.Is(err, os.ErrNotExist) || zombie(pid)
 		}
 		began := time.Now()
-		if !testwait.Holds(reaperBound(t), time.Millisecond, ended) {
-			t.Errorf("the command %d (%s) had not exited %s after it started, to 30 s before the test binary's deadline", pid, strings.Join(cmd.Args, " "), time.Since(began).Round(time.Millisecond))
+		if !testwait.Holds(end.left(), time.Millisecond, ended) {
+			t.Errorf("the command %d (%s) had not exited %s after it started, at %s", pid, strings.Join(cmd.Args, " "), time.Since(began).Round(time.Millisecond), end)
 			return done, nil
 		}
 		exited := time.Now()
 		if !passed() {
-			t.Errorf("the reaper finished no pass in the %s after the command %d exited, to 30 s before the test binary's deadline", time.Since(exited).Round(time.Millisecond), pid)
+			t.Errorf("the reaper finished no pass in the %s after the command %d exited, at %s", time.Since(exited).Round(time.Millisecond), pid, end)
 		}
 		return done, nil
 	}
 }
 
-// deadlinePassed holds, for each test, whether metTheReaper has said that the test binary's
-// deadline less 30 s passed before a command started.
-var deadlinePassed sync.Map
+// reaperEndPassed holds, for each test, whether metTheReaper has said that the reaper's end passed
+// before a command started.
+var reaperEndPassed sync.Map
 
 // While the install's verification runs — the served check's `--help`, a child of the launcher,
 // which is its pod's PID 1 — the guard holds its pid, so no pass of the pod's reaper can take its
@@ -932,12 +955,12 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stop, passed := relentlessReaper(t, managers, guard)
-	// Each install runs in a goroutine of its own and is waited for until 15 s before the test
-	// binary's deadline, after reaperBound's 30 s: a pass that never ends while it holds the
-	// guard's lock holds every guarded start with it, and the row then fails here, by name, with
-	// how long it waited. A message of metTheReaper's before it says whether the reaper finished
-	// its passes; without one, the install itself was slow.
+	stop, passed, end := relentlessReaper(t, managers, guard)
+	// Each install runs in a goroutine of its own and is waited for until 15 s after the reaper's
+	// end, so the waits on the reaper inside it end first and say why: a pass that never ends while
+	// it holds the guard's lock holds every guarded start with it, and the row then fails here, by
+	// name, with how long it waited. A message of metTheReaper's before it says whether the reaper
+	// finished its passes; without one, the install itself was slow.
 	install := func(what string, run func() error) error {
 		got := make(chan error, 1)
 		go func() { got <- run() }()
@@ -945,8 +968,8 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 		select {
 		case err := <-got:
 			return err
-		case <-time.After(testwait.Bounded(t, 3*365*24*time.Hour, 15*time.Second)):
-			t.Fatalf("%s had not returned %s after it began, to 15 s before the test binary's deadline: its start waits on the guard's lock, which a reaper pass that never ends holds, or the install is slow", what, time.Since(began).Round(time.Millisecond))
+		case <-time.After(time.Until(end.at.Add(15 * time.Second))):
+			t.Fatalf("%s had not returned %s after it began, 15 s after %s: its start waits on the guard's lock, which a reaper pass that never ends holds, or the install is slow", what, time.Since(began).Round(time.Millisecond), end)
 			return nil
 		}
 	}
@@ -960,7 +983,7 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 			t.Fatal(err)
 		}
 		// The start newManagers gave the install, the guard's, meeting the reaper on every run.
-		installers[0].check.start = metTheReaper(t, installers[0].check.start, passed)
+		installers[0].check.start = metTheReaper(t, installers[0].check.start, passed, end)
 		var last shimwire.LauncherLeakCheckResult
 		_ = install(fmt.Sprintf("install %d", index), func() error {
 			for _, frame := range frames {
@@ -978,7 +1001,7 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 	for index := range controlInstalls {
 		dir := filepath.Join(installs, fmt.Sprintf("control-%d", index))
 		err := install(fmt.Sprintf("the control's install %d", index), func() error {
-			_, err := leakguard.InstallServed(context.Background(), leakguard.ServedInstall{Dir: dir, BuildDir: build, Tag: leakCheckPin, Body: body, Start: metTheReaper(t, procgroup.NoReaper, passed)})
+			_, err := leakguard.InstallServed(context.Background(), leakguard.ServedInstall{Dir: dir, BuildDir: build, Tag: leakCheckPin, Body: body, Start: metTheReaper(t, procgroup.NoReaper, passed, end)})
 			return err
 		})
 		if !reapedByAnother(err) {

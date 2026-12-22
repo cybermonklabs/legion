@@ -60,14 +60,14 @@ func pidNamespace(t *testing.T) []string {
 		t.Skip("PID namespace launcher proof requires Linux")
 	}
 	prefix := []string{"-n", "unshare", "--pid", "--fork", "--mount-proc", "--kill-child", "--setuid", strconv.Itoa(os.Getuid()), "--setgid", strconv.Itoa(os.Getgid())}
-	// The probe is killed 30 s before the test binary's deadline, and a probe killed so fails the
-	// test by name, not a skip: it answers in milliseconds where the prerequisite holds.
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 3*365*24*time.Hour, 30*time.Second))
-	defer cancel()
+	// The probe ends with testwait.Context, at testwait's span or 30 s before the test binary's
+	// deadline, and a probe ended so fails the test by name, not a skip: it answers in milliseconds
+	// where the prerequisite holds.
+	ctx := testwait.Context(t)
 	probe := exec.CommandContext(ctx, "sudo", append(append([]string{}, prefix...), "/bin/true")...)
 	if output, err := probe.CombinedOutput(); err != nil {
 		if ctx.Err() != nil {
-			t.Fatalf("PID namespace prerequisite: the probe had not answered 30 s before the test binary's deadline: %v: %s", err, output)
+			t.Fatalf("PID namespace prerequisite: the probe had not answered at the end of its testwait bound: %v: %s", err, output)
 		}
 		if os.Getenv("GITHUB_ACTIONS") == "true" {
 			t.Fatalf("PID namespace prerequisite: %v: %s", err, output)
@@ -85,13 +85,13 @@ const pidOneHelperEnv = "LEGION_LAUNCHER_PID_ONE_HELPER"
 // runAsPIDOne runs the test binary's helper test as PID 1 of a PID namespace of its own
 // (pidNamespace), with only the test's own PATH, where its jj and git are, and pidOneHelperEnv in
 // its environment, fails t unless the helper ran and passed, and answers what it printed. The
-// helper's own deadline is this test's less helperDeadlineGap, so a helper whose wait gives up
-// near its deadline (reaperBound) prints why and ends, and this test then still has that gap for
-// its own cleanups before its alarm. When what ran before it left the helper less than
-// helperLeastTime, t fails by name and no helper starts: one would reach its own alarm before its
-// bounds could give up. The wait for the helper ends 30 s before this test's deadline at the
-// latest, 30 s after the helper's own alarm: sudo is then sent SIGTERM, and 10 s later the wait
-// returns whatever sudo does (WaitDelay).
+// helper's own deadline is helperSpan from now, or this test's less helperDeadlineGap where that
+// comes first, so a helper whose waits give up (reaperEnd) prints why and ends, and this test then
+// still has that gap for its own cleanups before its alarm. When what ran before it left the
+// helper less than helperLeastTime, t fails by name and no helper starts: one would reach its own
+// alarm before its bounds could give up. The wait for the helper ends 30 s after the helper's own
+// deadline, so the helper's failure, its cleanups and its alarm come while this test still waits:
+// sudo is then sent SIGTERM, and 10 s later the wait returns whatever sudo does (WaitDelay).
 func runAsPIDOne(t *testing.T, helper string) string {
 	t.Helper()
 	prefix := pidNamespace(t)
@@ -100,25 +100,25 @@ func runAsPIDOne(t *testing.T, helper string) string {
 		t.Fatal(err)
 	}
 	args := append(append([]string{}, prefix...), "/usr/bin/env", "-i", "PATH="+os.Getenv("PATH"), "GORACE="+os.Getenv("GORACE"), pidOneHelperEnv+"=1")
-	// The helper's -test.timeout ends helperDeadlineGap before this test's deadline, not reentry's
-	// reentryMargin: this test's own cleanups after a helper that gave up need that gap. The
-	// arguments are reentryUntil's, as every re-entry's are.
-	var end time.Time
-	if deadline, ok := t.Deadline(); ok {
+	// The helper's -test.timeout ends helperSpan from now or helperDeadlineGap before this test's
+	// deadline, not reentry's reentryMargin: this test's own cleanups after a helper that gave up
+	// need that gap. The arguments are reentryUntil's, as every re-entry's are.
+	end := time.Now().Add(helperSpan)
+	if deadline, ok := t.Deadline(); ok && deadline.Add(-helperDeadlineGap).Before(end) {
 		end = deadline.Add(-helperDeadlineGap)
-		if left := time.Until(end); left < helperLeastTime {
-			t.Fatalf("%s as PID 1 would have %s before its own deadline, %s before this test's, less than the %s it needs: what ran before it took the rest of the test binary's -timeout", helper, left.Round(time.Millisecond), helperDeadlineGap, helperLeastTime)
-		}
+	}
+	if left := time.Until(end); left < helperLeastTime {
+		t.Fatalf("%s as PID 1 would have %s before its own deadline, %s before this test's, less than the %s it needs: what ran before it took the rest of the test binary's -timeout", helper, left.Round(time.Millisecond), helperDeadlineGap, helperLeastTime)
 	}
 	args = append(append(append(args, self), reentryUntil(end, helper)...), "-test.v", "-test.count=1")
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 3*365*24*time.Hour, 30*time.Second))
+	ctx, cancel := context.WithDeadline(context.Background(), end.Add(30*time.Second))
 	defer cancel()
 	command := exec.CommandContext(ctx, "sudo", args...)
 	command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
 	command.WaitDelay = 10 * time.Second
 	output, err := command.CombinedOutput()
 	if ctx.Err() != nil {
-		t.Fatalf("%s as PID 1 had not ended 30 s before the test binary's deadline, 30 s after its own: %v\n%s", helper, err, output)
+		t.Fatalf("%s as PID 1 had not ended 30 s after its own deadline: %v\n%s", helper, err, output)
 	}
 	if err != nil || !bytes.Contains(output, []byte("--- PASS: "+helper)) {
 		t.Fatalf("%s as PID 1: %v\n%s", helper, err, output)
@@ -134,9 +134,15 @@ func runAsPIDOne(t *testing.T, helper string) string {
 // seen.
 const helperDeadlineGap = time.Minute
 
-// helperLeastTime is the least a helper of runAsPIDOne starts with before its own deadline: its
-// waits on the reaper give up 30 s before that deadline (reaperBound), and a wait for an install
-// 15 s before it, so a helper with less would reach its own alarm before either could say why.
+// helperSpan is the most a helper of runAsPIDOne runs before its own deadline: testwait.DefaultSpan,
+// the span of its waits on the reaper (reaperEnd), and a minute for the install wait's 15 s past
+// their end and the helper's own failure and cleanups after it.
+const helperSpan = testwait.DefaultSpan + time.Minute
+
+// helperLeastTime is the least a helper of runAsPIDOne starts with before its own deadline: where
+// that deadline, not testwait.DefaultSpan, sets the reaper's end (reaperEnd), the helper's waits on
+// the reaper give up 30 s before it, and its wait for an install 15 s before it, so a helper with
+// less would reach its own alarm before either could say why.
 const helperLeastTime = 45 * time.Second
 
 func namespaceRig(t *testing.T, grace time.Duration) *rig {

@@ -24,6 +24,7 @@ go_test(
         "intake_sql_test.go",
         "joined_run_readers_test.go",
         "test_executables_test.go",
+        "testwait_bounded_census_test.go",
         "transaction_boundary_test.go",
     ],
     # The tests that run go are textcheck_go_list_test's, and the
@@ -33,6 +34,7 @@ go_test(
         anchored(_GO_LIST_TESTS + _REPOSITORY_WALK),
     ],  # keep
     data = [
+        "//:.bazelrc",  # keep
         "//packages/daemon:tree",  # keep
         "//packages/daemon/internal/classify:files_any_go_but_all_any_test_go",  # keep
     ],
