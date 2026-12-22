@@ -5,6 +5,10 @@ in the namespace `ProgressLine.Workflow` and refitted to main's copy of the work
 copy and its four top definitions (`ProgressStated.lean`) are unchanged; every link between the line and main's
 definitions is a proved lemma.
 
+## State at the checkpoint of 2026-12-22 (paused)
+
+Paused at 03:29Z on 2026-12-22 for INFRA-3570's design change (issues and tasks, no steps), until LEGION's amended spec says what the progress theorem becomes. This branch holds main b57518e8 merged in with its mirror byte-identical, and the line's 132 modules relocated under `Cores/ProgressLine/Workflow`. Built for real (before main moved): CaseRules, AttestRules, PullRequestMergeWitness, Witnesses.MergedGate, Rows.Return, Rows.Inputs, plus the modules that came over unchanged. At 54a38d6d all 132 statements elaborated against stubbed proofs. After main b57518e8, one ambiguity (main's new `Workflow.stepRow`) blocked 66 stubbed modules; it is fixed by name, and the stubbed tree at this head has not been re-measured. Not proved: the class-(ii) modules need unmerged PRs (#11316, #11136, #11182, g1-se, g1-pm/rhb, merger-no-pull-refused, join-waiting-refusal); the pull-request restatement (lane pm, unlanded) awaits PMRestateReader; nine statements false on main's model await LEGION; main's #11141 close-whole (releaseVerifying) is not ported. The lane branches (`infra-6532/progress-on-main-lane-*`, local) hold unlanded work and are kept. The map, the decisions and the tools are in the integrator's lane plan and `lanes/`.
+
 ## Known stalls and cases outside a statement
 
 | Case | Status | Where it is named |
