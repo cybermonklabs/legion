@@ -126,6 +126,8 @@ func TestUsersXMLHoldsEachLoginsDigestAndGrants(t *testing.T) {
 		{eventstore.SchemaUser, testPasswords.Schema, []string{
 			"GRANT SELECT, INSERT, CREATE TABLE, CREATE VIEW, ALTER TABLE, ALTER VIEW, DROP TABLE, DROP VIEW ON events.* WITH GRANT OPTION",
 			"GRANT CREATE ROLE, CLUSTER ON *.*",
+			"GRANT ALTER ROLE ON " + telemetry.RoleReader,
+			"GRANT ALTER ROLE ON " + telemetry.RoleDispatchReader,
 		}},
 		{eventstore.BusWriterUser, testPasswords.BusWriter, []string{"GRANT INSERT, SELECT ON events.bus_in"}},
 		{eventstore.ReaderUser, testPasswords.Reader, []string{"GRANT " + telemetry.RoleReader}},

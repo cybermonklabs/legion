@@ -234,8 +234,9 @@ func TestAMemberCarriesTheRetryAfterItsSingleReadWrote(t *testing.T) {
 // the request (accesslog.Part) and the request's handler marks the line once the members are done.
 // The first member's stand-in read closes the request and fails with the cancel it met; the second
 // meets the closed request too.
+//
+//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	logged := captureDebugLog(t)
 	ctx, closeRequest := context.WithCancel(context.Background())
 	defer closeRequest()
@@ -377,8 +378,9 @@ func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 // fills every worker slot with an exact abort before its panicking member, which errgroup starts
 // only once a slot is free, so after an abort was held. The single reads are stand-in routes, some
 // of which panic on purpose.
+//
+//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	wrapped := fmt.Errorf("the member's read gave up: %w", http.ErrAbortHandler)
 	for _, c := range []struct {
 		panicked any
@@ -499,8 +501,9 @@ func TestAMemberPanicNetHTTPLogsIsRaisedOverAHeldAbort(t *testing.T) {
 // The member's line names the caller and user agent the request's own line names, since the member
 // ran for that caller. A member answered below 500 writes no line. The single reads are stand-in
 // routes on the mux the members run through, one of which answers 503.
+//
+//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	logged := captureDebugLog(t)
 	s := &server{}
 	mux := http.NewServeMux()
