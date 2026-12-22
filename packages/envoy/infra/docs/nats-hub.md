@@ -182,12 +182,22 @@ It refuses:
   entries and that delete, for its project.
 
   The set holds nothing of the task bucket `legion_tasks`.
+- `clickHouse: true`: the user of the event store's NATS reader, Redpanda Connect, granted
+  `ClickHousePermissions()` (see [Permission sets](../README.md#permission-sets)): the info, pull
+  and acknowledgements of ClickHouse's durables, `clickhouse-notifications` on
+  `ENVOY_NOTIFICATIONS` and `clickhouse-ci` on `ENVOY_CI_EVENTS`, and every reply inbox,
+  `_INBOX.>`, the same grant the auth service answers the reader's broker-minted credential with.
+  Its seed belongs only to the reader. The set holds no consumer create, so the reader binds only
+  durables that exist: a listener whose user holds the session consumers' calls (`listener` or a
+  `listenerMachineId` user) creates `clickhouse-notifications` at its start, and
+  `envoy-infra topology apply`, or the webhook listener before it, creates `clickhouse-ci`.
 - `permissions`: `{publish, subscribe}`, each a `nats:Rules`, an `allow` list and an optional
   `deny` list of subject patterns, for any other client.
 
-`daemon: false` and `githubWebhook: false` select no permission set. `nats:Rules` is the one
-rules type every NATS component takes, whatever its cloud, and `nkey` is named as
-`aws:NatsService`'s users name it, so the two components spell a user's key and rules alike.
+`daemon: false`, `clickHouse: false` and `githubWebhook: false` select no permission set.
+`nats:Rules` is the one rules type every NATS component takes, whatever its cloud, and `nkey` is
+named as `aws:NatsService`'s users name it, so the two components spell a user's key and rules
+alike.
 
 The topology identity, which runs `envoy-infra topology apply` and `check` to make and check the
 stores of the public `topology` table, is no kind of `users`. On a hub with `authCallout` it is a
@@ -215,8 +225,11 @@ replica count above 1, so the programs that use it run with `ENVOY_NATS_REPLICAS
 hub's own listener sets none), and at 1 neither sends a raise.
 
 The buckets those sets grant are each one `bus.ListenerBuckets()` names, `envoy_interests`,
-`envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `legion_agents`, `envoy_ci_state` and
-`envoy_dpop_proofs`, with `envoy_webhook_redelivery` for `DispatchPermissions` alone.
+`envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `legion_agents`, `envoy_ci_state`,
+`envoy_merge_state` and `envoy_dpop_proofs`, with `envoy_webhook_redelivery` for
+`DispatchPermissions` alone.
+`ListenerPermissions`, and the sets built on it, also hold `$JS.API.STREAM.PURGE.KV_envoy_merge_state`,
+which retires one merge-state key's old generation.
 Each is granted to every one of these users, and
 [Permission sets](../README.md#permission-sets) says what that lets a session on a host write.
 A listener whose user's grant does not yet carry `envoy_known_sessions` runs without that bucket
@@ -231,26 +244,6 @@ probe waits only on the subject it made for that session, and the relay moves a 
 reply whose subject names the session the frame was sent to.
 It needs no rule of its own; [Permission sets](../README.md#permission-sets) names the entries
 that carry it.
-
-The sets of a user no session shares, `ListenerPermissions` and `ListenerHostPermissions`, alone
-hold the session consumers' calls on every consumer of the stream (`$JS.API.CONSUMER.CREATE`,
-`INFO`, `DELETE` and `MSG.NEXT` on `ENVOY_NOTIFICATIONS.*`, the create with a filter subject on
-`ENVOY_NOTIFICATIONS.*.>`, `$JS.ACK.ENVOY_NOTIFICATIONS.*.>`, and the stream's consumer list
-`$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS`, which a listener that starts relaying every session
-at once reads instead of one info each), with which a listener keeps one pull consumer per
-session. A NATS wildcard is a whole token, so those entries reach every consumer of the stream,
-other listeners' and Dispatch's included, which is why a user any session shares holds none:
-`HostPermissions` and `DispatchPermissions` keep their per-durable scope. A listener connecting as
-a `machineId` or a `dispatchMachineId` user therefore keeps its own durable alone and refuses
-every registration that asks for consumer delivery `503 no_grant`, so a session registering
-through it is not registered at all and receives nothing until its listener's grant carries the
-session consumers. The same two sets end with the session consumers' selection bucket
-`envoy_session_consumers`'s leader read and key writes, and none of its stream's create or update
-(`natsgrant.KVRecordStore`), so a listener keeps each session's current consumer name there in
-the fresh consumer naming mode and never makes the bucket itself
-([Permission sets](../README.md#permission-sets)). Every set above subscribes to the role lanes in
-the queue group every listener shares, `envoy-roles`, beside the machine's own, since each user
-runs a listener.
 
 The listener, listener-host, webhook-listener, host, Dispatch, session and edge grants hold no
 subject of the task bucket `legion_tasks`.
@@ -283,10 +276,10 @@ A `listener` opens a second door, port 9020, with or without a session user, and
 more ([The hub's listener](#the-hubs-listener)).
 
 A user is refused when it names more than one of `machineId`, `listenerMachineId`,
-`dispatchMachineId`, `daemon: true` and `permissions`, or none, or when its `nkey` is empty, named
-by its index alone, as `users[1]: nkey is required`, since these come before the authorization has
-checked the names. `githubWebhook: true` beside any kind but `listenerMachineId` is refused,
-naming it, as
+`dispatchMachineId`, `daemon: true`, `clickHouse: true` and `permissions`, or none, or when its
+`nkey` is empty, named by its index alone, as `users[1]: nkey is required`, since these come before
+the authorization has checked the names. `githubWebhook: true` beside any kind but
+`listenerMachineId` is refused, naming it, as
 `users[0].githubWebhook is set beside machineId; it names the listener that receives GitHub's webhook, so only a listenerMachineId user takes it`.
 A `machineId`, `listenerMachineId` or `dispatchMachineId` names the durable consumer
 `listener-<id>` and queue group `envoy-listener-<id>`, spelled as the listener spells them: an
@@ -368,15 +361,17 @@ answers its projected token as `topology/<account>` with `natsgrant.Topology()`,
 connect with the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`), the grant's one
 subscribe.
 
-**What the callout alone does not change.** While the hub has a `sessionUser`, a client presenting
+**What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
 publish to every `_INBOX.` subject and subscribe to every session's relay subject
 (`core.SessionPermissions`). nats-server gives a client that presents no user name, password,
 token or nkey the `no_auth_user`'s key, and skips the callout for a key in `auth_users`
 (nats-server v2.15.1 `server/auth.go:919-922` and `:756`); the same test measures it. So turning
-the callout on gives a client that presents a token its own grant, and narrows no client that
+the callout on gives a client that presents a token its own grant, and narrows no TCP client that
 presents none. That needs the `sessionUser` removed, which refuses every client that presents no
-credential: do it only once every client presents one.
+credential: do it only once every client presents one. On a clustered hub with `websocket`, the
+server refuses the anonymous fallback and every static NKey user on that listener; authenticated
+WebSocket clients go through the same callout as other clients.
 
 `privateProjects` says the deployment may make a Dispatch project private, which the deployment's
 requirement for private projects allows only while every client connects through the auth service. So it is
@@ -396,7 +391,7 @@ clientNamespaces serves /v1 with no credential (ENVOY_API_ALLOW_UNAUTHENTICATED)
 listener given `natsAudience` that requires every caller's token is taken; with an
 `authCallout.serviceUser` that names an entry of `users` other than a `permissions` entry
 (`privateProjects: authCallout.serviceUser "<name>" names users[<i>], a
-<machineId|listenerMachineId|dispatchMachineId|daemon> user, whose seed its client stores; the auth
+<machineId|listenerMachineId|dispatchMachineId|daemon|clickHouse> user, whose seed its client stores; the auth
 service connects as a permissions user of its own`); and with a service user granted more than
 the auth service's own grant, which subscribes `$SYS.REQ.USER.AUTH`, alone or with a queue group,
 and publishes only its replies, under `$SYS._INBOX.` (`privateProjects: callout.serviceUser
@@ -986,6 +981,8 @@ upgrading such a hub to it replaces its VM once, with the outage below, and a hu
 keeps its VM. A clustered hub reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)). Its host listener then starts only
 where the notification stream and the buckets it opens already exist.
+The release that adds the `clickHouse` kind changes no rendered user of a hub that names none, so
+such a hub keeps its VM; adding a `clickHouse` user is a change to the hub's users like any other.
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no

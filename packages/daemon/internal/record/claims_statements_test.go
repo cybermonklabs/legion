@@ -317,6 +317,10 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, err := s.LiveIssues(ctx, tx, "legion")
 			return err
 		}),
+		recordOne("internal/record Postgres.PublicationIssues 1", agentTokens(5), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.PublicationIssues(ctx, tx, "legion")
+			return err
+		}),
 		recordOne("internal/record Postgres.AncestorsOf 1", agentTokens(3), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.AncestorsOf(ctx, tx, "legion", []string{"LEGION-8", "LEGION-41"})
 			return err

@@ -41,7 +41,7 @@
 //
 // A test binary that -timeout ends leaves the databases of the tests it was running behind
 // (broker_test_<hex>), as every harness here does on a kill; on a long-lived server they are
-// dropped by hand when no run is going (docs/testing.md, "A database a Go test creates").
+// dropped by hand when no run is going (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
 //
 // It also writes the rows only a database writer other than the broker could (Exec,
 // ForgeRequestSignature, CopyAsOtherKind), for the tests that pin what a release or an
@@ -532,6 +532,17 @@ func Exec(statements ...string) func(t testing.TB, st *store.Store, recordID str
 				t.Fatalf("%s changed %d rows, want 1", statement, tag.RowsAffected())
 			}
 		}
+	}
+}
+
+// RejectRevisions makes every insert into st's policy_revisions fail, by a trigger of the test's
+// own that raises 'fixture insert refused', so a commit that would write a revision fails at that
+// insert and rolls back whole.
+func RejectRevisions(t testing.TB, st *store.Store) {
+	t.Helper()
+	if _, err := st.Pool.Exec(context.Background(), `create function reject_revision() returns trigger language plpgsql as $$ begin raise exception 'fixture insert refused'; end $$;
+		create trigger reject_revision before insert on policy_revisions for each row execute function reject_revision()`); err != nil {
+		t.Fatalf("refuse every policy revision insert: %v", err)
 	}
 }
 

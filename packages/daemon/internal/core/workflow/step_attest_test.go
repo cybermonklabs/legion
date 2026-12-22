@@ -177,6 +177,16 @@ var landed = MergeForward{Head: "h1", Base: "main", Landed: "h2"}
 var asked = MergeForward{Head: "h2", Base: "main", Earlier: []LandedMergeForward{{Head: "h1", Landed: "h2"}}}
 
 func attestSequences() []sequence {
+	const staleReadRemedy = "The ancestry read does not match the current step or its inputs. Legion did not complete the step. " +
+		"Call `legion` with `op: read_record`. Find your current step and task branch in `record.tasks`. " +
+		"If you still owe the step, use the current head of its task branch. " +
+		"If the branch was deleted after its pull request merged, use the recorded `pullRequest.head`. " +
+		"To retry the same completion, resend its original `report` unchanged if it had one. " +
+		"For a new completion that takes `report`, set `head` in that JSON to the full commit hash you checked. " +
+		"If the step takes no `report`, omit it. The tool uses the task workspace's `@-` for the commit. " +
+		"Then call `legion` with `op: handoff_complete`. " +
+		"This lets the daemon check ancestry for the current entry, attempt and submitted head."
+
 	refusedC := func(code, words string, change func(*State), r Report) sequence {
 		start := with(attesting(), change)
 		return sequence{start: start, steps: []step{{NewReport(200, r), refused(start, 1), []Effect{refuse(1, 409, code, words)}}}}
@@ -209,7 +219,8 @@ func attestSequences() []sequence {
 			Session: "s-impl-a", Completed: 50}}
 	})
 	failA := cReport(func(r *Report) { cFail(r); r.FailedTasks = []string{"a"} })
-	failCarried := Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail", Body: failBody}
+	failCarried := Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail", Body: failBody,
+		Record: "rec-c"}
 
 	// late is task c reviewing a's work, waiting for attestation: the reviewer's request for
 	// changes at c1 failed a, whose work went back to its implementer on entry 2.
@@ -316,6 +327,10 @@ func attestSequences() []sequence {
 	leftH1 := reviewerReport()
 	leftH1.Commit = "h1"
 
+	// mergedLanded is fenced(landed) once the pull request merged with its task still at testing, a
+	// merge outside merging: the record keeps the landed merge forward, so rule 14a still fences.
+	mergedLanded := with(fenced(landed), func(s *State) { s.PullRequest.State = PullRequestMerged })
+
 	// needsUnimplemented is attesting with task c also needing d, a running step of no implementation:
 	// d is a direct need c's join reads, and no input c attests.
 	needsUnimplemented := func(s *State) {
@@ -356,6 +371,10 @@ func attestSequences() []sequence {
 			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", defaultWords)}}}},
 			"a completion at the head a landed merge forward replaced is refused and spent",
 			"rule 14a removed: the fence passes every completion"),
+		named(sequence{start: mergedLanded, steps: []step{{NewReport(200, atH1), spent(mergedLanded, 1, atH1),
+			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", defaultWords)}}}},
+			"a completion at the head a landed merge forward replaced is refused once the pull request merged",
+			"rule 14a reads the merge forward of an open pull request alone"),
 		named(sequence{start: fenced(landed), steps: []step{{NewReport(200, noHead), spent(fenced(landed), 1, noHead),
 			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", "the tester's completion of phase testing of LEG-7 names no head, so it says nothing about which head its work judged, and a merge of main forward landed at head h2. "+
 				"Pull request #12 stands at head h2 now. Read what the merge changed with `git show --remerge-diff h2`, do the phase's work at head h2, "+
@@ -430,7 +449,7 @@ func attestSequences() []sequence {
 			needsUnimplemented, cReport(nil)),
 			"a completion while a direct need that implements nothing runs is refused unspent",
 			"the join's inputs are taken while a need has not passed"),
-		named(refusedC("ATTESTATION_STALE_READ", "the ancestry read belongs to another entry, attempt or source head; nothing was recorded",
+		named(refusedC("ATTESTATION_STALE_READ", staleReadRemedy,
 			none, cReport(func(r *Report) { r.Read.Attempt = 0 })),
 			"a completion whose ancestry read is of another join attempt is refused unspent",
 			"an ancestry read of another attempt proves the head"),
@@ -445,7 +464,7 @@ func attestSequences() []sequence {
 			"a completion from a claim that serves no entry is taken on a read of the run's entry",
 			"the read is held to the entry the claim serves as well as the run's, so no read can pass"),
 		named(sequence{start: reentered, steps: []step{{NewReport(200, servingEntry(1, 1)), refused(reentered, 1),
-			[]Effect{refuse(1, 409, "ATTESTATION_STALE_READ", "the ancestry read belongs to another entry, attempt or source head; nothing was recorded")}}}},
+			[]Effect{refuse(1, 409, "ATTESTATION_STALE_READ", staleReadRemedy)}}}},
 			"a read of the entry before the one the run stands on, raised after the route's read, is refused unspent",
 			"the read is not held to the run's entry"),
 
@@ -501,7 +520,8 @@ func attestSequences() []sequence {
 				s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "m", Place: 3, Role: Implementer, Entry: 2}}
 				s.LastEffect = 4
 			}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "m", Place: 3, Phase: Retro, Entry: 2,
-				Report: Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "m1", Verdict: VerdictPass, Summary: "tests pass", Body: testBody}}},
+				Report: Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "m1", Verdict: VerdictPass, Summary: "tests pass", Body: testBody,
+					Record: "rec-m"}}},
 				openStep(2, "LEG-7/m/3/implementer/2", 1), finished(3, "m", 2, Tester, Testing, "tests pass", VerdictPass),
 				stepEnd(4, StepRecord{Task: "m", Place: 2, Role: Tester, Claim: cTester, Entry: 1, Result: ResultPassed, Record: "rec-m", Commit: "m1"})}}},
 		},
@@ -571,7 +591,8 @@ func attestSequences() []sequence {
 			start:   late,
 			steps: []step{{NewReport(200, lateReport), with(lateTaken, func(s *State) { s.LastEffect = 2 }), []Effect{{ID: 1, Kind: EffectLateReview, Late: LateReview{
 				Claim: cImplA, Role: Implementer, Task: "a", Reviewed: "c",
-				Report:     Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "c1", Summary: "reviewed", Body: reviewBody},
+				Report: Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "c1", Summary: "reviewed", Body: reviewBody,
+					Record: "rec-c-review"},
 				ReviewHead: "c1", ReviewBody: "fix a"}},
 				{ID: 2, Kind: EffectReportStep, Step: StepRecord{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Record: "rec-c-review"}}}}},
 		},

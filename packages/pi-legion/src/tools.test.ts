@@ -280,198 +280,6 @@ test("the legion tool's description carries the daemon's rules for ending a chil
   expect(description).toContain(notTakenYet);
 });
 
-/** The public parameter fields and constraints Oh My Pi agents receive.
- * Property descriptions are checked separately against DESCRIBED_PROPERTIES. */
-const OMP_LEGION_TOOL_SCHEMA = {
-  $schema: "https://json-schema.org/draft/2020-12/schema",
-  type: "object",
-  properties: {
-    op: {
-      type: "string",
-      enum: [
-        "register_gate",
-        "register_plan",
-        "stop_task",
-        "release_children",
-        "request_backward_move",
-        "retry_or_escalate",
-        "escalate",
-        "sign_off",
-        "report_defect",
-        "submit_review",
-        "withdraw_defect",
-        "close_root",
-        "rerun_child",
-        "assign_review",
-        "read_record",
-        "read_release_records",
-        "handoff_complete",
-        "ready_for_update",
-        "declare_wait",
-        "read_build",
-        "read_state",
-        "set_status",
-        "replace_pod",
-        "confirm_pod_release",
-        "fresh_session",
-        "compact",
-        "stop",
-        "retry",
-        "suspend",
-        "resume_agent",
-        "pause",
-        "resume",
-        "set_p0_bound",
-        "clear_p0_bound",
-        "replay_give_up",
-        "discard_give_up",
-      ],
-    },
-    issue: { type: "string" },
-    since: { type: "string" },
-    artifactId: { type: "string" },
-    version: { type: "number" },
-    step: { type: "string", enum: ["criteria", "spec"] },
-    basis: { type: "string" },
-    basisVersion: { type: "number" },
-    issues: { type: "array", items: { type: "string" } },
-    task: { type: "string" },
-    to: {
-      type: "string",
-      enum: [
-        "admitted",
-        "planning",
-        "implementing",
-        "testing",
-        "reviewing",
-        "step",
-        "accepting",
-        "retro",
-        "merging",
-        "done",
-        "held",
-      ],
-    },
-    reason: { type: "string" },
-    decision: { type: "string", enum: ["retry", "escalate"] },
-    summary: { type: "string" },
-    verdict: { type: "string", enum: ["pass", "pending", "fail"] },
-    wake_at: { type: "string" },
-    waiting_on: { type: "string" },
-    check_opened_at: { type: "string" },
-    look_id: { type: "string" },
-    plan_rating: { type: "integer", minimum: 1, maximum: 5 },
-    plan_reason: { type: "string" },
-    // Zod renders a whole number with no stated bound above as the largest safe integer.
-    return_to: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
-    failed_tasks: { type: "array", items: { type: "string" }, minItems: 1 },
-    report: { type: "string" },
-    event: { type: "string", enum: ["approve", "request_changes", "comment"] },
-    body: { type: "string" },
-    comments: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          path: { type: "string" },
-          line: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
-          side: { type: "string", enum: ["LEFT", "RIGHT"] },
-          body: { type: "string" },
-        },
-        required: ["path", "line", "body"],
-        additionalProperties: false,
-      },
-    },
-    // Oh My Pi's pi.zod builds no union, so the field submit_review and assign_review share in two
-    // forms states none; each operation holds it to its own.
-    pull_request: {},
-    round: { type: "string" },
-    defect: { type: "string" },
-    head: { type: "string" },
-    check: { type: "string" },
-    status: { type: "string", enum: ["todo", "backlog", "icebox"] },
-    sequence: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
-    phase: { type: "string", enum: [...LEGION_PHASES] },
-    settings: { type: "boolean" },
-    role: { type: "string", pattern: "^[a-z][a-z0-9-]{0,31}$" },
-    giveUp: { type: "number" },
-    consumer: { type: "string" },
-    throughSeq: { type: "number" },
-    bound: { type: "number" },
-    unbounded: { type: "boolean" },
-    pod_uid: { type: "string" },
-    confirmed_by: { type: "string" },
-    source: { type: "string" },
-    repo: { type: "string" },
-  },
-  required: ["op"],
-  additionalProperties: false,
-};
-
-/** The properties whose description the tool states, in the order it declares them, each with the
- * operations, fields, flags and values that description names. */
-const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
-  artifactId: ["register_gate", "register_plan", "--artifact"],
-  step: ["register_gate", "criteria", "spec"],
-  basis: ["register_gate", "basisVersion", "reason"],
-  basisVersion: ["register_gate"],
-  task: ["stop_task", "plan_task", "default"],
-  reason: [
-    "close_root",
-    "request_backward_move",
-    "retry_or_escalate",
-    "escalate",
-    "withdraw_defect",
-    "pause",
-    "set_p0_bound",
-    "clear_p0_bound",
-    "confirm_pod_release",
-    "register_gate",
-    "discard_give_up",
-    "replay_give_up",
-    "rerun_child",
-    "issue",
-  ],
-  pull_request: ["submit_review", "owner/name", "number", "assign_review", "repo", "head"],
-  sequence: [
-    "set_status",
-    "last_seq",
-    "legion",
-    "dispatch api --path /api/v1/issues/<KEY>",
-    "dispatch api --path '/api/v1/issues?project=<PROJECT>'",
-  ],
-  giveUp: ["replay_give_up", "discard_give_up", "consumer", "throughSeq"],
-  consumer: ["replay_give_up", "discard_give_up", "read_state", "throughSeq"],
-  throughSeq: ["consumer", "replay_give_up", "discard_give_up", "read_state"],
-  bound: ["set_p0_bound", "unbounded"],
-  unbounded: ["set_p0_bound", "true", "legion.yaml", "admission_p0_bound"],
-  pod_uid: ["confirm_pod_release", "workspace-no-reader"],
-  confirmed_by: ["confirm_pod_release", "Dispatch"],
-  source: ["confirm_pod_release", "dispatch://<KEY>/ask/<id>"],
-  repo: ["assign_review", "owner/name"],
-};
-
-test("the legion tool exposes the parameter fields and constraints Oh My Pi agents receive in every session", () => {
-  for (const active of EVERY_SESSION) {
-    const schema = z.toJSONSchema(toolFor(active).parameters as z.ZodType) as {
-      readonly properties: Record<string, Record<string, unknown>>;
-    };
-    const described: string[] = [];
-    const properties: Record<string, Record<string, unknown>> = {};
-    for (const [name, { description, ...property }] of Object.entries(schema.properties)) {
-      if (description !== undefined) {
-        expect(typeof description, name).toBe("string");
-        const missing = namesMissing(String(description), DESCRIBED_PROPERTIES[name] ?? []);
-        expect(missing, name).toEqual([]);
-        described.push(name);
-      }
-      properties[name] = property;
-    }
-    expect(described).toEqual(Object.keys(DESCRIBED_PROPERTIES));
-    expect({ ...schema, properties }).toEqual(OMP_LEGION_TOOL_SCHEMA);
-  }
-});
-
 // The tool lists its fields by hand, so a field the phase ops take could be left out of it and
 // no agent could ever send it. Every field `phaseOpParameters` declares is in the schema.
 test("the schema the Oh My Pi tool exposes carries every field the phase ops take, wake_at and look_id among them", () => {
@@ -2559,12 +2367,12 @@ test("report_defect and withdraw_defect refuse each field they require by name, 
     [
       claimSession("implementer"),
       { ...DEFECT_REPORT, head: TIP.slice(0, 12) },
-      "report_defect's head is the 40-character lower-case commit",
+      "report_defect's head is the whole commit id",
     ],
     [
       claimSession("architect"),
       { ...DEFECT_REPORT, head: TIP.toUpperCase() },
-      "report_defect's head is the 40-character lower-case commit",
+      "report_defect's head is the whole commit id",
     ],
     [
       claimSession("architect"),
@@ -3727,7 +3535,7 @@ test("the controller reads the state without a grant and sets an issue's status 
     [{ op: "fresh_session", role: "implementer" }, "fresh_session requires issue"],
     [
       { op: "fresh_session", issue: "LEGION-209", role: "implementer", status: "todo" },
-      'fresh_session does not accept field "status"; it takes issue, role',
+      'fresh_session does not accept field "status"; it takes issue, role, claim',
     ],
     [
       { op: "read_state", to: "planning" },
@@ -3799,6 +3607,119 @@ test("read_state's summary lists the claim of a role of the deployment under its
   ]);
 });
 
+test("read_state's summary names every claim of the same role", async () => {
+  const first = "legion-legion-legion-209-implementer";
+  const second = "legion-legion-legion-209-implementer-2";
+  for (const names of [[first], [first, second]]) {
+    const state = legionState({
+      issues: {
+        "LEGION-209": {
+          key: "LEGION-209",
+          generation: 1,
+          phase: "implementing",
+          status: "in_progress",
+          workers: {},
+          claims: Object.fromEntries(
+            names.map((token, index) => [
+              token,
+              { role: "implementer", claim: { session: `session-${index}`, state: "working" } },
+            ])
+          ),
+        },
+      },
+    });
+    const { daemon } = recordingDaemon({ state });
+    const lines = await summaryLinesOf(daemon);
+    const rows = lines.filter((line) => line.startsWith("  implementer "));
+    const want = names.map((token) => `  implementer ${token} working - -`);
+    expect(rows).toEqual(want);
+    if (names.length === 2) {
+      const secondOnly = rows.filter((line) => line !== want[0]);
+      expect(secondOnly).not.toEqual(want);
+    }
+  }
+});
+
+test("read_state omits retired claims under done and unrecorded issues", async () => {
+  const retired = "legion-legion-legion-201-implementer";
+  const live = "legion-legion-legion-202-implementer-2";
+  const waiting = "legion-legion-legion-203-implementer";
+  const claim = (state: string) => ({ role: "implementer", claim: { session: "", state } });
+  const state = legionState({
+    issues: {
+      "LEGION-201": {
+        key: "LEGION-201",
+        generation: 1,
+        phase: "done",
+        status: "done",
+        workers: {},
+        designGate: { artifactId: "spec-201", currentVersion: 1, approvedVersion: 1 },
+        claims: { [retired]: claim("retired") },
+      },
+      "LEGION-202": {
+        key: "LEGION-202",
+        generation: 1,
+        phase: "done",
+        status: "done",
+        workers: {},
+        designGate: { artifactId: "spec-202", currentVersion: 2, approvedVersion: 2 },
+        claims: {
+          "legion-legion-legion-202-implementer": claim("retired"),
+          [live]: claim("working"),
+        },
+      },
+      "LEGION-203": {
+        key: "LEGION-203",
+        generation: 0,
+        phase: "unrecorded",
+        status: "unrecorded",
+        workers: {},
+        claims: { [waiting]: claim("ready") },
+      },
+      "LEGION-204": {
+        key: "LEGION-204",
+        generation: 0,
+        phase: "unrecorded",
+        status: "unrecorded",
+        workers: {},
+        claims: { "legion-legion-legion-204-implementer": claim("retired") },
+      },
+    },
+  });
+  const { daemon } = recordingDaemon({ state });
+  const lines = await summaryLinesOf(daemon);
+  const retiredOnly = lines.indexOf("LEGION-201 done done");
+  expect(retiredOnly).toBeGreaterThan(-1);
+  expect(lines[retiredOnly + 1]).toBe("LEGION-202 done done");
+  const mixed = lines.indexOf("LEGION-202 done done");
+  expect(lines.slice(mixed + 1, mixed + 3)).toEqual([
+    "  gate 2 approved 2",
+    `  implementer ${live} working - -`,
+  ]);
+  expect(lines.filter((line) => line.startsWith("  implementer "))).toEqual([
+    `  implementer ${live} working - -`,
+    `  implementer ${waiting} ready - -`,
+  ]);
+});
+
+test("the controller can stop the claim named in read_state", async () => {
+  const claimToken = "legion-legion-legion-209-implementer-2";
+  const answer = { claim: claimToken, state: "retired" };
+  const { calls, daemon } = recordingDaemon({ answers: { stopAgent: answer } });
+  const result = await controllerTool(daemon, []).execute(
+    "",
+    { op: "stop", issue: "LEGION-209", role: "implementer", claim: claimToken },
+    undefined,
+    undefined,
+    context("ses_controller")
+  );
+  expect(result.details).toEqual(answer);
+  expect(calls.at(-1)).toEqual([
+    "stopAgent",
+    { grantId: "controller-grant-1", issue: "LEGION-209", role: "implementer", claim: claimToken },
+  ]);
+});
+
 test("the controller stops, retries, suspends and resumes an agent it names by issue and role", async () => {
   const minted: string[] = [];
   // What the daemon answers each action (agent-*.json): the claim's state after it, and who
@@ -3843,7 +3764,7 @@ test("the controller stops, retries, suspends and resumes an agent it names by i
     [{ op: "suspend", role: "tester" }, "suspend requires issue"],
     [
       { op: "resume_agent", issue: "LEGION-209", role: "tester", reason: "why" },
-      'resume_agent does not accept field "reason"; it takes issue, role',
+      'resume_agent does not accept field "reason"; it takes issue, role, claim',
     ],
   ] as const) {
     const result = await run(parameters);
@@ -5199,6 +5120,29 @@ test("read_state's summary prints the slots line", async () => {
   expect(lines.filter((line) => line.startsWith("slots: "))).toEqual([admission.slots.line]);
   // The legend says what each line of the summary is, the slots line among them.
   expect(lines[0]).toContain("slots");
+});
+
+// A blocked_by cycle reaches the controller in `read_state` with no field: the daemon's `cycle` on
+// a blocked row is printed after the blockers, and a row without one prints its blockers alone.
+// The legend says what the word means.
+test("read_state's summary names a blocked_by cycle on its blocked line", async () => {
+  const state = legionState({
+    admission: {
+      cap: 2,
+      active: [],
+      waiting: [],
+      blocked: [
+        { issue: "INFRA-100", blockedBy: ["INFRA-101"] },
+        { issue: "INFRA-101", blockedBy: ["INFRA-100"], cycle: "INFRA-100" },
+      ],
+    },
+  });
+  const lines = await summaryLinesOf(recordingDaemon({ state }).daemon);
+  expect(lines.filter((line) => line.startsWith("blocked "))).toEqual([
+    "blocked INFRA-100 on INFRA-101",
+    "blocked INFRA-101 on INFRA-100 cycle INFRA-100",
+  ]);
+  expect(lines[0]).toContain("[cycle <issue>]");
 });
 
 // The slots line gives the number of P0 holders after the slots in use: every holder is

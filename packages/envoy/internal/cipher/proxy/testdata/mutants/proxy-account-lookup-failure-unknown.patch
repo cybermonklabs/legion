@@ -1,0 +1,10 @@
+# Treat a failed lookup as proof the repository is unknown.
+# must fail: TestAnOwnerLookupGitHubDidNotAnswerIsNoUnknownRepository
+--- a/packages/envoy/internal/cipher/proxy/github_owner.go
++++ b/packages/envoy/internal/cipher/proxy/github_owner.go
+@@ -172,4 +172,4 @@
+ 	}
+-	if unanswered != nil {
++	if false && unanswered != nil {
+ 		return "", unanswered
+ 	}

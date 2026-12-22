@@ -271,6 +271,9 @@ function setUpRow(): void {
   delete process.env.DISPATCH_TOKEN;
   delete process.env.DISPATCH_TOKEN_FILE;
   delete process.env.ENVOY_MACHINE_ID;
+  // The machine label a session pod's launch names, which every registration would otherwise
+  // carry in a suite run inside such a pod; a row that tests the label sets it itself.
+  delete process.env.ENVOY_MACHINE_LABEL;
   delete process.env.LEGION_ROLE_PROFILE;
   // The role a session pod's launch names and the session it names it for, which every pass of
   // an instance created under them claims for that session: a suite run inside a session pod must
@@ -281,7 +284,7 @@ function setUpRow(): void {
   resetSessionRoleLoggedForTests();
   process.env.HOME = "/nonexistent-home-for-envoy-tests";
   // Each Bun process a row or the extension starts inherits that HOME, under which Bun would keep
-  // its runtime transpiler cache (docs/testing.md, "Bun tests"): the key turns that cache off.
+  // its runtime transpiler cache (docs/testing/bun-tests.md, "Bun tests"): the key turns that cache off.
   Object.assign(process.env, bunCacheOff);
   delete process.env.TMUX;
   delete process.env.TMUX_PANE;
@@ -502,6 +505,7 @@ export function useExtensionHarness(): void {
     "LEGION_ROLE_PROFILE",
     ...rowSetVariables,
     "ENVOY_MACHINE_ID",
+    "ENVOY_MACHINE_LABEL",
     "AGENTBOX_HOST",
     "ENVOY_SESSION_ROLE",
     "ENVOY_SESSION_ROLE_SESSION",

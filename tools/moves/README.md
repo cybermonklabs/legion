@@ -317,7 +317,7 @@ Any blank `_` import but `embed`'s, and an import no code uses, stays in the ske
 Code uses an import where it selects a name from an identifier that no declaration of the file shadows and that is the import's name: its explicit name, or the name `goimports` assumes from its path.
 A wrong guess, such as a package whose name is not the one its path suggests, shows as a compile error of a part, not as a silent change.
 A `//go:embed` directive in the doc comment of a declaration or spec uses the blank import of `embed`: a part that takes such a declaration imports it, and the skeleton keeps it only while it holds one too.
-A part, or the skeleton, may hold such a declaration where the shared file imports `embed` blank, or where that file selects from `embed` imported by name; otherwise `split.go` refuses it, naming the directive's line, since that file would need the blank import of `embed`, which would not join back into the shared file's own import line.
+A part, or the skeleton, may hold such a declaration where the shared file imports `embed` blank, or where the part's or the skeleton's own code selects from `embed` imported by name; otherwise `split.go` refuses it, naming the directive's line, since that part or the skeleton would need the blank import of `embed`, which would not join back into the shared file's own import line.
 
 A run of a part, and a run after one, must begin after a blank line: a `//carry:part` line has the form of a directive, which gofmt moves to the end of a doc comment that it touches outside a block, so each one outside a block keeps a blank line on both sides; inside a block, gofmt leaves it in place.
 `split.go` refuses a `const` block that the table cuts where a value uses `iota` or a spec repeats the values above it, naming the block's line: such a value depends on its place in the block.
@@ -372,7 +372,7 @@ A part whose header is not the form above, or whose runs and `//carry:part` line
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
 CI runs it as the Bazel target `//tools/moves/registry:registry_test`.
 On a pull request, a local run or a manual run outside `main`, the test checks the whole branch head.
-For each added map, it applies that map to the head's merge-base tree with the base: `origin/main` in a local run, and in CI the commit the run's tree lands onto, which the leg's history step put in the checkout and `.github/scripts/ci-leg.sh` names in `REGISTRY_BASE_SHA`.
+For each added map, it applies that map to the head's merge-base tree with the base: `origin/main` in a native Go run, and in Bazel the commit named by `LEGION_BASE_SHA`, which CI sets to the commit the tested tree lands onto.
 It compares the generated tree with the head, excluding the map's own registry directory.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
@@ -384,6 +384,9 @@ A manual CI run on `main` is a merged-range run too, whose base is the supplied 
 That base must be on the tested commit's first-parent history.
 The registry test checks each registry-changing commit against its own first parent.
 A map `main` has merged is never edited: fix one with a new move.
+Bazel uses the Go software development kit selected by `go.work` to collect the range's registry facts and complete base and head trees for new maps.
+The test reads these declared inputs in the sandbox, not the live Git checkout.
+Set `CI_COMPARISON_KIND=none` only for a run with no comparison base; it skips the comparison, not the registry unit tests.
 
 ## Take `main` forward in a move
 
@@ -392,7 +395,7 @@ Apply the map again to `main`'s new tree instead:
 
 ```bash
 git fetch origin
-legion-carry apply <id> origin/main     # jj: legion-carry apply <id> main@origin
+legion-carry apply <id> origin/main     # jj: legion-carry apply <id> 'remote_bookmarks(exact:"main", exact:"origin")'
 git commit --no-edit                    # the merge of main into the move: parents the move, then main
 ```
 
@@ -451,7 +454,7 @@ Read its branch name with `gh pr view <n> -R <owner>/<repo> --json baseRefName -
 Set `ref` to that name, and fetch it with `jj git fetch --remote origin --branch "exact:$ref"`.
 Use the Git store from `jj git root` to find the merge base of the issue bookmark and `origin/$ref`.
 From that commit to each tip, list added `tools/moves/registry/*/manifest.json` paths with `git diff --no-renames --name-only --diff-filter=A`.
-For the jj commands below, set `target=$(jq -n --arg ref "$ref" '$ref')@origin` so a branch name with revset punctuation stays quoted.
+For the jj commands below, set `target=$(jq -nr --arg ref "$ref" '"remote_bookmarks(exact:" + ($ref | @json) + ", exact:\"origin\")"')` to select only the branch at origin.
 
 When a case below needs the tool, select the binary on `PATH`:
 
@@ -477,7 +480,7 @@ For any other refusal, failure or conflict, follow the handling below, and do no
   In a Legion merge-forward in jj, run `"$bin" --no-commit "$target"` so the shared procedure can describe and finish the merge at `@`.
 
 ```bash
-"$bin"                       # target: origin/main under git, main@origin under jj
+"$bin"                       # target: origin's main branch
 "$bin" <parent head>         # a stacked branch: onto its parent's carried head
 "$bin" --base <sha>          # a stacked branch whose parent squash-merged: <sha> is the parent's last head this branch holds
 ```

@@ -7,10 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The term-statistics build of the release before migration 20261101182515, and the choice
@@ -34,11 +33,16 @@ import (
 // artifact_versions where this release's reads document_search (migration 20261101182447): a
 // database at that release's schema has no document_search, and one at this head answers the
 // same rows through either.
-const searchTermItemsBeforeSnapshotsSQL = `
+//
+// The version's vector is written through the accessor in the form of that release's schema
+// (versions.BaseForm), which is that release's own `v.search`: the statement runs only on a
+// database without the snapshot column (buildEverySearchTermStats), which is older than the
+// version form's table and functions, so the copy stays that release's text.
+var searchTermItemsBeforeSnapshotsSQL = `
 select i.search from issues i where i.project_key = {project}
 union all
 select v.search from artifacts a
-  join lateral (select v.search from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true
+  join lateral (select ` + versions.BaseForm.SearchOf("v") + ` as search from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true
  where a.kind = 'doc' and a.project_key = {project}
 union all
 select c.search from comments c
@@ -129,7 +133,7 @@ func buildEverySearchTermStats(ctx context.Context, pool *store.Pool) error {
 // release's schema does not have.
 func buildEverySearchTermStatsBeforeSnapshots(ctx context.Context, pool *store.Pool) error {
 	started := time.Now()
-	projects, err := searchTermStatsProjects(ctx, pool)
+	projects, err := api.SearchTermStatsProjects(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("list the projects whose search term statistics to build: %w", err)
 	}
@@ -151,16 +155,6 @@ func buildEverySearchTermStatsBeforeSnapshots(ctx context.Context, pool *store.P
 		"projects", built, "failed", len(projects)-built, "items", items,
 		"duration", time.Since(started).Round(time.Millisecond))
 	return nil
-}
-
-// searchTermStatsProjects is every project the build above covers, in key order, which is the
-// list and the order a server's own pass reads (api's searchTermStatsProjects).
-func searchTermStatsProjects(ctx context.Context, pool *store.Pool) ([]string, error) {
-	rows, err := pool.Query(ctx, `select key from projects order by key`)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // refreshSearchTermStatsBeforeSnapshots rebuilds one project's statistics as the release before

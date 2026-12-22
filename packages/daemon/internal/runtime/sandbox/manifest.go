@@ -68,16 +68,6 @@ const computeClassKey = "cloud.google.com/compute-class"
 // Guest memory, in MiB, that a Kata microVM guest boots with before its container's limit is added.
 const kataDefaultMemoryAnnotation = "io.katacontainers.config.hypervisor.default_memory"
 
-// Guest kernel parameters every microVM pod asks Kata to add. virtio_net.gso=0 turns off the guest
-// NIC's TCP segmentation offload: on GKE Sandbox nodes the host drops each segmentation-offload
-// packet a guest sends to another node while single packets pass, so with the offload on the pod's
-// TCP sends to another node stall at retransmission timeouts. With it off the guest's own stack
-// cuts each packet to the MTU.
-const (
-	kataKernelParamsAnnotation = "io.katacontainers.config.hypervisor.kernel_params"
-	kataGuestKernelParams      = "virtio_net.gso=0"
-)
-
 // safeToEvictAnnotation is the Cluster Autoscaler key; GKE Autopilot honours it set to "false" as a
 // request for extended-duration protection. An issue pod whose cpu or memory request is below its
 // limit carries it not at all, so Autopilot gives it no node of its own: it shares a node
@@ -335,6 +325,20 @@ type launch struct {
 	omp ompInputs
 	// Nil when this launch builds the pod itself.
 	kept *keptPod
+	// gatewayMark is the gateway-class mark and fencing counter the launch decided for its pod
+	// template: the create of its Sandbox's from a read of its target (readGatewayMark), and its
+	// own template's by decideMark's rule over a read of the Sandbox (writeLaunchTemplate),
+	// rendered by podTemplate on the template's metadata alone.
+	gatewayMark gatewayMark
+}
+
+// gatewayMark is the gateway-class label and fencing counter rendered on a pod template
+// (podTemplate): high adds labelGatewayClass=gatewayClassHigh, and seq is the decimal value of
+// gatewayClassSeqAnnotation (0 for an issue key with no record, 1 or more for a recorded issue, and
+// the running daemon's boot id for the project controller's pod).
+type gatewayMark struct {
+	high bool
+	seq  int64
 }
 
 // reviewRole is whether the launch's role is a review role on its issue: the reviewer, or a role of
@@ -879,6 +883,11 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 // here alone too, and no launch that keeps a pod writes it. A microVM pod's labels carry
 // labelSandbox on the template alone, so the Sandbox and its Secrets carry exactly the labels a
 // gVisor pod's do.
+//
+// Every issue pod and controller pod also carries gatewayClassSeqAnnotation with the fencing
+// counter the launch read (launch.gatewayMark), and labelGatewayClass=gatewayClassHigh when
+// high, on the pod template alone: never through podKind.labels, which also reach the Sandbox, its
+// Secrets and the controller's volume claim template.
 func (r *Runtime) podTemplate(l launch) podTemplate {
 	_, providersMounts := r.providers()
 	runtimeClass, selector, tolerations := r.placement(l)
@@ -910,18 +919,21 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 		kubeletLiteral(&spec.Containers[i])
 	}
 	annotations := map[string]string{
-		doNotDisruptAnnotation: "true",
-		podShapeAnnotation:     r.podShapes[l.shapeKey()],
-		contractAnnotation:     strconv.Itoa(r.contracts.Daemon),
+		doNotDisruptAnnotation:    "true",
+		podShapeAnnotation:        r.podShapes[l.shapeKey()],
+		contractAnnotation:        strconv.Itoa(r.contracts.Daemon),
+		gatewayClassSeqAnnotation: strconv.FormatInt(l.gatewayMark.seq, 10),
 	}
 	if l.kind.asksExtendedRunTime(r) {
 		annotations[safeToEvictAnnotation] = "false"
 	}
 	labels := r.labels(l)
+	if l.gatewayMark.high {
+		labels[labelGatewayClass] = gatewayClassHigh
+	}
 	if l.microVM != nil {
 		labels[labelSandbox] = string(SandboxMicroVM)
 		annotations[kataDefaultMemoryAnnotation] = strconv.Itoa(l.microVM.DefaultMemory)
-		annotations[kataKernelParamsAnnotation] = kataGuestKernelParams
 	}
 	if r.leakCheck.Configured() {
 		annotations[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256

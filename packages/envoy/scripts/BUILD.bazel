@@ -1,10 +1,13 @@
+load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load(":defs.bzl", "dispatch_release_build", "dispatch_release_source")
 
 # The shell harnesses of packages/envoy/scripts, one harness_test per *.test.sh that a job runs.
 # Each holds this directory's files (:files) and what its lines name outside it, not the whole of
@@ -43,14 +46,15 @@ harness_test(
 
 # Job test-x86_64: the apply test for airlock-mutants.sh's patches (git apply --check of each; no
 # database, model or Lean). Each mutant patch of proxyrules, proxy, policy and requests must apply
-# to the files it mutates.
+# to the files it mutates. Each patch, and each file it mutates, is in its package's all_files:
+# proxyrules' patches mutate airlock.go and lean/Airlock/Model.lean, both of the proxyrules package.
 harness_test(
     name = "airlock_mutants_apply_test",
     src = "airlock-mutants-apply.test.sh",
     data = [
         "//packages/envoy/internal/cipher/policy:all_files",
         "//packages/envoy/internal/cipher/proxy:all_files",
-        "//packages/envoy/internal/cipher/proxyrules:tree",
+        "//packages/envoy/internal/cipher/proxyrules:all_files",
         "//packages/envoy/internal/cipher/requests:all_files",
     ],
     deadline = 900,
@@ -136,8 +140,8 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job test-x86_64: the corpus copy's launch and stopped-container refusal, with stand-in storage and
-# Docker commands.
+# Job test-x86_64: the restore source and migration tests for corpus-copy.sh, the copy run's restore
+# of the evaluation export (fakes curl, gunzip and psql; no network or Postgres).
 harness_test(
     name = "corpus_copy_test",
     src = "corpus-copy.test.sh",
@@ -148,8 +152,9 @@ harness_test(
 
 # Job test-x86_64: the verdict test for daemon-release-gate.sh (fakes gh and docker; no registry or
 # GitHub): harness.sh runs each group that --groups prints, over two shards. The --clients groups
-# find the real npm and node on PATH, as --real-npm does.
-harness_test(
+# find the real npm and node on PATH, as --real-npm does. The gate reads the stacks' YAML with the
+# declared PyYAML.
+tool_harness_test(
     name = "daemon_release_gate_test",
     src = "daemon-release-gate.test.sh",
     data = [":files"],
@@ -157,6 +162,7 @@ harness_test(
     parts = "--groups",
     shard_count = 2,
     tags = ["x86_64"],
+    tools = ["pyyaml"],
 )
 
 # Job test-x86_64: the isolation test for dev-airlock.sh (fakes psql/go/curl; no real Postgres,
@@ -193,6 +199,22 @@ harness_test(
     deadline = 900,
     env = {"DEV_POSTGRES_SERVER": "$(rlocationpath //bazel/postgres:bin_postgres)"},
     tags = ["x86_64"],
+)
+
+# A test job's leg that holds it, with that leg's test Docker (requires-docker): dev-postgres.sh
+# against a real server of its pinned image, which it creates allowing 10 prepared transactions and
+# preparing one, reuses as it is, and refuses where a server of the same image allows none. That
+# Docker cannot pull, so the image is the one //bazel/images:ci_pgvector_textsearch loads, which
+# MODULE.bazel pulls at the digest dev-postgres.sh pins; the harness maps that one reference to the
+# loaded tag it reads here and refuses every other.
+tool_harness_test(
+    name = "dev_postgres_runtime_test",
+    src = "dev-postgres.runtime.test.sh",
+    data = [":files"],
+    deadline = 900,
+    env = {"DEV_POSTGRES_RUNTIME_IMAGE_TAG": IMAGE_TAGS["//bazel/images:ci_pgvector_textsearch"]},
+    images = ["//bazel/images:ci_pgvector_textsearch"],
+    tags = ["requires-docker"],
 )
 
 # Job test-x86_64: the credential-isolation test for dev-stack.sh (fakes go/psql/curl/env/python3;
@@ -284,11 +306,14 @@ harness_test(
 )
 
 # Job test-x86_64: the isolation test for project-secrets-check.sh (fakes the stack, curl,
-# agent-secrets, bun and psql).
+# agent-secrets, bun and psql), with the host-tools.sh the script sources.
 harness_test(
     name = "project_secrets_check_test",
     src = "project-secrets-check.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//scripts/e2e/lib:reads_envoy_scripts",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
@@ -298,16 +323,6 @@ harness_test(
 harness_test(
     name = "proxy_chain_check_test",
     src = "proxy-chain-check.test.sh",
-    data = [":files"],
-    deadline = 900,
-    tags = ["x86_64"],
-)
-
-# Job test-x86_64: the password test for restore-dispatch-dump.sh (fakes psql and pg_restore; no
-# real Postgres).
-harness_test(
-    name = "restore_dispatch_dump_test",
-    src = "restore-dispatch-dump.test.sh",
     data = [":files"],
     deadline = 900,
     tags = ["x86_64"],
@@ -337,7 +352,7 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# The isolation test for telemetry-rig.sh (a stub go; no container and no network).
+# The isolation test for telemetry-rig.sh (a stub bazel; no container and no network).
 harness_test(
     name = "telemetry_rig_test",
     src = "telemetry-rig.test.sh",
@@ -389,28 +404,32 @@ harness_test(
     ] + glob(["fixtures/check-logs/*.txt"]),
 )
 
-# Job test-arm64: forced-order.sh's refusal harness. Its summary case runs the host go's go test
-# -race in a module of its own against the hooked nats-server, which forced-order.sh copies out of
-# the module cache (go mod download fetches what it lacks) and patches with
-# internal/testnats/testdata/hooked: no-sandbox, requires-network. Its other cases run
-# forced-order.sh on packages/envoy's hooktest packages, which the host go builds in the module of
-# the checkout, as the sibling forced_order_*_test targets run it.
-harness_test(
+# Job test-arm64: forced-order.sh's refusal harness. Its summary case runs go test -race in a
+# module of its own against the hooked nats-server, which forced-order.sh copies out of a module
+# cache of the test's own and patches with internal/testnats/testdata/hooked. Its other cases run
+# forced-order.sh on packages/envoy's hooktest packages. Like the other forced-order targets, it
+# runs the declared Go and jq tools, with the declared module proxy as go's one module source, on a
+# copy of its declared sources (the source_tree tool), so it reaches no network, reads no file it
+# does not declare, and Bazel can reuse its result.
+# keep
+with_tools_test(
     name = "forced_order_test",
     timeout = "long",
-    src = "forced-order.test.sh",
-    checkout = True,
+    args = ["packages/envoy/scripts/forced-order.test.sh"],
     data = [
-        ":files",
+        "forced-order.sh",
+        "forced-order.test.sh",
         ":forced_order_test_go_srcs",
         "//:go_work",
         "//packages/envoy/internal/testnats:all_files",
     ],
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "source_tree",
     ],
 )
 
@@ -495,12 +514,15 @@ harness_test(
 )
 
 # The programs e2e-refill.sh runs, in one directory under the names it runs them by: the refill
-# rig, fixturebuckets, the listener, the NATS server and loopbackhost, each built with cgo off.
+# rig, fixturebuckets, the listener, the listener the interrupt(stop) phase starts (a test build
+# whose session registry ends a read that delivers nothing for 2 s as timed out and reads the
+# bucket again 500 ms later), the NATS server and loopbackhost, each built with cgo off.
 # keep
 static_binaries(
     name = "e2e_refill_binaries",
     binaries = {
         "//packages/envoy/cmd/listener": "listener",
+        "//packages/envoy/cmd/listener:listener_test_quick_reread": "listener-quick-reread",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/loopbackhost": "loopbackhost",
         "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
@@ -554,7 +576,13 @@ filegroup(
 
 filegroup(
     name = "reads_scripts_search_measure",
-    srcs = ["fixtures/pg-url.json"],
+    srcs = [
+        # copy_run_job.py reads the tables corpus-copy.sh restores when it is imported, so every
+        # module of //scripts/search-measure:unittest_test that imports it needs the list.
+        "corpus-copy-tables.txt",
+        # pg_test.py reads its corpus.
+        "fixtures/pg-url.json",
+    ],
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 
@@ -620,6 +648,7 @@ exports_files(
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//tests/models:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
     ],
 )
 
@@ -645,76 +674,104 @@ exports_files(
     visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
 )
 
-# The forced-order runs of the daemon's and envoy's forced-order packages:
-# forced-order.sh copies nats-server out of the module cache, patches it with
-# internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` of the
-# packages against the copy, in the checkout: no-sandbox, requires-network. It fails a package
-# whose forced-order tests all skipped. Each holds what that go test compiles (go_srcs, and the
-# packages' own files, whose odatrace files no default build compiles) and the hooks.
+# The forced-order runs copy nats-server from the Go module cache, patch it with
+# internal/testnats/testdata/hooked and run `go test -tags odatrace -race` against the copy.
+# Every forced-order run uses the declared Go and jq tools, with the declared module proxy as go's
+# one module source (it holds the releases the workspace links and nats-server v2.10.29,
+# bazel/tools/nats-server-modules), Go caches of the test's own, and a copy of its declared sources;
+# of this directory each holds forced-order.sh alone, so a change to another script here leaves
+# their cached results.
+# Each target holds what its go test compiles (go_srcs, and the packages' own files, whose odatrace
+# files no default build compiles) and the hooks. A package whose forced-order tests all skip fails.
 # A run that names no -server hooks the nats-server the workspace links, 2.15.4, which the
 # clustered hub runs: when go.mod moves to a version testdata/hooked has no hooks for, the script
 # refuses it and the run fails until the hooks are ported.
 # The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
 # envoy's run on the linked server takes the hooks' own tests (hooktest), the session consumers'
-# rows (internal/bus), the naming protocol's rows (consumernames), the listener durable's
-# (cmd/listener), the Legion intake's (internal/dispatch/legion) and the consumer remake's row
-# (internal/topology), under the 10-minute GO_TEST_TIMEOUT the target sets (env): every row of
-# internal/bus and consumernames runs on one copy, an R1 cluster and R3, and internal/bus, the
-# longest of them, took 175 to 197 s in four-CPU build Jobs. The 10-minute package deadline fits
-# the target's 900-second bound when compilation and listing take at most five minutes; on an empty
-# Go cache
-# the forced-order targets' builds ended at 334 s in such a Job, so Bazel can
-# end a hung run before Go prints its timeout dump.
+# rows (internal/bus), the forced-order rig's own rows (internal/forcedorder), the naming
+# protocol's rows (consumernames), the listener durable's (cmd/listener), the Legion intake's
+# (internal/dispatch/legion) and the consumer remake's row (internal/topology), under the
+# 10-minute GO_TEST_TIMEOUT the target sets (env). Most of internal/bus's rows, and two of
+# consumernames', run on one copy, an R1 cluster and R3. Each package's timeout runs from that
+# package's own start. Bazel's deadline also includes compilation, so it can stop a late-starting
+# package before Go prints a timeout dump; .github/ci-notes/forced-order.md records the timing.
 # The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
 # refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
 # yet (dedupe.reset), a point v2.10.29 has not (internal/testnats/hooks.go's missing), so the rows
 # of both packages would all skip there, and forced-order.sh fails a package whose every
-# forced-order test skipped.
+# forced-order test skipped. internal/forcedorder's rows, which check the rig's own waits, run once,
+# on the linked server.
+
+# The daemon intake's forced-order rows (durable_names_forced_order_test.go and
+# durable_names_reader_close_test.go). Each row opens a database cloned from the package's
+# migrated template (testpg.ClonePool), which skips where LEGION_TEST_PG_DSN is unset, and
+# forced-order.sh fails a package whose forced-order tests all skipped. The target's postgres
+# service, a server of its own (bazel/postgres/pg_server.sh), gives it LEGION_TEST_PG_DSN, as it
+# gives forced_order_linked_test's Legion rows DISPATCH_TEST_DATABASE_URL: neither reads a server
+# the job runs.
+# resources and cpu: on the declared go it compiles its race build from an empty Go cache inside
+# its own action. Its process tree's summed RSS, read once a second in a 4-CPU x86_64 build Job,
+# peaked at 1,518,848 KiB, and it reserves that and a tenth more, with cpu:2 as the tests that
+# compile with go do (.github/ci-notes/ci-job-test-arm64.md) (INFRA-6469).
 # keep
-harness_test(
-    name = "forced_order_daemon_test",
+with_tools_test(
+    name = "forced_order_intake_test",
     timeout = "long",
-    src = "forced-order.sh",
     args = [
+        "packages/envoy/scripts/forced-order.sh",
         "-C",
         "packages/daemon",
-        "./internal/testnats/",
+        "./internal/intake/",
     ],
-    checkout = True,
     data = [
-        ":files",
-        ":forced_order_go_srcs",
+        "forced-order.sh",
+        ":forced_order_intake_go_srcs",
         "//:go_work",
+        "//packages/daemon/internal/intake:all_files",
         "//packages/daemon/internal/testnats:all_files",
         "//packages/envoy/internal/testnats:all_files",
+        "//packages/envoy/testnatsinprocess:all_files",
     ],
     deadline = 900,
+    services = ["postgres"],
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "cpu:2",
+        "resources:memory:1700",
         "x86_64",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "source_tree",
     ],
 )
 
+# resources and cpu: on the declared go it compiles its race build from an empty Go cache inside
+# its own action, the dispatch API package among it (cmd/listener's tests import it). Its process
+# tree's summed RSS, read once a second in a 4-CPU arm64 build Job, peaked at 2,981,976 KiB, and it
+# reserves that and a tenth more, with cpu:2 as the tests that compile with go do
+# (.github/ci-notes/ci-job-test-arm64.md). As a host-go test with go-envoy-race restored it held
+# 1,688 MB (run 50601219288's test-arm64 (10)) (INFRA-6469).
 # keep
-harness_test(
+with_tools_test(
     name = "forced_order_linked_test",
     timeout = "long",
-    src = "forced-order.sh",
     args = [
+        "packages/envoy/scripts/forced-order.sh",
         "-C",
         "packages/envoy",
         "./internal/testnats/hooktest/",
         "./internal/bus/",
+        "./internal/forcedorder/",
         "./consumernames/",
         "./cmd/listener/",
         "./internal/dispatch/legion/",
         "./internal/topology/",
     ],
-    checkout = True,
     data = [
-        ":files",
+        "forced-order.sh",
         ":forced_order_go_srcs",
         ":forced_order_linked_go_srcs",
         "//:go_work",
@@ -722,15 +779,23 @@ harness_test(
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/internal/bus:all_files",
         "//packages/envoy/internal/dispatch/legion:all_files",
+        "//packages/envoy/internal/forcedorder:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
         "//packages/envoy/internal/topology:all_files",
     ],
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
+    services = ["postgres"],
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "cpu:2",
+        "resources:memory:3300",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "source_tree",
     ],
 )
 
@@ -740,11 +805,11 @@ harness_test(
 # hooktest's state), so this target runs beside the other forced-order targets, and a busy machine
 # only makes such a reader read again.
 # keep
-harness_test(
+with_tools_test(
     name = "forced_order_v2_10_29_test",
     timeout = "long",
-    src = "forced-order.sh",
     args = [
+        "packages/envoy/scripts/forced-order.sh",
         "-C",
         "packages/envoy",
         "-server",
@@ -752,9 +817,8 @@ harness_test(
         "./internal/testnats/hooktest/",
         "./consumernames/",
     ],
-    checkout = True,
     data = [
-        ":files",
+        "forced-order.sh",
         ":forced_order_go_srcs",
         "//:go_work",
         "//packages/envoy/consumernames:all_files",
@@ -763,9 +827,11 @@ harness_test(
     ],
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "source_tree",
     ],
 )
 
@@ -775,7 +841,6 @@ go_srcs(
     name = "forced_order_go_srcs",
     testonly = True,
     deps = [
-        "//packages/daemon/internal/testnats:testnats_test",
         "//packages/envoy/cmd/listener:listener_test",
         "//packages/envoy/consumernames:consumernames_test",
         "//packages/envoy/internal/bus:bus_test",
@@ -790,14 +855,25 @@ go_srcs(
     testonly = True,
     deps = [
         "//packages/envoy/internal/dispatch/legion:legion_test",
+        "//packages/envoy/internal/forcedorder:forcedorder_test",
         "//packages/envoy/internal/topology:topology_test",
     ],
+)
+
+# The intake run compiles the daemon intake's tests, with every package they import.
+# keep
+go_srcs(
+    name = "forced_order_intake_go_srcs",
+    testonly = True,
+    deps = ["//packages/daemon/internal/intake:intake_test"],
 )
 
 # Job test-arm64: callout-check.sh's proof of the hub behind the NATS auth service on the local
 # stack. dev-stack.sh builds the stack's nine commands with the host go and runs them on the job's
 # Postgres (LEGION_TEST_PG_DSN), on loopback ports, in the checkout: no-sandbox. Its data is those
 # commands' sources (go_srcs) and the scripts it sources.
+# resources:memory: its processes held 1,797 MB at once (run 50601219288's test-arm64 (3), its
+# leg's `ci-leg: machine` line at 08:28:34Z), with a tenth more (INFRA-6469).
 # keep
 harness_test(
     name = "callout_check_stack_test",
@@ -814,6 +890,7 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "resources:memory:2000",
     ],
 )
 
@@ -895,12 +972,11 @@ bun_script_test(
     ],
 )
 
-# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# The historical web builder //packages/dispatch:e2e_data reads build-dispatch-build.sh, and the
-# browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run the
-# database URL helper.
+# The historical web builder reads build-dispatch-build.sh. The Dispatch browser legs, the
+# docs site build and the Stage 1 proof run the PostgreSQL URL helper.
 # keep
 exports_files(
     [
@@ -910,13 +986,14 @@ exports_files(
     visibility = [
         "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 
 # What a two-build target runs to prepare an earlier Dispatch build in a directory of its own
-# (dispatch-build-prepare.sh): the script, the build script it runs, and the pins of the
-# first-rollout and base builds, which .github/workflows/ci-caches.yaml's dispatch-builds fill reads
-# too (.github/scripts/dispatch-build-pin.sh). The two-build scenarios of
+# (dispatch-build-prepare.sh, the previous or the first-rollout build): the script, the build script
+# it runs, and the pins file, which .github/workflows/ci-caches.yaml's dispatch-builds fill reads too
+# (dispatch-build-prepare.sh resolve). The newest-release scenario of
 # //packages/envoy/cmd/dispatch (dispatch_build_test, defs.bzl), the cross-build pair and the
 # multiprocess target of //packages/dispatch, and the two builders below run it from the checkout.
 filegroup(
@@ -960,9 +1037,10 @@ sh_binary(
 # previous build of TWO_BUILDS_PREVIOUS where a release dispatch names one). Their file inputs are
 # the scripts and the pins: the commits they build are older than the checkout, and the build reads
 # their trees out of git history, not the checkout's files. release-comparison: the release route's
-# population (a two-builds-previous dispatch). merge-group-placement: the two ran only in the
-# dispatch-two-builds jobs, in the merge group and never on a pull request, before the graph chose
-# CI's work, and keep that placement, which is no hold.
+# population (a two-builds-previous dispatch). merge-group-excluded: nothing reads what they
+# prepare, and the browser cross-build pair of //packages/dispatch runs the same preparation in the
+# merge group, so the scheduled run and the release route run them.
+# resources:memory: each build's own, beside it in the list below.
 [
     step_test(
         name = "dispatch_%s_build" % build.replace("-", "_"),
@@ -976,21 +1054,25 @@ sh_binary(
         deadline = 1800,
         env_inherit = inherit,
         tags = [
-            "merge-group-placement",
+            "merge-group-excluded",
             "no-cache",
             "no-sandbox",
             "release-comparison",
             "requires-network",
+            "resources:memory:%d" % memory,
             "x86_64",
         ],
     )
-    for build, inherit in [
+    for build, inherit, memory in [
         (
             "first-rollout",
             [
                 "DISPATCH_BUILD_CACHE",
                 "LEGION_BASE_SHA",
             ],
+            # Its processes held 2,433 MB at once (run 50592398535's test-x86_64 (3), its leg's
+            # `ci-leg: machine` line at 06:50:00Z), with a tenth more (INFRA-6469).
+            2700,
         ),
         (
             "previous",
@@ -999,16 +1081,55 @@ sh_binary(
                 "LEGION_BASE_SHA",
                 "TWO_BUILDS_PREVIOUS",
             ],
+            # Its processes held 3,531 MB at once (run 50592398535's test-x86_64 (3), its leg's
+            # `ci-leg: machine` line at 06:51:17Z), with a tenth more (INFRA-6469).
+            3900,
         ),
+    ]
+]
+
+# The releases the cacheable two-build targets of //packages/envoy/cmd/dispatch hold, each the
+# directory build-dispatch-build.sh writes for the commit dispatch-build-pins.txt pins: the previous
+# release, which release-envoy-listener.yaml's release_publish moves on the branch release-pin, the
+# first-rollout release, the keyed-write rollback build, the rank-first build and the base release.
+# Each commit is fetched first, with its install and its Go modules (dispatch_release_source, the
+# one action that reads the network), and refused there unless it is a commit of main at or after
+# the floor release (FLOOR_COMMIT), then built from that alone with no network
+# (dispatch_release_build). The remote cache keeps both, so a run fetches and builds one only when
+# its pin moves or the script or the pinned Go and Bun change.
+# Both are manual, so `bazel build //...` on a machine with no warm cache runs no fetch; the tests
+# that hold them build them all the same.
+[
+    [
+        dispatch_release_source(
+            name = "dispatch_%s_release_source" % build,
+            commit = PINS[pin],
+            floor = PINS["FLOOR_COMMIT"],
+            remote = "https://github.com/cybermonklabs/legion.git",
+            tags = ["manual"],
+        ),
+        dispatch_release_build(
+            name = "dispatch_%s_release" % build,
+            source = ":dispatch_%s_release_source" % build,
+            tags = ["manual"],
+            visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+        ),
+    ]
+    for build, pin in [
+        ("base", "BASE_COMMIT"),
+        ("first_rollout", "FIRST_ROLLOUT_COMMIT"),
+        ("include_parent", "INCLUDE_PARENT_COMMIT"),
+        ("previous", "PREVIOUS_RELEASE_COMMIT"),
+        ("rank_first", "RANK_FIRST_COMMIT"),
+        ("retry_rollback", "RETRY_ROLLBACK_COMMIT"),
     ]
 ]
 
 # The checks Go targets of packages/envoy run after their tests pass (their `check`,
 # bazel/go/defs.bzl), each a count taken over the target's own run: backend-count-check.sh counts
 # the store-form rows on each backend for the two store-form targets, and database-skips-check.sh
-# counts the database skips of every Go target of the broker's packages (internal/cipher/**,
-# cmd/cipherd and internal/holdrecord), of the Dispatch API's race targets and of
-# mergebotgithub_test.
+# counts the database skips of each target that
+# .github/ci-notes/envoy-go-tests.md#what-the-database-skip-counter-tests names.
 # Each converts the target's log with the Go SDK's test2json, //bazel/go:test2json in its data, and
 # reads only its runfiles: backend-count.sh reads the store registry's files, and database-skips.sh,
 # named the target's package (--package), runs no go command, so each runs in the sandbox.
@@ -1037,6 +1158,7 @@ sh_binary(
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/internal/cipher:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/githubapi:__pkg__",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
     ],

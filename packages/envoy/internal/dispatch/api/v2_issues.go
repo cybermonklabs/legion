@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -46,6 +48,22 @@ const stepRecordText = "attempt its place among the issue's runs of the same tas
 	"when it started and when it ended and the block id of the CI check a fix run fixes, and repo and " +
 	"pull_request the pull request the run worked on, its repository as owner/name and its number, each null " +
 	"where the run holds none"
+
+// stepEventText is what every route that writes a step record says of the event that write
+// appends, written once because the four rows that write one append the same event.
+const stepEventText = "A closed issue takes a write too, and a write that sets a field appends one step.recorded, " +
+	"carrying the record as this route answers it and changed, the fields that write set; a write that sets no " +
+	"field appends none. The event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded, " +
+	"with issue_key and project in the event: no issue owns it, so no issue event list holds it and the write never " +
+	"moves the issue's sequence. It is quiet and notifies nobody."
+
+// planEventText is stepEventText for the two rows that write a plan, which append plan.recorded.
+const planEventText = "A closed issue takes a write too, and a write that sets a field appends one plan.recorded, " +
+	"carrying the plan as this route answers it and changed, the fields that write set; a write that sets no " +
+	"field, one sent again or one at or below the version the plan holds, appends none. The event is published on " +
+	"notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded, with issue_key and project in the event: no issue " +
+	"owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and " +
+	"notifies nobody."
 
 // The refusals of a parent or blocked_by write that would make a loop, which /api/v2 answers with
 // one code, 409 ISSUE_CYCLE, where /api/v1 answers PARENT_INPUT and DEPENDENCY_CYCLE (R7).
@@ -140,6 +158,12 @@ func stepWriteRefusals() []apicode.Refusal {
 		undeclaredKeyRefusal, issueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,
 		stepOfAnotherIssueRefusal, stepWriterRefusal,
 	}
+}
+
+// attestationWriteRefusals are the refusals of the attestation write (requireIssueDaemon,
+// putIssueAttestation): a value outside its form under a step write's code, and its writer.
+func attestationWriteRefusals() []apicode.Refusal {
+	return []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal}
 }
 
 // issuePinnedAuthority is the authority of GET /api/v2/issues's pinned=true (authorities_v2.go):
@@ -294,6 +318,11 @@ type issueReadV2 struct {
 	// /api/v1/issues/{key}/legion answers and a legion_issue live view carries (readLegionIssue),
 	// so its runs_revision is the one that view moves on.
 	Legion *legionIssueResponse `json:"legion,omitempty"`
+	// StartWait names what holds a Todo child that has not been observed starting, with include=legion.
+	// It depends on this issue read's status, not only on the daemon state in the Legion live view.
+	StartWait string `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
+	// StartHoldReason is the daemon's reason word for a held Todo child, if the daemon reported one.
+	StartHoldReason string `json:"start_hold_reason,omitempty"`
 	// ComponentsReasonTree is the tree of the reason the issue's attachment gives for touching no
 	// component (Components.Reason, of mode `none`), for a caller that sent Dispatch-Trees: 1, as
 	// GET /api/v1/issues/{key} answers it (issueDetail).
@@ -322,8 +351,10 @@ type patchIssueV2Input struct {
 	// so a false one is taken as absent.
 	IncludeChildren *bool `json:"include_children,omitempty"`
 	UnlinkChildren  *bool `json:"unlink_children,omitempty"`
-	IncludeParent   *bool `json:"include_parent,omitempty"`
 	DryRun          *bool `json:"dry_run,omitempty"`
+	// Keep the resuming route for a key an earlier server may already hold. This field
+	// selects that route but does not enter its status-change plan.
+	IncludeParent *bool `json:"include_parent,omitempty"`
 }
 
 func (body patchIssueV2Input) isStatusChange() bool {
@@ -360,7 +391,6 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	}
 	input.IncludeChildren = body.IncludeChildren != nil && *body.IncludeChildren
 	input.UnlinkChildren = body.UnlinkChildren != nil && *body.UnlinkChildren
-	input.IncludeParent = body.IncludeParent != nil && *body.IncludeParent
 	input.DryRun = body.DryRun != nil && *body.DryRun
 	return input, nil
 }
@@ -443,16 +473,16 @@ type referenceRowV2 struct {
 }
 
 // referenceRowsV2Statement reads the documents whose id is in $1 as rows, each with its newest
-// version's number, time and size and the count of its versions, in one statement that answers no
-// version but the newest: each document's newest version is read over the (artifact_id, number)
-// index of artifact_versions, and its count is the one it keeps (model.KeptVersionCount). A
-// document with no version is absent, as it is from GET /api/v1/issues/{key}/references
-// (loadArtifactsByRefKey).
-const referenceRowsV2Statement = `
+// version's number, time and size (versions.SizeOf) and the count of its versions, in one
+// statement that answers no version but the newest: each document's newest version is read over
+// the (artifact_id, number) index of artifact_versions, and its count is the one it keeps
+// (model.KeptVersionCount). A document with no version is absent, as it is from
+// GET /api/v1/issues/{key}/references (loadArtifactsByRefKey).
+var referenceRowsV2Statement = `
 	select ` + docs.ArtifactColumns + `, latest.number, latest.written_at, latest.size, ` + model.KeptVersionCount + `
 	from artifacts` + docs.ArtifactDeletionJoin + `
 	join lateral (
-		select v.number, v.created_at as written_at, ` + model.VersionSize + ` as size
+		select v.number, v.created_at as written_at, ` + versions.SizeOf("v") + ` as size
 		from artifact_versions v where v.artifact_id = artifacts.id order by v.number desc limit 1
 	) latest on true
 	where artifacts.id = any($1::uuid[])`
@@ -730,10 +760,13 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		return
 	}
 	if inSQL {
+		s.shapeComponentsReasons(r, issues)
 		WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(issues, filters.pageQuery))
+	answer := pageOf(issues, filters.pageQuery)
+	s.shapeComponentsReasons(r, answer.Items)
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 // createIssueV2 answers POST /api/v2/issues: the create POST /api/v1/issues makes
@@ -830,12 +863,14 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.Reach = &reach
 	}
 	if wants("legion") {
-		state, err := s.readLegionIssue(r.Context(), key)
+		state, err := s.readLegionIssue(r.Context(), key, &parts.issue)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		answer.Legion = &state
+		answer.StartWait = state.startWait
+		answer.StartHoldReason = state.startHoldReason
 	}
 	if parts.issue.Components.Mode == "none" {
 		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
@@ -1141,12 +1176,12 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[issueChecksV2Query](r)
-	if query.At != noCommitNamed && !resultCommitSHA.MatchString(query.At) {
-		writeError(w, r, apicode.InvalidQuery, "at must be a commit of 40 lowercase hex characters")
+	if query.At != noCommitNamed && !commitid.Valid(query.At) {
+		writeError(w, r, apicode.InvalidQuery, "at must be a commit of "+commitid.Words)
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read, reader, _, err := s.readIssueChecks(r.Context(), key, query.At, nil, trees)
+	read, reader, _, err := s.readIssueChecks(r.Context(), key, query.At, nil, trees, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1323,12 +1358,12 @@ func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (t
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	plan, err := workflowstore.NewestPlan(r.Context(), s.deps.Store.Pool, key)
+	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	return issueStepTasks(key, plan, steps).Tasks, true
+	return issueStepTasks(key, plans[key].Versions, steps).Tasks, true
 }
 
 // listIssueStepsV2 answers GET /api/v2/issues/{key}/steps: one page of the runs GET
@@ -1375,9 +1410,11 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	body := v2Body[stepRecordInput](r)
+	body := v2Body[stepWriteInput](r)
 	s.putIssueStepFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
-		return putChangesNothing(body, stepHeld(body, stored), noSetterRecorded, "")
+		held := body
+		held.stepRecordInput = stepHeld(body.stepRecordInput, stored)
+		return putChangesNothing(body, held, noSetterRecorded, "")
 	})
 }
 
@@ -1386,7 +1423,10 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 // sent, and so does its actor, which is no field of the record. answers sent, [] included, stands
 // as the record's answers, null where the record holds none, since [] states a run whose agent
 // made no call. A body that states either half of the pull request stands as the record's pair,
-// both null where the record holds none, since the two are one value (stepRecordInput.write).
+// both null where the record holds none, since the two are one value (stepRecordInput.write). The
+// step write's end_commit is no member of the shared body: its no-op rule asks only of the daemon's
+// write, which takes no end_commit (putIssueStepFrom), so it stands as sent there, and a person's
+// write never takes the rule (writeIssueStep).
 func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInput {
 	held := sent
 	held.stepIdentityInput = identityHeld(sent.stepIdentityInput, stored)

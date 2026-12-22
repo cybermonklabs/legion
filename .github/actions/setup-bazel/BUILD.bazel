@@ -1,3 +1,4 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 
 # Job test-arm64: the remote cache's decision, the real start of a stand-in
@@ -27,6 +28,23 @@ harness_test(
     src = "test-docker.test.sh",
     data = [
         "test-docker.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
+# Job test-arm64: setup-bazel's host go, from a stand-in bazel and a stand-in Go SDK that exists
+# only once fetched, with no command that analyses a target and no startup option of its own on
+# any, GOROOT as the SDK repository's path also where it links into a repository contents cache,
+# and each broken copy (a repository map that fails or lacks a repository, a failed fetch or info, a
+# missing defs.bzl or one naming no SDK, a missing SDK, another version, a GOROOT of another go, a
+# go.work with no version) failing by name; and the Go version the jobs' cache keys read from
+# go.work, which refuses one with no patch number.
+harness_test(
+    name = "host_go_test",
+    src = "host-go.test.sh",
+    data = [
+        "go-version.sh",
+        "host-go.sh",
         "//.github/scripts:test-lib.sh",
     ],
 )
@@ -122,3 +140,6 @@ filegroup(
     ],
     visibility = ["//visibility:public"],
 )
+
+# This package's context_files and go_files, and its aggregates (bazel/go/defs.bzl, all_files).
+all_files()

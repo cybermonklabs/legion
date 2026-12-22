@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -80,10 +80,10 @@ func writeDocumentThroughTheRequestPath(t *testing.T, service *Service, database
 	if _, err := tx.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)
 		values ($1, 1, $2, '[{"kind":"user","id":"alice"}]')
-	`, artifactID, stored); err != nil {
+	`, artifactID, stored.Markdown); err != nil {
 		t.Fatalf("write version 1 of %s: %v", slug, err)
 	}
-	_, write, err := service.IndexDocumentReferences(joined, artifactID, 1, stored)
+	_, write, err := service.IndexDocumentReferences(joined, artifactID, 1, stored.Markdown)
 	if err != nil {
 		t.Fatalf("index the references of %s: %v", slug, err)
 	}
@@ -287,8 +287,7 @@ func requireTheTickLocksTheOwnerThenTheOwedRow(t *testing.T, database *store.Sto
 	}
 	tryTheOwedRow := func(probe pgx.Tx, document string) (bool, error) {
 		_, err := probe.Exec(ctx, `select 1 from document_block_versions where artifact_id = $1 for no key update nowait`, document)
-		var refused *pgconn.PgError
-		if errors.As(err, &refused) && refused.Code == "55P03" {
+		if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return false, nil
 		}
 		return err == nil, err

@@ -201,7 +201,8 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 			// A merged issue in verifying, which no role works and which holds no slot, stands in
 			// none of the three lists: it waits for its close, and the sentence names the first
 			// thing the close waits for (closeWaitReason, over the view's closeWait). It reads
-			// this where its tree still runs. A parked or closed tree's word wins over it
+			// this where its tree still runs. A parked or closed tree's word wins over it, and so
+			// does the word of a tree whose root's request for new work waits for its merge read
 			// (treeStopped), the way an open link or child wins in the blocked arm above, so a
 			// reader of an issue whose tree will move nothing reads that word, which says so,
 			// rather than what the close waits for that nothing will reach.
@@ -224,11 +225,12 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 }
 
 // treeStopped is a held word that says the issue's whole tree will move nothing: its root stands
-// parked in backlog or icebox, or its tree is closed (record.HeldTreeParked, record.HeldTreeClosed).
-// `why` reads such a word in place of a verifying issue's close, since the close waits on what the
-// tree will not reach and the word is what says so.
+// parked in backlog or icebox, its tree is closed, or its root's request for new work waits for
+// the daemon's read of its earlier merge (record.HeldTreeParked, record.HeldTreeClosed,
+// record.HeldRootMergeRead). `why` reads such a word in place of a verifying issue's close, since
+// the close waits on what the tree will not reach and the word is what says so.
 func treeStopped(reason record.HeldReason) bool {
-	return reason == record.HeldTreeParked || reason == record.HeldTreeClosed
+	return reason == record.HeldTreeParked || reason == record.HeldTreeClosed || reason == record.HeldRootMergeRead
 }
 
 // claimStoppedReason is the sentence of an issue a stranded claim names (api.WhyClaimStopped):
@@ -255,18 +257,16 @@ func claimStoppedReason(issue record.Issue, stopped supervise.Claim) string {
 // final head of the merge the change's branch starts from (api.WhyWaiting), and "" otherwise. The
 // condition is the one under which every start of the issue's roles carries the start at the
 // branch and no place has given a head: the issue stands on a next change (record.OnNextChange)
-// whose start at the branch has not run at its generation (record.Issue.BranchStartedGeneration),
 // whose start merge names a merge (record.Issue.NextChangeStart, record.Merge.Merged), with a base
 // to start from, which is when workflow's nextChangeStartAt names the branch; and that merge names
 // no head (record.Issue.NextChangeStart.Head). A change whose start merge names no merge, the run
 // it left having merged nothing in the issue's own repository, starts its roles at no branch and
 // waits for nothing. The outbox's startMergedHead reads the same field, and writes any head GitHub
 // answers onto it (record.Store.FillNextChangeStartHead), so the record names the head from then
-// on and `why` reads `waiting` only while no place has given one; the mark that the start at the
-// branch ran at the issue's generation ends the sentence as well.
+// on and `why` reads `waiting` only while no place has given one.
 func nextChangeStartWaitReason(issue record.Issue) string {
 	start := issue.NextChangeStart
-	if !record.OnNextChange(issue) || issue.BranchStartedGeneration >= issue.Generation || !start.Merged() ||
+	if !record.OnNextChange(issue) || !start.Merged() ||
 		(start.Base == "" && issue.DefaultBranch == "") || start.Head != "" {
 		return ""
 	}
@@ -428,6 +428,10 @@ func atWorkInSlotlessPhase(issue record.Issue, running map[string]struct{}, fact
 // ladder is the authority on which issue reads which word (record.HeldReasonOf), and each
 // constant's own doc comment is the authority on what the word means.
 var heldSentences = map[record.HeldReason]heldSentence{
+	record.HeldRootMergeRead: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
+		return "Its tree's root, " + heldBy + ", has a request for new work that waits for the daemon's read of its earlier merge, " +
+			"and the daemon starts no issue of that tree until that read places the root, or, where Legion cannot tell whether that merge happened, until a person ends the wait."
+	}},
 	record.HeldTreeClosed: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
 		return "Its tree is closed: " + heldBy + " has finished, or lingers after leaving the workflow, " +
 			"or waits in the line for the promotion that opens its tree again, and the daemon starts no issue of that tree; " +
@@ -456,10 +460,6 @@ var heldSentences = map[record.HeldReason]heldSentence{
 	record.HeldDesignGate: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
 		return "The design gate of its tree stands shut: " + heldBy + " waits for a person's approval of each gated " +
 			"step's document at its current version, and the daemon starts no issue of that tree until it opens."
-	}},
-	record.HeldAcceptedAncestor: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(heldBy string) string {
-		return "The daemon has accepted the head of " + heldBy + " that the last step of its task passed, and " + heldBy + " stands above it, " +
-			"so nothing of its own work starts while that issue stands in retro or merging."
 	}},
 	record.HeldChildrenBeforeRetro: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(heldBy string) string {
 		return "It passed the last step of its task, which is not the owner's acceptance, so the daemon holds it before its retro " +

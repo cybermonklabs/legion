@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -170,17 +169,13 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 // Absent → (nil, false): no precondition. JSON null → (nil, true): the precondition is that the
 // value is unset. A string → it. Anything else → 400 INVALID_ANSWER.
 func parseAnswerPrecondition(field string, raw json.RawMessage) (value *string, provided bool, err error) {
-	if len(raw) == 0 {
-		return nil, false, nil
-	}
-	if strings.TrimSpace(string(raw)) == "null" {
-		return nil, true, nil
-	}
-	var text string
-	if err := json.Unmarshal(raw, &text); err != nil {
-		return nil, true, errorf(apicode.InvalidAnswer, "%s must be an RFC3339 timestamp or null", field)
-	}
-	return &text, true, nil
+	return decodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+		var text string
+		if err := json.Unmarshal(raw, &text); err != nil {
+			return nil, errorf(apicode.InvalidAnswer, "%s must be an RFC3339 timestamp or null", field)
+		}
+		return &text, nil
+	})
 }
 
 // parseReplacesAnswer reads expected_answer_at, the `at` of the current answer a change replaces:
@@ -259,7 +254,7 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	if input.Text != nil {
 		lined := pmdoc.LineFeeds(*input.Text)
 		input.Text = &lined
-		if length := itemblocks.Units16(lined); length > contracts.DispatchEventBodyMax {
+		if length := text.Units16(lined); length > contracts.DispatchEventBodyMax {
 			capExceeded(w, r, "text", length, contracts.DispatchEventBodyMax)
 			return model.Ask{}, false
 		}
@@ -454,7 +449,7 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 	}
 	// A resolution's reason rides the ask.resolved event, so it takes the event's bound; before
 	// the transition opens its transaction, so nothing is written.
-	if length := itemblocks.Units16(reason); length > contracts.DispatchEventBodyMax {
+	if length := text.Units16(reason); length > contracts.DispatchEventBodyMax {
 		capExceeded(w, r, "reason", length, contracts.DispatchEventBodyMax)
 		return model.Ask{}, false
 	}
@@ -586,7 +581,7 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	// The note is the resolution's reason and rides the ask.resolved event, so it takes the
 	// event's bound; before the transition opens its transaction, so nothing is written.
-	if length := itemblocks.Units16(note); length > contracts.DispatchEventBodyMax {
+	if length := text.Units16(note); length > contracts.DispatchEventBodyMax {
 		capExceeded(w, r, "note", length, contracts.DispatchEventBodyMax)
 		return model.Ask{}, false
 	}
@@ -739,8 +734,12 @@ const askOwnerForTransitionQuery = `
 		` + askOwnerByID
 
 // loadAskOwnerForTransition refuses a missing identity before the owner's closed-state check.
-// readTransitionAsk resolves the canonical event id after the caller locks the owner.
+// readTransitionAsk resolves the canonical event id after the caller locks the owner. An ask its
+// request's caller does not read (hidesID) answers pgx.ErrNoRows, as an id no ask has.
 func (s *server) loadAskOwnerForTransition(ctx context.Context, tx pgx.Tx, askID string) (owner, error) {
+	if hidesID(ctx, askID) {
+		return owner{}, pgx.ErrNoRows
+	}
 	var issueKey, artifactID, missingIdentityOf *string
 	if err := tx.QueryRow(ctx, askOwnerForTransitionQuery, askID).Scan(&issueKey, &artifactID, &missingIdentityOf); err != nil {
 		return owner{}, err
@@ -816,12 +815,11 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 // an answer or a resolution of a block ask writes its block, and settles the copies of it its
 // document's owner holds.
 //
-// The batch goes out after requireOpenOwner's has returned, never in it: beside an earlier build
-// in the fleet, store.LockOwnerAndRead drops the answer of the read it guards and runs that read
-// again behind the owner's row, so a read in that batch could run before the row is locked. Its
-// results are read in order up to the first statement that fails, whose error is the one answered
-// rather than the aborted transaction's that every statement after it reports; an ask whose row
-// is gone answers pgx.ErrNoRows, as readAskForTransition does.
+// The batch goes out after requireOpenOwner's has returned, so every read runs under the
+// owner's lock. Its results are read in order up to the first statement that
+// fails, whose error is the one answered rather than the aborted transaction's that every
+// statement after it reports; an ask whose row is gone answers pgx.ErrNoRows, as
+// readAskForTransition does.
 //
 // The opened event and the ledger's reads take the id as the ask's row and its events spell it,
 // which readAskForTransition reads from the row: here they go out beside the row, so they take id

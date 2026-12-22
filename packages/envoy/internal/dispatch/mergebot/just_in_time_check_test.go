@@ -144,21 +144,23 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 			t.Fatalf("after a layer's post of unknown outcome: head-2 merge-bot = %q merges=%v", c, g.merges())
 		}
 	})
-	t.Run("stack merge outcome unknown", func(t *testing.T) {
-		r, g := newLandingRig(t, 2, 3)
-		g.failStack = true
-		r.step(t)
-		for _, head := range []string{"head-2", "head-3"} {
-			if c := g.check(head); c != "failure" {
-				t.Fatalf("after a stack merge of unknown outcome: layer %s merge-bot = %q calls=%v", head, c, g.calls)
-			}
+}
+
+func TestMergeBotJustInTimeCheckStopsWhenAStackOutcomeIsUnknown(t *testing.T) {
+	r, g := newLandingRig(t, 2, 3)
+	g.failStack = true
+	holdNewStagings(r)
+	r.step(t)
+	for _, head := range []string{"head-2", "head-3"} {
+		if c := g.check(head); c != "failure" {
+			t.Fatalf("after a stack merge of unknown outcome: layer %s merge-bot = %q calls=%v", head, c, g.calls)
 		}
-		r.step(t)
-		r.step(t)
-		if !landed(t, r) {
-			t.Fatalf("retry after a stack merge of unknown outcome: merges=%v staging=%+v logs=%s", g.merges(), r.first(t), r.logs.String())
-		}
-	})
+	}
+	r.step(t)
+	if landed(t, r) || landingFailure(t, r) == "" || !discarded(t, r) ||
+		!slices.Equal(g.merges(), []string{"merge #1 head-1", "merge-async #3 head-3"}) {
+		t.Fatalf("unknown stack outcome: merges=%v staging=%+v failure=%q", g.merges(), r.first(t), landingFailure(t, r))
+	}
 }
 
 // A head that merged keeps its success: the bot posts no failure on it, after a whole landing, after
@@ -232,6 +234,184 @@ func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 			t.Fatalf("landed=%t failures on merged layers: %v", landed(t, r), got)
 		}
 	})
+}
+
+type lostStackAnswer struct {
+	*landingGitHub
+	afterLower func()
+}
+
+func (g lostStackAnswer) MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error) {
+	if _, err := g.landingGitHub.MergeStack(ctx, repo, top, head, workflows); err != nil {
+		return "", err
+	}
+	g.mergeOutside(2)
+	if g.afterLower != nil {
+		g.afterLower()
+	}
+	return "", fmt.Errorf("merge-async's 202 answer was lost")
+}
+
+type refusedStackAnswer struct{ *landingGitHub }
+
+func (g refusedStackAnswer) MergeStack(_ context.Context, _ string, top int, head string, _ bool) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.record("merge-async #%d %s", top, head)
+	return "", &mergebot.MergeRefusal{Reason: "stack is no longer mergeable"}
+}
+
+// GitHub refuses a stack's merge-async call after its lower layer merged at its tested head on the
+// commit the bot read (auto-merge on the bot's post): that layer is the bot's merge and keeps its
+// success, no layer of it leaves the group, and the layer above gets failure and goes back with the
+// stopped group (spec "A merge found done", R6). The same merge on another parent is none of the
+// bot's: the landing stops on it as on any merge the bot did not make.
+func TestMergeBotJustInTimeCheckCountsTheLowerLayerWhenAStackCallIsRefused(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("main moved before the merge %t", moved), func(t *testing.T) {
+			r, g := newLandingRig(t, 2, 3)
+			g.autoMerge[2] = true
+			if moved {
+				g.onPost = func(post githubapp.CheckRunPost) {
+					if post.HeadSHA == "head-2" && post.Conclusion == "success" {
+						g.commitN++
+						sha := fmt.Sprintf("outside-%d", g.commitN)
+						g.commits[sha] = mergebot.Commit{Tree: "outside", Parents: []string{g.main}}
+						g.main = sha
+					}
+				}
+			}
+			r.b.Writes = refusedStackAnswer{g}
+			r.step(t)
+			rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+			if err != nil || len(rows) != 2 {
+				t.Fatalf("journal = %+v, err=%v", rows, err)
+			}
+			var lowerDepartures int
+			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_left where repo=$1 and staging=$2 and number=2`, stagingRepo, r.first(t).ID).Scan(&lowerDepartures); err != nil {
+				t.Fatal(err)
+			}
+			if moved {
+				if lowerDepartures != 1 || rows[1].RefusedKind == mergebot.RefusedByGitHub || !strings.Contains(landingFailure(t, r), "is not one commit on") {
+					t.Fatalf("a lower layer merged on another parent counted as the bot's: lower departures=%d row=%+v failure=%q", lowerDepartures, rows[1], landingFailure(t, r))
+				}
+				return
+			}
+			if lowerDepartures != 0 || rows[1].RefusedKind != mergebot.RefusedByGitHub ||
+				rows[1].Action != mergebot.MergeFailurePosted || rows[1].Layers[0].Commit != "squash-2-of-2" ||
+				g.check("head-2") != "success" || g.check("head-3") != "failure" || landingFailure(t, r) == "" {
+				t.Fatalf("refused partial stack: lower departures=%d row=%+v lower=%q upper=%q failure=%q",
+					lowerDepartures, rows[1], g.check("head-2"), g.check("head-3"), landingFailure(t, r))
+			}
+		})
+	}
+}
+
+func TestMergeBotJustInTimeCheckCountsAStackPrefixWhenThe202IsLost(t *testing.T) {
+	r, g := newLandingRig(t, 2, 3)
+	r.b.Writes = lostStackAnswer{landingGitHub: g}
+	r.step(t)
+	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+	if err != nil || len(rows) != 2 || rows[1].Request != "" || rows[1].Main != "squash-1-of-1" ||
+		len(rows[1].Layers) != 2 || rows[1].Layers[0].Commit != "squash-2-of-2" || rows[1].Layers[1].Commit != "" {
+		t.Fatalf("setup journal = %+v, err=%v", rows, err)
+	}
+	if g.check("head-2") != "success" || g.check("head-3") != "failure" {
+		t.Fatalf("after lost 202: lower=%q upper=%q calls=%v", g.check("head-2"), g.check("head-3"), g.calls)
+	}
+	holdNewStagings(r)
+	r.step(t)
+	var lowerDepartures int
+	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_left where repo=$1 and staging=$2 and number=2`, stagingRepo, r.first(t).ID).Scan(&lowerDepartures); err != nil {
+		t.Fatal(err)
+	}
+	if lowerDepartures != 0 || landingFailure(t, r) == "" || landed(t, r) ||
+		g.check("head-2") != "success" || g.check("head-3") != "failure" ||
+		!slices.Equal(g.merges(), []string{"merge #1 head-1", "merge-async #3 head-3"}) {
+		t.Fatalf("lost 202: lower departures=%d failure=%q lower=%q upper=%q merges=%v journal=%v",
+			lowerDepartures, landingFailure(t, r), g.check("head-2"), g.check("head-3"), g.merges(), journal(t, r))
+	}
+}
+
+// GitHub can finish a request whose reply was lost before the bot settles the group.
+// Continue from that merge only if the whole unit merged at the tested heads on the expected commits.
+func TestMergeBotJustInTimeCheckFindsAStackDoneWhenThe202IsLost(t *testing.T) {
+	for _, change := range []string{"none", "parent", "head"} {
+		t.Run(change, func(t *testing.T) {
+			r, g := newLandingRig(t, 2, 3)
+			holdNewStagings(r)
+			r.b.Writes = lostStackAnswer{landingGitHub: g, afterLower: func() {
+				switch change {
+				case "parent":
+					g.pushMain()
+				case "head":
+					g.mu.Lock()
+					g.pulls[3].head = "new-head-3"
+					g.mu.Unlock()
+				}
+				g.mergeOutside(3)
+			}}
+			r.step(t)
+			rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+			if err != nil || len(rows) < 2 || rows[1].Main != "squash-1-of-1" || rows[1].Request != "" {
+				t.Fatalf("journal = %+v, err=%v", rows, err)
+			}
+			a := rows[1]
+			got := a.Action == mergebot.MergeFoundDone && !a.ConfirmedAt.IsZero()
+			if got != (change == "none") {
+				t.Fatalf("found done = %t, journal row = %+v", got, a)
+			}
+			if change == "none" {
+				if a.Layers[0].Commit != "squash-2-of-2" || a.Layers[1].Commit != "squash-3-of-3" ||
+					g.check("head-2") != "success" || g.check("head-3") != "success" {
+					t.Fatalf("valid merge changed its check or commit: row=%+v lower=%q upper=%q", a, g.check("head-2"), g.check("head-3"))
+				}
+				if !landed(t, r) || !slices.Contains(g.merges(), "merge #4 head-4") {
+					t.Fatalf("landing did not continue after finding the stack merged: calls=%v staging=%+v", g.calls, r.first(t))
+				}
+				return
+			}
+			if change == "head" && g.check("head-3") != "failure" {
+				t.Fatalf("success stands on the tested but unmerged head: %q", g.check("head-3"))
+			}
+			if !discarded(t, r) || slices.Contains(g.merges(), "merge #4 head-4") {
+				t.Fatalf("lost reply did not stop the group: calls=%v staging=%+v", g.calls, r.first(t))
+			}
+		})
+	}
+}
+
+type notSentStackAnswer struct{ *landingGitHub }
+
+func (g notSentStackAnswer) MergeStack(_ context.Context, _ string, top int, head string, _ bool) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.record("merge-async #%d %s", top, head)
+	return "", &mergebot.MergeNotSent{Reason: "Proxy Authentication Required: the grant this tunnel was opened with has ended"}
+}
+
+// A stack call that never reached GitHub stops the group and clears unmerged checks.
+// The public failure does not repeat connection details from the internal error.
+func TestMergeBotJustInTimeCheckTakesAStackCallNeverSentAsFailed(t *testing.T) {
+	r, g := newLandingRig(t, 2, 3)
+	r.b.Writes = notSentStackAnswer{g}
+	r.step(t)
+	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("journal = %+v, err=%v", rows, err)
+	}
+	pending, err := r.s.UnsettledMerges(t.Context(), stagingRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const detail = "the grant this tunnel was opened with has ended"
+	if g.check("head-2") != "failure" || g.check("head-3") != "failure" || !strings.Contains(landingFailure(t, r), detail) ||
+		strings.Contains(g.text("head-2"), detail) || strings.Contains(g.text("head-3"), detail) ||
+		rows[1].Action != mergebot.MergeFailurePosted ||
+		slices.ContainsFunc(pending, func(a mergebot.MergeAction) bool { return a.ID == rows[1].ID }) {
+		t.Fatalf("a stack call never sent: head-2 %q head-3 %q (%q) failure=%q row=%+v unsettled=%v",
+			g.check("head-2"), g.check("head-3"), g.text("head-3"), landingFailure(t, r), rows[1], pending)
+	}
 }
 
 // While a stack's merge-async call reads pending, its layers keep their successes and the bot

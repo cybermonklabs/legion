@@ -97,6 +97,15 @@ var listenerBasePublish = []string{
 	"$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>",
 	"$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>",
 	"$JS.FC.KV_envoy_ci_state.>",
+	"$JS.API.STREAM.INFO.KV_envoy_merge_state",
+	"$JS.API.STREAM.CREATE.KV_envoy_merge_state",
+	"$JS.API.STREAM.UPDATE.KV_envoy_merge_state",
+	"$JS.API.DIRECT.GET.KV_envoy_merge_state.>",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_merge_state",
+	"$KV.envoy_merge_state.>",
+	"$JS.API.CONSUMER.CREATE.KV_envoy_merge_state.>",
+	"$JS.API.CONSUMER.DELETE.KV_envoy_merge_state.>",
+	"$JS.FC.KV_envoy_merge_state.>",
 	"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs",
 	"$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs",
 	"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
@@ -125,14 +134,16 @@ var listenerBasePublish = []string{
 }
 
 // sessionConsumerPublish are the session consumers' calls (create with and without a filter
-// subject, info, delete, pull and acknowledgements on any consumer of the stream, and the stream's
-// consumer list), which ListenerPermissions alone adds to the base grant.
+// subject, info, delete, pull, pause, reset and acknowledgements on any consumer of the stream, and
+// the stream's consumer list), which ListenerPermissions alone adds to the base grant.
 var sessionConsumerPublish = []string{
 	"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*",
 	"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>",
 	"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
 	"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*",
 	"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*",
+	"$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.*",
+	"$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.*",
 	"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
 	"$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
 }
@@ -146,9 +157,24 @@ var selectionBucketPublish = []string{
 	"$KV.envoy_session_consumers.>",
 }
 
-// listenerPublish is the listener's own publish grant: the base grant, then the session consumers'
-// calls, then the selection bucket's.
-var listenerPublish = slices.Concat(listenerBasePublish, sessionConsumerPublish, selectionBucketPublish)
+// mergeStatePurge is the merge-state bucket's purge, with which only a listener retires a record's
+// earlier generations: ListenerPermissions adds it to the base grant, and neither
+// HostPermissions nor DispatchPermissions holds it, though both users write that bucket.
+var mergeStatePurge = []string{"$JS.API.STREAM.PURGE.KV_envoy_merge_state"}
+
+// consumerRepairsPublish are the repair claims' calls on their own bucket (natsgrant.ConsumerRepairs):
+// the bucket's info and create, with no update, the leader read of its keys and the writes to them,
+// which ListenerPermissions adds after the selection bucket's.
+var consumerRepairsPublish = []string{
+	"$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
+	"$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
+	"$KV.envoy_consumer_repairs.>",
+}
+
+// listenerPublish is the listener's own publish grant: the base grant, then the merge-state purge,
+// then the session consumers' calls, then the selection bucket's, then the repair claims'.
+var listenerPublish = slices.Concat(listenerBasePublish, mergeStatePurge, sessionConsumerPublish, selectionBucketPublish, consumerRepairsPublish)
 
 // listenerSubscribe is the listener's subscribe grant for example-host-a: reply inboxes, then the
 // role lanes in the machine's queue group and in the one every listener shares.
@@ -383,10 +409,10 @@ func withoutStreamCalls(t *testing.T, entries []string) []string {
 // hold the create, the update or the restore of a stream (testnats.StreamConfigurations):
 // ListenerPermissions, ListenerHostPermissions, WebhookListenerHostPermissions and
 // DispatchPermissions, each a user that its own listener holds and no session shares.
-// HostPermissions, which every session on a host shares, SessionPermissions, DaemonPermissions and
-// EdgePermissions hold none, read from each set as a hub renders it (renderedRules): a create,
-// update or restore carries a stream's whole configuration, whose republish into notifications.ci.
-// the server acts on with no client.
+// HostPermissions, which every session on a host shares, SessionPermissions, DaemonPermissions,
+// EdgePermissions and ClickHousePermissions hold none, read from each set as a hub renders it
+// (renderedRules): a create, update or restore carries a stream's whole configuration, whose
+// republish into notifications.ci. the server acts on with no client.
 func TestOnlyAStreamOwnersSetCreatesUpdatesOrRestoresAStream(t *testing.T) {
 	t.Parallel()
 	owners := map[string]bool{"listener": true, "listener host": true, "webhook listener host": true, "dispatch": true}
@@ -434,6 +460,7 @@ func TestDispatchPermissions(t *testing.T) {
 	dispatchPublish := append(append([]string{}, listenerBasePublish...),
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.delivery-events",
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.>",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events",
 		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events",
 		"$JS.ACK.ENVOY_NOTIFICATIONS.delivery-events.>",
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.delivery-jobs",
@@ -444,6 +471,11 @@ func TestDispatchPermissions(t *testing.T) {
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-state-events.>",
 		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-events",
 		"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>",
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events.>",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+		"$JS.ACK.ENVOY_NOTIFICATIONS.merge-bot-runner-events.>",
 		"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
 		"$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
 		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
@@ -481,6 +513,7 @@ func permissionSets(t *testing.T) map[string]core.Permissions {
 		"daemon":                core.DaemonPermissions(),
 		"dispatch":              core.DispatchPermissions("example-host-a"),
 		"edge":                  edgePermissions(t, "example-host-a", "OTHER", "PRIV"),
+		"clickhouse":            core.ClickHousePermissions(),
 	}
 }
 

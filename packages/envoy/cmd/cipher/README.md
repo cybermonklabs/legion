@@ -412,10 +412,12 @@ when the placeholder it answers is not of the form the broker mints a result gra
 nothing when `DISPATCH_URL` names a host the grant does not bind, or is not `https` on port 443,
 since the command's writes would then go around the proxy with the placeholder in them: the
 child's `HTTPS_PROXY` covers https alone, and the proxy reads a bound host on 443 alone. In a GitHub job
-(`GITHUB_ACTIONS=true`) it first prints `::add-mask::<placeholder>`, so the job's log shows `***`
-for the proxy's password. The broker client that makes the trade (`internal/cipherclient`)
-refuses a placeholder not of that form, `agent-secrets-placeholder-result-` and 32 letters and
-digits: a line break in it would end the `::add-mask::` line and let the broker's answer write
+(`GITHUB_ACTIONS=true`) it first prints an `::add-mask::` line for the placeholder, one for the
+proxy's password where the broker answers a password of its own, and one for the proxy's basic
+credential, so the job's log shows `***` for each. The broker client that makes the trade
+(`internal/cipherclient`) refuses a placeholder not of that form, `agent-secrets-placeholder-result-`
+and 32 letters and digits, and a proxy password of its own that is not 22 to 43 letters, digits and
+dashes: a line break in either would end its `::add-mask::` line and let the broker's answer write
 workflow commands of its own after it. The child receives only the `DISPATCH_RESULTS_TOKEN` placeholder, its
 proxy and certificate settings, and no `AGENT_SECRETS_MACHINE_IDENTITY`; the broker's airlock
 proxy holds the run's results token and the key it is bound to. No personal sign-in or secret
@@ -468,6 +470,9 @@ tag=legion-envoy-$(curl -fsSL 'https://github.com/cybermonklabs/legion.git/info/
 export PATH="$HOME/.local/bin:$PATH"
 agent-secrets --version
 ```
+
+Broker API requests carry `User-Agent: legion-cipher/<version>` so operators can identify the
+client release. A container build reports `legion-cipher/commit-<sha>` instead.
 
 `sha256sum -c` (`shasum` on macOS) prints `<asset>: OK`; any other result stops the subshell.
 If `~/.local/bin` is not already on your `PATH`, add the `export PATH=...` line to your shell
@@ -721,9 +726,57 @@ The hidden value prompt is available on Linux and macOS for amd64 and arm64. Oth
 including Windows, FreeBSD and other Linux architectures, build without a prompt and require
 the value on stdin, for example `agent-secrets secret set DEMO_API_KEY < value.txt`.
 
+## Read-only GitHub CLI sessions
+
+An observation launcher can run stock `gh` through the broker without giving `gh` a GitHub token.
+Start this foreground process inside the launcher's authenticated broker session:
+
+```sh
+agent-secrets github-session --runtime-dir "$dir" --profile "$profile" \
+  --target "$owner/$repository" --ready-fd 3
+```
+
+Pass an empty canonical absolute directory with mode `0700`, owned by the supervisor's user.
+No ancestor may let another user replace part of the path. Keep the path short enough for the
+Unix socket: on Linux the full path including `/github.sock` must be at most 107 bytes.
+The observer must see the directory at the same path. The launcher selects one broker profile which grants
+`GET` and `HEAD` on the target repository through Airlock. The profile must release a single
+token placeholder for `api.github.com`, not a token or an installation list.
+
+Pass a dedicated pipe on file descriptor 3 (or specify another descriptor at least 3). Read
+one `ready\n` line, followed by end of file, before starting `gh`. The relay gives startup
+20 seconds to read the launcher's existing identity and release the grant. Use a supervisor
+deadline and stop the child on timeout. End of file without that line also means startup
+failed. Set `GH_CONFIG_DIR` to `"$dir"` for `gh`. That directory contains
+`config.yml`, `hosts.yml` and `github.sock`; the value in `hosts.yml` is valid only as a
+marker for this socket. Do not give `gh` any inherited GitHub tokens. Keep the launcher
+enrollment alive outside the observer. Run the observer without direct network access,
+operator configuration, a keyring, or broker identity files or sockets.
+
+Keep the write end of a different pipe in the supervisor only and attach its read end to
+the relay's standard input. Close that pipe (or send `SIGTERM`) to stop the relay. The relay
+closes its listener and removes the three files. The launcher owns the directory and removes
+it after the process exits, including if the process is killed without cleanup.
+
+The relay accepts only GitHub REST reads bearing its marker. Cipher enforces the repository
+scope. A redirected read may reach a storage URL recently returned by GitHub; the relay
+does not send a GitHub credential to storage.
+The relay asks the broker for a successor to a finite grant before it expires. It keeps the
+current grant during a temporary failure to obtain a successor. It stops with an error
+after a permanent grant refusal or at the current deadline if no later grant is available.
+It does not change profiles, try a direct GitHub connection, or swap tokens for other callers.
+
 ## Test
 
 ```sh
 cd packages/envoy
 go test ./cmd/cipher/... ./cmd/cipher-helper/...
+```
+
+To exercise the pilot socket with both stock clients on Linux, set
+`GH_PILOT_TEST_BIN=/path/to/gh-2.98.0:/path/to/gh-2.106.0` and
+`BROKER_TEST_DATABASE_URL` to a test PostgreSQL server, then run:
+
+```sh
+go test ./cmd/cipher -run '^TestGitHubSession' -count=1 -v
 ```

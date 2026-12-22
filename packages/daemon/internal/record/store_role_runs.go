@@ -225,7 +225,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		c.tree, c.suspended_by, c.last_start_row, c.retired_at_write_mark, c.role, c.given_entry, c.role_entries,
 		c.last_ready, c.handshake_entry, c.handshake_generation, c.handshake_queued_at, c.handshake_confirmed_at,
 		c.update_round, c.step_at, c.turn_started_at,
-		c.activity_at, c.activity_background, c.activity_next_reminder_at,
+		c.activity_at, c.activity_background, c.activity_background_since, c.activity_next_reminder_at,
 		c.serving_retro_run, c.serving_check_look, c.serving_check_opened_at,
 		c.session, c.completed_phase_session, c.completed_phase_generation, c.completed_phase_name, c.completed_phase_task, c.completed_phase_entry,
 		c.work_revision, c.completed_phase_revision,
@@ -256,18 +256,20 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		// whose agent has neither stepped nor begun a turn has neither, and the zero time left
 		// in the step record is what says so to its reader (supervise.StepRecord.LastStep).
 		var stepped, turnStarted *time.Time
-		// Both activity moments are nullable (migration 20261101214123_claim_session_activity):
-		// a session that has reported nothing has no activity_at, and one that armed no reminder
-		// has no activity_next_reminder_at. The zero time left in each is what says so to the
-		// rule that reads them (workflow.SilentPhaseWorker).
-		var reported, reminder *time.Time
+		// The three activity moments are nullable (migrations 20261101214123_claim_session_activity
+		// and 20261220044941_claim_background_since): a session that has reported nothing has no
+		// activity_at, one that armed no reminder has no activity_next_reminder_at, and one whose
+		// newest report says nothing runs has no activity_background_since. The zero time left in
+		// each is what says so to the rule that reads them (workflow.SilentPhaseWorker,
+		// workflow.BackgroundStalledWorker).
+		var reported, reminder, backgroundSince *time.Time
 		// serving_check_opened_at is nullable (migration 20261105231916_production_check_role_and_wake):
 		// a claim that served no look has none, and the zero time left in its look is what says so.
 		var servingOpened *time.Time
 		var servingRetro, taskRetro uint64
 		if err := rows.Scan(&token, &held.State, &held.Launch, &held.Tree, &held.SuspendedBy, &held.LastStartRow, &held.RetiredAtWriteMark,
 			&held.Role, &held.GivenEntry, &roleEntries, &ready, &held.Handshake.Entry, &held.Handshake.Generation, &handshakeQueued, &handshakeConfirmed,
-			&held.UpdateRound, &stepped, &turnStarted, &reported, &held.ActivityBackground, &reminder,
+			&held.UpdateRound, &stepped, &turnStarted, &reported, &held.ActivityBackground, &backgroundSince, &reminder,
 			&servingRetro, &held.ServingCheckLook.Look, &servingOpened,
 			&held.Session, &held.CompletedPhase.Session, &held.CompletedPhase.Generation, &held.CompletedPhase.Phase, &held.CompletedPhase.PlanTask, &held.CompletedPhase.Entry,
 			&held.WorkRevision, &held.CompletedPhase.Revision,
@@ -300,6 +302,9 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		}
 		if reminder != nil {
 			held.ActivityNextReminderAt = *reminder
+		}
+		if backgroundSince != nil {
+			held.ActivityBackgroundSince = *backgroundSince
 		}
 		held.ServingRetroRun = supervise.RetroRun(servingRetro)
 		if servingOpened != nil {

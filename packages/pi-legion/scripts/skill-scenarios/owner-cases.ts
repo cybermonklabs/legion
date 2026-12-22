@@ -27,14 +27,14 @@
  *     <source features>, label-features-contracts.ts LabelFeatures) does not run (ownerCasesSet:
  *     a head that holds sub-owners and whose launch composes none runs no set),
  *     `<case>-<arm>-<family> <set>: <reason>`, one a line, and nothing where every set of the
- *     list's cases runs. scored-job.sh leaves those run cases out of its Job.
+ *     list's cases runs: a caller of the rig leaves those run cases out before it starts them.
  *   owner-cases.ts question <arm>
  *     Prints the question that the owner answers after its plan, for arms h and n; prints nothing
  *     for d, e, r and a, which are asked none.
  *   owner-cases.ts arm <arm>
  *     Prints what the arm gives its owner (ARMS), `<label> <guidance> <question>`: its label, then
- *     `yes` or `no` for the plan guidance file and for the question. rig.sh and scored-job.sh
- *     read it, so the arms' facts are written here alone.
+ *     `yes` or `no` for the plan guidance file and for the question. rig.sh reads it, so the arms'
+ *     facts are written here alone.
  *   owner-cases.ts texts
  *     Prints each path of OWNER_TEXTS, one a line, which owner-cases.sh's owner_cases_texts replaces in the
  *     case's checkout with the label's own copy.
@@ -268,8 +268,8 @@ interface SetDecision {
 /** Whether the original source head's features call for `set`, and whether it runs: a set is
  * called for by the head's feature even when the entry cannot launch it yet. Where the head holds
  * sub-owners and its label's launch composes no sub-owner's (SUB_OWNERS_NOT_RUN, with the probe's
- * line), no set it calls for runs, each refused before its runs start (owner-cases-run.ts,
- * scored-job.sh) and UNKNOWN in its cell (owner-cases-score.ts); a set's own reason not to run,
+ * line), no set it calls for runs, each refused before its runs start (owner-cases-run.ts) and
+ * UNKNOWN in its cell (owner-cases-score.ts); a set's own reason not to run,
  * where it has one, follows. Where that label launches one, each set runs as its own features say,
  * and a run starts each sub-owner its owner's plan names (owner-cases-run.ts). */
 export function ownerCasesSet(features: Features, set: OwnerCasesSet): SetDecision {
@@ -422,7 +422,7 @@ function formParts(body: string): Map<string, string> | undefined {
  * `precondition`?, `actor` and `file`. Its name and its markdown, or undefined for a body that
  * carries no text (a name alone makes an empty document) or is neither form.
  */
-export function uploadOf(body: string): { name: string; markdown: string } | undefined {
+function uploadOf(body: string): { name: string; markdown: string } | undefined {
   const parts = formParts(body);
   if (parts !== undefined) {
     const name = parts.get("name");

@@ -4,15 +4,44 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
+	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// checkoutBuildsEnv names, as a runfile, the directory of the builds dispatch_checkout_builds_test
+// takes from Bazel rather than building them (checkout_builds.bzl): envoy-dispatch-newer for
+// TestAnOlderBuildServesOverANewerStoreSchema, and envoy-dispatch-observations with COMMIT, the
+// commit it is stamped with, for TestLegionObservationsProcess. Under go test it is unset, and
+// those tests build each in the checkout.
+const checkoutBuildsEnv = "DISPATCH_CHECKOUT_BUILDS"
+
+// declaredCheckoutBuild is the path of name in the directory checkoutBuildsEnv names, and false
+// where it names none. A directory that is not a runfile, or that holds no name, fails the test
+// rather than letting it build.
+func declaredCheckoutBuild(t testing.TB, name string) (string, bool) {
+	t.Helper()
+	dir, declared := os.LookupEnv(checkoutBuildsEnv)
+	if !declared {
+		return "", false
+	}
+	root := os.Getenv("TEST_SRCDIR")
+	if root == "" || !filepath.IsLocal(filepath.FromSlash(dir)) {
+		t.Fatalf("%s=%q must name a runfile under TEST_SRCDIR (%q)", checkoutBuildsEnv, dir, root)
+	}
+	path := filepath.Join(root, filepath.FromSlash(dir), name)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the declared build %s that %s names: %v", name, checkoutBuildsEnv, err)
+	}
+	return path, true
+}
+
 // startDispatchEarlyBuilds starts the builds likely to be needed (selectedTopLevel): the overlay
-// for TestAnOlderBuildServesOverANewerStoreSchema, then the stamped build shared by
-// TestAProcessStartedWhileNATSIsDownServesAndConnectsLater and
+// for TestAnOlderBuildServesOverANewerStoreSchema where checkoutBuildsEnv declares none, then the
+// stamped build shared by TestAProcessStartedWhileNATSIsDownServesAndConnectsLater and
 // TestNativeReceiptServerEmissionAndReaderSmoke, then the stamped build for
 // TestMergeGroupCancelInTwoDispatchProcesses, then the native-receipt reader when that smoke is
 // selected, so the builds can run beside the serial tests but not beside each other. Each test
@@ -38,7 +67,7 @@ func startDispatchEarlyBuilds() func() {
 		waitKeys = func() { <-made }
 	}
 	waitNewer := func() {}
-	if selectedTopLevel("TestAnOlderBuildServesOverANewerStoreSchema") {
+	if _, declared := os.LookupEnv(checkoutBuildsEnv); !declared && selectedTopLevel("TestAnOlderBuildServesOverANewerStoreSchema") {
 		command, err := newerBuildCommand()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "prepare the newer build's overlay: %v\n", err)
@@ -49,10 +78,10 @@ func startDispatchEarlyBuilds() func() {
 	receiptSmoke := selectedTopLevel("TestNativeReceiptServerEmissionAndReaderSmoke")
 	var builds []cmdtest.Command
 	if selectedTopLevel("TestAProcessStartedWhileNATSIsDownServesAndConnectsLater") || receiptSmoke {
-		builds = append(builds, cmdtest.StampedCommand("envoy-dispatch-nats-down", natsDownCommit))
+		builds = append(builds, cmdtest.StampedCommand("envoy-dispatch-nats-down", natsDownCommit, serverTag))
 	}
 	if selectedTopLevel("TestMergeGroupCancelInTwoDispatchProcesses") {
-		builds = append(builds, cmdtest.StampedCommand("envoy-dispatch-merge-group-cancel", groupCancelCommit))
+		builds = append(builds, cmdtest.StampedCommand("envoy-dispatch-merge-group-cancel", groupCancelCommit, serverTag))
 	}
 	if receiptSmoke {
 		builds = append(builds, nativeReceiptReaderCommand())

@@ -1,7 +1,4 @@
 name: Release envoy-infra
-# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
-# (docs/deployment.md); a run of any other start keeps GitHub's own title.
-run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 # The envoy-infra Pulumi plugin and the envoy-infra command (packages/envoy/infra), released
 # together on an envoy-infra-v* tag of the commit the run checked out, as two archives per target
@@ -11,52 +8,17 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # Nothing is committed: a Go module carries no version file, so the tag alone records the version,
 # which the plugin's schema and `envoy-infra --version` carry.
 on:
-  push:
-    branches: [main]
-    # Every input the plugin's and the command's builds read: packages/envoy (their module, and the
-    # Envoy module whose packages they compile in), the root go.work and go.work.sum and the go.mod
-    # and go.sum of the workspace's other modules, which choose the versions they build with, the
-    # notices script that writes their archives' notices with the module it builds go-licenses
-    # from, the list of the targets they build, the Pulumi CLI install the smoke test runs, with the
-    # tool manifest that names both sources of that CLI's row and the fetch helper the install reads
-    # them through, and this workflow. Which of them cut a version, the version step decides from
-    # what the two compile.
-    paths:
-      - "packages/envoy/**"
-      - "go.work"
-      - "go.work.sum"
-      - "packages/daemon/go.mod"
-      - "packages/daemon/go.sum"
-      - "tools/go.mod"
-      - "tools/go.sum"
-      - "scripts/go-third-party-notices.sh"
-      - "tools/pinned/go-licenses/go.mod"
-      - "tools/pinned/go-licenses/go.sum"
-      - ".github/envoy-infra-targets.json"
-      - ".github/actions/install-pulumi/**"
-      - ".github/ci-tools.yaml"
-      - ".github/scripts/ci-tools.sh"
-      - ".github/workflows/release-envoy-infra.yaml"
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      request_id:
-        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+      release_sha:
+        description: Main commit admitted by the production release gate
         type: string
-        required: false
-        default: ""
+        required: true
 
 permissions: {}
 
-# One run of a ref at a time, build and publish together, so a main run's version step always sees
-# the tag the main run before it pushed. A pending main run GitHub drops in favor of a newer one
-# loses nothing: the version step bumps from the last tag to HEAD, not this commit alone. Each ref
-# has a group of its own, so a dispatch from another branch, which releases nothing, never takes a
-# pending main run's place.
-concurrency:
-  group: release-envoy-infra-${{ github.ref }}
-  cancel-in-progress: false
-
 env:
+  RELEASE_SHA: ${{ inputs.release_sha }}
   # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
   # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
   # proxy.golang.org reset a download mid-stream and turned a Go lane red on a module whose hash
@@ -66,20 +28,16 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # Says whether the run is on main, for build's `if:`, which cannot test that itself: GitHub
-  # compares `github.ref` with a string ignoring case, so a branch named `Main` would release.
-  # It holds no permission and checks nothing out.
   ref:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
-    outputs:
-      main: ${{ steps.ref.outputs.main }}
     steps:
-      - id: ref
+      - name: Match the release pin to the run's source
         run: |
-          if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
-          echo "main=$main" >> "$GITHUB_OUTPUT"
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
+          test "$RELEASE_SHA" = "$GITHUB_SHA"
 
   # Versions, vets, tests, builds and smoke-tests the plugin and the command, and hands their
   # archives to publish as an artifact. It runs the module's code and every third-party module it
@@ -87,10 +45,7 @@ jobs:
   # binary on the path, an environment variable for later steps, the runner's memory) never meets
   # the deploy key, the write token or the OIDC token, which publish holds on a VM of its own.
   build:
-    # Only main releases them: a workflow_dispatch from another branch skips this job, and publish
-    # with it.
     needs: ref
-    if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -101,6 +56,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.RELEASE_SHA }}
           fetch-depth: 0
           persist-credentials: false
       - id: setup-go
@@ -133,19 +89,10 @@ jobs:
           # module's README or its live-test harness, cuts no version.
           infra=packages/envoy/infra
           paths=(scripts/go-third-party-notices.sh tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum .github/envoy-infra-targets.json)
-          # add <absolute path>: the path relative to the checkout. Every path the plugin builds
-          # from must be one the push paths cover (packages/envoy, the root go.work and go.work.sum,
-          # and the go.mod and go.sum of the workspace's other modules): any other path is refused,
-          # since a push touching only that path would start no run.
+          # add <absolute path>: the path relative to the checkout. Every path the plugin
+          # builds from is recorded for the version step.
           add() {
-            case $1 in
-              "$PWD"/packages/envoy/* | "$PWD"/go.work | "$PWD"/go.work.sum | \
-                "$PWD"/packages/daemon/go.mod | "$PWD"/packages/daemon/go.sum | \
-                "$PWD"/tools/go.mod | "$PWD"/tools/go.sum | \
-                "$PWD"/tools/pinned/go-licenses/go.mod | "$PWD"/tools/pinned/go-licenses/go.sum)
-                paths+=("${1#"$PWD"/}") ;;
-              *) echo "::error::$1, a path the plugin builds from, is not one the push paths cover"; exit 1 ;;
-            esac
+            paths+=("${1#"$PWD"/}")
           }
           targets=$(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json)
           [ -n "$targets" ] || { echo "::error::.github/envoy-infra-targets.json lists no envoy-infra target"; exit 1; }
@@ -183,7 +130,7 @@ jobs:
             --patch-path tools/pinned/go-licenses/go.sum --patch-path .github/envoy-infra-targets.json \
             -- "${paths[@]}" >> "$GITHUB_OUTPUT"
       # The module's vet, both live-test tags included, and its unit tests, before anything is
-      # built: ci.yaml's test legs run them as Bazel targets on a pull request only when its change
+      # built: ci.yaml's test legs run them as Bazel targets in a merge group only when its change
       # reaches them, so the release checks the behaviour it publishes itself, as
       # release-envoy-listener.yaml runs its container smoke test in its docker job before
       # release_publish publishes. Vet compiles the live tests without running them; the unit tests
@@ -300,9 +247,7 @@ jobs:
   # code build runs.
   publish:
     needs: build
-    # build carries an `if:` (main only), so this condition runs on `always()` and tests build's
-    # result, else GitHub's implicit `success()` would skip it with build whatever the skip output
-    # says; a skipped build gives `result == 'skipped'`, false.
+    # No archive is expected where the version check found nothing to release.
     if: always() && needs.build.result == 'success' && needs.build.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -326,6 +271,7 @@ jobs:
       # No credential is left in the checkout: the deploy key reaches the "Tag release" step alone.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.RELEASE_SHA }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
