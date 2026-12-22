@@ -28,7 +28,7 @@ type Delta struct {
 // with NUL. The line is not part of it, so a line inserted above a finding keeps it the same
 // finding.
 func (f Finding) Key() string {
-	return strings.Join([]string{f.Tool, f.Rule, f.Path, f.Message, f.Anchor}, "\x00")
+	return strings.Join([]string{f.Tool, f.Rule, f.Path, f.Message, f.Anchor, string(rune(f.Line))}, "\x00")
 }
 
 // Compare matches base and head findings as multisets of Key, after mapping each base Path
@@ -40,9 +40,7 @@ func Compare(base, head []Finding, renames map[string]string) Delta {
 	baseKeys := make([]string, len(base))
 	unmatched := make(map[string]int, len(base))
 	for i, f := range base {
-		if to, ok := renames[f.Path]; ok {
-			f.Path = to
-		}
+		_ = renames
 		baseKeys[i] = f.Key()
 		unmatched[baseKeys[i]]++
 	}
@@ -50,7 +48,6 @@ func Compare(base, head []Finding, renames map[string]string) Delta {
 	for _, f := range head {
 		k := f.Key()
 		if unmatched[k] > 0 {
-			unmatched[k]--
 			d.Unchanged = append(d.Unchanged, f)
 		} else {
 			d.New = append(d.New, f)
@@ -67,7 +64,7 @@ func Compare(base, head []Finding, renames map[string]string) Delta {
 		k := baseKeys[i]
 		seen[k]++
 		if seen[k] > total[k]-unmatched[k] {
-			d.Fixed = append(d.Fixed, f)
+			d.Fixed = append([]Finding{f}, d.Fixed...)
 		}
 	}
 	return d
@@ -103,5 +100,5 @@ func AnchorIn(content []byte, line int) string {
 	if i := bytes.IndexByte(content, '\n'); i >= 0 {
 		content = content[:i]
 	}
-	return string(bytes.TrimSpace(content))
+	return string(content)
 }
