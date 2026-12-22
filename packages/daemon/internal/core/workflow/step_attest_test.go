@@ -72,9 +72,8 @@ func implementing(claim string) []LineStep {
 }
 
 // attesting is LEG-7 on a plan that attests its tasks' inputs: tasks a and b implement and passed at
-// heads a1 and b1, each head proved by a read that compared the inputs each needs now (none); task c
-// needs both, implements nothing, and runs its testing step, which attests them, on the tester's first
-// entry, its join of attempt 1 holding older heads.
+// heads a1 and b1, each with a current read. Task c needs and names both as attestation targets.
+// It implements nothing and tests both on its first entry, at a join that still holds older heads.
 func attesting() State {
 	return State{
 		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true,
@@ -86,7 +85,8 @@ func attesting() State {
 			{ID: "b", Line: implementing(cImplB), At: 1, State: TaskPassed, PassedHead: "b1", JoinedHead: "b1", JoinedInputs: []Input{{Key: "head:b", Head: "b1"}},
 				ReadComparedKnown: true},
 			{ID: "c", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester, Attests: true}}, At: 1, State: TaskRunning,
-				Needs: []string{"a", "b"}, JoinedHead: "c0", JoinedInputs: []Input{{Key: "a", Head: "a0"}, {Key: "b", Head: "b0"}}, JoinAttempt: 1,
+				Needs: []string{"a", "b"}, AttestationTargets: []string{"a", "b"}, JoinedHead: "c0",
+				JoinedInputs: []Input{{Key: "a", Head: "a0"}, {Key: "b", Head: "b0"}}, JoinAttempt: 1,
 				PullState: PullRequestOpen, PullHead: "c1"},
 		},
 		Runs: []Run{
@@ -202,7 +202,8 @@ func attestSequences() []sequence {
 	reviewing := with(attesting(), func(s *State) {
 		s.PullRequest.State, s.PullRequest.Head, s.PullRequest.MergeState = PullRequestOpen, "c2", MergeStateClean
 		s.Tasks = []Task{s.Tasks[0], {ID: "c", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}}, At: 1,
-			State: TaskRunning, Needs: []string{"a"}, JoinedHead: "c0", JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1,
+			State: TaskRunning, Needs: []string{"a"}, AttestationTargets: []string{"a"}, JoinedHead: "c0",
+			JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1,
 			PullState: PullRequestOpen, PullHead: "c2"}}
 		s.Runs = []Run{s.Runs[0], {Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Given: true}}
 		s.Rows = []Row{{Task: "c", Place: 1, Role: Reviewer, Decision: ReviewDecision{State: DecisionApproved, Head: "c2"}}}
@@ -231,7 +232,8 @@ func attestSequences() []sequence {
 		Tasks: []Task{
 			{ID: "a", Line: implementing(cImplA), At: 1, State: TaskRunning, Pass: 1, PassedHead: "a1", JoinedHead: "a1", JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}},
 			{ID: "c", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}}, At: 1, State: TaskRunning, Wait: WaitAttestation,
-				Needs: []string{"a"}, JoinedHead: "c1", JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1, PullState: PullRequestOpen, PullHead: "c1"},
+				Needs: []string{"a"}, AttestationTargets: []string{"a"}, JoinedHead: "c1",
+				JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1, PullState: PullRequestOpen, PullHead: "c1"},
 		},
 		Runs: []Run{
 			{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 1, Given: true},

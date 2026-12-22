@@ -87,6 +87,8 @@ func TestOwnHeadReadTable(t *testing.T) {
 	inputsChanged := ownHeadReadPlan(ownHeadHolding, PullRequestOpen)
 	inputsChanged.Tasks[0].PassedHead = "head-a2"
 	attestationAdded := ownHeadReadPlan(ownHeadHolding, PullRequestOpen)
+	attestationAdded.Tasks = append(attestationAdded.Tasks, Task{ID: "x", At: 1, State: TaskDone, Needs: []string{"a"},
+		AttestationTargets: []string{"a"}, Line: []LineStep{{Phase: Testing, Role: Tester, Attests: true}}})
 	attestationAdded.Evidence = []Attestation{{Task: "a", Attester: "x", Position: 1, Entry: 1, SourceHead: "head-a",
 		ReadHead: "r1", Verdict: VerdictPass}}
 	// Main9982.lean, row 5: c needs a and b, both done, and the read of head-c, which compared both,
