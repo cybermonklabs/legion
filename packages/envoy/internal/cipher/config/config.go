@@ -2216,15 +2216,7 @@ func parsePersonPods(cfg *Config, getenv func(string) string) error {
 // are BROKER_SERVICE_LOGINS, BROKER_SERVICES, BROKER_VM_SERVICES, BROKER_EXCHANGE_ACCOUNTS,
 // BROKER_POD_REGISTRARS, BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS,
 // BROKER_API_ACCOUNTS, BROKER_NATS_SERVICES, BROKER_SESSION_ACCOUNT_PAIRS and
-// BROKER_SESSION_HANDOVERS, in the order it checks them. A setting that Load reads through
-// getenv on the two configurations of TestEveryBrokerSettingLoadReadsIsMarked (the person
-// sign-in on and off, each with every condition
-// in front of a read set) fails that test until its author marks it, as giving a Kubernetes
-// account a role, beside its refusal here and its row in
-// TestPodOperatorsRefusesAMappedAccountAnotherSettingGivesARole, or as giving none. A setting read
-// under a condition those configurations do not set, or read other than through getenv, is outside
-// the test: the PG* variables pgconn.ParseConfig reads in databaseIAM are the one today. For such a
-// setting the class is a convention rather than a rule. personPodAccountRefusal keeps the account
+// BROKER_SESSION_HANDOVERS, in the order it checks them. personPodAccountRefusal keeps the account
 // every person's pod of a role namespace runs as out of the same class, but for the settings that
 // make an account their own.
 //
