@@ -574,9 +574,8 @@ func (l *tasksLive) yWaits(y liveTask, when string) {
 
 // The versions of the plan of later-version, as the engine's test of the check writes them
 // (TestALaterVersionAddsChangesAndRemovesTasks), but each task that implements has a step of its
-// own key after its implementer's that attests its work. The workflow asks that of each version it
-// applies (plan.UnattestedSince), in this test and in the engine's, whose task z has its own
-// tester: version 1 has a, which runs, and g, k and z, which wait; version 2 adds f, which needs
+// own key after its implementer's that attests its work. Version 1 has a, which runs, and
+// g, k and z, which wait; version 2 adds f, which needs
 // nothing and z now needs, changes g's steps and removes k; version 3 changes the steps of the
 // running a, and the control's version 3 changes only the waiting g.
 var (
