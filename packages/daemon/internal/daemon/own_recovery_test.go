@@ -906,11 +906,27 @@ func testOwnRecoveryUnderALegacyLinger(t *testing.T) {
 	child.Tree, child.Parent = root.Key, &root.Key
 	r.seed(root)
 	c, active := seedOpenRecoveryChild(t, r, child)
+	var refusalFacts ownRecoveryRefusals
+	r.o.outboxAttached = refusalFacts.attach
+	holdRecovery := r.o.holdOutbox
+	r.o.holdOutbox = func(row record.OutboxRow) bool {
+		if row.Issue == child.Key && row.Kind == record.OutboxKindSupervise {
+			var p struct {
+				Op              string
+				RecoveryRestart bool
+			}
+			if json.Unmarshal(row.Payload, &p) == nil && p.Op == "start" && !p.RecoveryRestart {
+				// Keep the owning core's ordinary retry from hiding whether the recovery acted.
+				return true
+			}
+		}
+		return holdRecovery(row)
+	}
 	r.boot()
 	r.eventually("the boot's workflow and admission pass to commit", func() bool {
 		return r.count(`select count(*) from processed_events where source = 'daemon' and event_id like 'boot:%'`) == 1
 	})
-	sh := r.dialShim(pauseRigBootToken(c.Token))
+	r.dialShim(pauseRigBootToken(c.Token))
 	if got := r.recordOf(root.Key); got == nil || got.Status != "in_progress" || got.Lingers() {
 		t.Fatalf("root after boot = %+v, want an open tree before the legacy linger appears", got)
 	}
@@ -935,10 +951,58 @@ func testOwnRecoveryUnderALegacyLinger(t *testing.T) {
 	if got := r.recordOf(root.Key); got == nil || !got.Lingers() || got.Status != "in_progress" {
 		t.Fatalf("root before executing the recovery = %+v, want only a legacy linger", got)
 	}
-	fresh := r.fresh(failed, row, launches, sh)
-	wantRecoveredOpenChild(t, r, failed, fresh)
+	r.makeRecoveryDue(row)
+	r.awaitFinished(row)
+	rows := r.effects(child.Key)
+	rows.want(t, "the queued recovery after its root begins to linger", []string{"fresh_session"}, []string{"notice/worker-died"})
+	if got := refusalFacts.seen.Load(); got != 1 {
+		t.Fatalf("the lingering root caused %d RecoveryRefused facts, want one", got)
+	}
+	mark := r.wantMark(c.Token, "failed-worker", 1, "fresh_session", "spent")
+	if !strings.Contains(mark.refusal, "lingers") {
+		t.Fatalf("the recovery recorded %q, want the root's linger to explain the refusal", mark.refusal)
+	}
+	if !strings.Contains(rows.notices[0].reason, "fresh session refused") {
+		t.Fatalf("refusal mark and notice = %+v, %+v; want one worker-died naming the refused step", mark, rows.notices[0])
+	}
+	key := fmt.Sprintf("worker-failed:%s:%d", c.Token, failed.Generation)
+	if n := r.count(`select count(*) from core_events e cross join lateral jsonb_array_elements(e.effects) fx
+		where e.core = 'workflow' and e.subject = $1 and e.key = $2
+		and fx #>> '{Workflow,Kind}' = 'end_step' and fx #>> '{Workflow,Step,Claim}' = $3
+		and fx #>> '{Workflow,Step,Task}' = $4 and (fx #>> '{Workflow,Step,Entry}')::bigint = $5
+		and fx #>> '{Workflow,Step,Result}' = 'failed'`,
+		child.Key, key, string(c.Token), active.Ref.Task().String(), active.Entry.Entry); n != 1 {
+		t.Fatalf("the owning workflow recorded %d failed ends of entry %d, want one", n, active.Entry.Entry)
+	}
+	if n := r.count(`select count(*) from core_events e cross join lateral jsonb_array_elements(e.effects) fx
+		where e.core = 'workflow' and e.subject = $1 and e.key = $2
+		and fx #>> '{Workflow,Kind}' in ('owe_task', 'owe_entry') and fx #>> '{Workflow,Owe,Claim}' = $3
+		and fx #>> '{Workflow,Owe,Task}' = $4 and (fx #>> '{Workflow,Owe,Entry}')::bigint = $5
+		and fx #>> '{Workflow,Owe,MovedBack}' = 'true'`,
+		child.Key, key, string(c.Token), active.Ref.Task().String(), active.Entry.Entry+1); n != 1 {
+		t.Fatalf("the owning workflow recorded %d retries of the failed step's next entry, want one", n)
+	}
+	if n := r.count(`select count(*) from outbox_written where issue = $1 and kind = 'supervise'
+		and payload->>'op' = 'start' and payload->>'recoveryRestart' = 'true'`, child.Key); n != 0 {
+		t.Fatalf("the refused recovery wrote %d daemon fresh-start rows, want none", n)
+	}
+	if got := r.recordOf(child.Key); got == nil || got.Hold != nil || got.Phase == phase.Held {
+		t.Fatalf("the refusal left a held child: %+v", got)
+	}
+	if n := r.count(`select count(*) from plan_tasks where issue = $1
+		and (state in ('held', 'stopped') or coalesce(hold_reason, '') <> '')`, child.Key); n != 0 {
+		t.Fatalf("the refusal wrote %d held or stopped child tasks, want none", n)
+	}
+	after := r.stored(c.Token)
+	if after.Generation != failed.Generation || len(r.rt.launchesOf(c.Token)) != launches {
+		t.Fatalf("the refusal launched a process: claim generation %d -> %d, %d launches (want %d)",
+			failed.Generation, after.Generation, len(r.rt.launchesOf(c.Token)), launches)
+	}
+	oldFact := intake.ClaimFailedOf(failed, r.supervisor().deps.Limits)
+	r.applyFact("supervise", "same-worker-failure-after-legacy-linger-refusal", oldFact)
+	r.effects(child.Key).want(t, "after replaying the legacy linger refusal", []string{"fresh_session"}, []string{"notice/worker-died"})
 	if got := r.recordOf(root.Key); got == nil || !got.Lingers() || got.Status != "in_progress" {
-		t.Fatalf("the child's new session changed the root's legacy linger: %+v", got)
+		t.Fatalf("the refusal changed the root's legacy linger: %+v", got)
 	}
 }
 
