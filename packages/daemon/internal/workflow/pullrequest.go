@@ -274,7 +274,7 @@ func (e *Engine) replacedPullRequest(ctx context.Context, tx pgx.Tx, repo string
 //
 // GitHub's merge state is named for the reason its mergeability is, and the two are read from
 // one answer: the state says whether GitHub would merge this head now, which the tri-state
-// cannot, and it is what an approval standing on the head waits for (review.go's reviewRound). A
+// cannot, and it is what an approval standing on the head waits for (the core's reviewRound). A
 // read that moves it is GitHub answering something other than it answered last time — a check
 // the base requires that has since run, a base that has moved under the head — and the ones that
 // hold an approved head are told to the architect and the reviewer. So a read that changes the
@@ -528,11 +528,12 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, pr recor
 // pullRequestSynchronized records the pull request's new head and what the move leaves standing
 // (classify.AdvancePullRequestHead). It reads no CI result: a settlement moves nothing, in any
 // phase, and the roles that work the issue were told what it said when it arrived (checks,
-// dispatch://INFRA-714/spec R1). In reviewing the head's arrival re-asks the round (settleRound):
-// any push may change code, so an approval of the previous head does not approve the new one
-// unless a forward merge carried it (the workflow core's approvalStands), whether the push that
-// left it is known yet or not. The push's own handler re-asks it again when it arrives, and a
-// round stuck the same way at the same head is told once (stuckAs). A synchronize that moves
+// dispatch://INFRA-714/spec R1). In reviewing the head's arrival goes to the workflow core
+// (raisePullRequest), which settles the round again: any push may change code, so an approval of
+// the previous head does not approve the new one unless a forward merge carried it (the workflow
+// core's approvalStands), whether the push that left it is known yet or not. The push's own
+// handler raises it again when it arrives, and the core tells a round stuck the same way at the
+// same head once (its tellStuck). A synchronize that moves
 // nothing - a redelivery, or one carrying no head - changes nothing the round reads, and applies
 // and re-asks nothing. A synchronize of a pull
 // request recorded merged changes nothing either: GitHub synchronizes only an open pull request,
@@ -958,10 +959,11 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // return from that wait reads the merge and keeps the path of a merged pull request, back to the
 // very start it held (ReturnFromChildren, dispatch://INFRA-3320 R12).
 //
-// In reviewing, after the architect's notice, the merge settles the review round (settleRound):
-// an approval that stands on the head the pull request merged at ends the round and moves the
-// issue to its task's next step (accepting, in the default steps), since a merged pull request
-// leaves the round nothing to wait on (reviewRound). A person's approval
+// In reviewing, after the architect's notice, the merge goes to the workflow core
+// (raiseMergedPullRequest), which settles the review round (its settleRound): an approval that
+// stands on the head the pull request merged at ends the round and moves the issue to its task's
+// next step (accepting, in the default steps), since a merged pull request leaves the round nothing
+// to wait on (the core's reviewRound). A person's approval
 // (record.ReviewDecision.Person) still waits for the reviewer's completion at that head first.
 // Without this, an approval that came before
 // the merge would hold the issue in
