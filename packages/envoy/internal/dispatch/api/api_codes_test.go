@@ -40,6 +40,8 @@ var v1CodeExceptions = map[string]string{
 
 	// Issue creation enforcement adds the same refusal to both existing create routes.
 	"ISSUE_CREATE_SCOPE_REQUIRED 403": "new default-off issue-creation permission refusal",
+
+	"CONTROLLER_CONTACT_FORBIDDEN 403": "the legacy message and comment routes also refuse agent contact with a controller",
 }
 
 // bothVersionRowCode is why /api/v1 answers a code no route of c8a44f97 answered: the decoder's,
