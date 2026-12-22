@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
@@ -718,6 +719,85 @@ func TestAMemberMoveHeldBackIsDecidedAgainWhenTheHoldEnds(t *testing.T) {
 	})
 }
 
+// A later Dispatch fact can still be due when a boot lists the member's newer row. Neither an
+// unrelated catch-up settle nor an older event may follow the now-unblocked old link first.
+func TestAnOwedMemberMoveWaitsForTheFactsItsBootListingSaw(t *testing.T) {
+	t.Parallel()
+	const source, member, child = "LEGION-600", "LEGION-601", "LEGION-602"
+	for _, tc := range []struct {
+		name, pending, parent, tree string
+	}{
+		{name: "no pending fact", tree: liveTree},
+		{name: "a newer link", pending: member, parent: source, tree: source},
+		{name: "a newer fact on the same link", pending: member, parent: liveTreeChild, tree: liveTree},
+		{name: "a newer fact on a descendant", pending: child, parent: member, tree: liveTree},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := quiet(t, 2)
+			seedClosedTreeAndItsTaker(t, pool)
+			root := closedRoot(source, 2)
+			root.LingerUntil = new(fixedNow.Add(time.Hour))
+			putIssue(t, pool, root)
+			for _, row := range []struct{ key, parent string }{{member, source}, {child, member}} {
+				done := treeMember(row.key, source, row.parent, "E1", 1)
+				done.Phase, done.Status, done.DispatchStatus = phase.Done, "backlog", "backlog"
+				putIssue(t, pool, done)
+			}
+			observeParent(t, pool, admission, member, liveTreeChild)
+			if got := issue(t, pool, member); got.Tree != source || got.Parent == nil || *got.Parent != liveTreeChild {
+				t.Fatalf("premise: %s in %s under %v, want it in %s owing a move under %s", member, got.Tree, got.Parent, source, liveTreeChild)
+			}
+
+			var pending intake.DispatchIssue
+			if tc.pending != "" {
+				summary := dispatch.IssueSummary{Key: tc.pending, LastSeq: 4, Parent: &tc.parent,
+					Status: "backlog", Title: "dispatch updated", Rank: "E1", HandedOver: true, ResolvedRepo: closedTreeRepo}
+				listing := []dispatch.IssueSummary{summary}
+				inTx(t, pool, func(tx pgx.Tx) {
+					if err := blockers.Reconcile(t.Context(), tx, record.NewStore(), testProject, listing); err != nil {
+						t.Fatal(err)
+					}
+				})
+				reconcileWithPosition(t, pool, admission, listing, 10, 2, false)
+				if !admission.HoldsIssue(tc.pending) {
+					t.Fatalf("premise: the listing did not hold %s behind the Dispatch consumer", tc.pending)
+				}
+				pending = intake.ListedIssue(summary)
+				pending.Type, pending.PersonActor = "issue.updated", "operator"
+			}
+			root.LingerUntil = new(fixedNow.Add(-time.Minute))
+			putIssue(t, pool, root)
+			applyUnsettled(t, pool, "catch-up", "unrelated", intake.CatchUpApplied{Issue: liveTree}, admission.engine)
+
+			if tc.pending != "" {
+				stillOwed := func(when string) {
+					t.Helper()
+					if got := issue(t, pool, member); got.Tree != source {
+						t.Fatalf("%s moved to %s %s while %s's event was still pending; want it in %s", member, got.Tree, when, tc.pending, source)
+					}
+				}
+				stillOwed("at the unrelated settle")
+				older := pending
+				older.Key, older.Parent, older.Seq, older.Title = member, liveTreeChild, 3, member
+				applyUnsettled(t, pool, "dispatch", "older", older,
+					blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission)
+				stillOwed("at the older event")
+				applyUnsettled(t, pool, "dispatch", "listed-event", pending,
+					blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission)
+				if got := issue(t, pool, tc.pending); got.LastDispatchSeq != pending.Seq {
+					t.Fatalf("%s's applied sequence = %d, want the pending event's %d", tc.pending, got.LastDispatchSeq, pending.Seq)
+				}
+			}
+			for _, key := range []string{member, child} {
+				if got := issue(t, pool, key); got.Tree != tc.tree {
+					t.Fatalf("%s stands in the tree of %s, want %s", key, got.Tree, tc.tree)
+				}
+			}
+		})
+	}
+}
+
 // A pass decides again only a move a member's own event committed and something held back: the
 // child beneath a member its parked tree handed over to Legion, as a root of its own, moved no link
 // of its own, so it stays in the parked tree for that tree's later close or re-admission, though
@@ -763,11 +843,18 @@ func TestAMemberMovesWithTheRecordsBeneathItFromALiveOrClosedTree(t *testing.T) 
 		} else {
 			putIssue(t, pool, closedRoot(source, 2))
 		}
-		putIssue(t, pool, treeMember(member, source, source, "E1", 2))
-		finished := treeMember(child, source, member, "E2", 3)
-		finished.Phase, finished.Status, finished.DispatchStatus = phase.Done, record.DoneStatus, record.DoneStatus
-		putIssue(t, pool, finished)
-		putIssue(t, pool, treeMember(grandchild, source, child, "E3", 1))
+		for _, row := range []struct {
+			key, parent, rank, status string
+			generation                uint64
+		}{
+			{member, source, "E1", "backlog", 2},
+			{child, member, "E2", record.DoneStatus, 3},
+			{grandchild, child, "E3", "backlog", 1},
+		} {
+			stored := treeMember(row.key, source, row.parent, row.rank, row.generation)
+			stored.Phase, stored.Status, stored.DispatchStatus = phase.Done, row.status, row.status
+			putIssue(t, pool, stored)
+		}
 		putIssue(t, pool, treeMember(sibling, source, source, "E4", 1))
 		return snapshot(t, pool, member, child, grandchild, sibling)
 	}

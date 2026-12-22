@@ -242,6 +242,19 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 	return mirrored, nil
 }
 
+func (s *Postgres) DispatchReadAhead(ctx context.Context, tx pgx.Tx, keys []string, applying string, through int64) (bool, error) {
+	var ahead bool
+	err := tx.QueryRow(ctx, `select exists (
+		select 1 from issues i join dispatch_issues d using (key)
+		where i.key = any($1)
+			and d.dispatch_seq > greatest(i.last_dispatch_seq, case when i.key = $2 then $3::bigint else 0 end)
+	)`, keys, applying, through).Scan(&ahead)
+	if err != nil {
+		return false, fmt.Errorf("read whether Dispatch is ahead of the moving issues: %w", err)
+	}
+	return ahead, nil
+}
+
 // DispatchChildren groups the mirror's children of each of parents under the parent they name, in
 // every project. A later step reads it to decide whether a parent's own first phase waits for a
 // child of its own that is still open, which is a question about every child Dispatch knows of,

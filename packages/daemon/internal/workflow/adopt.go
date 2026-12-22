@@ -250,16 +250,18 @@ func (e *Engine) catchUpOnWhatTheTreeIsOwed(ctx context.Context, tx pgx.Tx, root
 // AdoptMember follows member's committed Dispatch parent link, which fact, member's own event,
 // shows: member joins the tree of the parent the link names with every record beneath it
 // (subtreeOf), and no run opens. Each moved issue keeps its generation and plan, and a parked tree's
-// pause follows each that was in the workflow, so the move resumes none. Only a member whose own
-// link moved moves: at the event that moved the link, or, where something held the move back then,
-// once nothing holds it (memberMoveOwed, followOwedMoves). What holds a move back: the old tree's
-// linger, which a reopen of its root ends with its members in place; a parent the daemon has not
+// pause follows each that was in the workflow, so the move resumes none. Only a change to a member's
+// own link starts a move of its subtree: at the event that moved the link, or, where something held
+// the move back then, once nothing holds it (memberMoveOwed, followOwedMoves). The old tree's
+// linger holds the move back, and a reopen of its root ends the linger with its members in place.
+// Other holds include a parent the daemon has not
 // recorded; a parent whose tree is not live; an admission slot an issue of the move holds, since
 // that work still belongs to the old tree; a run of an issue of the move that is open in its old
-// tree (JoinTree); and, in a closed tree, the open next change of an issue of the move. So a member
-// out of the workflow moves at its link, and one at work once no run of the move is open and no
-// issue of it holds a slot. A link to a parent of another project, or to one in the member's own
-// tree, moves nothing and owes nothing.
+// tree (JoinTree); a Dispatch observation of any issue of the move that its record has not taken;
+// and, in a closed tree, the open next change of an issue of the move. A member out of the workflow
+// moves at its link if nothing holds it; a member at work must also have no open run or slot in
+// the moving subtree.
+// A link to a parent of another project, or to one in the member's own tree, moves and owes nothing.
 func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member *record.Issue, fact intake.DispatchIssue) (bool, error) {
 	if claim.IsTreeRoot(member.Key, member.Tree) {
 		return false, nil
@@ -274,7 +276,7 @@ func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 		if err != nil || !owed {
 			return false, err
 		}
-		moved, err := e.adoptMember(ctx, tx, member, fact.Parent, nil)
+		moved, err := e.adoptMember(ctx, tx, member, fact.Parent, fact.Seq, nil)
 		return len(moved) > 0, err
 	}
 	// A move the member owed under the link it leaves is owed no longer.
@@ -284,7 +286,7 @@ func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 	if fact.Parent == "" || fact.Parent == member.Tree {
 		return false, nil
 	}
-	moved, err := e.adoptMember(ctx, tx, member, fact.Parent, &fact)
+	moved, err := e.adoptMember(ctx, tx, member, fact.Parent, fact.Seq, &fact)
 	return len(moved) > 0, err
 }
 
@@ -395,7 +397,7 @@ func (e *Engine) followOwedMoves(ctx context.Context, tx pgx.Tx, held func(key s
 				continue
 			}
 		}
-		took, err := e.adoptMember(ctx, tx, &member, *member.Parent, nil)
+		took, err := e.adoptMember(ctx, tx, &member, *member.Parent, 0, nil)
 		if err != nil {
 			return moved, err
 		}
@@ -406,11 +408,11 @@ func (e *Engine) followOwedMoves(ctx context.Context, tx pgx.Tx, held func(key s
 
 // adoptMember decides member's move under parentKey, the parent its own link names: the link fact,
 // member's own event, moved now, or, where fact is nil, one an earlier event of its own moved, whose
-// move is owed. It answers the key of each issue it moved, member's first, or nil where it moved
-// none. A move held back is owed where the link moved now and stays owed where it was; a link that
-// can take member into no other tree leaves nothing owed. So a mark stands only for a move that
-// waits on a hold, which lets a closing linger keep its member for that move (owing).
-func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issue, parentKey string, fact *intake.DispatchIssue) ([]string, error) {
+// move is owed. It returns the keys moved, member's first. through is the sequence being applied
+// for member, or zero during settlement. A blocked move remains owed, and a link that cannot
+// take the member into another tree owes nothing. At linger close, owing keeps the member for
+// that move instead of handing it over as a root.
+func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issue, parentKey string, through int64, fact *intake.DispatchIssue) ([]string, error) {
 	hold := func() ([]string, error) {
 		if fact == nil {
 			return nil, nil
@@ -479,6 +481,19 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 	}) {
 		return hold()
 	}
+	keys := make([]string, len(moving))
+	for i := range moving {
+		keys[i] = moving[i].Key
+	}
+	// The boot listing can see a later fact while the record still shows the old link.
+	// Wait for it even when settlement has no admission hold, or an older event arrives first.
+	ahead, err := e.store.DispatchReadAhead(ctx, tx, keys, member.Key, through)
+	if err != nil {
+		return nil, err
+	}
+	if ahead {
+		return hold()
+	}
 	parked := record.ParkedPastLinger(*source, now)
 	moving[0].Parent = record.ParentOf(parentKey)
 	if parked {
@@ -501,10 +516,6 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 		}
 	}
 	*member = moving[0]
-	keys := make([]string, len(moving))
-	for i := range moving {
-		keys[i] = moving[i].Key
-	}
 	if err := e.catchUpOnWhatTheTreeIsOwed(ctx, tx, *root); err != nil {
 		return nil, err
 	}

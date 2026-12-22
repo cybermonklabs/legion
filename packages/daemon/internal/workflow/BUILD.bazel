@@ -207,6 +207,7 @@ go_test(
         "checks_skipped_test.go",
         "child_architect_routes_test.go",
         "child_architect_start_test.go",
+        "child_reentry_readmission_test.go",
         "children_stop_key_test.go",
         "claim_failed_reason_test.go",
         "claim_fields_test.go",
