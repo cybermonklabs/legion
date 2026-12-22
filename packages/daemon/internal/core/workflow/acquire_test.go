@@ -142,3 +142,109 @@ func TestATakenInIssueStartsOnlyFromItsSelectedPlan(t *testing.T) {
 		}
 	}
 }
+
+// claimRow is one row of the table of subset claims: its edit of ACME-1's claim of tasks a and b of
+// ACME-2, a child of ACME-1 that the tree of ACME-5 manages, and the decision Claim makes of it.
+type claimRow struct {
+	name string
+	edit func(*ClaimRequest)
+	want ClaimDecision
+}
+
+func (row claimRow) request() ClaimRequest {
+	r := ClaimRequest{Issue: acquireIssue, Tree: acquireTree, Within: "ACME-5", TreeChain: []string{acquireTree},
+		IssueChain: []string{acquireIssue, acquireTree}, Tasks: []ClaimTask{
+			{ID: "a", State: "waiting", Found: true},
+			{ID: "b", State: "running", Found: true, AwaitsAgent: true},
+		}}
+	if row.edit != nil {
+		row.edit(&r)
+	}
+	return r
+}
+
+// claimRows is the table, which the Lean copy's comparison also runs.
+func claimRows() []claimRow {
+	held := func(task string) ClaimDecision {
+		return ClaimDecision{Outcome: ClaimHeld, Task: task}
+	}
+	return []claimRow{
+		{name: "a ready task at no act and one waiting for its agent are claimed", want: ClaimDecision{Outcome: ClaimTake}},
+		{name: "a sibling branch is in the composition", edit: func(r *ClaimRequest) {
+			r.TreeChain, r.IssueChain = []string{"ACME-6", "ACME-1"}, []string{acquireIssue, "ACME-1"}
+		}, want: ClaimDecision{Outcome: ClaimTake}},
+		{name: "a parent is in the composition", edit: func(r *ClaimRequest) {
+			r.TreeChain, r.IssueChain = []string{"ACME-6", acquireIssue}, []string{acquireIssue}
+		}, want: ClaimDecision{Outcome: ClaimTake}},
+		{name: "an issue of another Dispatch tree is outside the composition", edit: func(r *ClaimRequest) {
+			r.IssueChain = []string{acquireIssue, "ACME-9"}
+		}, want: ClaimDecision{Outcome: ClaimOutside, Holder: "ACME-2 is outside the composition of the tree of ACME-1"}},
+		{name: "an issue with no recorded ancestry is outside it", edit: func(r *ClaimRequest) {
+			r.IssueChain = nil
+		}, want: ClaimDecision{Outcome: ClaimOutside, Holder: "ACME-2 is outside the composition of the tree of ACME-1"}},
+		{name: "work the claiming tree manages is its own", edit: func(r *ClaimRequest) {
+			r.Within = acquireTree
+		}, want: ClaimDecision{Outcome: ClaimTaken}},
+		{name: "done work is not claimed", edit: func(r *ClaimRequest) {
+			r.Done = true
+		}, want: ClaimDecision{Outcome: ClaimClosed, Holder: "ACME-2 is done"}},
+		{name: "a waiting take-in of the source fences the claim", edit: func(r *ClaimRequest) {
+			r.Pending = "ACME-9"
+		}, want: ClaimDecision{Outcome: ClaimPending, Holder: "the take-in of ACME-2 into the tree of ACME-9"}},
+		{name: "a task the selected plan does not hold is missing", edit: func(r *ClaimRequest) {
+			r.Tasks[1].Found = false
+		}, want: ClaimDecision{Outcome: ClaimMissing, Task: "b", Holder: "the selected plan of ACME-2 has no task b"}},
+		{name: "another operation's claim holds the task", edit: func(r *ClaimRequest) {
+			r.Tasks[1].Claim = "the claim 5b1e0c7a of the tree of ACME-9"
+		}, want: ClaimDecision{Outcome: ClaimHeld, Task: "b", Holder: "the claim 5b1e0c7a of the tree of ACME-9"}},
+		{name: "a start of the task that runs now holds it", edit: func(r *ClaimRequest) {
+			r.Tasks[0].Acting = "the start of the implementer of ACME-2, which runs now"
+		}, want: ClaimDecision{Outcome: ClaimHeld, Task: "a", Holder: "the start of the implementer of ACME-2, which runs now"}},
+		{name: "a running task's worker keeps it, and the whole subset is refused", edit: func(r *ClaimRequest) {
+			r.Tasks[1].AwaitsAgent, r.Tasks[1].Ran = false, true
+		}, want: func() ClaimDecision {
+			d := held("b")
+			d.Holder = "task b of ACME-2, which is running"
+			return d
+		}()},
+		{name: "a task whose step ran is not claimed again at no act", edit: func(r *ClaimRequest) {
+			r.Tasks[0].Ran = true
+		}, want: func() ClaimDecision {
+			d := held("a")
+			d.Holder = "task a of ACME-2, which is waiting"
+			return d
+		}()},
+		{name: "a finished task is not claimed", edit: func(r *ClaimRequest) {
+			r.Tasks[0].State = "done"
+		}, want: func() ClaimDecision {
+			d := held("a")
+			d.Holder = "task a of ACME-2, which is done"
+			return d
+		}()},
+		{name: "a task with unmet needs is not ready", edit: func(r *ClaimRequest) {
+			r.Tasks[0].Unmet = []string{"c", "d"}
+		}, want: ClaimDecision{Outcome: ClaimNotReady, Task: "a", Holder: "task a of ACME-2 needs c, d"}},
+		{name: "the first task that cannot be claimed is named", edit: func(r *ClaimRequest) {
+			r.Tasks[0].Unmet = []string{"c"}
+			r.Tasks[1].Found = false
+		}, want: ClaimDecision{Outcome: ClaimNotReady, Task: "a", Holder: "task a of ACME-2 needs c"}},
+	}
+}
+
+func TestClaimDecidesAReadySubsetWithoutTheSourcePlan(t *testing.T) {
+	t.Parallel()
+	for _, row := range claimRows() {
+		t.Run(row.name, func(t *testing.T) {
+			if got := Claim(row.request()); got != row.want {
+				t.Fatalf("Claim = %+v, want %+v", got, row.want)
+			}
+		})
+	}
+}
+
+func TestAClaimThatWaitsForDispatchHoldsTheSourceStart(t *testing.T) {
+	t.Parallel()
+	if ClaimedMayStart(true) || !ClaimedMayStart(false) {
+		t.Fatalf("ClaimedMayStart(pending) = %t, ClaimedMayStart(none) = %t; want false and true", ClaimedMayStart(true), ClaimedMayStart(false))
+	}
+}

@@ -134,3 +134,86 @@ func acquireHolder(c AcquireClaim) string {
 func TakenInMayStart(takenIn, selected bool) bool {
 	return !takenIn || selected
 }
+
+// ClaimRequest is one tree's claim to execute named tasks of another issue's selected plan, R30's
+// ready subset: Tree is the claiming tree, Within the tree that manages the source issue now, and
+// Pending the tree a take-in or takeover of the source waits to move it into. TreeChain and
+// IssueChain are the claiming tree's root and the source issue, each followed by its Dispatch
+// ancestors in this daemon's project, nearest first.
+type ClaimRequest struct {
+	Issue, Tree, Within, Pending string
+	Done                         bool
+	TreeChain, IssueChain        []string
+	Tasks                        []ClaimTask
+}
+
+// ClaimTask is what the source's record holds of one named task. Found is false where its
+// selected plan holds no executable task of the name. State is the task's state, and AwaitsAgent
+// says it stands at its first step waiting for its agent. Ran says a step of it started at the
+// source's generation, Acting names a start of it that runs now, Claim names another operation's
+// live claim on it, and Unmet lists each of its needs that is not done.
+type ClaimTask struct {
+	ID, State, Acting, Claim string
+	Found, AwaitsAgent, Ran  bool
+	Unmet                    []string
+}
+
+type ClaimOutcome string
+
+const (
+	ClaimTake     ClaimOutcome = "take"
+	ClaimTaken    ClaimOutcome = "taken"
+	ClaimClosed   ClaimOutcome = "closed"
+	ClaimPending  ClaimOutcome = "pending"
+	ClaimOutside  ClaimOutcome = "outside"
+	ClaimMissing  ClaimOutcome = "missing"
+	ClaimHeld     ClaimOutcome = "held"
+	ClaimNotReady ClaimOutcome = "not_ready"
+)
+
+// ClaimDecision names the task that stops a claim and what holds it, or the unmet needs.
+type ClaimDecision struct {
+	Outcome      ClaimOutcome
+	Task, Holder string
+}
+
+// Claim decides a claim of a ready subset. The claiming tree gets execution of the named tasks and
+// nothing else: the source's manager, plan and other tasks stay as they are. One task that cannot
+// be claimed refuses the whole subset, so no claim takes a prefix. A task is claimable while no
+// step of it has run and it waits at no act, or at its first step for its agent, with each need
+// done; a live claim of another operation, or a start of it that runs now, holds it. Work the
+// claiming tree manages already is its own, and work outside the claiming tree's composition
+// (its root's Dispatch ancestry) is refused, since this release runs no other relationship.
+func Claim(r ClaimRequest) ClaimDecision {
+	switch {
+	case r.Done:
+		return ClaimDecision{Outcome: ClaimClosed, Holder: r.Issue + " is done"}
+	case r.Tree != "" && r.Within == r.Tree:
+		return ClaimDecision{Outcome: ClaimTaken}
+	case r.Pending != "":
+		return ClaimDecision{Outcome: ClaimPending, Holder: "the take-in of " + r.Issue + " into the tree of " + r.Pending}
+	case len(r.TreeChain) == 0 || len(r.IssueChain) == 0 || r.TreeChain[len(r.TreeChain)-1] != r.IssueChain[len(r.IssueChain)-1]:
+		return ClaimDecision{Outcome: ClaimOutside, Holder: r.Issue + " is outside the composition of the tree of " + r.Tree}
+	}
+	for _, t := range r.Tasks {
+		switch {
+		case !t.Found:
+			return ClaimDecision{Outcome: ClaimMissing, Task: t.ID, Holder: "the selected plan of " + r.Issue + " has no task " + t.ID}
+		case t.Claim != "":
+			return ClaimDecision{Outcome: ClaimHeld, Task: t.ID, Holder: t.Claim}
+		case t.Acting != "":
+			return ClaimDecision{Outcome: ClaimHeld, Task: t.ID, Holder: t.Acting}
+		case t.Ran || !(t.State == "waiting" || t.State == "running" && t.AwaitsAgent):
+			return ClaimDecision{Outcome: ClaimHeld, Task: t.ID, Holder: fmt.Sprintf("task %s of %s, which is %s", t.ID, r.Issue, t.State)}
+		case len(t.Unmet) > 0:
+			return ClaimDecision{Outcome: ClaimNotReady, Task: t.ID, Holder: fmt.Sprintf("task %s of %s needs %s", t.ID, r.Issue, strings.Join(t.Unmet, ", "))}
+		}
+	}
+	return ClaimDecision{Outcome: ClaimTake}
+}
+
+// ClaimedMayStart says whether the source's own start of a ready task may run: a task a claim waits
+// for Dispatch to reserve does not, so the source's start and the claim's start are never both made.
+func ClaimedMayStart(pending bool) bool {
+	return !pending
+}
