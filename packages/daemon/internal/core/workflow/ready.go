@@ -165,9 +165,9 @@ func needLets(s State, t, need Task) bool {
 	return needOnMain(need)
 }
 
-// needOnMain is the on-main evidence of a need that merges by itself: its own pull request merged to
-// main, or its passed head on main (onMain). It is the one place S5's taken witness, a persisted
-// take of the task's run-selected pull request in this generation, joins that evidence.
+// needOnMain is the on-main evidence of a need that merges by itself (onMain): its own pull request
+// merged to main, not into another issue's branch, or its passed head on main. It reads nothing
+// else: no persisted take, no completion receipt, no issue-wide merge.
 func needOnMain(need Task) bool {
 	return onMain(need)
 }
