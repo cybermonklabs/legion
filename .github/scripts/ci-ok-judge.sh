@@ -24,6 +24,13 @@
 # name of its own for it (CHECK, such as `ci-ok (not tested: a draft)`), which passes and says why:
 # the head then has no failed ci-ok for a check that never ran.
 #
+# On a merge group ci-ok runs on a run cancelled by hand too, under always(), so that main's queue
+# reads a failure rather than waiting out its 180 minutes; a force-cancel ends it with no verdict.
+# There each test job's own if: starts it once targets succeeded, unless the run was cancelled,
+# and a class that selected nothing still takes one leg, so a test job skipped while targets
+# succeeded was kept from running by a cancel: the verdict fails it. A later attempt's ci-ok whose
+# needs keep that skip fails it the same way.
+#
 # Env: NEEDS (toJSON(needs)), UNTOUCHED (the untouched step's verdict, empty where it did not run),
 # DECISION, CHECK and WHY (the gate's outputs, empty off a pull request), GITHUB_EVENT_NAME and
 # GITHUB_REF. A NEEDS that is not one non-empty JSON object fails before anything is judged: an
@@ -72,6 +79,13 @@ if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] && [ "${DECISION:-}" = check ]; t
   skipped=$(jq -r 'select(.targets.result == "success") | to_entries[] | select((.key == "build" or (.key | startswith("test-"))) and .value.result == "skipped") | .key' <<< "$NEEDS")
   if [ -n "$skipped" ]; then
     echo "::error::ci-ok fails: $(echo "$skipped" | paste -sd, -) skipped on a pull request whose gate decided check, so its cheap checks did not run"
+    exit 1
+  fi
+fi
+if [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
+  skipped=$(jq -r 'select(.targets.result == "success") | to_entries[] | select((.key | startswith("test-")) and .value.result == "skipped") | .key' <<< "$NEEDS")
+  if [ -n "$skipped" ]; then
+    echo "::error::ci-ok fails: $(echo "$skipped" | paste -sd, -) skipped on a merge group whose targets succeeded, so a cancel kept it from running"
     exit 1
   fi
 fi

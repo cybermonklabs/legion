@@ -211,6 +211,12 @@ type snippetRig struct {
 // snippetTagHead, which holds no fix/main.go, beside the branch v1/fix at snippetSlashHead.
 func newSnippetRig(t *testing.T) *snippetRig {
 	t.Helper()
+	return snippetRigOn(t, testServerOptions{})
+}
+
+// snippetRigOn is newSnippetRig on a server built from options, the App and GitHub set on them.
+func snippetRigOn(t *testing.T, options testServerOptions) *snippetRig {
+	t.Helper()
 	github := &snippetGitHub{
 		branches: map[string]string{
 			snippetRepository + "@main":             snippetBranchHead,
@@ -239,10 +245,9 @@ func newSnippetRig(t *testing.T) *snippetRig {
 		},
 		Handle: github.serve(t).ServeHTTP,
 	})
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
-		app:           &auth.AppConfig{ClientID: "Iv1.snippet", PEM: fixtureAppPEM(t)},
-		githubAPIBase: base,
-	})
+	options.app = &auth.AppConfig{ClientID: "Iv1.snippet", PEM: fixtureAppPEM(t)}
+	options.githubAPIBase = base
+	handler, database, deps, served := newRegisteredTestServer(t, options)
 	return &snippetRig{handler: handler, database: database, deps: deps, served: served, github: github}
 }
 
@@ -689,5 +694,33 @@ func TestTwentySnippetsOfTwoFilesReadEachFileOnce(t *testing.T) {
 			}
 			requireQueries(t, rig.github, sent, 2, "the twenty requests")
 		})
+	}
+}
+
+// TestASnippetReadResolvesItsCallerOnce: the snippet read is filtered (sightFiltered), so the sight
+// gate resolves its caller's viewer before the handler, and the handler holds the repository to
+// that same viewer (viewerOf), not to one it resolves again. A read at each version, the first of
+// a file GitHub is asked for and then one the cache keeps, runs the viewer's statement once
+// (withoutViewerResolve requires it exactly once).
+func TestASnippetReadResolvesItsCallerOnce(t *testing.T) {
+	t.Parallel()
+	counter := &roundTrips{}
+	options, _ := tracedIssueReadOptions(t, counter)
+	rig := snippetRigOn(t, options)
+	rig.privateProjectNaming(t, "VAULT", snippetRepository)
+	for _, version := range []string{"v1", "v2"} {
+		for _, read := range []string{"first", "kept"} {
+			t.Run(version+" "+read, func(t *testing.T) {
+				target := strings.Replace(snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 20), "/api/v2/", "/api/"+version+"/", 1)
+				counter.take()
+				request := httptest.NewRequestWithContext(context.WithValue(context.Background(), countedRead{}, true), http.MethodGet, target, nil)
+				request.Header.Set("X-Dispatch-User", "alice")
+				response := httptest.NewRecorder()
+				rig.handler.ServeHTTP(response, request)
+				answer, _ := snippetAnswer(t, response)
+				requireLines(t, answer, snippetCommit, 10, 20)
+				withoutViewerResolve(t, counter.take())
+			})
+		}
 	}
 }

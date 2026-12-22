@@ -3,8 +3,11 @@
 // Package helper is the host-session side of agent secrets: a per-user daemon
 // that pins each registered process by pidfd, holds that session's P-256 key in memory, enrolls
 // it with the secrets broker as kind "session", and signs proofs only for the session's
-// descendants. The wire between the agent-secrets client and the helper is one JSON object per
-// line each way on a unix stream socket, one request per connection.
+// descendants, except below omp's service broker, which runs the services of every omp session
+// in a project: there it signs for the registered session Registry.Signer names for the caller,
+// and refuses a caller it names none for. The wire between the agent-secrets client and the
+// helper is one JSON object per line each way on a unix stream socket, one request per
+// connection.
 package helper
 
 import (
@@ -227,6 +230,17 @@ const (
 	// CodeDraining answers register and enroll-session-key once `drain` found no sessions: the
 	// helper is about to be restarted, and the caller should retry against the new one.
 	CodeDraining = "DRAINING"
+	// CodeServiceSession answers sign, sign-request or unregister from a process below omp's
+	// service broker (`omp __omp_worker_daemon_broker`), with no registered session root between
+	// them, for which Registry.Signer names no session: its own OMP_SERVICE_REQUESTER, or the one a
+	// requester under the broker was started with, is unset or malformed, or names a process of
+	// another boot, one that exited or is another one, or one in no session registered with this
+	// helper; its requesters stay under the broker past four of them or name one twice; or its
+	// ancestry holds a process started with the broker's argument whose executable cannot be read.
+	// The broker runs the services of every omp session in its project and descends from the one
+	// that started it, so such a process signs as the session of the process its value names, not
+	// by its ancestry. The error says which it was.
+	CodeServiceSession = "SERVICE_SESSION_UNKNOWN"
 )
 
 const maxLine = 64 << 10
