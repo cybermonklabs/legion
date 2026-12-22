@@ -1449,45 +1449,43 @@ func (r *goalLive) checkOutcome(body string, artifact dispatch.Artifact, approve
 	return outcome
 }
 
-func goalLiveRecipients(data []byte, update bool) (string, error) {
-	calls := map[string]bool{}
-	for _, line := range strings.Split(string(data), "\n") {
-		var entry struct {
-			Message struct {
-				Role, ToolCallID string
-				Content          json.RawMessage
+func TestGoalLiveReceiptMatchesTheUploadToolCall(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, tool, arguments, recipients string
+		want                              bool
+	}{
+		{"Bash upload", "bash", `{"command":"dispatch artifact --issue EXPORT-1 --name goal-check.md"}`, "nobody.", true},
+		{"eval upload", "eval", `{"code":"print(sh('dispatch artifact --issue EXPORT-1 --name goal-check.md'))"}`, "nobody.", true},
+		{"eval read", "eval", `{"code":"print(read('goal-check.md'))"}`, "nobody.", false},
+		{"addressed update", "eval", `{"code":"print(sh('dispatch artifact --issue EXPORT-1 --name goal-check.md'))"}`, "person@example.test.", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			trace := fmt.Sprintf(`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"write","name":%q,"arguments":%s}]}}`+"\n"+
+				`{"type":"message","message":{"role":"toolResult","toolCallId":"write","content":%q}}`,
+				test.tool, test.arguments, "Uploaded goal-check.md as version 2, a document\nRecipients: "+test.recipients)
+			receipt, err := goalLiveRecipients([]byte(trace), true)
+			if test.want && (receipt != "Recipients: nobody." || err != nil) || !test.want && err == nil {
+				t.Fatalf("receipt=%q error=%v, want success=%t", receipt, err, test.want)
 			}
-		}
-		if json.Unmarshal([]byte(line), &entry) != nil {
+		})
+	}
+}
+
+func goalLiveRecipients(data []byte, update bool) (string, error) {
+	for event := range goalLiveToolEvents(data) {
+		if !goalLiveConfirmedUpload(event) {
 			continue
 		}
-		switch entry.Message.Role {
-		case "assistant":
-			var parts []struct {
-				Type, ID, Name string
-				Arguments      json.RawMessage
-			}
-			_ = json.Unmarshal(entry.Message.Content, &parts)
-			for _, part := range parts {
-				args := string(part.Arguments)
-				if part.Type == "toolCall" && part.Name == "bash" && strings.Contains(args, "dispatch artifact") && strings.Contains(args, "goal-check.md") {
-					calls[part.ID] = true
-				}
-			}
-		case "toolResult":
-			if !calls[entry.Message.ToolCallID] {
+		for line := range strings.SplitSeq(event.result, "\n") {
+			result := strings.TrimSpace(line)
+			if !strings.HasPrefix(result, "Recipients:") {
 				continue
 			}
-			for _, result := range strings.Split(sessionsText(entry.Message.Content), "\n") {
-				result = strings.TrimSpace(result)
-				if !strings.HasPrefix(result, "Recipients:") {
-					continue
-				}
-				if result == "Recipients: unknown." || update && result != "Recipients: nobody." {
-					return result, fmt.Errorf("Dispatch goal-check write: %s", result)
-				}
-				return result, nil
+			if result == "Recipients: unknown." || update && result != "Recipients: nobody." {
+				return result, fmt.Errorf("Dispatch goal-check write: %s", result)
 			}
+			return result, nil
 		}
 	}
 	return "", fmt.Errorf("no recipients line from the architect's goal-check.md write")
@@ -1934,6 +1932,12 @@ func goalLiveSpecVersion(event goalLiveToolEvent, root string) int {
 	}
 }
 
+func goalLiveConfirmedUpload(event goalLiveToolEvent) bool {
+	return event.answered && strings.Contains(event.call.text, "dispatch artifact") &&
+		strings.Contains(event.call.text, "goal-check.md") &&
+		strings.Contains(event.result, "Uploaded goal-check.md as version ")
+}
+
 func goalLiveCheckRegistration(tail []byte, key, document string, approvedSpec int) error {
 	spec, plan, check := false, false, false
 	registers := 0
@@ -1942,8 +1946,7 @@ func goalLiveCheckRegistration(tail []byte, key, document string, approvedSpec i
 		if event.answered {
 			spec = spec || goalLiveSpecVersion(event, key) == approvedSpec
 			plan = plan || strings.Contains(call, "read_record") && strings.Contains(call, key) && strings.Contains(event.result, document)
-			check = check || strings.Contains(call, "dispatch artifact") && strings.Contains(call, "goal-check.md") &&
-				strings.Contains(event.result, "Uploaded goal-check.md as version ")
+			check = check || goalLiveConfirmedUpload(event)
 			continue
 		}
 		if strings.Contains(call, "register_plan") && strings.Contains(call, key) {
