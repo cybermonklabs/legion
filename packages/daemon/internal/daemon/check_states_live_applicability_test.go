@@ -43,7 +43,7 @@ func (r *statesProof) appPaneTarget() statesPaneTarget {
 	w := r.windows["acme/legion"]
 	head := w.commit(w.base, fmt.Sprintf("%s .a", issue.key), map[string]string{fmt.Sprintf("%s-.a.txt", issue.key): "change\n"})
 	return statesPaneTarget{issue: issue, pull: statesPull{number: number, repo: "acme/legion", head: head,
-		branch: "legion/" + issue.key + ".a", title: issue.key + ": " + issue.title, updatedAt: time.Now()}}
+		branch: "legion/" + issue.key + ".a", title: issue.key + ": " + issue.title, body: statesClaim(issue.key), updatedAt: time.Now()}}
 }
 
 func statesApplicabilityVerification(issue *statesIssue) string {
@@ -124,9 +124,9 @@ func (r *statesProof) appOpen(issue *statesIssue, repo, suffix string, index int
 	} else {
 		head := w.commit(w.base, fmt.Sprintf("%s %s", issue.key, suffix), map[string]string{fmt.Sprintf("%s-%s.txt", issue.key, suffix): "change\n"})
 		pull = statesPull{number: number, repo: repo, head: head, branch: "legion/" + issue.key + suffix,
-			title: issue.key + ": " + issue.title, updatedAt: time.Now()}
+			title: issue.key + ": " + issue.title, body: statesClaim(issue.key), updatedAt: time.Now()}
 	}
-	w.github.put(rankWindowPull{Number: pull.number, Head: pull.head, HeadRef: pull.branch, BaseRef: "main", Title: pull.title, ApprovedAt: pull.updatedAt})
+	w.github.put(rankWindowPull{Number: pull.number, Head: pull.head, HeadRef: pull.branch, BaseRef: "main", Title: pull.title, Body: pull.body, ApprovedAt: pull.updatedAt})
 	r.github.pull(pull)
 	if repo == "acme/infra" {
 		link := fmt.Sprintf("https://github.com/%s/pull/%d", repo, pull.number)
@@ -172,7 +172,7 @@ func (r *statesProof) appPullEvent(action string, p *statesApplicablePull, merge
 
 func (r *statesProof) appLandedEvent(repo string, merge statesLandMerge) {
 	p := merge.pull
-	stored := statesPull{number: p.Number, repo: repo, head: p.Head, branch: p.HeadRef, title: p.Title,
+	stored := statesPull{number: p.Number, repo: repo, head: p.Head, branch: p.HeadRef, title: p.Title, body: p.Body,
 		updatedAt: merge.at, state: "closed", merged: true, mergedAt: merge.at, mergeCommit: merge.commit}
 	r.github.pull(stored)
 	pull := statesPullObject(stored)

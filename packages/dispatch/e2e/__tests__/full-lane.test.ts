@@ -11,10 +11,8 @@
  *  The ask-card command (`bun run e2e:ask-card:run`) has no CI target of its own: CI runs its rows
  *  in the full lane, so the full lane must select every row the command does.
  *
- *  The complete nesting-layout specs run in no spec group: the layout target
- *  (`//packages/dispatch:e2e_layout`) runs their one project, `chromium-layout`, whole, so the full
- *  lane's projects must select none of their rows and the target's list must be the files that
- *  project owns.
+ *  The layout specs run only in `chromium-layout`. Its own set of shard targets partitions
+ *  those rows. The other spec groups must select none of them.
  */
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -179,7 +177,7 @@ test("a file one side holds and the other lacks is named, and equal sides have n
 
 const layoutSpecs = starlarkList(stepSpecs, "E2E_LAYOUT_SPECS");
 
-test("the layout target's specs are the files chromium-layout owns, and no spec group's", () => {
+test("the layout targets' specs are the files chromium-layout owns, and no other group's", () => {
   expect(specFiles.filter((path) => nestingLayoutSpecs.test(path)).sort()).toEqual(
     [...layoutSpecs].sort()
   );
@@ -188,33 +186,50 @@ test("the layout target's specs are the files chromium-layout owns, and no spec 
 
 const buildText = readFileSync(new URL("../../BUILD.bazel", import.meta.url), "utf8");
 
-test("the layout target runs the project that owns the layout specs", () => {
+test("the layout targets run the project that owns the layout specs", () => {
   expect(/^_LAYOUT_PROJECT = "([^"]+)"$/mu.exec(buildText)?.[1]).toBe(nestingLayoutProjectName);
 });
 
-// The layout target runs its project whole (dispatch-browser-alone-suite.sh <project> 4), and the
-// project is in the default selection, so the default listing holds every row the target runs.
+const layoutParts = Number(/^_LAYOUT_PARTS = ([1-9][0-9]*)$/mu.exec(buildText)?.[1]);
+const layoutSelections = retained(
+  Promise.all(
+    Array.from({ length: layoutParts }, (_, index) =>
+      listing(
+        import.meta.url,
+        "e2e/playwright.config.ts",
+        {},
+        [...projectArguments([nestingLayoutProjectName]), `--shard=${index + 1}/${layoutParts}`],
+        ["./e2e/shard-reporter.ts"]
+      )
+    )
+  )
+);
+
 test(
-  "the full lane's projects hold no nesting-layout row, and the layout target lists each once",
+  "the layout shards together list every nesting-layout row once, and no other group lists one",
   async () => {
     const project = nestingLayoutProjectName;
     const listed = rowsOfListing(await defaultSelection);
     const layout = listed.filter((row) => row.project === project);
     const inLayoutFile = (row: Pick<ListedRow, "file">) => nestingLayoutSpecs.test(row.file);
     expect(layout.filter((row) => !inLayoutFile(row)).map(rowKey)).toEqual([]);
-    expect([...filesOf(layout)].sort(), "the files the layout target's rows are in").toEqual(
+    expect([...filesOf(layout)].sort(), "the files the layout project selects").toEqual(
       [...layoutSpecs].sort()
     );
     expect(new Set(layout.map(rowKey)).size).toBe(layout.length);
     expect(
       listed.filter(inLayoutFile).map(rowKey).sort(),
-      "the layout target's rows against every row of its specs in the default selection"
+      "the layout project's rows against every row of its specs in the default selection"
     ).toEqual(layout.map(rowKey).sort());
+    expect(layoutParts).toBeGreaterThan(1);
+    const shards = (await layoutSelections).map(rowsOfListing);
+    for (const shard of shards) expect(shard.length).toBeGreaterThan(0);
+    expect(shards.flat().map(rowKey).sort()).toEqual(layout.map(rowKey).sort());
     expect(
       rowsOfListing(await fullSelection)
         .filter((row) => inLayoutFile(row) || row.project === project)
         .map(rowKey),
-      "the full lane's rows that belong to the layout target"
+      "the full lane's rows that belong to the layout targets"
     ).toEqual([]);
   },
   rowLimit("listing")
