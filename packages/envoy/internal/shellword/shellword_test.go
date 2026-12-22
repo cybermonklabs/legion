@@ -1,36 +1,45 @@
 package shellword
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
 func TestWordReadsBackAsItself(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ in, quoted string }{
-		{"plain-word_1.0:a@b/c", "plain-word_1.0:a@b/c"},
-		{"", "''"},
-		{"two words", "'two words'"},
-		{"it's", `'it'\''s'`},
-		{"$HOME;rm -rf /", "'$HOME;rm -rf /'"},
-	} {
-		if got := Word(row.in); got != row.quoted {
-			t.Errorf("Word(%q) = %q, want %q", row.in, got, row.quoted)
-		}
-		out, err := exec.Command("sh", "-c", `printf '%s' `+Word(row.in)).Output()
+	for _, in := range []string{"plain-word_1.0:a@b/c", "", "two words", "it's", "$HOME; printf unexpected"} {
+		word := Word(in)
+		out, err := exec.Command("sh", "-c", `set -- `+word+`; [ "$#" -eq 1 ] && printf '%s' "$1"`).Output()
 		if err != nil {
-			t.Fatalf("sh reading %s: %v", Word(row.in), err)
+			t.Fatalf("sh reading %q: %v", word, err)
 		}
-		if string(out) != row.in {
-			t.Errorf("sh read %s as %q, want %q", Word(row.in), out, row.in)
+		if string(out) != in {
+			t.Errorf("sh read %q as %q, want %q", word, out, in)
 		}
 	}
 }
 
 func TestCommandQuotesEachWordAfterThePrefix(t *testing.T) {
 	t.Parallel()
-	got := Command("CLOUDSDK_CORE_ACCOUNT=ada@example.com ", "secret", "show", "MY KEY")
-	if want := "CLOUDSDK_CORE_ACCOUNT=ada@example.com agent-secrets secret show 'MY KEY'"; got != want {
-		t.Errorf("Command = %q, want %q", got, want)
+	const account = "operator@example.test"
+	dir := t.TempDir()
+	script := "#!/bin/sh\nprintf '%s\\000' \"$CLOUDSDK_CORE_ACCOUNT\" \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "agent-secrets"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	words := []string{"secret", "show", "MY KEY", "$HOME", ""}
+	cmd := exec.Command("sh", "-c", Command("CLOUDSDK_CORE_ACCOUNT="+account+" ", words...))
+	cmd.Env = append(os.Environ(), "PATH="+dir, "HOME=/test-home")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("run composed command: %v", err)
+	}
+	want := strings.Join(append([]string{account}, words...), "\x00") + "\x00"
+	if string(out) != want {
+		t.Errorf("command emitted NUL-delimited environment and arguments %q, want %q", out, want)
 	}
 }
