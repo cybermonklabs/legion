@@ -295,7 +295,7 @@ func OutboxLanes() []OutboxLane {
 //     (op `release`, whose release the project release took over);
 //   - the rows that publish to a role or its architect, each of which prompts a turn or waits for
 //     a released pod to come back: notice (the architect's notices of a root's design-gate basis
-//     and of a parent's wait on its children, resting-root, basis-ended, basis-changes-requested
+//     and of a parent's wait on its children, basis-ended, basis-changes-requested
 //     and awaiting-children among them), controller_notice of a wake or an escalation (a project
 //     pause's project-paused and project-resumed notices among them), role_message, hook_prompt,
 //     cap_prompt (a kept prompt to one agent of a task, the review round cap's or an attestation
