@@ -250,6 +250,35 @@ func TestATaskOnTheDefaultBaseMayOpenItsPullRequestOnAStackedBase(t *testing.T) 
 	})
 }
 
+// A started task's implementer completion is held to the base the task started on where a later
+// version moved the plan's answer (record.PlanTask.StartedBase): c needs b, so the plan gives c b's
+// branch, but c started on main and keeps it, as a version that changes whether c or a task it needs
+// merges leaves it (workflow's keepStartedBases). With GitHub's open pull request on c's branch
+// against main, the completion is taken as c's.
+//
+// The fault it catches is a started task whose pull request a version's new base refuses, so its
+// work cannot complete without moving its pull request's base (its control: handoffPosition reading
+// BaseOf alone, under which the completion is refused HANDOFF_PULL_REQUEST_BASE, as
+// TestACompletionOnAPullRequestAgainstAnotherBaseIsRefused shows for c with no started base).
+func TestACompletionOfAStartedTaskIsHeldToTheBaseItStartedOn(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-218"
+	github, served := newBaseGitHub(t)
+	h, facts := newHandoffHarness(t, served, nil, nil)
+	seedTasksOfBases(t, h, key, "c")
+	if _, err := h.store.Pool().Exec(context.Background(),
+		`update plan_tasks set started_base = 'main' where issue = $1 and generation = 1 and task = 'c'`, key); err != nil {
+		t.Fatal(err)
+	}
+	seedIssueAt(t, h, key, phase.Implementing)
+	github.opens("legion/"+key+".c", openPull{number: 13, base: "main"})
+
+	completion(t, completeImplementing(t, h, key)())
+	if fact := lastCompletion(t, facts); fact.Task != "c" || fact.Role != claim.RoleImplementer {
+		t.Fatalf("the completion applied %+v, want the implementer's completion of task c on the base it started on", fact)
+	}
+}
+
 // The HANDOFF_NO_PULL_REQUEST remedy of a completion whose pull request stands at another head
 // runs its jj commands in the working copy of the completing task (Options.WorkingCopyArg, the
 // workflow's Engine.WorkingCopyArg): for task c, on its own branch, the

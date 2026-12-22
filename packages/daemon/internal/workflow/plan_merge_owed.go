@@ -11,6 +11,52 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// keepStartedBases keeps, on each task of the issue keyed key that had started under before (the
+// plan in force when the owner gave the version), runs or is held or passed its steps, and that the
+// version keeps, the base it started on (before's BaseOf) where the version moves its base
+// (record.Store.KeepStartedBase): the task's pull request was opened against that base, and its
+// implementer's completion is held to it (api's handoffPosition). A change of whether the task or a
+// task it needs merges moves a base this way. A task that waits takes the new base at its start.
+func (e *Engine) keepStartedBases(ctx context.Context, tx pgx.Tx, key string, before *record.StoredPlan) error {
+	if before == nil {
+		return nil
+	}
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return err
+	}
+	after, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || after == nil {
+		return err
+	}
+	for _, was := range before.Tasks {
+		if !was.Place.Started() || !(was.State.RunningOrHeld() || was.State == record.TaskPassed) {
+			continue
+		}
+		now, ok := after.TaskOf(was.Task)
+		if !ok {
+			continue
+		}
+		started, err := before.BaseOf(*issue, was.Task)
+		if err != nil {
+			return err
+		}
+		moved, err := after.BaseOf(*issue, was.Task)
+		if err != nil {
+			return err
+		}
+		if started == moved {
+			continue
+		}
+		if err := e.store.KeepStartedBase(ctx, tx, now.ID, started); err != nil {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: a started task keeps the base it started on, which a version of the plan moves", "issue", issue.Key,
+			"task", was.Task, "startedBase", started, "planBase", moved)
+	}
+	return nil
+}
+
 // oweVersionMerges takes each task that version, written over before (the plan in force when the
 // owner gave it), makes merge by itself, that did not merge by itself under before, and that had
 // passed its own steps (passed or done) at a step: its work never merged, so its merge is owed. The

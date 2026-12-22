@@ -362,15 +362,18 @@ func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
 // stood: of tasks a, done, and c, which needs a and so is the task that merges, running at its
 // implementer's step on its own pull request onto main, a version that adds d, which needs c,
 // makes d the task that merges. It is taken as version 2, c stands as it stood, its pull request
-// keeps the base it records, main, though c merges no more, and d waits for c. The same holds
-// while c is held at its step, which is read as a running task. The twin: while a runs and c
-// waits, the same version is taken, and d waits for c.
+// keeps the base it records, main, though c merges no more, c keeps main as the base it started on
+// (record.PlanTask.StartedBase), which its completion is held to, though the plan now gives it a's
+// branch, and d waits for c. The same holds while c is held at its step, which is read as a running
+// task. The twin: while a runs and c waits, the same version is taken, d waits for c, and c, which
+// has not started, keeps no started base.
 //
 // The fault it catches is a refusal of a version because it changes whether a running or held
 // task merges (its controls: compareVersion appending mergeMovedFromRunning's reason, and
 // startedTasksMoved comparing the base c would be computed on now, a's branch, with main, under
-// either of which both rows are refused), and a taken version that moves c from where it stood or
-// moves its pull request's base.
+// either of which both rows are refused), a taken version that moves c from where it stood or
+// moves its pull request's base, and a started c left with no started base (its control:
+// planGiven without keepStartedBases).
 func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsTaken(t *testing.T) {
 	t.Parallel()
 	blocks := []plan.Task{keyed(t, "a", "", []string{"implementer:a"}), keyed(t, "c", "", []string{"implementer:c"}, "a"),
@@ -409,7 +412,10 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsTaken(t *testing.T) {
 			assertTask(t, tasks, "a", record.TaskDone, stepPlace(1))
 			assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
 			after := tasks["c"]
-			after.PlanVersion = c.PlanVersion
+			if after.StartedBase != "main" {
+				t.Fatalf("task c after version 2 keeps the started base %q, want main, the base it started on", after.StartedBase)
+			}
+			after.PlanVersion, after.StartedBase = c.PlanVersion, c.StartedBase
 			if !reflect.DeepEqual(after, c) {
 				t.Fatalf("task c after version 2 is %+v, want it as it stood, %+v", after, c)
 			}
@@ -438,6 +444,9 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsTaken(t *testing.T) {
 		assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
 		assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
 		assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
+		if base := tasks["c"].StartedBase; base != "" {
+			t.Fatalf("waiting task c keeps the started base %q after version 2, want none", base)
+		}
 	})
 }
 
