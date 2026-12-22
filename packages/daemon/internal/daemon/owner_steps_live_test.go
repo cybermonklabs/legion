@@ -123,7 +123,7 @@ func TestOwnerStepsLive(t *testing.T) {
 	})
 	l.check("control-tester-first", func() {
 		l.on(anyOrder)
-		l.note("register_plan of `tester implementer` on %s: 409 %s; %s holds no plan rows", anyOrder, strings.TrimSpace(l.testerFirstRefused()), anyOrder)
+		l.note("register_plan of `tester implementer reviewer` on %s: 409 %s; %s holds no plan rows", anyOrder, strings.TrimSpace(l.testerFirstRefused()), anyOrder)
 	})
 	l.check("walk-any-order", func() {
 		l.on(anyOrder)
