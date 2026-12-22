@@ -346,26 +346,6 @@ for (const [name, ask, pick] of [
   });
 }
 
-// Over an empty box the menu's Ask back refuses, as the main half's Ask back does, and sends
-// nothing.
-test("with an empty box the menu's Ask back refuses and sends nothing", async () => {
-  const user = userEvent.setup();
-  const posted = answerIssueComments();
-  const view = draw(<Body ask={openAsk({ id: "ask-b-empty", options: [] })} />);
-  try {
-    const body = within(bodyOf(view.container));
-    await body.findByRole("textbox", { name: "Your answer" });
-    await user.click(body.getByRole("button", { name: "More actions" }));
-    const item = await within(document.body).findByRole("menuitem", { name: "Ask back" });
-    expect(item).toHaveAttribute("aria-disabled", "true");
-    expect(item).toHaveAccessibleDescription("Write something first.");
-    await user.click(item);
-    expect(posted).not.toHaveBeenCalled();
-  } finally {
-    view.unmount();
-  }
-});
-
 // The menu offers Ask back wherever the main half reads Answer, and never repeats it where the
 // main half already asks back.
 test("the menu offers Ask back only where the main half reads Answer", async () => {

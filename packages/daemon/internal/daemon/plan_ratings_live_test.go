@@ -42,7 +42,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // plansAnswerEnv names the file a run keeps the answer of the person's plans read in, for a run
@@ -72,8 +71,8 @@ type planRatingsLive struct {
 
 // TestPlanRatingsLive drives the proof's steps against one booted daemon and one Dispatch, over
 // four issues of one project: three walk to done and rate their plans, and the fourth walks to
-// its retro, whose completion is refused until it rates the plan. The fourth goes no further than
-// merging, so the read by project lists the three alone.
+// its retro, whose completion with no rating is taken, and then to done with no rating. The read
+// by project of the first step lists the three alone: the fourth walks only in the second step.
 //
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
 func TestPlanRatingsLive(t *testing.T) {
@@ -85,7 +84,7 @@ func TestPlanRatingsLive(t *testing.T) {
 	l.note("Dispatch %s (database of its own, NATS off), project %s with default repository %s, issues %s; daemon at dispatch_url %s; the reader is the person's personal token",
 		l.dispatch.base, l.cfg.Project, liveRepo, strings.Join(keys, ", "), l.cfg.DispatchURL)
 	l.step("three-finished-issues-each-rated", l.readByProject)
-	l.step("a-retro-with-no-rating-is-refused", l.ratingRequired)
+	l.step("a-retro-with-no-rating-is-taken", l.ratingTaken)
 }
 
 // readByProject is the read of a project's finished issues by a person: the rig's first
@@ -166,15 +165,14 @@ func (l *planRatingsLive) readByProject() {
 	}
 }
 
-// ratingRequired is the rule of the rating for a plugin at the new contract: the rig's fourth issue
-// walks to its retro, and the implementer's completion of the retro with no rating, from a claim
-// at api.PlanRatingContract or later, is refused 400 PLAN_RATING_REQUIRED, and the issue stays in
-// retro. The run is one of the release before the retro beside the merge (walkTodaysLine), whose
-// sign-off moves the issue into its retro. The control sends the same completion with planRating 4
-// and a reason, which moves the issue to merging, so the refusal is the rating's and no refusal of
-// every retro.
-func (l *planRatingsLive) ratingRequired() {
-	t := l.t
+// ratingTaken is the rule of the rating (retroRatingOptionalContract): a retro is never refused
+// for the rating it leaves out. The rig's fourth issue walks to its retro on the line of the
+// release before the retro beside the merge (walkTodaysLine), whose sign-off moves the issue into
+// its retro, and the implementer's completion of the retro with no rating, from a claim at this
+// daemon's contract, is taken: the issue moves to merging. The merge then closes it, and the read
+// by project lists it, closed, with no rating. Restoring the refusal of a retro with no rating fails
+// the step at that completion.
+func (l *planRatingsLive) ratingTaken() {
 	l.on(l.issues[3].key)
 	l.walkTodaysLine()
 	l.walkToRetro()
@@ -182,15 +180,23 @@ func (l *planRatingsLive) ratingRequired() {
 
 	c := l.worker(claim.RoleImplementer)
 	c.take()
-	body := l.unratedRetroRefused(c)
-	if got := string(l.d.state().Issues[l.key].Phase); got != string(phase.Retro) {
-		t.Fatalf("after the refused completion %s is in %s, want retro", l.key, got)
-	}
-	l.note("the retro's completion with no rating, from the implementer at plugin contract %d: %d %s; %s still in retro",
-		l.d.claim(c.token).PluginContract, http.StatusBadRequest, strings.TrimSpace(body), l.key)
-
-	l.finish(c, "", l.retroCompletion(&record.PlanRating{Rating: 4, Reason: "The plan fit the work once its retro was asked for a rating."}), phase.Merging)
-	l.note("control: the same completion with planRating 4 and a reason: 200; %s in merging", l.key)
+	l.finish(c, "", l.retroCompletion(nil), phase.Merging)
+	l.note("the retro's completion with no rating, from the implementer at plugin contract %d: 200; %s in merging",
+		l.d.claim(c.token).PluginContract, l.key)
+	l.merge()
+	l.waitPlansRead("the close of "+l.key+" with no rating", func(read projectPlansRead) error {
+		for _, listed := range read.Issues {
+			if listed.Issue != l.key {
+				continue
+			}
+			if listed.ClosedAt.IsZero() || len(listed.Ratings) != 0 {
+				return fmt.Errorf("the read lists %s closed at %s with the ratings %+v, want it closed with none", l.key, listed.ClosedAt, listed.Ratings)
+			}
+			return nil
+		}
+		return fmt.Errorf("the read lists %d finished issues and not %s", len(read.Issues), l.key)
+	})
+	l.note("the read by project lists %s closed with no rating", l.key)
 }
 
 // plans runs `dispatch plans --project <PROJECT>` as the person and returns both streams and its

@@ -61,7 +61,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		return append([]any{"alice", "", nil, viewer}, extra...)
 	}
 	// A Reply page binds its reader's credential last, for each row's scopes
-	// (myRepliesPageRestFor); nil is a reader who proves no author, whose credential binds null.
+	// (inboxsql.MyRepliesPageRestFor); nil is a reader who proves no author, whose credential binds null.
 	var reader any
 	agentArgs := func(extra ...any) []any {
 		return append([]any{"alice", "alice", nil}, extra...)

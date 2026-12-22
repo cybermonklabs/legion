@@ -283,34 +283,34 @@ func TestTheUnownedReleaseReadsAllHeadsOfAHeldPodOwedOnlyLackedRoles(t *testing.
 		pause, ended := pausedOwedLackedPod(t, rig, checker)
 		s := &supervision{cfg: config.Config{Project: "LEGION"}, supervisor: rig.sup}
 
-		holds, err := s.podPauseHolds(ctx, nil, time.Now().UTC(), "")
-		if err != nil || len(holds[rig.issue.Key]) != 1 {
+		holds, err := s.podPauseHolds(ctx, "", nil, time.Now().UTC())
+		if err != nil || len(holds[rig.issue.Key].holds) != 1 {
 			t.Fatalf("podPauseHolds = %+v, %v; want the one standing hold", holds[rig.issue.Key], err)
 		}
-		if of := holds[rig.issue.Key]; of.held() || !of.unused() || !of[0].UnusedSince.Equal(ended) {
+		if of := holds[rig.issue.Key].holds; of.held() || !of.unused() || !of[0].UnusedSince.Equal(ended) {
 			t.Errorf("podPauseHolds for lacked role alone = %+v (held=%t, unused=%t), want unused since %s",
 				of, of.held(), of.unused(), ended)
 		}
 		rig.runner.idleReleases = false
-		notice, err := rig.runner.podlessWaitNotice(ctx, rig.issue.Key, checker, releasedPodUID, "before the deployment defined "+string(checker))
-		if err != nil || notice == nil || notice.Kind != record.PodWaitHeldNotice {
-			t.Errorf("podlessWaitNotice for lacked role alone = %+v, %v; want a %s notice", notice, err, record.PodWaitHeldNotice)
+		notice, holdCheck, err := rig.runner.podlessWaitNotice(ctx, rig.issue.Key, checker, releasedPodUID, "before the issue's plan named "+string(checker), true)
+		if err != nil || notice.Kind != record.PodWaitHeldNotice || !holdCheck {
+			t.Errorf("podlessWaitNotice for lacked role alone = %+v, %t, %v; want a %s notice that holds the check", notice, holdCheck, err, record.PodWaitHeldNotice)
 		}
 
 		if _, err := rig.pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
 			values (0, 'legion', $1, $2, $6, $3, $4, $4, $5)`, rig.issue.Key, string(claim.RoleImplementer), pods.WakePause, ended, pause, "legion-legion-"+strings.ToLower(rig.issue.Key)+"-"+string(claim.RoleImplementer)); err != nil {
 			t.Fatalf("owe implementer a launch: %v", err)
 		}
-		holds, err = s.podPauseHolds(ctx, nil, time.Now().UTC(), "")
-		if err != nil || len(holds[rig.issue.Key]) != 1 {
+		holds, err = s.podPauseHolds(ctx, "", nil, time.Now().UTC())
+		if err != nil || len(holds[rig.issue.Key].holds) != 1 {
 			t.Fatalf("podPauseHolds with implementer owed = %+v, %v", holds[rig.issue.Key], err)
 		}
-		if of := holds[rig.issue.Key]; !of.held() || of.unused() {
+		if of := holds[rig.issue.Key].holds; !of.held() || of.unused() {
 			t.Errorf("podPauseHolds with implementer owed = %+v (held=%t, unused=%t), want held and not unused",
 				of, of.held(), of.unused())
 		}
-		if notice, err := rig.runner.podlessWaitNotice(ctx, rig.issue.Key, checker, releasedPodUID, "before the deployment defined "+string(checker)); err != nil || notice != nil {
-			t.Errorf("podlessWaitNotice with implementer owed = %+v, %v; want nil while the hold stays used", notice, err)
+		if notice, holdCheck, err := rig.runner.podlessWaitNotice(ctx, rig.issue.Key, checker, releasedPodUID, "before the issue's plan named "+string(checker), true); err != nil || notice.Kind != "" || holdCheck {
+			t.Errorf("podlessWaitNotice with implementer owed = %+v, %t, %v; want no notice while the hold stays used", notice, holdCheck, err)
 		}
 		rig.w.releaseUnownedPods(ctx)
 		if rig.marked(t) {
