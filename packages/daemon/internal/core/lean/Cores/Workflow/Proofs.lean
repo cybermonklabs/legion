@@ -8678,7 +8678,7 @@ theorem clause_holdsInputs (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ La
     (hvt : aTaskVerifies (failBase s t r).s.tasks = true) :
     HoldsInputs s t r (report s t r) := by
   have hc : Case.current s r = true := hv.2
-  obtain ⟨-, -, k3, k4, -, -, katt⟩ := failBase_frame (t := t) hc ha
+  obtain ⟨-, -, k3, k4, -, -, katt⟩ := failBase_frame (t := t) hc ha hF
   have hr : (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).1 = true := by
     obtain ⟨hg, hfe⟩ := returnAttested_guards katt himp hin hf
     unfold returnAttested
