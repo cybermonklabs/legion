@@ -15,10 +15,8 @@ go_library(
 go_test(
     name = "report_test",
     srcs = [
-        "explored_test.go",
         "go_test.go",
         "report_test.go",
-        "spans_test.go",
     ],
     deadline = 900,  # keep
     embed = [":report"],

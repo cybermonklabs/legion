@@ -193,7 +193,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
-# Oh My Pi's was read at its 18.18.6-sami.20261221-184018 pin, jj's at its
+# Oh My Pi's was read at its 18.18.6-sami.20261221-233719 pin, jj's at its
 # 0.46.0-sami.20261221-085801 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
 # each equals the sha256 of the archive downloaded from the address the tools stage reads.
@@ -205,7 +205,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest
 # 47b1479f30b024a5d0e04f83d211bdd25ebe0515 --source-ref refs/heads/sami
 # --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A bump repeats those reads.
-ARG OMP_SHA256=f6192de181d2d9c23d833c2980d0c4151a0c318e0b8cedaef8db3413c9f7c138
+ARG OMP_SHA256=1978e7862130e1062405c700f6a0c9d773132a8520246bca57c21d458247eda6
 ARG JJ_SHA256=50ad40054edc7e95d0f8048847befd703f920c0a867a8bd025b527024af59f90
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
@@ -260,7 +260,7 @@ ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8f
 # ReadsProvenCheckTag in packages/daemon/internal/ghroute/reads.go, the check `legion gh`'s list
 # of reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds the two equal,
 # so a bump moves both, by the steps that constant's comment gives.
-ARG LEAK_CHECK_TAG=leak-check-v57
+ARG LEAK_CHECK_TAG=leak-check-v65
 # go.work's `go` line: the Go stage builds in workspace mode, and the golang image's GOTOOLCHAIN=local
 # fails the build if go.work moves past this. The toolchain stage ships the same release to the workers
 # (/opt/go), checked against GO_SHA256: the SHA-256 https://go.dev/dl/ publishes for

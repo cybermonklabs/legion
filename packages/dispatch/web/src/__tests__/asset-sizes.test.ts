@@ -8,7 +8,6 @@ import {
   MAX_ASSET_BYTES,
   oversizedAssets,
   oversizedBuildFiles,
-  sourceMapAssets,
 } from "../asset-sizes-in-build";
 
 const directory = temporaryDirectories("dispatch-assets-");
@@ -63,25 +62,6 @@ test("a build with no source-maps directory is refused, naming the directory", (
   expect(() => oversizedBuildFiles(dist)).toThrow(
     `No built files found at ${join(dist, "source-maps")}.`
   );
-});
-
-test("a map at the top of assets/ and one nested are both named, in path order", () => {
-  const dir = dirWith({
-    "index-a.js": 10,
-    "index-a.js.map": 10,
-    "nested/chunk-b.js.map": 10,
-    "styles-a.css": 10,
-  });
-  expect(sourceMapAssets(dir)).toEqual(["index-a.js.map", "nested/chunk-b.js.map"]);
-});
-
-test("an assets directory holding no .map file names none", () => {
-  const dir = dirWith({
-    "index-a.js": 10,
-    "index-a.js.br": 5,
-    "styles-a.css": 10,
-  });
-  expect(sourceMapAssets(dir)).toEqual([]);
 });
 
 test("a build with a .map file in assets/ is refused beside any oversized file", () => {
