@@ -7,6 +7,9 @@
 -- The project table and point rows use the shapes in
 -- 20261218200127_legacy_agent_waits, with DeliverBound for an entered step and StartBound only for
 -- an unentered agent wait. The ordinary child-input wait holds a terminal place that never entered.
+-- An issue held for its plan's unrecorded needs (hold reason plan-sinks) holds no obsolete hold:
+-- the workflow core keeps that hold from boot on, so this migration takes no such issue, releases
+-- no task held beneath it and queues no start there while the plan's needs stay unrecorded.
 --
 -- Way back to the preceding release, with all daemons sharing this database stopped: leave the
 -- ordinary starts, obligations, points, run identities and receipts in place. Do not restore holds
@@ -36,6 +39,7 @@ select i.key as issue, i.generation, i.phase = 'held' and coalesce(i.hold_reason
   not exists (select 1 from issue_plans p where p.issue = i.key and p.generation = i.generation) as unplanned
 from issues i
 where i.issue_state not in ('done', 'verifying') and i.phase not in ('done', 'verifying') and i.status <> 'done'
+  and not (i.phase = 'held' and coalesce(i.hold_reason, '') = 'plan-sinks')
   and (i.phase = 'held' and coalesce(i.hold_reason, '') in ('', 'escalated', 'children')
     or exists (select 1 from plan_tasks t where t.issue = i.key and t.generation = i.generation
       and t.state = 'held' and t.hold_reason in ('', 'escalated', 'children')));
