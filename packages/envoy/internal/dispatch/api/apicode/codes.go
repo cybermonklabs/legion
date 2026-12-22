@@ -6,11 +6,13 @@
 // literal does not convert to one: the API's error writers (writeError, writeErrorAt) take a Code.
 // The test hooks' testHookFailure writes a body from a string code, which is how the api package
 // answers TEST_HOOK_TIMEOUT and TEST_HOOK_UNAVAILABLE, two codes this file does not declare.
-// Each code carries the name and status it answers under /api/v2 and the name and status it
-// answers under /api/v1. /api/v1 keeps the pairs its clients already read, so a client of it reads
-// the same name and status for the same refusal: each v1 pair is one the api package's
-// testdata/v1-codes.txt lists, or one its v1CodeExceptions names with why, and a test of the api
-// package holds every v1 pair to the two. Most codes answer alike in both versions.
+// Each code carries the name and status it answers under /api/v2 and those it answers under
+// /api/v1: a version that never answers the code has an empty name and a zero status, and a code
+// whose status is the call's (statusFromCall) has zero statuses. /api/v1 keeps the pairs its
+// clients already read, so a client of it reads the same name and status for the same refusal:
+// each v1 pair is one the api package's testdata/v1-codes.txt lists, or one its v1CodeExceptions
+// names with why, and a test of the api package holds every v1 pair to the two. Most codes answer
+// alike in both versions.
 package apicode
 
 import (
@@ -517,11 +519,11 @@ var (
 	// hold), and a Define of an ask (POST /definitions with ask_id), which calls no model. A
 	// project-scoped broker token whose person cannot see the project gets the answer that token
 	// gets for an ask or an issue that does not exist (projectScopeRefusal): [ProjectScope], or
-	// [DelegationOnlyToken] for a delegated token outside a computation read. The lists are not held
-	// to this check yet: the Inbox lists (GET /api/v1/me/replies, GET /api/v2/me/threads) still
-	// show a person who once wrote in a private ask's thread that thread, with the ask's subject
-	// and the first line of each later reply, and GET /api/v2/me/marks still lists that person's
-	// marks on the ask and its thread, until row security covers those lists.
+	// [DelegationOnlyToken] for a delegated token outside a computation read. GET /api/v2/me/marks
+	// is not held to this check: it lists the caller's marks on an ask and its thread whether or
+	// not they can see the ask. The Inbox lists (GET /api/v1/me/replies, GET /api/v2/me/threads)
+	// leave out each thread of a project the caller does not see (the api package's
+	// myRepliesVisible).
 	IssueNotFound = both("ISSUE_NOT_FOUND", http.StatusNotFound)
 	// IssueCreateScopeRequired refuses an issue create, in either API version, while
 	// DISPATCH_ISSUE_CREATE_SCOPE is on, to a credential that holds neither the person scope nor
