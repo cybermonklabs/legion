@@ -144,6 +144,8 @@ export default function (pi) {
       if (url.pathname === `/api/v1/issues/${root}`) {
         return Response.json({ primary_artifact_id: "spec" });
       }
+      if (url.pathname === "/api/v1/artifacts/spec") return Response.json({ slug: "spec" });
+      if (url.pathname === "/api/v1/artifacts/plan") return Response.json({ slug: "plan" });
       if (url.pathname === "/api/v1/artifacts/spec/reviews") {
         return Response.json([
           { version, state: "approved", kind: "person", actor: { kind: "user", id: "approver" } },

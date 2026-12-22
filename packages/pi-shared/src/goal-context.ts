@@ -1,3 +1,4 @@
+import { parseBlockFragment } from "@legion/contracts/dispatch-block-ref";
 import type { LegionState } from "@legion/contracts/legion-api";
 import { DispatchServiceError, type RouteAnswer } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
@@ -25,10 +26,11 @@ type Line = { readonly key: string; readonly text: string };
 type Lines = Readonly<Record<OmittedPart, readonly Line[]>>;
 type GoalBoard = {
   readonly specVersion: number;
+  readonly specSlug: string;
   readonly summary: string | undefined;
   readonly plans: readonly {
     readonly key: string;
-    readonly document: string;
+    readonly slug: string;
     readonly version: number;
   }[];
   readonly outcome: string;
@@ -45,6 +47,7 @@ const reviewList = z.array(
   })
 );
 const issueSpec = z.object({ primary_artifact_id: z.string().min(1) });
+const documentSlug = z.object({ slug: z.string().min(1) });
 const block = z.object({
   id: z.string().min(1),
   type: z.string(),
@@ -104,13 +107,16 @@ async function approvedSpec(input: GoalContextInput, path: string) {
     if (review.state === "approved") version = Math.max(version, review.version);
   }
   if (version === 0) throw new Error(`Dispatch holds no standing approval of ${input.root}'s spec`);
-  return readVersion(input, base, version);
+  return readDocument(input, base, version);
 }
 
-async function readVersion(input: GoalContextInput, base: string, version: number) {
-  const result = await json(input, `${base}/versions/${version}?blocks=true`, versionDocument);
+async function readDocument(input: GoalContextInput, base: string, version: number) {
+  const [result, identity] = await Promise.all([
+    json(input, `${base}/versions/${version}?blocks=true`, versionDocument),
+    json(input, base, documentSlug),
+  ]);
   if (result.number !== version) throw new Error(`Dispatch returned another version of ${base}`);
-  return result;
+  return { ...result, slug: identity.slug };
 }
 
 function section(markdown: string, title: string): string | undefined {
@@ -152,9 +158,10 @@ async function lastOutcome(input: GoalContextInput, route: string): Promise<stri
   const saved = live.unsettled
     ? await json(input, `${route}/versions/${live.version}`, outcomeVersion)
     : live;
-  const text = section(saved.markdown, "Outcome");
-  if (!text) throw new Error(`goal-check.md version ${live.version} has no Outcome section`);
-  return text;
+  return (
+    section(saved.markdown, "Outcome") ||
+    `goal-check.md version ${live.version} has no Outcome section.`
+  );
 }
 
 function headlines(spec: z.output<typeof versionDocument>): Line[] {
@@ -164,10 +171,19 @@ function headlines(spec: z.output<typeof versionDocument>): Line[] {
     .filter((item) => item.type === "requirement")
     .map(({ id, from, to }) => {
       const body = decoder.decode(encoded.subarray(from, to));
-      const headline = /^(?:\*\*|__)(.+?)(?:\*\*|__)\s*$/m.exec(body)?.[1];
-      if (!headline)
-        throw new Error(`Spec version ${spec.number} has no bold headline for requirement ${id}`);
-      return { key: id, text: `- ${id}: ${headline}` };
+      const statement = body
+        .slice(body.indexOf("\n") + 1)
+        .replace(/\n:::\s*$/, "")
+        .trimStart();
+      const bold = /^(\*\*|__)(.+?)\1/.exec(statement);
+      const label = bold?.[2];
+      const prose = statement.slice(bold?.[0].length ?? 0).trimStart();
+      const firstSentence = /^[^\n]+?(?:[.?!](?=\s|$)|(?=\n|$))/.exec(prose)?.[0] ?? "";
+      const headline =
+        label !== undefined && !/^R\d+\.?$/.test(label)
+          ? label
+          : [label, firstSentence].filter(Boolean).join(" ");
+      return { key: id, text: `- ${id}: ${headline || "No headline in this version."}` };
     });
 }
 
@@ -187,7 +203,7 @@ async function collect(input: GoalContextInput, now: number): Promise<GoalBoard>
   const keys = Object.keys(input.state.issues).sort((a, b) =>
     a === input.root ? -1 : b === input.root ? 1 : order(a, b)
   );
-  const plans: GoalBoard["plans"][number][] = [];
+  const plans: { key: string; document: string; version: number }[] = [];
   const ordered: (Line & { id: string; millis: number; fractional: string })[] = [];
   for (const key of keys) {
     const issue = input.state.issues[key];
@@ -217,20 +233,31 @@ async function collect(input: GoalContextInput, now: number): Promise<GoalBoard>
     approvedSpec(input, issuePath),
     lastOutcome(input, `${issuePath}/artifacts/goal-check-md`),
     Promise.all(
-      plans.map(({ document, version }) =>
-        readVersion(input, `/api/v1/artifacts/${encodeURIComponent(document)}`, version)
-      )
+      plans.map(async ({ key, document, version }) => ({
+        key,
+        ...(await readDocument(
+          input,
+          `/api/v1/artifacts/${encodeURIComponent(document)}`,
+          version
+        )),
+      }))
     ),
   ]);
   const linked = new Set<string>();
-  const prefix = `dispatch://${input.root}/spec#b-`;
+  const specRef = `dispatch://${input.root}/spec`;
+  const specArtifact = `dispatch://${input.root}/artifact/${encodeURIComponent(spec.slug)}`;
   for (const plan of planVersions) {
     for (const item of plan.blocks) {
       if (item.type !== "plan_task") continue;
       const serves = item.attributes?.find(({ name }) => name === "serves")?.value;
       if (typeof serves !== "string") continue;
-      for (const ref of serves.split(/\s+/))
-        if (ref.startsWith(prefix)) linked.add(ref.slice(prefix.length));
+      for (const value of serves.split(/\s+/)) {
+        const hash = value.indexOf("#b-");
+        const holder = value.slice(0, hash);
+        if (hash < 0 || (holder !== specRef && holder !== specArtifact)) continue;
+        const ref = parseBlockFragment(value.slice(hash + 3));
+        if (ref !== undefined) linked.add(ref.block);
+      }
     }
   }
   // Date.parse compares only milliseconds, but two Go time values can differ below that precision.
@@ -245,8 +272,9 @@ async function collect(input: GoalContextInput, now: number): Promise<GoalBoard>
   };
   return {
     specVersion: spec.number,
+    specSlug: spec.slug,
     summary: section(spec.markdown, "Summary"),
-    plans,
+    plans: planVersions.map(({ key, slug, number: version }) => ({ key, slug, version })),
     outcome,
     lines,
   };
@@ -307,7 +335,7 @@ function fitLines(title: string, lines: readonly Line[], part: OmittedPart, room
 function render(root: string, read: GoalBoard) {
   const { lines, specVersion, plans } = read;
   const link = `dispatch://${root}`;
-  const specLink = `${link}/spec@v${specVersion}`;
+  const specLink = `${link}/artifact/${encodeURIComponent(read.specSlug)}@v${specVersion}`;
   const outcomeLink = `${link}/artifact/goal-check-md`;
   const mandatory = [
     GOAL_CONTEXT_MARKER,
@@ -320,7 +348,8 @@ function render(root: string, read: GoalBoard) {
   if (plans[0]?.key !== root)
     mandatory.push("The root runs the default task: no plan document, no links.");
   const planLinks = plans.map(
-    ({ key, document, version }) => `Plan: dispatch://${key}/artifact/${document}@v${version}`
+    ({ key, slug, version }) =>
+      `Plan: dispatch://${key}/artifact/${encodeURIComponent(slug)}@v${version}`
   );
   const rest = `… rest: ${link}`;
   let head = mandatory.join("\n");

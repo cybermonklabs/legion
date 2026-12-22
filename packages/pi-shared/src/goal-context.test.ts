@@ -28,7 +28,8 @@ function spec(version: number, count = 60) {
     const n = i + 1;
     const id = `r${n}`;
     const from = encoder.encode(markdown).length;
-    markdown += `:::requirement{#${id}}\n**${headline(n)}**\nThe body must not enter context.\n:::\n\n`;
+    const title = n === 1 ? "**R1.** Keep the result readable." : `**${headline(n)}**`;
+    markdown += `:::requirement{#${id}}\n${title} The body must not enter context.\n:::\n\n`;
     return { type: "requirement", id, from, to: encoder.encode(markdown).length };
   });
   return { number: version, markdown, blocks };
@@ -43,7 +44,9 @@ function plan(version: number, serves: readonly number[]) {
       id: `task-${i}`,
       from: 0,
       to: 0,
-      attributes: [{ name: "serves", value: `dispatch://${ROOT}/spec#b-r${n}` }],
+      attributes: [
+        { name: "serves", value: `dispatch://${ROOT}/spec#b-${n === 35 ? "r%33%35@v3" : `r${n}`}` },
+      ],
     })),
   };
 }
@@ -87,6 +90,9 @@ function fixture({ defaultTask = false, taskCount = 300, requirementCount = 60 }
   };
   const docs = new Map<string, unknown>([
     [atIssue, { primary_artifact_id: "spec" }],
+    ["/api/v1/artifacts/spec", { slug: "spec" }],
+    ["/api/v1/artifacts/root-plan", { slug: "selected-plan" }],
+    ["/api/v1/artifacts/child-plan", { slug: "child-selected-plan" }],
     [
       atReviews,
       [
@@ -160,7 +166,11 @@ test("the approved spec and selected plans are read at their immutable versions,
   const before = await textOf(input);
   expect(before).toContain("Approved spec version: 3");
   expect(before).toContain("Spec 3");
-  expect(before).toContain("dispatch://ACME-1/artifact/root-plan@v7");
+  expect(before).toContain("dispatch://ACME-1/artifact/spec@v3");
+  expect(before).toContain("dispatch://ACME-1/artifact/selected-plan@v7");
+  expect(before).toContain("- r1: R1. Keep the result readable.");
+  expect(before).toContain("- r2: R2. Keep the result readable.");
+  expect(before).not.toContain("The body must not enter context.");
   expect(before).toContain("60 requirements; 25 unlinked; 301 open tasks");
   expect(before).not.toContain("Plan body");
   expect(before).not.toContain("Not the outcome");
@@ -267,6 +277,15 @@ test("the outcome is read from the last saved version, not unsettled text", asyn
   expect(text).not.toContain("Not a heading");
   expect(text).not.toContain("Unsettled note");
   expect(text).not.toContain("Not part of the outcome");
+});
+
+test("a saved goal-check document without an outcome does not hide the goal or board", async () => {
+  const { input, docs } = fixture({ taskCount: 1, requirementCount: 1 });
+  docs.set(atOutcome, { version: 2, markdown: "## Loop breaker\n\nNo outcome was recorded." });
+  const text = await textOf(input);
+  expect(text).toContain("Approved spec version: 3");
+  expect(text).toContain("ACME-1/selected-000");
+  expect(text).toContain("goal-check.md version 2 has no Outcome section.");
 });
 
 test("only Dispatch's not-found answer is read as no goal check yet", async () => {
