@@ -1926,8 +1926,8 @@ func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue
 	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, row, nil), "the close of the issue") != nil, nil
 }
 
-// personsOpenRequest finds a request attributed to a person in the running change.
-// The pull request of the earlier merge is not a pull request for this change.
+// personsOpenRequest finds the request a person made, named or not, that the running change
+// carries. The pull request of the earlier merge is not a pull request for this change.
 func (e *Engine) personsOpenRequest(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.Defect, error) {
 	if !runsNextChange(issue) {
 		return nil, nil
@@ -1943,7 +1943,7 @@ func (e *Engine) personsOpenRequest(ctx context.Context, tx pgx.Tx, issue record
 	for i := range open {
 		request := &open[i]
 		if request.Kind == record.DefectKindRequest && request.Role == record.RequesterPerson &&
-			request.Person != "" && request.CarriedBy == issue.NextChange {
+			request.CarriedBy == issue.NextChange {
 			return request, nil
 		}
 	}
@@ -1963,8 +1963,12 @@ func (e *Engine) keepPersonsRequest(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return err
 	}
-	reason := fmt.Sprintf("%s stays open for request %d from %s. The request ends only when that person closes the issue or this change's pull request merges.",
-		issue.Key, request.ID, request.Person)
+	asker := "a person"
+	if request.Person != "" {
+		asker = request.Person
+	}
+	reason := fmt.Sprintf("%s stays open for request %d from %s. The request ends only when a person closes the issue or this change's pull request merges.",
+		issue.Key, request.ID, asker)
 	return e.notice(ctx, tx, told, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect, Reason: reason})
 }
 
