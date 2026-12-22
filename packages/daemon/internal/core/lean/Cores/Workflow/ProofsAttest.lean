@@ -55,8 +55,8 @@ theorem rejectedAttestation_shape (st : Stepping) (t : Task) (row : Row) :
     | exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun _ h => absurd h hcontra⟩
     | exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ h => absurd h hcontra⟩
 
-/-- What LEGION's rejection that returns nothing tells (2026-12-17 22:48Z (i)(b), (iii), (iv)): at most one role
-message, to the reviewer's role. -/
+/-- What LEGION's rejection that returns nothing tells at the reviewer's completion (2026-12-17 22:48Z (i)(b), (iii),
+(iv)): at most one role message, to the reviewer's role. -/
 def ReviewerTells (l : List Effect) : Prop :=
   l.length ≤ 1 ∧ ∀ f ∈ l, f.kind = EffectRoleMessage ∧ f.message.role = Reviewer
 
@@ -73,42 +73,112 @@ theorem TellsOnly.tasks {st p : Stepping} (h : TellsOnly st p) : p.s.tasks = st.
   obtain ⟨⟨told, last, hs⟩, -, -⟩ := h
   rw [hs]
 
-/-- `tellReviewerOnce` writes its told record and tells the reviewer by a role message, or does nothing. -/
+/-- What a rejection that returns nothing tells at any fact (Go `review.go:741-767` at ee7c1f79): at most one tell to
+the reviewer's role, a role message, or, outside the reviewer's completion, a prompt (`EffectTell`, main's engine's cap
+prompt: the failure on main and the engine's clarification). -/
+def ReviewerPrompts (l : List Effect) : Prop :=
+  l.length ≤ 1 ∧ ∀ f ∈ l, f.kind = EffectRoleMessage ∧ f.message.role = Reviewer ∨
+    f.kind = EffectTell ∧ f.tell.role = Reviewer
+
+/-- A step that writes only the state's told records and its effect allocator, and appends only the reviewer's tell
+or prompt (`ReviewerPrompts`). -/
+def PromptsOnly (st p : Stepping) : Prop :=
+  (∃ told last, p.s = { st.s with told, lastEffect := last }) ∧
+  (∃ msgs, p.effects = st.effects ++ msgs ∧ ReviewerPrompts msgs) ∧ p.«at» = st.«at»
+
+theorem PromptsOnly.refl (st : Stepping) : PromptsOnly st st :=
+  ⟨⟨st.s.told, st.s.lastEffect, rfl⟩, ⟨[], by simp, by simp [ReviewerPrompts]⟩, rfl⟩
+
+theorem PromptsOnly.tasks {st p : Stepping} (h : PromptsOnly st p) : p.s.tasks = st.s.tasks := by
+  obtain ⟨⟨told, last, hs⟩, -, -⟩ := h
+  rw [hs]
+
+theorem TellsOnly.prompts {st p : Stepping} (h : TellsOnly st p) : PromptsOnly st p := by
+  obtain ⟨hs, ⟨msgs, he, hl, hm⟩, ha⟩ := h
+  exact ⟨hs, ⟨msgs, he, hl, fun f hf => Or.inl (hm f hf)⟩, ha⟩
+
+/-- `tellReviewerOnce` writes its told record and tells the reviewer by a role message or a prompt, or does nothing. -/
+theorem tellReviewerOnce_prompts (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String) (prompt : Bool)
+    (words : String → String → String) : PromptsOnly st (tellReviewerOnce st t row other kind prompt words) := by
+  unfold tellReviewerOnce
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact PromptsOnly.refl st
+  · split
+    · split
+      · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerPrompts, EffectTell]⟩, rfl⟩
+      · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerPrompts]⟩, rfl⟩
+    · exact ⟨⟨_, _, rfl⟩, ⟨[], by simp, by simp [ReviewerPrompts]⟩, rfl⟩
+
+/-- `tellReviewerOnce` with no prompt writes its told record and tells the reviewer by a role message, or does
+nothing. -/
 theorem tellReviewerOnce_shape (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String)
-    (words : String → String → String) : TellsOnly st (tellReviewerOnce st t row other kind words) := by
+    (words : String → String → String) : TellsOnly st (tellReviewerOnce st t row other kind false words) := by
   unfold tellReviewerOnce
   dsimp only [Id.run, pure, bind]
   split
   · exact TellsOnly.refl st
   · split
-    · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerTells]⟩, rfl⟩
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerTells]⟩, rfl⟩
     · exact ⟨⟨_, _, rfl⟩, ⟨[], by simp, by simp [ReviewerTells]⟩, rfl⟩
 
-/-- `tellRejection` tells only (`TellsOnly`). -/
-theorem tellRejection_shape (st : Stepping) (t : Task) (row : Row) (other : Nat) :
-    TellsOnly st (tellRejection st t row other) := by
+/-- `tellClarification` writes its told record and asks the reviewer by a prompt, or does nothing. -/
+theorem tellClarification_shape (st : Stepping) (t : Task) (row : Row) (inputs : List String) :
+    PromptsOnly st (tellClarification st t row inputs) := by
+  unfold tellClarification
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact PromptsOnly.refl st
+  · split
+    · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerPrompts, EffectTell]⟩, rfl⟩
+    · exact ⟨⟨_, _, rfl⟩, ⟨[], by simp, by simp [ReviewerPrompts]⟩, rfl⟩
+
+/-- `tellRejection` tells or prompts only (`PromptsOnly`), at any fact. -/
+theorem tellRejection_prompts (st : Stepping) (t : Task) (row : Row) (other : Nat) (by_ : String) :
+    PromptsOnly st (tellRejection st t row other by_) := by
   unfold tellRejection
   split
-  · exact tellReviewerOnce_shape _ _ _ _ _ _
+  · split
+    · split
+      · exact tellClarification_shape _ _ _ _
+      · exact PromptsOnly.refl st
+    · exact tellReviewerOnce_prompts _ _ _ _ _ _ _
+  · exact PromptsOnly.refl st
+
+/-- At the reviewer's completion `tellRejection` tells only (`TellsOnly`): role messages, and no clarification. -/
+theorem tellRejection_shape (st : Stepping) (t : Task) (row : Row) (other : Nat) :
+    TellsOnly st (tellRejection st t row other byCompletion) := by
+  unfold tellRejection
+  split
+  · split
+    · simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+      exact TellsOnly.refl st
+    · simp only [bne_self_eq_false, Bool.and_false]
+      exact tellReviewerOnce_shape _ _ _ _ _ _
   · exact TellsOnly.refl st
 
-theorem tellRejection_tasks (st : Stepping) (t : Task) (row : Row) (other : Nat) :
-    (tellRejection st t row other).s.tasks = st.s.tasks := (tellRejection_shape st t row other).tasks
+theorem tellRejection_tasks (st : Stepping) (t : Task) (row : Row) (other : Nat) (by_ : String) :
+    (tellRejection st t row other by_).s.tasks = st.s.tasks := (tellRejection_prompts st t row other by_).tasks
 
-/-- The round (`openRound`, LEGION 2026-12-17 23:07Z) writes only the effect allocator and appends its effect. -/
+/-- The round (`openRound`, LEGION 2026-12-17 23:07Z; INFRA-6532 spec R7 revised 2026-12-19) writes only the effect
+allocator, appends its effect, and records its episode as the task's round (`RoundSet`). -/
 theorem openRound_state (st : Stepping) (ti : Nat) (w : StepRecord) :
-    ∃ last, (openRound st ti w).s = { st.s with lastEffect := last } := by
+    ∃ last tasks, (openRound st ti w).s = { st.s with lastEffect := last, tasks } ∧ RoundSet st.s.tasks tasks ti := by
   unfold openRound
+  dsimp only
   split
-  · exact ⟨_, rfl⟩
-  · exact ⟨st.s.lastEffect, rfl⟩
+  · exact ⟨_, _, rfl, _, rfl⟩
+  · exact ⟨st.s.lastEffect, st.s.tasks, rfl, RoundSet.refl _ _⟩
 
-theorem openRound_tasks (st : Stepping) (ti : Nat) (w : StepRecord) : (openRound st ti w).s.tasks = st.s.tasks := by
-  obtain ⟨last, h⟩ := openRound_state st ti w
+theorem openRound_tasks (st : Stepping) (ti : Nat) (w : StepRecord) :
+    RoundSet st.s.tasks (openRound st ti w).s.tasks ti := by
+  obtain ⟨last, tasks, h, hr⟩ := openRound_state st ti w
   rw [h]
+  exact hr
 
 theorem openRound_owed (st : Stepping) (ti : Nat) (w : StepRecord) : (openRound st ti w).s.owed = st.s.owed := by
-  obtain ⟨last, h⟩ := openRound_state st ti w
+  obtain ⟨last, tasks, h, -⟩ := openRound_state st ti w
   rw [h]
 
 
@@ -407,7 +477,7 @@ theorem agentMoots_eq_of {q p : Stepping} (h : AgentMoots q p) :
 
 theorem mootAgentTask_moots (q : Stepping) (task : String) (by_ : Core.Withdrawal) :
     AgentMoots q (mootAgentTask q task by_) := by
-  unfold mootAgentTask
+  unfold mootAgentTask withdrawAgentWaits
   simp only [Id.run_bind, Id.run_pure]
   refine forIn_invariant (β := Stepping × Nat) _ _ _ (fun p => AgentMoots q p.1) ?_ ?_
   · exact ⟨q.s.agentWaiters, q.s.lastEffect, [], rfl, by simp, rfl⟩
@@ -527,11 +597,147 @@ theorem mootAgentTask_spec (st : Stepping) (task : String) (by_ : Core.Withdrawa
       s.lastEffect := st.s.lastEffect + Int64.ofNat ms.length,
       effects := st.effects ++ ms } := by
   intro ms
-  unfold mootAgentTask
+  unfold mootAgentTask withdrawAgentWaits
   exact mootAgentTask_loop task by_ st.s.agentWaiters st.s.agentWaiters [] st rfl rfl
 
 /-- info: 'Workflow.mootAgentTask_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms mootAgentTask_spec
+
+/-- The withdrawals of the held starts `which` names, numbered after `last`: one for each with an episode, in order, by
+`by_`, or by `RunEnd` for one of another generation (`withdrawAgentWaits`). -/
+def waitWithdrawals (issue : String) (generation : Int64) (which : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    Core.EffectID → List AgentWaiter → List Effect
+  | _, [] => []
+  | last, w :: ws =>
+    if (which w && w.episode != 0) = true then
+      { (default : Effect) with
+        id := last + 1, kind := EffectMoot,
+        moot := { kind := "start", subject := agentWaitSubject issue w, episode := w.episode,
+                  by_ := if w.generation != generation then Core.RunEnd else by_ } } ::
+        waitWithdrawals issue generation which by_ (last + 1) ws
+    else waitWithdrawals issue generation which by_ last ws
+
+abbrev withdrawStep (which : AgentWaiter → Bool) (by_ : Core.Withdrawal) (_ : AgentWaiter) (p : Stepping × Nat) :
+    Id (ForInStep (Stepping × Nat)) :=
+  let w := p.1.s.agentWaiters.getD p.2 default
+  if (!which w) = true then pure (ForInStep.yield (p.1, p.2 + 1))
+  else if (w.episode == 0) = true then pure (ForInStep.yield (removeAgentWait p.1 p.2, p.2))
+  else pure (ForInStep.yield
+    (mootAgentWait p.1 p.2 (if (w.generation != p.1.s.generation) = true then Core.RunEnd else by_), p.2))
+
+/-- `withdrawAgentWaits`'s loop runs once per wait of the list it started on, whatever it iterates, and the index it
+carries is the number of waits it kept. -/
+theorem withdrawAgentWaits_loop (which : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    ∀ (rest xs pre : List AgentWaiter) (q : Stepping), xs.length = rest.length → q.s.agentWaiters = pre ++ rest →
+      let ms := waitWithdrawals q.s.issue q.s.generation which by_ q.s.lastEffect rest
+      (forIn (m := Id) xs (q, pre.length) (withdrawStep which by_)).1 =
+        { q with
+          s.agentWaiters := pre ++ rest.filter (fun w => !which w),
+          s.lastEffect := q.s.lastEffect + Int64.ofNat ms.length,
+          effects := q.effects ++ ms }
+  | [], xs, pre, q, hl, hq => by
+    obtain rfl : xs = [] := List.length_eq_zero_iff.mp hl
+    rcases q with ⟨qs, qe, qa⟩
+    simp only at hq
+    simp [waitWithdrawals, ← hq]
+    rfl
+  | w :: rest, xs, pre, q, hl, hq => by
+    obtain ⟨x, xs, rfl⟩ : ∃ x xs', xs = x :: xs' := List.exists_cons_of_length_eq_add_one hl
+    simp only [List.length_cons, Nat.add_right_cancel_iff] at hl
+    have hw : q.s.agentWaiters.getD pre.length default = w := by simp [hq]
+    have hrm : q.s.agentWaiters.take pre.length ++ q.s.agentWaiters.drop (pre.length + 1) = pre ++ rest := by
+      simp [hq]
+    by_cases ht : (!which w) = true
+    · have hs : withdrawStep which by_ x (q, pre.length) = pure (ForInStep.yield (q, pre.length + 1)) := by
+        simp only [withdrawStep, hw, ht, ↓reduceIte]
+      rw [List.forIn_cons, hs]
+      simp only [pure_bind]
+      have ih := withdrawAgentWaits_loop which by_ rest xs (pre ++ [w]) q hl (by simp [hq])
+      simp only [List.length_append, List.length_singleton] at ih
+      rw [ih]
+      have hf : which w = false := by simpa using ht
+      have hc : (which w && w.episode != 0) = false := by simp [hf]
+      simp [waitWithdrawals, hc, hf]
+    · have ht' : which w = true := by simpa using ht
+      by_cases he : (w.episode == 0) = true
+      · have hs : withdrawStep which by_ x (q, pre.length) =
+            pure (ForInStep.yield (removeAgentWait q pre.length, pre.length)) := by
+          simp only [withdrawStep, hw, ht, he, Bool.false_eq_true, ↓reduceIte]
+        rw [List.forIn_cons, hs]
+        simp only [pure_bind]
+        have ih := withdrawAgentWaits_loop which by_ rest xs pre (removeAgentWait q pre.length) hl
+          (by simp only [removeAgentWait, hrm])
+        rw [ih]
+        have hc : (which w && w.episode != 0) = false := by
+          simp only [beq_iff_eq] at he
+          simp [he]
+        have hsw : waitWithdrawals q.s.issue q.s.generation which by_ q.s.lastEffect (w :: rest) =
+            waitWithdrawals q.s.issue q.s.generation which by_ q.s.lastEffect rest := by
+          rw [waitWithdrawals, ite_eq_right (by simp [hc])]
+        simp [hsw, ht', removeAgentWait]
+      · have hs : withdrawStep which by_ x (q, pre.length) =
+            pure (ForInStep.yield (mootAgentWait q pre.length
+              (if (w.generation != q.s.generation) = true then Core.RunEnd else by_), pre.length)) := by
+          simp only [withdrawStep, hw, ht, he, Bool.false_eq_true, ↓reduceIte]
+        rw [List.forIn_cons, hs]
+        simp only [pure_bind]
+        have ih := withdrawAgentWaits_loop which by_ rest xs pre
+          (mootAgentWait q pre.length (if (w.generation != q.s.generation) = true then Core.RunEnd else by_)) hl
+          (by simp only [mootAgentWait, removeAgentWait, emit, hw]; exact hrm)
+        rw [ih]
+        have hc : (which w && w.episode != 0) = true := by
+          simp only [beq_iff_eq] at he
+          simp [he, ht']
+        rw [waitWithdrawals, ite_eq_left hc]
+        simp only [List.length_cons, mootAgentWait, removeAgentWait, emit, hw,
+          List.filter_cons, ht', Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.append_assoc,
+          List.cons_append, List.nil_append, Int64.ofNat_add, Int64.add_assoc]
+        rw [Int64.add_comm 1]
+        rfl
+
+/-- `withdrawAgentWaits` drops every wait `which` names and withdraws, in order, the held start of each that has an
+episode. -/
+theorem withdrawAgentWaits_spec (st : Stepping) (which : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    let ms := waitWithdrawals st.s.issue st.s.generation which by_ st.s.lastEffect st.s.agentWaiters
+    withdrawAgentWaits st which by_ = { st with
+      s.agentWaiters := st.s.agentWaiters.filter (fun w => !which w),
+      s.lastEffect := st.s.lastEffect + Int64.ofNat ms.length,
+      effects := st.effects ++ ms } := by
+  intro ms
+  unfold withdrawAgentWaits
+  exact withdrawAgentWaits_loop which by_ st.s.agentWaiters st.s.agentWaiters [] st rfl rfl
+
+/-- info: 'Workflow.withdrawAgentWaits_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms withdrawAgentWaits_spec
+
+/-- A reset's withdrawal of the reruns' unrun starts (`supersedeReruns`) writes the owed starts, which it only drops,
+the counter, the waits and the effects alone. -/
+theorem supersedeReruns_eq (st : Stepping) (t : Task) :
+    ∃ ow L ws E, (∀ o ∈ ow, o ∈ st.s.owed) ∧ supersedeReruns st t =
+      { st with s.owed := ow, s.lastEffect := L, s.agentWaiters := ws, effects := E } := by
+  unfold supersedeReruns
+  simp only [Id.run_bind, Id.run_pure]
+  show ∃ ow L ws E, (∀ o ∈ ow, o ∈ st.s.owed) ∧ withdrawAgentWaits _ _ _ = _
+  have hloop : ∀ b : Stepping, (∃ ow L E, (∀ o ∈ ow, o ∈ st.s.owed) ∧
+        b = { st with s.owed := ow, s.lastEffect := L, effects := E }) →
+      ∃ ow L ws E, (∀ o ∈ ow, o ∈ st.s.owed) ∧ withdrawAgentWaits b
+        (fun w => w.task == t.id && t.reruns.contains w.place && w.place != t.«at») Core.EntrySuperseded =
+        { st with s.owed := ow, s.lastEffect := L, s.agentWaiters := ws, effects := E } := by
+    rintro b ⟨ow, L, E, hsub, rfl⟩
+    rw [withdrawAgentWaits_spec]
+    exact ⟨ow, _, _, _, hsub, rfl⟩
+  apply hloop
+  refine forIn_invariant _ _ _ (fun b => ∃ ow L E, (∀ o ∈ ow, o ∈ st.s.owed) ∧
+    b = { st with s.owed := ow, s.lastEffect := L, effects := E })
+    ⟨st.s.owed, st.s.lastEffect, st.effects, fun _ h => h, rfl⟩ ?_
+  rintro place b ⟨ow, L, E, hsub, rfl⟩
+  split
+  · rw [mootOwed_eq]
+    exact ⟨_, _, _, fun o ho => hsub o (List.mem_filter.mp ho).1, rfl⟩
+  · exact ⟨ow, L, E, hsub, rfl⟩
+
+/-- info: 'Workflow.supersedeReruns_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms supersedeReruns_eq
 
 /-- `setAgentWaitFailure` changes only the agent waits. -/
 theorem setAgentWaitFailure_eq (q : Stepping) (ep : Core.EffectID) (f : FailedInput) :

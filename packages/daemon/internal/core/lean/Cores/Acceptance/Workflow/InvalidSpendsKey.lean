@@ -87,7 +87,7 @@ theorem f0_facts : f0.kind = EffectRefuse ∧ expects (at_ 1) f0 = none := by de
 
 theorem paired : Paired (at_ 1) [f0] := by
   simp only [Paired]
-  exact ⟨by rw [f0_facts.1]; decide, f0_facts.2⟩
+  exact ⟨by rw [f0_facts.1]; decide, f0_facts.2, by unfold ResentOwe; rw [f0_facts.1]; decide⟩
 
 theorem f0_only {f : Effect} (hf : f ∈ (broken (at_ 1) e0).2) : f.kind = EffectRefuse := by
   rw [planted, out_one] at hf

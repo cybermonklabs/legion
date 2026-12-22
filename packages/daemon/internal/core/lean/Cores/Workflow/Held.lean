@@ -11,12 +11,19 @@ namespace Workflow
 def roleTopicPrefix : String := "notifications.role."
 
 -- Use structural recursion over characters so `decide +kernel` can evaluate the notice.
+/-- One character of Go's `jjrevset.stringLiteral` (`core/jjrevset/revset.go:6` at 62f305f0): `\` and `"` escaped. -/
 private def revsetChar (c : Char) : String :=
   if c == '"' || c == '\\' then "\\" ++ c.toString else c.toString
 
+/-- One character of Go's `jjrevset.OneOriginShell` quoting (`revset.go:21-23` at 62f305f0): `'` closes, escapes and
+reopens the shell argument. -/
 private def shellChar (c : Char) : String :=
   if c == '\'' then "'\\''" else c.toString
 
+/-- Go's `pullRequestAtAnotherHeadWords` (`core/workflow/words_held.go:13-27` at 62f305f0; main's eb3c1da3, #11587):
+the implementer stands on the one commit of the pull request's branch at origin, `jjrevset.OneOriginShell(pr.Branch)`
+(`revset.go:8-23`: `exactly(remote_bookmarks(exact:"<branch>", exact:"origin"), 1)` as one shell argument), and only
+once the fetch succeeded. -/
 def pullRequestAtAnotherHeadWords (issue commit : String) (pr : PullRequest) (implementer : String) : String :=
   let branch := String.join (pr.branch.toList.map revsetChar)
   let revset := s!"exactly(remote_bookmarks(exact:\"{branch}\", exact:\"origin\"), 1)"

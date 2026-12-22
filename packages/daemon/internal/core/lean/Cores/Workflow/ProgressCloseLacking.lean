@@ -916,13 +916,8 @@ theorem release_none (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPos
       (endOverRuns (settleFix s «at») none)
     have g2 := ProgressSettle.joinCarried_grows (releaseHeldRetro (endOverRuns (settleFix s «at») none))
     have g3 := returnLacking_grows (settleInput s «at»)
-    obtain ⟨f, hf, hle⟩ := ((hb.grows g1).grows g2).grows g3
     rw [step_settle_effects] at hid
-    have := hid f hf
-    rw [Int64.lt_iff_toInt_lt] at this
-    rw [Int64.le_iff_toInt_le] at hle
-    simp at this hle
-    omega
+    exact (((hb.grows g1).grows g2).grows g3).false hid
   · exact ProgressSettle.releaseHeldRetro_inv hi
 
 /-- **The state the settle's last pass reads, from the settle's stepping** (`settleFix`): the run end and the release

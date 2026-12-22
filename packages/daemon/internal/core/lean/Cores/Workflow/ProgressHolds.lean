@@ -77,7 +77,21 @@ instance (s : State) (o : Owe) : Decidable (StartMatches s o) := by unfold Start
 instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
 instance (l : List Effect) : Decidable (IdsPositive l) := by unfold IdsPositive; infer_instance
 instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by unfold IdleCarried; infer_instance
-instance (s : State) (t : Task) : Decidable (Carried s t) := by unfold Carried; infer_instance
+instance mergeRerunHeldExists (s : State) (t : Task) (p : Int64) : Decidable (∃ i, MergeRerunHeld s t p i) :=
+  decidable_of_iff (∃ i, i < s.agentWaiters.length ∧ MergeRerunHeld s t p i)
+    ⟨fun ⟨i, _, h⟩ => ⟨i, h⟩, fun ⟨i, h⟩ => ⟨i, h.1, h⟩⟩
+instance (s : State) (t : Task) (p : Int64) : Decidable (MergeRerunCarried s t p) := by
+  unfold MergeRerunCarried; infer_instance
+/-- A claim of each place where `t` runs a stale step again at its merge reads its first stale step alone. -/
+instance mergeRerunAtAll (t : Task) (P : Int64 → Prop) [DecidablePred P] :
+    Decidable (∀ p, MergeRerunAt t p → P p) :=
+  decidable_of_iff (∀ p ∈ t.reruns.head?.toList, MergeRerunAt t p → P p)
+    ⟨fun h p hp => h p (by rw [hp.2.2]; exact List.mem_singleton_self p) hp, fun h p _ => h p⟩
+/-- `CarriedEx`, decided one conjunct at a time. -/
+instance (P : List (String × Int64)) (s : State) (t : Task) : Decidable (CarriedEx P s t) := by
+  unfold CarriedEx
+  repeat' refine @instDecidableAnd _ _ ?_ ?_
+  all_goals infer_instance
 instance (P : List (String × Int64)) (s : State) : Decidable (Ledger P s) := by unfold Ledger; infer_instance
 instance (s : State) : Decidable (Occupants s) := by unfold Occupants; infer_instance
 instance (s : State) : Decidable (NoHolds s) := by unfold NoHolds; infer_instance
@@ -120,6 +134,10 @@ theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr :
   | mergeQueued hm => exact hr hm.1.1
   | needsWait hu _ _ _ _ => exact hr hu.1
   | startReady _ hu _ => exact hr hu.1
+  | rerunOwed hm _ => exact hr hm.1.1
+  | rerunReport hm _ => exact hr hm.1.1
+  | rerunHeld _ hm _ _ _ _ _ => exact hr hm.1.1
+  | rerunSettle hm _ => exact hr hm.1.1
   | heldByVerifying hw hv => exact hV ⟨hw, hv⟩
 
 /-- A running task that waits for nothing has no next move where it has started (its place is not 0), nothing is owed
@@ -157,6 +175,10 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
   | mergeQueued hm => exact hM hm.2.1
   | needsWait hu _ _ _ _ => exact h0 hu.2.2
   | startReady _ hu _ => exact h0 hu.2.2
+  | rerunOwed hm _ => exact hM hm.2.1
+  | rerunReport hm _ => exact hM hm.2.1
+  | rerunHeld _ hm _ _ _ _ _ => exact hM hm.2.1
+  | rerunSettle hm _ => exact hM hm.2.1
   | heldByVerifying hv _ => rw [hw] at hv; exact absurd hv (by decide)
 
 /-- A task that waits for its agent has no next move where no held start of it is blocked (`Blocked`): its only move
@@ -181,6 +203,10 @@ theorem held_free_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs
   | notice _ hn _ => cases hn <;> exact hni ‹Idle t›
   | mergeQueued hm => exact hni hm.1
   | startReady _ hu' _ => exact hu hu'
+  | rerunOwed hm _ => exact hni hm.1
+  | rerunReport hm _ => exact hni hm.1
+  | rerunHeld _ hm _ _ _ _ _ => exact hni hm.1
+  | rerunSettle hm _ => exact hni hm.1
   | heldByVerifying hv _ => exact absurd (hw.symm.trans hv) (by decide)
 
 /-- The only task of a state. -/

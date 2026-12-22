@@ -56,7 +56,26 @@ instance (s : State) (o : Owe) : Decidable (StartMatches s o) := by unfold Start
 instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
 instance (l : List Effect) : Decidable (IdsPositive l) := by unfold IdsPositive; infer_instance
 instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by unfold IdleCarried; infer_instance
-instance (s : State) (t : Task) : Decidable (Carried s t) := by unfold Carried; infer_instance
+instance mergeRerunHeldExists (s : State) (t : Task) (p : Int64) : Decidable (∃ i, MergeRerunHeld s t p i) :=
+  decidable_of_iff (∃ i, i < s.agentWaiters.length ∧ MergeRerunHeld s t p i)
+    ⟨fun ⟨i, _, h⟩ => ⟨i, h⟩, fun ⟨i, h⟩ => ⟨i, h.1, h⟩⟩
+instance (s : State) (t : Task) (p : Int64) : Decidable (MergeRerunCarried s t p) := by
+  unfold MergeRerunCarried; infer_instance
+/-- A claim of each place where `t` runs a stale step again at its merge reads its first stale step alone. -/
+instance mergeRerunAtAll (t : Task) (P : Int64 → Prop) [DecidablePred P] :
+    Decidable (∀ p, MergeRerunAt t p → P p) :=
+  decidable_of_iff (∀ p ∈ t.reruns.head?.toList, MergeRerunAt t p → P p)
+    ⟨fun h p hp => h p (by rw [hp.2.2]; exact List.mem_singleton_self p) hp, fun h p _ => h p⟩
+/-- A place where `t` runs a stale step again at its merge is its first stale step. -/
+instance mergeRerunAtSome (t : Task) (P : Int64 → Prop) [DecidablePred P] :
+    Decidable (∃ p, MergeRerunAt t p ∧ P p) :=
+  decidable_of_iff (∃ p ∈ t.reruns.head?.toList, MergeRerunAt t p ∧ P p)
+    ⟨fun ⟨p, _, h⟩ => ⟨p, h⟩, fun ⟨p, h⟩ => ⟨p, by rw [h.1.2.2]; exact List.mem_singleton_self p, h⟩⟩
+/-- `CarriedEx`, decided one conjunct at a time. -/
+instance (P : List (String × Int64)) (s : State) (t : Task) : Decidable (CarriedEx P s t) := by
+  unfold CarriedEx
+  repeat' refine @instDecidableAnd _ _ ?_ ?_
+  all_goals infer_instance
 instance (P : List (String × Int64)) (s : State) : Decidable (Ledger P s) := by unfold Ledger; infer_instance
 instance (s : State) : Decidable (Occupants s) := by unfold Occupants; infer_instance
 instance (s : State) : Decidable (NoHolds s) := by unfold NoHolds; infer_instance
@@ -150,11 +169,15 @@ theorem no_move_all {reaches : Notice → Prop} {s : State}
   | mergeQueued hq => exact fun hm => (h _ hm).1 hq.1
   | needsWait hu => exact fun hm => (h _ hm).1 hu.idle
   | startReady _ hu => exact fun hm => (h _ hm).1 hu.idle
+  | rerunOwed hr => exact fun hm => (h _ hm).1 hr.1
+  | rerunReport hr => exact fun hm => (h _ hm).1 hr.1
+  | rerunHeld _ hr => exact fun hm => (h _ hm).1 hr.1
+  | rerunSettle hr => exact fun hm => (h _ hm).1 hr.1
   | heldByVerifying hw hv => exact fun hm => (h _ hm).2.2.2.2 ⟨hw, hv⟩
 
 /-- A task idle at a step that is neither an acceptance, an implementation nor a merge, at a place above 0, has no next
 move where no start is owed to it and its run's report is not owed: M7's notices need an acceptance, an implementation
-or a merge, M8 a merge, and M6 for an unstarted task and M9 need it at place 0. -/
+or a merge, M8 and M10 a merge, and M6 for an unstarted task and M9 need it at place 0. -/
 theorem idle_other_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Idle t) (hO : ¬ StartOwed s t)
     (hR : ¬ ReportOwed s t) (hA : phaseAt t ≠ Accepting) (hP : phaseAt t ≠ Implementing) (hM : phaseAt t ≠ Merging)
     (h0 : t.«at» ≠ 0) : ¬ NextMove reaches s t := by
@@ -184,20 +207,29 @@ theorem idle_other_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
   | mergeQueued hq => exact hM hq.2.1
   | needsWait hu => exact h0 hu.2.2
   | startReady _ hu => exact h0 hu.2.2
+  | rerunOwed hr _ => exact hM hr.2.1
+  | rerunReport hr _ => exact hM hr.2.1
+  | rerunHeld _ hr _ _ _ _ _ => exact hM hr.2.1
+  | rerunSettle hr _ => exact hM hr.2.1
   | heldByVerifying hw' => rw [hw] at hw'; exact absurd hw' (by decide +kernel)
 
-/-- A task idle at its merge has no next move where no start is owed to it, its run's report is not owed, and its own
-pull request is neither open, merged nor closed: M7's merge notices read its own pull request merged
-(`mergedIntoIssueBase`, and `closeHeld` through `onMainByOwnPullRequest`) or closed, M8 open, and M6 for an unstarted
-task and M9 need it at place 0, where no step, so no merge, stands. -/
+/-- A task idle at its merge has no next move where no start is owed to it, its run's report is not owed, its own
+pull request is neither open, merged nor closed, and it owes no rerun: M7's merge notices read its own pull request
+merged (`mergedIntoIssueBase`, and `closeHeld` through `onMainByOwnPullRequest`) or closed, M8 open, M6 for an
+unstarted task and M9 need it at place 0, where no step, so no merge, stands, and M10 a stale step to run again at its
+merge. -/
 theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Idle t) (hO : ¬ StartOwed s t)
     (hR : ¬ ReportOwed s t) (hM : phaseAt t = Merging) (hOp : t.pullState ≠ PullRequestOpen)
-    (hMg : t.pullState ≠ PullRequestMerged) (hCl : t.pullState ≠ PullRequestClosed) (h0 : t.«at» ≠ 0) :
-    ¬ NextMove reaches s t := by
+    (hMg : t.pullState ≠ PullRequestMerged) (hCl : t.pullState ≠ PullRequestClosed) (h0 : t.«at» ≠ 0)
+    (hrr : t.reruns = []) : ¬ NextMove reaches s t := by
   have hs : t.state = TaskRunning := hI.1
   have hw : t.wait = "" := hI.2
   have hnp : t.state ≠ TaskPassed := by rw [hs]; decide +kernel
   have hna : t.wait ≠ WaitAttestation := by rw [hw]; decide +kernel
+  have hnr : ∀ p, ¬ MergeRerunAt t p := fun _ hra => by
+    have hh := hra.2.2
+    rw [hrr] at hh
+    exact absurd hh (by simp)
   have hom : onMainByOwnPullRequest t = false := by
     unfold onMainByOwnPullRequest; simp [hMg]
   intro h
@@ -222,6 +254,10 @@ theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
   | mergeQueued hq => exact hOp hq.2.2
   | needsWait hu => exact h0 hu.2.2
   | startReady _ hu => exact h0 hu.2.2
+  | rerunOwed hr _ => exact hnr _ hr
+  | rerunReport hr _ => exact hnr _ hr
+  | rerunHeld _ hr _ _ _ _ _ => exact hnr _ hr
+  | rerunSettle hr _ => exact hnr _ hr
   | heldByVerifying hw' => rw [hw] at hw'; exact absurd hw' (by decide +kernel)
 
 /-- A task that is neither idle, waiting for its agent nor for a join, whose read is not due, that waits for no other
@@ -292,14 +328,14 @@ refused"). From `mergeOwed`, where `m`'s report is owed (M3), the merger's repor
 takes it (the row completed at 200) and moves nothing: #10082's `report` has no branch for a merge
 (`Step.lean:601-766`). The close keeps the run (its task stands idle at its place) and moves nothing. No case of
 `NextMove` reads the configuration: the report is taken (M3 needs it owed), M8 needs `m`'s own pull request open, M7's
-merge notices need it merged or closed. -/
+merge notices need it merged or closed, and M10 a stale step to run again at the merge, which `m` does not owe. -/
 theorem mergeAtClosedPull_stalls :
     Stalls mergeOwed mergeFact 300 [] [] mergeTask ∧ NextMove (fun _ => True) mergeOwed mergeTask ∧
       Inv mergeAtRest ∧ Kept mergeAtRest ∧ Close.MergeAtClosedPull mergeAtRest mergeTask ∧
       ¬ Close.NoMergeAtClosedPull mergeAtRest := by
   refine ⟨⟨by inv_dec (fun _ => 0), by decide +kernel, ?_, by decide +kernel, by decide +kernel, by decide +kernel,
     fun _ => idle_merge_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩,
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩,
     NextMove.report (by decide +kernel) (by decide +kernel), by unfold mergeAtRest; inv_dec (fun _ => 0),
     by decide +kernel, by decide +kernel, by decide +kernel⟩
   simp only [mergeFact, FactActs, ActsOK, CloseOK]

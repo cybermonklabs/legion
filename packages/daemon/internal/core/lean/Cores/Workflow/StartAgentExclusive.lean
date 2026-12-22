@@ -233,7 +233,7 @@ theorem find?_put {l : List AgentOccupant} {v : AgentOccupant} {p : AgentOccupan
       apply hp
       have := byTask_eq.1 heq
       rwa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some] at this
-    rw [List.set_eq_take_append_cons_drop, if_pos hi]
+    rw [List.set_eq_take_append_cons_drop, ite_eq_left hi]
     conv => rhs; rw [← List.take_append_drop i l, List.drop_eq_getElem_cons hi]
     rw [List.find?_append, List.find?_append, List.find?_cons, List.find?_cons, hv, hli]
 
@@ -399,12 +399,12 @@ theorem owes_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step
   · rename_i hg
     have hg' : (!s.runningAgentsKnown || t.id == "" || start.claim == "" || step.owner) = true := by
       simpa [hm'] using hg
-    rw [if_pos hg']
+    rw [ite_eq_left hg']
     exact ⟨rfl, rfl, rfl, ⟨_, rfl, rfl, rfl, rfl⟩, rfl⟩
   · rename_i hg
     have hg' : ¬ (!s.runningAgentsKnown || t.id == "" || start.claim == "" || step.owner) = true := by
       simpa [hm'] using hg
-    rw [if_neg hg']
+    rw [ite_eq_right hg']
     exact ⟨rfl, rfl, rfl, ⟨_, rfl, rfl, rfl, rfl⟩, rfl⟩
 
 /-- The free answer's state at a merge: a merge reserves no agent, so the running agents are the input's
@@ -436,10 +436,10 @@ theorem owes_merge_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat)
     · rw [List.mem_singleton] at h
       exact absurd (congrArg Owed.task h) hne
   unfold AwaitAgentRepeat.owes
-  cases htk : takesMergeAtMove s (s.tasks.getD ti default)
-  · have ht : (step.phase == Merging && takesMergeAtMove ({ s, effects := [], «at» := at_ } : Stepping).s t) =
+  cases htk : takesMergeNow s (s.tasks.getD ti default)
+  · have ht : (step.phase == Merging && takesMergeNow ({ s, effects := [], «at» := at_ } : Stepping).s t) =
         false := by
-      show (step.phase == Merging && takesMergeAtMove s (s.tasks.getD ti default)) = false
+      show (step.phase == Merging && takesMergeNow s (s.tasks.getD ti default)) = false
       rw [htk, Bool.and_false]
     cases hb : ((s.tasks.getD ti default).pullState == PullRequestMerged &&
         (s.tasks.getD ti default).pullMergedIntoIssueBase)
@@ -464,9 +464,9 @@ theorem owes_merge_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat)
         start.report start.reason default start.failed ht hmb, tellEnded_spec]
       exact ⟨rfl, rfl, rfl, Or.inl rfl, fun o ho _ => (List.mem_filter.1 ho).1⟩
   · -- the merge already made taken (row 5's rule)
-    have ht : (step.phase == Merging && takesMergeAtMove ({ s, effects := [], «at» := at_ } : Stepping).s t) =
+    have ht : (step.phase == Merging && takesMergeNow ({ s, effects := [], «at» := at_ } : Stepping).s t) =
         true := by
-      show (step.phase == Merging && takesMergeAtMove s (s.tasks.getD ti default)) = true
+      show (step.phase == Merging && takesMergeNow s (s.tasks.getD ti default)) = true
       rw [htk, hm']; rfl
     rw [enterReady_agent_take { s, effects := [], «at» := at_ } t step start.claim start.movedBack start.report
       start.reason default start.failed ht, takeMerge_eq, tellEnded_spec]
@@ -487,7 +487,7 @@ theorem free_apart {s : State} {t : Task} {step : LineStep} {claim : String} {i 
   · exfalso
     have hR : RunsUnder s t.id i := by
       unfold RunsUnder
-      rw [if_pos hk]
+      rw [ite_eq_left hk]
       exact ⟨b, hb, hbt, hbc, (sameAgent_iff _ _).2 hm'⟩
     have hB : AgentBusyUnder s t step claim i := ⟨hid, hc, hm, ho, Or.inl hR⟩
     rw [(agentBusyUnder_iff s t step claim i).1 hB] at hf

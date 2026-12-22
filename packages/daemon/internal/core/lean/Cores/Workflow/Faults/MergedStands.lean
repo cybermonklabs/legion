@@ -61,6 +61,8 @@ def bodyOld (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Steppin
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
     return .yield st
+  if step.phase == Merging && !t.reruns.isEmpty then
+    return .yield st
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
   let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
@@ -69,7 +71,7 @@ def bodyOld (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Steppin
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
                                 body := row.report, record := row.record } ended worked)
 
-/-- The copy's `settleAttestations` at 324e7d84. -/
+/-- The copy's `settleAttestations` over `bodyOld`. -/
 def settleOld (st : Stepping) : Stepping :=
   if (!st.s.attests || st.s.lingers) = true then st
   else Id.run (forIn (finishAttested st).s.tasks (finishAttested st) (bodyOld (finishAttested st).s))
@@ -240,11 +242,12 @@ theorem site1_control :
   decide +kernel
 
 /-- The facts a site 5 refutation reads, for the plant `f` at a state `s` whose task `b` passed and its own pull
-request `pr`: the event is own and names `b`, at index 0, whose steps passed; and `f`'s answer is not the pull request
-recorded and nothing more. -/
+request `pr`: the event is own, no review, and names `b`, at index 0, which stands at implementing and whose steps
+passed; and `f`'s answer is not the pull request recorded and nothing more. -/
 def Site5 (f : State → Event → State × List Effect) (s : State) (pr : PullRequest) (tells : Bool) : Prop :=
-  PullRequestRules.Own s (prEvent pr tells).pullRequest ∧
+  PullRequestRules.Own s (prEvent pr tells).pullRequest ∧ (prEvent pr tells).pullRequest.cause ≠ CauseReview ∧
     PullRequestRules.namedTask s (prEvent pr tells).pullRequest = some 0 ∧
+    standing (s.tasks.getD 0 default) = Implementing ∧
     stepsPassed (s.tasks.getD 0 default) = true ∧
     f s (prEvent pr tells) ≠ (PullRequestRules.recorded s (prEvent pr tells).pullRequest, [])
 
@@ -285,8 +288,8 @@ theorem site5_facts :
 theorem refutes_of {f : State → Event → State × List Effect} {s : State} {pr : PullRequest} {tells : Bool}
     (hf : Site5 f s pr tells) : ¬ HeldCompletion.PassedHolds f := by
   intro h
-  obtain ⟨ho, hn, hp, hne⟩ := hf
-  exact hne (h s 200 (prEvent pr tells).pullRequest 0 ho hn hp)
+  obtain ⟨ho, hc, hn, hI, hp, hne⟩ := hf
+  exact hne (h s 200 (prEvent pr tells).pullRequest 0 ho hc rfl hn hI hp)
 
 /-- Open at the passed head, `stepOld` moves the passed task. -/
 theorem refutes_open : ¬ HeldCompletion.PassedHolds stepOld := refutes_of site5_facts.1
@@ -302,10 +305,10 @@ theorem refutes_merged_into_issue : ¬ HeldCompletion.PassedHolds stepOld := ref
 passed task whose own pull request merged to main at its passed head; `stepNoGuard` moves it into its retro hold. -/
 theorem refutes_pull_request : ¬ PullRequestEventRule stepNoGuard := by
   intro h
-  obtain ⟨ho, hn, hp, hne⟩ := site5_facts.2.2.2.2.1
-  have h1 := h (passedBefore mergedToMainPr) (prEvent mergedToMainPr false) rfl
-  rw [← pull_request_event_rule (passedBefore mergedToMainPr) (prEvent mergedToMainPr false) rfl] at h1
-  exact hne (h1.trans (HeldCompletion.passed_holds _ 200 _ 0 ho hn hp))
+  obtain ⟨ho, hc, hn, hI, hp, hne⟩ := site5_facts.2.2.2.2.1
+  have h1 := h (passedBefore mergedToMainPr) (prEvent mergedToMainPr false) rfl rfl
+  rw [← pull_request_event_rule (passedBefore mergedToMainPr) (prEvent mergedToMainPr false) rfl rfl] at h1
+  exact hne (h1.trans (HeldCompletion.passed_holds _ 200 _ 0 ho hc rfl hn hI hp))
 
 /-- info: 'Workflow.Faults.MergedStands.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms controls
