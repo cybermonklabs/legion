@@ -88,6 +88,10 @@ func controllerClaimProject(ctx context.Context, registry *store.Registry, sessi
 			return project, err
 		}
 	}
+	if row.Stopped {
+		// The interest reaper removes role markers from stopped rows, even if the claim stands.
+		return "", watchErr
+	}
 	// Completed controller grants leave a marker in this row. When the watch is unavailable,
 	// the readable leader row and the checked markers are enough to settle the question.
 	return "", nil

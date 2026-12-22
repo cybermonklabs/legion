@@ -925,6 +925,16 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 	if len(topics) == 0 {
 		return r.deleteInterest(ctx, sessionID, sent)
 	}
+	var controllers []string
+	for _, topic := range topics {
+		role, found := roleOfTopic(topic)
+		if !found {
+			continue
+		}
+		if _, controller := bus.ControllerNoticeLane(role); controller && !slices.Contains(controllers, role) {
+			controllers = append(controllers, role)
+		}
+	}
 	for attempt := range interestWriteAttempts {
 		from := readCache
 		if attempt > 0 {
@@ -940,6 +950,18 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 		}
 		if err != nil {
 			return err
+		}
+		// The release judged a specific grant, not one that landed after it. Recheck the claim
+		// against each row we could write over, including the newer row read after a conflict.
+		for _, role := range controllers {
+			claim, err := r.RoleClaimFromLeader(ctx, role)
+			if err != nil {
+				return err
+			}
+			if claim.HolderSessionID == sessionID {
+				return fmt.Errorf("remove %s's interest in %s: a controller claim still stands: %w",
+					sessionID, role, ErrInterestTopicsNotRemoved)
+			}
 		}
 		item := Remove(read.Interest, topics)
 		roles, err := r.controllerLaneRoles(ctx, sessionID, item.Topics)

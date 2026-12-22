@@ -102,6 +102,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - While a session holds a project controller role, Envoy limits its durable consumer to its own inbox, role delivery and channel-specific Slack app mentions.
   The daemon's configured channels supply the mention subscriptions. General topics such as Dispatch issues and Slack channel messages are not controller input.
+  When the role watch cannot answer, a live interest row supplies role markers for the leader to verify.
+  A stopped interest row cannot establish that a session has no controller role. The interest reaper removes its markers.
   A kept role message that a controller sent can expire without a message back to the controller. The drop is still recorded.
 
 - A session's state comes from its last registration alone.

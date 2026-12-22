@@ -129,27 +129,38 @@ func TestDeregistrationKeepsAPendingControllerMarker(t *testing.T) {
 	assertInterestMissing(t, reg, holder)
 }
 
-func TestDeregistrationCannotEraseTheRegrantedControllerMarker(t *testing.T) {
+func TestUnsubscribeCannotEraseTheRegrantedControllerMarker(t *testing.T) {
 	t.Parallel()
 	const role, holder = "legion-acme-controller", "ses_regranted_controller"
-	reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
 	lane := contracts.RoleTopicPrefix + role
-	raced := &putBeforeDeleteKeyValue{
-		KeyValue: reg.watcher.KV().Legacy(),
-		beforeDelete: func() {
-			assertRoleHolder(t, reg, role, "")
-			claimRoleAs(t, reg, holder, "example-host", role, roleClaimSecondInstance)
-		},
+	for _, tc := range []struct {
+		name   string
+		topics []string
+	}{
+		{name: "deregister"},
+		{name: "unsubscribe from named topics", topics: []string{lane, releaseKeptTopic}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
+			raced := &putBeforeDeleteKeyValue{
+				KeyValue: reg.watcher.KV().Legacy(),
+				beforeDelete: func() {
+					assertRoleHolder(t, reg, role, "")
+					claimRoleAs(t, reg, holder, "example-host", role, roleClaimSecondInstance)
+				},
+			}
+			useKV(t, reg, raced)
+			if _, err := reg.Remove(t.Context(), holder, tc.topics, releasedByItsProcess, nil); !errors.Is(err, ErrInterestTopicsNotRemoved) {
+				t.Errorf("unsubscribe racing the new grant = %v, want %v", err, ErrInterestTopicsNotRemoved)
+			}
+			claim := storedRoleClaim(t, reg, role)
+			if claim.HolderSessionID != holder || claim.ClientInstanceID != roleClaimSecondInstance {
+				t.Fatalf("the new grant did not land: %+v", claim)
+			}
+			assertInterestTopicsForSession(t, reg, holder, releaseKeptTopic, lane)
+		})
 	}
-	useKV(t, reg, raced)
-	if _, err := reg.Remove(t.Context(), holder, nil, releasedByItsProcess, nil); !errors.Is(err, ErrInterestTopicsNotRemoved) {
-		t.Errorf("deregistration racing the new grant = %v, want %v", err, ErrInterestTopicsNotRemoved)
-	}
-	claim := storedRoleClaim(t, reg, role)
-	if claim.HolderSessionID != holder || claim.ClientInstanceID != roleClaimSecondInstance {
-		t.Fatalf("the new grant did not land: %+v", claim)
-	}
-	assertInterestTopicsForSession(t, reg, holder, releaseKeptTopic, lane)
 }
 
 // The whole of the incident, on one session id: a first process takes the role and renews it; it

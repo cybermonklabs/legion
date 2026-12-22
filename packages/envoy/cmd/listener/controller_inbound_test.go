@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -214,6 +215,35 @@ func TestTheRefusalEndsWhenTheRoleEnds(t *testing.T) {
 		strings.NewReader(controllerInboundRegistration(t, "ses_cold_claim_authority", issue))))
 	if recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("new follow without a role watch or an interest row = %d %s, want 503", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestAStoppedInterestDoesNotClearControllerAuthority(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_stopped_controller"
+	const role = "legion-acme-controller"
+	const topic = "notifications.dispatch.issue.ACME-41.comment.created"
+	rig := newRoleClaimRenewalRigOn(t)
+	rig.seed(role, lapsedClaimAt(sessionID, holdingProcess, rig.clock.Now()))
+	if _, err := rig.registry.UpsertWithin(t.Context(),
+		store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}, nil); err != nil {
+		t.Fatal(err)
+	}
+	rig.clock.Advance(store.InterestReapAllowance(0) + time.Second)
+	sweep, err := rig.registry.Reap(t.Context(), func(string) (bool, error) { return false, nil }, func(string) int64 { return 0 }, 0)
+	if err != nil || sweep.Stopped != 1 {
+		t.Fatalf("stop the gone controller's interest: %+v, %v; want one stopped row", sweep, err)
+	}
+	row, readable, err := rig.registry.InterestFromLeader(t.Context(), sessionID)
+	if err != nil || !readable || !row.Stopped || !slices.Equal(row.Topics, []string{topic}) {
+		t.Fatalf("stopped interest = %+v, %t, %v; want the ambient follow and no role marker", row, readable, err)
+	}
+	if err := controllerFramePermission(t.Context(), rig.registry, sessionID, topic, false); !errors.Is(err, errControllerFrameRefused) {
+		t.Fatalf("control: the watch saw the standing controller claim, but the frame returned %v", err)
+	}
+	refuseRoleClaimView(t, rig.registry)
+	if err := controllerFramePermission(t.Context(), rig.registry, sessionID, topic, false); !errors.Is(err, store.ErrRoleViewNotReady) {
+		t.Fatalf("frame for the stopped row with no role watch = %v; want unknown authority, not permission", err)
 	}
 }
 
