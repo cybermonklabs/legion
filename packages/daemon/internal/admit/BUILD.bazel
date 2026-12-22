@@ -52,6 +52,7 @@ go_library(
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workflow",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

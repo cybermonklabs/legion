@@ -135,8 +135,13 @@ func TestOwnershipChangesWithoutMovingTheWorkflow(t *testing.T) {
 		if issue == nil || issue.Tree != source || issue.Generation != fixtures[key].Generation {
 			t.Fatalf("%s: environment or generation changed: %+v", key, issue)
 		}
-		if issue.Managing != tree || issue.ManagedAway != away {
-			t.Fatalf("%s: managing tree = %s, moved away = %t; want %s, %t", key, issue.Managing, issue.ManagedAway, tree, away)
+		wantManagerRow := tree
+		if tree == issue.Tree && !away {
+			wantManagerRow = "" // These cases did not record a separate manager.
+		}
+		if issue.Managing != wantManagerRow || issue.ManagingTree() != tree || issue.ManagedAway != away {
+			t.Fatalf("%s: manager row %q, effective tree %s, moved away %t; want %q, %s, %t",
+				key, issue.Managing, issue.ManagingTree(), issue.ManagedAway, wantManagerRow, tree, away)
 		}
 		members, err := records.ReadManagement(ctx, tx, tree)
 		must(t, err)
