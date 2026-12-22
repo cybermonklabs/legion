@@ -190,7 +190,7 @@ func (d *postingDispatch) HandOver(context.Context, dispatch.Issue, string) erro
 func (d *postingDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("postingDispatch releases no claim")
 }
-func (d *postingDispatch) PostComment(_ context.Context, key, body, _ string) error {
+func (d *postingDispatch) PostMessage(_ context.Context, key, body, _ string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.posted == nil {
@@ -199,7 +199,7 @@ func (d *postingDispatch) PostComment(_ context.Context, key, body, _ string) er
 	d.posted[key] = append(d.posted[key], body)
 	return nil
 }
-func (d *postingDispatch) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
+func (d *postingDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
 func (d *postingDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
@@ -303,8 +303,8 @@ func (d *laneBoard) HandOver(context.Context, dispatch.Issue, string) error {
 func (d *laneBoard) ReleaseClaim(context.Context, string) error {
 	return errors.New("laneBoard releases no claim")
 }
-func (d *laneBoard) PostComment(context.Context, string, string, string) error { return nil }
-func (d *laneBoard) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
+func (d *laneBoard) PostMessage(context.Context, string, string, string) error { return nil }
+func (d *laneBoard) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
 func (d *laneBoard) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {

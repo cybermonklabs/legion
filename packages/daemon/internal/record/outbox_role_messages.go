@@ -257,13 +257,13 @@ func (p HookPrompt) Undelivered(why string) string {
 		p.Hook, p.Count, p.From, p.To, why, p.Role, p.Prompt)
 }
 
-// Message is the comment on issue that names these prompts: the data it is found and added to by
+// Message is the message on issue that names these prompts: the data it is found and added to by
 // (Store.NameUndeliveredHookPrompt), and the body rendered from it, which is an opening, each
 // prompt's paragraph (HookPrompt.Undelivered) in the order they ended, and a closing, a blank line
-// between each. The body is rendered at each write, so the row posts as any notice posts, and a
+// between each. The body is rendered at each write, so the row posts as any message posts, and a
 // row whose data a rollback stripped posts the body it holds.
 func (p UndeliveredHookPrompts) Message(issue string) MessagePost {
-	opening := fmt.Sprintf("Legion hook prompts to the %s of %s were not delivered. This comment names every prompt to the %s that ended undelivered in the hour after the first of them did.",
+	opening := fmt.Sprintf("Legion hook prompts to the %s of %s were not delivered. This message names every prompt to the %s that ended undelivered in the hour after the first of them did.",
 		p.Role, issue, p.Role)
 	closing := fmt.Sprintf("No session of the %s received these words, and the daemon will not send them again.", p.Role)
 	body := opening + "\n\n" + strings.Join(p.Paragraphs, "\n\n") + "\n\n" + closing

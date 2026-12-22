@@ -684,12 +684,6 @@ exports_files(
     ],
 )
 
-# keep
-exports_files(
-    ["src/dispatch-api-constants.ts"],
-    visibility = ["//packages/daemon/internal/answerloop:__pkg__"],
-)
-
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(

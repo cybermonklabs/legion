@@ -48,7 +48,7 @@ func (req GateRegisterRequest) basisNamed() bool {
 // refuseBasisInput refuses a basis the call names malformed, before anything is read: the three
 // fields come together or not at all, the document is a UUID, the version positive, and the reason
 // 1 to reasonRunes characters with no decision block in it. A decision block is read as Dispatch
-// reads one (dispatchbody.Check), since the reason is posted on the root's issue as a comment,
+// reads one (dispatchbody.Check), since the reason is posted on the root's issue as a message,
 // where nobody can answer one. A reason inside reasonRunes passes Dispatch's bounds on a body's
 // blocks and their length, so the decision block is the one refusal Check can answer for it.
 func (s *server) refuseBasisInput(w http.ResponseWriter, r *http.Request, req GateRegisterRequest) bool {
@@ -84,7 +84,7 @@ func (s *server) refuseBasisInput(w http.ResponseWriter, r *http.Request, req Ga
 	}
 	if over := dispatchbody.Check(req.Reason); dispatchbody.IsDecisionBlock(over) {
 		s.writeFailure(w, r, http.StatusBadRequest, "REASON_HOLDS_DECISION_BLOCK", fmt.Sprintf(
-			"the reason holds a decision block, and the daemon posts the reason on the issue as a comment, where nobody can answer one: %s; nothing was recorded, so register again with a reason that states the decision rather than asking for it",
+			"the reason holds a decision block, and the daemon posts the reason on the issue as a message, where nobody can answer one: %s; nothing was recorded, so register again with a reason that states the decision rather than asking for it",
 			over))
 		return true
 	}

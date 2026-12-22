@@ -1080,7 +1080,7 @@ func (r *rhrRun) oldKindRow() {
 	for time.Now().Before(deadline) {
 		posted = nil
 		for _, l := range r.accessLog(time.Time{}) {
-			if l.method == "POST" && l.path == "/api/v1/issues/"+r.bulk[1]+"/comments" && strings.HasPrefix(l.caller, "legion-daemon:") {
+			if l.method == "POST" && l.path == "/api/v1/issues/"+r.bulk[1]+"/messages" && strings.HasPrefix(l.caller, "legion-daemon:") {
 				posted = append(posted, l)
 			}
 		}

@@ -32,11 +32,10 @@ import { withinBudget } from "@legion/pi-shared/daemon-client";
  * the current session's alone, and a filter on an issue's author would have to list every open
  * issue of the project, thousands for some, since the issue list takes no author. Each labelled
  * issue's own asks (`GET /api/v1/issues/{key}/asks`) give its open asks and the asks answered or
- * resolved since the last read, and a closed issue's comments and messages (`GET
- * /api/v1/issues/{key}/comments` and `/messages`) give its outcome: `dispatch issue-update --status
- * done --reason` posts the reason as the issue's last post before it closes. The same list read at
- * the last read's time (`&as_of=`) gives the issues that held the label then. Each one's events
- * after its `last_seq` at that time (`GET
+ * resolved since the last read, and a closed issue's messages (`GET /api/v1/issues/{key}/messages`)
+ * give its outcome: `dispatch issue-update --status done --reason` posts the reason as the issue's
+ * last message before it closes. The same list read at the last read's time (`&as_of=`) gives the
+ * issues that held the label then. Each one's events after its `last_seq` at that time (`GET
  * /api/v1/issues/{key}/events?after=`) give each time the label came off since, whether the issue
  * holds it again now or not: an issue event whose labels lack `REQUEST_LABEL` while the issue held
  * it. Each such record's outcome is the last comment or message written while the label was on and
@@ -111,8 +110,7 @@ export type ClosedRecord =
       readonly key: string;
       readonly title: string;
       readonly closedAt: string;
-      /** The issue's last comment or message with words before its close, none, or why it could
-       *  not be read. */
+      /** The issue's last message before its close, none, or why it could not be read. */
       readonly outcome: string | undefined | { readonly failed: string };
       /** Where it held the label at the last read, why its events since then could not be read,
        *  where they could not: a record it closed before its close is then unread. */
@@ -266,34 +264,22 @@ async function issueAsks(
   return { open, closed };
 }
 
-/** The last comment or message closed issue `key` holds from before its close, `closedAt`: the
- *  reason that a close with `--reason` posts, as a comment or, from a client before comments, as a
- *  message. A comment anchored in a document or on an ask's thread is no such reason, and neither
- *  is a post with no words, such as a suggestion that carries none. Undefined when it holds neither.
- */
+/** The last message closed issue `key` holds from before its close, `closedAt`: the reason that a
+ *  close with `--reason` posts. Undefined when it holds none. */
 async function closingMessage(
   client: RecordsClient,
   key: string,
   closedAt: string
 ): Promise<string | undefined> {
-  const issue = `/api/v1/issues/${encodeURIComponent(key)}`;
-  const comments = `${issue}/comments`;
-  const messages = `${issue}/messages`;
-  const posts = [
-    ...rowsOf(await readJSON(client, comments), comments).filter(
-      (comment) => comment.anchor == null && comment.ask_id == null && comment.artifact_id == null
-    ),
-    ...rowsOf(await readJSON(client, messages), messages).map((thread) => row(thread.message)),
-  ];
+  const path = `/api/v1/issues/${encodeURIComponent(key)}/messages`;
   const closed = Date.parse(closedAt);
   let last: { readonly at: number; readonly body: string } | undefined;
-  for (const post of posts) {
-    if (post === undefined || post.deleted_at != null) continue;
-    const body = text(post.body);
-    if (body.trim() === "") continue;
-    const at = Date.parse(text(post.created_at));
+  for (const thread of rowsOf(await readJSON(client, path), path)) {
+    const message = row(thread.message);
+    if (message === undefined || message.deleted_at != null) continue;
+    const at = Date.parse(text(message.created_at));
     if (Number.isNaN(at) || at > closed || (last !== undefined && at < last.at)) continue;
-    last = { at, body };
+    last = { at, body: text(message.body) };
   }
   return last === undefined ? undefined : summary(last.body);
 }

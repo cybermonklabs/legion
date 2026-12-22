@@ -358,7 +358,6 @@ go_test(
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
-        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
         # TestEveryRecordStatementThatReadsClaimsUsesItsIndex reads the store's list of callers.
         "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     ],

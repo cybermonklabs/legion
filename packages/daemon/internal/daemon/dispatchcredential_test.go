@@ -307,17 +307,17 @@ func TestTheDaemonsClientNamesTheSessionItsTokenProves(t *testing.T) {
 				t.Fatalf("dispatchCredential: %v", err)
 			}
 			client := daemonDispatchClient(cfg, transport, "", quietLogger())
-			if err := client.PostComment(context.Background(), "OTHER-1", "The daemon's notice on an issue of another project.", ""); err != nil {
-				t.Fatalf("post a comment on OTHER-1: %v", err)
+			if err := client.PostMessage(context.Background(), "OTHER-1", "The daemon's notice on an issue of another project.", ""); err != nil {
+				t.Fatalf("post a message on OTHER-1: %v", err)
 			}
 			var posted []credentialRequest
 			for _, request := range dispatchServer.received() {
-				if request.method == http.MethodPost && request.target == "/api/v1/issues/OTHER-1/comments" {
+				if request.method == http.MethodPost && request.target == "/api/v1/issues/OTHER-1/messages" {
 					posted = append(posted, request)
 				}
 			}
 			if len(posted) != 1 {
-				t.Fatalf("Dispatch received %d comments on OTHER-1, want the one the client posted", len(posted))
+				t.Fatalf("Dispatch received %d messages on OTHER-1, want the one the client posted", len(posted))
 			}
 			var body map[string]json.RawMessage
 			if err := json.Unmarshal([]byte(posted[0].body), &body); err != nil {
@@ -373,7 +373,7 @@ func TestTheDaemonNeverSendsTheTransitionToken(t *testing.T) {
 	if _, err := client.IssueRow(context.Background(), issue); err != nil {
 		t.Fatalf("read an issue: %v", err)
 	}
-	if err := client.PostComment(context.Background(), issue, "a notice", ""); err != nil {
+	if err := client.PostMessage(context.Background(), issue, "a notice", ""); err != nil {
 		t.Fatalf("post a notice: %v", err)
 	}
 

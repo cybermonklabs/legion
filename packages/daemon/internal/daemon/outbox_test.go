@@ -281,16 +281,12 @@ func (d *outboxDispatch) HandOver(_ context.Context, issue dispatch.Issue, statu
 	return d.statusErr
 }
 func (d *outboxDispatch) ReleaseClaim(context.Context, string) error { return nil }
-func (d *outboxDispatch) PostComment(_ context.Context, _ string, body, _ string) error {
+func (d *outboxDispatch) PostMessage(_ context.Context, _ string, body, _ string) error {
 	d.messages = append(d.messages, body)
 	return d.postErr
 }
-func (d *outboxDispatch) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
-	posts := make([]dispatch.NoticeBody, 0, len(d.bodies))
-	for _, body := range d.bodies {
-		posts = append(posts, dispatch.NoticeBody{Event: "comment.created", Body: body})
-	}
-	return posts, d.messageReadErr
+func (d *outboxDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
+	return d.bodies, d.messageReadErr
 }
 func (d *outboxDispatch) EventsAfter(_ context.Context, _ string, after int64) ([]json.RawMessage, error) {
 	d.afters = append(d.afters, after)
@@ -1116,7 +1112,7 @@ func TestAMessagePutsItsDocumentOnTheIssueOnceBeforeItPosts(t *testing.T) {
 // document lists, so it always posts (dispatch://INFRA-2704).
 func TestAMessageWhoseDocumentDispatchRefusesStillPostsAndSaysSo(t *testing.T) {
 	t.Parallel()
-	const line = "outbox Dispatch comment's document refused by Dispatch; the comment is posted and says so"
+	const line = "outbox Dispatch message's document refused by Dispatch; the message is posted and says so"
 	row, _ := rescueListRow(t)
 	for _, tc := range []struct {
 		name     string
@@ -1135,7 +1131,7 @@ func TestAMessageWhoseDocumentDispatchRefusesStillPostsAndSaysSo(t *testing.T) {
 				t.Fatalf("execute: %v, want the message posted", err)
 			}
 			want := "The full list is in this document: dispatch://LEGION-208/artifact/rescue-pod-9d3f0c7a\n\n" +
-				"Dispatch refused the full list that this comment links, with status 413 and code CAP_EXCEEDED.\n\n<!-- legion-outbox:61 -->"
+				"Dispatch refused the full list that this message links, with status 413 and code CAP_EXCEEDED.\n\n<!-- legion-outbox:61 -->"
 			if !slices.Equal(tc.client.messages, []string{want}) || len(tc.client.uploads) != tc.uploaded {
 				t.Fatalf("posts %q after %d uploads, want one post that says Dispatch refused the list, after %d", tc.client.messages, len(tc.client.uploads), tc.uploaded)
 			}
@@ -1191,11 +1187,11 @@ func TestAMessagePostDispatchRefusesIsFinishedAndItsArchitectTold(t *testing.T) 
 	row := mustOutboxRow(t, "LEGION-208", record.MessagePost{Body: "READY #42 at head\n\nthe rest of the packet"}, time.Now())
 	refusal := &dispatch.Error{Status: http.StatusBadRequest, Code: "CAP_EXCEEDED",
 		Message: "body block 2 (paragraph) is 1 characters over the 32000-character block limit (32001/32000)"}
-	if !permanentRefusal(row, fmt.Errorf("post Dispatch comment for LEGION-208: %w", refusal)) {
+	if !permanentRefusal(row, fmt.Errorf("post Dispatch message for LEGION-208: %w", refusal)) {
 		t.Fatal("a CAP_EXCEEDED post is retried, want it finished refused")
 	}
 	outage := &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
-	if permanentRefusal(row, fmt.Errorf("post Dispatch comment for LEGION-208: %w", outage)) {
+	if permanentRefusal(row, fmt.Errorf("post Dispatch message for LEGION-208: %w", outage)) {
 		t.Fatal("a 503 post is finished refused, want it retried")
 	}
 	notice := messagePostRefused("LEGION-208", record.MessagePost{Body: "READY #42 at head\n\nthe rest of the packet"}, refusal)
@@ -5422,7 +5418,7 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 		name, text string
 		row        int64
 	}{
-		{"the refused message", "outbox Dispatch comment refused and dropped; its architect is told", messageRow},
+		{"the refused message", "outbox Dispatch message refused and dropped; its architect is told", messageRow},
 		{"the refused status write", "outbox status write refused by Dispatch; its architect is told what the issue holds now", statusRow},
 	} {
 		lines := loggedLines(t, logs.String(), tc.text)
@@ -5486,9 +5482,9 @@ func TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt(t *testing.
 		{name: "a status write", kind: record.OutboxKindDispatchStatus, payload: record.OrdinaryStatusWrite("done", "in_progress", ""),
 			route: "PATCH /api/v1/issues/LEGION-2", meets: func(d *outboxDispatch, noRoute error) { d.statusErr = noRoute },
 			logged: "outbox status write refused by Dispatch; its architect is told what the issue holds now", told: "The status done is not set"},
-		{name: "a notice post", kind: record.OutboxKindDispatchMessage, payload: record.MessagePost{Body: "READY #42 at head\n\nthe rest of the packet"},
-			route: "POST /api/v1/issues/LEGION-2/comments", meets: func(d *outboxDispatch, noRoute error) { d.postErr = noRoute },
-			logged: "outbox Dispatch comment refused and dropped; its architect is told", told: "READY #42 at head"},
+		{name: "a message post", kind: record.OutboxKindDispatchMessage, payload: record.MessagePost{Body: "READY #42 at head\n\nthe rest of the packet"},
+			route: "POST /api/v1/issues/LEGION-2/messages", meets: func(d *outboxDispatch, noRoute error) { d.postErr = noRoute },
+			logged: "outbox Dispatch message refused and dropped; its architect is told", told: "READY #42 at head"},
 		{name: "a claim release", kind: record.OutboxKindClaimRelease, payload: record.ClaimRelease{},
 			route: "GET /api/v1/issues/LEGION-2", meets: func(d *outboxDispatch, noRoute error) { d.getErr = noRoute },
 			logged: claimRefusedLine},

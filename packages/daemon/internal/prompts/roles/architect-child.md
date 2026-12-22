@@ -5,7 +5,7 @@
 This part follows the architect's part, for the architect of a child issue. Where the two disagree, this part applies. Your issue carries a part of its parent's goal. The architect above you approves each version of your spec in the person's place. You reach the person only through it. Its approving review switches you from spec-writing to owning the work.
 
 - **Requirements from above.** Name in your spec each requirement of the parent's approved spec that your part carries. The children together carry all and only their parent's requirements.
-- **No requirement of your own.** Only a version of the root's spec that the person approves adds or removes a requirement. The approval of the architect above you does not, nor does an agreement in a comment or an Envoy message.
+- **No requirement of your own.** Only a version of the root's spec that the person approves adds or removes a requirement. The approval of the architect above you does not, nor does an agreement in a comment or a message.
 - **Each change to what the work delivers goes up.** It goes into the root's spec through the architect above you. So does a person's later request on your issue. So does each statement of The Spec that your work adds or changes. Your spec then follows that version. An answer about how to build goes into your plan.
 - **The person reads no child spec.** Send each question that only the person can answer to the architect above you, on its role topic. Include only such questions from your own children. Send requests for the person to act there too.
 - **The root's spec at acceptance.** Your acceptance also reads the root's approved spec where it applies to your part.

@@ -1010,7 +1010,7 @@ The ancestry proof changes no `default_branch` rule.
 
 What the close waits for is in the issue's document `close-wait.md`, and in `legion state`'s
 `closeWait`.
-Legion writes the document again whole at each change of the wait, and posts no comment for such
+Legion writes the document again whole at each change of the wait, and posts no message for such
 a change.
 The document's versions are the history, and its last version says that the issue closed and when.
 Once a day, Legion tells the owning architect each term that still holds the close, with its cause,
@@ -1222,7 +1222,7 @@ It reads that work in the comment that begins `Reopened after an early close:`, 
 reason of whoever asked.
 A request of a person ends with no pull request only on that person's `done`.
 Another person's `done`, or a session's, closes the issue and leaves that request open.
-Legion's comment on the issue names each request left open and who ends it: that person sets the
+Legion's message on the issue names each request left open and who ends it: that person sets the
 issue to `icebox`, then to `done`, which starts no change.
 The next request on the issue carries an open request on.
 A request that waits for its merge read, or that Legion keeps for a child its tree cannot place

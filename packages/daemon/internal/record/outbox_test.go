@@ -5,10 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"os"
-	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -1802,83 +1799,6 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 	}
 	if want := (GatedStepsPublish{Project: "LEGION", Steps: []DesignStep{}}); !reflect.DeepEqual(published, want) {
 		t.Fatalf("the next boot published %#v, want the empty list of a deployment that gates nothing", published)
-	}
-}
-
-// A post mentions a party wherever its body writes that party's address, so the runner writes
-// each party address with a backslash before its colon: a bare agent's, a role's and a person's.
-// An address is read as Dispatch reads one: a link's address ends at the link's own `)`, an address
-// written right after that `)` is one Dispatch reads once the link's address is escaped, and a
-// `dispatch://` inside another URL is that URL's. A reference to an agent's document names no
-// party, and stays a link as written, as does every other Dispatch address.
-func TestAPostWritesEachPartyAddressSoItMentionsNobody(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ body, want string }{
-		{"Asked dispatch://agent/ses_reviewer.", `Asked dispatch\://agent/ses_reviewer.`},
-		{"(dispatch://agent/ses_reviewer)", `(dispatch\://agent/ses_reviewer)`},
-		{"Asked dispatch://role/legion-legion-legion-1-reviewer", `Asked dispatch\://role/legion-legion-legion-1-reviewer`},
-		{"Asked dispatch://person/alice@example.com", `Asked dispatch\://person/alice@example.com`},
-		{"By dispatch://agent/legion-daemon:LEGION.", `By dispatch\://agent/legion-daemon:LEGION.`},
-		{"See dispatch://agent/ses_reviewer/artifact/notes-md.", "See dispatch://agent/ses_reviewer/artifact/notes-md."},
-		{"(see dispatch://agent/ses_reviewer/artifact/notes-md)", "(see dispatch://agent/ses_reviewer/artifact/notes-md)"},
-		{"See dispatch://LEGION-2/comment/c-1 and dispatch://LEGION-2/spec.", "See dispatch://LEGION-2/comment/c-1 and dispatch://LEGION-2/spec."},
-		{"dispatch://agent/ses_a/artifact/a-md, then dispatch://agent/ses_b", `dispatch://agent/ses_a/artifact/a-md, then dispatch\://agent/ses_b`},
-		{"Ask [the reviewer](dispatch://agent/ses_a)/artifact/x now.", `Ask [the reviewer](dispatch\://agent/ses_a)/artifact/x now.`},
-		{"Sent back at [the reviewer](dispatch://agent/ses_reviewer)dispatch://agent/legion-daemon:LEGION's request.",
-			`Sent back at [the reviewer](dispatch\://agent/ses_reviewer)dispatch\://agent/legion-daemon:LEGION's request.`},
-		{"Sent back at [the reviewer](dispatch://agent/ses_reviewer)dispatch://role/legion-legion-legion-1-tester's request.",
-			`Sent back at [the reviewer](dispatch\://agent/ses_reviewer)dispatch\://role/legion-legion-legion-1-tester's request.`},
-		{"Read [notes](dispatch://agent/ses_a/artifact/notes-md).", "Read [notes](dispatch://agent/ses_a/artifact/notes-md)."},
-		{"Open https://example.test/next?to=dispatch://agent/ses_a now.", "Open https://example.test/next?to=dispatch://agent/ses_a now."},
-		{"`dispatch://agent/ses_a and <b title=\"dispatch://role/r\">", "`dispatch\\://agent/ses_a and <b title=\"dispatch\\://role/r\">"},
-	} {
-		marker := messageSeparator + MessageMarker(7)
-		if got := (MessagePost{Body: tc.body}).Posted(7); got != tc.want+marker {
-			t.Errorf("Posted(%q) = %q, want %q", tc.body, got, tc.want+marker)
-		}
-	}
-}
-
-// Dispatch's own table of what its reader finds in a body (dispatch-text-references.json in the
-// testdata of packages/envoy/internal/dispatch/text, which that reader and the composer's are both
-// held to) names every reference of each body, one in code among them. Posted escapes exactly the
-// references to a session, a role or a person that a row names, wherever the body writes them, and
-// changes nothing else: an address Dispatch reads no party in, a reference to an agent's document
-// and every other reference stay as written.
-func TestAPostEscapesThePartiesThatDispatchsTableReads(t *testing.T) {
-	t.Parallel()
-	table, err := os.ReadFile(filepath.Join("..", "..", "..", "envoy", "internal", "dispatch", "text", "testdata", "dispatch-text-references.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rows []struct {
-		Body string   `json:"body"`
-		Refs []string `json:"refs"`
-	}
-	if err := json.Unmarshal(table, &rows); err != nil {
-		t.Fatal(err)
-	}
-	partyRef := regexp.MustCompile(`^dispatch://(?:role/|person/|agent/[^/]+$)`)
-	marker := messageSeparator + MessageMarker(7)
-	for i, row := range rows {
-		posted := strings.TrimSuffix(MessagePost{Body: row.Body}.Posted(7), marker)
-		var parties []string
-		for _, ref := range row.Refs {
-			if partyRef.MatchString(ref) {
-				parties = append(parties, ref)
-			}
-		}
-		escaped := strings.Count(posted, `dispatch\://`) - strings.Count(row.Body, `dispatch\://`)
-		unescaped := strings.ReplaceAll(posted, `dispatch\://`, "dispatch://") == strings.ReplaceAll(row.Body, `dispatch\://`, "dispatch://")
-		if escaped != len(parties) || !unescaped {
-			t.Errorf("row %d: %q is posted as %q, %d escapes; want the %d parties %q escaped and nothing else changed", i, row.Body, posted, escaped, len(parties), parties)
-			continue
-		}
-		for _, party := range parties {
-			if !strings.Contains(posted, `dispatch\://`+strings.TrimPrefix(party, "dispatch://")) {
-				t.Errorf("row %d: %q is posted as %q, which writes %s unescaped", i, row.Body, posted, party)
-			}
-		}
 	}
 }
 

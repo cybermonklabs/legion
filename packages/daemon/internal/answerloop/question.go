@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -660,14 +659,9 @@ func exitText(exit *int) string {
 // again (a delivery's reply route keeps one reply per attempt, an ask's thread and a comment's
 // thread are read for the question's marker first, an Envoy message carries the question's id as
 // its idempotency key). Then the question is passed on when it must be, and marked done. A post
-// refused for good drops the question and passes it on: at the direct-reply route by that route's
-// own reading (directReplyRefused), at every other by refusedForGood. A post to Dispatch that meets
-// a process serving no route for it is sent again after each wait of noRouteRetryDelays
-// (sendThroughNoRoute), and one that meets no route at every send ends as a refused post does,
-// passed on as ReasonPostNoRoute, so it holds no later question of its conversation. It posts while
-// the project is paused as while it runs. A reply posted on Dispatch is cut, where it must be, so
-// its body with the question's marker fits whole in the Dispatch event of it (withinEvent); the row
-// keeps it whole.
+// refused for good drops the question and passes it on. It posts while the project is paused as
+// while it runs. A reply posted on Dispatch is cut, where it must be, so its body with the
+// question's marker fits whole in the Dispatch event of it (withinEvent); the row keeps it whole.
 //
 // For an agent whose claim the daemon released, a reply the loop does not post as its answer (one
 // it would pass on, or one that asks nothing: store.AnswerQuestion.Wake) and a post refused for
@@ -693,27 +687,25 @@ func (l *Loop) post(ctx context.Context, q store.AnswerQuestion, origin Origin) 
 	}
 	body := text + mark
 	var err error
-	if origin.Kind == KindEnvoy {
+	switch origin.Kind {
+	case KindMessage:
+		err = l.cfg.Dispatch.ReplyToMessage(ctx, origin.MessageID, origin.Attempt, q.Session, body)
+	case KindMention:
+		err = l.cfg.Dispatch.ReplyToComment(ctx, origin.CommentID, origin.Target, origin.Attempt, q.Session, body)
+	case KindAskReply:
+		err = l.postOnAsk(ctx, q, origin, body)
+	case KindThreadReply:
+		err = l.postInThread(ctx, q, origin, body)
+	case KindEnvoy:
 		err = l.cfg.Envoy.Send(ctx, notify.Message{Target: origin.Sender, SourceSession: q.Session, Text: body, InReplyTo: origin.EventID, IdempotencyKey: q.ID})
-	} else {
-		err = l.sendThroughNoRoute(ctx, q, func() error { return l.postOnDispatch(ctx, q, origin, body) })
+	default:
+		err = fmt.Errorf("no route posts a %s", origin.Kind)
 	}
-	refused := refusedForGood
-	if origin.Direct {
-		refused = directReplyRefused
-	}
-	if refused(err) {
-		reason := ReasonPostRefused
+	if refusedForGood(err) {
 		wake := l.wakes(q)
-		if dispatch.NoRoute(err) {
-			reason = ReasonPostNoRoute
-			l.cfg.Log.Warn("answers: the reply met no route at Dispatch at every send; it is not posted, and the question goes on as post_no_route",
-				"question", q.ID, "session", q.Session, "released", wake, "sends", len(noRouteRetryDelays)+1, "error", err)
-		} else {
-			l.cfg.Log.Error("answers: the reply was refused for good", "question", q.ID, "session", q.Session, "released", wake, "error", err)
-		}
-		if q.PassReason != string(reason) || q.Wake != wake {
-			q.PassReason, q.Wake = string(reason), wake
+		l.cfg.Log.Error("answers: the reply was refused for good", "question", q.ID, "session", q.Session, "released", wake, "error", err)
+		if q.PassReason != string(ReasonPostRefused) || q.Wake != wake {
+			q.PassReason, q.Wake = string(ReasonPostRefused), wake
 			if err := l.move(ctx, &q, store.QuestionAppended, store.QuestionAppended); err != nil {
 				return err
 			}
@@ -721,7 +713,7 @@ func (l *Loop) post(ctx context.Context, q store.AnswerQuestion, origin Origin) 
 		if wake {
 			return l.woken(ctx, q, origin)
 		}
-		if err := l.cfg.PassOn.PassOn(ctx, q, reason, origin); err != nil {
+		if err := l.cfg.PassOn.PassOn(ctx, q, ReasonPostRefused, origin); err != nil {
 			return err
 		}
 		return l.move(ctx, &q, store.QuestionDropped, store.QuestionAppended)
@@ -738,53 +730,6 @@ func (l *Loop) post(ctx context.Context, q store.AnswerQuestion, origin Origin) 
 		return l.move(ctx, &q, store.QuestionPosted, store.QuestionAppended)
 	}
 	return l.passOn(ctx, q, origin, store.QuestionAppended)
-}
-
-// postOnDispatch posts body, q's reply, where origin, a question asked on Dispatch, was asked.
-func (l *Loop) postOnDispatch(ctx context.Context, q store.AnswerQuestion, origin Origin, body string) error {
-	switch origin.Kind {
-	case KindMessage:
-		return l.cfg.Dispatch.ReplyToMessage(ctx, origin.MessageID, origin.Attempt, q.Session, body)
-	case KindMention:
-		if origin.Direct {
-			return l.cfg.Dispatch.ReplyToDirectPost(ctx, origin.CommentID, origin.Target, origin.Attempt, q.Session, body)
-		}
-		return l.cfg.Dispatch.ReplyToComment(ctx, origin.CommentID, origin.Target, origin.Attempt, q.Session, body)
-	case KindAskReply:
-		return l.postOnAsk(ctx, q, origin, body)
-	case KindThreadReply:
-		return l.postInThread(ctx, q, origin, body)
-	}
-	return fmt.Errorf("no route posts a %s", origin.Kind)
-}
-
-// noRouteRetryDelays are the waits before each send again of a post that met a Dispatch process
-// serving no route for it: the schedule of Dispatch's own clients (NO_ROUTE_RETRY_DELAYS_MS in
-// packages/contracts/src/dispatch-api-constants.ts), which no package this module may import
-// exports, so it is written here and held to that source by a test.
-var noRouteRetryDelays = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
-
-// sendThroughNoRoute is send's answer, the post of q's reply, made again after each wait of
-// noRouteRetryDelays, each jittered by a quarter (Config.Rand) and logged, while it is the answer
-// of a Dispatch process that serves no route for the request (dispatch.NoRoute): while a release of
-// Dispatch rolls out, an older build answers too, and the next send may reach the build that serves
-// the route. No handler ran, so the send is the same request each time. After the last wait it
-// answers the last send's answer, and an end of ctx during a wait answers that end.
-func (l *Loop) sendThroughNoRoute(ctx context.Context, q store.AnswerQuestion, send func() error) error {
-	err := send()
-	for i, delay := range noRouteRetryDelays {
-		if !dispatch.NoRoute(err) {
-			return err
-		}
-		wait := time.Duration(float64(delay) * (0.75 + l.cfg.Rand()/2))
-		l.cfg.Log.Info("answers: Dispatch served no route for the reply; it is sent again after a wait", "question", q.ID, "session", q.Session,
-			"send", i+1, "wait", wait, "error", err)
-		if err := l.cfg.Sleep(ctx, wait); err != nil {
-			return err
-		}
-		err = send()
-	}
-	return err
 }
 
 // withinEvent is text cut, where it must be, so that text and then mark, the question's marker
@@ -811,23 +756,19 @@ func withinEvent(text, mark string) string {
 
 // toolPlace is where post posts the reply to q, whose hand-off is o, as the answer's dispatch tool
 // is handed it (dispatchtool.Place), so the tool refuses a write the model aims there, a second
-// reply: a message (ReplyToMessage), whose id a Dispatch that holds each message as a comment gives
-// that comment, so a comment replying to it lands where the reply does; an Envoy message's sender
-// (Envoy.Send), which a comment to that session reaches too; and for a reply on an ask
-// (postOnAsk), a reply in a comment thread (postInThread), a mention (ReplyToComment, which
-// Dispatch puts in the mention's thread, or on the ask that thread hangs under) and a post of a
-// direct conversation (ReplyToDirectPost, which Dispatch puts in the post's thread), the ask and
-// every comment of the thread, a reply naming any of which Dispatch puts in that thread
+// reply: a message (ReplyToMessage); an Envoy message's sender (Envoy.Send); and for a reply on
+// an ask (postOnAsk), a reply in a comment thread (postInThread) and a mention (ReplyToComment,
+// which Dispatch puts in the mention's thread, or on the ask that thread hangs under), the ask
+// and every comment of the thread, a reply naming any of which Dispatch puts in that thread
 // (dispatchtool.Place): the comments the hand-off names (the question's own, the thread's root),
 // and every comment the thread holds when the answer starts, read once (threadComments). A read
-// that fails, a direct post's that Dispatch refuses among them, costs the answer nothing: the tool
-// is handed the hand-off's comments alone, and the loop logs one warning naming the question and
-// the error. A comment that arrives in the thread while the answer runs is in no list, the one
-// reply there the tool does not refuse.
+// that fails costs the answer nothing: the tool is handed the hand-off's comments alone, and the
+// loop logs one warning naming the question and the error. A comment that arrives in the thread
+// while the answer runs is in no list, the one reply there the tool does not refuse.
 func (l *Loop) toolPlace(ctx context.Context, q store.AnswerQuestion, o Origin) dispatchtool.Place {
 	switch o.Kind {
 	case KindMessage:
-		return dispatchtool.Place{Comments: []string{o.MessageID}}
+		return dispatchtool.Place{Message: o.MessageID}
 	case KindEnvoy:
 		return dispatchtool.Place{Session: o.Sender}
 	case KindMention, KindAskReply, KindThreadReply:
@@ -967,44 +908,6 @@ func (l *Loop) holdsAnswer(q store.AnswerQuestion, replies []dispatch.Comment, w
 func refusedForGood(err error) bool {
 	_, permanent := dispatch.PermanentRefusal(err)
 	return permanent || errors.Is(err, notify.ErrRefused)
-}
-
-// directReplyRefused is whether err, the direct-reply route's answer (Dispatch.ReplyToDirectPost),
-// is a refusal post passes the question on for rather than sends again at the next pass: a 4xx
-// with Dispatch's code, an input refusal, COMMENT_NOT_FOUND, COMMENT_NOT_DIRECT,
-// ACTOR_SESSION_MISMATCH, DELEGATION_ONLY_TOKEN, DEFINITION_ANSWER_LATE and REPLY_FORBIDDEN among
-// them, and the router's 404 (dispatch.NoRoute) after its last wait (sendThroughNoRoute). Every
-// REPLY_FORBIDDEN is final, a successor's too, which Dispatch may take later: a question held open
-// is tried at every sweep and holds each later question of its conversation (work), where a
-// pass-on reaches the controller, or the released agent's wake. A 401, a 408, a 429, 409
-// KEY_IN_FLIGHT and KEY_COMMITTED, a 4xx with no code (a 403 with none included), every 5xx and a
-// failure of the transport keep the question for the next pass. It differs from refusedForGood,
-// the reading of the comment and message reply routes, in each coded 403.
-func directReplyRefused(err error) bool {
-	var refusal *dispatch.Error
-	if !errors.As(err, &refusal) {
-		return false
-	}
-	switch {
-	case refusal.Code == "",
-		refusal.Status < 400 || refusal.Status >= 500,
-		refusal.Status == http.StatusUnauthorized, refusal.Status == http.StatusRequestTimeout, refusal.Status == http.StatusTooManyRequests,
-		refusal.Status == http.StatusConflict && (refusal.Code == dispatch.IdempotencyKeyInFlight || refusal.Code == dispatch.IdempotencyKeyCommitted):
-		return false
-	}
-	return true
-}
-
-// sleep waits d on a timer, or until ctx ends, whose error it then answers (Config.Sleep).
-func sleep(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
 }
 
 // drop ends q with nothing posted.

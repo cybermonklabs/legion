@@ -156,8 +156,8 @@ func TestTheBootCatchUpReadsARootsRowWhenItsDetailCannotBeRead(t *testing.T) {
 // of the issue: the write, and the post of its reason with the read that finds it already posted.
 type statusWriteCalls interface {
 	SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error)
-	PostComment(ctx context.Context, key, body, idempotencyKey string) error
-	NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]dispatch.NoticeBody, error)
+	PostMessage(ctx context.Context, key, body, idempotencyKey string) error
+	MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error)
 }
 
 // statusOverHTTP is the Dispatch an outbox status write reads and writes: the daemon's own client
@@ -175,12 +175,12 @@ func (d *statusOverHTTP) SetStatusMarked(ctx context.Context, issue dispatch.Iss
 	return d.SetStatusAt(ctx, issue, status)
 }
 
-func (d *statusOverHTTP) PostComment(ctx context.Context, key, body, idempotencyKey string) error {
-	return d.fake.PostComment(ctx, key, body, idempotencyKey)
+func (d *statusOverHTTP) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {
+	return d.fake.PostMessage(ctx, key, body, idempotencyKey)
 }
 
-func (d *statusOverHTTP) NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]dispatch.NoticeBody, error) {
-	return d.fake.NoticeBodiesSince(ctx, key, since)
+func (d *statusOverHTTP) MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error) {
+	return d.fake.MessageBodiesSince(ctx, key, since)
 }
 
 // An outbox status write reads its issue from the issue's row alone, before its write, after the

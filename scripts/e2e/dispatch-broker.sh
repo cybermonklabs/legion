@@ -10,13 +10,12 @@
 # under bun) and scripts/e2e/dispatch-broker-clients.ts, which holds the client that command
 # builds and the client the pi-envoy plugin builds:
 #   - K2, TestTheDaemonWritesAsItselfOnlyInItsProject: under dispatch_token_broker the daemon's
-#     client writes on an issue of its own project and on an issue of another, a comment on each,
-#     as Legion's outbox posts, and on the other a status and its step, rating, plan and role holder
-#     records, each accepted under DPoP; one whose proof names an origin outside
-#     DISPATCH_PROOF_ORIGINS is refused 401 BROKER_TOKEN_PROOF_INVALID; and `dispatch whoami` in a
-#     role's environment acts for that role's person and names the project its token names. Without
-#     the setting both comments carry Bearer and are accepted, and whoami runs under the shared
-#     token.
+#     client writes on an issue of its own project and on an issue of another, an issue message
+#     on each and on the other a status and its step, rating, plan and role holder records, each
+#     accepted under DPoP; one whose proof names an origin outside DISPATCH_PROOF_ORIGINS is
+#     refused 401 BROKER_TOKEN_PROOF_INVALID; and `dispatch whoami` in a role's environment acts
+#     for that role's person and names the project its token names. Without the setting both
+#     messages carry Bearer and are accepted, and whoami runs under the shared token.
 #   - K4, TestARoleWritesEveryKindWithItsOwnToken: with a role's token of its project, every write
 #     kind a role makes, through the dispatch command and through the plugin's client, three
 #     writes of the command on another project's issue, and with the daemon's token every method

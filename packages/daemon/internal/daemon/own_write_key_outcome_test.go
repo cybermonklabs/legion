@@ -205,7 +205,7 @@ type lostRefusalDispatch struct {
 var errLostRefusal = errors.New("the connection ended before Dispatch's answer to the status request arrived")
 
 func (d *lostRefusalDispatch) SetStatusAtKeyed(ctx context.Context, reading dispatch.Issue, status, key string) (dispatch.Issue, error) {
-	if err := d.Client.PostComment(ctx, reading.Key, "A message committed after the status writer's reading.", ""); err != nil {
+	if err := d.Client.PostMessage(ctx, reading.Key, "A message committed after the status writer's reading.", ""); err != nil {
 		return dispatch.Issue{}, err
 	}
 	_, err := d.Client.SetStatusAtKeyed(ctx, reading, status, key)
@@ -344,10 +344,10 @@ func runExpiredKeyRetry(t *testing.T, asker claim.Role, committed bool) {
 	statusEvents := issueFactsOf(events)
 
 	if !committed {
-		if len(events) != 1 || events[0].kind != "comment.created" || len(statusEvents) != 0 {
-			t.Fatalf("the events after the original reading = %+v, want only the comment that overtook it, no status event", events)
+		if len(events) != 1 || events[0].kind != "message.created" || len(statusEvents) != 0 {
+			t.Fatalf("the events after the original reading = %+v, want only the message that overtook it, no status event", events)
 		}
-		// The next write past the comment: its own fact would pass over the original's reading, so
+		// The next write past the message: its own fact would pass over the original's reading, so
 		// its preparation reads the event log, which holds no status event of the original's, and
 		// drops the original's row before the fact applies (intake.SettleOwnWrites).
 		fresh := r.beginCausalRoute(t, record.RequesterPerson, causalLanded)

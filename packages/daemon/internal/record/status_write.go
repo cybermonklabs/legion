@@ -81,7 +81,7 @@ type StatusWrite struct {
 	Kind           StatusRowKind `json:"kind"`
 	Status         string        `json:"status"`
 	ObservedStatus string        `json:"observedStatus"`
-	// Reason is posted as a comment on the issue before the runner writes the status, so it is on
+	// Reason is posted as a message on the issue before the runner writes the status, so it is on
 	// the issue before the status lands: a done write's reason, and the reason of a workflow move
 	// nothing else on Dispatch explains (workflow's moveReason: a worker's backward move). Empty
 	// for a write with no reason to record.
@@ -115,7 +115,7 @@ type StatusWrite struct {
 func (StatusWrite) OutboxKind() OutboxKind { return OutboxKindDispatchStatus }
 
 // OrdinaryStatusWrite is the workflow's own move of an issue inside the workflow, to status from
-// the observed status Dispatch shows until the write runs. reason is posted as a comment before
+// the observed status Dispatch shows until the write runs. reason is posted as a message before
 // the status lands (StatusWrite.Reason): a done write's, or a move's that no worker's act on
 // Dispatch explains; every other write has none.
 func OrdinaryStatusWrite(status, observed, reason string) StatusWrite {
@@ -153,7 +153,7 @@ func HandOverStatusWrite(status, observed, tree string, linger uint64) StatusWri
 }
 
 // CloseStatusWrite is the daemon's own close of an issue, to status (done) from the observed
-// status Dispatch shows, with reason posted as a comment before the status lands, fenced on the
+// status Dispatch shows, with reason posted as a message before the status lands, fenced on the
 // generation of the run the close ended (CloseStatusRow). An architect's close_root writes done in
 // Dispatch itself before it queues this row, so there the post follows the status, which Dispatch
 // takes on a closed issue, and the row finds done already written.

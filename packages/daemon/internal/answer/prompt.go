@@ -204,7 +204,7 @@ func systemPrompt(req Request, bounds config.AnswerBounds) string {
 	b.WriteString("The daemon posts your reply where the message reached you:\n" +
 		"- In the same comment thread.\n" +
 		"- On the same ask.\n" +
-		"- As the reply to the Dispatch direct post.\n" +
+		"- As the reply to the Dispatch message.\n" +
 		"- To the Envoy session that asked.\n\n" +
 		"Never post your answer or a copy of it with any tool, including `gh`.\n\n")
 	fmt.Fprintf(&b, "Your tools now: %s. ", strings.Join(names, ", "))
@@ -213,8 +213,8 @@ func systemPrompt(req Request, bounds config.AnswerBounds) string {
 	if req.Dispatch != nil {
 		fmt.Fprintf(&b, "The `dispatch` tool is Dispatch's own command line, run as your own session, %s. "+
 			"Use it to read any issue. Its description lists the commands it runs, and it refuses every other command. "+
-			"Every comment that you post with it carries the loop's mark, which the tool adds. "+
-			"Never use `comment` to post your answer or a copy of it. "+
+			"Every comment or message that you post with it carries the loop's mark, which the tool adds. "+
+			"Never use `comment`, `message` or `send-to-agent` to post your answer or a copy of it. "+
 			"Use a `dispatch` write only if the message explicitly asks you to:\n"+
 			"- Post other content somewhere else, such as on another issue, in another thread, or to another agent.\n"+
 			"- Resolve a comment.\n\n", req.Agent.Session)

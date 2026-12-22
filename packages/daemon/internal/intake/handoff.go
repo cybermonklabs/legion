@@ -85,28 +85,21 @@ type DispatchAnswer struct {
 // DispatchPayload is a Dispatch event's payload as the loop decodes it. The loop reads the
 // message's, comment's or ask's id, its issue, its text, a comment's thread (ReplyTo, and AskID
 // for a reply on an ask), a comment's mentions, whom an ask waits on after a reply, and an ask's
-// kind (`question`, or `approval` for a document's review request) and answer. Of a comment it
-// also reads the owners that choose the route its answer goes to: its document (ArtifactID), and
-// the session whose direct conversation holds it (DirectSessionID), each nil where the payload
-// holds null or no such member; and whether it lists a delivery attempt (Deliveries), which every
-// post of a direct conversation does but a Define side question. It reads none of Author (an
-// ask's), Target and InReplyTo (a message's), which the payload carries beside them.
+// kind (`question`, or `approval` for a document's review request) and answer. It reads none of
+// Author (an ask's), Target and InReplyTo (a message's), which the payload carries beside them.
 type DispatchPayload struct {
-	ID              string            `json:"id"`
-	IssueKey        *string           `json:"issue_key"`
-	ArtifactID      *string           `json:"artifact_id"`
-	DirectSessionID *string           `json:"direct_session_id"`
-	Body            string            `json:"body"`
-	Author          *DispatchActor    `json:"author"`
-	Target          *string           `json:"target"`
-	InReplyTo       *string           `json:"in_reply_to"`
-	ReplyTo         *string           `json:"reply_to"`
-	AskID           *string           `json:"ask_id"`
-	Mentions        []DispatchMention `json:"mentions"`
-	Deliveries      []json.RawMessage `json:"deliveries"`
-	AskWaitingOn    string            `json:"ask_waiting_on"`
-	Kind            string            `json:"kind"`
-	Answer          *DispatchAnswer   `json:"answer"`
+	ID           string            `json:"id"`
+	IssueKey     *string           `json:"issue_key"`
+	Body         string            `json:"body"`
+	Author       *DispatchActor    `json:"author"`
+	Target       *string           `json:"target"`
+	InReplyTo    *string           `json:"in_reply_to"`
+	ReplyTo      *string           `json:"reply_to"`
+	AskID        *string           `json:"ask_id"`
+	Mentions     []DispatchMention `json:"mentions"`
+	AskWaitingOn string            `json:"ask_waiting_on"`
+	Kind         string            `json:"kind"`
+	Answer       *DispatchAnswer   `json:"answer"`
 }
 
 // DispatchEvent is a Dispatch event as an envelope's payload carries it: its id, its type, who

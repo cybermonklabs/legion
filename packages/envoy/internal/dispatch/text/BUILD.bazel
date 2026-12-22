@@ -61,7 +61,6 @@ exports_files(
         "testdata/head-refs.json",
     ],
     visibility = [
-        "//packages/daemon/internal/record:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/itemblocks:__pkg__",

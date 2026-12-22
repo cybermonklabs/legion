@@ -431,7 +431,7 @@ func TestReleaseChildrenDisclosesAnEarlierWriteWhenAHeldChildRefusesTheWave(t *t
 	if after := askerRowsWhole(t, h, secondReleased); !slices.Equal(after, before) {
 		t.Errorf("the second child's rows after the refusal = %q, want its original asker and operation, %q", after, before)
 	}
-	if want := []string{"PostComment " + secondReleased}; !slices.Equal(statuses.taken, want) {
+	if want := []string{"PostMessage " + secondReleased}; !slices.Equal(statuses.taken, want) {
 		t.Errorf("Dispatch's other writes = %q, want only the second child's held-write fence, %q", statuses.taken, want)
 	}
 	if got := recordedChild(t, h, secondReleased); got != nil {

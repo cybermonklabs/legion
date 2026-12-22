@@ -110,8 +110,8 @@ func (d *fenceOrderWriter) IssueRow(ctx context.Context, key string) (dispatch.I
 	return read, err
 }
 
-func (d *fenceOrderWriter) PostComment(ctx context.Context, key, body, idempotencyKey string) error {
-	if err := d.Client.PostComment(ctx, key, body, idempotencyKey); err != nil {
+func (d *fenceOrderWriter) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {
+	if err := d.Client.PostMessage(ctx, key, body, idempotencyKey); err != nil {
 		return err
 	}
 	d.fenced.Store(true)
@@ -524,8 +524,8 @@ func runFenceOrder(t *testing.T, accepting, statusFirst bool) {
 		t.Fatalf("the issue after the fence = %+v, %v; want only sequence +1 from %+v", afterFence, err, beforeFence)
 	}
 	fenceEvents := loggedEventsAfter(t, r.client, mnwChild, beforeFence.LastSeq)
-	if len(fenceEvents) != 1 || fenceEvents[0].kind != "comment.created" || len(issueFactsOf(fenceEvents)) != 0 {
-		t.Fatalf("the fence events = %+v, want only a real comment and no status fact", fenceEvents)
+	if len(fenceEvents) != 1 || fenceEvents[0].kind != "message.created" || len(issueFactsOf(fenceEvents)) != 0 {
+		t.Fatalf("the fence events = %+v, want only a real message and no status fact", fenceEvents)
 	}
 	if !statusFirst {
 		original.before.open()

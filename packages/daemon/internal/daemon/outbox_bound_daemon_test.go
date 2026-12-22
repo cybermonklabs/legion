@@ -138,7 +138,7 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
-			if ok && r.Method == http.MethodPost && suffix == "comments" {
+			if ok && r.Method == http.MethodPost && suffix == "messages" {
 				if issue == retryIssue && refused.CompareAndSwap(false, true) {
 					trace.pause.Store(true)
 					http.Error(w, "temporary refusal", http.StatusServiceUnavailable)

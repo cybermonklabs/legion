@@ -1834,6 +1834,7 @@ GROUPS = [
         "TestAMergersDeclaredWaitKeepsTheSilenceSweepQuietUntilItEnds",
         "TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead",
         "TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead",
+        "TestAMessagePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart",
         "TestAMessageRowAPostTriedIsNoOpenWindow",
         "TestAMissingBranchIsMadeAtTheBase",
         "TestAMissingPullRequestIsOfTheCompletingTask",

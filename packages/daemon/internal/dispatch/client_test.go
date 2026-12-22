@@ -537,10 +537,10 @@ func TestTheClientNamesItself(t *testing.T) {
 			if _, err := client.ListIssues(context.Background(), "LEGION", nil); err != nil {
 				t.Fatalf("list issues: %v", err)
 			}
-			if err := client.PostComment(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
-				t.Fatalf("post comment: %v", err)
+			if err := client.PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
+				t.Fatalf("post message: %v", err)
 			}
-			want := []string{"GET /api/v1/issues " + tc.want, "POST /api/v1/issues/LEGION-5/comments " + tc.want}
+			want := []string{"GET /api/v1/issues " + tc.want, "POST /api/v1/issues/LEGION-5/messages " + tc.want}
 			if !slices.Equal(sent, want) {
 				t.Fatalf("requests = %q, want %q", sent, want)
 			}
@@ -935,10 +935,10 @@ func TestGatedStepsPublishSendsTheListUnderTheDaemonSession(t *testing.T) {
 	}
 }
 
-func TestPostCommentWithoutAKeySendsTheBody(t *testing.T) {
+func TestPostMessageWithoutAKeySendsTheBody(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/LEGION-5/comments" {
-			t.Fatalf("request = %s %s, want POST /api/v1/issues/LEGION-5/comments", r.Method, r.URL.Path)
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/LEGION-5/messages" {
+			t.Fatalf("request = %s %s, want POST /api/v1/issues/LEGION-5/messages", r.Method, r.URL.Path)
 		}
 		if got := r.Header.Get(IdempotencyKeyHeader); got != "" {
 			t.Fatalf("idempotency key = %q, want no header for an unkeyed post", got)
@@ -946,15 +946,15 @@ func TestPostCommentWithoutAKeySendsTheBody(t *testing.T) {
 		assertBearer(t, r)
 		var body map[string]json.RawMessage
 		decodeJSON(t, r, &body)
-		var comment string
-		if err := json.Unmarshal(body["body"], &comment); err != nil {
-			t.Fatalf("decode comment body: %v", err)
+		var message string
+		if err := json.Unmarshal(body["body"], &message); err != nil {
+			t.Fatalf("decode message body: %v", err)
 		}
-		if comment != "Pull request checks are blocked." {
-			t.Fatalf("comment body = %q, want Dispatch notice", comment)
+		if message != "Pull request checks are blocked." {
+			t.Fatalf("message body = %q, want Dispatch notice", message)
 		}
 		if _, ok := body["idempotency_key"]; ok {
-			t.Fatalf("comment request = %s, want no idempotency_key body field", mustJSON(t, body))
+			t.Fatalf("message request = %s, want no idempotency_key body field", mustJSON(t, body))
 		}
 		var actor struct {
 			Kind string `json:"kind"`
@@ -964,14 +964,14 @@ func TestPostCommentWithoutAKeySendsTheBody(t *testing.T) {
 			t.Fatalf("decode actor: %v", err)
 		}
 		if actor.Kind != "session" || actor.ID != "legion-daemon:LEGION" {
-			t.Fatalf("comment actor = %#v, want legion daemon session", actor)
+			t.Fatalf("message actor = %#v, want legion daemon session", actor)
 		}
-		writeJSON(t, w, map[string]string{"id": "comment-5"})
+		writeJSON(t, w, map[string]string{"id": "message-5"})
 	}))
 	defer server.Close()
 
-	if err := New(server.URL, BearerTransport(dispatchToken, nil)).PostComment(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
-		t.Fatalf("post comment: %v", err)
+	if err := New(server.URL, BearerTransport(dispatchToken, nil)).PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
+		t.Fatalf("post message: %v", err)
 	}
 }
 
@@ -1740,7 +1740,7 @@ func mustJSON(t *testing.T, body any) string {
 	return string(encoded)
 }
 
-func TestNoticeBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
+func TestMessageBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
 	since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1758,15 +1758,14 @@ func TestNoticeBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
 			for i := range events {
 				events[i] = map[string]any{"seq": 202 - i, "type": "issue.updated", "created_at": "2026-09-23T01:01:00Z", "payload": map[string]string{"status": "testing"}}
 			}
-			events[0] = map[string]any{"seq": 202, "type": "comment.created", "created_at": "2026-09-23T01:02:00Z", "payload": map[string]string{"body": "A daemon notice posted as a comment."}}
-			events[1] = map[string]any{"seq": 201, "type": "message.created", "created_at": "2026-09-23T01:01:30Z", "payload": map[string]string{"body": "A daemon notice posted as a message before the upgrade."}}
+			events[0] = map[string]any{"seq": 202, "type": "message.created", "created_at": "2026-09-23T01:02:00Z", "payload": map[string]string{"body": "Existing daemon notice."}}
 			writeJSON(t, w, events)
 		case 2:
 			if got := r.URL.Query(); got.Get("order") != "desc" || got.Get("limit") != "200" || got.Get("before") != "3" {
 				t.Fatalf("second query = %s, want next newest-first page", r.URL.RawQuery)
 			}
 			writeJSON(t, w, []map[string]any{
-				{"seq": 2, "type": "comment.created", "created_at": "2026-09-23T00:59:59Z", "payload": map[string]string{"body": "Outside the outbox window."}},
+				{"seq": 2, "type": "message.created", "created_at": "2026-09-23T00:59:59Z", "payload": map[string]string{"body": "Outside the outbox window."}},
 			})
 		default:
 			t.Fatalf("unexpected request %d", requests)
@@ -1774,123 +1773,99 @@ func TestNoticeBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
 	}))
 	defer server.Close()
 
-	bodies, err := New(server.URL, BearerTransport(dispatchToken, nil)).NoticeBodiesSince(context.Background(), "LEGION-5", since)
+	bodies, err := New(server.URL, BearerTransport(dispatchToken, nil)).MessageBodiesSince(context.Background(), "LEGION-5", since)
 	if err != nil {
-		t.Fatalf("list posts: %v", err)
+		t.Fatalf("list messages: %v", err)
 	}
-	want := []NoticeBody{
-		{Event: "comment.created", Body: "A daemon notice posted as a comment."},
-		{Event: "message.created", Body: "A daemon notice posted as a message before the upgrade."},
-	}
-	if requests != 2 || !slices.Equal(bodies, want) {
-		t.Fatalf("requests=%d bodies=%#v, want the comment and the message inside the window, each with its event", requests, bodies)
+	if requests != 2 || len(bodies) != 1 || bodies[0] != "Existing daemon notice." {
+		t.Fatalf("requests=%d bodies=%#v, want one recent message", requests, bodies)
 	}
 }
 
 // An event carries at most the first part of a long body and says so; the whole of it, the outbox
-// marker at its end included, is read from the post itself: a comment from the comment's read, a
-// message from the message's. A body the event carries whole is read from the event alone, so the
-// common post costs no second request.
-func TestNoticeBodiesSinceReadsACutBodyFromItsPost(t *testing.T) {
+// marker at its end included, is read from the message itself. A body the event carries whole is
+// read from the event alone, so the common message costs no second request.
+func TestMessageBodiesSinceReadsACutBodyFromItsMessage(t *testing.T) {
 	since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
-	comment := strings.Repeat("c", 40000) + "\n\n<!-- legion-outbox:8 -->"
-	message := strings.Repeat("m", 40000) + "\n\n<!-- legion-outbox:7 -->"
-	reads := map[string]int{}
+	whole := strings.Repeat("x", 40000) + "\n\n<!-- legion-outbox:7 -->"
+	reads := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
 		switch r.URL.Path {
 		case "/api/v1/issues/LEGION-5/events":
 			writeJSON(t, w, []map[string]any{
-				{"seq": 10, "type": "comment.created", "created_at": "2026-09-23T01:03:00Z",
-					"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000003", "body": comment[:32000], "body_truncated": true}},
 				{"seq": 9, "type": "message.created", "created_at": "2026-09-23T01:02:00Z",
-					"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "body": message[:32000], "body_truncated": true}},
-				{"seq": 8, "type": "comment.created", "created_at": "2026-09-23T01:01:00Z",
-					"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000002", "body": "A short daemon notice."}},
+					"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "body": whole[:32000], "body_truncated": true}},
+				{"seq": 8, "type": "message.created", "created_at": "2026-09-23T01:01:00Z",
+					"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000002", "body": "A short daemon notice."}},
 			})
-		case "/api/v1/comments/c0ffee00-0000-4000-8000-000000000003":
-			reads[r.URL.Path]++
-			writeJSON(t, w, map[string]any{"comment": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000003", "body": comment}, "replies": []any{}})
 		case "/api/v1/issues/LEGION-5/messages/f1c0ffee-0000-4000-8000-000000000001":
-			reads[r.URL.Path]++
-			writeJSON(t, w, map[string]any{"message": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "body": message}, "replies": []any{}})
+			reads++
+			writeJSON(t, w, map[string]any{"message": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "body": whole}, "replies": []any{}})
 		default:
-			t.Fatalf("request = %s %s, want the issue's events or a cut post", r.Method, r.URL.Path)
+			t.Fatalf("request = %s %s, want the issue's events or its cut message", r.Method, r.URL.Path)
 		}
 	}))
 	defer server.Close()
 
-	bodies, err := New(server.URL, BearerTransport(dispatchToken, nil)).NoticeBodiesSince(context.Background(), "LEGION-5", since)
+	bodies, err := New(server.URL, BearerTransport(dispatchToken, nil)).MessageBodiesSince(context.Background(), "LEGION-5", since)
 	if err != nil {
-		t.Fatalf("list posts: %v", err)
+		t.Fatalf("list messages: %v", err)
 	}
-	want := []NoticeBody{{"comment.created", comment}, {"message.created", message}, {"comment.created", "A short daemon notice."}}
-	if len(reads) != 2 || reads["/api/v1/comments/c0ffee00-0000-4000-8000-000000000003"] != 1 || !slices.Equal(bodies, want) {
-		t.Fatalf("post reads=%v bodies=%d, want each cut body read whole from its post once and the short one from its event alone", reads, len(bodies))
+	if reads != 1 || len(bodies) != 2 || bodies[0] != whole || bodies[1] != "A short daemon notice." {
+		t.Fatalf("message reads=%d bodies=%d, want the cut body read whole from its message and the short one from its event alone", reads, len(bodies))
 	}
 }
 
-// A post its author deleted keeps its created event, and every read of that event gives no part
-// of its body: the payload carries deleted_at and deleted_by in place of body. A suggestion on a
-// document of the issue is a comment.created that may carry no body, or words that quote a notice
-// down to its marker. Neither is a notice the outbox already posted, so the read passes over each
-// and goes on: it must not refuse the whole read, which would leave the outbox row retrying for as
-// long as the post stands inside its window, and a quoted marker must not settle the row.
-func TestNoticeBodiesSincePassesOverADeletedPostAndASuggestion(t *testing.T) {
+// An issue message its author deleted keeps its message.created
+// event, and every read of that event gives no part of its body: the payload carries deleted_at
+// and deleted_by in place of body. A deleted message is no notice the outbox already posted, so
+// the read passes over it and goes on; it must not refuse the whole read, which would leave the
+// outbox row retrying for as long as the deleted message stands inside its window.
+func TestMessageBodiesSincePassesOverADeletedMessage(t *testing.T) {
 	since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
-	deleted := map[string]any{"deleted_at": "2026-09-23T01:03:00Z", "deleted_by": map[string]string{"kind": "user", "id": "alice"}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
 		if r.URL.Path != "/api/v1/issues/LEGION-5/events" {
 			t.Fatalf("request = %s %s, want the issue's events", r.Method, r.URL.Path)
 		}
 		writeJSON(t, w, []map[string]any{
-			{"seq": 12, "type": "comment.created", "created_at": "2026-09-23T01:05:00Z",
-				"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000005", "body": "A notice quoted.\n\n<!-- legion-outbox:7 -->", "suggestion": map[string]string{"replace_with": "widgets"}}},
-			{"seq": 11, "type": "comment.created", "created_at": "2026-09-23T01:04:00Z",
-				"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000004", "body": "", "suggestion": map[string]string{"replace_with": "widgets"}}},
-			{"seq": 10, "type": "comment.created", "created_at": "2026-09-23T01:03:30Z",
-				"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000003", "deleted_at": deleted["deleted_at"], "deleted_by": deleted["deleted_by"]}},
 			{"seq": 9, "type": "message.deleted", "created_at": "2026-09-23T01:03:00Z",
-				"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "deleted_at": deleted["deleted_at"], "deleted_by": deleted["deleted_by"]}},
+				"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "deleted_at": "2026-09-23T01:03:00Z", "deleted_by": map[string]string{"kind": "user", "id": "alice"}}},
 			{"seq": 8, "type": "message.created", "created_at": "2026-09-23T01:02:00Z",
-				"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "deleted_at": deleted["deleted_at"], "deleted_by": deleted["deleted_by"]}},
-			{"seq": 7, "type": "comment.created", "created_at": "2026-09-23T01:01:00Z",
-				"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000002", "body": "A short daemon notice."}},
+				"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "deleted_at": "2026-09-23T01:03:00Z", "deleted_by": map[string]string{"kind": "user", "id": "alice"}}},
+			{"seq": 7, "type": "message.created", "created_at": "2026-09-23T01:01:00Z",
+				"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000002", "body": "A short daemon notice."}},
 		})
 	}))
 	defer server.Close()
 
-	bodies, err := New(server.URL, BearerTransport(dispatchToken, nil)).NoticeBodiesSince(context.Background(), "LEGION-5", since)
+	bodies, err := New(server.URL, BearerTransport(dispatchToken, nil)).MessageBodiesSince(context.Background(), "LEGION-5", since)
 	if err != nil {
-		t.Fatalf("list posts beside a deleted one and a suggestion: %v", err)
+		t.Fatalf("list messages beside a deleted one: %v", err)
 	}
-	if len(bodies) != 1 || bodies[0].Body != "A short daemon notice." {
-		t.Fatalf("bodies = %#v, want the one notice that still stands", bodies)
+	if len(bodies) != 1 || bodies[0] != "A short daemon notice." {
+		t.Fatalf("bodies = %#v, want the one message that still stands", bodies)
 	}
 }
 
-// The pass over a deleted post or a suggestion is for that post alone: a created event of a
-// comment or a message with no body, no deleted_at and no suggestion is a payload the daemon cannot
-// read, and the read still refuses it rather than pass a notice the outbox may have posted.
-func TestNoticeBodiesSinceStillRefusesAStandingPostWithNoBody(t *testing.T) {
-	for _, kind := range []string{"comment.created", "message.created"} {
-		t.Run(kind, func(t *testing.T) {
-			since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				assertBearer(t, r)
-				writeJSON(t, w, []map[string]any{
-					{"seq": 8, "type": kind, "created_at": "2026-09-23T01:02:00Z",
-						"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001"}},
-				})
-			}))
-			defer server.Close()
-
-			_, err := New(server.URL, BearerTransport(dispatchToken, nil)).NoticeBodiesSince(context.Background(), "LEGION-5", since)
-			if err == nil || !strings.Contains(err.Error(), "payload body is required") {
-				t.Fatalf("err = %v, want the refusal of a %s event with no body", err, kind)
-			}
+// The pass over a deleted message is for that message alone: a message.created event with no body
+// and no deleted_at is a payload the daemon cannot read, and the read still refuses it rather than
+// pass a notice the outbox may have posted.
+func TestMessageBodiesSinceStillRefusesAStandingMessageWithNoBody(t *testing.T) {
+	since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertBearer(t, r)
+		writeJSON(t, w, []map[string]any{
+			{"seq": 8, "type": "message.created", "created_at": "2026-09-23T01:02:00Z",
+				"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001"}},
 		})
+	}))
+	defer server.Close()
+
+	_, err := New(server.URL, BearerTransport(dispatchToken, nil)).MessageBodiesSince(context.Background(), "LEGION-5", since)
+	if err == nil || !strings.Contains(err.Error(), "payload body is required") {
+		t.Fatalf("err = %v, want the refusal of a message.created event with no body", err)
 	}
 }
 
@@ -2137,9 +2112,9 @@ func clientWrites() []clientWrite {
 			body: `{"status":"todo","labels_add":["legion"],"expected_sequence":7,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PostComment", route: "POST /api/v1/issues/OTHER-7/comments",
+			method: "PostMessage", route: "POST /api/v1/issues/OTHER-7/messages",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				return client.PostComment(ctx, "OTHER-7", "Pull request checks are blocked.", "")
+				return client.PostMessage(ctx, "OTHER-7", "Pull request checks are blocked.", "")
 			},
 			body: `{"body":"Pull request checks are blocked.","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},

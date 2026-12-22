@@ -9,8 +9,7 @@ import (
 // The answer loop's writes, each made as the stopped agent's own session (sessionActor) rather than
 // the daemon's (HTTPClient.actor): Dispatch accepts a reply to a delivery only from the session the
 // delivery went to (packages/envoy/internal/dispatch/api message_delivery.go replyMessage,
-// comment_delivery.go replyComment, and the direct-reply route of a direct conversation's post),
-// and an answer reads as the agent's.
+// comment_delivery.go replyComment), and an answer reads as the agent's.
 
 // Comment is a comment as an ask's or a thread's read lists it: its id, its author and its body.
 type Comment struct {
@@ -58,22 +57,6 @@ func (c *HTTPClient) ReplyToComment(ctx context.Context, commentID, target strin
 		Attempt int    `json:"attempt"`
 		Body    string `json:"body"`
 	}{Actor: sessionActor(session), Target: target, Attempt: attempt, Body: body}, nil)
-}
-
-// ReplyToDirectPost answers a delivery attempt of a post of a direct conversation, or of a carried
-// post to a role that no session owns yet, as session (POST
-// /api/v2/comments/{id}/direct-replies), naming the attempt's target, `session:<id>` or
-// `role:<name>`. The body holds only the members the delegated operation direct-reply allows, so
-// the same request serves under the session's delegated token. Dispatch keeps one reply per
-// attempt: it answers 201 with the reply it stored, and a repeat 200 with that first reply, so a
-// re-post after a restart posts nothing.
-func (c *HTTPClient) ReplyToDirectPost(ctx context.Context, commentID, target string, attempt int, session, body string) error {
-	return c.request(ctx, http.MethodPost, "/api/v2/comments/"+url.PathEscape(commentID)+"/direct-replies", struct {
-		Actor   actor  `json:"actor"`
-		Attempt int    `json:"attempt"`
-		Target  string `json:"target"`
-		Body    string `json:"body"`
-	}{Actor: sessionActor(session), Attempt: attempt, Target: target, Body: body}, nil)
 }
 
 // ReplyOnAsk comments on the ask's thread of issue as session (POST /api/v1/issues/{key}/comments

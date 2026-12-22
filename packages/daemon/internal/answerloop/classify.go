@@ -24,10 +24,8 @@ const (
 	// KindMessage is a Dispatch message sent to the agent (on an issue, or on its conversation
 	// page), answered through the delivery attempt's reply route.
 	KindMessage Kind = "message"
-	// KindMention is a Dispatch comment delivered to the agent through a delivery attempt of its
-	// own, answered through that attempt: a comment mentioning the agent on an issue or a
-	// document, at the comment reply route, and a post of the agent's direct conversation or a
-	// carried post to its role that no session owns yet (Origin.Direct), at the direct-reply route.
+	// KindMention is a Dispatch comment mentioning the agent, answered through the mention's
+	// delivery attempt.
 	KindMention Kind = "mention"
 	// KindAskReply is a comment on the thread of an ask the agent opened, or a person's answer to
 	// that ask, answered on that thread.
@@ -73,12 +71,10 @@ type Origin struct {
 	// MessageID and Attempt are a message's delivery; CommentID, Target and Attempt a mention's,
 	// and Thread or AskID the thread the mention is in, where Dispatch puts the reply to it: the
 	// root of its comment thread, or the ask that thread hangs under (none for a root comment).
-	// Direct is a mention Dispatch takes the answer to at its direct-reply route (directReply).
 	MessageID string
 	CommentID string
 	Target    string
 	Attempt   int
-	Direct    bool
 	// Issue and AskID are an ask reply's thread, and CommentID the reply on it (none for a
 	// person's answer to the ask); Issue, CommentID and Thread a thread reply's: the issue, the
 	// reply, and the root of its thread.
@@ -150,16 +146,14 @@ func QuestionID(project, identity, token string) string {
 }
 
 // Classify decides, before any model call, what a hand-off for conv is. Answered: a Dispatch
-// message sent to the agent; a comment that mentions it (its mention's delivery); a post of its
-// direct conversation, or a carried post to its role that no session owns yet (its delivery,
-// directReply); a comment on the thread of an ask it opened (a follower that did not open the ask
-// answers nothing); a reply in a comment thread that mentions nobody, which the one agent the
-// thread names answers (commentSkip) and which may ask nothing; another agent's Envoy message,
-// which may ask nothing. A decision (Decision), whose question part, if any, is answered too and
-// may ask nothing: a person's answer to a question the agent asked, and a person's reply on the
-// thread of an ask it opened that hands the ask back to it (intake.DispatchEvent.HandsTurnBack).
-// Never: a root comment that does not mention the agent, a Define side question (a direct post
-// whose payload lists no delivery attempt), an edit, a resolution, a delivery receipt, a
+// message sent to the agent; a comment that mentions it (its mention's delivery); a comment on the
+// thread of an ask it opened (a follower that did not open the ask answers nothing); a reply in a
+// comment thread that mentions nobody, which the one agent the thread names answers
+// (commentSkip) and which may ask nothing; another agent's Envoy message, which may ask
+// nothing. A decision (Decision), whose question part, if any, is answered too and may ask
+// nothing: a person's answer to a question the agent asked, and a person's reply on the thread of
+// an ask it opened that hands the ask back to it (intake.DispatchEvent.HandsTurnBack). Never: a
+// root comment that does not mention the agent, an edit, a resolution, a delivery receipt, a
 // claim, an issue event, the agent's own hand-back of an approval request to the person, an
 // answer to an approval request (its document's review reaches the architect), a reply the agent
 // already got (*.answered), the daemon's own notices and posts, the broker's (source envoy), and
@@ -276,9 +270,6 @@ func classifyDispatchEvent(ctx context.Context, h intake.Handoff, conv store.Age
 			return asksNothing("a message not sent to the agent, with no delivery to answer"), nil
 		}
 	case "comment.created":
-		if event.Delivery != nil && directReply(event.Payload) && len(event.Payload.Deliveries) == 0 {
-			return asksNothing("a Define side question, which lists no delivery attempt and which Dispatch sends only to a live session"), nil
-		}
 		if event.Payload.AskID == nil {
 			if because, err := commentSkip(ctx, h, event, reader); err != nil || because != "" {
 				return asksNothing(because), err
@@ -461,24 +452,6 @@ func itemRef(issue, kind, id string) string {
 	return "dispatch://" + issue + "/" + kind + "/" + id
 }
 
-// directReply is whether Dispatch takes the answer to a comment delivery whose payload is p at its
-// direct-reply route (Dispatch.ReplyToDirectPost): p names the session whose direct conversation
-// holds the post (direct_session_id), as a direct post, a broadcast copy and an Ask Rewrite side
-// question do, or it names no owner at all, no session, issue or document, which marks a carried
-// post to a role that no session owns yet. An absent member reads as null. Every other comment
-// names its issue or its document, and its answer goes to the comment reply route.
-func directReply(p intake.DispatchPayload) bool {
-	return p.DirectSessionID != nil || p.IssueKey == nil && p.ArtifactID == nil
-}
-
-// directIdentity is the identity of a question a delivery attempt of a post asked that Dispatch
-// answers at its direct-reply route (directReply): the post and the attempt, which Dispatch keys
-// such a delivery by. A carried post's frame has no stored event, its event id and sequence 0, so
-// neither tells one such question from another.
-func directIdentity(comment string, attempt int) string {
-	return "dispatch:" + comment + "/attempt/" + strconv.Itoa(attempt)
-}
-
 // ReadOrigin reads what a question's hand-off says about it, without reading anything else: its
 // kind, identity, text, asker and where to post its answer. It is how the loop reads a recorded
 // question's hand-off again. A Dispatch asker is `<kind>:<id>` (`user:<login>`, or
@@ -525,21 +498,6 @@ func readOrigin(h intake.Handoff, followed bool) (Origin, error) {
 			o.Where = "a message on the agent's Dispatch conversation page"
 		} else {
 			o.Where = "a Dispatch message on " + issue
-		}
-	case event.Type == "comment.created" && event.Delivery != nil && directReply(p):
-		id := event.Delivery.CommentID
-		if id == "" {
-			return Origin{}, fmt.Errorf("the Dispatch delivery of %s names no comment", p.ID)
-		}
-		o.Kind, o.Direct, o.CommentID, o.Target, o.Attempt = KindMention, true, id, event.Delivery.Target, event.Delivery.Attempt
-		o.Identity, o.Ref = directIdentity(id, o.Attempt), itemRef("", "comment", id)
-		if p.ReplyTo != nil {
-			o.Thread = *p.ReplyTo
-		}
-		if p.DirectSessionID != nil {
-			o.Where = "a direct post in the agent's Dispatch conversation"
-		} else {
-			o.Where = "a Dispatch post to the agent's role"
 		}
 	case event.Type == "comment.created" && event.Delivery != nil:
 		o.Kind, o.CommentID, o.Target, o.Attempt = KindMention, p.ID, event.Delivery.Target, event.Delivery.Attempt

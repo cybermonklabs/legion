@@ -247,11 +247,11 @@ func (r *personHandoverRig) openOnBasisRow(root, parent scratchIssue, rootVersio
 	}
 }
 
-// basisMessages is every notice of the daemon on key whose first line is basisOpenedLine.
+// basisMessages is every message on key whose first line is basisOpenedLine.
 func (r *personHandoverRig) basisMessages(key string) []string {
 	r.t.Helper()
 	var opened []string
-	for _, body := range r.daemonPosts(key) {
+	for _, body := range r.messages(key) {
 		if first, _, _ := strings.Cut(body, "\n"); first == basisOpenedLine {
 			opened = append(opened, body)
 		}
@@ -351,7 +351,7 @@ const reparentToldLine = "workflow: a re-parented root that ran is told it stays
 func (r *personHandoverRig) linkUnder(root, parent scratchIssue, live bool, basisVersion int) {
 	t := r.t
 	t.Helper()
-	posted := len(r.daemonPosts(root.Key))
+	posted := len(r.messages(root.Key))
 	r.patch(root.Key, asPerson, map[string]any{"parent": parent.Key})
 	if !live {
 		r.quiet(root.Key)
@@ -359,7 +359,7 @@ func (r *personHandoverRig) linkUnder(root, parent scratchIssue, live bool, basi
 	}
 	told := func(line map[string]any) bool { return line["issue"] == root.Key && line["parent"] == parent.Key }
 	testwait.Eventually(t, "the daemon to tell "+root.Key+" and the architect of "+parent.Key+" that "+root.Key+" stays its own tree", func() bool {
-		return len(r.daemonPosts(root.Key)) > posted && slices.ContainsFunc(loggedMessages(t, r.logs.String(), reparentToldLine), told)
+		return len(r.messages(root.Key)) > posted && slices.ContainsFunc(loggedMessages(t, r.logs.String(), reparentToldLine), told)
 	})
 	if told := r.record(root.Key).ToldParent; told != parent.Key {
 		t.Fatalf("%s's record names %q as the parent it was told under, want %s", root.Key, told, parent.Key)
@@ -838,7 +838,7 @@ func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
 	// 4. The negative control: P's latest version is one the person has not approved.
 	stale := r.editDocument(parent.PrimaryArtifactID, insertParagraph("A later paragraph nobody approved."))
 	r.quiet(root.Key, parent.Key)
-	notices := len(r.daemonPosts(root.Key))
+	messages := len(r.messages(root.Key))
 	status, refusal := r.gateCall(basisCall(rootGrant(), root, 1, parent.PrimaryArtifactID, stale, reason))
 	if status != http.StatusConflict || refusal.Code != "BASIS_NOT_APPROVED" ||
 		!strings.Contains(refusal.Error, fmt.Sprintf("an approval of version %d by user:smoke, older than its latest version %d", stale-1, stale)) {
@@ -848,8 +848,8 @@ func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
 	if step := stepOf(state, root.Key); step.Status != api.GatedStepUnregistered || state.Issues[root.Key].Phase != phase.Admitted {
 		t.Fatalf("after the refusal %s stands at %s with its spec step %+v, want admitted and unregistered\nstate %s", root.Key, state.Issues[root.Key].Phase, step, body)
 	}
-	if facts, now := r.gateFacts(root.Key), len(r.daemonPosts(root.Key)); facts != 0 || now != notices {
-		t.Fatalf("the refusal applied %d gate facts and left %d notices on %s (was %d), want none and no new notice", facts, now, root.Key, notices)
+	if facts, now := r.gateFacts(root.Key), len(r.messages(root.Key)); facts != 0 || now != messages {
+		t.Fatalf("the refusal applied %d gate facts and left %d messages on %s (was %d), want none and no new message", facts, now, root.Key, messages)
 	}
 	t.Logf("the negative control: %s's registration on %s's unapproved version %d was refused %s: %s", root.Key, parent.Key, stale, refusal.Code, refusal.Error)
 	approval := r.approve(parent.PrimaryArtifactID)

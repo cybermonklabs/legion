@@ -99,7 +99,7 @@ func (s *server) reportDefect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.writeFailure(w, r, http.StatusBadRequest, "DEFECT_TEXT_TOO_LONG", fmt.Sprintf(
-			"the defect makes a comment Dispatch refuses: %s; nothing was recorded, so report it again shorter", over))
+			"the defect makes a message Dispatch refuses: %s; nothing was recorded, so report it again shorter", over))
 		return
 	}
 	if !commitid.Valid(req.Head) {
@@ -158,7 +158,7 @@ func (s *server) withdrawDefect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.writeFailure(w, r, http.StatusBadRequest, "DEFECT_REASON_TOO_LONG", fmt.Sprintf(
-			"the reason makes a comment Dispatch refuses: %s; nothing was withdrawn, so withdraw it again with a shorter reason", over))
+			"the reason makes a message Dispatch refuses: %s; nothing was withdrawn, so withdraw it again with a shorter reason", over))
 		return
 	}
 	grant, ok := s.redeem(w, r, req.GrantID)

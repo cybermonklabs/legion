@@ -23,24 +23,28 @@ var ReadCommands = []string{
 	"answers", "whoami", "limits", "handoff-read", "steps", "plans", "results", "inbox",
 }
 
-// WriteCommands are the dispatch commands the tool runs that write: a comment in the agent's name,
+// WriteCommands are the dispatch commands the tool runs that write: replies in the agent's name,
 // and the resolution of a comment thread. A reply aimed where the loop posts the answer itself is
 // refused (Place). Every other write — a status, a claim, an ask, a document edit, a handoff, a
 // review, an issue — changes an issue, its lifecycle, its documents or its design gate, and Legion
 // reads several of them as a person's move when the writer holds no claim in the tree, which a
 // stopped agent's session does not.
-var WriteCommands = []string{"comment", "resolve-comment"}
+var WriteCommands = []string{"comment", "message", "send-to-agent", "resolve-comment"}
+
+// marked are the write commands whose body the loop's mark is added to (withMark).
+var marked = []string{"comment", "message", "send-to-agent"}
 
 // Place is where the answer loop posts the reply of the question an answer runs for (Open), as a
 // write of the tool names it: the ask on whose thread the reply is posted; the comments of the
 // comment thread it is posted in, the ones the question names and every comment that thread held
 // when the answer started, a reply to any of which Dispatch puts in that thread (or on the ask the
-// thread hangs under); and the session an Envoy message's reply is sent to, which a comment to that
-// session reaches as well. A write aimed there would be a second reply, and the tool refuses it
-// (aimRefusal). The zero Place names none, and the tool refuses nothing for it.
+// thread hangs under); the message it replies to; and the session it is sent to. A write aimed
+// there would be a second reply, and the tool refuses it (aimRefusal). The zero Place names none,
+// and the tool refuses nothing for it.
 type Place struct {
 	Ask      string
 	Comments []string
+	Message  string
 	Session  string
 }
 
@@ -129,11 +133,12 @@ func refusal(argv []string) string {
 
 // aimRefusal is the reason argv, a call refusal lets run with stdin its standard input, is refused
 // for aiming a write at place, "" for none: a comment replying on place's ask (`--reply-to-ask`)
-// or to one of its comments (`--reply-to`), and a comment to its session (`--session`). Each
-// option is read in every form the CLI reads it in: `--x v`, `--x=v`, and `--x-file -` (or
-// `--x-file=-`), whose value is stdin, as the CLI reads it, whole; any other `--x-file` is
-// refusal's. A call asking for help or a dry run posts nothing (asksNoWrite), and neither it, a
-// resolution nor a read is refused here.
+// or to one of its comments (`--reply-to`), a message or an agent's message replying to its
+// message (`--in-reply-to`), and an agent's message to its session (`--session`). Each option is
+// read in every form the CLI reads it in: `--x v`, `--x=v`, and `--x-file -` (or `--x-file=-`),
+// whose value is stdin, as the CLI reads it, whole; any other `--x-file` is refusal's. A call
+// asking for help or a dry run posts nothing (asksNoWrite), and neither it, a resolution nor a
+// read is refused here.
 func aimRefusal(argv []string, stdin string, place Place) string {
 	if asksNoWrite(argv) {
 		return ""
@@ -166,7 +171,8 @@ func aimRefusal(argv []string, stdin string, place Place) string {
 // aimedBy is where p's reply is posted that command's option field, whose value is value, aims a
 // write at, "" for none: `--reply-to-ask` of a comment naming p's ask (itemID, namesID: a whole id
 // or a prefix of it); `--reply-to` of a comment naming one of p's comments, which Dispatch climbs
-// to the head of their thread; and `--session` of a comment naming p's session, as written.
+// to the head of their thread; `--in-reply-to` of a message or an agent's message naming p's
+// message; and `--session` of an agent's message naming p's session, as written.
 func (p Place) aimedBy(command, field, value string) string {
 	switch {
 	case command == "comment" && field == "--reply-to-ask" && namesID(itemID(value, "ask"), p.Ask, true):
@@ -178,13 +184,15 @@ func (p Place) aimedBy(command, field, value string) string {
 				return "in the thread of comment " + comment
 			}
 		}
-	case command == "comment" && field == "--session" && p.Session != "" && value == p.Session:
+	case (command == "message" || command == "send-to-agent") && field == "--in-reply-to" && namesID(itemID(value, "message"), p.Message, false):
+		return "under message " + p.Message
+	case command == "send-to-agent" && field == "--session" && p.Session != "" && value == p.Session:
 		return "to session " + p.Session
 	}
 	return ""
 }
 
-// itemID is the id value names as an id of an item of kind (ask or comment): the id a
+// itemID is the id value names as an id of an item of kind (ask, comment or message): the id a
 // dispatch:// reference to such an item ends with, or a block reference of one
 // (`dispatch://KEY/comment/<id>#b-<block id>`), which is how the CLI reads it; else value itself.
 func itemID(value, kind string) string {
@@ -254,21 +262,21 @@ func option(argv []string, i int) (name, value string, ok, inline bool) {
 	return argv[i], "", false, false
 }
 
-// Mark is what the tool adds to the body of each comment a call posts: the loop's marker
-// (intake.AnswerMarker) naming the call, <question>.<seq>, the answer key a gh call's Legion footer
-// names, after a blank line, so the loop answers no comment its own tool posted (answerloop's
-// carriesLoopMark), and so its own reply's marker, <question> and no more, which the loop reads a
-// thread for before posting there again, is never this one.
+// Mark is what the tool adds to the body of each comment, message and agent's message a call
+// posts: the loop's marker (intake.AnswerMarker) naming the call, <question>.<seq>, the answer key
+// a gh call's Legion footer names, after a blank line, so the loop answers no message its own tool
+// posted (answerloop's carriesLoopMark), and so its own reply's marker, <question> and no more,
+// which the loop reads a thread for before posting there again, is never this one.
 func Mark(question string, seq int) string {
 	return fmt.Sprintf("\n\n%s%s.%d -->", intake.AnswerMarker, question, seq)
 }
 
-// withMark is argv and stdin as dispatch runs them: for a comment, mark added to its body wherever
-// the body comes from, the value of `--body` (or `--body=`), or stdin where the body's option is
-// `--body-file -` (or `--body-file=-`); every other call as given. It answers too the longest body
-// it marked, mark included, in UTF-16 units (Units16), 0 for none.
+// withMark is argv and stdin as dispatch runs them: for a comment, a message or an agent's message,
+// mark added to its body wherever the body comes from, the value of `--body` (or `--body=`), or
+// stdin where the body's option is `--body-file -` (or `--body-file=-`); every other call as given.
+// It answers too the longest body it marked, mark included, in UTF-16 units (Units16), 0 for none.
 func withMark(argv []string, stdin, mark string) ([]string, string, int) {
-	if argv[0] != "comment" {
+	if !slices.Contains(marked, argv[0]) {
 		return argv, stdin, 0
 	}
 	run, longest, markUnits := slices.Clone(argv), 0, Units16(mark)
@@ -335,7 +343,7 @@ func Writes(calls []store.AnswerToolCall) []Write {
 }
 
 // CallWrites says whether a call the model asks for, by args, its arguments as Call carries them
-// (a JSON array of strings), writes (writes): it runs one of WriteCommands, the writes the
+// (a JSON array of strings), writes (writes): it runs one of WriteCommands, the four writes the
 // tool runs, and asks for neither help nor a dry run. Every other call writes nothing: a read, a
 // write's help or dry run, and a command the tool does not run or arguments that are no such
 // array, which Run refuses before dispatch starts. The answer refuses each call that writes while

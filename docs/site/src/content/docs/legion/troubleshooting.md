@@ -2212,7 +2212,7 @@ legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"] | {podHold,
 
 ## The work loops or stops
 
-These arrive as comments on the Dispatch issue:
+These arrive as messages on the Dispatch issue:
 
 - **`Legion hook work-back fired at 5 moves back: testing to implementing. Prompted: implementer, tester, reviewer.`**
   A hook of your `legion.yaml` ([hooks](/legion/legion/running-legion/#legionyaml)) counted that

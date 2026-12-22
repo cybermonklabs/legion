@@ -1849,7 +1849,7 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 
 // closeRoot ends the architect's tree before any of its work ran — its root admitted, waiting on a
 // person, or held with no worker's turn, commit or open pull request (workflow's closeRoot): the
-// root's own architect only, with a reason Dispatch takes as a comment. For a held root it first
+// root's own architect only, with a reason Dispatch takes as a message. For a held root it first
 // answers what the record alone refuses (refusedBeforeRead), then reads the root's branches on
 // GitHub (heldRootRead), which the fact carries to the workflow's judgement. It writes done in
 // Dispatch before the daemon records the close (acceptStatus), as
@@ -1878,16 +1878,16 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 	// (intake.CloseRoot.Message).
 	if over := dispatchbody.Check(record.LongestPost(fact.Message())); over != nil {
 		// What the reason is refused for decides what the architect does about it. An ask block
-		// is refused however short the reason is, since a question in a comment is one nobody can
+		// is refused however short the reason is, since a question in a message is one nobody can
 		// answer, so the refusal names the block as the cause and where the question belongs
 		// rather than asking for a shorter reason.
 		if dispatchbody.IsDecisionBlock(over) {
 			s.writeFailure(w, r, http.StatusBadRequest, "CLOSE_REASON_DECISION_BLOCK",
-				fmt.Sprintf("the reason holds an ask block, and the close posts the reason on the issue as a comment, where nobody can answer one: %s; the close was not applied, so close again with a reason that states the decision rather than asking for it", over))
+				fmt.Sprintf("the reason holds an ask block, and the close posts the reason on the issue as a message, where nobody can answer one: %s; the close was not applied, so close again with a reason that states the decision rather than asking for it", over))
 			return
 		}
 		s.writeFailure(w, r, http.StatusBadRequest, "CLOSE_REASON_TOO_LONG",
-			fmt.Sprintf("the reason makes a comment Dispatch refuses: %s; shorten it", over))
+			fmt.Sprintf("the reason makes a message Dispatch refuses: %s; shorten it", over))
 		return
 	}
 	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
@@ -2092,7 +2092,7 @@ func (s *server) acceptStatus(w http.ResponseWriter, r *http.Request, a acceptAc
 		return
 	case errors.Is(err, errFenceUnposted):
 		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED",
-			fmt.Sprintf("another status write holds the reading of %s that the %s write of its %s is due at, and the daemon could not post the comment that fences that write, so nothing was written or recorded: %v; retry %s",
+			fmt.Sprintf("another status write holds the reading of %s that the %s write of its %s is due at, and the daemon could not post the message that fences that write, so nothing was written or recorded: %v; retry %s",
 				a.issue, a.status, a.act, err, a.act))
 		return
 	case errors.Is(err, errRereadAfterHeld):
@@ -2371,7 +2371,7 @@ func (s *server) statusMoverSince(ctx context.Context, issue string, seq int64) 
 
 // statusWriteAttempts bounds how often one write of an acceptance's status, or of its write back,
 // is refused because the issue changed since the read it was made at (ISSUE_CHANGED) and reads
-// the issue again: every event moves the sequence, a comment on the issue among them, so a refusal
+// the issue again: every event moves the sequence, a message on the issue among them, so a refusal
 // usually says only that the read was overtaken, as for the outbox's status row
 // (statusWriteReads).
 const statusWriteAttempts = 3

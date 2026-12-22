@@ -317,7 +317,7 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 		return c.Core.flow.Enqueue(ctx, tx, subject, record.Notice{Kind: record.CoreObligationOwnerNotice, Claim: claim.Token(effect.To),
 			Reason: fmt.Sprintf("Obligation %s %s episode %d remains open after its work point.", ref.Kind, ref.Subject, ref.Episode), Obligation: ref})
 	case composed.IssueAlert:
-		// R7's alert point: the obligation still open there goes on its issue
+		// R7's alert point: the obligation still open there goes on its issue as a Dispatch message
 		// and to the deployment's alert route as one alert, both queued in this transaction, and
 		// no agent, the controller included, is told (record.ObligationAlert).
 		text := fmt.Sprintf("Obligation %s %s episode %d remains open at its alert point; no agent carries it, "+

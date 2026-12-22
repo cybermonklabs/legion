@@ -717,11 +717,10 @@ func (c *HTTPClient) HandOver(ctx context.Context, issue Issue, status string) e
 	return c.request(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), write, nil)
 }
 
-// PostComment writes a durable notice as a comment on the issue, as the daemon's own session (POST
-// /api/v1/issues/{key}/comments). Dispatch replays the answer for the same key and request; an
-// empty idempotencyKey sends an unkeyed request.
-func (c *HTTPClient) PostComment(ctx context.Context, key, body, idempotencyKey string) error {
-	return c.requestKeyed(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/comments", idempotencyKey, daemonWrite{
+// PostMessage writes a durable notice. Dispatch replays the answer for the same key and request;
+// an empty idempotencyKey sends an unkeyed request.
+func (c *HTTPClient) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {
+	return c.requestKeyed(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/messages", idempotencyKey, daemonWrite{
 		Body:  body,
 		Actor: c.actor(key),
 	}, nil)
@@ -1016,25 +1015,16 @@ func (e *EventLogError) Unwrap() error { return e.Err }
 
 const eventPageLimit = 200
 
-// NoticeBody is the body of one post of an issue, with Event, the type of the event that created
-// it: comment.created, or message.created for a notice a daemon before comments posted.
-type NoticeBody struct {
-	Event string
-	Body  string
-}
-
-// NoticeBodiesSince reads the issue's events newest first, back to since, and answers the body of
-// each post they create: each comment (comment.created) and each message (message.created), where
-// a daemon before comments posted its notices. An event carries at most the first part of a long
-// body (contracts.DispatchEventBodyMax) and says so with body_truncated; the whole of such a body
-// is read from its post (commentBody, messageBody), since the outbox's marker closes a body and the
-// cut would drop it. A post its author deleted keeps its created event, whose every read carries
-// deleted_at and no body, and a suggestion on a document of the issue is a comment.created that may
-// carry no body: neither is a notice the outbox posted, so the read passes over both, and any other
-// created event with no body is still refused.
-func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]NoticeBody, error) {
+// MessageBodiesSince reads newest-first issue events until the bounded outbox recovery window.
+// Message bodies are carried by message.created events, which hold at most the first part of a
+// long body (contracts.DispatchEventBodyMax) and say so with body_truncated; the whole of such a
+// body is read from GET /api/v1/issues/{key}/messages/{id}, since the outbox's marker closes a
+// body and the cut would drop it. A message its author deleted keeps its message.created event,
+// whose every read carries deleted_at and no body: it is no notice the outbox posted, so the read
+// passes over it, and any other event with no body is still refused.
+func (c *HTTPClient) MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error) {
 	before := int64(0)
-	bodies := []NoticeBody{}
+	bodies := []string{}
 	for {
 		query := url.Values{}
 		query.Set("order", "desc")
@@ -1054,40 +1044,33 @@ func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since ti
 			if event.CreatedAt.Before(since) {
 				return bodies, nil
 			}
-			var whole func(ctx context.Context, key, id string) (string, error)
-			switch event.Type {
-			case "comment.created":
-				whole = c.commentBody
-			case "message.created":
-				whole = c.messageBody
-			default:
+			if event.Type != "message.created" {
 				continue
 			}
-			var post struct {
+			var message struct {
 				ID            string          `json:"id"`
 				Body          string          `json:"body"`
 				BodyTruncated bool            `json:"body_truncated"`
 				DeletedAt     json.RawMessage `json:"deleted_at"`
-				Suggestion    json.RawMessage `json:"suggestion"`
 			}
-			if err := json.Unmarshal(event.Payload, &post); err != nil {
-				return nil, fmt.Errorf("decode %s event %d for %s: %w", event.Type, event.Seq, key, err)
+			if err := json.Unmarshal(event.Payload, &message); err != nil {
+				return nil, fmt.Errorf("decode message.created event %d for %s: %w", event.Seq, key, err)
 			}
-			if present(post.DeletedAt) || present(post.Suggestion) {
+			if len(message.DeletedAt) > 0 && string(message.DeletedAt) != "null" {
 				continue
 			}
-			if post.Body == "" {
-				return nil, fmt.Errorf("decode %s event %d for %s: payload body is required", event.Type, event.Seq, key)
+			if message.Body == "" {
+				return nil, fmt.Errorf("decode message.created event %d for %s: payload body is required", event.Seq, key)
 			}
-			body := post.Body
-			if post.BodyTruncated {
-				read, err := whole(ctx, key, post.ID)
+			body := message.Body
+			if message.BodyTruncated {
+				whole, err := c.messageBody(ctx, key, message.ID)
 				if err != nil {
 					return nil, err
 				}
-				body = read
+				body = whole
 			}
-			bodies = append(bodies, NoticeBody{Event: event.Type, Body: body})
+			bodies = append(bodies, body)
 		}
 		if len(events) < eventPageLimit {
 			return bodies, nil
@@ -1100,33 +1083,10 @@ func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since ti
 	}
 }
 
-// present is whether a payload member holds a value: it is there, and not null.
-func present(member json.RawMessage) bool {
-	return len(member) > 0 && string(member) != "null"
-}
-
-// commentBody is the whole stored body of comment id of issue key, read from GET
-// /api/v1/comments/{id}, whose answer is the comment with its thread (the Dispatch server's
-// commentRead). It is what an event carrying only the first part of a long body points at.
-func (c *HTTPClient) commentBody(ctx context.Context, key, id string) (string, error) {
-	var response struct {
-		Comment struct {
-			Body string `json:"body"`
-		} `json:"comment"`
-	}
-	if err := c.request(ctx, http.MethodGet, "/api/v1/comments/"+url.PathEscape(id), nil, &response); err != nil {
-		return "", fmt.Errorf("read Dispatch comment %s of %s: %w", id, key, err)
-	}
-	if response.Comment.Body == "" {
-		return "", fmt.Errorf("read Dispatch comment %s of %s: the comment carries no body", id, key)
-	}
-	return response.Comment.Body, nil
-}
-
 // messageBody is the whole stored body of message id on issue key, read from
 // GET /api/v1/issues/{key}/messages/{id}, whose answer is the message with its deliveries and its
-// replies (the Dispatch server's messageRead): the body of a notice a daemon before comments
-// posted.
+// replies (the Dispatch server's messageRead). It is what an event carrying only the first part of
+// a long body points at.
 func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (string, error) {
 	var response struct {
 		Message struct {

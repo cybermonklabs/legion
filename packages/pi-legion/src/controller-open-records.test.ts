@@ -56,9 +56,9 @@ interface FakeEvent {
   readonly payload: Readonly<Record<string, unknown>>;
 }
 
-/** An issue of the project, with the session that filed it, its asks, its comments, its messages
- *  and its events. A read at a cut sees the issue as its newest event at the cut that carries its
- *  labels left it, and sees no issue that has no such event. */
+/** An issue of the project, with the session that filed it, its asks, its messages and its events.
+ *  A read at a cut sees the issue as its newest event at the cut that carries its labels left it,
+ *  and sees no issue that has no such event. */
 interface FakeIssue {
   readonly key: string;
   readonly title: string;
@@ -67,17 +67,6 @@ interface FakeIssue {
   closed_at: string | null;
   readonly created_by: string;
   readonly asks: FakeAsk[];
-  readonly comments: {
-    readonly created_at: string;
-    readonly body: string;
-    readonly suggestion?: { readonly replace_with: string; readonly accepted: boolean | null };
-    /** Where Dispatch's comment list places the comment: the comment whose thread it replies in,
-     *  its anchor in a document, the ask whose thread holds it, or the document it is on. */
-    readonly reply_to?: string;
-    readonly anchor?: { readonly quote: string };
-    readonly ask_id?: string;
-    readonly artifact_id?: string;
-  }[];
   readonly messages: { readonly created_at: string; readonly body: string }[];
   readonly events: FakeEvent[];
 }
@@ -91,7 +80,6 @@ function issue(key: string, title: string, createdBy: string, labels = [REQUEST_
     closed_at: null,
     created_by: createdBy,
     asks: [],
-    comments: [],
     messages: [],
     events: [],
   };
@@ -161,14 +149,14 @@ function fakeDispatch(issues: FakeIssue[]) {
                 Date.parse(each.closed_at) >= Date.parse(since))
         );
         return {
-          payload: rows.map(({ asks: _a, comments: _c, messages: _m, events, ...row }) => ({
+          payload: rows.map(({ asks: _a, messages: _m, events, ...row }) => ({
             ...row,
             last_seq: events.at(-1)?.seq ?? 0,
           })),
         };
       }
       const [, key, part] =
-        /^\/api\/v1\/issues\/([^/]+)\/(asks|comments|messages|events)$/.exec(url.pathname) ?? [];
+        /^\/api\/v1\/issues\/([^/]+)\/(asks|messages|events)$/.exec(url.pathname) ?? [];
       const found = issues.find((each) => each.key === key);
       if (found === undefined) throw new Error(`no route for GET ${path}`);
       if (part === "asks") {
@@ -181,19 +169,6 @@ function fakeDispatch(issues: FakeIssue[]) {
         const after = Number(url.searchParams.get("after") ?? "0");
         return {
           payload: found.events.filter((one) => one.seq > after).slice(0, limit),
-        };
-      }
-      if (part === "comments") {
-        return {
-          payload: found.comments.map((comment, index) => ({
-            id: `c-${index}`,
-            deleted_at: null,
-            reply_to: null,
-            anchor: null,
-            ask_id: null,
-            artifact_id: null,
-            ...comment,
-          })),
         };
       }
       return {
@@ -408,82 +383,6 @@ describe("a read of the open records", () => {
     expect(text).toContain("dispatch://ACME-3/ask/a-2");
     expect(text).not.toContain("ACME-2");
     expect(text).not.toContain("a-3");
-  });
-
-  test("a closed request issue takes the last comment or message before its close as its outcome", async () => {
-    const closedAt = iso(START - 10 * 60 * 1_000);
-    const commented = issue("ACME-1", "Raise ACME-7 to P1", "ses_old");
-    commented.status = "done";
-    commented.closed_at = closedAt;
-    commented.messages.push({ created_at: iso(START - 3 * HOUR), body: "Working on it." });
-    commented.comments.push(
-      { created_at: iso(START - 11 * 60 * 1_000), body: "done: ACME-7 is P1." },
-      { created_at: iso(START - 5 * 60 * 1_000), body: "A comment after the close." }
-    );
-    const messaged = issue("ACME-4", "Drop the old flag", "ses_old");
-    messaged.status = "done";
-    messaged.closed_at = closedAt;
-    messaged.comments.push({ created_at: iso(START - 3 * HOUR), body: "Working on it." });
-    messaged.messages.push({
-      created_at: iso(START - 11 * 60 * 1_000),
-      body: "done: the flag is gone.",
-    });
-    // The last post before this close is a suggestion with no text, which is no outcome.
-    const suggested = issue("ACME-9", "Rename the flag", "ses_old");
-    suggested.status = "done";
-    suggested.closed_at = closedAt;
-    suggested.messages.push({ created_at: iso(START - 3 * HOUR), body: "Working on it." });
-    suggested.comments.push(
-      { created_at: iso(START - 12 * 60 * 1_000), body: "done: the flag is renamed." },
-      {
-        created_at: iso(START - 11 * 60 * 1_000),
-        body: "",
-        suggestion: { replace_with: "--cache-dir", accepted: null },
-      }
-    );
-    // The last post before this close is a reply in the thread of the daemon's comment: a reply
-    // counts, and its words are the outcome.
-    const replied = issue("ACME-11", "Retire the old runner", "ses_old");
-    replied.status = "done";
-    replied.closed_at = closedAt;
-    replied.comments.push(
-      { created_at: iso(START - 12 * 60 * 1_000), body: "done: the old runner is retired." },
-      {
-        created_at: iso(START - 11 * 60 * 1_000),
-        body: "done: and its last job moved to the new one.",
-        reply_to: "c-0",
-      }
-    );
-    // After the daemon's comment come an anchored comment, an ask-thread comment and a document
-    // comment, none of which is a close's reason: the daemon's comment stays the outcome.
-    const placed = issue("ACME-12", "Share the cache", "ses_old");
-    placed.status = "done";
-    placed.closed_at = closedAt;
-    placed.comments.push(
-      { created_at: iso(START - 15 * 60 * 1_000), body: "done: the cache is shared." },
-      {
-        created_at: iso(START - 14 * 60 * 1_000),
-        body: "This line reads oddly.",
-        anchor: { quote: "the cache" },
-      },
-      { created_at: iso(START - 13 * 60 * 1_000), body: "Approved.", ask_id: "ask-12" },
-      { created_at: iso(START - 12 * 60 * 1_000), body: "See the notes.", artifact_id: "doc-12" }
-    );
-    const dispatch = fakeDispatch([commented, messaged, suggested, replied, placed]);
-    const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR), {
-      now: () => START,
-    });
-    if (read.kind !== "read") throw new Error(`the read failed: ${read.reason}`);
-    const outcomes = Object.fromEntries(
-      read.closed.map((record) => [record.kind === "ask" ? record.id : record.key, record.outcome])
-    );
-    expect(outcomes).toEqual({
-      "ACME-1": "done: ACME-7 is P1.",
-      "ACME-4": "done: the flag is gone.",
-      "ACME-9": "done: the flag is renamed.",
-      "ACME-11": "done: and its last job moved to the new one.",
-      "ACME-12": "done: the cache is shared.",
-    });
   });
 
   test("names an existing issue whose label came off since the last read as a closed record, with the comment written before it", async () => {

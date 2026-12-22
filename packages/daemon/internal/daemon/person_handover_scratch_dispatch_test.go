@@ -922,20 +922,19 @@ func (r *personHandoverRig) asks(key string) []scratchAsk {
 	return asks
 }
 
-// daemonPosts is the body of every comment the daemon's own session posted on key, oldest first,
-// from its event log.
-func (r *personHandoverRig) daemonPosts(key string) []string {
+// messages is the body of every message posted on key, oldest first, from its event log.
+func (r *personHandoverRig) messages(key string) []string {
 	r.t.Helper()
 	var bodies []string
 	for _, event := range r.issueEvents(key) {
-		if event.Type != "comment.created" || !strings.HasPrefix(event.Actor.ID, dispatch.DaemonSessionPrefix) {
+		if event.Type != "message.created" {
 			continue
 		}
 		var payload struct {
 			Body string `json:"body"`
 		}
 		if err := json.Unmarshal(event.Payload, &payload); err != nil {
-			r.t.Fatalf("decode the comment event %+v of %s: %v", event, key, err)
+			r.t.Fatalf("decode the message event %+v of %s: %v", event, key, err)
 		}
 		bodies = append(bodies, payload.Body)
 	}

@@ -107,7 +107,7 @@ var rerunChildRoute = statusWriteRoute{name: "rerun_child", changed: func(readin
 // child. The route adds its own accounting and retry guidance.
 func heldStatusWriteRefusal(reading dispatch.Issue) string {
 	return fmt.Sprintf("Another status write holds %s at sequence %d. No status request was sent and no new write intent was recorded for %s at that reading. "+
-		"The daemon may post a fence comment so a later reading can advance; a writer still in flight is left alone.",
+		"The daemon may post a fence message so a later reading can advance; a writer still in flight is left alone.",
 		reading.Key, reading.LastSeq, reading.Key)
 }
 
@@ -182,7 +182,7 @@ func callerOf(grant credential.Grant) statusWriteCaller {
 // Dispatch's keyed layer answers how the first one ended, or runs it now if it never ran. Any other
 // row is a write that may still land, so the route answers 409 ISSUE_CHANGED as Dispatch would,
 // sends no status write and records no row of its own; where that row's writer in this daemon's
-// registry no longer waits on Dispatch, it first posts the row's fence comment (fenceHeldWrite), so the
+// registry no longer waits on Dispatch, it first posts the row's fence message (fenceHeldWrite), so the
 // caller's next read of the issue is past that reading. Dispatch's answer reads as a verdict
 // (dispatch.VerdictOf). Its refusal deletes the row only where it settles that the row's write
 // never lands: the refusal of the request that recorded the row, its write's first, or a refusal

@@ -73,7 +73,7 @@ func (d *causalWriteDispatch) SetStatusAtKeyed(ctx context.Context, reading disp
 		return dispatch.Issue{}, errors.New("the connection ended before the status request was sent")
 	}
 	if d.outcome == causalRefused {
-		if err := d.Client.PostComment(ctx, reading.Key, "A message committed after the status writer's reading.", ""); err != nil {
+		if err := d.Client.PostMessage(ctx, reading.Key, "A message committed after the status writer's reading.", ""); err != nil {
 			return dispatch.Issue{}, err
 		}
 	}

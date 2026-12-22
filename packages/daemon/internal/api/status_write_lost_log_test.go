@@ -195,7 +195,7 @@ func TestTheOtherAnswersOfTheDaemonsOwnStatusWritesClaimOnlyWhatTheDaemonKnows(t
 			}
 			return h, answer, nil
 		}, status: http.StatusBadGateway, code: "DISPATCH_FAILED",
-			says: []string{"another status write holds the reading of LEGION-208 that the retro write of its sign_off is due at, and the daemon could not post the comment that fences that write, " +
+			says: []string{"another status write holds the reading of LEGION-208 that the retro write of its sign_off is due at, and the daemon could not post the message that fences that write, " +
 				"so nothing was written or recorded", "UNAVAILABLE: Dispatch is starting", "retry sign_off"}},
 		{name: "a sign_off whose reading another write holds, and whose read after its fence fails", run: func(t *testing.T) (*harness, *httptest.ResponseRecorder, map[string]string) {
 			h, _, statuses := loggedAcceptanceHarness(t, nil)
@@ -207,7 +207,7 @@ func TestTheOtherAnswersOfTheDaemonsOwnStatusWritesClaimOnlyWhatTheDaemonKnows(t
 				}
 			}
 			answer := signOffOf(t, h)
-			if want := []string{"PostComment LEGION-208"}; !slices.Equal(statuses.taken, want) || len(statuses.acceptanceCalls) != 0 {
+			if want := []string{"PostMessage LEGION-208"}; !slices.Equal(statuses.taken, want) || len(statuses.acceptanceCalls) != 0 {
 				t.Fatalf("Dispatch took %q and was sent the acceptance writes %+v, want the held write's fence alone", statuses.taken, statuses.acceptanceCalls)
 			}
 			return h, answer, nil

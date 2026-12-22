@@ -476,7 +476,7 @@ func thirdSeeded(r *doneByChecksRig, third string) {
 // testing, with no slot, close-wait.md names what it waits for and since when, and the production
 // check opens at that read. Its look 1 is told to the tester, whose turn ends with no report, so
 // the production term reads open. It answers the check's opening and the count of the daemon's
-// notices on the issue at its entry.
+// messages on the issue at its entry.
 func firstToItsMerge(r *doneByChecksRig, first string) firstLook {
 	t := r.t
 	t.Helper()
@@ -513,12 +513,8 @@ func firstToItsMerge(r *doneByChecksRig, first string) firstLook {
 	// applied, a later change of the wait than the entry, so this wait names what the entry set
 	// alone.
 	r.awaitCloseWaitDocument(first, "the entry into verifying", closeWaitTime(*row.CloseWaitSince), doneByChecksMergeCommit)
-	entered, err := r.daemonNotices(first)
-	if err != nil {
-		t.Fatal(err)
-	}
-	notices := len(entered)
-	t.Logf("%s holds %d notices of the daemon in Dispatch at its entry into verifying", first, notices)
+	messages := r.daemonMessages(first)
+	t.Logf("%s holds %d messages in Dispatch at its entry into verifying", first, messages)
 
 	tester := r.worker(claim.RoleTester)
 	opened, _, _ := r.lookOf(tester, 1, stepRecordsWait)
@@ -533,15 +529,15 @@ func firstToItsMerge(r *doneByChecksRig, first string) firstLook {
 	if check := readProductionCheck(t, r.st.Pool(), r.records, first); check.Looks != 1 || !check.LookOpen {
 		t.Fatalf("%s's production check after its look's turn is %+v, want look 1 open", first, check)
 	}
-	return firstLook{opened: opened, notices: notices, completion: status, completionBody: body}
+	return firstLook{opened: opened, messages: messages, completion: status, completionBody: body}
 }
 
 // firstLook is what firstToItsMerge leaves for the rest of the first issue's run: the opening of
-// its production check, the count of the daemon's notices on it at its entry into verifying, and
+// its production check, the count of the daemon's messages on it at its entry into verifying, and
 // the daemon's answer to its merger's completion after the merge.
 type firstLook struct {
 	opened         time.Time
-	notices        int
+	messages       int
 	completion     int
 	completionBody string
 }
@@ -759,7 +755,7 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 		t.Fatalf("%s closed with no closed_on_checks_at", first)
 	}
 
-	// Item 8: the wait was told in close-wait.md's versions, and in no notice.
+	// Item 8: the wait was told in close-wait.md's versions, and in no message.
 	versions := r.awaitCloseWaitDocument(first, "the close", closeWaitTime(*row.ClosedOnChecksAt))
 	for place := 1; place < len(versions); place++ {
 		if versions[place] == versions[place-1] {
@@ -769,14 +765,10 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	if len(versions) < 3 {
 		t.Errorf("close-wait.md of %s has %d versions, want one at the entry, one at the change's start and one at the close at least", first, len(versions))
 	}
-	closing, err := r.daemonNotices(first)
-	if err != nil {
-		t.Fatal(err)
+	if got := r.daemonMessages(first); got != look.messages {
+		t.Errorf("%s holds %d messages in Dispatch at its close, want %d, as at its entry into verifying: a change of the wait posts none", first, got, look.messages)
 	}
-	if got := len(closing); got != look.notices {
-		t.Errorf("%s holds %d notices of the daemon in Dispatch at its close, want %d, as at its entry into verifying: a change of the wait posts none", first, got, look.notices)
-	}
-	t.Logf("close-wait.md of %s has %d versions from its entry to its close, and its notices stood at %d", first, len(versions), look.notices)
+	t.Logf("close-wait.md of %s has %d versions from its entry to its close, and its messages stood at %d", first, len(versions), look.messages)
 
 	// Item 7: a fail after the close tells the controller once and reopens nothing.
 	lateFail := r.record("fail", r.standIn.commitOnMain(doneByChecksLateFailCommit))
@@ -1375,9 +1367,9 @@ func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string) record.Produ
 	return check
 }
 
-// awaitCloseMessage waits until Dispatch holds the notice a person's done of issue queued in the
+// awaitCloseMessage waits until Dispatch holds the message a person's done of issue queued in the
 // same fact (workflow's personClosedPast, "A person closed <issue> before the checks of its goal
-// closed it.") and the outbox holds no notice row of issue. The notice is an event of the issue,
+// closed it.") and the outbox holds no message row of issue. The message is an event of the issue,
 // so a reading taken before it is posted is one Dispatch refuses a write fenced on once it is
 // posted: the controller's request reads the issue after it.
 func (r *doneByChecksRig) awaitCloseMessage(issue string) {
@@ -1393,23 +1385,29 @@ func (r *doneByChecksRig) awaitCloseMessage(issue string) {
 			return false
 		}
 		if queued != 0 {
-			why = fmt.Errorf("the outbox still holds %d notice rows of %s", queued, issue)
+			why = fmt.Errorf("the outbox still holds %d message rows of %s", queued, issue)
 			return false
 		}
-		notices, err := r.daemonNotices(issue)
-		if err != nil {
+		var threads []struct {
+			Message struct {
+				Body string `json:"body"`
+			} `json:"message"`
+		}
+		if err := r.personRead("/api/v1/issues/"+issue+"/messages", &threads); err != nil {
 			why = err
 			return false
 		}
-		if slices.ContainsFunc(notices, func(body string) bool { return strings.HasPrefix(body, opening) }) {
-			return true
+		for _, thread := range threads {
+			if strings.HasPrefix(thread.Message.Body, opening) {
+				return true
+			}
 		}
-		why = fmt.Errorf("Dispatch holds %d notices of the daemon on %s, none of them the close's", len(notices), issue)
+		why = fmt.Errorf("Dispatch holds %d messages of %s, none of them the close's", len(threads), issue)
 		return false
 	}) {
-		t.Fatalf("the notice of the person's close of %s: %v", issue, why)
+		t.Fatalf("the message of the person's close of %s: %v", issue, why)
 	}
-	t.Logf("Dispatch holds the notice of the person's close of %s, and the outbox holds no notice row of it", issue)
+	t.Logf("Dispatch holds the message of the person's close of %s, and the outbox holds no message row of it", issue)
 }
 
 // awaitNoRoleHolders waits until Dispatch names no role holder of issue and the daemon publishes

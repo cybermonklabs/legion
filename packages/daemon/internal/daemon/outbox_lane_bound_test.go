@@ -121,7 +121,7 @@ type retryPostingDispatch struct {
 	failed bool
 }
 
-func (d *retryPostingDispatch) PostComment(ctx context.Context, issue, body, idempotencyKey string) error {
+func (d *retryPostingDispatch) PostMessage(ctx context.Context, issue, body, idempotencyKey string) error {
 	d.mu.Lock()
 	if issue == "LEGION-1" && !d.failed {
 		d.failed = true
@@ -129,7 +129,7 @@ func (d *retryPostingDispatch) PostComment(ctx context.Context, issue, body, ide
 		return errors.New("temporary failure")
 	}
 	d.mu.Unlock()
-	return d.postingDispatch.PostComment(ctx, issue, body, idempotencyKey)
+	return d.postingDispatch.PostMessage(ctx, issue, body, idempotencyKey)
 }
 
 func TestALaneThatWaitsHoldsNoPermit(t *testing.T) {

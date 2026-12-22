@@ -41,9 +41,6 @@ go_test(
         "rig_test.go",
         "websearch_test.go",
     ],
-    data = [
-        "//packages/contracts:src/dispatch-api-constants.ts",  # keep
-    ],
     deadline = 900,  # keep
     embed = [":answerloop"],
     # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes, and

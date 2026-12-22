@@ -27,7 +27,7 @@ const (
 )
 
 // ObligationAlert is what R7's alert point writes for ref, an obligation still open there, as text:
-// the message on its issue (which its outbox row posts and retries until
+// the message on its issue (a Dispatch message, which its outbox row posts and retries until
 // Dispatch takes it) and one alert of the deployment's alert route (an alert-class row, which the
 // outbox delivers once, keyed by its row, and never to the controller). No agent carries either.
 // The two rows are queued in one transaction by the step's carrier.

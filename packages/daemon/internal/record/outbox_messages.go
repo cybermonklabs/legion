@@ -2,17 +2,14 @@ package record
 
 import (
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// MessagePost is the body of a notice the daemon posts as a comment on its issue, the payload of an
-// outbox row of kind dispatch_message. The runner posts it as Posted: the body, then its outbox
+// MessagePost is a Dispatch message body. The runner posts it as Posted: the body, then its outbox
 // marker. Artifact, when set, is a document the body links (dispatch://<issue>/artifact/<name>):
 // the runner puts it on the issue before it posts the body, so the link never comes before its
 // document. No message of this release sets Artifact: its one producer was the pod rescue's
@@ -138,147 +135,9 @@ func keyNumber(digits string) (int64, bool) {
 	return n, err == nil
 }
 
-// Posted is the post the runner makes for row id: the body, a backslash before the colon of each
-// party address it writes (escapeParties), then the row's marker.
+// Posted is the message the runner posts for row id: the body, then the row's marker.
 func (m MessagePost) Posted(id int64) string {
-	return escapeParties(m.Body) + messageSeparator + MessageMarker(id)
-}
-
-// referenceSpan is a reference span as Dispatch's text reader finds one (referencePattern and
-// referenceEnd in packages/envoy/internal/dispatch/text/refs.go, which this module cannot import):
-// a `dispatch://` or `http(s)://` address up to the first whitespace, angle or square bracket,
-// quote, backtick or pipe. A `dispatch://` inside an `http(s)://` span is part of that URL.
-var referenceSpan = regexp.MustCompile("(?:dispatch://|https?://(?:\\[[0-9A-Fa-f:.]+\\])?)[^\t\n\f\r \\p{Z}<>\"'`\\[\\]|]+")
-
-// escapeParties writes `dispatch\://` for the scheme of each party address in body: an agent's
-// with nothing under its session, a role's and a person's (the party kinds of Dispatch's
-// references, text.Ref.IsParty), each read as Dispatch reads a reference (partyAddress). Dispatch
-// reads a party in a comment's body as a delivery to it, and an address it cannot route as a
-// refusal of the whole post, and a notice names a party only to say who acted. A reference to an
-// agent's document names no party, and stays a link. A reader of the rendered comment sees the
-// address, since markdown drops a backslash before punctuation.
-//
-// An escape can split a span Dispatch reads as one: a link's address and the address written
-// right after the link's `)` are one span, which reads as the link's party alone, and once the
-// link's address is escaped the address after it is a span of its own. So the escape passes over
-// its own text again until a pass finds no party. Each pass that finds one escapes a `dispatch://`
-// for good, so the passes end.
-func escapeParties(body string) string {
-	for {
-		escaped := escapePartiesOnce(body)
-		if escaped == body {
-			return body
-		}
-		body = escaped
-	}
-}
-
-// escapePartiesOnce is one pass of escapeParties over the spans Dispatch reads in body.
-func escapePartiesOnce(body string) string {
-	var escaped strings.Builder
-	last := 0
-	for _, span := range referenceSpan.FindAllStringIndex(body, -1) {
-		if !partyAddress(body, span[0], span[1]) {
-			continue
-		}
-		escaped.WriteString(body[last:span[0]])
-		escaped.WriteString(`dispatch\://`)
-		last = span[0] + len("dispatch://")
-	}
-	if last == 0 {
-		return body
-	}
-	escaped.WriteString(body[last:])
-	return escaped.String()
-}
-
-// partyAddress is whether the reference span [start, end) of body names a party, read as
-// Dispatch's SpanReference reads it: a span that is an inline link's address ends at the link's
-// own `)` (linkAddress), and what is left drops the punctuation that trails it in prose
-// (trimReference). What is left names a party as Dispatch's parseDispatch reads one: an agent by
-// its session with nothing after it, a role by its token or a person by their login.
-func partyAddress(body string, start, end int) bool {
-	raw, dispatch := strings.CutPrefix(body[start:end], "dispatch://")
-	if !dispatch {
-		return false
-	}
-	if strings.HasSuffix(body[:start], "](") {
-		raw = linkAddress(raw)
-	}
-	raw = trimReference(raw)
-	kind, id, _ := strings.Cut(raw, "/")
-	if len(id) > maxTargetBytes {
-		return false
-	}
-	switch kind {
-	case "agent":
-		return sessionID(id)
-	case "role":
-		return roleToken.MatchString(id)
-	case "person":
-		return personLogin.MatchString(id)
-	}
-	return false
-}
-
-// maxTargetBytes, roleToken and personLogin are the bound of a reference's target and the forms a
-// role and a person take in one, as Dispatch reads them (MaxTargetBytes, roleTokenPattern and
-// personLoginPattern in packages/envoy/internal/dispatch/text/refs.go): an address past the bound
-// or of another form names nobody to Dispatch, and stays as written.
-const maxTargetBytes = 2048
-
-var (
-	roleToken   = regexp.MustCompile(`^[a-z0-9-]+$`)
-	personLogin = regexp.MustCompile(`^[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$`)
-)
-
-// sessionID is whether value names an agent, as Dispatch's text.IsSessionID reads one: not empty,
-// with no `/`, `?` or `#`, no character that ends a reference in text, no whitespace and no
-// control character. One with a `/` is a reference to what the agent's conversation owns.
-func sessionID(value string) bool {
-	return value != "" && !strings.ContainsFunc(value, func(r rune) bool {
-		return strings.ContainsRune(`/?#<>"'`+"`"+`[]|`, r) || r == '\ufeff' ||
-			unicode.IsSpace(r) || unicode.Is(unicode.Z, r) || unicode.IsControl(r)
-	})
-}
-
-// linkAddress is raw cut at the first `)` that no `(` in it opened, where CommonMark ends a link's
-// address (Dispatch's text.linkAddress).
-func linkAddress(raw string) string {
-	depth := 0
-	for at := range len(raw) {
-		switch raw[at] {
-		case '(':
-			depth++
-		case ')':
-			if depth == 0 {
-				return raw[:at]
-			}
-			depth--
-		}
-	}
-	return raw
-}
-
-// trimReference is raw without the sentence punctuation, emphasis closers and unopened `)` that
-// trail it (Dispatch's text.trimReference).
-func trimReference(raw string) string {
-	opened, closed := strings.Count(raw, "("), strings.Count(raw, ")")
-	end := len(raw)
-walk:
-	for ; end > 0; end-- {
-		switch raw[end-1] {
-		case '.', ',', ';', ':', '!', '?', '*', '_', '~':
-		case ')':
-			if opened >= closed {
-				break walk
-			}
-			closed--
-		default:
-			break walk
-		}
-	}
-	return raw[:end]
+	return m.Body + messageSeparator + MessageMarker(id)
 }
 
 // LongestPost is the longest text the runner could ever post for body: the post Posted composes,

@@ -634,7 +634,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.serveResults(key, req, w)
 	case req.Method == http.MethodPost && key != "" && path == "/api/v1/issues/"+key+"/artifacts":
 		b.takeCloseWait(key, req, w)
-	case req.Method == http.MethodPost && key != "" && path == "/api/v1/issues/"+key+"/comments":
+	case req.Method == http.MethodPost && strings.HasSuffix(path, "/messages"):
 		if idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader); idempotencyKey != "" {
 			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 		}
@@ -1310,7 +1310,7 @@ func (b *liveDispatch) putPlan(key, id string, req *http.Request, w http.Respons
 	}
 }
 
-// decode is the body of the comment the daemon posted.
+// decode is the body of the message the daemon posted.
 func (b *liveDispatch) decode(req *http.Request, w http.ResponseWriter) string {
 	var write struct {
 		Body string `json:"body"`
@@ -1323,24 +1323,24 @@ func (b *liveDispatch) decode(req *http.Request, w http.ResponseWriter) string {
 	return write.Body
 }
 
-// record takes a comment the daemon posted on write.Issue: the board keeps it among the daemon's
-// writes (writes) and, where it holds the issue, moves the issue past the comment's event, as
-// Dispatch appends a comment.created at the issue's next sequence (appendEvent). The fence the
+// record takes a message the daemon posted on write.Issue: the board keeps it among the daemon's
+// writes (writes) and, where it holds the issue, moves the issue past the message's event, as
+// Dispatch appends a message.created at the issue's next sequence (appendEvent). The fence the
 // daemon posts on a status write that has not settled (intake.FenceOwnWrite) clears that write's
 // reading only so.
 func (b *liveDispatch) record(write liveDispatchWrite, w http.ResponseWriter) {
 	b.mu.Lock()
 	b.posted = append(b.posted, write)
 	if _, held := b.issues[write.Issue]; held {
-		id := fmt.Sprintf("comment-%s-%d", write.Issue, len(b.posted))
-		b.appendEvent(write.Issue, "comment.created", map[string]string{"kind": "session", "id": dispatch.DaemonSession(write.Issue)},
-			func() map[string]any { return map[string]any{"id": id, "issue_key": write.Issue, "body": write.Body} })
+		id := fmt.Sprintf("message-%s-%d", write.Issue, len(b.posted))
+		b.appendEvent(write.Issue, "message.created", map[string]string{"kind": "session", "id": dispatch.DaemonSession(write.Issue)},
+			func() map[string]any { return map[string]any{"id": id, "body": write.Body} })
 	}
 	b.mu.Unlock()
 	_, _ = io.WriteString(w, `{}`)
 }
 
-// writes is every status the daemon has set and every comment it has posted, oldest first.
+// writes is every status the daemon has set and every message it has posted, oldest first.
 func (b *liveDispatch) writes() []liveDispatchWrite {
 	b.mu.Lock()
 	defer b.mu.Unlock()

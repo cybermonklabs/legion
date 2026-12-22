@@ -374,9 +374,9 @@ func seedClosedTreeOf(t *testing.T, pool *store.Pool, records record.Store, issu
 // so it moves the issue's sequence as Dispatch does.
 type fencingDispatch struct{ *outboxDispatch }
 
-func (d fencingDispatch) PostComment(ctx context.Context, key, body, idempotencyKey string) error {
+func (d fencingDispatch) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {
 	d.issue.LastSeq++
-	return d.outboxDispatch.PostComment(ctx, key, body, idempotencyKey)
+	return d.outboxDispatch.PostMessage(ctx, key, body, idempotencyKey)
 }
 
 // An outbox hand-over due at a reading where another write's row stands — a controller's write
@@ -615,12 +615,12 @@ func TestARefusedRouteFencesAFinishedWriteAtItsReadingAgainstScratchDispatch(t *
 			}
 			afterFence, err := client.IssueRow(r.ctx, mnwChild)
 			if err != nil || afterFence.LastSeq != reading.LastSeq+1 || afterFence.Status != reading.Status {
-				t.Fatalf("Dispatch after the refused route = %+v, %v, want the status unchanged and its sequence past %d by one fence comment",
+				t.Fatalf("Dispatch after the refused route = %+v, %v, want the status unchanged and its sequence past %d by one fence message",
 					afterFence, err, reading.LastSeq)
 			}
-			if events := loggedEventsAfter(t, client, mnwChild, reading.LastSeq); len(events) != 1 || events[0].kind != "comment.created" ||
+			if events := loggedEventsAfter(t, client, mnwChild, reading.LastSeq); len(events) != 1 || events[0].kind != "message.created" ||
 				len(issueFactsOf(events)) != 0 {
-				t.Fatalf("the refused route's events = %+v, want only the fence comment, no invented status event", events)
+				t.Fatalf("the refused route's events = %+v, want only the fence message, no invented status event", events)
 			}
 			_, err = client.SetStatusAtKeyed(r.ctx, reading, "todo", operation)
 			var refusal *dispatch.Error

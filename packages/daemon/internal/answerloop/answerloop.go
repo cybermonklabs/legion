@@ -58,7 +58,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -98,7 +97,6 @@ type Dispatch interface {
 	Reader
 	ReplyToMessage(ctx context.Context, messageID string, attempt int, session, body string) error
 	ReplyToComment(ctx context.Context, commentID, target string, attempt int, session, body string) error
-	ReplyToDirectPost(ctx context.Context, commentID, target string, attempt int, session, body string) error
 	ReplyOnAsk(ctx context.Context, issue, askID, session, body string) error
 	ReplyInThread(ctx context.Context, issue, commentID, session, body string) error
 }
@@ -311,11 +309,6 @@ const (
 	ReasonUnmetered    Reason = Reason(answer.Unmetered)
 	// ReasonPostRefused is a reply Dispatch or the listener refused for good.
 	ReasonPostRefused Reason = "post_refused"
-	// ReasonPostNoRoute is a reply that every send met a Dispatch process serving no route for
-	// (dispatch.NoRoute), through each wait of noRouteRetryDelays: an older build of Dispatch
-	// answered every one while a release rolled out. The reply is not posted, and its question
-	// ends, holding no later question of its conversation.
-	ReasonPostNoRoute Reason = "post_no_route"
 )
 
 // Config is the loop's configuration and collaborators.
@@ -364,14 +357,7 @@ type Config struct {
 	// the resume (keepForResume), whose Poke answers it.
 	Paused func() bool
 	Now    func() time.Time
-	// Sleep waits d, or until ctx ends, whose error it then answers: the wait before a reply that
-	// met a Dispatch process serving no route for it is sent again (noRouteRetryDelays). Nil waits
-	// on a timer.
-	Sleep func(ctx context.Context, d time.Duration) error
-	// Rand answers a random number from 0 up to 1, the jitter of each wait Sleep makes. Nil is
-	// math/rand/v2's Float64.
-	Rand func() float64
-	Log  *slog.Logger
+	Log    *slog.Logger
 	// Sweep is how often the loop looks again at the questions it holds: a held forward, and a
 	// question an error left (30 s when zero).
 	Sweep time.Duration
@@ -431,12 +417,6 @@ func New(cfg Config) (*Loop, error) {
 	}
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
-	}
-	if cfg.Sleep == nil {
-		cfg.Sleep = sleep
-	}
-	if cfg.Rand == nil {
-		cfg.Rand = rand.Float64
 	}
 	return &Loop{cfg: cfg, wake: make(chan struct{}, 1), running: map[string]bool{}, kept: map[string]bool{}}, nil
 }

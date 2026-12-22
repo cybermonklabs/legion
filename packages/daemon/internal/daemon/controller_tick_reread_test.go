@@ -345,12 +345,12 @@ func (d *tickDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.A
 func (d *tickDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
-func (d *tickDispatch) PostComment(context.Context, string, string, string) error { return nil }
+func (d *tickDispatch) PostMessage(context.Context, string, string, string) error { return nil }
 func (d *tickDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return nil
 }
 func (d *tickDispatch) ReleaseClaim(context.Context, string) error { return nil }
-func (d *tickDispatch) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
+func (d *tickDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
 func (d *tickDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {

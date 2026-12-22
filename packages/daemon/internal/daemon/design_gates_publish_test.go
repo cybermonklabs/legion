@@ -119,8 +119,8 @@ func (d *gatePublishDispatch) ReleaseClaim(context.Context, string) error { retu
 func (d *gatePublishDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return errors.New("gatePublishDispatch takes no hand-over")
 }
-func (d *gatePublishDispatch) PostComment(context.Context, string, string, string) error { return nil }
-func (d *gatePublishDispatch) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
+func (d *gatePublishDispatch) PostMessage(context.Context, string, string, string) error { return nil }
+func (d *gatePublishDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
 func (d *gatePublishDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {

@@ -195,7 +195,7 @@ func TestAnAskerStandingAtTheReadingHoldsASecondRoutesWrite(t *testing.T) {
 		if line := oneStatusLine(t, h, statusNotWrittenLine); line["code"] != "ISSUE_CHANGED" || line["route"] != "set_status" || line["sequence"] != "4" {
 			t.Fatalf("the line of the refused write = %v, want set_status's ISSUE_CHANGED at sequence 4", line)
 		}
-		if want := []string{"PostComment " + statusChild}; !slices.Equal(statuses.taken, want) {
+		if want := []string{"PostMessage " + statusChild}; !slices.Equal(statuses.taken, want) {
 			t.Fatalf("Dispatch's other writes = %q, want only the standing write's fence message, %q", statuses.taken, want)
 		}
 	})
@@ -546,12 +546,12 @@ type retryingWriteFence struct {
 	fences []string
 }
 
-func (d *retryingWriteFence) PostComment(ctx context.Context, key, body, idempotencyKey string) error {
+func (d *retryingWriteFence) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {
 	d.fences = append(d.fences, body)
 	if d.err != nil {
 		return d.err
 	}
-	return d.Client.PostComment(ctx, key, body, idempotencyKey)
+	return d.Client.PostMessage(ctx, key, body, idempotencyKey)
 }
 
 // A failed fence leaves the first writer's asker and operation intact and still answers the
@@ -586,7 +586,7 @@ func TestARefusedRouteRetriesAFailedFenceWithoutLosingTheHeldAsker(t *testing.T)
 	if want := []string{standing.Fence(), standing.Fence()}; !slices.Equal(remote.fences, want) {
 		t.Fatalf("the attempted fences = %q, want the held write's fence twice, %q", remote.fences, want)
 	}
-	if len(statuses.statusKeys) != 0 || len(statuses.writes) != 0 || !slices.Equal(statuses.taken, []string{"PostComment " + statusChild}) {
+	if len(statuses.statusKeys) != 0 || len(statuses.writes) != 0 || !slices.Equal(statuses.taken, []string{"PostMessage " + statusChild}) {
 		t.Fatalf("the refused calls sent status keys %q, wrote %+v and posted %q, want only the retried fence message",
 			statuses.statusKeys, statuses.writes, statuses.taken)
 	}

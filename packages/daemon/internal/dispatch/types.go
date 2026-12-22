@@ -98,13 +98,8 @@ type Client interface {
 	// the holder changed twice while the request ran, so nothing was applied.
 	ReleaseClaim(ctx context.Context, key string) error
 	HandOver(ctx context.Context, issue Issue, status string) error
-	// PostComment posts a notice as a comment on the issue, as the daemon's own session, under
-	// idempotencyKey where it names one.
-	PostComment(ctx context.Context, key, body, idempotencyKey string) error
-	// NoticeBodiesSince is each comment and message the issue's events create back to since,
-	// newest first, with the kind of event that created it: the posts the outbox reads its marker
-	// in.
-	NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]NoticeBody, error)
+	PostMessage(ctx context.Context, key, body, idempotencyKey string) error
+	MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error)
 	Artifacts(ctx context.Context, key string) ([]Artifact, error)
 	// UploadArtifact writes a markdown document on the issue under name, and answers the slug
 	// Dispatch filed it under. It names no token, so it is meant as a first upload, and the outbox

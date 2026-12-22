@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"slices"
 	"testing"
 )
 
@@ -26,12 +25,9 @@ func strictBody(t *testing.T, r *http.Request, into any) {
 
 // Each answer is written as the agent's own session, on the route and with exactly the fields that
 // route's handler takes (packages/envoy/internal/dispatch/api: replyMessage, replyComment,
-// createComment, the last for a reply on an ask's thread and for one in a comment's thread; and the
-// direct-reply route of a post of a direct conversation, under /api/v2, with only the members the
-// delegated operation direct-reply allows). The client writes as the daemon's session (WritesAs),
-// as it does under dispatch_token_broker, and the answers name the agent's session all the same.
-// Dispatch answers a direct reply 201 with the reply it stored, and a repeat of it 200 with that
-// first reply: each is the answer stored.
+// createComment, the last for a reply on an ask's thread and for one in a comment's thread). The
+// client writes as the daemon's session (WritesAs), as it does under dispatch_token_broker, and
+// the answers name the agent's session all the same.
 func TestAnAnswerIsPostedAsTheAgentsSession(t *testing.T) {
 	var got []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -85,30 +81,14 @@ func TestAnAnswerIsPostedAsTheAgentsSession(t *testing.T) {
 				body.AskID != nil || body.Body != "Kiwi." {
 				t.Fatalf("thread comment = %+v", body)
 			}
-		case "/api/v2/comments/c-7/direct-replies":
-			var body struct {
-				Actor   actor   `json:"actor"`
-				Attempt int     `json:"attempt"`
-				Target  *string `json:"target"`
-				Body    *string `json:"body"`
-			}
-			strictBody(t, r, &body)
-			if body.Actor != (actor{"session", "ses_tester"}) || body.Attempt != 2 || body.Target == nil || *body.Target != "session:ses_tester" ||
-				body.Body == nil || *body.Body != "Quince." {
-				t.Fatalf("direct reply = %+v", body)
-			}
 		default:
 			t.Fatalf("request %s %s", r.Method, r.URL.Path)
 		}
 		if r.Method != http.MethodPost {
 			t.Fatalf("method = %s, want POST", r.Method)
 		}
-		status := http.StatusCreated
-		if r.URL.Path == "/api/v2/comments/c-7/direct-replies" && slices.Contains(got, r.URL.Path) {
-			status = http.StatusOK
-		}
 		got = append(got, r.URL.Path)
-		writeJSONStatus(t, w, status, map[string]any{"id": "reply"})
+		writeJSONStatus(t, w, http.StatusCreated, map[string]any{"id": "reply"})
 	}))
 	defer server.Close()
 	client := New(server.URL, BearerTransport(dispatchToken, nil), WritesAs("legion-daemon:LEGION"))
@@ -125,13 +105,8 @@ func TestAnAnswerIsPostedAsTheAgentsSession(t *testing.T) {
 	if err := client.ReplyInThread(ctx, "LEGION-10", "c-6", "ses_tester", "Kiwi."); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		if err := client.ReplyToDirectPost(ctx, "c-7", "session:ses_tester", 2, "ses_tester", "Quince."); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if len(got) != 6 {
-		t.Fatalf("routes called = %v, want all five, the direct reply twice", got)
+	if len(got) != 4 {
+		t.Fatalf("routes called = %v, want all four", got)
 	}
 }
 

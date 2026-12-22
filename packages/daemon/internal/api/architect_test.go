@@ -548,11 +548,11 @@ func (r *statusRecorder) ReleaseClaim(context.Context, string) error {
 	return errors.New("the architect routes release no claim")
 }
 
-func (r *statusRecorder) PostComment(_ context.Context, key, _, _ string) error {
-	r.taken = append(r.taken, "PostComment "+key)
+func (r *statusRecorder) PostMessage(_ context.Context, key, _, _ string) error {
+	r.taken = append(r.taken, "PostMessage "+key)
 	return nil
 }
-func (r *statusRecorder) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
+func (r *statusRecorder) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
 
@@ -2039,7 +2039,7 @@ func TestAnArchitectClosesItsAdmittedRoot(t *testing.T) {
 		"grantId": worker.grant(t), "issue": "LEGION-208", "reason": "moot",
 	}, nil), http.StatusForbidden, "ARCHITECT_REQUIRED")
 
-	// The close's row posts the reason as a comment once the route has written done, so a reason
+	// The close's row posts the reason as a message once the route has written done, so a reason
 	// whose one block passes Dispatch's bound is refused here, naming the bound and how far over it
 	// is. Nothing is written or recorded: Dispatch takes no write, no fact reached the intake, and
 	// no outbox row carries the close.

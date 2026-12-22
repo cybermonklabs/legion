@@ -87,7 +87,7 @@ func TestTheDaemonCallsDispatchWithItsOwnBrokerToken(t *testing.T) {
 	rig := newBrokerRig(t)
 	server := newRecordingDispatch(t)
 	const key, notice = "EXAMPLE-7", "Pull request checks are blocked."
-	target := server.URL + "/api/v1/issues/" + key + "/comments"
+	target := server.URL + "/api/v1/issues/" + key + "/messages"
 	wantBody := `{"body":"Pull request checks are blocked.","actor":{"kind":"session","id":"legion-daemon:EXAMPLE"}}`
 
 	tokenFile := filepath.Join(t.TempDir(), "token")
@@ -112,7 +112,7 @@ func TestTheDaemonCallsDispatchWithItsOwnBrokerToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := New(server.URL, cipherclient.NewTokenTransport(client, http.DefaultTransport)).PostComment(context.Background(), key, notice, ""); err != nil {
+	if err := New(server.URL, cipherclient.NewTokenTransport(client, http.DefaultTransport)).PostMessage(context.Background(), key, notice, ""); err != nil {
 		t.Fatalf("post the notice under the broker's token: %v", err)
 	}
 	brokered := server.last(t)
@@ -130,7 +130,7 @@ func TestTheDaemonCallsDispatchWithItsOwnBrokerToken(t *testing.T) {
 	}
 
 	const fileToken = "dispatch-file-token"
-	if err := New(server.URL, BearerTransport(fileToken, http.DefaultTransport)).PostComment(context.Background(), key, notice, ""); err != nil {
+	if err := New(server.URL, BearerTransport(fileToken, http.DefaultTransport)).PostMessage(context.Background(), key, notice, ""); err != nil {
 		t.Fatalf("post the notice under the file's bearer: %v", err)
 	}
 	bearer := server.last(t)

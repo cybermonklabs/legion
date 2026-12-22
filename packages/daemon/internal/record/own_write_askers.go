@@ -45,11 +45,11 @@ func (asker OwnWriteAsker) SameWrite(other OwnWriteAsker) bool {
 		(asker.Requester != "" || asker.Operation == other.Operation)
 }
 
-// Fence is the comment the daemon posts on asker's issue to end any chance that asker's write lands
+// Fence is the message the daemon posts on asker's issue to end any chance that asker's write lands
 // later, once one of the daemon's own status writes of the issue is due at that same reading while
 // asker's write has not settled: Dispatch refuses a write fenced on a sequence after which any event
-// came, so a write that has not landed by the comment never lands. A write that landed before the
-// comment stands, and its event takes asker's row.
+// came, so a write that has not landed by the message never lands. A write that landed before the
+// message stands, and its event takes asker's row.
 func (asker OwnWriteAsker) Fence() string {
 	who := "itself"
 	switch {
@@ -59,7 +59,7 @@ func (asker OwnWriteAsker) Fence() string {
 		who = "the " + string(asker.Requester)
 	}
 	return fmt.Sprintf("The daemon's write of %s to %s at sequence %d for %s had not settled when another write of its status was due: "+
-		"this comment ends any chance that it lands later, and one that landed before it stands.", asker.Issue, asker.Status, asker.ReadingSeq, who)
+		"this message ends any chance that it lands later, and one that landed before it stands.", asker.Issue, asker.Status, asker.ReadingSeq, who)
 }
 
 // ownWriteAskerColumns are the columns a row is read by, and ownWriteAskerInserted those a write's

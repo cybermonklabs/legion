@@ -94,7 +94,7 @@ func TestABackwardMoveWhosePostDispatchWouldRefuseIsRefused(t *testing.T) {
 	}{
 		{"a reason of as many blocks as Dispatch holds a body to",
 			strings.TrimSuffix(strings.Repeat("y\n\n", dispatchbody.ItemBlocks), "\n\n"), "BACKWARD_REASON_TOO_LONG",
-			[]string{"the reason makes a comment Dispatch refuses", "the move was not applied", "shorter reason"}},
+			[]string{"the reason makes a message Dispatch refuses", "the move was not applied", "shorter reason"}},
 		{"a reason holding an ask block",
 			"The plan is wrong.\n\n" + decision, "BACKWARD_REASON_DECISION_BLOCK",
 			[]string{"the reason holds an ask block", "the move was not applied"}},

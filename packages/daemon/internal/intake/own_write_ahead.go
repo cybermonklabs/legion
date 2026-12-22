@@ -91,12 +91,12 @@ func WriteOwnStatus(ctx context.Context, pool *store.Pool, records record.Store,
 	return err
 }
 
-// FenceOwnWrite posts held's fence as a comment on its issue (record.OwnWriteAsker.Fence): held is
-// a status write whose row holds the reading another of the daemon's writes is due at, and which
-// has not settled, so after the fence's comment.created event it has landed or never will, and the
-// issue's next reading is past it.
+// FenceOwnWrite posts held's fence on its issue (record.OwnWriteAsker.Fence): held is a status
+// write whose row holds the reading another of the daemon's writes is due at, and which has not
+// settled, so after the fence it has landed or never will, and the issue's next reading is past
+// it.
 func FenceOwnWrite(ctx context.Context, client dispatch.Client, held record.OwnWriteAsker) error {
-	if err := client.PostComment(ctx, held.Issue, held.Fence(), ""); err != nil {
+	if err := client.PostMessage(ctx, held.Issue, held.Fence(), ""); err != nil {
 		return fmt.Errorf("post the fence of the unsettled status write of %s to %s at sequence %d: %w", held.Issue, held.Status, held.ReadingSeq, err)
 	}
 	return nil
