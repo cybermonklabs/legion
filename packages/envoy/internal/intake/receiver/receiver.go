@@ -289,7 +289,7 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		var payload map[string]json.RawMessage
 		err := json.Unmarshal(body, &payload)
 		if err != nil || payload == nil {
-			identity, _ := delivery.NewIdentity(route, "", digest)
+			identity, _ := (delivery.Delivery{Route: route, Digest: digest}).Identity()
 			sender = identity.Token()
 			refuse(BadRequest, errors.New("the signed Slack body is not a JSON object"))
 			return
@@ -306,28 +306,28 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		}
 		sender = stringField(payload, "event_id")
 	}
-	identity, err := delivery.NewIdentity(route, sender, digest)
-	if err != nil {
-		refuse(StoreError, err)
-		return
+	// The identity and object name must use the same event metadata as the receipt.
+	if !delivery.HeaderKeeps(event) {
+		event = ""
 	}
 	d := delivery.Delivery{Route: route, Attempt: nuid.Next(), SenderID: sender, Hook: hook,
 		Event: event, Received: start, Digest: digest, Size: int64(len(body)), Body: body}
-	if sender == "" {
-		sender = identity.Token()
-	}
+	var targetAppID string
 	if route == delivery.GitHub {
 		d.TargetType = request.Header.Get("X-GitHub-Hook-Installation-Target-Type")
+		targetAppID = request.Header.Get("X-GitHub-Hook-Installation-Target-ID")
+		d.SetTargetAppID(targetAppID)
 	}
-	if len(body) > delivery.InlineLimit {
-		d.Object = delivery.ObjectName(identity, d.Attempt)
+	if sender == "" {
+		identity, err := d.Identity()
+		if err != nil {
+			refuse(StoreError, err)
+			return
+		}
+		sender = identity.Token()
 	}
-	// R6 keeps the event in a header only where a header carries it whole.
-	if !delivery.HeaderKeeps(d.Event) {
-		d.Event = ""
-	}
-	msg, err := d.Message()
-	if errors.Is(err, delivery.ErrHeaderBlock) && d.Event != "" {
+	msg, err := d.PrepareMessage()
+	if errors.Is(err, delivery.ErrHeaderBlock) && d.Event != "" && d.TargetAppID == "" {
 		d.Event = ""
 		msg, err = d.Message()
 	}
@@ -402,9 +402,9 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	r.count(route, hook, outcome)
 	if route == delivery.GitHub {
 		r.config.Logger.Info("intake stored", "sender_id", sender, "outcome", outcome,
-			"X-GitHub-Hook-ID", request.Header.Get("X-GitHub-Hook-ID"),
-			"X-GitHub-Hook-Installation-Target-Type", request.Header.Get("X-GitHub-Hook-Installation-Target-Type"),
-			"X-GitHub-Hook-Installation-Target-ID", request.Header.Get("X-GitHub-Hook-Installation-Target-ID"))
+			"X-GitHub-Hook-ID", hook,
+			"X-GitHub-Hook-Installation-Target-Type", d.TargetType,
+			"X-GitHub-Hook-Installation-Target-ID", targetAppID)
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("ok"))
