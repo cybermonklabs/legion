@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/dispatch/client.go
 +++ b/packages/daemon/internal/dispatch/client.go
-@@ -1278,6 +1278,9 @@
+@@ -1287,6 +1287,9 @@
  		attributes := make(map[string]string, len(block.Attributes))
  		for _, attribute := range block.Attributes {
 +			if attribute.Name == "issue" {
