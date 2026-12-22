@@ -51,7 +51,8 @@ def pastHold : Stepping → Stepping :=
 def acceptanceReport : Stepping → Stepping :=
   passWith (fun s => s.lingers || signOffHeld s) fun st ti t row entry =>
     moveOn st ti { word := "", version := row.version, role := row.role, session := row.session, head := row.commit,
-                   verdict := row.verdict, summary := row.summary, body := row.report } default
+                   verdict := row.verdict, summary := row.summary, body := row.report,
+                   record := row.record } default
       (endingOf st.s t Accepting row entry).2
 
 /-- The move tells the owner phase-finished. -/

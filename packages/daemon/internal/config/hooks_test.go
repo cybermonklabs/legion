@@ -115,17 +115,14 @@ func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
 
 // A hook that names a move no task's line makes back would never fire, so the loader refuses it,
 // naming the move and why: each step phase, step among them, to retro or to merging, and retro to
-// merging, since the retro and the merge end every line; and implementing to testing or
-// reviewing, since testing and review steps follow the last implementation. These 15 and the
-// reason each refusal names are written out here, not read from the code under test.
-// The twin: each of the other 42 pairs of MovePairs loads, a move back of today's line, one of
-// another order, one to an owner's acceptance before the implementation and one of a step of a
-// role an issue's plan defines alike.
+// merging, since the retro and the merge end every line. These 13 and the reason each refusal
+// names are written out here, not read from the code under test. The other 44 pairs load,
+// including a move from implementation to an earlier test or review on a line with a later reader.
 func TestAHookNamingAMoveNoLineMakesBackIsRefused(t *testing.T) {
 	noLine := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
 		"planning-merging", "implementing-merging", "testing-merging", "reviewing-merging", "accepting-merging",
-		"retro-merging", "implementing-testing", "implementing-reviewing",
+		"retro-merging",
 		"step-retro", "step-merging",
 	}
 	loaded := 0
@@ -138,14 +135,14 @@ func TestAHookNamingAMoveNoLineMakesBackIsRefused(t *testing.T) {
 			loaded++
 			continue
 		}
-		why := "retro and merging end every line, and testing and review steps follow the last implementation"
+		why := "retro and merging end every line"
 		want := fmt.Sprintf(`hooks[0].moves names %q, which no task's line makes as a move back, so the hook would never fire: %s`, move, why)
 		if err == nil || err.Error() != want {
 			t.Errorf("Load(moves: [%s]) error = %v, want %q", move, err, want)
 		}
 	}
-	if loaded != 42 {
-		t.Errorf("%d pairs were read as moves back, want 42", loaded)
+	if loaded != 44 {
+		t.Errorf("%d pairs were read as moves back, want 44", loaded)
 	}
 }
 

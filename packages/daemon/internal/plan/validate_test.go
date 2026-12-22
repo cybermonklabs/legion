@@ -697,8 +697,8 @@ func TestSupportedTakesAKeyOnTwoRoles(t *testing.T) {
 	}
 }
 
-// A test or review must come after the last implementation; design can stand anywhere, and so can
-// the owner's acceptance, more than once.
+// An early test or review needs a later test or review. Design and the owner's acceptance may
+// stand anywhere.
 func TestAStepThatReadsAPullRequestNeedsAnImplementerBeforeIt(t *testing.T) {
 	for _, tc := range []struct{ steps, reason string }{
 		{"tester implementer", "step 1 of task a names tester before step 2 (implementer), its last implementation step; a test or review there must run again at the final head."},
@@ -814,11 +814,15 @@ func TestSupportedTakesACustomDesignBeforeTheImplementation(t *testing.T) {
 	}
 }
 
-func TestRefusalsRejectsACustomReviewBeforeTheImplementation(t *testing.T) {
-	p := definingRole(oneTask("a", "critic implementer tester"), "critic", TypeReview)
+func TestRefusalsAllowAnEarlyCustomReviewOnlyWithALaterAttester(t *testing.T) {
+	stale := definingRole(oneTask("a", "critic implementer"), "critic", TypeReview)
 	wantOrder := []Refusal{{Task: "a", Reason: "step 1 of task a names critic before step 2 (implementer), its last implementation step; a test or review there must run again at the final head." + yet}}
-	if r := Refusals(p, builtin); !reflect.DeepEqual(r, wantOrder) {
-		t.Fatalf("Refusals(critic implementer tester) = %+v, want %+v", r, wantOrder)
+	if r := Refusals(stale, builtin); !reflect.DeepEqual(r, wantOrder) {
+		t.Fatalf("Refusals(critic implementer) = %+v, want %+v", r, wantOrder)
+	}
+	current := definingRole(oneTask("a", "critic implementer tester"), "critic", TypeReview)
+	if r := Refusals(current, builtin); len(r) != 0 {
+		t.Fatalf("Refusals(critic implementer tester) = %+v, want none", r)
 	}
 }
 

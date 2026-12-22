@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -72,10 +73,9 @@ type RegisteredTask struct {
 // RunningStep is the act a running task stands at once register_plan took the version, as the
 // record holds it when the route reads it then (takenAt, record.StoredPlan.Running): its kind,
 // `step`, `retro` or `merge`, its place, from 1 for a step of the task and 0 for the retro and the
-// merge, and the role whose agent works it. A later version takes a running task whose text alone
-// it changes, and the agent at work reads no new start of that task, so this is the agent the
-// owner sends a message to for a decision about the act that runs now. Every later start of the
-// task reads the new text.
+// merge, and the role whose agent works it. A revision of a running task's text or attests list
+// starts no step. Send the agent at work a message for a decision about the act that runs now.
+// Later starts read the new text; the next attempt uses the new list.
 type RunningStep struct {
 	Kind  string `json:"kind"`
 	Place int    `json:"place"`
@@ -210,9 +210,15 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	held, pinned, ok := s.heldAt(w, r, req.Issue, generation, given, reference)
+	held, pinned, stored, ok := s.heldAt(w, r, req.Issue, generation, given, reference)
 	if !ok {
 		return
+	}
+	keepsLine := func(task plan.Task, roles map[string]plan.RoleDef) bool {
+		return stored != nil && slices.EqualFunc(task.Steps, stored.Steps[task.ID], func(step plan.Step, saved record.PlanStep) bool {
+			return step.Role == saved.Role && step.Key == saved.AgentKey && step.Together == saved.Together &&
+				roles[step.Role].Type == saved.Type
+		})
 	}
 	given, unread := withPinnedRoles(given, pinned)
 	if s.repositoryRoles == nil {
@@ -222,7 +228,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	// Until the files are read, their roles' types and models are unknown.
 	unreadJudged := s.deployment
 	unreadJudged.Unread = unread
-	if refusals := plan.RegistrationRefusals(given, unreadJudged); len(refusals) > 0 {
+	if refusals := plan.RegistrationRefusals(given, unreadJudged, keepsLine); len(refusals) > 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
 	}
@@ -235,7 +241,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		}
 		readJudged := s.deployment
 		readJudged.Unread = unresolved
-		if refusals := plan.RegistrationRefusals(given, readJudged, roleFiles...); len(refusals) > 0 {
+		if refusals := plan.RegistrationRefusals(given, readJudged, keepsLine, roleFiles...); len(refusals) > 0 {
 			s.writeRefusal(w, r, intake.PlanRefused(refusals))
 			return
 		}
@@ -250,13 +256,23 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, Held: held, Adopting: adopting, Readded: reused}) {
 		return
 	}
-	running, added, unverified, err := s.takenAt(r.Context(), req.Issue, generation, artifactID, req.Version)
+	running, added, unverified, filled, err := s.takenAt(r.Context(), req.Issue, generation, artifactID, req.Version)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
 			"Legion took version %d of the plan, but could not read what it added and where its tasks stand; give register_plan the same version again to read them", req.Version))
 		return
 	}
-	taken := registeredPlan(given, running, added)
+	// The document omits lists derived from needs; the response reads them from the store.
+	answered := given
+	if len(filled) != 0 {
+		answered.Tasks = slices.Clone(given.Tasks)
+		for i, task := range answered.Tasks {
+			if list, ok := filled[task.ID]; ok && task.Attests == nil {
+				answered.Tasks[i].Attests = list
+			}
+		}
+	}
+	taken := registeredPlan(answered, running, added)
 	for i := range taken.Tasks {
 		taken.Tasks[i].UnverifiedRefs = unverified[taken.Tasks[i].ID]
 	}
@@ -336,29 +352,29 @@ func (s *server) withRepositoryRoles(w http.ResponseWriter, r *http.Request, iss
 // For the same document at the same or a later version, roles from files come from the stored
 // plan, so editing a role file cannot change an already running task. The workflow alone decides
 // whether the version in force still bars a give.
-func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, generation uint64, given plan.Plan, reference string) (intake.HeldPlan, map[string]plan.PlanRole, bool) {
+func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, generation uint64, given plan.Plan, reference string) (intake.HeldPlan, map[string]plan.PlanRole, *record.StoredPlan, bool) {
 	stored, err := s.planInForce(r.Context(), issue, generation)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
 			"Legion could not read the plan in force of %s, which a later version is compared with; nothing was recorded. Give register_plan the same version again", issue))
-		return intake.HeldPlan{}, nil, false
+		return intake.HeldPlan{}, nil, nil, false
 	}
 	if stored == nil || stored.Version.ArtifactID == "" {
-		return intake.HeldPlan{}, nil, true
+		return intake.HeldPlan{}, nil, nil, true
 	}
 	inForce := stored.Version
 	held := intake.HeldPlan{ArtifactID: inForce.ArtifactID, Version: inForce.Version}
 	switch {
 	case inForce.ArtifactID != given.ArtifactID || inForce.Version > given.Version:
-		return held, nil, true
+		return held, nil, nil, true
 	case inForce.Version == given.Version:
-		return held, filePinned(record.PlanRoles(stored.Roles), given.Roles), true
+		return held, filePinned(record.PlanRoles(stored.Roles), given.Roles), stored, true
 	}
 	read, ok := s.planAt(w, r, inForce.ArtifactID, reference, inForce.Version, issue)
 	if !ok {
-		return intake.HeldPlan{}, nil, false
+		return intake.HeldPlan{}, nil, nil, false
 	}
-	return intake.HeldPlanOf(read), filePinned(record.PlanRoles(stored.Roles), read.Roles), true
+	return intake.HeldPlanOf(read), filePinned(record.PlanRoles(stored.Roles), read.Roles), stored, true
 }
 
 // filePinned is each role of recorded, the roles a plan in force records, whose name no role of
@@ -397,14 +413,15 @@ func (s *server) planInForce(ctx context.Context, issue string, generation uint6
 		})
 }
 
-// takenAt reads running tasks, the tasks a version added and refs still waiting for verification in one snapshot.
-func (s *server) takenAt(ctx context.Context, issue string, generation uint64, artifactID string, version int) ([]record.RunningStep, []string, map[string][]string, error) {
+// takenAt reads running tasks, tasks added by the version, unverified refs and attestation lists
+// derived from needs in one snapshot.
+func (s *server) takenAt(ctx context.Context, issue string, generation uint64, artifactID string, version int) ([]record.RunningStep, []string, map[string][]string, map[string][]string, error) {
 	if s.pool == nil || s.records == nil {
-		return nil, nil, nil, errors.New("record dependencies are unavailable")
+		return nil, nil, nil, nil, errors.New("record dependencies are unavailable")
 	}
 	var running []record.RunningStep
 	var added []string
-	var unverified map[string][]string
+	var unverified, filled map[string][]string
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if added, err = s.records.PlanAdded(ctx, tx, issue, generation, artifactID, version); err != nil {
@@ -417,10 +434,22 @@ func (s *server) takenAt(ctx context.Context, issue string, generation uint64, a
 		if running, err = stored.Running(); err != nil {
 			return err
 		}
-		unverified, err = stored.UnverifiedReaddedTaskRefs(ctx, tx)
-		return err
+		if unverified, err = stored.UnverifiedReaddedTaskRefs(ctx, tx); err != nil {
+			return err
+		}
+		if stored.Version.ArtifactID == artifactID && stored.Version.Version == version {
+			for _, task := range stored.Tasks {
+				if task.AttestsFromNeeds {
+					if filled == nil {
+						filled = map[string][]string{}
+					}
+					filled[task.Task] = task.Attests
+				}
+			}
+		}
+		return nil
 	})
-	return running, added, unverified, err
+	return running, added, unverified, filled, err
 }
 
 // planOwner authorizes register_plan for an architect of the issue's tree, and answers the

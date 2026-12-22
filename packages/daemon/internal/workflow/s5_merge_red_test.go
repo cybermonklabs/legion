@@ -329,15 +329,14 @@ func TestBootRecheckKeepsTheLinkThatClearedTheLastHold(t *testing.T) {
 				Issues: map[string]intake.IssueLinks{s5Issue: {Seq: 2, Links: links}}, Reads: []intake.PullRequestLinkReadDone{first, second},
 			}}))
 			issueStandsIn(t, r.pool, s5Issue, phase.Verifying)
-			if snapshot := storedIssue(t, r.pool, s5Issue).Merge; snapshot.Number != tc.wantNumber || snapshot.SHA != fmt.Sprintf("merge-%d", tc.wantNumber) {
-				t.Fatalf("boot's close snapshot = %+v, want merge-%d on the snapshot's pull request", snapshot, tc.wantNumber)
+			if snapshot := storedIssue(t, r.pool, s5Issue).Merge; snapshot.Repo != deployLink.Repo || snapshot.Number != tc.wantNumber || snapshot.SHA != fmt.Sprintf("merge-%d", tc.wantNumber) {
+				t.Fatalf("boot's close snapshot = %+v, want merge-%d on %s#%d", snapshot, tc.wantNumber, deployLink.Repo, tc.wantNumber)
 			}
 			if ends := s5MergeEnds(t, r.pool); len(ends) != 1 {
 				t.Fatalf("boot's two link reads ended the merge %d times, want once", len(ends))
 			}
-			if waits := noticesOf(t, r.pool, s5Issue, "close-waits"); len(waits) != 1 ||
-				!strings.Contains(waits[0].Reason, fmt.Sprintf("acme/deploy#%d", tc.wantNumber)) {
-				t.Fatalf("boot's close-waits notices = %+v, want the first and only notice to name snapshot acme/deploy#%d", waits, tc.wantNumber)
+			if waits := noticesOf(t, r.pool, s5Issue, "close-waits"); len(waits) != 0 {
+				t.Fatalf("boot's close-waits notices = %+v, want none on entry to verifying", waits)
 			}
 		})
 	}

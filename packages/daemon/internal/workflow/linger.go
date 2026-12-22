@@ -679,6 +679,12 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil {
 		return nil, nil, err
 	}
+	return e.mergesOfRunWithOwn(ctx, tx, issue, owns, reader)
+}
+
+// mergesOfRunWithOwn is mergesOfRun over owns, the own pull requests of the tasks that merge as the
+// caller read them (record.Store.MergePullRequestRows), nil where the caller knows none counts.
+func (e *Engine) mergesOfRunWithOwn(ctx context.Context, tx pgx.Tx, issue record.Issue, owns []record.PullRequest, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
 	set, err := e.pullRequestSet(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, nil, err
@@ -752,6 +758,10 @@ func (e *Engine) newestMergeOfRun(ctx context.Context, tx pgx.Tx, issue record.I
 	if err != nil {
 		return nil, err
 	}
+	return e.newestMerge(merges, applied, snapshot), nil
+}
+
+func (e *Engine) newestMerge(merges []*record.PullRequest, applied, snapshot *record.PullRequest) *record.PullRequest {
 	if applied == nil {
 		applied = snapshot
 	}
@@ -761,7 +771,7 @@ func (e *Engine) newestMergeOfRun(ctx context.Context, tx pgx.Tx, issue record.I
 			newest = pr
 		}
 	}
-	return newest, nil
+	return newest
 }
 
 // heldSnapshotMerge is the merged row issue's merge snapshot names, for a run where no merge counts.
@@ -1060,7 +1070,11 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 		return err
 	}
 	now := e.now()
-	view, err := e.closeWaitFrom(ctx, tx, issue, now)
+	entering, err := enteredAt(issue, now)
+	if err != nil {
+		return err
+	}
+	view, err := e.closeWaitFrom(ctx, tx, issue, entering)
 	if err != nil {
 		return err
 	}
@@ -1078,7 +1092,11 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 // in its own merge_recheck (S5, INFRA-3570: Events.Merge) that names that task, task "" of a run with
 // no plan rows among them, on the record the recheck before it left: the core reads that task's own
 // selected pull request and the holds of the issue's close, takes the merge or holds the issue's last
-// take, and the engine judges neither. applied, the pull request
+// take, and the engine judges neither. Where the task is the plan's one task that merges, with no own
+// pull request and none its merge run names, the recheck hands the core the newest linked merge of
+// the run as that task's selection instead (linkedSelection), in a merge_entry that carries no entry
+// of the engine's own (handedEntryOf), so the core takes or holds it as it does a selected merge.
+// applied, the pull request
 // whose fact asks (nil for none), breaks the tie of the merge the close reads at a take
 // (appliedMergeOf). A merge the core held still completes an incomplete merge snapshot from the row
 // of the pull request the core held (mergeRow of record.MergeDecision.Merge, read as the take reads
@@ -1215,13 +1233,55 @@ func handedEntryOf(ctx context.Context, issue, task string) bool {
 	return ok && handed.issue == issue && handed.task == task
 }
 
+// linkedMergeOfTask is the merged linked pull request s's task takes as its merge where the task
+// has none of its own: a task with no implementation step can reach its merge with no own pull
+// request where its branch has no commits ahead of its base. It answers nil unless the task merges,
+// stands at its merge, implements nothing, its merge run names no pull request, it has no own pull
+// request (unless ownAbsenceKnown, the caller's own read of that), and the newest merge of the run
+// (newestMerge, applied breaking a tie) is a merged linked pull request of no task. The engine hands
+// it to the workflow core at an engine-written merge entry. Core-originated entry and recheck
+// load the candidate through LinkedOnlyMerge.
+func (e *Engine) linkedMergeOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, ownAbsenceKnown bool) (*record.PullRequest, error) {
+	if s.plan == nil || !s.walk.Merges || !s.awaitsMerge() || s.plan.Implements(s.Task()) {
+		return nil, nil
+	}
+	if merging := s.plan.MergingTasks(); len(merging) != 1 || merging[0] != s.walk.Task {
+		return nil, nil
+	}
+	// A missing row is not proof that the merge run started without a pull request.
+	named, _, err := e.store.LatestRunPullRequest(ctx, tx, s.taskID, s.walk.Place)
+	if err != nil || named != nil {
+		return nil, err
+	}
+	if !ownAbsenceKnown {
+		own, err := e.store.MergePullRequestRow(ctx, tx, s.issue.Key, s.Task())
+		if err != nil || own != nil {
+			return nil, err
+		}
+	}
+	return e.LinkedOnlyMerge(ctx, tx, s.issue)
+}
+
+// LinkedOnlyMerge reads the latest eligible linked merge of issue, if there is one.
+func (e *Engine) LinkedOnlyMerge(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.PullRequest, error) {
+	eligible, snapshot, err := e.mergesOfRunWithOwn(ctx, tx, issue, nil, "the merge snapshot")
+	if err != nil {
+		return nil, err
+	}
+	pr := e.newestMerge(eligible, appliedMergeOf(ctx, issue.Key), snapshot)
+	if !record.IssueMerged(pr) || !pr.Linked || pr.Task != "" {
+		return nil, nil
+	}
+	return pr, nil
+}
+
 // awaitsMerge says whether issue awaits its merge: it stands in merging (record.StandsIn), held
 // from it included, as by a failed merger's claim, an escalation, a stopped task's hold or the hold
 // the upgrade's data move left an issue that was held in production_check. The merge is what ends
 // merging, so a merged pull request there is a merge still to be taken rather than a merger still
 // at work. It stays a question of its own rather than folding into record.Accepted: a root in
 // retro has been accepted and does not await its merge. The set-back of an architect's done on a
-// child held with its task stopped reads it (architectsDoneSetBack). The readers of a task's merge
+// child held with its task stopped reads it (setBackAndJudge). The readers of a task's merge
 // wait at GitHub's merge (merged), at the judge again of a merge in hand on its set (judgeMergeWait,
 // recheckMerges) and at the boot (sweepMerged) read that task's own standing in its place instead
 // (TaskScope.awaitsMerge).

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A task's delivered mark says a worker may have read it, which is what lets a completion from a
@@ -425,7 +426,7 @@ func TestAStaleRefusalLeavesARunningTurnsRun(t *testing.T) {
 	// refusal and left the mark standing.
 	gated.FailPrompt(busyRefusal())
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if p := h.pending(); !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
 		t.Fatalf("pending after the re-send was refused = %+v, want it neither confirmed nor marked", p)
 	}
@@ -458,7 +459,7 @@ func TestAGivenUpPromptsRefusalLeavesTheSendInFlightToItsOwnAnswer(t *testing.T)
 		t.Fatal(err)
 	}
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 	if sent := gated.Prompts(); len(sent) != 1 || sent[0].DeliveryID != first.DeliveryID {
 		t.Fatalf("prompts through the next connection = %+v, want the task once", sent)
@@ -693,7 +694,7 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 	}
 
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if p := h.pending(); p.ID != first.DeliveryID || p.DeliveredAt.IsZero() {
 		t.Fatalf("pending after the send's acknowledgement = %+v, want %s marked read by it", p, first.DeliveryID)
 	}
@@ -741,7 +742,7 @@ func TestAnUnacknowledgedResendLeavesTheGivenUpPromptsRefusalToClearTheMark(t *t
 				h.t.Fatal(err)
 			}
 			gated.release <- struct{}{}
-			h.m.Wait()
+			testwait.Returns(h.t, "the machine's decisions in flight to end", h.m.Wait)
 		}},
 		{name: "a relaunch, then the new process's send is lost", resend: func(h *harness) {
 			h.conn.FailPrompt(errBoom)

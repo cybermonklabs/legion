@@ -767,10 +767,8 @@ func (e *Engine) recordHandedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, 
 // and nothing ends it later.
 // Dispatch's record is what a person reads as the step. Its count is the one the place's next
 // start would take: one past latest, the place's latest run (record.Store.LatestRun), where ran,
-// else 1. The move into merging writes it (startNamedStep), at the head of the task's own pull
-// request, which the merge merged, at its start and its end, as a start and the end of the run it
-// opened name a merge's commits; and so does the boot for such a merge the release before left in
-// merging (recordUpgradedMerge), whose start, as each run the boot opens, names no commit.
+// else 1. The move into merging records the head of the pull request that satisfied the merge
+// as its start and end. A merge the boot recovers (recordUpgradedMerge) names no start commit.
 // Only the end names the pull request, from the same row as its commit.
 func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, latest record.Run, ran bool,
 	startCommit string, merged *record.PullRequest,

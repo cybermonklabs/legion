@@ -80,8 +80,9 @@ type Engine interface {
 	// the issue and the version of its plan.
 	RefusedForSinks(ctx context.Context, issue record.Issue, version record.PlanVersion)
 	// PutTaskStanding writes the issue where its tasks put it once a task moved, or its wait went
-	// into or out of a verifying, with the status of the phase it entered.
-	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
+	// into or out of a verifying, with the status of the phase it entered. taskFinished marks a
+	// new pass of a task's last step, before any subsequent attestation.
+	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, taskFinished bool) error
 	// StartReady starts, as the engine's move of a task past its last step does after it, each
 	// task of the issue's plan that waits and whose needs are done, task having passed its last
 	// step, a step of role.
@@ -101,6 +102,8 @@ type Engine interface {
 	ReadMergeStateOnCommit(ctx context.Context, repo string, number int)
 	// LinkedPullRequests is each open linked pull request the issue's roles work beside own.
 	LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error)
+	// LinkedOnlyMerge reads a linked merge candidate after the caller excludes an own pull request.
+	LinkedOnlyMerge(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.PullRequest, error)
 	// LeftBehind says whether pr is a pull request its issue left behind on another repository,
 	// which no reader of the issue's work takes as the issue's.
 	LeftBehind(issue *record.Issue, pr *record.PullRequest) bool

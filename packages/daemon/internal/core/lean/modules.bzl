@@ -220,6 +220,98 @@ MODULES = {
         "Cores.Workflow.C5Starts",
         "Cores.Workflow.SettlePasses",
     ],
+    "Cores.Close": [
+        "Cores.Close.Codec",
+        "Cores.Close.Doors",
+        "Cores.Close.Faults.ArchitectsPark",
+        "Cores.Close.Faults.BrokenTable",
+        "Cores.Close.Faults.ClosesOverUnmerged",
+        "Cores.Close.Faults.ControllerPark",
+        "Cores.Close.Faults.DropsUnknown",
+        "Cores.Close.Faults.MergeCloses",
+        "Cores.Close.Faults.OutsideSessionPerson",
+        "Cores.Close.Faults.PersonsClose",
+        "Cores.Close.Faults.ReadBeforeEntry",
+        "Cores.Close.Faults.RuleFaults",
+        "Cores.Close.Guarantee",
+        "Cores.Close.Link",
+        "Cores.Close.RuleCases",
+        "Cores.Close.Rules",
+        "Cores.Close.RulesGuarantee",
+        "Cores.Close.Strings",
+        "Cores.Close.Types",
+        "Cores.Close.UnicodeTables",
+        "Cores.Close.Unmerged",
+        "Cores.Close.Wait",
+    ],
+    "Cores.Close.Codec": [
+        "Cores.Close.Rules",
+        "Cores.Close.Types",
+        "Cores.Codec",
+    ],
+    "Cores.Close.Doors": [
+        "Cores.Close.RulesGuarantee",
+    ],
+    "Cores.Close.Faults.ArchitectsPark": [
+        "Cores.Close.Doors",
+    ],
+    "Cores.Close.Faults.BrokenTable": [
+        "Cores.Close.Strings",
+    ],
+    "Cores.Close.Faults.ClosesOverUnmerged": [
+        "Cores.Close.Unmerged",
+    ],
+    "Cores.Close.Faults.ControllerPark": [
+        "Cores.Close.Doors",
+    ],
+    "Cores.Close.Faults.DropsUnknown": [
+        "Cores.Close.Faults.RuleFaults",
+    ],
+    "Cores.Close.Faults.MergeCloses": [
+        "Cores.Close.Doors",
+        "Cores.Close.Faults.RuleFaults",
+    ],
+    "Cores.Close.Faults.OutsideSessionPerson": [
+        "Cores.Close.Doors",
+    ],
+    "Cores.Close.Faults.PersonsClose": [
+        "Cores.Close.Faults.RuleFaults",
+    ],
+    "Cores.Close.Faults.ReadBeforeEntry": [
+        "Cores.Close.Faults.RuleFaults",
+    ],
+    "Cores.Close.Faults.RuleFaults": [
+        "Cores.Close.RulesGuarantee",
+    ],
+    "Cores.Close.Guarantee": [
+        "Cores.Close.Wait",
+    ],
+    "Cores.Close.Link": [
+        "Cores.Close.Codec",
+        "Cores.Close.Faults.BrokenTable",
+        "Cores.Close.Rules",
+    ],
+    "Cores.Close.RuleCases": [
+        "Cores.Close.Faults.RuleFaults",
+    ],
+    "Cores.Close.Rules": [
+        "Cores.Close.Guarantee",
+    ],
+    "Cores.Close.RulesGuarantee": [
+        "Cores.Close.Rules",
+    ],
+    "Cores.Close.Strings": [
+        "Cores.Close.Types",
+        "Cores.Close.UnicodeTables",
+    ],
+    "Cores.Close.Types": [],
+    "Cores.Close.UnicodeTables": [],
+    "Cores.Close.Unmerged": [
+        "Cores.Close.Doors",
+    ],
+    "Cores.Close.Wait": [
+        "Cores.Close.Strings",
+    ],
     "Cores.Codec": [
         "Cores.Core",
     ],
@@ -469,6 +561,7 @@ MODULES = {
         "Cores.Workflow.AcceptedOnly",
         "Cores.Workflow.AcceptedPlace",
         "Cores.Workflow.AcceptedPlaceCases",
+        "Cores.Workflow.AttestHeadScope",
         "Cores.Workflow.AwaitAgentRepeat",
         "Cores.Workflow.C5",
         "Cores.Workflow.C5Answers",
@@ -502,8 +595,6 @@ MODULES = {
         "Cores.Workflow.Faults.AwaitAgentRetakes",
         "Cores.Workflow.Faults.AwaitDropsOwed",
         "Cores.Workflow.Faults.AwaitLosesSince",
-        "Cores.Workflow.Faults.CarriedAttestListed",
-        "Cores.Workflow.Faults.CarriedJoinReadsHead",
         "Cores.Workflow.Faults.CloseEarly",
         "Cores.Workflow.Faults.Compare",
         "Cores.Workflow.Faults.DeliveredDiscards",
@@ -515,7 +606,6 @@ MODULES = {
         "Cores.Workflow.Faults.DropsTasks",
         "Cores.Workflow.Faults.EmptyFailedStays",
         "Cores.Workflow.Faults.EndHoldOnMain",
-        "Cores.Workflow.Faults.EndedMarksNothing",
         "Cores.Workflow.Faults.FailReturns",
         "Cores.Workflow.Faults.FinishOwed",
         "Cores.Workflow.Faults.FirstStartRejoin",
@@ -529,7 +619,6 @@ MODULES = {
         "Cores.Workflow.Faults.HeldForever",
         "Cores.Workflow.Faults.HeldWithoutWait",
         "Cores.Workflow.Faults.InferredRecorded",
-        "Cores.Workflow.Faults.KeptStartsBare",
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingNamesNothing",
         "Cores.Workflow.Faults.LackingWaits",
@@ -538,7 +627,6 @@ MODULES = {
         "Cores.Workflow.Faults.LateOwnMergeDropped",
         "Cores.Workflow.Faults.LateReportTaken",
         "Cores.Workflow.Faults.LateReviewAnyTask",
-        "Cores.Workflow.Faults.LaterStartsKept",
         "Cores.Workflow.Faults.LegacyWaitUnconverted",
         "Cores.Workflow.Faults.MergeOfMainWaits",
         "Cores.Workflow.Faults.MergeTakenOffMain",
@@ -575,7 +663,6 @@ MODULES = {
         "Cores.Workflow.Faults.ReleaseKeepsOwed",
         "Cores.Workflow.Faults.RerunWithdrawsOwe",
         "Cores.Workflow.Faults.ResetAllocator",
-        "Cores.Workflow.Faults.ReturnKeepsMark",
         "Cores.Workflow.Faults.ReturnOweFailure",
         "Cores.Workflow.Faults.ReviewModelSol",
         "Cores.Workflow.Faults.ReviewReportRefused",
@@ -601,7 +688,7 @@ MODULES = {
         "Cores.Workflow.Faults.SettleReleaseFirst",
         "Cores.Workflow.Faults.SettleStartOpens",
         "Cores.Workflow.Faults.SettleStartRetro",
-        "Cores.Workflow.Faults.SeveralMerges",
+        "Cores.Workflow.Faults.SiblingHeadsWait",
         "Cores.Workflow.Faults.SignOffBeforeJoin",
         "Cores.Workflow.Faults.SignOffHoldFirst",
         "Cores.Workflow.Faults.SignOffIgnored",
@@ -612,19 +699,17 @@ MODULES = {
         "Cores.Workflow.Faults.SignOffStaleVisit",
         "Cores.Workflow.Faults.SilentAnswers",
         "Cores.Workflow.Faults.SilentRound",
-        "Cores.Workflow.Faults.SinkMovedReadsDone",
         "Cores.Workflow.Faults.StaleDropsStarts",
         "Cores.Workflow.Faults.StaleEntryReowes",
         "Cores.Workflow.Faults.StaleJoinUnrejoined",
+        "Cores.Workflow.Faults.StaleReadOtherStep",
+        "Cores.Workflow.Faults.StaleReadRunZero",
         "Cores.Workflow.Faults.StartAlwaysWaits",
         "Cores.Workflow.Faults.StartMootUnwithdrawn",
         "Cores.Workflow.Faults.StartPointClosesOther",
-        "Cores.Workflow.Faults.StartReadyUnguarded",
         "Cores.Workflow.Faults.StartWhileBusy",
-        "Cores.Workflow.Faults.UnmarkedEndStarts",
         "Cores.Workflow.Faults.UnreadJoinUnready",
         "Cores.Workflow.Faults.UnreadWaits",
-        "Cores.Workflow.Faults.VersionStartsEnded",
         "Cores.Workflow.Faults.WorkPointCloses",
         "Cores.Workflow.GateRules",
         "Cores.Workflow.GateUnreadRules",
@@ -690,14 +775,12 @@ MODULES = {
         "Cores.Workflow.Types",
         "Cores.Workflow.UnmergedHeads",
         "Cores.Workflow.UnreadRules",
-        "Cores.Workflow.VersionRules",
         "Cores.Workflow.Witnesses.DoneInputs",
         "Cores.Workflow.Witnesses.DoneUnattested",
         "Cores.Workflow.Witnesses.DraftLinked",
         "Cores.Workflow.Witnesses.EntryZeroRuns",
         "Cores.Workflow.Witnesses.GateUnreadable",
         "Cores.Workflow.Witnesses.Main9982",
-        "Cores.Workflow.Witnesses.MarkReadByAttester",
         "Cores.Workflow.Witnesses.MergedForwardReview",
         "Cores.Workflow.Witnesses.MergedGate",
         "Cores.Workflow.Witnesses.MergedGateUnloaded",
@@ -708,6 +791,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.ReviewHold",
         "Cores.Workflow.Witnesses.RevokeInputs",
         "Cores.Workflow.Witnesses.SettleAgain",
+        "Cores.Workflow.Witnesses.SiblingTesters",
         "Cores.Workflow.Witnesses.StationaryMove",
         "Cores.Workflow.Witnesses.UnreadReturn",
         "Cores.Workflow.Witnesses.VerifyingForward",
@@ -736,6 +820,9 @@ MODULES = {
         "Cores.Workflow.GoText",
         "Cores.Workflow.Held",
         "Cores.Workflow.Stepping",
+    ],
+    "Cores.Workflow.AttestHeadScope": [
+        "Cores.Workflow.LackingRules",
     ],
     "Cores.Workflow.AttestRules": [
         "Cores.Workflow.RoundRules",
@@ -1277,6 +1364,10 @@ MODULES = {
     "Cores.Workflow.Faults.SeveralMerges": [
         "Cores.Workflow.Step",
     ],
+    "Cores.Workflow.Faults.SiblingHeadsWait": [
+        "Cores.Workflow.AttestHeadScope",
+        "Cores.Workflow.Witnesses.SiblingTesters",
+    ],
     "Cores.Workflow.Faults.SignOffBeforeJoin": [
         "Cores.Workflow.Faults.SignOffRefused",
         "Cores.Workflow.SignOffEvent",
@@ -1320,6 +1411,12 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.StaleJoinUnrejoined": [
         "Cores.Workflow.Witnesses.SettleAgain",
+    ],
+    "Cores.Workflow.Faults.StaleReadOtherStep": [
+        "Cores.Workflow.Witnesses.DoneInputs",
+    ],
+    "Cores.Workflow.Faults.StaleReadRunZero": [
+        "Cores.Workflow.Faults.StaleReadOtherStep",
     ],
     "Cores.Workflow.Faults.StartAlwaysWaits": [
         "Cores.Workflow.C5Answers",
@@ -1519,13 +1616,13 @@ MODULES = {
         "Cores.Workflow.SettleFixpoint",
     ],
     "Cores.Workflow.ProgressCloseRead": [
-        "Cores.Workflow.LackingRules",
         "Cores.Workflow.ProgressCloseLacking",
     ],
     "Cores.Workflow.ProgressCloseRoute": [
         "Cores.Workflow.ProgressStalls",
     ],
     "Cores.Workflow.ProgressCloseSettle": [
+        "Cores.Workflow.AttestHeadScope",
         "Cores.Workflow.ProgressCloseRead",
         "Cores.Workflow.ProgressPassHead",
     ],
@@ -2050,6 +2147,9 @@ MODULES = {
     "Cores.Workflow.Witnesses.SettleAgain": [
         "Cores.Workflow.SettleFixpoint",
     ],
+    "Cores.Workflow.Witnesses.SiblingTesters": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.Witnesses.SignOffSettleUnfixed": [
         "Cores.Workflow.ProgressCloseLacking",
         "Cores.Workflow.ProgressStalls",
@@ -2078,6 +2178,29 @@ MODULES = {
 
 # Each step entry's lean.modules and lean.archive, and the package of its go.fuzz target.
 ENTRIES = {
+    "close-wait": {
+        "archive": "Cores.Close.Link",
+        "fuzz_package": "packages/daemon/internal/record/leancopy",
+        "modules": [
+            "Cores.Close",
+            "Cores.Close.Codec",
+            "Cores.Close.Doors",
+            "Cores.Close.Faults.ArchitectsPark",
+            "Cores.Close.Faults.ClosesOverUnmerged",
+            "Cores.Close.Faults.ControllerPark",
+            "Cores.Close.Faults.DropsUnknown",
+            "Cores.Close.Faults.MergeCloses",
+            "Cores.Close.Faults.OutsideSessionPerson",
+            "Cores.Close.Faults.PersonsClose",
+            "Cores.Close.Faults.ReadBeforeEntry",
+            "Cores.Close.Faults.RuleFaults",
+            "Cores.Close.Guarantee",
+            "Cores.Close.RuleCases",
+            "Cores.Close.Rules",
+            "Cores.Close.RulesGuarantee",
+            "Cores.Close.Unmerged",
+        ],
+    },
     "step-daemon": {
         "archive": "Cores.Daemon.WorkflowLink",
         "fuzz_package": "packages/daemon/internal/core/daemon",
@@ -2198,14 +2321,19 @@ ENTRIES = {
             "Cores.Workflow.Faults.AcceptanceReport",
             "Cores.Workflow.Faults.ApprovalAfterRejoin",
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
+            "Cores.Workflow.Faults.CarriedAttestListed",
+            "Cores.Workflow.Faults.CarriedJoinReadsHead",
             "Cores.Workflow.Faults.DoneEarly",
             "Cores.Workflow.Faults.DoneOnStalePass",
             "Cores.Workflow.Faults.DropsTasks",
+            "Cores.Workflow.Faults.EndedMarksNothing",
             "Cores.Workflow.Faults.FinishDoneUnpassed",
             "Cores.Workflow.Faults.FirstJoinStalls",
             "Cores.Workflow.Faults.FirstStartRejoin",
             "Cores.Workflow.Faults.HandOffOpensRun",
             "Cores.Workflow.Faults.HeldReleaseEarly",
+            "Cores.Workflow.Faults.KeptStartsBare",
+            "Cores.Workflow.Faults.LaterStartsKept",
             "Cores.Workflow.Faults.MergeTakenOffMain",
             "Cores.Workflow.Faults.MergedSentBack",
             "Cores.Workflow.Faults.OnMainStaleJoinSkips",
@@ -2221,6 +2349,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.ProgressUnreadWaits",
             "Cores.Workflow.Faults.ReleaseForgotten",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
+            "Cores.Workflow.Faults.ReturnKeepsMark",
             "Cores.Workflow.Faults.S6CountedTwice",
             "Cores.Workflow.Faults.S6FreshDropped",
             "Cores.Workflow.Faults.S6LostWorkerSilent",
@@ -2233,9 +2362,13 @@ ENTRIES = {
             "Cores.Workflow.Faults.S6StepNamedByRole",
             "Cores.Workflow.Faults.SeveralMerges",
             "Cores.Workflow.Faults.SignOffStaleVisit",
+            "Cores.Workflow.Faults.SinkMovedReadsDone",
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
+            "Cores.Workflow.Faults.StartReadyUnguarded",
             "Cores.Workflow.Faults.StartWhileBusy",
+            "Cores.Workflow.Faults.UnmarkedEndStarts",
+            "Cores.Workflow.Faults.VersionStartsEnded",
             "Cores.Workflow.FirstJoinRules",
             "Cores.Workflow.HeldRelease",
             "Cores.Workflow.MergeDoneStep",
@@ -2307,7 +2440,9 @@ ENTRIES = {
             "Cores.Workflow.StartRunFrame",
             "Cores.Workflow.StartRunOnce",
             "Cores.Workflow.SupersedingRules",
+            "Cores.Workflow.VersionRules",
             "Cores.Workflow.Witnesses.DoneUnattested",
+            "Cores.Workflow.Witnesses.MarkReadByAttester",
             "Cores.Workflow.Witnesses.ReachFinishedOnMain",
             "Cores.Workflow.Witnesses.ReachMergeMissing",
             "Cores.Workflow.Witnesses.RoundQuietVerifying",
@@ -2319,6 +2454,9 @@ ENTRIES = {
 
 # Each model entry's lean.modules.
 MODELS = {
+    "close": [
+        "Cores.Close",
+    ],
     "tree": [
         "Cores.Tree",
     ],

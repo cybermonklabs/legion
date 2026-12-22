@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -99,7 +100,13 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 				return intake.Result{}, nil
 			}
 		}
-		if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, fact.Task, fact.Head, fact.Inputs); err != nil {
+		inputs := fact.Inputs
+		if key := coreworkflow.AttestationReplayKey(joined.Task); joined.JoinedInputs[key] != "" {
+			inputs = make(map[string]string, len(fact.Inputs)+1)
+			maps.Copy(inputs, fact.Inputs)
+			inputs[key] = joined.JoinedInputs[key]
+		}
+		if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, fact.Task, fact.Head, inputs); err != nil {
 			return intake.Result{}, err
 		}
 	}

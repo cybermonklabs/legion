@@ -164,8 +164,8 @@ func s5EndsOnlyItsTask(t *testing.T, pool *pgxpool.Pool, issue record.Issue, sta
 	}
 }
 
-// s5VerifiesOnce fails unless what came after mark entered the issue into verifying once: it stands
-// in verifying with a done, its architect told close-waits once and its status written testing once.
+// s5VerifiesOnce checks that the issue entered verifying with task a done, wrote testing once,
+// and queued one close read without sending an entry notice.
 func s5VerifiesOnce(t *testing.T, pool *pgxpool.Pool, issue record.Issue, mark int64, after string) {
 	t.Helper()
 	if a := mergeTaskState(t, pool, issue, "a"); a != record.TaskDone {
@@ -174,8 +174,11 @@ func s5VerifiesOnce(t *testing.T, pool *pgxpool.Pool, issue record.Issue, mark i
 	if got := storedIssue(t, pool, issue.Key); got.Phase != phase.Verifying || got.Status != "testing" {
 		t.Fatalf("after %s %s stands %s at status %q, want verifying at testing: the last selected task merged", after, issue.Key, got.Phase, got.Status)
 	}
-	if waits := noticesOf(t, pool, issue.Key, "close-waits"); len(waits) != 1 {
-		t.Fatalf("after %s %s's close-waits notices are %+v, want one: the issue entered verifying once", after, issue.Key, waits)
+	if waits := noticesOf(t, pool, issue.Key, "close-waits"); len(waits) != 0 {
+		t.Fatalf("after %s %s's close-waits notices are %+v, want none on entry to verifying", after, issue.Key, waits)
+	}
+	if reads := rowsSince(t, pool, issue.Key, string(record.OutboxKindCloseRead), mark); len(reads) != 1 {
+		t.Fatalf("after %s %s queued %d close reads, want one", after, issue.Key, len(reads))
 	}
 	testing := 0
 	for _, write := range statusWrites(t, pool, issue.Key) {

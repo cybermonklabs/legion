@@ -410,7 +410,7 @@ func roleBlock(name string, typ plan.Type) dispatch.DocumentBlock {
 }
 
 // register_plan checks Legion's built-in roles and the roles the plan defines, whether or not
-// the server receives a deployment. It refuses a review before the last implementation step.
+// the server receives a deployment. An early review needs a tester or reviewer at the final head.
 // It accepts a plan-defined implementation role after the built-in implementer.
 func TestRegisterPlanJudgesAgainstTheServersDeployment(t *testing.T) {
 	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer before step 2 (implementer), its last implementation step; a test or review there must run again at the final head. This release of Legion does not carry it out yet."}
@@ -425,9 +425,11 @@ func TestRegisterPlanJudgesAgainstTheServersDeployment(t *testing.T) {
 	}{
 		{"checker the plan defines", legions, "implementer checker", []dispatch.DocumentBlock{roleBlock("checker", plan.TypeTesting)}, nil},
 		{"checker nobody defines", legions, "implementer checker", nil, []PlanReason{checkerUndefined}},
-		{"a review before the implementer", legions, "reviewer implementer tester", nil, []PlanReason{readsBeforeTheImplementer}},
+		{"a review only before the implementer", legions, "reviewer implementer", nil, []PlanReason{readsBeforeTheImplementer}},
+		{"a review before an implementer with a later tester", legions, "reviewer implementer tester", nil, nil},
 		{"checker with no deployment given", plan.Deployment{}, "implementer checker", nil, []PlanReason{checkerUndefined}},
-		{"a review before the implementer with no deployment given", plan.Deployment{}, "reviewer implementer tester", nil, []PlanReason{readsBeforeTheImplementer}},
+		{"a review only before the implementer with no deployment given", plan.Deployment{}, "reviewer implementer", nil, []PlanReason{readsBeforeTheImplementer}},
+		{"a review before an implementer with a later tester and no deployment given", plan.Deployment{}, "reviewer implementer tester", nil, nil},
 		{"implementer reviewer with no deployment given", plan.Deployment{}, "implementer reviewer", nil, nil},
 		{"a coder after the implementer", legions, "implementer coder reviewer", []dispatch.DocumentBlock{roleBlock("coder", plan.TypeImplementation)}, nil},
 	} {
@@ -566,11 +568,17 @@ func TestRegisterPlanTakesARoleARepositorysFileDefines(t *testing.T) {
 		}
 	})
 	t.Run("a cause of the plan's own is answered before any role file is read", func(t *testing.T) {
-		answer, facts, reads, _ := give(t, "tester implementer fuzzer", answering([]plan.PlanRole{fuzzer}, nil, nil))
-		assertPlanRefused(t, answer, PlanReason{Task: "a", Reason: "step 1 of task a names tester before step 2 (implementer), " +
+		answer, facts, reads, _ := give(t, "fuzzer tester implementer", answering([]plan.PlanRole{fuzzer}, nil, nil))
+		assertPlanRefused(t, answer, PlanReason{Task: "a", Reason: "step 2 of task a names tester before step 3 (implementer), " +
 			"its last implementation step; a test or review there must run again at the final head. This release of Legion does not carry it out yet."})
 		if len(facts) != 0 || len(reads) != 0 {
 			t.Fatalf("facts = %#v and reads of the repository's roles %+v, want neither", facts, reads)
+		}
+	})
+	t.Run("a role file can supply the later tester", func(t *testing.T) {
+		answer, facts, reads, _ := give(t, "tester implementer fuzzer", answering([]plan.PlanRole{fuzzer}, nil, nil))
+		if answer.Code != http.StatusOK || len(facts) != 1 || len(reads) != 1 || !slices.Equal(reads[0].names, []string{"fuzzer"}) {
+			t.Fatalf("register tester implementer fuzzer = %d %s; facts %v, role-file reads %v; want 200, one fact and one read of fuzzer", answer.Code, answer.Body, facts, reads)
 		}
 	})
 	t.Run("a step name of a second agent is named, not defined, before any read", func(t *testing.T) {
@@ -806,7 +814,7 @@ func servedVersion(t *testing.T, name string, status int, artifactID string) (di
 		}
 	}))
 	defer server.Close()
-	return dispatch.New(server.URL, dispatch.BearerTransport("dispatch-test-token", nil)).PlanDocument(t.Context(), artifactID, 1)
+	return dispatch.New(server.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", nil)).PlanDocument(t.Context(), artifactID, 1)
 }
 
 // What register_plan answers for a document it cannot read a plan from, each before anything is
@@ -866,7 +874,7 @@ func TestRegisterPlanRefusesAVersionDispatchServesAsAStoredFile(t *testing.T) {
 		_, _ = w.Write([]byte(`{"markdown":"","number":1,"version":{"number":1},"blocks":[]}`))
 	}))
 	defer dispatchServer.Close()
-	read, err := dispatch.New(dispatchServer.URL, dispatch.BearerTransport("dispatch-test-token", dispatchServer.Client().Transport)).PlanDocument(t.Context(), planDoc, 1)
+	read, err := dispatch.New(dispatchServer.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", dispatchServer.Client().Transport)).PlanDocument(t.Context(), planDoc, 1)
 	if !errors.Is(err, dispatch.ErrStoredFile) {
 		t.Fatalf("the real client read the stored file as %+v, %v; want dispatch.ErrStoredFile", read, err)
 	}
@@ -1065,8 +1073,7 @@ func TestARegisteredPlanStoresItsNeedsAsTaskIds(t *testing.T) {
 
 // An integration task's steps attest the needed implementing tasks its attests list names; with
 // no list, or an empty one, they attest none (R24). A task that implements attests its own work
-// and then the tasks its list names. The order of the list selects nothing beyond the order of the
-// targets.
+// and its listed inputs only at or after its last implementation step.
 func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -1081,6 +1088,8 @@ func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
 		{name: "empty", attribute: new(""), targets: [][]string{{}, {}}, explicit: []string{}},
 		{name: "both, reordered", attribute: new("b a"), targets: [][]string{{"b", "a"}, {"b", "a"}}, explicit: []string{"b", "a"}},
 		{name: "implements", steps: "implementer tester", attribute: new("a"), targets: [][]string{nil, {"integration", "a"}}, explicit: []string{"a"}},
+		{name: "critic before implementation", steps: "critic implementer tester", attribute: new("a"),
+			targets: [][]string{nil, nil, {"integration", "a"}}, explicit: []string{"a"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newPlanWorld(t, true)
@@ -1093,8 +1102,13 @@ func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
 			if tc.attribute != nil {
 				integration.Attributes["attests"] = *tc.attribute
 			}
-			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"),
-				needing(taskBlock("b", "implementer reviewer"), "c"), taskBlock("c", "implementer reviewer"), integration)
+			blocks := []dispatch.DocumentBlock{taskBlock("a", "implementer reviewer"),
+				needing(taskBlock("b", "implementer reviewer"), "c"), taskBlock("c", "implementer reviewer"), integration}
+			if steps == "critic implementer tester" {
+				blocks = append(blocks, dispatch.DocumentBlock{ID: "critic", Type: plan.RoleBlockType,
+					Attributes: map[string]string{"type": "review"}, Text: "Review the proposed work."})
+			}
+			w.h.handoffs.givePlan(childDoc, 1, blocks...)
 			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
 			if answer.Code != http.StatusOK {
 				t.Fatalf("register plan = %d: %s", answer.Code, answer.Body)
@@ -1411,6 +1425,36 @@ func TestRegisterPlanStoresAttestsWithoutChangingItsStartedRunMode(t *testing.T)
 			}
 			if got := w.notTaken(t); legacy && len(got) != len(told) {
 				t.Errorf("giving the version in force again told the architect again: %q", got)
+			}
+			if !legacy {
+				// Start the precheck at its attesting step with b selected, then register a new list
+				// without interrupting the current attempt.
+				row, ok := after.TaskOf("precheck")
+				if !ok {
+					t.Fatal("version 2 has no precheck")
+				}
+				place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+				if err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					return record.NewStore().MoveTask(ctx, tx, row.ID, place, record.TaskRunning)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				nextPrecheck := needing(taskBlock("precheck", "reviewer"), "a b")
+				nextPrecheck.Attributes["attests"] = "a"
+				w.h.handoffs.givePlan(childDoc, 3, a, b, nextPrecheck, integration)
+				if answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 3); answer.Code != http.StatusOK {
+					t.Fatalf("register version 3 = %d, want 200: %s", answer.Code, answer.Body)
+				}
+				current := read()
+				row, ok = current.TaskOf("precheck")
+				if !ok || !current.TaskAttestations || current.Version.Version != 3 ||
+					row.State != record.TaskRunning || row.Place != place || !slices.Equal(row.Attests, []string{"a"}) {
+					t.Fatalf("want version 3 to keep precheck running at step 1 and select a, got version %d, mode %t, precheck %+v",
+						current.Version.Version, current.TaskAttestations, row)
+				}
+				if got := current.AttestedInputs("precheck", 1); !slices.Equal(got, []string{"b"}) {
+					t.Errorf("precheck's current attempt attests %q, want [b]", got)
+				}
 			}
 		})
 	}

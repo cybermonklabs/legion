@@ -3,7 +3,10 @@
   "protocol": "the workflow core's application of a phase worker's report: the next task owed, the current entry's task for a stale entry, or nothing for an applied retry (internal/core/workflow); agreement is claimed for states with distinct task IDs",
   "owner": "INFRA-6532",
   "limit": "5m",
-  "code": ["packages/daemon/internal/core/workflow/", "packages/daemon/internal/core/core.go"],
+  "code": [
+    "packages/daemon/internal/core/workflow/",
+    "packages/daemon/internal/core/core.go"
+  ],
   "lean": {
     "modules": [
       "Cores.Workflow",
@@ -58,7 +61,6 @@
       "Cores.Workflow.Faults.StartWhileBusy",
       "Cores.Workflow.StartAgentStep",
       "Cores.Workflow.Faults.StaleEntryReowes",
-      "Cores.Workflow.Faults.SeveralMerges",
       "Cores.Workflow.StartAgentMove",
       "Cores.Workflow.StartAgentSettle",
       "Cores.Workflow.StartAgentRelease",
@@ -170,12 +172,27 @@
       "Cores.Workflow.S6Bound",
       "Cores.Workflow.Faults.S6RestartUnbounded",
       "Cores.Workflow.Faults.S6RestartReadyClears",
-      "Cores.Workflow.RetroHeldMove"
+      "Cores.Workflow.RetroHeldMove",
+      "Cores.Workflow.Faults.CarriedAttestListed",
+      "Cores.Workflow.Faults.CarriedJoinReadsHead",
+      "Cores.Workflow.Faults.EndedMarksNothing",
+      "Cores.Workflow.Faults.KeptStartsBare",
+      "Cores.Workflow.Faults.LaterStartsKept",
+      "Cores.Workflow.Faults.ReturnKeepsMark",
+      "Cores.Workflow.Faults.SeveralMerges",
+      "Cores.Workflow.Faults.SinkMovedReadsDone",
+      "Cores.Workflow.Faults.StartReadyUnguarded",
+      "Cores.Workflow.Faults.UnmarkedEndStarts",
+      "Cores.Workflow.Faults.VersionStartsEnded",
+      "Cores.Workflow.VersionRules",
+      "Cores.Workflow.Witnesses.MarkReadByAttester"
     ],
     "archive": "Cores.Workflow.Link"
   },
   "go": {
-    "packages": ["./internal/core/workflow/leancopy/..."],
+    "packages": [
+      "./internal/core/workflow/leancopy/..."
+    ],
     "fuzz": {
       "package": "./internal/core/workflow/leancopy",
       "target": "FuzzStepAgreesWithLean"
@@ -2808,6 +2825,11 @@
       "test": "TestLean_Acc_AttestingStillDropsMergerOwed_pre_settles"
     },
     {
+      "name": "Workflow.settleMovesTo_iff",
+      "module": "Cores.Workflow.ReportRuleSettle",
+      "test": "TestLean_ReportRuleSettle_settleMovesTo_iff"
+    },
+    {
       "name": "AccWf.AttestingStillDropsMergerOwed.settle_drops_mergerOwed_of_signedOff",
       "module": "Cores.Acceptance.Workflow.AttestingStillDropsMergerOwed",
       "test": "TestLean_Acc_AttestingStillDropsMergerOwed_settle_drops_mergerOwed_of_signedOff"
@@ -2816,11 +2838,6 @@
       "name": "Workflow.settlesRule_iff",
       "module": "Cores.Workflow.ReportRuleSettle",
       "test": "TestLean_ReportRuleSettle_settlesRule_iff"
-    },
-    {
-      "name": "Workflow.settleMovesTo_iff",
-      "module": "Cores.Workflow.ReportRuleSettle",
-      "test": "TestLean_ReportRuleSettle_settleMovesTo_iff"
     },
     {
       "name": "Workflow.SettleDetermined.settle_moves_determines",
@@ -3136,11 +3153,6 @@
       "name": "Workflow.valid_report_advances_coverage_14",
       "module": "Cores.Workflow.Proofs",
       "test": "TestLean_valid_report_advances_coverage_14"
-    },
-    {
-      "name": "Workflow.custom_implementation_completion_witnesses",
-      "module": "Cores.Workflow.Proofs",
-      "test": "TestLean_custom_implementation_completion_witnesses"
     },
     {
       "name": "Workflow.valid_report_advances_coverage_15",
@@ -4448,11 +4460,6 @@
       "test": "TestLean_Rows_Return_Rows_at_ne_zero_of_stepAt"
     },
     {
-      "name": "Workflow.Rows.implementationBefore_spec",
-      "module": "Cores.Workflow.Rows.Return",
-      "test": "TestLean_Rows_Return_Rows_implementationBefore_spec"
-    },
-    {
       "name": "Workflow.Rows.ids_put",
       "module": "Cores.Workflow.Rows.Return",
       "test": "TestLean_Rows_Return_Rows_ids_put"
@@ -4511,11 +4518,6 @@
       "name": "Workflow.Rows.tailOf_spec",
       "module": "Cores.Workflow.Rows.Return",
       "test": "TestLean_Rows_Return_Rows_tailOf_spec"
-    },
-    {
-      "name": "Workflow.Rows.returnTarget_zero_iff",
-      "module": "Cores.Workflow.Rows.Return",
-      "test": "TestLean_Rows_Return_Rows_returnTarget_zero_iff"
     },
     {
       "name": "Workflow.Rows.ReturnRule.count_ite_emit",
@@ -5668,16 +5670,6 @@
       "test": "TestLean_SnapshotFault_snapshot_without_y_breaks"
     },
     {
-      "name": "Workflow.MergerHandOff.b_waits_for_a",
-      "module": "Cores.Workflow.StartAgentExclusive",
-      "test": "TestLean_MergerHandOff_b_waits_for_a"
-    },
-    {
-      "name": "Workflow.MergerHandOff.b_starts_once_after_a_done",
-      "module": "Cores.Workflow.StartAgentExclusive",
-      "test": "TestLean_MergerHandOff_b_starts_once_after_a_done"
-    },
-    {
       "name": "Workflow.MergerHandOff.owed_beside_live_start",
       "module": "Cores.Workflow.StartAgentExclusive",
       "test": "TestLean_MergerHandOff_owed_beside_live_start"
@@ -5731,36 +5723,6 @@
       "name": "Workflow.Faults.StaleEntryReowes.control",
       "module": "Cores.Workflow.Faults.StaleEntryReowes",
       "test": "TestLean_Faults_StaleEntryReowes_control"
-    },
-    {
-      "name": "Workflow.Faults.SeveralMerges.merger_exemption_refutes",
-      "module": "Cores.Workflow.Faults.SeveralMerges",
-      "test": "TestLean_Faults_SeveralMerges_merger_exemption_refutes"
-    },
-    {
-      "name": "Workflow.Faults.SeveralMerges.merger_exemption_control",
-      "module": "Cores.Workflow.Faults.SeveralMerges",
-      "test": "TestLean_Faults_SeveralMerges_merger_exemption_control"
-    },
-    {
-      "name": "Workflow.Faults.SeveralMerges.clear_all_debts_refutes",
-      "module": "Cores.Workflow.Faults.SeveralMerges",
-      "test": "TestLean_Faults_SeveralMerges_clear_all_debts_refutes"
-    },
-    {
-      "name": "Workflow.Faults.SeveralMerges.clear_all_debts_control",
-      "module": "Cores.Workflow.Faults.SeveralMerges",
-      "test": "TestLean_Faults_SeveralMerges_clear_all_debts_control"
-    },
-    {
-      "name": "Workflow.Faults.SeveralMerges.always_verifying_refutes",
-      "module": "Cores.Workflow.Faults.SeveralMerges",
-      "test": "TestLean_Faults_SeveralMerges_always_verifying_refutes"
-    },
-    {
-      "name": "Workflow.Faults.SeveralMerges.always_verifying_control",
-      "module": "Cores.Workflow.Faults.SeveralMerges",
-      "test": "TestLean_Faults_SeveralMerges_always_verifying_control"
     },
     {
       "name": "Workflow.waitAttestation_keeps",
@@ -7688,6 +7650,11 @@
       "test": "TestLean_Faults_ProgressUnreadWaits_control"
     },
     {
+      "name": "Workflow.ProgressReport.settle_keeps_of",
+      "module": "Cores.Workflow.ProgressAttestPass",
+      "test": "TestLean_ProgressReport_settle_keeps_of"
+    },
+    {
       "name": "Workflow.SignOffRest.settleAttestations_of",
       "module": "Cores.Workflow.SignOffRest",
       "test": "TestLean_SignOffRest_settleAttestations_of"
@@ -7696,11 +7663,6 @@
       "name": "Workflow.ProgressReport.settle_preserves",
       "module": "Cores.Workflow.ProgressAttestPass",
       "test": "TestLean_ProgressReport_settle_preserves"
-    },
-    {
-      "name": "Workflow.ProgressReport.settle_keeps_of",
-      "module": "Cores.Workflow.ProgressAttestPass",
-      "test": "TestLean_ProgressReport_settle_keeps_of"
     },
     {
       "name": "Workflow.ProgressReport.settleAttestations_keeps_of",
@@ -8393,11 +8355,6 @@
       "test": "TestLean_ProgressEntry_returnAttested_keeps"
     },
     {
-      "name": "Workflow.ProgressEntry.implementationBefore_step",
-      "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_implementationBefore_step"
-    },
-    {
       "name": "Workflow.ProgressEntry.isStepPlace_step",
       "module": "Cores.Workflow.ProgressEntryMoves",
       "test": "TestLean_ProgressEntry_isStepPlace_step"
@@ -8828,16 +8785,6 @@
       "test": "TestLean_ProgressReport_returnTo_lt"
     },
     {
-      "name": "Workflow.ProgressReport.returnTo_lt_active",
-      "module": "Cores.Workflow.ProgressReportFrame",
-      "test": "TestLean_ProgressReport_returnTo_lt_active"
-    },
-    {
-      "name": "Workflow.ProgressReport.place_zero_return",
-      "module": "Cores.Workflow.ProgressReportFrame",
-      "test": "TestLean_ProgressReport_place_zero_return"
-    },
-    {
       "name": "Workflow.ProgressReport.settleRound_keeps_of",
       "module": "Cores.Workflow.ProgressReportRound",
       "test": "TestLean_ProgressReport_settleRound_keeps_of"
@@ -8891,16 +8838,6 @@
       "name": "Workflow.Progress.write_selfCovered",
       "module": "Cores.Workflow.ProgressSelfCovered",
       "test": "TestLean_Progress_write_selfCovered"
-    },
-    {
-      "name": "Workflow.Progress.write_waiterPhaseFromPrior",
-      "module": "Cores.Workflow.ProgressSelfCovered",
-      "test": "TestLean_Progress_write_waiterPhaseFromPrior"
-    },
-    {
-      "name": "Workflow.Progress.write_waiterPhaseFromPrior_merge_control",
-      "module": "Cores.Workflow.ProgressSelfCovered",
-      "test": "TestLean_Progress_write_waiterPhaseFromPrior_merge_control"
     },
     {
       "name": "Workflow.Progress.selfStale_selfFail_fail",
@@ -9053,11 +8990,6 @@
       "test": "TestLean_Progress_Stalls_approvalNotAtHead_stalls"
     },
     {
-      "name": "Workflow.Progress.Stalls.attestHeadScope_stalls",
-      "module": "Cores.Workflow.ProgressStalls",
-      "test": "TestLean_Progress_Stalls_attestHeadScope_stalls"
-    },
-    {
       "name": "Workflow.Progress.Stalls.mergeMissingHead_stalls",
       "module": "Cores.Workflow.ProgressStalls",
       "test": "TestLean_Progress_Stalls_mergeMissingHead_stalls"
@@ -9108,14 +9040,9 @@
       "test": "TestLean_Progress_Stalls_readmit_agent_stalls"
     },
     {
-      "name": "Workflow.Progress.Stalls.readmit_merge_keeps_ledger",
+      "name": "Workflow.Progress.Stalls.readmit_needs_noMergeWaits",
       "module": "Cores.Workflow.ProgressStalls",
-      "test": "TestLean_Progress_Stalls_readmit_merge_keeps_ledger"
-    },
-    {
-      "name": "Workflow.Progress.Stalls.readmit_merge_refutes_writeKeeps",
-      "module": "Cores.Workflow.ProgressStalls",
-      "test": "TestLean_Progress_Stalls_readmit_merge_refutes_writeKeeps"
+      "test": "TestLean_Progress_Stalls_readmit_needs_noMergeWaits"
     },
     {
       "name": "Workflow.Progress.Stalls.reviewHandler_stalls",
@@ -9201,16 +9128,6 @@
       "name": "Workflow.Progress.Writes.heldStart_phase",
       "module": "Cores.Workflow.ProgressWrites",
       "test": "TestLean_Progress_Writes_heldStart_phase"
-    },
-    {
-      "name": "Workflow.Progress.Writes.closeAct_keepsWaiters",
-      "module": "Cores.Workflow.ProgressWrites",
-      "test": "TestLean_Progress_Writes_closeAct_keepsWaiters"
-    },
-    {
-      "name": "Workflow.Progress.Writes.closeAct_keepsWaiters_merge_control",
-      "module": "Cores.Workflow.ProgressWrites",
-      "test": "TestLean_Progress_Writes_closeAct_keepsWaiters_merge_control"
     },
     {
       "name": "Workflow.Witnesses.ReachFinishedOnMain.witness_stuck",
@@ -9723,306 +9640,6 @@
       "test": "TestLean_LackingOnce_returnLacking_again"
     },
     {
-      "name": "Workflow.VersionRules.identical_writes_nothing",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_identical_writes_nothing"
-    },
-    {
-      "name": "Workflow.VersionRules.out_of_workflow_starts_nothing",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_out_of_workflow_starts_nothing"
-    },
-    {
-      "name": "Workflow.VersionRules.opens_one_change",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_opens_one_change"
-    },
-    {
-      "name": "Workflow.VersionRules.at_work_as_unguarded",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_at_work_as_unguarded"
-    },
-    {
-      "name": "Workflow.VersionRules.kept_starts_as_change",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_kept_starts_as_change"
-    },
-    {
-      "name": "Workflow.VersionRules.starts_one_change",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_starts_one_change"
-    },
-    {
-      "name": "Workflow.VersionRules.judge_as_no_carry",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_judge_as_no_carry"
-    },
-    {
-      "name": "Workflow.VersionRules.later_over_kept_starts_nothing",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_later_over_kept_starts_nothing"
-    },
-    {
-      "name": "Workflow.VersionRules.as_unheld_but_kept",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_as_unheld_but_kept"
-    },
-    {
-      "name": "Workflow.VersionRules.written_keeps_verifying",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_written_keeps_verifying"
-    },
-    {
-      "name": "Workflow.VersionRules.one_verifying",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_one_verifying"
-    },
-    {
-      "name": "Workflow.VersionRules.gap_text_only_starts_nothing",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_gap_text_only_starts_nothing"
-    },
-    {
-      "name": "Workflow.VersionRules.in_change_join",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_in_change_join"
-    },
-    {
-      "name": "Workflow.VersionRules.openChange_marks",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_openChange_marks"
-    },
-    {
-      "name": "Workflow.VersionRules.kept_joined_merged",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_kept_joined_merged"
-    },
-    {
-      "name": "Workflow.VersionRules.carried_unmerged_base",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_carried_unmerged_base"
-    },
-    {
-      "name": "Workflow.VersionRules.attested_not_carried",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_attested_not_carried"
-    },
-    {
-      "name": "Workflow.VersionRules.attested_agrees_join",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_attested_agrees_join"
-    },
-    {
-      "name": "Workflow.VersionRules.probe_case",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_probe_case"
-    },
-    {
-      "name": "Workflow.VersionRules.gap_case",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_gap_case"
-    },
-    {
-      "name": "Workflow.VersionRules.unmerged_control",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_unmerged_control"
-    },
-    {
-      "name": "Workflow.VersionRules.merged_control",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_merged_control"
-    },
-    {
-      "name": "Workflow.VersionRules.in_change_control",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_in_change_control"
-    },
-    {
-      "name": "Workflow.VersionRules.startReady_holds",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_startReady_holds"
-    },
-    {
-      "name": "Workflow.VersionRules.returnInput_unmarks",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_returnInput_unmarks"
-    },
-    {
-      "name": "Workflow.VersionRules.rejoinAttester_unmarks",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_rejoinAttester_unmarks"
-    },
-    {
-      "name": "Workflow.VersionRules.returned_pass_read",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_returned_pass_read"
-    },
-    {
-      "name": "Workflow.VersionRules.rework_case",
-      "module": "Cores.Workflow.VersionRules",
-      "test": "TestLean_VersionRules_rework_case"
-    },
-    {
-      "name": "Workflow.Faults.VersionStartsEnded.version_rule",
-      "module": "Cores.Workflow.Faults.VersionStartsEnded",
-      "test": "TestLean_Faults_VersionStartsEnded_version_rule"
-    },
-    {
-      "name": "Workflow.Faults.VersionStartsEnded.plant_starts_old",
-      "module": "Cores.Workflow.Faults.VersionStartsEnded",
-      "test": "TestLean_Faults_VersionStartsEnded_plant_starts_old"
-    },
-    {
-      "name": "Workflow.Faults.VersionStartsEnded.plant_starts_out",
-      "module": "Cores.Workflow.Faults.VersionStartsEnded",
-      "test": "TestLean_Faults_VersionStartsEnded_plant_starts_out"
-    },
-    {
-      "name": "Workflow.Faults.CarriedJoinReadsHead.carried_join_rule",
-      "module": "Cores.Workflow.Faults.CarriedJoinReadsHead",
-      "test": "TestLean_Faults_CarriedJoinReadsHead_carried_join_rule"
-    },
-    {
-      "name": "Workflow.Faults.CarriedJoinReadsHead.probe_red",
-      "module": "Cores.Workflow.Faults.CarriedJoinReadsHead",
-      "test": "TestLean_Faults_CarriedJoinReadsHead_probe_red"
-    },
-    {
-      "name": "Workflow.Faults.CarriedJoinReadsHead.unmerged_red",
-      "module": "Cores.Workflow.Faults.CarriedJoinReadsHead",
-      "test": "TestLean_Faults_CarriedJoinReadsHead_unmerged_red"
-    },
-    {
-      "name": "Workflow.Faults.KeptStartsBare.kept_rule",
-      "module": "Cores.Workflow.Faults.KeptStartsBare",
-      "test": "TestLean_Faults_KeptStartsBare_kept_rule"
-    },
-    {
-      "name": "Workflow.Faults.KeptStartsBare.plant_bare",
-      "module": "Cores.Workflow.Faults.KeptStartsBare",
-      "test": "TestLean_Faults_KeptStartsBare_plant_bare"
-    },
-    {
-      "name": "Workflow.Faults.KeptStartsBare.probe_green",
-      "module": "Cores.Workflow.Faults.KeptStartsBare",
-      "test": "TestLean_Faults_KeptStartsBare_probe_green"
-    },
-    {
-      "name": "Workflow.Faults.CarriedAttestListed.attest_rule",
-      "module": "Cores.Workflow.Faults.CarriedAttestListed",
-      "test": "TestLean_Faults_CarriedAttestListed_attest_rule"
-    },
-    {
-      "name": "Workflow.Faults.CarriedAttestListed.plant_listed",
-      "module": "Cores.Workflow.Faults.CarriedAttestListed",
-      "test": "TestLean_Faults_CarriedAttestListed_plant_listed"
-    },
-    {
-      "name": "Workflow.Faults.CarriedAttestListed.probe_green",
-      "module": "Cores.Workflow.Faults.CarriedAttestListed",
-      "test": "TestLean_Faults_CarriedAttestListed_probe_green"
-    },
-    {
-      "name": "Workflow.Faults.LaterStartsKept.later_rule",
-      "module": "Cores.Workflow.Faults.LaterStartsKept",
-      "test": "TestLean_Faults_LaterStartsKept_later_rule"
-    },
-    {
-      "name": "Workflow.Faults.LaterStartsKept.plant_starts_x",
-      "module": "Cores.Workflow.Faults.LaterStartsKept",
-      "test": "TestLean_Faults_LaterStartsKept_plant_starts_x"
-    },
-    {
-      "name": "Workflow.Faults.LaterStartsKept.probe_green",
-      "module": "Cores.Workflow.Faults.LaterStartsKept",
-      "test": "TestLean_Faults_LaterStartsKept_probe_green"
-    },
-    {
-      "name": "Workflow.Faults.EndedMarksNothing.route_rule",
-      "module": "Cores.Workflow.Faults.EndedMarksNothing",
-      "test": "TestLean_Faults_EndedMarksNothing_route_rule"
-    },
-    {
-      "name": "Workflow.Faults.EndedMarksNothing.plant_unmarked",
-      "module": "Cores.Workflow.Faults.EndedMarksNothing",
-      "test": "TestLean_Faults_EndedMarksNothing_plant_unmarked"
-    },
-    {
-      "name": "Workflow.Faults.SinkMovedReadsDone.written_rule",
-      "module": "Cores.Workflow.Faults.SinkMovedReadsDone",
-      "test": "TestLean_Faults_SinkMovedReadsDone_written_rule"
-    },
-    {
-      "name": "Workflow.Faults.SinkMovedReadsDone.plant_reads_done",
-      "module": "Cores.Workflow.Faults.SinkMovedReadsDone",
-      "test": "TestLean_Faults_SinkMovedReadsDone_plant_reads_done"
-    },
-    {
-      "name": "Workflow.Faults.UnmarkedEndStarts.gap_rule",
-      "module": "Cores.Workflow.Faults.UnmarkedEndStarts",
-      "test": "TestLean_Faults_UnmarkedEndStarts_gap_rule"
-    },
-    {
-      "name": "Workflow.Faults.UnmarkedEndStarts.plant_starts_x",
-      "module": "Cores.Workflow.Faults.UnmarkedEndStarts",
-      "test": "TestLean_Faults_UnmarkedEndStarts_plant_starts_x"
-    },
-    {
-      "name": "Workflow.Faults.UnmarkedEndStarts.probe_green",
-      "module": "Cores.Workflow.Faults.UnmarkedEndStarts",
-      "test": "TestLean_Faults_UnmarkedEndStarts_probe_green"
-    },
-    {
-      "name": "Workflow.Faults.StartReadyUnguarded.start_rule",
-      "module": "Cores.Workflow.Faults.StartReadyUnguarded",
-      "test": "TestLean_Faults_StartReadyUnguarded_start_rule"
-    },
-    {
-      "name": "Workflow.Faults.StartReadyUnguarded.plant_starts",
-      "module": "Cores.Workflow.Faults.StartReadyUnguarded",
-      "test": "TestLean_Faults_StartReadyUnguarded_plant_starts"
-    },
-    {
-      "name": "Workflow.Faults.ReturnKeepsMark.return_rule",
-      "module": "Cores.Workflow.Faults.ReturnKeepsMark",
-      "test": "TestLean_Faults_ReturnKeepsMark_return_rule"
-    },
-    {
-      "name": "Workflow.Faults.ReturnKeepsMark.plant_omits",
-      "module": "Cores.Workflow.Faults.ReturnKeepsMark",
-      "test": "TestLean_Faults_ReturnKeepsMark_plant_omits"
-    },
-    {
-      "name": "Workflow.Witnesses.MarkReadByAttester.congr_needs_mark",
-      "module": "Cores.Workflow.Witnesses.MarkReadByAttester",
-      "test": "TestLean_Witnesses_MarkReadByAttester_congr_needs_mark"
-    },
-    {
-      "name": "Workflow.Witnesses.MarkReadByAttester.same_mark_control",
-      "module": "Cores.Workflow.Witnesses.MarkReadByAttester",
-      "test": "TestLean_Witnesses_MarkReadByAttester_same_mark_control"
-    },
-    {
-      "name": "Workflow.Witnesses.MarkReadByAttester.agree_needs_mark",
-      "module": "Cores.Workflow.Witnesses.MarkReadByAttester",
-      "test": "TestLean_Witnesses_MarkReadByAttester_agree_needs_mark"
-    },
-    {
-      "name": "Workflow.Witnesses.MarkReadByAttester.return_control",
-      "module": "Cores.Workflow.Witnesses.MarkReadByAttester",
-      "test": "TestLean_Witnesses_MarkReadByAttester_return_control"
-    },
-    {
-      "name": "Workflow.Witnesses.MarkReadByAttester.rej_needs_mark",
-      "module": "Cores.Workflow.Witnesses.MarkReadByAttester",
-      "test": "TestLean_Witnesses_MarkReadByAttester_rej_needs_mark"
-    },
-    {
-      "name": "Workflow.Witnesses.MarkReadByAttester.rejoin_control",
-      "module": "Cores.Workflow.Witnesses.MarkReadByAttester",
-      "test": "TestLean_Witnesses_MarkReadByAttester_rejoin_control"
-    },
-    {
       "name": "Workflow.Progress.Holds.reviewHandler_unheld",
       "module": "Cores.Workflow.ProgressHolds",
       "test": "TestLean_Progress_Holds_reviewHandler_unheld"
@@ -10291,63 +9908,54 @@
       "name": "Workflow.Faults.FirstJoinStalls.never_rejoined",
       "module": "Cores.Workflow.Faults.FirstJoinStalls",
       "test": "TestLean_Faults_FirstJoinStalls_never_rejoined"
+    },
+    {
+      "name": "Workflow.Witnesses.SiblingTesters.route_finishes",
+      "module": "Cores.Workflow.Witnesses.SiblingTesters",
+      "test": "TestLean_Witnesses_SiblingTesters_route_finishes"
+    },
+    {
+      "name": "Workflow.Witnesses.SiblingTesters.sD_finishes",
+      "module": "Cores.Workflow.Witnesses.SiblingTesters",
+      "test": "TestLean_Witnesses_SiblingTesters_sD_finishes"
+    },
+    {
+      "name": "Workflow.AttestHeadScope.fence_scope",
+      "module": "Cores.Workflow.AttestHeadScope",
+      "test": "TestLean_AttestHeadScope_fence_scope"
+    },
+    {
+      "name": "Workflow.AttestHeadScope.fence_kept",
+      "module": "Cores.Workflow.AttestHeadScope",
+      "test": "TestLean_AttestHeadScope_fence_kept"
+    },
+    {
+      "name": "Workflow.AttestHeadScope.complete_iff_of_scope",
+      "module": "Cores.Workflow.AttestHeadScope",
+      "test": "TestLean_AttestHeadScope_complete_iff_of_scope"
+    },
+    {
+      "name": "Workflow.AttestHeadScope.tester_finishes",
+      "module": "Cores.Workflow.AttestHeadScope",
+      "test": "TestLean_AttestHeadScope_tester_finishes"
+    },
+    {
+      "name": "Workflow.AttestHeadScope.readFound_scope",
+      "module": "Cores.Workflow.AttestHeadScope",
+      "test": "TestLean_AttestHeadScope_readFound_scope"
+    },
+    {
+      "name": "Workflow.AttestHeadScope.finishAttested_reads_own_head_all",
+      "module": "Cores.Workflow.AttestHeadScope",
+      "test": "TestLean_AttestHeadScope_finishAttested_reads_own_head_all"
+    },
+    {
+      "name": "Workflow.AttestHeadScope.gate_opens_on_own_head_read_all",
+      "module": "Cores.Workflow.AttestHeadScope",
+      "test": "TestLean_AttestHeadScope_gate_opens_on_own_head_read_all"
     }
   ],
   "faults": [
-    {
-      "id": "attesting-return-to-first",
-      "kind": "go",
-      "test": "TestStepAgreesWithLean_StepOrder/attesting_defaults_to_last",
-      "refutes": "TestStepAgreesWithLean_StepOrder"
-    },
-    {
-      "id": "ordinary-return-to-last",
-      "kind": "go",
-      "test": "TestStepAgreesWithLean_StepOrder/ordinary_defaults_to_first",
-      "refutes": "TestStepAgreesWithLean_StepOrder"
-    },
-    {
-      "id": "named-return-from-current-place",
-      "kind": "go",
-      "test": "TestStepAgreesWithLean_StepOrder/explicit_target_equal_to_the_recorded_place",
-      "refutes": "TestStepAgreesWithLean_StepOrder"
-    },
-    {
-      "id": "implementation-reads-linked-head",
-      "kind": "go",
-      "test": "TestStepAgreesWithLean_StepOrder/built-in_implementation_waits_for_its_own_head_despite_a_matching_linked_head",
-      "refutes": "TestStepAgreesWithLean_StepOrder"
-    },
-    {
-      "id": "custom-implementation-judged-by-phase-only",
-      "kind": "go",
-      "test": "TestStepAgreesWithLean_StepOrder/custom_implementation_without_an_own_pull_request_holds",
-      "refutes": "TestStepAgreesWithLean_StepOrder"
-    },
-    {
-      "id": "backward-ambiguity-names-only-step-phase",
-      "kind": "go",
-      "test": "TestStepAgreesWithLean_StepOrder/repeated_implementing_phase_names_its_two_nearest_places",
-      "refutes": "TestStepAgreesWithLean_StepOrder"
-    },
-    {
-      "id": "retro-rates-built-in-implementation-role",
-      "kind": "go",
-      "test": "TestStepAgreesWithLean_StepOrder/retro_uses_the_loaded_implementation_role",
-      "refutes": "TestStepAgreesWithLean_StepOrder"
-    },
-    {
-      "id": "held-explicit-retro-uses-built-in-role",
-      "kind": "go",
-      "test": "TestStepAgreesWithLean_StepOrder/held_retro_uses_the_explicit_role",
-      "refutes": "TestStepAgreesWithLean_StepOrder"
-    },
-    {
-      "id": "held-retro-beside-merge-uses-built-in-role",
-      "kind": "go",
-      "test": "TestStepAgreesWithLean_StepOrder/held_retro_beside_merge_uses_the_last_implementation_role",
-      "refutes": "TestStepAgreesWithLean_StepOrder"
-    },
     {
       "id": "go-unrelated-task-moot",
       "kind": "go",
@@ -10829,6 +10437,26 @@
       "test": "TestLean_Faults_AttestNamesOnly_refutes",
       "valid": "Workflow.Faults.AttestNamesOnly.controls",
       "valid_test": "TestLean_Faults_AttestNamesOnly_controls"
+    },
+    {
+      "id": "stale-read-other-step",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.StaleReadOtherStep",
+      "refutes": "Workflow.AttestRules.attestationOf_code",
+      "witness": "Workflow.Faults.StaleReadOtherStep.refutes",
+      "test": "TestLean_Faults_StaleReadOtherStep_refutes",
+      "valid": "Workflow.Faults.StaleReadOtherStep.controls",
+      "valid_test": "TestLean_Faults_StaleReadOtherStep_controls"
+    },
+    {
+      "id": "stale-read-run-zero",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.StaleReadRunZero",
+      "refutes": "Workflow.AttestRules.attestationOf_code",
+      "witness": "Workflow.Faults.StaleReadRunZero.refutes",
+      "test": "TestLean_Faults_StaleReadRunZero_refutes",
+      "valid": "Workflow.Faults.StaleReadRunZero.controls",
+      "valid_test": "TestLean_Faults_StaleReadRunZero_controls"
     },
     {
       "id": "round-stuck-opened",
@@ -11962,36 +11590,6 @@
       "test": "TestLean_Faults_StaleEntryReowes_refutes",
       "valid": "Workflow.Faults.StaleEntryReowes.control",
       "valid_test": "TestLean_Faults_StaleEntryReowes_control"
-    },
-    {
-      "id": "several-merges-exempt-merger",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.SeveralMerges",
-      "refutes": "Workflow.Faults.SeveralMerges.MergerEntryWaits",
-      "witness": "Workflow.Faults.SeveralMerges.merger_exemption_refutes",
-      "test": "TestLean_Faults_SeveralMerges_merger_exemption_refutes",
-      "valid": "Workflow.Faults.SeveralMerges.merger_exemption_control",
-      "valid_test": "TestLean_Faults_SeveralMerges_merger_exemption_control"
-    },
-    {
-      "id": "several-merges-clear-all-debts",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.SeveralMerges",
-      "refutes": "Workflow.Faults.SeveralMerges.CompletionKeepsOtherMergerDebt",
-      "witness": "Workflow.Faults.SeveralMerges.clear_all_debts_refutes",
-      "test": "TestLean_Faults_SeveralMerges_clear_all_debts_refutes",
-      "valid": "Workflow.Faults.SeveralMerges.clear_all_debts_control",
-      "valid_test": "TestLean_Faults_SeveralMerges_clear_all_debts_control"
-    },
-    {
-      "id": "several-merges-always-verifying",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.SeveralMerges",
-      "refutes": "Workflow.Faults.SeveralMerges.FirstTakeEndsOnlyItsTask",
-      "witness": "Workflow.Faults.SeveralMerges.always_verifying_refutes",
-      "test": "TestLean_Faults_SeveralMerges_always_verifying_refutes",
-      "valid": "Workflow.Faults.SeveralMerges.always_verifying_control",
-      "valid_test": "TestLean_Faults_SeveralMerges_always_verifying_control"
     },
     {
       "id": "attest-wait-keeps-owed",
@@ -13184,106 +12782,6 @@
       "valid_test": "TestLean_Faults_AttestationReleasable_releasable_differs"
     },
     {
-      "id": "version-starts-ended",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.VersionStartsEnded",
-      "refutes": "Workflow.Faults.VersionStartsEnded.version_rule",
-      "witness": "Workflow.Faults.VersionStartsEnded.refutes",
-      "test": "TestLean_Faults_VersionStartsEnded_refutes",
-      "valid": "Workflow.Faults.VersionStartsEnded.control",
-      "valid_test": "TestLean_Faults_VersionStartsEnded_control"
-    },
-    {
-      "id": "carried-join-reads-head",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.CarriedJoinReadsHead",
-      "refutes": "Workflow.Faults.CarriedJoinReadsHead.carried_join_rule",
-      "witness": "Workflow.Faults.CarriedJoinReadsHead.refutes",
-      "test": "TestLean_Faults_CarriedJoinReadsHead_refutes",
-      "valid": "Workflow.Faults.CarriedJoinReadsHead.control",
-      "valid_test": "TestLean_Faults_CarriedJoinReadsHead_control"
-    },
-    {
-      "id": "kept-starts-bare",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.KeptStartsBare",
-      "refutes": "Workflow.Faults.KeptStartsBare.kept_rule",
-      "witness": "Workflow.Faults.KeptStartsBare.refutes",
-      "test": "TestLean_Faults_KeptStartsBare_refutes",
-      "valid": "Workflow.Faults.KeptStartsBare.control",
-      "valid_test": "TestLean_Faults_KeptStartsBare_control"
-    },
-    {
-      "id": "carried-attest-listed",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.CarriedAttestListed",
-      "refutes": "Workflow.Faults.CarriedAttestListed.attest_rule",
-      "witness": "Workflow.Faults.CarriedAttestListed.refutes",
-      "test": "TestLean_Faults_CarriedAttestListed_refutes",
-      "valid": "Workflow.Faults.CarriedAttestListed.control",
-      "valid_test": "TestLean_Faults_CarriedAttestListed_control"
-    },
-    {
-      "id": "later-starts-kept",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.LaterStartsKept",
-      "refutes": "Workflow.Faults.LaterStartsKept.later_rule",
-      "witness": "Workflow.Faults.LaterStartsKept.refutes",
-      "test": "TestLean_Faults_LaterStartsKept_refutes",
-      "valid": "Workflow.Faults.LaterStartsKept.control",
-      "valid_test": "TestLean_Faults_LaterStartsKept_control"
-    },
-    {
-      "id": "ended-marks-nothing",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.EndedMarksNothing",
-      "refutes": "Workflow.Faults.EndedMarksNothing.route_rule",
-      "witness": "Workflow.Faults.EndedMarksNothing.refutes",
-      "test": "TestLean_Faults_EndedMarksNothing_refutes",
-      "valid": "Workflow.Faults.EndedMarksNothing.control",
-      "valid_test": "TestLean_Faults_EndedMarksNothing_control"
-    },
-    {
-      "id": "sink-moved-reads-done",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.SinkMovedReadsDone",
-      "refutes": "Workflow.Faults.SinkMovedReadsDone.written_rule",
-      "witness": "Workflow.Faults.SinkMovedReadsDone.refutes",
-      "test": "TestLean_Faults_SinkMovedReadsDone_refutes",
-      "valid": "Workflow.Faults.SinkMovedReadsDone.control",
-      "valid_test": "TestLean_Faults_SinkMovedReadsDone_control"
-    },
-    {
-      "id": "unmarked-end-starts",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.UnmarkedEndStarts",
-      "refutes": "Workflow.Faults.UnmarkedEndStarts.gap_rule",
-      "witness": "Workflow.Faults.UnmarkedEndStarts.refutes",
-      "test": "TestLean_Faults_UnmarkedEndStarts_refutes",
-      "valid": "Workflow.Faults.UnmarkedEndStarts.control",
-      "valid_test": "TestLean_Faults_UnmarkedEndStarts_control"
-    },
-    {
-      "id": "start-ready-unguarded",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.StartReadyUnguarded",
-      "refutes": "Workflow.Faults.StartReadyUnguarded.start_rule",
-      "witness": "Workflow.Faults.StartReadyUnguarded.refutes",
-      "test": "TestLean_Faults_StartReadyUnguarded_refutes",
-      "valid": "Workflow.Faults.StartReadyUnguarded.control",
-      "valid_test": "TestLean_Faults_StartReadyUnguarded_control"
-    },
-    {
-      "id": "return-keeps-mark",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.ReturnKeepsMark",
-      "refutes": "Workflow.Faults.ReturnKeepsMark.return_rule",
-      "witness": "Workflow.Faults.ReturnKeepsMark.refutes",
-      "test": "TestLean_Faults_ReturnKeepsMark_refutes",
-      "valid": "Workflow.Faults.ReturnKeepsMark.control",
-      "valid_test": "TestLean_Faults_ReturnKeepsMark_control"
-    },
-    {
       "id": "sign-off-stale-visit",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.SignOffStaleVisit",
@@ -13332,6 +12830,16 @@
       "test": "TestLean_Faults_AcceptanceReport_refutes_C",
       "valid": "Workflow.Faults.AcceptanceReport.control_C",
       "valid_test": "TestLean_Faults_AcceptanceReport_control_C"
+    },
+    {
+      "id": "sibling-heads-wait",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SiblingHeadsWait",
+      "refutes": "Workflow.AttestHeadScope.tester_finishes",
+      "witness": "Workflow.Faults.SiblingHeadsWait.refutes",
+      "test": "TestLean_Faults_SiblingHeadsWait_refutes",
+      "valid": "Workflow.Faults.SiblingHeadsWait.control",
+      "valid_test": "TestLean_Faults_SiblingHeadsWait_control"
     }
   ]
 }

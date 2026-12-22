@@ -63,6 +63,13 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to another module.
 
+- The daemon reads the typed blocks of a stored Dispatch document only from Dispatch's own reads of them, the version read with its blocks (`dispatch.Client.VersionBlocks`), the changes read (`ArtifactChanges`) and the results read (`IssueResults`), never by parsing the document's Markdown.
+  The daemon and Dispatch deploy apart, so Dispatch's build can be newer than the daemon's, and a Markdown reader older than the Dispatch that wrote a version drops each block it cannot read and reports nothing.
+
+- The daemon declares its contract number to Dispatch on each request it sends (`dispatch.New`), at boot and every 5 minutes after, paused or idle (`declareContract`), with the boot's credential.
+  Dispatch's list gate reads the contract it last recorded of each daemon, so a declaration lost to a Dispatch that recorded none, or a record a rollback of Dispatch left, is set right without a request that a paused daemon would never send.
+  The period is a fixed constant of the build, because Dispatch holds that record as a lease of two such periods.
+
 ## Decisions
 
 ### The workflow
@@ -72,7 +79,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A worker asks for a phase move through `handoff_complete` or `request_backward_move`.
   An architect moves phases too, through `sign_off`, `retry_or_escalate`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
 
-- A Dispatch status write by a tree session, or by any other session on a running root, is set back, apart from an owning architect's narrow exceptions on its own children (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`); a person's write and the daemon's own take effect.
+- The daemon sets back a session's Dispatch status write on a running root, and a tree session's write on its issue apart from an owning architect's narrow exceptions on a child (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`).
+  A controller may park merged verification and resume it without dropping checks.
+  Neither a session nor a controller can close it with a status write.
+  A person's manual close does not record a check pass.
 
 - Only an architect grant may `release_children`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues below that architect's own.
 
@@ -92,7 +102,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
   A task can name the same role at several positions: steps with no key each start their own agent, and steps of the same role with one key reuse one agent and session.
   The first implementation step of a task opens its pull request, whichever role runs it.
-  All testing and review steps except the owner's acceptance follow the last implementation step.
+  Testing and review steps after the last implementation step attest its work. A new or changed task line with early attesters must also have a later attester; if an unchanged stored line has only early attesters, they attest only listed work.
   The owner's acceptance, `acceptance:owner`, may stand anywhere and more than once.
   If a task has more than one acceptance, the sign-off must name the place of the acceptance the task stands at.
   A task with no implementation step must need other tasks. Legion opens its pull request from the joined work.
@@ -107,10 +117,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A task that needs others joins their work before its first step starts.
   An input's pass of its own last step lets that start happen but does not make the input done.
   A need that merges by itself is the exception (`record.StoredPlan.PassedFor`, `JoinOf`): a task that attests it starts once its last step passed, also while it waits at its merge's gate, and any other task starts only after that merge, from the default branch, which holds it, never from the need's own branch, which GitHub may have deleted.
-  A testing or review step attests its own task when it follows that task's last implementation step. It also attests each other task with an implementation step listed in its task's `attests`.
+  Testing and review steps that attest a task's own work also attest each implementing task listed in its `attests`. A task with no implementation step attests only the tasks it lists.
   A need alone adds no wait for an attester.
   The workflow refuses a plan whose `attests` names no task of the plan, a task of another issue, or a task the listing task does not need, naming both the listing task and the invalid reference, since an attester reads the work its needs supply.
-  A failed attestation sends back only the inputs it names, then the attester joins their corrected work again.
+  A failed attestation sends back only the inputs it names. The attester joins their corrected work again at the first step that attests it, without running its completed implementation again.
 
 - At its first start, a task takes `legion/<KEY>.<task slug>`. The task `default` takes `legion/<KEY>` unless another task keeps it, in which case it takes `legion/<KEY>.default`. An assigned branch stays with its task.
   When a plan re-adds a removed task, Legion tells the architect about earlier work or unkept commits. Per issue generation, it names a pull request as earlier work at most once and confirms that it is still open at most once. A notice about earlier work does not suppress a later open notice. An agent can archive a cancellation or record a transfer to another task.
@@ -135,6 +145,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
 
 - The daemon submits no merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
+  A merger report is a request to read GitHub, not merge evidence on its own.
+  The read and GitHub's delivery apply the same merge fact.
+  The controller's existing wake names overdue merge tasks from the daemon's record, so the controller can ask the merger to check GitHub when neither delivery arrived.
 
 ### The pure cores and their runner
 

@@ -1,9 +1,10 @@
 kind: Added
 body: |-
-  A task's testing and review steps attest the other implementation tasks it lists in `attests`. They also attest their own task after its last implementation step. The owner's acceptance attests nothing.
-  Legion refuses an `attests` reference that names no task of the plan, a task of another issue, or a task the listing task does not need, naming both the listing task and the invalid reference, since an attester reads the work its needs supply.
-  A need alone does not select another task for attestation. Plans registered before this release keep the targets their needs gave them, and a later version that leaves out `attests` keeps that filled list. Runs started before task attestations keep their original completion rules.
-  A listed task that fails, or whose head moves, after its attester joined makes the attester join again at its first testing or review step.
+  Testing and review steps after a task's last implementation step attest its work and each implementing task it lists in `attests`. New or changed task lines with early testers or reviewers need a later one. On an unchanged stored line with only early testers or reviewers, those steps attest only listed tasks. A task without implementation attests only its listed tasks. The owner's acceptance attests nothing.
+  Legion refuses an `attests` reference that names no task of the plan, a task of another issue, or a task the listing task does not need, naming both the listing task and the invalid reference.
+  A need alone does not select work for attestation. Plans registered before this release keep the targets their needs gave them. A later version that omits `attests` fills that list again from its own needs. Runs started before task attestations keep their original completion rules.
+  A listed task that fails or passes at a new head can make its attester join again at the first step that attests that work, without running completed implementation again.
+  A later version may change a running task's `attests`: its current attempt keeps the list it started with, and its next attempt uses the new one.
 time: 2026-12-21T10:29:12Z
 custom:
   Issue: INFRA-3570

@@ -26,12 +26,10 @@ import (
 
 // The issue-final take of a merge whose close waits for nothing at that merge (a read of the checks
 // that began after the merge, every check passing at it, and nothing else the close waits for)
-// first stands the issue in verifying, with the status testing, the stored wait entered at the
-// merge and the close-waits notice, and then the judge closes it on its checks, in the same fact.
-// The tree that runs and the lingering tree each write the take on their own path. The fault this
-// catches is a take that writes done itself (the table's merge row into done, or a lingering
-// tree's move into done), which writes no entry into verifying, no close-waits notice and no mark
-// of a close on the checks.
+// first stands the issue in verifying with status testing and the stored wait entered at the
+// merge. The judge then closes it on its checks in the same fact, without an entry notice.
+// The tree that runs and the lingering tree each write the take on their own path. A take that
+// writes done directly would write no entry into verifying or mark of a close on the checks.
 func TestALastTakeWhoseCloseWaitsForNothingEntersVerifyingAndClosesThroughTheJudge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -60,8 +58,8 @@ func TestALastTakeWhoseCloseWaitsForNothingEntersVerifyingAndClosesThroughTheJud
 			})
 			rig.mergeRoot()
 			merged := rig.now
-			if got := noticesOfKind(t, rig.pool, waitRoot, "close-waits"); len(got) != 1 {
-				t.Fatalf("%s's close-waits notices after its last take = %+v, want one: the take enters verifying before its close", waitRoot, got)
+			if got := noticesOfKind(t, rig.pool, waitRoot, "close-waits"); len(got) != 0 {
+				t.Fatalf("%s's close-waits notices after its last take = %+v, want none on entry to verifying", waitRoot, got)
 			}
 			if got := rig.statusWrites(waitRoot, "testing"); got != 1 {
 				t.Fatalf("%s's testing status writes after its last take = %d, want one: the take enters verifying before its close", waitRoot, got)

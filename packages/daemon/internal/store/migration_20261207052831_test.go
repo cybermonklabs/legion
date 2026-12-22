@@ -41,11 +41,12 @@ const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's 
 // migration writes; 20261221115720_experiment_owner_plan_selections, which reads each run's
 // generation and plan version; and 20261222033750_task_retros and 20261222043544_task_merger_debts,
 // which read the runs of step_starts by generation and entry. Those columns come from the step runs.
-// A test of main's order migrates every other embedded migration first, and the upgrade then
-// applies these, as the daemon that merges them does.
+// It also holds the tree fence, 20261222035058_tree_fence, which protects the sign-offs and the
+// selections these make. A test of main's order migrates every other embedded migration first, and
+// the upgrade then applies these, as the daemon that merges them does.
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion,
 	signOffTimeVersion, noRoundCountVersion, fixedTaskBranchesVersion, ownerPlanSelectionVersion,
-	taskRetrosVersion, taskMergerDebtsVersion}
+	taskRetrosVersion, treeFenceVersion, taskMergerDebtsVersion}
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {
@@ -201,7 +202,7 @@ func stepRunsMigrated(t *testing.T, seeds ...string) *Store {
 	return store
 }
 
-// migrateStepRuns is Migrate over the embedded migrations through this one alone (Store.migrate),
+// migrateStepRuns is Migrate over the embedded migrations through this one alone (pg.Pool.Migrate),
 // the set the release that ships it deploys, and answers how many it applied. A migration a later
 // release adds is never applied here, so each count this file checks is of this migration alone,
 // whatever lands above it.
@@ -478,8 +479,6 @@ func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
 			if _, err := store.migrate(ctx, mains); err != nil {
 				t.Fatalf("migrate as main did, every migration but %v: %v", notOnMainVersions, err)
 			}
-			// This one, the legacy reviewer runs, which read its rows, the generation bounds,
-			// which replace its check, and the remaining migrations in notOnMainVersions.
 			return len(notOnMainVersions)
 		}},
 	} {

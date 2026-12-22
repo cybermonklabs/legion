@@ -79,6 +79,7 @@ order by selected.issue, selected.generation;
 
 1. Let each blocking plan at the issue's current generation finish, or move the issue to `backlog` to cancel its run.
    Stopping a task is not enough because a stopped task can restart.
+   Also finish or cancel any active attempt whose fixed targets differ from the current plan, even if the plan itself matches the earlier release.
 
 2. For a blocking generation-zero plan, have its owner register a later version that attests the same tasks on both releases.
    If Dispatch shows an unrecorded issue as done or canceled, move it to `backlog` before registering the new version.
@@ -86,7 +87,7 @@ order by selected.issue, selected.generation;
    List the earlier release's targets other than the task itself in `attests`.
    Add any listed targets that are not already in `needs`.
    Use `attests=""` if the task must attest no other task.
-   Legion refuses the version for a running task if the version changes that task's attesters.
+   A revision changes the list for the next attempt; an attempt that is already running keeps its targets.
    A new plan at the current generation can supersede the generation-zero plan without deleting it.
    If the issue still waits for its first step and the generation-zero plan still blocks rollback, follow step 3.
 

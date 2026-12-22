@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The plan of an issue is four tables (store migrations 20261117034837_issue_plans and
@@ -301,8 +302,11 @@ type PlanTask struct {
 	Needs       []string
 	Attests     []string
 	Merges      bool
-	// AttestsFromNeeds lets a later block that omits attests keep the backfilled list.
+	// AttestsFromNeeds marks a list derived from needs until a version names attests.
 	AttestsFromNeeds bool
+	// AttemptAttests is the running attempt's list when a revision changed Attests.
+	// Nil means the current plan still names that selection; an empty list attests no other work.
+	AttemptAttests []string
 	// StepsByDefault says that the block names no step, so the task's steps (PlanStep) are the
 	// default steps it runs (plan.StepsOf), not steps its block names: a later version is compared
 	// with the block as it was given, which names none (plan.ChangedTasks).
@@ -947,6 +951,13 @@ func (t *PlanTask) Block() plan.Task {
 	}
 }
 
+func (t *PlanTask) AttestsForAttempt() []string {
+	if t.AttemptAttests != nil {
+		return t.AttemptAttests
+	}
+	return t.Attests
+}
+
 // Line is the line of phases a task on steps walks (plan.Line): the phase each step's role runs
 // as (plan.RunsAs) in the steps' order, step for a role the issue's plan defines, then the retro and
 // the merge where the task merges (merges: it merges by itself, StoredPlan.MergesTask). A run
@@ -1144,6 +1155,11 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 			steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
+			attempt_attests = case
+				when plan_tasks.attempt_attests is null and plan_tasks.state in ('running', 'held')
+					and plan_tasks.running_kind <> '' and plan_tasks.attests is distinct from excluded.attests
+					and exists (select 1 from run_retros r where r.issue = $1 and r.generation = $2 and r.task_attestations)
+				then coalesce(plan_tasks.attests, '{}') else plan_tasks.attempt_attests end,
 			needs = excluded.needs, attests = excluded.attests, attests_from_needs = excluded.attests_from_needs,
 			merges = excluded.merges, steps_by_default = excluded.steps_by_default`,
 			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Attests, task.AttestsFromNeeds, task.Merges,
@@ -1569,6 +1585,9 @@ func (s *Postgres) KeyNames(ctx context.Context, tx pgx.Tx, issue string) ([]Key
 // database is shared by every project's daemon. The state's projection reads it once for every
 // issue it serves.
 func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) ([]PlanTask, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select `+planTaskColumns+` from plan_tasks
 		join issues on issues.key = plan_tasks.issue and issues.generation = plan_tasks.generation
 		where issues.project = $1
@@ -1586,7 +1605,7 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 // planTaskColumns is the columns of a plan_tasks row, named by their table so a read joined to
 // another table names no column twice, in the order scanPlanTasks reads them.
 const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.task, plan_tasks.plan_version,
-	plan_tasks.block_text, plan_tasks.needs, plan_tasks.attests, plan_tasks.attests_from_needs, plan_tasks.merges,
+	plan_tasks.block_text, plan_tasks.needs, plan_tasks.attests, plan_tasks.attests_from_needs, plan_tasks.attempt_attests, plan_tasks.merges,
 	plan_tasks.steps_by_default, plan_tasks.state, plan_tasks.stopped_reason, plan_tasks.running_kind, plan_tasks.position,
 	plan_tasks.pass, plan_tasks.backward_moves,
 	plan_tasks.branch, plan_tasks.branch_allocation, plan_tasks.join_conflicts, plan_tasks.hold_reason, plan_tasks.hold_origin_unknown,
@@ -1630,7 +1649,7 @@ type planTaskScan struct {
 
 func (s *planTaskScan) targets() []any {
 	task := &s.read
-	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs, &task.Attests, &task.AttestsFromNeeds,
+	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs, &task.Attests, &task.AttestsFromNeeds, &task.AttemptAttests,
 		&task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
 		&task.Counts.Pass, &s.moves,
 		&task.Branch, &task.BranchAllocation, &task.JoinConflicts, &task.HoldReason, &task.HoldOriginUnknown,
@@ -1849,14 +1868,14 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		from plan_tasks where issue = $1 and generation = $2`
 	var names []string
 	if carried {
-		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, attests_from_needs, merges,
+		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, attests_from_needs, attempt_attests, merges,
 			steps_by_default, state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, branch_allocation, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
 			join_reported, join_return_to, ended_unmerged, started_base, was_on_main, readded_refs)
-			select issue, $3, task, plan_version, block_text, needs, attests, attests_from_needs, merges, steps_by_default,
+			select issue, $3, task, plan_version, block_text, needs, attests, attests_from_needs, attempt_attests, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, branch_allocation, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
@@ -2088,6 +2107,7 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 		return fmt.Errorf("%s: no task stands at that place", describe)
 	}
 	tag, err := tx.Exec(ctx, `update plan_tasks set running_kind = $4, position = $5, state = $6,
+		attempt_attests = case when $6 = 'running' and state in ('waiting', 'stopped') then null else attempt_attests end,
 		stopped_reason = case when $6 = 'left' then stopped_reason else '' end, hold_reason = '', hold_origin_unknown = false,
 		ended_unmerged = ended_unmerged and $6 <> 'running',
 		started_base = case when $4 = '' or $6 in ('done', 'left') then '' else started_base end,
@@ -2265,10 +2285,9 @@ func ImplementerCounts(rows []PhaseRow) ReturnCounts {
 	return ReturnCounts{Pass: row.Pass, BackwardMoves: row.BackwardMoves}
 }
 
-// PutReturnCounts writes the counts of returns of task where ReturnCounts reads them, and nothing
-// else: the task's other columns, or every other column of the implementer's phases row, which it
-// reads and writes back whole (a row the record does not hold yet is written for the implementer
-// with the counts alone).
+// PutReturnCounts writes the counts where ReturnCounts reads them.
+// A new pass takes the plan's current attests list; without a plan the implementer's phases row
+// holds the counts and is otherwise unchanged.
 func (s *Postgres) PutReturnCounts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, c ReturnCounts) error {
 	describe := fmt.Sprintf("put the counts of returns of task %s of %s at generation %d", task, issue, generation)
 	has, err := s.HasPlan(ctx, tx, issue, generation)
@@ -2289,7 +2308,8 @@ func (s *Postgres) PutReturnCounts(ctx context.Context, tx pgx.Tx, issue string,
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set pass = $4, backward_moves = $5
+	tag, err := tx.Exec(ctx, `update plan_tasks set pass = $4, backward_moves = $5,
+		attempt_attests = case when pass < $4 then null else attempt_attests end
 		where issue = $1 and generation = $2 and task = $3`,
 		issue, int64(generation), task, c.Pass, moves)
 	if err != nil {

@@ -64,7 +64,8 @@ type CoreEvents interface {
 	// task moved where the core's sign-off pass moves it, in the fact's transaction.
 	SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string) (*intake.Refusal, error)
 	// JudgeSignOff is the core's judgement of that sign-off on the record as tx holds it, read and
-	// never written: its refusal, or else the task it accepts.
+	// never written: its refusal, nil where none refuses it, and the task it judged: the task it
+	// accepts, or the task of a SIGNOFF_JOIN_WAITING refusal ("" for any other refusal).
 	JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error)
 	// MergeGateJudgement loads the current task and asks the same gate as core settle.
 	MergeGateJudgement(ctx context.Context, tx pgx.Tx, issue, task string) (ready, read bool, err error)

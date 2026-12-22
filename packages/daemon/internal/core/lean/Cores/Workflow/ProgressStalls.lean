@@ -24,7 +24,6 @@ close's sorry is the one it reaches, that the result keeps the invariant and `Ke
 | A finished attester, uncovered, every input passed (`FinishedAttesterUncovered`) | `finishedAttester_stalls` |
 | `PullMovedAfterPass` | `pullMoved_stalls` |
 | `ApprovalNotAtHead` | `approvalNotAtHead_stalls` |
-| A task that neither implements nor merges, `containsAttestationHeads` false (`TesterMissingAttestationHead`) | `attestHeadScope_stalls` |
 | `MergeMissingAttestationHead` | `mergeMissingHead_stalls` |
 | A wait for attestation whose work does not stand (`WorkNotStanding`) | `workNotStanding_stalls` |
 | A pass at no head (`HeadsRecorded` false) | `headsUnrecorded_stalls` |
@@ -77,8 +76,6 @@ instance (s : State) : Decidable (Close.NoReviewRoundOpen s) := by unfold Close.
 instance (s : State) (t : Task) : Decidable (Close.WorkUnstood s t) := by unfold Close.WorkUnstood; infer_instance
 instance (s : State) : Decidable (Close.StaleOwnEvidence s) := by unfold Close.StaleOwnEvidence; infer_instance
 instance (s : State) : Decidable (Close.ApprovalNotAtHead s) := by unfold Close.ApprovalNotAtHead; infer_instance
-instance (s : State) : Decidable (Close.TesterMissingAttestationHead s) := by
-  unfold Close.TesterMissingAttestationHead; infer_instance
 instance (s : State) : Decidable (Close.WorkNotStanding s) := by unfold Close.WorkNotStanding; infer_instance
 instance (s : State) : Decidable (Close.MainGateWaits s) := by unfold Close.MainGateWaits; infer_instance
 
@@ -323,7 +320,6 @@ def gateMerge : Task :=
   { (default : Task) with
     id := "m", line := [reviewStep, mergeStep], «at» := 1, state := TaskRunning, wait := WaitAttestation,
     needs := ["t"], joinedHead := "hm", joinedInputs := [{ key := "head:m", head := "hm" }, { key := "t", head := "h1" }],
-    attestationTargets := some ["t"],
     pullHead := "hm" }
 
 /-- `m`'s review completed and approved at its pull request's head `hm`, its evidence attesting `t` at `h0`, older than
@@ -371,7 +367,6 @@ def inputAgain : Task :=
 def doneTester : Task :=
   { (default : Task) with
     id := "b", line := [testStep], «at» := 1, state := TaskDone, needs := ["a"], passedHead := "hb", joinedHead := "hb",
-    attestationTargets := some ["a"],
     joinedInputs := [{ key := "a", head := "h0" }] }
 
 /-- `b`'s evidence attests `a` at `h0`. -/
@@ -474,7 +469,7 @@ theorem approvalNotAtHead_stalls :
     (by decide +kernel) (by decide +kernel) (fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)),
     hc, by decide +kernel, by decide +kernel⟩
 
-/-! ## The attestation-head fence of a tester (row: Attestation-head scope) and of the merge task -/
+/-! ## The attestation-head fence of the merge task -/
 
 /-- `w` implements and is done at `hw`. -/
 def wDone : Task := { (default : Task) with
@@ -484,17 +479,7 @@ def wDone : Task := { (default : Task) with
 /-- `v` tests `w`, does not read `t`, and is done. -/
 def vDone : Task := { (default : Task) with
   id := "v", line := [testStep], «at» := 1, state := TaskDone, needs := ["w"], passedHead := "hv", joinedHead := "hv",
-  attestationTargets := some ["w"],
   joinedInputs := [{ key := "head:v", head := "hv" }, { key := "w", head := "hw" }] }
-
-/-- `t` tests `w`, implements nothing, does not merge, and passed; the read of its own head stands, having compared
-`w` at `hw` and `v`'s attestation of `w` at `r`, and its join holds no `attestation:w:v:1`. -/
-def tD : Task := { (default : Task) with
-  id := "t", line := [testStep], «at» := 1, state := TaskPassed, needs := ["w"], passedHead := "h", joinedHead := "h",
-  attestationTargets := some ["w"],
-  joinedInputs := [{ key := "head:t", head := "h" }, { key := "w", head := "hw" }],
-  readCompared := [{ key := "attestation:w:v:1", head := "r" }, { key := "w", head := "hw" }],
-  readComparedKnown := true }
 
 /-- `t` and `v` each attested `w` at `hw` passing; `v` read at `r`. -/
 def siblingEvidence : List Attestation :=
@@ -505,34 +490,11 @@ def siblingEvidence : List Attestation :=
       task := "w", attester := "v", position := 1, entry := 2, sourceHead := "hw", readHead := "r",
       verdict := VerdictPass }]
 
-def sD : State :=
-  { (default : State) with
-    attests := true, tasks := [wDone, vDone, tD], runningAgentsKnown := true, evidence := siblingEvidence }
-
-/-- The rank of the needs `v → w`, `t → w`. -/
-def rankD (x : String) : Nat := if x = "w" then 0 else 1
-
-/-- **Stall: a task that neither implements nor merges, whose read lacks an attestation head**
-(`containsAttestationHeads` false; the classification's row "Attestation-head scope"; after-cutover PR:
-attestation-head scope, `infra-6532/attest-head-scope`). The tester `t` implements nothing, does not merge, and passed;
-its read stands and its join holds no `attestation:w:v:1`, the head `v`, which does not read `t`, read `w` at. #10082's
-finish reads that fence of every task (`finishPass`, `Attest.lean:857-858`), so `t` is never made done; `returnLacking`
-returns only a task that implements (`readLacksInput`), and rejoins one only where no read can serve it. `w` and `v`
-are done and nothing attests `t`, so it waits for no task, and its read stands. With the fence's scope
-(`Witnesses/SiblingTesters.sD_finishes` on b66fed97) the close makes `t` done. -/
-theorem attestHeadScope_stalls :
-    Stalls sD [] 5 [] [] tD ∧ factOf step sD [] 5 [] [] = sD ∧ Kept sD ∧ Close.TesterMissingAttestationHead sD := by
-  have hc : factOf step sD [] 5 [] [] = sD := by decide +kernel
-  exact ⟨stalls_static hc (by inv_dec rankD) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
-    (by decide +kernel) (by decide +kernel) (fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)),
-    hc, by decide +kernel, by decide +kernel⟩
-
 /-- `t` is the merge task, the plan's one sink: it tests `w`, then merges, implements nothing, needs `w` and `v`, and
 passed; the read of its own head stands, having compared `v` at `hv`, `w` at `hw` and `v`'s attestation of `w` at
 `r`, and its join holds no `attestation:w:v:1`. -/
 def tM : Task := { (default : Task) with
   id := "t", line := [testStep, mergeStep], «at» := 2, state := TaskPassed, needs := ["w", "v"], passedHead := "h",
-  attestationTargets := some ["w"],
   joinedHead := "h",
   joinedInputs := [{ key := "head:t", head := "h" }, { key := "v", head := "hv" }, { key := "w", head := "hw" }],
   readCompared := [{ key := "attestation:w:v:1", head := "r" }, { key := "v", head := "hv" }, { key := "w", head := "hw" }],
@@ -572,7 +534,6 @@ attesting place. -/
 def unstoodWait : Task :=
   { (default : Task) with
     id := "w", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"],
-    attestationTargets := some ["a"],
     joinedHead := "h1", joinedInputs := [{ key := "a", head := "h1" }], joinAttempt := 1 }
 
 def workUnstood : State :=
@@ -642,7 +603,7 @@ def mainGate : State := { gateDeadlock with tasks := [gateInput, mainMerge] }
 
 /-- **Stall: a task on main waiting at its merge's gate for another task** (the classification's row "mainGate stall
 and the close over an unmerged head"; after-cutover PR: mainGate's workflow half, `infra-6532/main-gate`). As
-`gateDeadlock`, with `m`'s own pull request merged to main: #10082's gate (`mergeAttested`, `Attest.lean:892-900`)
+`gateDeadlock`, with `m`'s own pull request merged to main: #10082's gate (`mergeAttested`, `Attest.lean:905-913`)
 waits for every other task first, so `m` waits for `t`, which is not done, and `t`'s finish waits for its attester `m`,
 which does not cover it at `h1` and which the settle does not rejoin (its work is on main). Neither has a next move.
 With the gate open on main (`ProgressCloseCx3.mainGate_control` on b66fed97) the settle moves `m` on to its merge
@@ -713,7 +674,6 @@ def w0 : Task := { (default : Task) with
 /-- `u` tests `w`, waits for its attestation, its own pull request merged at `hu`. -/
 def u0 : Task := { (default : Task) with
   id := "u", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["w"],
-  attestationTargets := some ["w"],
   passedHead := "hu", joinedHead := "hu", joinedInputs := [{ key := "w", head := "hw" }],
   pullState := PullRequestMerged, pullHead := "hu" }
 
@@ -864,29 +824,31 @@ def agentReadmitted : State := { beforeAgentReadmit with generation := 4, tasks 
 
 def agentReadmitFact : List Act := [.write agentReadmitted]
 
-/-- The old readmission write, kept only as a plant: it records no queued or delivered start. -/
-def ReadmitWithoutStarts (s s' : State) (Q R : List (String × Int64)) : Prop :=
-  Readmitted s s' ∧ Q = [] ∧ R = []
-
-/-- The old write model left this carried tester idle with no start. The Go write instead queues
-the carried wait at its unchanged place; the existing wait also releases without readmission. -/
+/-- **Stall: a re-admission ends a task's wait for its agent** (`Writes.ReadmitStalls`; p-guarantee-reach PR-9, the
+re-admission as a workflow-core event). From `beforeAgentReadmit`, where `a` waits for its agent on the held start of its
+generation, an agent no running step holds, so the close of a fact with no acts releases it (M1, the control), the
+fact's one act is the re-admission (`EngineWrite.readmit`), which carries `a` waiting for nothing
+(`record/plan.go:1579-1583`; Go's test `workflow/agent_wait_stale_mark_test.go:25`
+`TestACarriedPlanKeepsNoWaitForAnAgent`) and leaves no start to the fact. The write's result is in `ReadmitStalls`: `a`
+runs at its step waiting for nothing and carries nothing in generation 4. The close's `AgentAvailable` withdraws the
+held start of generation 3 and starts nothing: `a` has no start owed, no run, and stands at a test, which no notice
+reads. -/
 theorem readmit_agent_stalls :
-    ReadmitWithoutStarts beforeAgentReadmit agentReadmitted [] [] ∧
-      (∀ reaches, ¬ NextMove reaches (factOf step beforeAgentReadmit agentReadmitFact 300 [] []) carriedTask) ∧
+    Stalls beforeAgentReadmit agentReadmitFact 300 [] [] carriedTask ∧
       NextMove (fun _ => True) (factOf step beforeAgentReadmit [] 300 [] [])
         ((factOf step beforeAgentReadmit [] 300 [] []).tasks.getD 0 default) ∧
-      Writes.ReadmitStalls agentReadmitted ∧
-      carriedStartQueue beforeAgentReadmit agentReadmitted = [("a", 1)] ∧
-      EngineWrite beforeAgentReadmit agentReadmitted [("a", 1)] [] := by
+      Readmitted beforeAgentReadmit agentReadmitted ∧ Writes.ReadmitStalls agentReadmitted := by
   have hre : Readmitted beforeAgentReadmit agentReadmitted := by dsimp only [Readmitted]; decide +kernel
-  exact ⟨⟨hre, rfl, rfl⟩,
+  refine ⟨⟨by inv_dec (fun _ => 0), by decide +kernel, ?_, by decide +kernel, by decide +kernel, by decide +kernel,
     fun _ => idle_other_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel),
-    NextMove.owed (by decide +kernel) (by decide +kernel),
-    ⟨carriedTask, by decide +kernel, ⟨rfl, rfl⟩, by decide +kernel, by decide +kernel⟩,
-    by decide +kernel, EngineWrite.readmit _ _ hre⟩
+      (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩,
+    NextMove.owed (by decide +kernel) (by decide +kernel), hre,
+    ⟨carriedTask, by decide +kernel, ⟨rfl, rfl⟩, by decide +kernel, by decide +kernel⟩⟩
+  refine ⟨trivial, [], [], EngineWrite.readmit _ _ hre, by contract_dec (fun _ => 0), by decide +kernel,
+    by decide +kernel, ?_⟩
+  exact ⟨rfl, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
-/-! ## A stored merge wait keeps the ledger on readmission -/
+/-! ## The control of `NoMergeWaits`: without it a re-admission breaks the ledger outside PR-9's configuration -/
 
 def mergeOnly : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }
 
@@ -894,7 +856,7 @@ def mergeOnly : LineStep := { (default : LineStep) with phase := Merging, role :
 def mergeStart : Owe :=
   { (default : Owe) with claim := "m", role := Merger, task := "a", place := 1, phase := Merging }
 
-/-- A held start of `a`'s merge (episode 1) in generation 3, outside `NoMergeWaits`. -/
+/-- A held start of `a`'s merge (episode 1) in generation 3: a wait the core never makes (`NoMergeWaits`). -/
 def mergeHeld : AgentWaiter :=
   { generation := 3, task := "a", place := 1, role := Merger, claim := "m", agent := "", claimAgent := "m",
     since := 100, episode := 1, childrenHeld := false, start := mergeStart }
@@ -915,111 +877,19 @@ def beforeMergeReadmit : State :=
 def mergeReadmitted : State :=
   { beforeMergeReadmit with generation := 4, tasks := [{ mergeWaiting with wait := "" }] }
 
-/-- The old no-queue model loses a carried merge outside `ReadmitStalls`; the real write queues it. -/
+/-- **`NoMergeWaits` is what `ledger_readmit` reads of a task that waited for its agent** (the control of the contract
+part, `Progress.lean`): `beforeMergeReadmit` meets every part of `Contract` but `NoMergeWaits` (its one held start is a
+merge's), no hold, and every task's history; the re-admission into generation 4 leaves `a` idle at its merge with its
+start owed, so outside PR-9's configuration (`ReadmitStalls` false), and its merge is not carried: its own pull request
+merged to main and no link holds the close. So the ledger fails after the write, as `ledger_readmit` without
+`NoMergeWaits` would have to deny. -/
 theorem readmit_needs_noMergeWaits :
-    ¬ NoMergeWaits beforeMergeReadmit ∧ Contract beforeMergeReadmit ∧
+    ¬ NoMergeWaits beforeMergeReadmit ∧
+      (Contract { beforeMergeReadmit with agentWaiters := [{ mergeHeld with start := testStart }] }) ∧
       NoHolds beforeMergeReadmit ∧ Ledger [] beforeMergeReadmit ∧ Readmitted beforeMergeReadmit mergeReadmitted ∧
-      ¬ Writes.ReadmitStalls mergeReadmitted ∧ ¬ Ledger [] mergeReadmitted ∧
-      carriedStartQueue beforeMergeReadmit mergeReadmitted = [("a", 1)] ∧ Ledger [("a", 1)] mergeReadmitted :=
+      ¬ Writes.ReadmitStalls mergeReadmitted ∧ ¬ Ledger [] mergeReadmitted :=
   ⟨by decide +kernel, by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel,
-    by dsimp only [Readmitted]; decide +kernel, by unfold Writes.ReadmitStalls; decide +kernel,
-    by decide +kernel, by decide +kernel, by decide +kernel⟩
-
-private def releaseMergeWait (claimAgent : String) : State :=
-  { beforeMergeReadmit with
-    tasks := [{ mergeWaiting with pullState := PullRequestOpen }]
-    agentWaiters := [{ mergeHeld with claimAgent }]
-    owed := [] }
-
-/-- D4 admits the stored merge wait. Readmission queues its start without breaking the ledger.
-A free, matching waiter starts; changing only the stored agent invalidates it and it never starts. -/
-theorem readmit_merge_keeps_ledger :
-    EngineWrite beforeMergeReadmit mergeReadmitted [("a", 1)] [] ∧ Ledger [("a", 1)] mergeReadmitted ∧
-    ((Workflow.step (releaseMergeWait "m") (NewAgentAvailable 200 3)).2.any
-      (fun f => f.kind == EffectOweTask && f.owe.task == "a")) = true ∧
-    ((Workflow.step (releaseMergeWait "other") (NewAgentAvailable 200 3)).2.any
-      (fun f => f.kind == EffectOweTask && f.owe.task == "a")) = false := by
-  obtain ⟨-, -, -, -, hr, -, -, hq, hl⟩ := readmit_needs_noMergeWaits
-  have hw := EngineWrite.readmit _ _ hr
-  rw [hq] at hw
-  exact ⟨hw, hl, by decide +kernel, by decide +kernel⟩
-
-/-- The carried merge refutes the old write relation, not the real readmission. -/
-theorem readmit_merge_refutes_writeKeeps :
-    ¬ (∀ (s s' : State) (P Q R : List (String × Int64)), InvAt P s →
-      ReadmitWithoutStarts s s' Q R → Contract s' → NoHolds s' →
-      Occupants s' → InvAt ((P ++ Q).filter fun p => p ∉ R) s') := by
-  intro h
-  obtain ⟨-, hb, hN, hL, hReadmit, -, hbad, -⟩ := readmit_needs_noMergeWaits
-  have ha : Contract mergeReadmitted := by contract_dec (fun _ => 0)
-  have hi : InvAt [] beforeMergeReadmit := ⟨hb, hN, hL, by decide +kernel⟩
-  have hI := h beforeMergeReadmit mergeReadmitted [] [] [] hi
-    ⟨hReadmit, rfl, rfl⟩ ha (by decide +kernel) (by decide +kernel)
-  exact hbad hI.2.2.1
-
-/-- Holding the close makes the same idle merge carry its ledger after readmission. -/
-theorem readmit_merge_close_held_control :
-    Readmitted { beforeMergeReadmit with closeHeld := true } { mergeReadmitted with closeHeld := true } ∧
-    Ledger [] { mergeReadmitted with closeHeld := true } :=
-  ⟨by dsimp only [Readmitted]; decide +kernel, by decide +kernel⟩
-
-private def mergeBehindWaiter (claim : String) : State :=
-  { (default : State) with
-    generation := 3, lastEffect := 1, runningAgentsKnown := true
-    tasks := [
-      { mergeWaiting with wait := "", pullState := PullRequestOpen },
-      { (default : Task) with id := "b", «at» := 1, state := TaskRunning, wait := WaitAgent,
-        line := [{ (default : LineStep) with phase := Implementing, role := Implementer, claim }] } ]
-    agentWaiters := [
-      { mergeHeld with task := "b", role := Implementer, claim, claimAgent := claim,
-        start := { mergeStart with task := "b", role := Implementer, phase := Implementing, claim } } ] }
-
-/-- An earlier waiter for the same claim agent holds an open merge even when no other task merges. A different claim
-agent lets the merge's start be owed. -/
-theorem merge_waits_behind_other_step :
-    Contract (mergeBehindWaiter "m") ∧ StartMatches (mergeBehindWaiter "m") mergeStart ∧
-    ((step (mergeBehindWaiter "m") (NewAwaitAgent 200 mergeStart)).1.tasks.getD 0 default).wait = WaitAgent ∧
-    ¬ NoMergeWaits (step (mergeBehindWaiter "m") (NewAwaitAgent 200 mergeStart)).1 ∧
-    (step (mergeBehindWaiter "other") (NewAwaitAgent 200 mergeStart)).2.map (·.kind) =
-      [EffectOweTask, EffectOpen] :=
-  ⟨by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
-
-private def mergeHandoffInput : State :=
-  { beforeMergeReadmit with tasks := [{ mergeWaiting with wait := "" }], agentWaiters := [], owed := [] }
-
-private def mergeHandoffPending : List (String × Int64) := [("a", 1)]
-
-private def mergeHandoff : Event := NewAwaitAgent 200 mergeStart
-
-private def mergeHandoffOccupied : State :=
-  { mergeHandoffInput with runningAgents := [
-    { task := "a", place := 1, agent := Merger, claimAgent := Merger, childrenHeld := false }] }
-
-private def mergeHandoffOwed : State := { mergeHandoffInput with owed := beforeMergeReadmit.owed }
-
-/-- Without the old merge occupant, the hand-off takes the merge and leaves a task that carries its history. -/
-theorem handoff_taken_merge_control : InvAt [] (step mergeHandoffInput mergeHandoff).1 :=
-  ⟨by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel, by decide +kernel⟩
-
-/-- The loaded merge occupant stays when the handed start takes the merge (Go probe `daemon-go-xc5jl`). -/
-theorem handoff_taken_merge_occupant_refutes : ¬ EventKeeps step EventAwaitAgent := by
-  intro h
-  have hi : InvAt mergeHandoffPending mergeHandoffOccupied :=
-    ⟨by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel, by decide +kernel⟩
-  have hout := h mergeHandoff mergeHandoffOccupied mergeHandoffPending rfl hi (by decide +kernel) (by decide +kernel)
-  have hbad : ¬ Occupants (step mergeHandoffOccupied mergeHandoff).1 := by decide +kernel
-  exact hbad hout.2.2.2
-
-/-- A matching owe makes the hand-off leave the merge idle even though the attempted hand-off removes the exemption.
-This is a model counterexample in the already-owed branch, separate from the loaded occupant. -/
-theorem handoff_already_owed_merge_refutes : ¬ EventKeeps step EventAwaitAgent := by
-  intro h
-  have hi : InvAt mergeHandoffPending mergeHandoffOwed :=
-    ⟨by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel, by decide +kernel⟩
-  have hout := h mergeHandoff mergeHandoffOwed mergeHandoffPending rfl hi (by decide +kernel) (by decide +kernel)
-  have hbad : ¬ Ledger (pendAfter mergeHandoffPending mergeHandoff) (step mergeHandoffOwed mergeHandoff).1 :=
-    by decide +kernel
-  exact hbad hout.2.2.1
+    by dsimp only [Readmitted]; decide +kernel, by unfold Writes.ReadmitStalls; decide +kernel, by decide +kernel⟩
 
 /-! ## The axioms check: every control rests on the three standard axioms alone -/
 
@@ -1041,10 +911,6 @@ info: 'Workflow.Progress.Stalls.finishedAttester_stalls' depends on axioms: [pro
 info: 'Workflow.Progress.Stalls.approvalNotAtHead_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms approvalNotAtHead_stalls
-/--
-info: 'Workflow.Progress.Stalls.attestHeadScope_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms attestHeadScope_stalls
 /--
 info: 'Workflow.Progress.Stalls.mergeMissingHead_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

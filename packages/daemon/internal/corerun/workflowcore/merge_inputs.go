@@ -25,8 +25,10 @@ import (
 // task's branch for the merger then: the pass the merge's gate holds ends its run, and its move
 // into the merge comes at a later fact. At the merge the merge run selects, open or ended, as the
 // engine's runPullRequestRow reads it. A run with no plan rows reads the issue's merge pull request
-// where its task stands at its merge, as the engine's scope of it does.
-func (c Core) mergeInputs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, tasks []workflow.Task, pulls record.PlanPullRequests) error {
+// where its task stands at its merge, as the engine's scope of it does. At or before its merge,
+// the sole merge task with no implementation can select an eligible linked merge if it has no
+// own request. A handed entry already carries its selection.
+func (c Core) mergeInputs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, tasks []workflow.Task, pulls record.PlanPullRequests, handedMerge bool) error {
 	taken, err := record.TakenMerges(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return err
@@ -51,7 +53,18 @@ func (c Core) mergeInputs(ctx context.Context, tx pgx.Tx, issue record.Issue, li
 		at, _ := record.StandingOfTask(issue, l.task, l.phases)
 		t.MergeNoticePhase = workflow.Phase(at)
 		run, ran := pulls.Run(l.task.Task)
-		if !ran || !run.Open && !l.mergingAt(t.At) {
+		selectedByRun := ran && (run.Open || l.mergingAt(t.At))
+		if !handedMerge && (!selectedByRun || run.Named == nil) && linkedOnlyCandidate(t, l, tasks) {
+			pr, err := c.flow.LinkedOnlyMerge(ctx, tx, issue)
+			if err != nil {
+				return err
+			}
+			if pr != nil {
+				t.DepartingPull = selectionOf(pr)
+				continue
+			}
+		}
+		if !selectedByRun {
 			continue
 		}
 		t.DepartingPull = workflow.MergeEntryPull{Known: true}
@@ -67,6 +80,24 @@ func (c Core) mergeInputs(ctx context.Context, tx pgx.Tx, issue record.Issue, li
 		}
 	}
 	return nil
+}
+
+func linkedOnlyCandidate(t *workflow.Task, l line, tasks []workflow.Task) bool {
+	if t.PullNumber != 0 || t.State == workflow.TaskDone || t.State == workflow.TaskVerifying ||
+		(!l.mergingAt(t.At) && !l.mergingAt(t.At+1)) {
+		return false
+	}
+	for _, step := range t.Line {
+		if step.Implements {
+			return false
+		}
+	}
+	for i := range tasks {
+		if &tasks[i] != t && workflow.Merges(tasks[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // selectedRow is the row of the pull request run names: its row among the issue's rows

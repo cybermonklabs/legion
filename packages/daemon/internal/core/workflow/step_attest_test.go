@@ -134,7 +134,7 @@ func TestAnAttesterAttestsOnlyItsOwnAndListedImplementation(t *testing.T) {
 	}
 }
 
-func TestOwnAttestationStartsAfterTheLastImplementation(t *testing.T) {
+func TestAttestationStartsAfterTheLastImplementationWhenALaterTesterExists(t *testing.T) {
 	t.Parallel()
 	s := attesting()
 	c := &s.Tasks[2]
@@ -146,8 +146,8 @@ func TestOwnAttestationStartsAfterTheLastImplementation(t *testing.T) {
 	}
 	c.Needs = []string{"a"}
 	c.AttestationTargets = []string{"b", "c", "a", "b"}
-	if got := attestedInputs(s, *c, 2); !slices.Equal(got, []string{"b", "a"}) {
-		t.Errorf("before c's last implementation, attested inputs = %q, want [b a]", got)
+	if got := attestedInputs(s, *c, 2); len(got) != 0 {
+		t.Errorf("before c's last implementation, attested inputs = %q, want none", got)
 	}
 	if got := attestedInputs(s, *c, 4); !slices.Equal(got, []string{"c", "b", "a"}) {
 		t.Errorf("after c's last implementation, attested inputs = %q, want [c b a]", got)
@@ -174,7 +174,7 @@ func TestIntegrationWithoutAttestsDoesNotAttestItsNeeds(t *testing.T) {
 	}
 }
 
-func TestAnEarlyCriticAttestsListedWorkButNotItsOwn(t *testing.T) {
+func TestAnEarlyCriticAttestsNoWork(t *testing.T) {
 	t.Parallel()
 	s := attesting()
 	s.Tasks = s.Tasks[:3]
@@ -186,8 +186,8 @@ func TestAnEarlyCriticAttestsListedWorkButNotItsOwn(t *testing.T) {
 	c.JoinedHead, c.JoinedInputs = "c1", []Input{{Key: "b", Head: "b1"}}
 	s.Runs = append(s.Runs[:2], Run{Task: "c", Place: 1, Role: trCritic, Claim: trClaim, Entry: 1, Given: true, ReviewType: true})
 
-	if got := attestedInputs(s, *c, 1); !slices.Equal(got, []string{"b"}) {
-		t.Errorf("critic before implementation attests %q, want [b]", got)
+	if got := attestedInputs(s, *c, 1); len(got) != 0 {
+		t.Errorf("critic before implementation attests %q, want nothing", got)
 	}
 	if got := attestedInputs(s, *c, 3); !slices.Equal(got, []string{"c", "b"}) {
 		t.Errorf("tester after implementation attests %q, want [c b]", got)
@@ -196,12 +196,98 @@ func TestAnEarlyCriticAttestsListedWorkButNotItsOwn(t *testing.T) {
 	report := trCriticReport("c1")
 	report.Task = "c"
 	got, effects := Step(s, NewReport(200, report))
-	want := []Attestation{{Task: "b", Attester: "c", Position: 1, Entry: 1, Attempt: 1,
-		SourceHead: "b1", ReadHead: "c1", Verdict: VerdictPass}}
-	if !slices.Equal(got.Evidence, want) || got.Tasks[2].At != 2 {
-		t.Errorf("critic's pass recorded %+v and moved c to %d, want %+v and place 2; effects %+v",
-			got.Evidence, got.Tasks[2].At, want, effects)
+	if len(got.Evidence) != 0 || got.Tasks[2].At != 2 {
+		t.Errorf("critic's pass recorded %+v and moved c to %d, want no evidence and place 2; effects %+v",
+			got.Evidence, got.Tasks[2].At, effects)
 	}
+}
+
+func TestListedInputRejoinsAfterImplementation(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"settle sees the moved head", "a stale report sees the moved head"} {
+		t.Run(name, func(t *testing.T) {
+			s := attesting()
+			c := &s.Tasks[2]
+			c.Line = []LineStep{
+				{Phase: StepPhase, Role: trCritic, Claim: trClaim, Type: TypeReview, Attests: true},
+				{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
+				c.Line[0],
+			}
+			c.At, c.PassedHead, c.JoinedHead = 3, "c1", "c1"
+			c.Needs, c.AttestationTargets = []string{"a"}, []string{"a"}
+			c.JoinedInputs = []Input{{Key: "a", Head: "a1"}}
+			s.Tasks[0].PassedHead, s.Tasks[0].JoinedHead = "a2", "a2"
+			s.Runs[2].Place = 3
+			event := NewSettle(200)
+			if name == "a stale report sees the moved head" {
+				event = NewReport(200, cReport(func(r *Report) {
+					r.Read.Position = 3
+					r.Read.Inputs = []Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}
+				}))
+			}
+			got, effects := Step(s, event)
+			if task := got.Tasks[2]; task.At != 3 || task.PassedHead != "c1" || task.Wait != WaitJoin ||
+				!slices.ContainsFunc(effects, func(e Effect) bool {
+					return e.Kind == EffectJoin && e.Join.Task == "c" && e.Join.Place == 3 && e.Join.Role == Tester && e.Join.Attempt == 2
+				}) || len(owedTasks(effects)) != 0 {
+				t.Fatalf("C should rejoin at its tester, preserving implementation c1 and starting no steps yet; got place %d, wait %q and effects %+v",
+					task.At, task.Wait, effects)
+			}
+		})
+	}
+}
+
+func TestStoredEarlyTesterGatesListedWorkWithoutReplayingImplementation(t *testing.T) {
+	t.Parallel()
+	start := func() State {
+		s := attesting()
+		c := &s.Tasks[2]
+		c.Line = append(c.Line, LineStep{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true})
+		c.Needs, c.AttestationTargets = []string{"a"}, []string{"a"}
+		c.JoinedHead, c.JoinedInputs = "a1", []Input{{Key: "a", Head: "a1"}}
+		return s
+	}
+	t.Run("A waits for the only tester", func(t *testing.T) {
+		s, _ := Step(start(), NewSettle(150))
+		if a := s.Tasks[0]; a.State != TaskPassed {
+			t.Errorf("A was %s before C's first pass, want passed", a.State)
+		}
+		r := cReport(func(r *Report) { r.Commit, r.Read = "a1", AttestationRead{} })
+		got, _ := Step(s, NewReport(200, r))
+		if a, ok := evidenceOf(got.Evidence, "a", "c", 1); !ok || a.SourceHead != "a1" || a.Verdict != VerdictPass ||
+			got.Tasks[0].State != TaskDone || got.Tasks[2].At != 2 {
+			t.Fatalf("C's test did not pass A at a1 before continuing to implementation: A %s, C at %d, evidence %+v", got.Tasks[0].State, got.Tasks[2].At, a)
+		}
+	})
+	t.Run("A moves after C implemented", func(t *testing.T) {
+		s := start()
+		s.Tasks[2].At, s.Tasks[2].State, s.Tasks[2].PassedHead, s.Tasks[2].JoinedHead = 2, TaskPassed, "c1", "c1"
+		s.Tasks[0].PassedHead, s.Tasks[0].JoinedHead = "a2", "a2"
+		s.Evidence = []Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1,
+			SourceHead: "a1", ReadHead: "a1", Verdict: VerdictPass}}
+		s.Runs = append(s.Runs, Run{Task: "c", Place: 2, Role: Implementer, Claim: cImplementer, Entry: 3, Given: true})
+		s, effects := Step(s, NewSettle(200))
+		if c := s.Tasks[2]; c.At != 1 || c.Wait != WaitJoin || !slices.ContainsFunc(effects, func(e Effect) bool {
+			return e.Kind == EffectJoin && e.Join.Task == "c" && e.Join.Place == 1 && e.Join.Role == Tester
+		}) {
+			t.Fatalf("C did not rejoin at its early tester after implementation: %s at %d waiting for %q", c.State, c.At, c.Wait)
+		}
+		s.Tasks[2].Wait, s.Tasks[2].JoinedHead, s.Tasks[2].PullHead = "", "c2", "c2"
+		s.Tasks[2].JoinedInputs = putInput(s.Tasks[2].JoinedInputs, Input{Key: "a", Head: "a2"})
+		s.PullRequest.Head = "c2"
+		s.Runs = append(s.Runs, Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, Given: true, MovedBack: true})
+		r := cReport(func(r *Report) {
+			r.Entry, r.Commit = 2, "c2"
+			r.Read = AttestationRead{Task: "c", Position: 1, Entry: 2, Attempt: 2, Head: "c2", Inputs: []Input{{Key: "a", Head: "a2"}}}
+		})
+		got, effects := Step(s, NewReport(300, r))
+		if c := got.Tasks[2]; c.At != 2 || c.State != TaskPassed || c.PassedHead != "c1" || slices.Contains(owedTasks(effects), "c") {
+			t.Fatalf("C should still be passed at its preserved implementation after only the tester reruns: %+v, effects %+v", c, effects)
+		}
+		if a, ok := evidenceOf(got.Evidence, "a", "c", 1); !ok || a.SourceHead != "a2" || a.Verdict != VerdictPass {
+			t.Fatalf("C's tester did not pass A at a2: %+v", a)
+		}
+	})
 }
 
 func TestAnImplementingTestAttestsItsOwnAndListedWork(t *testing.T) {
@@ -422,6 +508,89 @@ func TestTheAttestationRefusalsWords(t *testing.T) {
 	}
 }
 
+// A stale read is refused naming the first field that differs, so the worker reads what the read
+// was of, or what entry it served, and what it should have been; then how to retry the completion
+// (staleReadRemedy), or, for a report of the run of another step, that the turn ends
+// (NotCurrentStepInstruction), since the route reads a retry against that step again. The step's
+// run is c's tester run of entry 2, whose entry the route reads (#11012), the claim's run of task
+// e's step 1 raised entry 1, and its run of task f's step 1 raised none (a restore left it
+// uncounted): a claim that serves no entry is told to retry, not tied to that run.
+func TestTheStaleReadWordsNameTheFieldThatDiffers(t *testing.T) {
+	t.Parallel()
+	s := attesting()
+	c := s.Tasks[2]
+	run := Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, Given: true}
+	s.Runs = []Run{{Task: "e", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Given: true},
+		{Task: "f", Place: 1, Role: Tester, Claim: cTester, Given: true}, run}
+	at2 := func(r *Report) { r.Entry, r.Read.Entry = 2, 2 }
+	retry, ends := ". "+staleReadRemedy, ": "+NotCurrentStepInstruction
+	for _, tc := range []struct {
+		name   string
+		change func(*Report)
+		want   string
+	}{
+		{"another task", func(r *Report) { at2(r); r.Read.Task, r.Read.Position = "x", 2 },
+			"the ancestry read is of task x, and this completion is of task c; nothing was recorded" + retry},
+		{"another step", func(r *Report) { at2(r); r.Read.Position, r.Read.Entry = 2, 3 },
+			"the ancestry read is of step 2 of task c, and the task stands at step 1; nothing was recorded" + retry},
+		{"a read of another entry than the run's", func(r *Report) { at2(r); r.Read.Entry, r.Read.Attempt = 3, 0 },
+			"the ancestry read is of entry 3, and step 1 of task c runs at entry 2; nothing was recorded" + retry},
+		{"the entry of the claim's run of another task", func(r *Report) { r.Read.Entry = 2 },
+			"this completion is of entry 1, the entry of the run of step 1 of task e, and step 1 of task c runs at entry 2; nothing was recorded" + ends},
+		{"the entry of another step the route resolved", func(r *Report) { r.Read.Entry, r.Place = 2, 3 },
+			"this completion is of entry 1, the entry of the run of step 3 of task c, and step 1 of task c runs at entry 2; nothing was recorded" + ends},
+		{"an entry above the run's", func(r *Report) { r.Entry, r.Read.Entry = 3, 2 },
+			"this completion is of entry 3, and step 1 of task c runs at entry 2; nothing was recorded" + retry},
+		{"a claim that serves no entry, beside its run of entry 0 at task f, passes the entry", func(r *Report) { r.Entry, r.Read.Entry, r.Read.Attempt = 0, 2, 0 },
+			"the ancestry read is of join attempt 0 of task c, and its join is at attempt 1 now; nothing was recorded" + retry},
+		{"another join attempt", func(r *Report) { at2(r); r.Read.Attempt, r.Read.Head = 0, "c0" },
+			"the ancestry read is of join attempt 0 of task c, and its join is at attempt 1 now; nothing was recorded" + retry},
+		{"another head", func(r *Report) { at2(r); r.Read.Head, r.Read.Inputs = "c0", nil },
+			"the ancestry read is of head c0, and this completion is at commit c1; nothing was recorded" + retry},
+		{"no inputs", func(r *Report) { at2(r); r.Read.Inputs = nil },
+			"the ancestry read compared the input heads [], and step 1 of task c attests [a at a1, b at b1] now; nothing was recorded" + retry},
+		{"another input head", func(r *Report) { at2(r); r.Read.Inputs = []Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b0"}} },
+			"the ancestry read compared the input heads [a at a1, b at b0], and step 1 of task c attests [a at a1, b at b1] now; nothing was recorded" + retry},
+	} {
+		kept, code, words := attestationOf(s, c, Row{}, run, cReport(tc.change), true, false)
+		if len(kept) != 0 || code != "ATTESTATION_STALE_READ" || words != tc.want {
+			t.Errorf("%s: kept %v, refused %s %q; want no attestations and ATTESTATION_STALE_READ %q", tc.name, kept, code, words, tc.want)
+		}
+	}
+}
+
+// Rule 14c compares entries only where both are above 0, as rule 8 does (step.go): a claim that
+// serves no entry, and a run whose start raised none — the boot's open of a run a restore left
+// uncounted — stand for each other's entry, so no completion of theirs is refused at every try.
+// The control is a claim serving the entry of its run of another task, against a run of entry 2.
+func TestEntriesAreComparedOnlyWhereBothAreAboveZero(t *testing.T) {
+	t.Parallel()
+	run := func(entry int64) Run {
+		return Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: entry, Given: true}
+	}
+	other := func(entry int64) []Run {
+		return []Run{{Task: "e", Place: 1, Role: Tester, Claim: cTester, Entry: entry, Given: true}, run(entry)}
+	}
+	serving := func(entry int64) Report { return cReport(func(r *Report) { r.Entry = entry }) }
+	for _, tc := range []struct {
+		name  string
+		runs  []Run
+		run   Run
+		r     Report
+		stale bool
+	}{
+		{name: "a claim that serves no entry", runs: other(2), run: run(2), r: serving(0)},
+		{name: "a claim that serves no entry, beside another task's run of entry 0", runs: other(0), run: run(2), r: serving(0)},
+		{name: "a run whose start raised no entry", runs: other(1), run: run(0), r: serving(1)},
+		{name: "both of them", runs: other(0), run: run(0), r: serving(0)},
+		{name: "the control: the entry of the claim's run of another task", runs: other(1), run: run(2), r: serving(1), stale: true},
+	} {
+		if got := entryStale(tc.runs, tc.run, tc.r); got != tc.stale {
+			t.Errorf("%s: entryStale is %t, want %t", tc.name, got, tc.stale)
+		}
+	}
+}
+
 func implementing(claim string) []LineStep {
 	return []LineStep{{Phase: Implementing, Role: Implementer, Claim: claim, Implements: true}}
 }
@@ -532,7 +701,9 @@ var landed = MergeForward{Head: "h1", Base: "main", Landed: "h2"}
 var asked = MergeForward{Head: "h2", Base: "main", Earlier: []LandedMergeForward{{Head: "h1", Landed: "h2"}}}
 
 func attestSequences() []sequence {
-	const staleReadRemedy = "The ancestry read does not match the current step or its inputs. Legion did not complete the step. " +
+	// retryWords is #11618's retry instructions spelled out, so these sequences pin the text that
+	// the package's staleReadRemedy holds.
+	const retryWords = "The ancestry read does not match the current step or its inputs. Legion did not complete the step. " +
 		"Call `legion` with `op: read_record`. Find your current step and task branch in `record.tasks`. " +
 		"If you still owe the step, use the current head of its task branch. " +
 		"If the branch was deleted after its pull request merged, use the recorded `pullRequest.head`. " +
@@ -568,6 +739,58 @@ func attestSequences() []sequence {
 	review := Report{Key: "c-review", Claim: cReviewer, Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 1, Commit: "c1",
 		Summary: "reviewed", Body: reviewBody, Record: "rec-c-review", Version: 1, Session: "s-reviewer",
 		Read: AttestationRead{Task: "c", Position: 1, Entry: 1, Attempt: 1, Head: "c1", Inputs: []Input{{Key: "a", Head: "a1"}}}}
+
+	// behind is attesting with the tester's step of c entered again: its run of entry 3 stands, and
+	// the tester's claim, whose task of entry 3 has not reached it, still serves entry 2, the entry of
+	// its run of the same step, which the route names (Place). The route's read names the run's entry,
+	// 3 (#11012). A pass of entry 2 at head c1, where the pull request stands, is one the entry fence
+	// takes (behindClause).
+	behind := with(attesting(), func(s *State) {
+		s.Runs[2].Entry = 2
+		s.Runs = append(s.Runs, Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 3, Given: true})
+	})
+	behindReport := func(change func(*Report)) Report {
+		return cReport(func(r *Report) {
+			r.Entry, r.Read.Entry, r.Place = 2, 3, 1
+			if change != nil {
+				change(r)
+			}
+		})
+	}
+	behindEvidence := func(task, source string) Attestation {
+		a := evidenceOfC(task, source, VerdictPass)
+		a.Entry = 3
+		return a
+	}
+	refusedIn := func(start State, code, words string, r Report) sequence {
+		return sequence{start: start, steps: []step{{NewReport(200, r), refused(start, 1), []Effect{refuse(1, 409, code, words)}}}}
+	}
+	refusedBehind := func(code, words string, r Report) sequence { return refusedIn(behind, code, words, r) }
+	// otherTask is attesting with task e, whose testing step the tester's claim ran at entry 1, and
+	// c's tester step entered on the same claim at entry 2: entry numbers count per issue and role,
+	// so the entry the claim still serves is e's. A pass of entry 1 read against c's run is behind
+	// it, at the head the pull request stands at, and its entry is no entry of c's step.
+	otherTask := with(attesting(), func(s *State) {
+		s.Tasks = append(s.Tasks, Task{ID: "e", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester}}, At: 1, State: TaskDone, PassedHead: "e1"})
+		s.Runs[2].Entry = 2
+		s.Runs = append(s.Runs, Run{Task: "e", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Given: true})
+	})
+
+	// routedBack is attesting with c's line the tester's attesting step twice and c at step 2: the
+	// tester's claim ran step 1 at entry 1, step 1 was entered again at entry 2, the run the loader
+	// holds at that place in place of entry 1's, and the claim's run of step 2 stands on entry 3.
+	// The claim, whose task of entry 3 has not reached it, still serves entry 1, so the route
+	// resolves its report to the run that raised entry 1, step 1's (Place), and reads it there. The
+	// core holds no run of entry 1, so rule 9a reads the claim's run of step 2 as the report's and
+	// lets it through, and rule 14c refuses the read of step 1. The route reads a retry the same way
+	// while the claim serves entry 1, so the refusal ends the turn, as rule 9a's does.
+	routedBack := with(attesting(), func(s *State) {
+		s.Tasks[2].Line = []LineStep{{Phase: Testing, Role: Tester, Claim: cTester, Attests: true},
+			{Phase: Testing, Role: Tester, Claim: cTester, Attests: true}}
+		s.Tasks[2].At = 2
+		s.Runs[2].Entry = 2
+		s.Runs = append(s.Runs, Run{Task: "c", Place: 2, Role: Tester, Claim: cTester, Entry: 3, Given: true})
+	})
 
 	// returning is attesting with task d, which implements and needs a, at its implementation step.
 	returning := with(attesting(), func(s *State) {
@@ -724,6 +947,28 @@ func attestSequences() []sequence {
 			stepEnd(2, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, Result: ResultPassed, Record: "rec-c", Commit: "c1"}),
 			{ID: 3, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Attempt: 1, Position: 1, Entry: 2}}}}}
 	}
+	// runZero is attesting with c's tester run of entry 0: the boot's open of the run a restore left
+	// uncounted (record.Store.OpenUncountedStep), while the claim serves entry 1, which a run of an
+	// earlier generation raised. The core holds no entry of such a run, as rule 8 holds none.
+	runZero := with(attesting(), func(s *State) { s.Runs[2].Entry = 0 })
+	// takenAtEntry is the pass r taken on start, whose step's run stands on entry.
+	takenAtEntry := func(start State, entry int64, r Report) []step {
+		at := func(a Attestation) Attestation {
+			a.Entry = entry
+			return a
+		}
+		return []step{{NewReport(200, r), with(start, func(s *State) {
+			s.Applied = []Applied{{Key: "c-pass", Report: testBody}}
+			s.Rows = []Row{cRow(r, 200)}
+			s.MovedAt = 200
+			s.Evidence = []Attestation{at(evidenceOfC("a", "a1", VerdictPass)), at(evidenceOfC("b", "b1", VerdictPass))}
+			s.Tasks[0].State, s.Tasks[1].State = TaskDone, TaskDone
+			s.Tasks[2].State, s.Tasks[2].PassedHead, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = TaskPassed, "c1", "c1", bothInputs
+			s.LastEffect = 3
+		}), []Effect{finished(1, "c", 1, Tester, Testing, "tests pass", VerdictPass),
+			stepEnd(2, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: entry, Result: ResultPassed, Record: "rec-c", Commit: "c1"}),
+			{ID: 3, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Attempt: 1, Position: 1, Entry: entry}}}}}
+	}
 
 	return []sequence{
 		named(sequence{start: fenced(landed), steps: []step{{NewReport(200, atH1), spent(fenced(landed), 1, atH1),
@@ -812,14 +1057,54 @@ func attestSequences() []sequence {
 			needsUnimplemented, cReport(nil)),
 			"a completion while a direct need that implements nothing runs is refused unspent",
 			"the join's inputs are taken while a need has not passed"),
-		named(refusedC("ATTESTATION_STALE_READ", staleReadRemedy,
+		named(refusedC("ATTESTATION_STALE_READ", "the ancestry read is of join attempt 0 of task c, and its join is at attempt 1 now; nothing was recorded. "+retryWords,
 			none, cReport(func(r *Report) { r.Read.Attempt = 0 })),
 			"a completion whose ancestry read is of another join attempt is refused unspent",
 			"an ancestry read of another attempt proves the head"),
-		named(refusedC("ATTESTATION_STALE_READ", staleReadRemedy,
+		named(refusedC("ATTESTATION_STALE_READ",
+			"the ancestry read compared the input heads [a at a1, b at b0], and step 1 of task c attests [a at a1, b at b1] now; nothing was recorded. "+retryWords,
 			selectA, cReport(func(r *Report) { r.Read.Inputs = []Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b0"}} })),
 			"an explicit attester cannot pass on a stale head of an unselected need",
 			"the ancestry read does not check the current head of an unselected join input"),
+		named(sequence{start: behind, steps: []step{{NewReport(200, behindReport(nil)), with(behind, func(s *State) {
+			s.Applied = []Applied{{Key: "c-pass", Report: testBody}}
+			s.Rows = []Row{cRow(behindReport(nil), 200)}
+			s.MovedAt = 200
+			s.Evidence = []Attestation{behindEvidence("a", "a1"), behindEvidence("b", "b1")}
+			s.Tasks[0].State, s.Tasks[1].State = TaskDone, TaskDone
+			s.Tasks[2].State, s.Tasks[2].PassedHead, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = TaskPassed, "c1", "c1", bothInputs
+			s.LastEffect = 3
+		}), []Effect{finished(1, "c", 1, Tester, Testing, "tests pass", VerdictPass),
+			stepEnd(2, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 3, Result: ResultPassed, Record: "rec-c", Commit: "c1"}),
+			{ID: 3, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Attempt: 1, Position: 1, Entry: 3}}}}}},
+			"a pass of the entry behind its step's run, at the head the pull request stands at, is taken as that run's, its read proving the inputs",
+			"rule 14c holds the entry the claim serves to the run's, and so refuses every behind completion the entry fence takes"),
+		named(refusedBehind("ATTESTATION_STALE_READ", "the ancestry read is of head c0, and this completion is at commit c1; nothing was recorded. "+retryWords,
+			behindReport(func(r *Report) { r.Read.Head = "c0" })),
+			"a behind pass whose ancestry read is of another head is refused unspent",
+			"the read's head is not held to the completion's commit"),
+		named(refusedBehind("ATTESTATION_STALE_READ",
+			"the ancestry read compared the input heads [a at a0, b at b1], and step 1 of task c attests [a at a1, b at b1] now; nothing was recorded. "+retryWords,
+			behindReport(func(r *Report) { r.Read.Inputs = []Input{{Key: "a", Head: "a0"}, {Key: "b", Head: "b1"}} })),
+			"a behind pass whose ancestry read compared other input heads is refused unspent",
+			"the read's inputs are not held to the ones the step attests now"),
+		named(refusedBehind("ATTESTATION_STALE_READ", "the ancestry read is of join attempt 0 of task c, and its join is at attempt 1 now; nothing was recorded. "+retryWords,
+			behindReport(func(r *Report) { r.Read.Attempt = 0 })),
+			"a behind pass whose ancestry read is of an older join attempt is refused unspent",
+			"the read's join attempt is not held to the task's"),
+		named(refusedBehind("ATTESTATION_STALE_READ", "the ancestry read is of entry 2, and step 1 of task c runs at entry 3; nothing was recorded. "+retryWords,
+			behindReport(func(r *Report) { r.Read.Entry = 2 })),
+			"a behind pass whose ancestry read is of another entry than its run's is refused unspent",
+			"the read's entry is not held to the run's"),
+		named(refusedIn(otherTask, "HANDOFF_NOT_CURRENT_STEP",
+			"the tester's completion is not of the run of step 1 of task c of LEG-7, where the task stands; "+
+				"this completion changed nothing: end this turn without completing; the daemon sends you any next task itself",
+			cReport(func(r *Report) { r.Read.Entry = 2 })),
+			"a pass of the entry of the claim's run of another task, behind its step's run at the pull request's head, is refused unspent",
+			"the entry fence takes a report of another task's run as a current completion"),
+		named(sequence{start: runZero, steps: takenAtEntry(runZero, 0, cReport(func(r *Report) { r.Read.Entry = 0 }))},
+			"a pass against a run whose start raised no entry, from a claim serving an entry an earlier generation raised, is taken",
+			"a completion is held to a run of entry 0, so the boot's open of an uncounted run refuses it at every try"),
 		named(refusedC("ATTESTATION_OLD_HEAD", "read head c1 has no proof that it contains task a at a1; nothing was recorded",
 			none, cReport(func(r *Report) { r.Read = AttestationRead{} })),
 			"a completion at a head with no proof that it holds its inputs is refused unspent",
@@ -831,9 +1116,15 @@ func attestSequences() []sequence {
 			"a completion from a claim that serves no entry is taken on a read of the run's entry",
 			"the read is held to the entry the claim serves as well as the run's, so no read can pass"),
 		named(sequence{start: reentered, steps: []step{{NewReport(200, servingEntry(1, 1)), refused(reentered, 1),
-			[]Effect{refuse(1, 409, "ATTESTATION_STALE_READ", staleReadRemedy)}}}},
+			[]Effect{refuse(1, 409, "ATTESTATION_STALE_READ", "the ancestry read is of entry 1, and step 1 of task c runs at entry 2; nothing was recorded. "+retryWords)}}}},
 			"a read of the entry before the one the run stands on, raised after the route's read, is refused unspent",
 			"the read is not held to the run's entry"),
+		named(refusedIn(routedBack, "ATTESTATION_STALE_READ",
+			"the ancestry read is of step 1 of task c, and the task stands at step 2; nothing was recorded: "+
+				"end this turn without completing; the daemon sends you any next task itself",
+			cReport(func(r *Report) { r.Place = 1 })),
+			"a pass the route resolved to the run of an earlier step, which the core no longer holds, is refused unspent and ends the turn",
+			"the refusal tells the worker to retry a completion the route reads against that step again"),
 
 		{
 			name: "an attester's pass keeps its evidence and the heads its read proved joined, and each input it completes is done",

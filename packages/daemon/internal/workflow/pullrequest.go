@@ -2062,8 +2062,8 @@ func (e *Engine) strandedNotice(ctx context.Context, tx pgx.Tx, issue record.Iss
 // each task whose needs that merge made done starts. The issue-final take ends the change it merged,
 // stands the issue in verifying with the status testing, and writes the tail the issue-final move
 // with no take writes too (verifyingEntered): its stored wait, its merge forward cleared,
-// close-wait.md's row, the first read of its checks and the close-waits notice, and only then
-// is the close read. The issues beneath it are a term of what the close waits for
+// close-wait.md's row and the first read of its checks, and only then is the close read. The
+// issues beneath it are a term of what the close waits for
 // (record.CloseFacts.Beneath, which reads record.OpenBeneath), so it waits for them in verifying and
 // holds no slot there; a child that waits in verifying is among them, though it holds neither the
 // sign-off nor a parent's hold before its retro, which read record.WorkBeneath. A merge is the one
@@ -2556,9 +2556,9 @@ func (e *Engine) pullRequestBranchRead(ctx context.Context, tx pgx.Tx, fact inta
 // set that held its merge, closed without a merge, where no pull request that holds it is open
 // (dispatch://INFRA-5910 D5, decisions 9 and 12): the wait of the issue's merge is judged again
 // (judgeMergeWait), since another pull request merged may move the issue's merge on at this close,
-// into verifying, where the close waits for the checks of its goal and the issues beneath it, which
-// the move tells the architect (close-waits). Where no merge of the issue's task is in hand, the
-// architect gets `pr-closed-unmerged`. A merge in hand that waits for this process's boot
+// into verifying, where the close waits for the checks of its goal and the issues beneath it.
+// Without a merge of the issue's task the architect gets `pr-closed-unmerged`. A merge in hand
+// that waits for this process's boot
 // (judgedMerge.waits) is told nothing either: the boot's sweep moves the issue as this close would.
 // s names the closed pull request's task and its standing phase, which the notice names.
 func (e *Engine) lastClosed(ctx context.Context, tx pgx.Tx, s TaskScope, closed string) error {

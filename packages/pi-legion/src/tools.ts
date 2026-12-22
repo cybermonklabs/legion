@@ -718,6 +718,7 @@ function toolSchema(pi: PiApi): unknown {
     return_to: phaseOp.return_to,
     failed_tasks: phaseOp.failed_tasks,
     report: phaseOp.report,
+    merged_pull_request: phaseOp.merged_pull_request,
     event: phaseOp.event,
     body: phaseOp.body,
     comments: phaseOp.comments,
@@ -1132,23 +1133,24 @@ export function createLegionTool(deps: {
         "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts from the joined work of its needs: " +
         "a need that does not merge by itself is waited for until it passes its own steps; a need that merges by itself is waited for until " +
         "its merge, and the task then starts from the default branch that holds it, unless the task attests that need, which it can then join once the need's steps pass. " +
-        "A testing or review step attests its own task if it follows that task's last implementation step. It also attests each other task with an implementation step listed in its task's `attests`, using the same references as `needs`. " +
+        "Testing and review steps after a task's last implementation step attest its own work and each implementing task listed in its `attests`, using the same references as `needs`. " +
+        "A new or changed task line with earlier tests or reviews needs one after its last implementation step. If an unchanged stored line has only earlier tests or reviews, those steps attest only the listed tasks. A task without implementation attests only its listed tasks. " +
         "A need alone adds no attestation. Legion refuses an `attests` reference that names no task in this plan, a task of another issue, or a task the listing task does not need. " +
         "The owner's acceptance attests nothing. Runs started before task attestations do not use `attests`. " +
         "A dependency's pass is not an attestation permitting merge. Independent tasks can run at the same time. " +
         'Each task with `merges="true"`, and each task no other task needs, merges its own pull request and runs its own retro; a plan may have several such final tasks. ' +
         "If such a task has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
         "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
-        "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
-        "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
-        "plan Legion took, each task with its steps, needs and any explicit `attests`, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
+        "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version may change " +
+        "a running task's text and `attests`. The task stays at its step. Later starts read the new text, and the next attempt uses the new list. The answer is the " +
+        "plan Legion took, each task with its steps, needs and any explicit or filled `attests`, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
         "that kind (PLAN_REFUSED, including unknown needs, cycles, removal of a running task or of a task with " +
         "implementation work (its own branch, a pull request in any state or a run of it, or work an earlier run of the issue left under its id " +
         "and did not merge: a step run, its branch and an open pull request there), which needs a recorded disposition that this release cannot take, so keep that task in the plan, " +
-        "and a change to a running task beyond its text or to a role its steps name: stop that task with stop_task first. " +
+        "and a change to a running task beyond its text or `attests`, or to a role its steps name: stop that task with stop_task first. " +
         "It also refuses a collision of an assigned claim slot with a pod volume or tmux GitHub directory, and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version Dispatch serves as a stored file's bytes rather than Markdown: give a " +
@@ -1246,6 +1248,8 @@ export function createLegionTool(deps: {
         "A sign_off that accepts the issue, and every close_root, writes retro or done in Dispatch before the daemon records it, " +
         "and records nothing where that write is refused or not made: 409 SIGNOFF_CHILD_OPEN, 409 ISSUE_CHANGED, " +
         "500 RECORD_UNAVAILABLE, or a 502 that carries DISPATCH_FAILED or Dispatch's own code. " +
+        "If Dispatch refuses the close because a check has not passed, close_root answers 409 CLOSE_CHECKS_NOT_PASSING and names the checks. " +
+        "Record each check's pass, or change the issue's Verification document, before calling close_root again. " +
         "Do what the refusal's own message says. " +
         "A release_children that names a child of another Dispatch project is refused whole and writes nothing " +
         "(ISSUE_OF_ANOTHER_PROJECT, naming both projects): release the rest without it. " +
@@ -1459,7 +1463,8 @@ export function createLegionTool(deps: {
         "other role stops with its conversation kept, an idle one at once and one in a turn when that turn ends, and the " +
         "pause deletes no pod. Each task, notice and wake for a stopped role waits for the resume. The answer is the " +
         "pause: its id, since, by and reason. The daemon refuses a second pause (PROJECT_ALREADY_PAUSED, naming the " +
-        "pause that stands) and a pause its configuration cannot hold (PAUSE_UNAVAILABLE, naming the setting). " +
+        "pause that stands), a pause its configuration cannot hold (PAUSE_UNAVAILABLE, naming the setting) and a pause " +
+        "while a project release runs (PROJECT_RELEASING, naming the release). " +
         "resume ends the pause whoever made it, the operator's included. Each role the pause held something for then " +
         "starts once, at the daemon's wake pacing, and every other role it stopped stays stopped until its next wake. " +
         "The answer is the pause with endedAt and endedBy, and released, how many held rows the resume let out. The " +

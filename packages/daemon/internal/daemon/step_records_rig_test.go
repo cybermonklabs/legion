@@ -1808,7 +1808,13 @@ func (c *stepClaimant) send(frame shimwire.Frame) {
 	c.mu.Lock()
 	for last := c.aloneTurns.open(); starts && last != nil; last = c.aloneTurns.open() {
 		c.mu.Unlock()
-		<-last
+		select {
+		case <-last:
+		case <-testwait.Context(c.r.t).Done():
+			// send runs on beginAtArrival's goroutine too, where no method of t may stop it; the
+			// test's own wait for the turn (awaitTurn, begunAt) fails by name.
+			return
+		}
 		c.mu.Lock()
 	}
 	if starts {

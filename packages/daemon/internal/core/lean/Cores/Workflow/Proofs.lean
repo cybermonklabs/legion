@@ -11748,8 +11748,7 @@ theorem invalidOutcome_iff (out : State × List Effect) :
     InvalidOutcome s r out ↔ Workflow.InvalidOutcome s r out := by
   simp only [InvalidOutcome, Workflow.InvalidOutcome, serves_iff, found_iff, task_eq, judged_iff, current_iff,
     left_iff, writesAcceptance_iff, returnRefused_iff, forwardFenced_iff, attestationRefused_iff, attestCode_eq,
-    bodyMismatch_iff,
-    takes_iff, Bool.not_eq_true]
+    bodyMismatch_iff, takes_iff, Bool.not_eq_true]
 
 end StepsEqual
 

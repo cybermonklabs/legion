@@ -1,5 +1,6 @@
 import Cores.Workflow.ProgressCloseRead
 import Cores.Workflow.ProgressPassHead
+import Cores.Workflow.AttestHeadScope
 
 /-!
 # What the close leaves of the attesting tasks (INFRA-6532)
@@ -33,8 +34,9 @@ The proof reads each open attesting task `t`:
   `reach_back`).
 * passed: the last pass did not return or rejoin it, so the read of its own head stands for the inputs it needs now
   (`readStands`, or its read is due on `S`), its pull request did not move after the pass (else `PullMovedAfterPass`),
-  and, where it implements, the read lacks no input. Then each finish condition holds on `Z`, or is a stall
-  (`TesterMissingAttestationHead`, `MergeMissingAttestationHead`), and the settle's next pass would make it done.
+  and, where it implements, the read lacks no input. Then each finish condition holds on `Z`, or is the stall
+  `MergeMissingAttestationHead`: a task that neither implements nor merges passes the attestation-head fence
+  (`AttestHeadScope.fence_scope`). So the settle's next pass would make it done.
 * waiting at a step that does not merge: its work does not stand (`WorkNotStanding`), it waits for an input that has
   not passed, its review's approval is not at its pull request's head (`ApprovalNotAtHead`), or the settle's next pass
   would rejoin it or move it on.
@@ -1248,7 +1250,8 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
       · exfalso
         cases himp : implements t
         · cases hm : merges t
-          · exact hX.testerMissingAttestationHead ⟨t, ht, hOA, hp, himp, hm, hc⟩
+          · rw [AttestHeadScope.fence_scope himp hm] at hc
+            exact absurd hc (by decide)
           · exact hX.mergeMissingAttestationHead ⟨t, ht, hOA, himp, hm, hc⟩
         · have hrl : returnsLacking A t = true := by
             unfold returnsLacking; simp [hattA, hlA, hOn, hp, hLack himp hrs (Or.inr hc)]

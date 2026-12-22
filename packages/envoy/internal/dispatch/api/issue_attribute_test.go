@@ -98,8 +98,8 @@ func taskAttributeVersions(t *testing.T, name string) pmdoc.BlockElementVersions
 	return versions
 }
 
+//nolint:paralleltest // the writer swaps in the process-wide manifest of a future build.
 func TestAVersionsBlocksCarryATasksPullRequest(t *testing.T) {
-	// Not parallel: the writer swaps in the process-wide manifest of a future build.
 	const value = "acme/widgets#41"
 	const plain = ":::plan_task{#task}\nUpdate the dependency.\n:::\n"
 	withPullRequest := strings.Replace(plain, "#task", `#task pull_request="`+value+`"`, 1)
@@ -141,13 +141,14 @@ func TestAVersionsBlocksCarryATasksPullRequest(t *testing.T) {
 	testcleanup.Add(t, restoreOlder)
 	older, _ := versionBlocksProcess(t, database)
 	expectRefusal(t, "earlier reader", dispatchRequest(t, older, http.MethodGet, versions+"1?blocks=true", nil, "alice"),
-		http.StatusConflict, "DOC_NEWER_CONTENT", "pull_request")
+		http.StatusConflict, "DOC_NEWER_CONTENT",
+		fmt.Sprintf("the version declares schema version %d, and this build reads schema version %d and below", attribute.Since, attribute.Since-1))
 	requireTaskAttribute(t, "earlier reader's existing plan", readVersionBlocks(t, older, "/api/v1/artifacts/"+notes.ID+"/versions/1?blocks=true"),
 		"pull_request", pmdoc.BlockAttributeString, map[string]string{"task": ""})
 }
 
+//nolint:paralleltest // the writer swaps in the process-wide manifest of a future build.
 func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
-	// Not parallel: the writer swaps in the process-wide manifest of a future build.
 	const task = ":::plan_task{#build}\nBuild the parser.\n:::\n"
 	const plain = task + "\n:::requirement{#goal}\nParse the file.\n:::\n\n:::plan_task{#verify steps=\"reviewer\"}\nReview the parser.\n:::\n"
 	withTarget := func(ref string) string {
@@ -202,7 +203,8 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 	testcleanup.Add(t, restoreOlder)
 	older, _ := versionBlocksProcess(t, database)
 	expectRefusal(t, "earlier reader", dispatchRequest(t, older, http.MethodGet, versions+"1?blocks=true", nil, "alice"),
-		http.StatusConflict, "DOC_NEWER_CONTENT", "attests")
+		http.StatusConflict, "DOC_NEWER_CONTENT",
+		fmt.Sprintf("the version declares schema version %d, and this build reads schema version %d and below", attribute.Since, attribute.Since-1))
 	requireTaskAttribute(t, "earlier reader's existing plan", readVersionBlocks(t, older, notesVersions+"1?blocks=true"),
 		"attests", pmdoc.BlockAttributeBlockList, map[string]string{"build": "", "verify": ""})
 }

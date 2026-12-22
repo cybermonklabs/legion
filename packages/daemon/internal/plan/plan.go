@@ -675,7 +675,7 @@ func MoveBackRefusal(from, to phase.Phase) string {
 	if CanMoveBack(from, to) {
 		return ""
 	}
-	return "retro and merging end every line, and testing and review steps follow the last implementation"
+	return "retro and merging end every line"
 }
 
 // One design role stands for any plan-defined role: all run as step.

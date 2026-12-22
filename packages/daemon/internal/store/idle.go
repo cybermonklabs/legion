@@ -87,11 +87,12 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // A kept role message, a row the daemon publishes with keep and no source session, whose claim
 // the issue does not have, or whose claim failed, was retired or was suspended for any cause but an
 // idle release (heldMessageForNoClaimThisPodAnswers, which says which claim each such row is for).
-// Such a claim comes back only by a start or a resume, the operator's or the controller's, and
-// either brings a pod of its own, so a release under the row loses it nothing: the row waits on and
-// ends undelivered once its hour has passed, as its executor ends it (the daemon's
-// keptRoleMessageEnded). A claim that runs or is starting holds the pod, since its session is in
-// this pod or coming to it, and so does a claim an idle release suspended, since the row's own
+// Such a claim comes back only by a start or a resume, the operator's or the controller's, or by
+// the boot's start after a project release, and each brings a pod of its own, so a release under
+// the row loses it nothing: the row waits on and ends undelivered once its hour has passed, as its
+// executor ends it (the daemon's keptRoleMessageEnded), unless a boot start after a project release
+// is coming (bootStartComing). A claim that runs or is starting holds the pod, since its session is
+// in this pod or coming to it, and so does a claim an idle release suspended, since the row's own
 // first attempt wakes it (the daemon's wakeForDelivery). The row's attempts go on either way,
 // about one a minute on its backoff, and the Envoy listener answers each `404` with a WARN request
 // line, a refusal exception and a role wake report. A pod held for such a row would stand idle for
@@ -264,6 +265,9 @@ func (s *Store) IdlePods(ctx context.Context, project string) ([]string, error) 
 	what := "list the pods of " + project
 	var issues []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		var err error
 		issues, err = storetext.LiveRead(ctx, tx, func() ([]string, error) {
 			rows, err := tx.Query(ctx, `select distinct issue from claims
@@ -355,6 +359,9 @@ func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, o
 	what := "list the pods of " + project + " no claim owns"
 	var issues []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `select i.key from issues i join issues root on root.key = i.tree
 			where i.project = $1
 			and i.status <> all($2) and i.phase <> 'done' and i.linger_until is null
@@ -413,6 +420,9 @@ func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outO
 	what := "list the pods of " + project + " whose issue left the workflow under a running tree"
 	var issues []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `select i.key from issues i join issues root on root.key = i.tree
 			where i.project = $1 and i.key <> i.tree
 			and i.phase = 'done' and i.status = any($2) and i.linger_until is null
@@ -531,7 +541,8 @@ func idleMarkWrites(issue string, view pods.IdleView, mark IdleReleaseMark) (boo
 // runs to its end, and the role comes back in the new pod (releaseOvertaken).
 //
 // It answers whether it wrote the decision's rows: a release's with its mark, or a close's
-// (IdleReleaseMark.Close), which carries none. decide answering no rows writes nothing.
+// (IdleReleaseMark.Close), which carries none. decide answering no rows writes nothing. A project
+// release no boot has ended refuses either (refuseWhileProjectReleasing).
 //
 // A project that is paused is marked no release and written no close, whatever decide answers:
 // the pause starts no release (#4115's project pause). decide is still handed the
@@ -557,6 +568,9 @@ func (s *Store) ReleaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issu
 // releaseIdleIssueTx is ReleaseIdleIssueTx's body, with records the idle view's record reader.
 func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords, decide IdleReleaseDecide) (bool, error) {
 	if err := treelock.Ensure(ctx, tx); err != nil {
+		return false, err
+	}
+	if err := refuseWhileProjectReleasing(ctx, tx, project); err != nil {
 		return false, err
 	}
 	view, err := readIdleView(ctx, tx, project, issue, records)

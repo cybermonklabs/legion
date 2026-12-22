@@ -4,7 +4,7 @@ import Cores.Workflow.LoadedPlan
 /-!
 # The rule of a pull request event
 
-doc.go:768-788:
+doc.go:790-810:
 
 > A PullRequest event p at time t changes nothing where p is not Own: p is Own where its pull request is the task's
 > own, the one PullRequest holds (PullRequest is held, its State not empty, and p's pull request has its Repo and its
@@ -25,10 +25,10 @@ doc.go:768-788:
 > another head, where p.Tells and PullRequest is open, notice (pull-request-missing) to Owner. While the tree lingers,
 > nothing ends a hold. Anything else changes nothing more.
 
-Before S1 the engine computed Own (`ownOfTask`, `workflow/pullrequest.go`) and the core trusted the flag. The event
-carries the row the record holds (workflowcore's `Events.PullRequest`), and the loader reads PullRequest by the engine's
-rule (the pull request of the task's applicable run, else the task's own row), so Own is identity: Repo and Number,
-nothing else (`State.ownsPullRequest`, Go's `State.OwnsPullRequest`).
+The event carries no Own flag for the core to trust: it carries the row the record holds (workflowcore's
+`Events.PullRequest`), and the loader reads PullRequest by the engine's rule (`ownOfTask`, `workflow/pullrequest.go`:
+the pull request of the task's applicable run, else the task's own row), so Own is identity: Repo and Number, nothing
+else (`State.ownsPullRequest`, Go's `State.OwnsPullRequest`).
 
 Row is the row of T's own step where it stands (`stepRow`, the row the settle of the attestations reads), and the run
 every case ends is that step's run, never the implementer's row and run at rolePlace(T, implementer). Where T stands
@@ -38,15 +38,6 @@ plants that read). `MovesOnOwnRow stepFn` states the rule as a guarantee: a pull
 completed row of the task's own current step, and `pull_request_moves_on_own_row` proves that the copy's `step` meets
 it.
 
-Main's replacement for legion #11578 (`held.go:31-38`), which doc.go:770 does not hold yet: T is judged where it
-stands in implementing, or at a custom step (the phase step) whose line step implements (`Implements`: its plan step's
-recorded type is implementation) and row's Verdict is pass. `implementationCompletion` (`Stepping.lean`, Go's
-`step.go:609-618`) is that one decision, which the report and the refusal on a settled pull request read too, and
-`Judged` reads it at phase(T). At such a custom step the move carries row's report under no word (a custom step's phase
-ends with no handoff record, `handoffOf`), phase-finished names the phase step, and the notice at another head has the
-step's words (`words_held.go:25-28`, `missingWords`); at an implementing step each is as doc.go says.
-`covers_custom_step` shows each on the copy.
-
 `PullRequestEventRule stepFn` states this rule over a step function, at every state and every pull request event,
 with the whole output of each case, the state and every effect (`PullRequestRules.outcome`).
 `pull_request_event_rule` proves that the copy's `step` meets it, and `rule_determines` proves that two step
@@ -54,10 +45,10 @@ functions that meet it agree at every pull request event. `PullRequestOwn` state
 state (`OwnOnly`) with the table of cases the Go note lists.
 
 The rule uses terms that doc.go defines in other lines, read from doc.go in `CaseRules`: phase(T) is
-`CaseRules.phaseOf` (doc.go:409-411), entry, the run of a role at a place with the highest Entry, is
-`CaseRules.runThere` (doc.go:416-417); `CaseRules` proves each equal to the copy's `standing` and `entryRun`. The
-phase-finished notice and the end of a run are as doc.go:558-559 and doc.go:596-601 name them, and "moves on as a
-report's move does" is the copy's `moveOn` (To move on, doc.go:555-566). This module states from doc.go the task a pull
+`CaseRules.phaseOf` (doc.go:448-451), entry, the run of a role at a place with the highest Entry, is
+`CaseRules.runThere` (doc.go:459-463); `CaseRules` proves each equal to the copy's `standing` and `entryRun`. The
+phase-finished notice and the end of a run are as doc.go:627-628 and doc.go:689-694 name them, and "moves on as a
+report's move does" is the copy's `moveOn` (To move on, doc.go:622-659). This module states from doc.go the task a pull
 request event names, when T is judged, when a pull request lets an implementation move, and each effect the rule names.
 -/
 
@@ -65,7 +56,7 @@ namespace Workflow
 
 namespace PullRequestRules
 
-/-- doc.go:667 as restated: p is Own where its pull request is the task's own, the one PullRequest holds: PullRequest
+/-- doc.go:790-792: p is Own where its pull request is the task's own, the one PullRequest holds: PullRequest
 is held (its State is not empty), and p's pull request has its Repo and its Number. -/
 def Own (s : State) (p : PullRequestEvent) : Prop :=
   s.pullRequest.state ≠ "" ∧ p.pullRequest.repo = s.pullRequest.repo ∧ p.pullRequest.number = s.pullRequest.number
@@ -77,56 +68,52 @@ theorem own_iff (s : State) (p : PullRequestEvent) : Own s p ↔ s.ownsPullReque
   unfold Own State.ownsPullRequest
   simp [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, and_assoc]
 
-/-- doc.go:668, "T, the task p.Task names": the index in `s.tasks` of the first task with the id `p.task`. -/
+/-- doc.go:793, "T, the task p.Task names": the index in `s.tasks` of the first task with the id `p.task`. -/
 def namedTask (s : State) (p : PullRequestEvent) : Option Nat := s.tasks.findIdx? (·.id == p.task)
 
-/-- doc.go:771-774: T "is judged where it stands in implementing" (phase(T), doc.go:409-411), "its steps not passed (a
+/-- doc.go:793-796: T "is judged where it stands in implementing" (phase(T), doc.go:448-451), "its steps not passed (a
 passed task holds no completion, on main or not, and its event moves nothing)", and row "holds a completion (a Commit or
 a Record)". A task's steps passed where it is passed, verifying or done (`stepsPassed`), whatever role its last step
-has. Main's replacement for legion #11578 (`held.go:31-38`): where T stands, phase(T), takes row's Verdict as an
-implementation's completion (`implementationCompletion`): T stands in implementing, or at a custom step that implements
-and row's Verdict is pass. -/
+has. -/
 def Judged (T : Task) (row : Row) : Prop :=
-  implementationCompletion T (CaseRules.phaseOf T) row.verdict = true ∧ stepsPassed T = false ∧
-    (row.commit ≠ "" ∨ row.record ≠ "")
+  CaseRules.phaseOf T = Implementing ∧ stepsPassed T = false ∧ (row.commit ≠ "" ∨ row.record ≠ "")
 
 instance (T : Task) (row : Row) : Decidable (Judged T row) := by unfold Judged; infer_instance
 
-/-- doc.go:533-534: the pull request "lets an implementation move (open, or merged other than into another issue's
+/-- doc.go:600-601: the pull request "lets an implementation move (open, or merged other than into another issue's
 branch)". -/
 def LetsMove (pr : PullRequest) : Prop :=
   (pr.state = PullRequestOpen ∨ pr.state = PullRequestMerged) ∧ pr.mergedIntoIssueBase = false
 
 instance (pr : PullRequest) : Decidable (LetsMove pr) := by unfold LetsMove; infer_instance
 
-/-- LEGION's ruling of 2026-12-18 15:40Z, which doc.go:670-672 does not hold yet: a held completion is held only while
-its pull request can still change, so at its own head a pull request merged into any branch applies it too. -/
+/-- doc.go:806-808, "lets an implementation move or is merged": a held completion is held only while its pull request
+can still change, so at its own head a pull request merged into any branch applies it too, where the tree does not
+linger (doc.go:808-810: while the tree lingers, nothing ends a hold; `outcome` reads the linger beside `Applies`). -/
 def Applies (pr : PullRequest) : Prop := LetsMove pr ∨ pr.state = PullRequestMerged
 
 instance (pr : PullRequest) : Decidable (Applies pr) := by unfold Applies; infer_instance
 
-/-- doc.go:667-668: "PullRequest becomes p's, the write its handler made". -/
+/-- doc.go:792-793: "PullRequest becomes p's, the row the record holds after its handler's write". -/
 def recorded (s : State) (p : PullRequestEvent) : State := { s with pullRequest := p.pullRequest }
 
-/-- doc.go:670-671: "carrying row's report under the implement word"; a row's report is "that step's row's Version,
-Role, Session, Commit as Head, Verdict, Summary and Report as Body" (doc.go:695-697), with the row's Record.
-At a custom step the word is none: a custom step's phase ends with no handoff word (`handoffOf`). -/
-def carried (T : Task) (row : Row) : Handoff :=
-  { word := if CaseRules.phaseOf T = Implementing then "implement" else "", version := row.version, role := row.role,
-    session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
-    record := row.record }
+/-- The pull request event carries row's report under the implement word (doc.go:806-807), including the row's
+Version, Role, Session, Commit as Head, Verdict, Summary, Report as Body and Record (doc.go:835-836). -/
+def carried (row : Row) : Handoff :=
+  { word := "implement", version := row.version, role := row.role, session := row.session, head := row.commit,
+    verdict := row.verdict, summary := row.summary, body := row.report, record := row.record }
 
-/-- doc.go:671, "telling Owner phase-finished": notice (phase-finished) tells Owner that T's step it left finished,
-"its role, the phase T stood in, and row's Summary and Verdict" (doc.go:558-559), at T's Task and Place (doc.go:276).
-The phase T stood in is phase(T): implementing, or the phase step at a custom step (`held.go:49` and `63`). -/
+/-- doc.go:807, "telling Owner phase-finished": notice (phase-finished) tells Owner that T's step it left finished,
+"its role, the phase T stood in, and row's Summary and Verdict" (doc.go:627-628), at T's Task and Place (doc.go:299-300).
+-/
 def phaseFinished (s : State) (T : Task) (row : Row) : Notice :=
   { (default : Notice) with
     to := s.owner, kind := NoticePhaseFinished, task := T.id, place := T.«at», role := (stepAt T T.«at»).1.role,
-    phase := CaseRules.phaseOf T, summary := row.summary, verdict := row.verdict }
+    phase := Implementing, summary := row.summary, verdict := row.verdict }
 
-/-- doc.go:671, "ending row's run": end_step names the run, "(Task, Place, Role, row's Claim, entry's Entry, row's
-Record) with Result passed for a move on", and "Commit row's Commit" (doc.go:598-601); entry is the run of T's step's
-role at T's place with the highest Entry (doc.go:416-417), the run of row. -/
+/-- doc.go:807, "ending row's run": end_step names the run, "(Task, Place, Role, row's Claim, entry's Entry, row's
+Record) with Result passed for a move on", and "Commit row's Commit" (doc.go:691-694); entry is the run of T's step's
+role at T's place with the highest Entry (doc.go:459-463), the run of row. -/
 def rowRun (s : State) (T : Task) (row : Row) : StepRecord :=
   { (default : StepRecord) with
     task := T.id, place := T.«at», role := (stepAt T T.«at»).1.role, claim := row.claim,
@@ -134,81 +121,67 @@ def rowRun (s : State) (T : Task) (row : Row) : StepRecord :=
     result := ResultPassed,
     record := row.record, commit := row.commit }
 
-/-- doc.go:670-672: "T moves on as a report's move does" (`moveOn`, To move on, doc.go:555-566) from the state where
+/-- doc.go:806-808: "T moves on as a report's move does" (`moveOn`, To move on, doc.go:622-659) from the state where
 PullRequest is p's and "MovedAt is t", carrying row's report, telling Owner phase-finished and ending row's run. -/
 def moved (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) (T : Task) (row : Row) :
     State × List Effect :=
-  let st := moveOn { s := { recorded s p with movedAt := t }, effects := [], «at» := t } ti (carried T row)
+  let st := moveOn { s := { recorded s p with movedAt := t }, effects := [], «at» := t } ti (carried row)
     (phaseFinished s T row) (rowRun s T row)
   (st.s, st.effects)
 
-/-- `words_held.go`: the words of notice (pull-request-missing) for T's held completion and the pull request `pr`.
-Where T stands in implementing, they are the implementer's words for row's Commit (`pullRequestAtAnotherHeadWords`). At
-a custom step (Main's replacement for legion #11578, `held.go:120-128`), they are the step's words
-(`stepPullRequestAtAnotherHeadWords`, `words_held.go:25-28`): they name T, row's Role, Claim and Commit, and `pr`. -/
-def missingWords (s : State) (T : Task) (row : Row) (pr : PullRequest) : String :=
-  if CaseRules.phaseOf T = Implementing then pullRequestAtAnotherHeadWords s.issue row.commit pr s.implementer
-  else
-    s!"Task {T.id} stays at its {row.role} step: {row.claim} completed at {row.commit}, but the daemon records its pull request #{pr.number} on {pr.repo} open at {pr.head}. " ++
-      s!"The task moves on when that pull request reaches {row.commit}."
-
-/-- doc.go:673, "notice (pull-request-missing) to Owner": a notice of Kind pull-request-missing to Owner, at T's Task
-and Place, with the words of `words_held.go` for row and p's pull request (`missingWords`); it takes the id
-LastEffect+1 (doc.go:17). -/
+/-- doc.go:809, "notice (pull-request-missing) to Owner": a notice of Kind pull-request-missing to Owner, at T's Task
+and Place, with the words of `words_held.go` for row's Commit and p's pull request; it takes the id LastEffect+1
+(doc.go:17). -/
 def missing (s : State) (T : Task) (row : Row) (pr : PullRequest) : Effect :=
   { (default : Effect) with
     id := s.lastEffect + 1, kind := EffectNotice
     notice := { (default : Notice) with
       to := s.owner, kind := NoticePullRequestMissing, task := T.id, place := T.«at»,
-      why := missingWords s T row pr } }
+      why := pullRequestAtAnotherHeadWords s.issue row.commit pr s.implementer } }
 
-/-- LEGION's rulings of 2026-12-18 16:29Z and 17:48Z (INFRA-3570), which doc.go:667-674 does not hold yet: the pull
-request `pr` can change no more and does not hold the commit `commit`: it is closed without merging (a reopen is a new
-pull request), or merged, into any branch, at another head. -/
+/-- doc.go:796-798: the pull request `pr` can change no more and does not hold the commit `commit`: it is closed without
+merging (a reopen is a new pull request), or merged, into any branch, at another head. -/
 def SettledAt (pr : PullRequest) (commit : String) : Prop :=
   pr.state = PullRequestClosed ∨ pr.state = PullRequestMerged ∧ pr.head ≠ commit
 
 instance (pr : PullRequest) (commit : String) : Decidable (SettledAt pr commit) := by
   unfold SettledAt; infer_instance
 
-/-- LEGION's rulings of 2026-12-18 16:29Z and 17:48Z (INFRA-3570), which doc.go:667-674 does not hold yet: where
-PullRequest is settled against row's Commit (`SettledAt`) and the tree does not linger, the event ends the hold as the
-refusal the completion would have had at its own time (`settledPullRequestWords`: closed without merging, or naming
-the merged head). From the state where PullRequest is p's, T, its wait cleared and its pass count raised, enters its
-place again moved back, carrying no report, since the refusal is of the one row holds, with those words as the reason
-of the start it owes (To enter a place, the copy's `enter`), and row's run ends failed, returned to T's place
-(`endHold`). -/
+/-- doc.go:796-798, 803-806: where PullRequest is settled against row's Commit (`SettledAt`) and the tree does not
+linger, the event ends the hold as the refusal the completion would have had at its own time (`settledPullRequestWords`:
+closed without merging, or naming the merged head). From the state where PullRequest is p's, T, its wait cleared and its
+pass count raised, enters its place again moved back, carrying no report, since the refusal is of the one row holds,
+with those words as the reason of the start it owes (To enter a place, the copy's `enter`), and row's run ends failed,
+returned to T's place (`endHold`). -/
 def refused (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) (T : Task) (row : Row) :
     State × List Effect :=
   let st := endHold { s := recorded s p, effects := [], «at» := t } ti
     (settledPullRequestWords T.id row.commit p.pullRequest) (rowRun s T row)
   (st.s, st.effects)
 
-/-- LEGION's ruling of 2026-12-18 20:12Z (INFRA-3570): T's work is on main at the event `p`: T is on main (`onMain`:
-its own pull request merged to main, or its passed head merged outside it), or p's pull request merged to main. -/
+/-- doc.go:798-799: T's work is on main at the event `p`: T is on main (`onMain`: its own pull request merged to main,
+or its passed head merged outside it), or p's pull request merged to main. -/
 def WorkOnMain (T : Task) (p : PullRequestEvent) : Prop :=
   onMain T = true ∨ p.pullRequest.state = PullRequestMerged ∧ p.pullRequest.mergedIntoIssueBase = false
 
 instance (T : Task) (p : PullRequestEvent) : Decidable (WorkOnMain T p) := by unfold WorkOnMain; infer_instance
 
-/-- LEGION's ruling of 2026-12-18 20:12Z (INFRA-3570), which doc.go:667-674 does not hold yet: where the pull request
-is settled against row's Commit, the tree does not linger and T's work is on main (`WorkOnMain`), the hold ends by
-applying T's step as work on main (R7: no more work is asked of a merged task): from the state where PullRequest is
-p's and MovedAt is t, T moves on as a report's move does, carrying row's report as the record holds it, under the
-implement word at an implementing step (so the runner finds its row) and under no word at a custom step (`carried`),
-telling Owner phase-finished and ending row's run, and its passed head is the head on main (`mainHead`, `applyOnMain`).
-Row, and its Commit, stay: the held commit, on no merged head, which the close's unmerged heads read. -/
+/-- doc.go:798-803: where the pull request is settled against row's Commit, the tree does not linger and T's work is on
+main (`WorkOnMain`), the hold ends by applying T's step as work on main (R7: no more work is asked of a merged task):
+from the state where PullRequest is p's and MovedAt is t, T moves on as a report's move does, carrying row's report as
+the record holds it, under the implement word (so the runner finds its row), telling Owner phase-finished and ending
+row's run, and its passed head is the head on main (`mainHead`, `applyOnMain`). Row, and its Commit, stay: the held
+commit, on no merged head, which the close's unmerged heads read. -/
 def onMainApplied (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat) (T : Task) (row : Row) :
     State × List Effect :=
   let st := applyOnMain { s := recorded s p, effects := [], «at» := t } t ti
-    (carried T row) (phaseFinished s T row) (rowRun s T row)
+    (carried row) (phaseFinished s T row) (rowRun s T row)
     (mainHead T p.pullRequest)
   (st.s, st.effects)
 
-/-- The whole output doc.go:768-788 gives a pull request event `p` at time `t` in the state `s`: row, the row of T's own
-step (`stepRow`), and its cases of a pull request that can change no more. T is not judged (`Judged`) where its steps
-passed, or where it stands does not take row's Verdict as an implementation's completion; then its event records the
-pull request and changes nothing more. -/
+/-- The whole output doc.go:790-810 gives a pull request event `p` at time `t` in the state `s`: row, the row of T's own
+step (`stepRow`), and its cases of a pull request that can change no more. A task whose steps passed is not judged
+(`Judged`), so its event records the pull request and changes nothing more. -/
 def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List Effect :=
   -- "changes nothing where p is not Own"
   if ¬ Own s p then (s, [])
@@ -219,14 +192,14 @@ def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List E
       let T := s.tasks.getD ti default
       let row := stepRow s T
       if Judged T row then
-        -- LEGION 2026-12-18 16:29Z and 17:48Z: a pull request closed, or merged at another head, ends the hold; 20:12Z:
-        -- as work on main where T's work is on main.
+        -- doc.go:796-806: a pull request closed, or merged at another head, ends the hold, as work on main where T's
+        -- work is on main.
         if SettledAt p.pullRequest row.commit then
           if s.lingers = false then
             if WorkOnMain T p then onMainApplied s t p ti T row else refused s t p ti T row
           else (recorded s p, [])
         else if row.commit = p.pullRequest.head then
-          -- "where the tree does not linger and PullRequest lets an implementation move", or is merged (LEGION 15:40Z)
+          -- doc.go:807-808: "where the tree does not linger and PullRequest lets an implementation move or is merged"
           if s.lingers = false ∧ Applies p.pullRequest then moved s t p ti T row
           else (recorded s p, [])
         -- "at another head, where p.Tells and PullRequest is open"
@@ -238,7 +211,7 @@ def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List E
 end PullRequestRules
 
 open PullRequestRules in
-/-- doc.go:667-674 over a step function `stepFn`: at every state `s` and every pull request event `e`, the output is
+/-- doc.go:790-810 over a step function `stepFn`: at every state `s` and every pull request event `e`, the output is
 the whole output the rule gives `e`'s pull request event at `e`'s time (`PullRequestRules.outcome`). -/
 def PullRequestEventRule (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventPullRequest → stepFn s e = outcome s e.«at» e.pullRequest
@@ -324,51 +297,14 @@ theorem endHold_result (st : Stepping) (ti : Nat) (reason : String) (w : StepRec
   unfold endHold
   rfl
 
-/-- `endingOf` at a step that is not a review: the phase-finished notice of `stands`, and the end of the run at row's
-Commit. -/
-theorem endingOf_held {stands : Phase} (h : (stands == Reviewing) = false) (s : State) (T : Task) (row : Row)
-    (entry : Run) :
-    endingOf s T stands row entry =
-      ({ (default : Notice) with
-          to := s.owner, kind := NoticePhaseFinished, task := T.id, place := T.«at»,
-          role := (stepAt T T.«at»).1.role, phase := stands, summary := row.summary, verdict := row.verdict },
+theorem endingOf_implementing (s : State) (T : Task) (row : Row) (entry : Run) :
+    endingOf s T Implementing row entry =
+      (phaseFinished s T row,
         { (default : StepRecord) with
           task := T.id, place := T.«at», role := (stepAt T T.«at»).1.role, claim := row.claim, entry := entry.entry,
           record := row.record, commit := row.commit }) := by
-  unfold endingOf
-  simp [h]
-
-/-- An implementation's completion is taken only where the task stands in implementing or at a custom step. -/
-theorem stands_of_completion {T : Task} {stands : Phase} {verdict : String}
-    (h : implementationCompletion T stands verdict = true) : stands = Implementing ∨ stands = StepPhase := by
-  cases h1 : stands == Implementing
-  · cases h2 : stands == StepPhase
-    · unfold implementationCompletion at h
-      simp [h1, h2] at h
-    · exact Or.inr (beq_iff_eq.mp h2)
-  · exact Or.inl (beq_iff_eq.mp h1)
-
-/-- A judged task stands in implementing or at a custom step. -/
-theorem judged_stands {T : Task} {row : Row} (h : Judged T row) :
-    CaseRules.phaseOf T = Implementing ∨ CaseRules.phaseOf T = StepPhase :=
-  stands_of_completion h.1
-
-/-- Where T stands in implementing or at a custom step, the copy's `handoffOf` gives the word `carried` names. -/
-theorem handoffOf_held {T : Task} (hs : CaseRules.phaseOf T = Implementing ∨ CaseRules.phaseOf T = StepPhase) :
-    handoffOf (CaseRules.phaseOf T) =
-      (if CaseRules.phaseOf T = Implementing then "implement" else "",
-        if CaseRules.phaseOf T = Implementing then Implementer else "") := by
-  rcases hs with h | h <;> rw [h] <;>
-    first | decide | simp [handoffOf, Implementing, StepPhase, Planning, Testing, Reviewing]
-
-/-- The copy's words of notice (pull-request-missing) are `missingWords`. -/
-theorem heldHeadWords_eq (s : State) (T : Task) (row : Row) (pr : PullRequest) :
-    heldHeadWords s T row pr = missingWords s T row pr := by
-  unfold heldHeadWords missingWords
-  rw [CaseRules.standing_rule]
-  by_cases h : CaseRules.phaseOf T = Implementing
-  · rw [if_pos (beq_iff_eq.mpr h), if_pos h]
-  · rw [if_neg (fun h' => h (beq_iff_eq.mp h')), if_neg h] <;> rfl
+  unfold endingOf phaseFinished
+  simp [Implementing, Reviewing]
 
 theorem letsMove_iff (pr : PullRequest) : LetsMove pr ↔ letsImplementationMove pr = true := by
   unfold LetsMove letsImplementationMove
@@ -423,128 +359,114 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
         simp only [hP, Bool.or_true, ↓reduceIte, hJ]
         rfl
       have hP' : stepsPassed T = false := by simpa using hP
-      simp only [hP', Bool.or_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      simp only [hP', Bool.or_false]
       simp only [CaseRules.standing_rule, CaseRules.entryRun_rule]
       generalize stepRow s T = w
-      by_cases hs : CaseRules.phaseOf T = Implementing ∨ CaseRules.phaseOf T = StepPhase
-      case neg =>
-        -- T stands where no completion is an implementation's: the copy returns before it reads the row.
-        have hs' : (CaseRules.phaseOf T != Implementing && CaseRules.phaseOf T != StepPhase) = true := by
-          simp only [Bool.and_eq_true, bne_iff_ne, ne_eq]
-          exact ⟨fun h => hs (Or.inl h), fun h => hs (Or.inr h)⟩
-        have hJ : ¬ Judged T w := fun h => hs (stands_of_completion h.1)
-        simp only [hs', hJ, ↓reduceIte]
-        rfl
-      case pos =>
-        have hs' : (CaseRules.phaseOf T != Implementing && CaseRules.phaseOf T != StepPhase) = false := by
-          rcases hs with h | h <;> simp [h]
-        have hR : (CaseRules.phaseOf T == Reviewing) = false := by
-          rcases hs with h | h <;> rw [h] <;> first | decide | simp [Implementing, StepPhase, Reviewing]
-        simp only [hs', Bool.false_eq_true, ↓reduceIte, endingOf_held hR, handoffOf_held hs]
-        by_cases hJ : Judged T w
-        case neg =>
-          have hc : (!implementationCompletion T (CaseRules.phaseOf T) w.verdict ||
-              (w.commit == "" && w.record == "")) = true := by
-            cases hi : implementationCompletion T (CaseRules.phaseOf T) w.verdict
-            · rfl
-            · have h1 : w.commit = "" := Classical.byContradiction fun h1 => hJ ⟨hi, hP', Or.inl h1⟩
-              have h2 : w.record = "" := Classical.byContradiction fun h2 => hJ ⟨hi, hP', Or.inr h2⟩
-              simp [h1, h2]
-          simp only [hc, hJ, ↓reduceIte]
-          rfl
-        case pos =>
-          have hc : (!implementationCompletion T (CaseRules.phaseOf T) w.verdict ||
-              (w.commit == "" && w.record == "")) = false := by
-            rw [hJ.1]
-            rcases hJ.2.2 with h | h <;> simp [h]
-          rw [ite_eq_left_of_eq_true _ _ (eq_true hJ)]
-          simp only [hc, Bool.false_eq_true, ↓reduceIte]
-          by_cases hS : SettledAt p.pullRequest w.commit
-          · have hS' := (settled_iff p.pullRequest w.commit).mpr hS
-            rw [ite_eq_left_of_eq_true _ _ (eq_true hS)]
-            simp only [hS', ↓reduceIte]
-            by_cases hl : s.lingers = false
-            · have hl' : (!s.lingers) = true := by rw [hl]; rfl
-              rw [ite_eq_left_of_eq_true _ _ (eq_true hl)]
-              simp only [hl', ↓reduceIte]
-              by_cases hW : WorkOnMain T p
-              · have hW' : (onMain T || mergedToMain p.pullRequest) = true := by
-                  rcases hW with h | ⟨h1, h2⟩
-                  · simp [h]
-                  · simp [mergedToMain, h1, h2]
-                rw [ite_eq_left_of_eq_true _ _ (eq_true hW)]
-                simp only [hW', ↓reduceIte]
-                unfold onMainApplied
-                rw [show rowRun s T w = { (endingOf s T (CaseRules.phaseOf T) w
+      · simp only [endingOf_implementing]
+        have hword : (handoffOf Implementing).1 = "implement" := by simp [handoffOf, Implementing, Planning]
+        simp only [hword]
+        by_cases hs : CaseRules.phaseOf T = Implementing
+        · by_cases hc : w.commit = "" ∧ w.record = ""
+          · have hJ : ¬ Judged T w := fun h => h.2.2.elim (fun h' => h' hc.1) (fun h' => h' hc.2)
+            simp [hs, hc, hJ]; rfl
+          · have hJ : Judged T w := ⟨hs, hP', by
+              by_cases h1 : w.commit = ""
+              · exact Or.inr fun h2 => hc ⟨h1, h2⟩
+              · exact Or.inl h1⟩
+            have hc' : (w.commit == "" && w.record == "") = false := by
+              by_cases h1 : w.commit = ""
+              · have h2 : ¬ w.record = "" := fun h2 => hc ⟨h1, h2⟩
+                simp [h2]
+              · simp [h1]
+            rw [ite_eq_left_of_eq_true _ _ (eq_true hJ)]
+            simp only [hs, hc', bne_self_eq_false, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
+            by_cases hS : SettledAt p.pullRequest w.commit
+            · have hS' := (settled_iff p.pullRequest w.commit).mpr hS
+              rw [ite_eq_left_of_eq_true _ _ (eq_true hS)]
+              simp only [hS', ↓reduceIte]
+              by_cases hl : s.lingers = false
+              · have hl' : (!s.lingers) = true := by rw [hl]; rfl
+                rw [ite_eq_left_of_eq_true _ _ (eq_true hl)]
+                simp only [hl', ↓reduceIte]
+                by_cases hW : WorkOnMain T p
+                · have hW' : (onMain T || mergedToMain p.pullRequest) = true := by
+                    rcases hW with h | ⟨h1, h2⟩
+                    · simp [h]
+                    · simp [mergedToMain, h1, h2]
+                  rw [ite_eq_left_of_eq_true _ _ (eq_true hW)]
+                  simp only [hW', ↓reduceIte]
+                  unfold onMainApplied
+                  rw [show rowRun s T w = { (endingOf s T Implementing w
+                      ((CaseRules.runThere s.runs T.id T.«at» (stepAt T T.«at»).1.role).getD
+                        default)).2 with result := ResultPassed } from by
+                    rw [endingOf_implementing]; rfl,
+                    applyOnMain_passed _ _ _ _ _ _ _ (by rw [endingOf_implementing]; rfl), endingOf_implementing]
+                  rfl
+                have hW' : (onMain T || mergedToMain p.pullRequest) = false := by
+                  refine Bool.eq_false_iff.mpr fun h => hW ?_
+                  simp only [Bool.or_eq_true] at h
+                  rcases h with h | h
+                  · exact Or.inl h
+                  · unfold mergedToMain at h
+                    simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at h
+                    exact Or.inr h
+                rw [ite_eq_right_of_eq_false _ _ (eq_false hW)]
+                simp only [hW', Bool.false_eq_true, ↓reduceIte]
+                unfold refused
+                rw [show rowRun s T w = { (endingOf s T Implementing w
                     ((CaseRules.runThere s.runs T.id T.«at» (stepAt T T.«at»).1.role).getD
                       default)).2 with result := ResultPassed } from by
-                  rw [endingOf_held hR]; rfl,
-                  applyOnMain_passed _ _ _ _ _ _ _ (by rw [endingOf_held hR]; rfl), endingOf_held hR]
+                  rw [endingOf_implementing]; rfl, endHold_result, endingOf_implementing]
                 rfl
-              have hW' : (onMain T || mergedToMain p.pullRequest) = false := by
-                refine Bool.eq_false_iff.mpr fun h => hW ?_
-                simp only [Bool.or_eq_true] at h
-                rcases h with h | h
-                · exact Or.inl h
-                · unfold mergedToMain at h
-                  simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at h
-                  exact Or.inr h
-              rw [ite_eq_right_of_eq_false _ _ (eq_false hW)]
-              simp only [hW', Bool.false_eq_true, ↓reduceIte]
-              unfold refused
-              rw [show rowRun s T w = { (endingOf s T (CaseRules.phaseOf T) w
-                  ((CaseRules.runThere s.runs T.id T.«at» (stepAt T T.«at»).1.role).getD
-                    default)).2 with result := ResultPassed } from by
-                rw [endingOf_held hR]; rfl, endHold_result, endingOf_held hR]
-              rfl
-            · have hl' : (!s.lingers) = false := by
-                cases h1 : s.lingers
-                · exact absurd h1 hl
-                · rfl
-              rw [ite_eq_right_of_eq_false _ _ (eq_false hl)]
-              simp only [hl', Bool.false_eq_true, ↓reduceIte]
-              rfl
-          have hS' : (p.pullRequest.state == PullRequestClosed ||
-              p.pullRequest.state == PullRequestMerged && w.commit != p.pullRequest.head) = false :=
-            Bool.eq_false_iff.mpr fun h => hS ((settled_iff p.pullRequest w.commit).mp h)
-          rw [ite_eq_right_of_eq_false _ _ (eq_false hS)]
-          simp only [hS', Bool.false_eq_true, ↓reduceIte]
-          by_cases hh : w.commit = p.pullRequest.head
-          · have hh' : (w.commit == p.pullRequest.head) = true := by simp [hh]
-            rw [ite_eq_left_of_eq_true _ _ (eq_true hh)]
-            simp only [hh', ↓reduceIte]
-            by_cases hm : s.lingers = false ∧ Applies p.pullRequest
-            · have hm' : (!s.lingers && appliesImplementation p.pullRequest) = true := by
-                rw [applies_iff] at hm; simp [hm.1, hm.2]
-              rw [ite_eq_left_of_eq_true _ _ (eq_true hm)]
-              simp only [hm', ↓reduceIte]
-              unfold moved
-              rw [show rowRun s T w = { (endingOf s T (CaseRules.phaseOf T) w
-                  ((CaseRules.runThere s.runs T.id T.«at» (stepAt T T.«at»).1.role).getD
-                    default)).2 with result := ResultPassed } from by
-                rw [endingOf_held hR]; rfl, moveOn_passed _ _ _ _ _ (by rw [endingOf_held hR]; rfl),
-                endingOf_held hR]
-              rfl
-            · have hm' : (!s.lingers && appliesImplementation p.pullRequest) = false := by
-                rw [applies_iff] at hm
-                cases hl : s.lingers <;> cases hlm : appliesImplementation p.pullRequest <;> simp_all
-              rw [ite_eq_right_of_eq_false _ _ (eq_false hm)]
-              simp only [hm', Bool.false_eq_true, ↓reduceIte]
-              rfl
-          · have hh' : (w.commit == p.pullRequest.head) = false := by simp [hh]
-            rw [ite_eq_right_of_eq_false _ _ (eq_false hh)]
-            simp only [hh', Bool.false_eq_true, ↓reduceIte]
-            by_cases ht : p.tells = true ∧ p.pullRequest.state = PullRequestOpen
-            · have ht' : (p.tells && p.pullRequest.state == PullRequestOpen) = true := by simp [ht.1, ht.2]
-              rw [ite_eq_left_of_eq_true _ _ (eq_true ht)]
-              simp only [ht', ↓reduceIte]
-              unfold tellPullRequestAtAnotherHead
-              rw [heldHeadWords_eq] <;> rfl
-            · have ht' : (p.tells && p.pullRequest.state == PullRequestOpen) = false := by
-                cases h1 : p.tells <;> simp_all
-              rw [ite_eq_right_of_eq_false _ _ (eq_false ht)]
-              simp only [ht', Bool.false_eq_true, ↓reduceIte]
-              rfl
+              · have hl' : (!s.lingers) = false := by
+                  cases h1 : s.lingers
+                  · exact absurd h1 hl
+                  · rfl
+                rw [ite_eq_right_of_eq_false _ _ (eq_false hl)]
+                simp only [hl', Bool.false_eq_true, ↓reduceIte]
+                rfl
+            have hS' : (p.pullRequest.state == PullRequestClosed ||
+                p.pullRequest.state == PullRequestMerged && w.commit != p.pullRequest.head) = false :=
+              Bool.eq_false_iff.mpr fun h => hS ((settled_iff p.pullRequest w.commit).mp h)
+            rw [ite_eq_right_of_eq_false _ _ (eq_false hS)]
+            simp only [hS', Bool.false_eq_true, ↓reduceIte]
+            by_cases hh : w.commit = p.pullRequest.head
+            · have hh' : (w.commit == p.pullRequest.head) = true := by simp [hh]
+              rw [ite_eq_left_of_eq_true _ _ (eq_true hh)]
+              simp only [hh', ↓reduceIte]
+              by_cases hm : s.lingers = false ∧ Applies p.pullRequest
+              · have hm' : (!s.lingers && appliesImplementation p.pullRequest) = true := by
+                  rw [applies_iff] at hm; simp [hm.1, hm.2]
+                rw [ite_eq_left_of_eq_true _ _ (eq_true hm)]
+                simp only [hm', ↓reduceIte]
+                unfold moved
+                rw [show rowRun s T w = { (endingOf s T Implementing w
+                    ((CaseRules.runThere s.runs T.id T.«at» (stepAt T T.«at»).1.role).getD
+                      default)).2 with result := ResultPassed } from by
+                  rw [endingOf_implementing]; rfl, moveOn_passed _ _ _ _ _ (by rw [endingOf_implementing]; rfl),
+                  endingOf_implementing]
+                rfl
+              · have hm' : (!s.lingers && appliesImplementation p.pullRequest) = false := by
+                  rw [applies_iff] at hm
+                  cases hl : s.lingers <;> cases hlm : appliesImplementation p.pullRequest <;> simp_all
+                rw [ite_eq_right_of_eq_false _ _ (eq_false hm)]
+                simp only [hm', Bool.false_eq_true, ↓reduceIte]
+                rfl
+            · have hh' : (w.commit == p.pullRequest.head) = false := by simp [hh]
+              rw [ite_eq_right_of_eq_false _ _ (eq_false hh)]
+              simp only [hh', Bool.false_eq_true, ↓reduceIte]
+              by_cases ht : p.tells = true ∧ p.pullRequest.state = PullRequestOpen
+              · have ht' : (p.tells && p.pullRequest.state == PullRequestOpen) = true := by simp [ht.1, ht.2]
+                rw [ite_eq_left_of_eq_true _ _ (eq_true ht)]
+                simp only [ht', ↓reduceIte]
+                rfl
+              · have ht' : (p.tells && p.pullRequest.state == PullRequestOpen) = false := by
+                  cases h1 : p.tells <;> simp_all
+                rw [ite_eq_right_of_eq_false _ _ (eq_false ht)]
+                simp only [ht', Bool.false_eq_true, ↓reduceIte]
+                rfl
+        · have hJ : ¬ Judged T w := fun h => hs h.1
+          simp [hs, hJ]; rfl
 
 /-- A step's row that holds a completion is a kept row: where none is kept, `stepRow` answers the zero row, which holds
 none. -/
@@ -594,7 +516,7 @@ theorem stepRow_implementer {s : State} {T : Task} (hS : Progress.ImplementerSte
 
 end PullRequestRules
 
-/-- The copy's `step` meets doc.go:667-674. -/
+/-- The copy's `step` meets doc.go:790-810. -/
 theorem pull_request_event_rule : PullRequestEventRule step := by
   intro s e hk
   have h : step s e = pullRequestEvent s e.«at» e.pullRequest := by
@@ -605,9 +527,8 @@ theorem pull_request_event_rule : PullRequestEventRule step := by
 open PullRequestRules in
 /-- A pull request event moves a task only on a completed row of the task's own current step, over a step function
 `stepFn`. At every state `s` and every pull request event `e`, an output whose tasks differ from `s`'s acts on T, the
-task `e` names, on `stepRow s T`, the row of T's step where it stands: T is judged (where it stands takes that row's
-Verdict as an implementation's completion, implementing or a custom step that implements with row's Verdict pass, and
-that row holds a completion, a Commit or a Record), that row completed (Completed above 0) under the loader's contract
+task `e` names, on `stepRow s T`, the row of T's step where it stands: T is judged (it stands in implementing and that
+row holds a completion, a Commit or a Record), that row completed (Completed above 0) under the loader's contract
 `Progress.CompletionsCompleted` (a fact of the state, since a judged row is a kept one, `stepRow_kept`), and the output
 is one of the rule's moves on that row: at the pull request's head equal to the row's Commit, T's move (`moved`); where
 the pull request is settled against that Commit (`SettledAt`), the hold's end as work on main (`onMainApplied`) or as
@@ -627,7 +548,7 @@ def MovesOnOwnRow (stepFn : State → Event → State × List Effect) : Prop :=
               (stepRow s (s.tasks.getD ti default))))
 
 open PullRequestRules in
-/-- The copy's `step` meets LEGION's rule: a pull request event moves a task only on a completed row of the task's own
+/-- The copy's `step` meets `MovesOnOwnRow`: a pull request event moves a task only on a completed row of the task's own
 current step. -/
 theorem pull_request_moves_on_own_row : MovesOnOwnRow step := by
   intro s e hk
@@ -673,8 +594,8 @@ theorem pull_request_moves_on_own_row : MovesOnOwnRow step := by
 
 namespace PullRequestRules
 
-/-! The fixtures of `Workflow.Witness` that the coverage reads (`Proofs.lean:7284-7314, 7317` at 57f5eba35f98), copied
-as they are, since `Cores.Workflow.Proofs` does not build at that commit. -/
+/-! The fixtures of `Workflow.Witness` in `Proofs.lean` that the coverage reads, the same definitions, so that this
+module does not import `Cores.Workflow.Proofs`. -/
 namespace Witness
 
 def stepOf (phase role claim : String) (implements : Bool := false) : LineStep :=
@@ -718,7 +639,7 @@ open Witness
 /-- The implementer's pass at `h9`, a head the pull request, open at `h2`, does not hold. -/
 def heldPass : Report := { implementer with gitHubUnread := true, commit := "h9" }
 
-/-- The state the held pass leaves: task `a` held in implementing (doc.go:533-536). -/
+/-- The state the held pass leaves: task `a` held in implementing (doc.go:600-604). -/
 def held : State := (step (at_ 2) (NewReport 200 heldPass)).1
 
 /-- A pull request event of the task `task`, at the head `head`, of held's pull request: Own, since it has the Repo and
@@ -771,7 +692,7 @@ theorem covers_held_pass_moves :
   decide +kernel
 
 /-- Not Own: the same event at the same head, of another pull request than task `a`'s own (another Number), changes
-nothing. Restated for S1: the event carries no Own, so "not task `a`'s own" is a pull request that is not held's. -/
+nothing. The event carries no Own, so "not task `a`'s own" is a pull request that is not held's. -/
 theorem covers_not_own :
     ¬ Own held (otherEvent "a" "h9" false).pullRequest ∧ step held (otherEvent "a" "h9" false) = (held, []) := by
   decide +kernel
@@ -809,12 +730,13 @@ theorem covers_no_task :
     step held (prEvent "z" "h9" true) = (recorded held (prEvent "z" "h9" true).pullRequest, []) := by
   decide +kernel
 
-/-- Own, at another head, the pull request merged into another issue's branch (LEGION 2026-12-18 16:29Z): the hold ends
-as the completion's refusal. Task `a` stays at implementing (2), its pass count raised; the implementer is owed again
-with the words that name the merged head `h7`, its start opened; the held run ends failed, returned to place 2; and the
-row no longer holds the completion. Merged to main at `h7` (LEGION 20:12Z), the hold ends as work on main: `a` moves on
-to place 3, its pass count kept, its passed head `h7`, its step's row still holding the completion at `h9`, and
-no refusal. While the tree lingers, nothing more changes. -/
+/-- Own, at another head, the pull request merged into another issue's branch, the tree not lingering and T's work not
+on main (doc.go:796-798, 803-806): the hold ends as the completion's refusal. Task `a` stays at implementing (2), its
+pass count raised; the implementer is owed again with the words that name the merged head `h7`, its start opened; the
+held run ends failed, returned to place 2; and the row no longer holds the completion. Merged to main at `h7`, T's work
+then on main (doc.go:798-803), the hold ends as work on main: `a` moves on to place 3, its pass count kept, its passed
+head `h7`, its step's row still holding the completion at `h9`, and no refusal. While the tree lingers, nothing more
+changes (doc.go:809-810). -/
 theorem covers_merged_other_head :
     step held (mergedEvent "h7" true) = refused held 300 (mergedEvent "h7" true).pullRequest 0 heldTask heldRow ∧
     (step held (mergedEvent "h7" true)).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
@@ -834,9 +756,10 @@ theorem covers_merged_other_head :
       (recorded { held with lingers := true } (mergedEvent "h7" false).pullRequest, []) := by
   decide +kernel
 
-/-- Own, the pull request closed without merging (LEGION 2026-12-18 17:48Z): at another head, or at row's Commit, the
-hold ends as the completion's refusal, closed without merging: the implementer is owed again with those words, its
-start opened, and the held run ends; while the tree lingers, PullRequest becomes p's and nothing more changes. -/
+/-- Own, the pull request closed without merging, the tree not lingering and T's work not on main (doc.go:796-798,
+803-806): at another head, or at row's Commit, the hold ends as the completion's refusal, closed without merging: the
+implementer is owed again with those words, its start opened, and the held run ends; while the tree lingers, PullRequest
+becomes p's and nothing more changes (doc.go:809-810). -/
 theorem covers_closed_after_hold :
     step held (closedEvent "h7") = refused held 300 (closedEvent "h7").pullRequest 0 heldTask heldRow ∧
     (step held (closedEvent "h9")).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
@@ -844,62 +767,6 @@ theorem covers_closed_after_hold :
     ((step held (closedEvent "h9")).2.getD 2 default).step.result = ResultFailed ∧
     step { held with lingers := true } (closedEvent "h9") =
       (recorded { held with lingers := true } (closedEvent "h9").pullRequest, []) := by
-  decide +kernel
-
-/-- Task `a`'s line with a custom step at place 2 (the phase step) of the role `builder`, of the implementation type
-where `implements`. -/
-def customLine (implements : Bool) : List LineStep :=
-  [Witness.stepOf Planning Planner "p", Witness.stepOf StepPhase "builder" "b" implements,
-   Witness.stepOf Testing Tester "t"]
-
-/-- Task `a` running at its custom step (place 2), each step to it entered once; the step's row holds a completion at
-`h9` with the Verdict `verdict`; its pull request is open at `h2`. -/
-def customAt (implements : Bool) (verdict : String) : State :=
-  { (default : State) with
-    issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect",
-    pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h2", mergeState := "clean" },
-    tasks := [{ Witness.task with line := customLine implements, «at» := 2 }],
-    runs := [Witness.run 1 Planner "p" 1, Witness.run 2 "builder" "b" 1],
-    rows := [{ (default : Row) with
-      task := "a", place := 2, role := "builder", claim := "b", commit := "h9", record := "rec", verdict }] }
-
-/-- Task `a` and the row of its custom step, of `customAt`. -/
-def customTask (implements : Bool) (verdict : String) : Task := (customAt implements verdict).tasks.getD 0 default
-def customRow (implements : Bool) (verdict : String) : Row :=
-  stepRow (customAt implements verdict) (customTask implements verdict)
-
-/-- Task `a`'s own pull request event at `head`, told where `tells`: Own, since it has the Repo and Number of
-`customAt`'s PullRequest. -/
-def customEvent (implements : Bool) (verdict head : String) (tells : Bool) : Event :=
-  NewPullRequest 300 { task := "a", tells, pullRequest := { (customAt implements verdict).pullRequest with head } }
-
-/-- Main's replacement for legion #11578 (`held.go:31-38`), at a custom step that implements, its row's Verdict pass:
-T is judged, so the pull request at row's Commit moves `a` on from its custom step (2) to testing (3) as a report's
-move does (`moved`), carrying row's report under no word. At another head, told, the pull request open, Owner is told
-with the step's words (`missingWords`), not the implementer's. The same row failed, or the same step not of the
-implementation type, is not judged: the pull request is recorded and nothing more changes. -/
-theorem covers_custom_step :
-    Judged (customTask true VerdictPass) (customRow true VerdictPass) ∧
-    step (customAt true VerdictPass) (customEvent true VerdictPass "h9" false) =
-      moved (customAt true VerdictPass) 300 (customEvent true VerdictPass "h9" false).pullRequest 0
-        (customTask true VerdictPass) (customRow true VerdictPass) ∧
-    (step (customAt true VerdictPass) (customEvent true VerdictPass "h9" false)).1.tasks.map (·.«at») = [3] ∧
-    (carried (customTask true VerdictPass) (customRow true VerdictPass)).word = "" ∧
-    step (customAt true VerdictPass) (customEvent true VerdictPass "h7" true) =
-      ({ recorded (customAt true VerdictPass) (customEvent true VerdictPass "h7" true).pullRequest with
-          lastEffect := (customAt true VerdictPass).lastEffect + 1 },
-        [missing (customAt true VerdictPass) (customTask true VerdictPass) (customRow true VerdictPass)
-          (customEvent true VerdictPass "h7" true).pullRequest.pullRequest]) ∧
-    missingWords (customAt true VerdictPass) (customTask true VerdictPass) (customRow true VerdictPass)
-        (customEvent true VerdictPass "h7" true).pullRequest.pullRequest ≠
-      pullRequestAtAnotherHeadWords "L-7" "h9" (customEvent true VerdictPass "h7" true).pullRequest.pullRequest
-        (customAt true VerdictPass).implementer ∧
-    ¬ Judged (customTask true VerdictFail) (customRow true VerdictFail) ∧
-    step (customAt true VerdictFail) (customEvent true VerdictFail "h9" false) =
-      (recorded (customAt true VerdictFail) (customEvent true VerdictFail "h9" false).pullRequest, []) ∧
-    ¬ Judged (customTask false VerdictPass) (customRow false VerdictPass) ∧
-    step (customAt false VerdictPass) (customEvent false VerdictPass "h9" false) =
-      (recorded (customAt false VerdictPass) (customEvent false VerdictPass "h9" false).pullRequest, []) := by
   decide +kernel
 
 end PullRequestRules
@@ -920,10 +787,8 @@ end PullRequestRules
 #guard_msgs in #print axioms PullRequestRules.rowAt_eq
 /-- info: 'Workflow.PullRequestRules.moveOn_passed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms PullRequestRules.moveOn_passed
-/-- info: 'Workflow.PullRequestRules.endingOf_held' depends on axioms: [propext] -/
-#guard_msgs in #print axioms PullRequestRules.endingOf_held
-/-- info: 'Workflow.PullRequestRules.heldHeadWords_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms PullRequestRules.heldHeadWords_eq
+/-- info: 'Workflow.PullRequestRules.endingOf_implementing' depends on axioms: [propext] -/
+#guard_msgs in #print axioms PullRequestRules.endingOf_implementing
 /-- info: 'Workflow.PullRequestRules.letsMove_iff' depends on axioms: [propext] -/
 #guard_msgs in #print axioms PullRequestRules.letsMove_iff
 /-- info: 'Workflow.PullRequestRules.default_commit' does not depend on any axioms -/
@@ -954,8 +819,6 @@ end PullRequestRules
 #guard_msgs in #print axioms PullRequestRules.covers_merged_other_head
 /-- info: 'Workflow.PullRequestRules.covers_closed_after_hold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms PullRequestRules.covers_closed_after_hold
-/-- info: 'Workflow.PullRequestRules.covers_custom_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms PullRequestRules.covers_custom_step
 /-- info: 'Workflow.PullRequestRules.settled_iff' depends on axioms: [propext] -/
 #guard_msgs in #print axioms PullRequestRules.settled_iff
 /-- info: 'Workflow.PullRequestRules.stepRow_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/

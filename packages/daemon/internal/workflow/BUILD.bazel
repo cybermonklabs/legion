@@ -89,6 +89,7 @@ go_library(
         "repository.go",
         "request.go",
         "resume.go",
+        "resume_release.go",
         "retro.go",
         "retro_hold.go",
         "return_carry.go",
@@ -124,7 +125,6 @@ go_library(
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/jjrevset",
         "//packages/daemon/internal/core/workflow",
-        "//packages/daemon/internal/core/workflow/attesttarget",
         "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/experiment",
@@ -176,6 +176,7 @@ go_test(
         "attestation_implementing_review_test.go",
         "attestation_onmain_test.go",
         "attestation_rejoin_explicit_test.go",
+        "attestation_rejoin_replay_test.go",
         "attestation_round_test.go",
         "attestation_test.go",
         "awaiting_children_readers_test.go",
@@ -197,6 +198,8 @@ go_test(
         "blocked_child_test.go",
         "boot_helper_guard_test.go",
         "boot_helper_test.go",
+        "boot_release_stopped_test.go",
+        "boot_release_stopped_two_checks_test.go",
         "boot_resume_entry_test.go",
         "boot_resume_slot_test.go",
         "boot_status_test.go",
@@ -223,11 +226,16 @@ go_test(
         "claims_of_a_task_test.go",
         "clear_generation_test.go",
         "cleared_merge_test.go",
+        "close_agent_status_test.go",
+        "close_boot_entry_test.go",
         "close_doors_test.go",
         "close_events_test.go",
+        "close_judge_doors_test.go",
         "close_root_held_test.go",
         "close_root_test.go",
         "close_test.go",
+        "close_unmerged_change_test.go",
+        "close_upgrade_entry_test.go",
         "close_wait_failed_read_test.go",
         "close_wait_test.go",
         "closed_check_failed_test.go",
@@ -659,6 +667,8 @@ go_test(
     check = ":held_merge_close_check",  # keep
     data = [
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
+        "//packages/daemon/internal/admit:admit.go",  # keep
+        "//packages/daemon/internal/corerun/workflowcore:sources_for_close_census",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
     ],
     deadline = 900,  # keep

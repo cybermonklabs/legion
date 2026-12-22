@@ -468,7 +468,8 @@ def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestE
         st := applyOnMainMovedBack st «at» ti { word, version := row.version, role := row.role,
                                                 session := row.session, head := row.commit, verdict := row.verdict,
                                                 summary := row.summary, body := row.report,
-                                                record := row.record } ended worked (mainHead t pr)
+                                                record := row.record } ended worked
+          (mainHead t pr)
       else
         st := endHoldMovedBack st ti (settledPullRequestWords t.id row.commit pr) worked
   else if row.commit == pr.head then
