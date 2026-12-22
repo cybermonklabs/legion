@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  The event store now gives each issue's spec and plan versions, the prompts the daemon delivered
+  to its workers, each worker session's idle releases and the release whose instructions it
+  loaded, and the hours issues waited on each blocker. Migration
+  `20261222063651_versions_prompts_blockers`, which Dispatch applies at boot with the store's other
+  migrations, adds five columns to `events.issue_facts` (the document and version an
+  `issue.created`, `artifact.created` or `artifact.version` names) and the views
+  `events.document_versions` and `events.document_versions_by_issue` (each spec and plan version,
+  the spec's first at the issue's creation, and each issue's counts), `events.prompts` and
+  `events.prompts_by_session` (each delivery that reached a worker, counted once however many
+  times it was sent, read from the worker lane's sends, refusals, results and confirmations),
+  `events.session_releases` (each worker session's idle releases, and the release of the fresh
+  launch its resumes links reach), and the parameterized views over an issues pattern
+  `events.release_windows` (each daemon release's first and last fresh launch in a window and its
+  sessions by role), `events.issue_blocker_waits` (each stretch an issue waited on a blocker in its
+  `blocked_by` set while neither was done) and `events.issue_blocker_waits_summary` (each blocker's
+  waiters and their hours in a window), each of whose reads is bounded by its table's sort key.
+  Each has a `_public` view that `legion_reader` reads. On a store whose `events.issue_facts` held
+  rows before the migration, an agent runs the refill statements in REFERENCE.md once.
+time: 2026-12-22T06:36:13Z
+custom:
+    Issue: INFRA-979
