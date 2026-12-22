@@ -51,58 +51,61 @@ theorem holdRetro_fields (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold
   · exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   · exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-theorem awaitChildren_fields (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
-    (awaitChildren st ti t mb c n).s.tasks = st.s.tasks.set ti { t with state := TaskAwaitingChildren } ∧
-      Kept st.s (awaitChildren st ti t mb c n).s := by
-  obtain ⟨cs, h⟩ := awaitChildren_eq st ti t mb c n
-  rw [h]
-  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+theorem awaitChildren_fields (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
+    (reason : String) :
+    (awaitChildren st ti t mb c n reason).s.tasks = st.s.tasks.set ti { t with state := TaskAwaitingChildren } ∧
+      Kept st.s (awaitChildren st ti t mb c n reason).s := by
+  unfold awaitChildren
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- A start `holdsStart` holds: the task at its index is put, of its id, in a state other than running. -/
-theorem holdsStart_held {st : Stepping} {t : Task} {mb : Bool} {c : Handoff}
-    (hh : (holdsStart st t mb c default).1 = true) :
-    ∃ t' : Task, (holdsStart st t mb c default).2.s.tasks = st.s.tasks.set (taskIndex st.s.tasks t.id).1 t' ∧
-      t'.id = t.id ∧ t'.state ≠ TaskRunning ∧ Kept st.s (holdsStart st t mb c default).2.s := by
+theorem holdsStart_held {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    (hh : (holdsStart st t mb c default reason).1 = true) :
+    ∃ t' : Task, (holdsStart st t mb c default reason).2.s.tasks = st.s.tasks.set (taskIndex st.s.tasks t.id).1 t' ∧
+      t'.id = t.id ∧ t'.state ≠ TaskRunning ∧ Kept st.s (holdsStart st t mb c default reason).2.s := by
   cases hr : (retroHoldOf st.s t).2
   · cases hc : childrenHold st t (default : Notice).phase
-    · rw [holdsStart_none rfl hr hc] at hh
+    · rw [holdsStart_none (reason := reason) rfl hr hc] at hh
       simp at hh
-    · rw [holdsStart_children rfl hr hc]
-      obtain ⟨h1, h2⟩ := awaitChildren_fields st (taskIndex st.s.tasks t.id).1 t mb c default
+    · rw [holdsStart_children (reason := reason) rfl hr hc]
+      obtain ⟨h1, h2⟩ := awaitChildren_fields st (taskIndex st.s.tasks t.id).1 t mb c default reason
       exact ⟨_, h1, rfl, awaitingChildren_ne_running, h2⟩
-  · rw [holdsStart_retro rfl hr]
-    obtain ⟨t', h1, h2, h3, h4⟩ := holdRetro_fields st (taskIndex st.s.tasks t.id).1 t (retroHoldOf st.s t).1
+  · rw [holdsStart_retro (reason := reason) rfl hr]
+    obtain ⟨t', h1, h2, h3, h4⟩ :=
+      holdRetro_fields st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1
     exact ⟨t', h1, h2, by rw [h3]; exact heldForChildren_ne_running, h4⟩
 
 /-- A start `holdsStart` does not hold: at most the told record of the task's retro hold is reset. -/
-theorem holdsStart_free {st : Stepping} {t : Task} {mb : Bool} {c : Handoff}
-    (hh : (holdsStart st t mb c default).1 = false) :
-    (holdsStart st t mb c default).2 = st ∨
-      (holdsStart st t mb c default).2 =
+theorem holdsStart_free {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    (hh : (holdsStart st t mb c default reason).1 = false) :
+    (holdsStart st t mb c default reason).2 = st ∨
+      (holdsStart st t mb c default reason).2 =
         { st with s.tasks := st.s.tasks.set (taskIndex st.s.tasks t.id).1 { t with retroHeldTold := [] } } := by
   cases hr : (retroHoldOf st.s t).2
   · cases hc : childrenHold st t (default : Notice).phase
-    · rw [holdsStart_none rfl hr hc]
+    · rw [holdsStart_none (reason := reason) rfl hr hc]
       split
       · exact Or.inr rfl
       · exact Or.inl rfl
-    · rw [holdsStart_children rfl hr hc] at hh
+    · rw [holdsStart_children (reason := reason) rfl hr hc] at hh
       simp at hh
-  · rw [holdsStart_retro rfl hr] at hh
+  · rw [holdsStart_retro (reason := reason) rfl hr] at hh
     simp at hh
 
 /-- A held start's ready entry at a merge the issue may take: the task verifies, and no occupant is put in. -/
 theorem enterReady_take_fields (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
     (c : Handoff) (reason : String) (failed : FailedInput)
     (ht : (step.phase == Merging && takesMergeAtMove st.s t) = true) :
-    (enterReady st t step claim mb c reason default true failed).s.tasks =
+    (enterReady st t step claim mb c reason default true failed fresh).s.tasks =
         st.s.tasks.set (taskIndex st.s.tasks t.id).1 { t with state := TaskVerifying } ∧
-      (enterReady st t step claim mb c reason default true failed).s.owed =
+      (enterReady st t step claim mb c reason default true failed fresh).s.owed =
         st.s.owed.filter (fun o => !(o.task == t.id && o.place == t.«at» && o.role == step.role)) ∧
-      (enterReady st t step claim mb c reason default true failed).s.runningAgents = st.s.runningAgents ∧
-      (enterReady st t step claim mb c reason default true failed).s.runningAgentsKnown =
+      (enterReady st t step claim mb c reason default true failed fresh).s.runningAgents = st.s.runningAgents ∧
+      (enterReady st t step claim mb c reason default true failed fresh).s.runningAgentsKnown =
         st.s.runningAgentsKnown ∧
-      (enterReady st t step claim mb c reason default true failed).s.ownArchitect = st.s.ownArchitect := by
+      (enterReady st t step claim mb c reason default true failed fresh).s.ownArchitect = st.s.ownArchitect := by
   rw [enterReady_agent_take st t step claim mb c reason default failed ht]
   unfold takeMerge
   simp only [Id.run_bind, Id.run_pure, putTask, tellEnded_default, emit_eq]
@@ -114,13 +117,13 @@ theorem enterReady_base_fields (st : Stepping) (t : Task) (step : LineStep) (cla
     (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
     (hmb : (step.phase == Merging && t.pullState == PullRequestMerged &&
       t.pullMergedIntoIssueBase) = true) :
-    (enterReady st t step claim mb c reason default true failed).s.tasks = st.s.tasks ∧
-      (enterReady st t step claim mb c reason default true failed).s.owed =
+    (enterReady st t step claim mb c reason default true failed fresh).s.tasks = st.s.tasks ∧
+      (enterReady st t step claim mb c reason default true failed fresh).s.owed =
         st.s.owed.filter (fun o => !(o.task == t.id && o.place == t.«at» && o.role == step.role)) ∧
-      (enterReady st t step claim mb c reason default true failed).s.runningAgents = st.s.runningAgents ∧
-      (enterReady st t step claim mb c reason default true failed).s.runningAgentsKnown =
+      (enterReady st t step claim mb c reason default true failed fresh).s.runningAgents = st.s.runningAgents ∧
+      (enterReady st t step claim mb c reason default true failed fresh).s.runningAgentsKnown =
         st.s.runningAgentsKnown ∧
-      (enterReady st t step claim mb c reason default true failed).s.ownArchitect = st.s.ownArchitect := by
+      (enterReady st t step claim mb c reason default true failed fresh).s.ownArchitect = st.s.ownArchitect := by
   rw [enterReady_agent_mergedBase st t step claim mb c reason default failed ht hmb, tellEnded_default]
   exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
@@ -131,15 +134,15 @@ theorem enterReady_owe_fields (st : Stepping) (t : Task) (step : LineStep) (clai
     (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
     (hmb : (step.phase == Merging && t.pullState == PullRequestMerged &&
       t.pullMergedIntoIssueBase) = false) :
-    (enterReady st t step claim mb c reason default true failed).s.tasks = st.s.tasks ∧
-      (∃ n : Owed, (enterReady st t step claim mb c reason default true failed).s.owed =
+    (enterReady st t step claim mb c reason default true failed fresh).s.tasks = st.s.tasks ∧
+      (∃ n : Owed, (enterReady st t step claim mb c reason default true failed fresh).s.owed =
         st.s.owed.filter (fun o => !(o.task == t.id && o.place == t.«at» && o.role == step.role)) ++ [n] ∧
         n.task = t.id) ∧
-      (enterReady st t step claim mb c reason default true failed).s.runningAgents =
+      (enterReady st t step claim mb c reason default true failed fresh).s.runningAgents =
         startedAgents st.s t step claim ∧
-      (enterReady st t step claim mb c reason default true failed).s.runningAgentsKnown =
+      (enterReady st t step claim mb c reason default true failed fresh).s.runningAgentsKnown =
         st.s.runningAgentsKnown ∧
-      (enterReady st t step claim mb c reason default true failed).s.ownArchitect = st.s.ownArchitect := by
+      (enterReady st t step claim mb c reason default true failed fresh).s.ownArchitect = st.s.ownArchitect := by
   rw [enterReady_agent_owe st t step claim mb c reason default failed ht hmb, tellEnded_default,
     rememberRunningAgent_started]
   split <;> exact ⟨rfl, ⟨_, rfl, rfl⟩, rfl, rfl, rfl⟩
@@ -337,7 +340,7 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
     (h2or : t2.ownersRetro = t.ownersRetro) (hclaim : claimOf B t t.«at» = claim)
     (hfree : ∀ b ∈ B.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
       agentsMatch (startIdentity B t (stepAt t t.«at»).1 claim) ⟨b.agent, b.claimAgent⟩ = false) :
-    AgentInv (enterReady H t2 (stepAt t t.«at»).1 claim mb c reason default true failed).s := by
+    AgentInv (enterReady H t2 (stepAt t t.«at»).1 claim mb c reason default true failed fresh).s := by
   have hd : C5Frames.DistinctTasks B := hB.2.2
   have hsnap := snapshotBut_of hB.1 [t.id]
   have hap := apartBut_of' hB.2.1 [t.id]
@@ -361,8 +364,8 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
     exact h.1.1.trans h2id
   by_cases htk : ((stepAt t t.«at»).1.phase == Merging && takesMergeAtMove H.s t2) = true
   · -- the merge is taken: the task verifies, and no occupant is put in
-    obtain ⟨hSt, hSo, hSr, hSk, hSa⟩ := enterReady_take_fields H t2 _ claim mb c reason failed htk
-    generalize (enterReady H t2 (stepAt t t.«at»).1 claim mb c reason default true failed).s = S
+    obtain ⟨hSt, hSo, hSr, hSk, hSa⟩ := enterReady_take_fields H t2 _ claim mb c reason failed htk (fresh := fresh)
+    generalize (enterReady H t2 (stepAt t t.«at»).1 claim mb c reason default true failed fresh).s = S
       at hSt hSo hSr hSk hSa ⊢
     rw [hindex, hHt, List.set_set] at hSt
     have F := frame S { t2 with state := TaskVerifying } h2id hSt (hSk.trans hHk.known) (hSa.trans hHk.arch)
@@ -375,7 +378,8 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
       t2.pullMergedIntoIssueBase) = true
   · -- the merge is in the issue's base already: the task stays at its merge, which reserves no agent
     obtain ⟨hSt, hSo, hSr, hSk, hSa⟩ := enterReady_base_fields H t2 _ claim mb c reason failed htk' hmb
-    generalize (enterReady H t2 (stepAt t t.«at»).1 claim mb c reason default true failed).s = S
+      (fresh := fresh)
+    generalize (enterReady H t2 (stepAt t t.«at»).1 claim mb c reason default true failed fresh).s = S
       at hSt hSo hSr hSk hSa ⊢
     have F := frame S t2 h2id (hSt.trans hHt) (hSk.trans hHk.known) (hSa.trans hHk.arch)
       (owed_filter (fun o => o.task == t2.id && o.place == t2.«at» && o.role == (stepAt t t.«at»).1.role) hm []
@@ -388,7 +392,8 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
       t2.pullMergedIntoIssueBase) = false := by simpa using hmb
   -- the start is owed
   obtain ⟨hSt, ⟨n, hSo, hn⟩, hSr, hSk, hSa⟩ := enterReady_owe_fields H t2 _ claim mb c reason failed htk' hmb'
-  generalize (enterReady H t2 (stepAt t t.«at»).1 claim mb c reason default true failed).s = S
+    (fresh := fresh)
+  generalize (enterReady H t2 (stepAt t t.«at»).1 claim mb c reason default true failed fresh).s = S
     at hSt hSo hSr hSk hSa ⊢
   have F := frame S t2 h2id (hSt.trans hHt) (hSk.trans hHk.known) (hSa.trans hHk.arch)
     (owed_filter (fun o => o.task == t2.id && o.place == t2.«at» && o.role == (stepAt t t.«at»).1.role) hm [n]
@@ -442,11 +447,11 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
 
 /-- A release of the held start of `t`, at index `ti` of the loop's state `B`, keeps the invariant where
 `holdsStart` holds the task: its retro waits for children, or it waits for its open children. -/
-theorem release_hold {B : State} {st3 : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff}
+theorem release_hold {B : State} {st3 : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
     (hB : AgentInv B) (hti : ti < B.tasks.length) (ht : B.tasks.getD ti default = t)
     (h3t : st3.s.tasks = B.tasks.set ti { t with wait := "" }) (h3k : Kept B st3.s)
-    (hh : (holdsStart st3 { t with wait := "" } mb c default).1 = true) :
-    AgentInv (rememberHeldRetroAgent (holdsStart st3 { t with wait := "" } mb c default).2
+    (hh : (holdsStart st3 { t with wait := "" } mb c default reason).1 = true) :
+    AgentInv (rememberHeldRetroAgent (holdsStart st3 { t with wait := "" } mb c default reason).2
       ({ t with wait := "" } : Task).id).s := by
   have hd : C5Frames.DistinctTasks B := hB.2.2
   have hidB : (B.tasks.getD ti default).id = t.id := by rw [ht]
@@ -456,7 +461,7 @@ theorem release_hold {B : State} {st3 : Stepping} {ti : Nat} {t : Task} {mb : Bo
   obtain ⟨t', hHt, h'id0, h'st, hHk⟩ := holdsStart_held hh
   have h'id : t'.id = t.id := h'id0
   rw [hidx] at hHt
-  generalize (holdsStart st3 { t with wait := "" } mb c default).2 = H at hHt hHk ⊢
+  generalize (holdsStart st3 { t with wait := "" } mb c default reason).2 = H at hHt hHk ⊢
   dsimp only at hHt
   rw [h3t, List.set_set] at hHt
   show AgentInv (rememberHeldRetroAgent H t.id).s
@@ -491,17 +496,17 @@ theorem release_enter {B : State} {st3 : Stepping} {ti : Nat} {t : Task} {mb : B
     (hclaim : claimOf B t t.«at» = claim)
     (hfree : ∀ b ∈ B.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
       agentsMatch (startIdentity B t (stepAt t t.«at»).1 claim) ⟨b.agent, b.claimAgent⟩ = false)
-    (hh : (holdsStart st3 { t with wait := "" } mb c default).1 = false) :
-    AgentInv (enterReady (holdsStart st3 { t with wait := "" } mb c default).2
-      ((holdsStart st3 { t with wait := "" } mb c default).2.s.tasks.getD ti default) (stepAt t t.«at»).1 claim mb c
-      reason default true failed).s := by
+    (hh : (holdsStart st3 { t with wait := "" } mb c default reason).1 = false) :
+    AgentInv (enterReady (holdsStart st3 { t with wait := "" } mb c default reason).2
+      ((holdsStart st3 { t with wait := "" } mb c default reason).2.s.tasks.getD ti default) (stepAt t t.«at»).1 claim
+      mb c reason default true failed fresh).s := by
   have hd : C5Frames.DistinctTasks B := hB.2.2
   have hidB : (B.tasks.getD ti default).id = t.id := by rw [ht]
   have hidx : taskIndex st3.s.tasks ({ t with wait := "" } : Task).id = (ti, true) := by
     rw [h3t]
     exact index_set hd hti hidB.symm
   have hfacts := holdsStart_free hh
-  generalize (holdsStart st3 { t with wait := "" } mb c default).2 = H at hfacts ⊢
+  generalize (holdsStart st3 { t with wait := "" } mb c default reason).2 = H at hfacts ⊢
   obtain ⟨t2, hHt, h2id, h2at, h2line, h2or, hHk⟩ : ∃ t2 : Task, H.s.tasks = B.tasks.set ti t2 ∧ t2.id = t.id ∧
       t2.«at» = t.«at» ∧ t2.line = t.line ∧ t2.ownersRetro = t.ownersRetro ∧ Kept B H.s := by
     rcases hfacts with rfl | rfl

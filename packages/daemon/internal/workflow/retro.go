@@ -881,17 +881,15 @@ func (e *Engine) EndOpenRetro(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return nil
 }
 
-// endRetroBesideMerge ends issue's open retro beside the merge of key's task on its current run as
-// stopped by cause, with no rating, as a todo ends an open retro (EndOpenRetro, through stopRetro):
-// every move of that task out of its merge ends its retro then, each naming itself — the merger's
-// move back into its steps (transition, record.RetroEndReturn), the restart of that task stopped
-// there, whether it starts or waits for a need (startAtFirstStep, record.RetroEndRestart), and a
-// later version that moves the merge away from it, by removing it or by making another task need
-// it (writeVersion, record.RetroEndMergeMoved). A retro that has not reported ends there with no
-// rating, and the task gets no other on that run (giveRetroBesideMerge). Its step row ends stopped
-// at the fact's settle, and any queued retro_bound or retro start row of that retro is dropped from
-// the outbox. A task with no open retro on this generation changes nothing, and another task's
-// retro is not touched.
+// endRetroBesideMerge stops issue's open retro beside the merge of key's task on its current run,
+// with no rating. Restarting the stopped merge task ends the retro whether the task starts or waits
+// for a need. A new plan version also ends the retro if it removes the task or moves the merge
+// away from it. The engine's own move out of merging into the task's steps (transition),
+// including one that stops the task at a step of a lost role, ends the retro as a return
+// (record.RetroEndReturn). A merger's move back through the core (request_backward_move) keeps
+// the retro open for its report. When this function stops a retro, its step ends at the fact's
+// settle and its queued retro start and bound rows are dropped. A task with no open retro on this
+// generation changes nothing, and another task's retro is not touched.
 func (e *Engine) endRetroBesideMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, key record.TaskRetroKey, cause record.RetroEndCause) error {
 	open, err := e.store.RetroOfTask(ctx, tx, key)
 	if err != nil || open == nil || !open.Open() {
