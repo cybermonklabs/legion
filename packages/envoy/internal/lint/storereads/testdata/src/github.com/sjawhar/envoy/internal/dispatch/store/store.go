@@ -8,3 +8,6 @@ import "context"
 type Queryer interface {
 	Query(ctx context.Context, sql string) error
 }
+
+// Pool is the store's connection pool, on which a read opens a transaction of its own.
+type Pool struct{}

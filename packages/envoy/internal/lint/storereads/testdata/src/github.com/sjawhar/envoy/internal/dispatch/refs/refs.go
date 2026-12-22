@@ -96,6 +96,12 @@ func ScopeSources(ctx context.Context, q batchSender, who model.Actor) error { /
 	return nil
 }
 
+// ScopeOnPool reads in a transaction of its own that it opens on the store's pool, and takes no
+// acting person.
+func ScopeOnPool(ctx context.Context, pool *store.Pool, id string) error { // want `^storereads: ScopeOnPool reads the store and takes no acting person`
+	return nil
+}
+
 // readOwn is the package's own read, which no caller outside it makes.
 func readOwn(ctx context.Context, q store.Queryer) error { // allowed: an unexported function is no read of the census
 	return nil
