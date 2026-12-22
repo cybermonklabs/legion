@@ -46,7 +46,9 @@ func TestAWaitingMergerStartKeepsItsSignOffCredit(t *testing.T) {
 		if err := records.SetStepWait(ctx, tx, issueKey, 7, "a", record.StepWaitAgent, &since); err != nil {
 			return err
 		}
-		return records.KeepWaitedStart(ctx, tx, issueKey, 7, "a", record.WaitedStart{StepWaitFrom: "merging", AgentWaitEffect: 3, AfterSignOff: true})
+		return records.KeepWaitedStart(ctx, tx, issueKey, 7, "a", record.WaitedStart{
+			StepWaitFrom: "merging", AgentWaitEffect: 3, AfterSignOff: true,
+		})
 	})
 	if kept := row(); !kept.AfterSignOff || kept.StartFresh || kept.StepWait != record.StepWaitAgent {
 		t.Fatalf("the merger's start kept for after its wait = %+v, want it waiting for its agent with the sign-off credit", kept.WaitedStart)
@@ -55,5 +57,18 @@ func TestAWaitingMergerStartKeepsItsSignOffCredit(t *testing.T) {
 	r.carry("retry", func(*workflow.State) {}, awaitAgent(r, retry), waitOpens(retry))
 	if kept := row(); kept.AfterSignOff || !kept.StartFresh || kept.StepWait != record.StepWaitAgent {
 		t.Fatalf("the start the retry held again = %+v, want it fresh and waiting for its agent with no sign-off credit", kept.WaitedStart)
+	}
+	// An unproved entry uses the same retry path but never grants priority.
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		return records.KeepWaitedStart(ctx, tx, issueKey, 7, "a", record.WaitedStart{
+			StepWaitFrom: "merging", AgentWaitEffect: 3, SignOffUnproved: "older record is ambiguous",
+		})
+	})
+	if kept := row(); kept.SignOffUnproved != "older record is ambiguous" || kept.AfterSignOff {
+		t.Fatalf("the original unproved start = %+v, want its reason without priority", kept.WaitedStart)
+	}
+	r.carry("retry-unproved", func(*workflow.State) {}, awaitAgent(r, retry), waitOpens(retry))
+	if kept := row(); kept.SignOffUnproved != "" || kept.AfterSignOff || !kept.StartFresh || kept.StepWait != record.StepWaitAgent {
+		t.Fatalf("the unproved start held again = %+v, want it fresh with no sign-off credit", kept.WaitedStart)
 	}
 }

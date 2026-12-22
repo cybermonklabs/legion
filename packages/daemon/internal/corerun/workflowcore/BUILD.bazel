@@ -7,6 +7,7 @@ go_library(
         "completion.go",
         "composed.go",
         "doc.go",
+        "entry.go",
         "events.go",
         "identity.go",
         "line.go",

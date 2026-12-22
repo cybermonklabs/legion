@@ -124,6 +124,8 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.TellCloseHolds(ctx, tx, issue)
 	}},
+	workflow.EffectSignOffCredit:    {early: true, carry: Core.queueSignOffCredit},
+	workflow.EffectRetroBesideMerge: {early: true, carry: Core.queueEntryRetro},
 }
 
 // awaitAgent carries an await_agent: the busy start the engine handed the core (Events.AwaitAgent)
@@ -145,9 +147,9 @@ func (c Core) awaitAgent(ctx context.Context, tx pgx.Tx, subject string, f workf
 }
 
 // queueMessage carries a notice, a post, a role message or a tell: behind the apply's queued
-// starts where any stand, else at once (message).
+// starts and moves the apply has yet to write, else at once (message).
 func (c Core) queueMessage(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
-	if q, ok := ctx.Value(startsKey{}).(*starts); ok && len(q.queued) > 0 {
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok && (len(q.queued) > 0 || len(q.moves) > 0) {
 		q.queued = append(q.queued, queued{subject: subject, message: f})
 		return nil
 	}
@@ -399,9 +401,12 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 	started := true
 	switch {
 	case s.enters:
-		started, err = c.flow.EnterStep(ctx, tx, issue, o.Task, s.on.place, s.on.line.phases[o.Place-1], s.handoff, o.MovedBack, s.reason, identity.ref, identity.generation, since)
+		entry := claimEntry(ctx, issue.Key, o.Task, o.Place)
+		started, err = c.flow.EnterStep(ctx, tx, issue, o.Task, s.on.place, s.on.line.phases[o.Place-1], s.handoff, o.MovedBack, s.reason,
+			identity.ref, identity.generation, since, entry.credit, entry.retro, entry.clear)
 	case s.release:
-		err = c.flow.ReleaseHeldStep(ctx, tx, issue, o.Task, identity.ref, identity.generation, since)
+		entry := claimEntry(ctx, issue.Key, o.Task, o.Place)
+		err = c.flow.ReleaseHeldStep(ctx, tx, issue, o.Task, identity.ref, identity.generation, since, entry.credit, entry.retro, entry.clear)
 	case s.waited:
 		if _, handed := handedOff(ctx, s.subject, o); handed {
 			err = c.flow.StartHandedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation)
@@ -451,15 +456,17 @@ func (c Core) queueTakeMerge(ctx context.Context, tx pgx.Tx, subject string, f w
 // release of a task held before its merge beside the retro takes it through the rest of that
 // release (Engine.ReleaseHeldStep), whose start into merging takes the merge already made.
 func (c Core) takeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, s start) error {
+	step := s.owe.Step
+	entry := claimEntry(ctx, issue.Key, step.Task, step.Place)
 	if s.release {
-		return c.flow.ReleaseHeldStep(ctx, tx, issue, s.owe.Step.Task, record.ObligationRef{}, 0, time.Time{})
+		return c.flow.ReleaseHeldStep(ctx, tx, issue, step.Task, record.ObligationRef{}, 0, time.Time{}, entry.credit, entry.retro, entry.clear)
 	}
 	if !s.enters {
 		return fmt.Errorf("take the merge of %s#%d for task %s of %s: the step moved the task into its merge place in no move Save left",
 			s.owe.Merge.Repo, s.owe.Merge.Number, s.owe.Step.Task, issue.Key)
 	}
-	_, err := c.flow.EnterStep(ctx, tx, issue, s.owe.Step.Task, s.on.place, s.on.line.phases[s.owe.Step.Place-1], record.PhaseRow{}, false, "", record.ObligationRef{}, 0,
-		time.Time{})
+	_, err := c.flow.EnterStep(ctx, tx, issue, step.Task, s.on.place, s.on.line.phases[step.Place-1], record.PhaseRow{}, false, "", record.ObligationRef{}, 0,
+		time.Time{}, entry.credit, entry.retro, entry.clear)
 	return err
 }
 
@@ -500,7 +507,7 @@ func (c Core) reheldStart(ctx context.Context, tx pgx.Tx, subject string, o work
 		return record.WaitedStart{}, false, nil
 	}
 	kept := row.WaitedStart
-	kept.StartFresh, kept.AfterSignOff = true, false
+	kept.StartFresh, kept.AfterSignOff, kept.SignOffUnproved = true, false, ""
 	return kept, true, nil
 }
 
@@ -1076,6 +1083,9 @@ type starts struct {
 	accepted        map[string]record.PhaseRow
 	identities      map[core.EffectID]owedIdentity
 	requireIdentity bool
+	signOffs        []record.SignOff
+	entries         map[string]entryWrite
+	entryCarriers   map[string]bool
 }
 
 // applied is the report an apply's step applied to the issue subject, at the step's time, and where
@@ -1281,8 +1291,9 @@ func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {
 	if err != nil {
 		return err
 	}
+	entry := claimEntry(ctx, m.subject, m.line.task.Task, m.at)
 	if m.release {
-		return c.flow.ReleaseHeldStep(ctx, tx, issue, m.line.task.Task, record.ObligationRef{}, 0, time.Time{})
+		return c.flow.ReleaseHeldStep(ctx, tx, issue, m.line.task.Task, record.ObligationRef{}, 0, time.Time{}, entry.credit, entry.retro, entry.clear)
 	}
 	if m.state == workflow.TaskRunning {
 		report, err := c.lastReport(ctx, tx, issue.Key, m.line, m.from)
@@ -1290,7 +1301,7 @@ func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {
 			return err
 		}
 		_, err = c.flow.EnterStep(ctx, tx, issue, m.line.task.Task, m.line.taskPlace(m.at), m.line.phases[m.at-1], report, m.at < m.from, "", record.ObligationRef{}, 0,
-			time.Time{})
+			time.Time{}, entry.credit, entry.retro, entry.clear)
 		return err
 	}
 	if err := c.store.MoveTask(ctx, tx, m.line.task.ID, m.line.taskPlace(m.at), recordState(m.state)); err != nil {
@@ -1343,7 +1354,10 @@ func (c Core) runStarts(ctx context.Context, tx pgx.Tx) (*starts, error) {
 	}
 	for _, task := range slices.Sorted(maps.Keys(q.moves)) {
 		move := q.moves[task]
-		if move.state == workflow.TaskVerifying {
+		if q.entryCarriers[task] && move.line.taskPlace(move.at).Kind == record.PlaceMerge {
+			continue
+		}
+		if move.state == workflow.TaskVerifying || move.state == workflow.TaskDone && move.line.taskPlace(move.at).Kind == record.PlaceMerge {
 			continue
 		}
 		delete(q.moves, task)
