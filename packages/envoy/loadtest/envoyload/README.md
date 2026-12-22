@@ -543,7 +543,7 @@ The files under `runs/native/<layout>/` are the output of one generator, `native
 For each layout and each engineering seed (20903, 20904 and 20905), `nativeRunFiles` writes `load-p<n>-s<seed>.yaml` at every partition count from 1 to 32, with a one-times and a ten-times phase of 15 minutes each, and in seed 20903's the full-store phase after them ("The full-store phase").
 This benchmark line carries only these native runs: it omits INFRA-8500's listener and the runs on the listener that it drives.
 At each bracket count (1, 2, 4, 8, 16 and 32), the generator writes one file for each stress profile and fault: `broad-follow`, `reconnect-all`, `kill-delivering-replica`, `kill-nats-server` and `paused-former-holder`, plus `kill-router-owner` on the read-once arm.
-Each `kill-delivering-replica` file runs its kill phase at scale `"10"`, since R5 measures a takeover at ten times.
+Each `kill-delivering-replica` and `kill-router-owner` file runs its kill phase at scale `"10"`, since R2 and R5 time a takeover at ten times.
 The generator writes `decision_trace: off` on every phase but the full-store phase, which it writes `on`, because the load, stress profile and fault phases are compared across the two arms and the trace's cost falls unequally on them; a run file that leaves the field out, as a smoke run's own file does, traces every phase.
 It writes `native.deciding: true` in every file, each being a run of the deciding benchmark, and `TestTheNativeRunFilesRenderIntoTheirArmsAndFaults` holds every committed file to the generator's.
 Run every file twice, as separate Jobs with the same seed, for one complete repeat of the paired matrix.
