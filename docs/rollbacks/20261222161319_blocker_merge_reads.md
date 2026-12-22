@@ -21,7 +21,7 @@ sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/generation_way_back.sq
   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1
 ```
 
-If every project sharing the database rolls back past this release, also run the printed way back of [`20261221211049_blocker_merge_reads.up.sql`](../../packages/daemon/internal/store/migrations/20261221211049_blocker_merge_reads.up.sql) in its normal order.
+If every project sharing the database rolls back past this release, also run the printed way back of [`20261222161319_blocker_merge_reads.up.sql`](../../packages/daemon/internal/store/migrations/20261222161319_blocker_merge_reads.up.sql) in its normal order.
 If any daemon will stay on this release, leave the two tables and the migration's version row in place for it.
 
 Before you pin the earlier image, remove `blocker_merge_ends_wait` from `legion.yaml` where the file sets it.
