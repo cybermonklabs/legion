@@ -57,3 +57,15 @@ type poster struct {
 func (p poster) RoundTrip(r *http.Request) (*http.Response, error) {
 	return p.base.RoundTrip(&http.Request{Method: http.MethodPost, URL: r.URL, Header: r.Header})
 }
+
+func (c *HTTPClient) TokenThroughAStoredPost(client *http.Client) error {
+	post := client.Post
+	_, err := post("/api/v1/tokens", "application/json", strings.NewReader("{}"))
+	return err
+}
+
+func TokenThroughAStoredFunction() error {
+	post := http.Post
+	_, err := post("/api/v1/tokens", "application/json", strings.NewReader("{}"))
+	return err
+}

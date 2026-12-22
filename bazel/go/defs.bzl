@@ -966,8 +966,7 @@ def go_code_rules_vet(name, command, tags = []):
     Args:
       name: the test's name.
       command: an sh_binary of bazel/sh/checkout.sh whose data are the module's tree, //:go_work,
-        //:bazel_pins and any other file an analyzer reads from disk, with what the target that
-        holds it brings along.
+        //:bazel_pins and any other file an analyzer reads from disk.
       tags: the test's tags.
     """
     directory = native.package_name()

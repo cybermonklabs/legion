@@ -40,16 +40,16 @@
 // writes, and the contexts made in them, it leaves; it stops at keyedwrite.PoolStops too, the
 // shared pool's own statement methods, which it judges at their calls.
 //
-// It reads the write routes the Legion daemon's client calls from the source of every non-test Go
-// file under its package's directory, ClientDir, but testdata and directories starting with . or _,
-// read from disk relative to the repository root (ReadClient, which api's daemonClientWriteRoutes
-// reads them with too), and reports each the walk does not reach, at its route's declaration, and
-// each send of the client whose method and path no call of its transports shows, at api's package
-// clause. The rule is held to what it must see, so it cannot pass by seeing nothing: the functions
-// of Reached are reached, a bare pool statement is seen, each stop of Stops is met and each
-// function of Allowed reached. An entry whose function is gone is reported at its package's clause,
-// and a route declaration whose method, pattern, handler, mounts, scopes, write class, fence mark
-// or Replay the route reader cannot read is reported at that declaration or field.
+// It reads the write routes the Legion daemon's client calls from the client's source under its
+// package's directory, ClientDir, read from disk relative to the repository root (ReadClient, which
+// api's daemonClientWriteRoutes reads them with too), and reports each the walk does not reach, at
+// its route's declaration, and each send of the client whose method and path no call of its
+// transports shows, at api's package clause. The rule is held to what it must see, so it cannot
+// pass by seeing nothing: the functions of Reached are reached, a bare pool statement is seen, each
+// stop of Stops is met and each function of Allowed reached. An entry whose function is gone is
+// reported at its package's clause, and a route declaration whose method, pattern, handler, mounts,
+// scopes, write class, fence mark or Replay the route reader cannot read is reported at that
+// declaration or field.
 //
 // Its known limits, through none of which anyone has shown a write:
 //

@@ -84,3 +84,7 @@ func (c *HTTPClient) RaiseByFormat(ctx context.Context, project string) error {
 	path := fmt.Sprintf("/api/v2/projects/%s/legion/fence", url.PathEscape(project))
 	return c.request(ctx, http.MethodPut, path, nil, nil)
 }
+
+func (c *HTTPClient) TokenByAnIndexedVerb(ctx context.Context, name string) error {
+	return c.request(ctx, http.MethodPost, fmt.Sprintf("/api/v1/tokens?for=%s&copy=%[1]s", name), nil, nil)
+}

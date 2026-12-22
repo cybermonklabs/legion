@@ -1493,24 +1493,23 @@ type fenceRouteWrite struct {
 	reads bool
 }
 
-// TestARaiseRefusesEachDaemonRouteBeforeItCommits: for each route the Legion
-// daemon's client calls (daemonClientWriteRoutes, which the table here is held to), a write of
-// FENCEA's daemon at FENCEA/2 that would store something passes the first check under fence 2 and
-// is held there (afterFenceCheck), before its first transaction asks for the gate; FENCEA's fence is
-// raised to 3; released, the write answers 409 STALE_EPOCH and stores nothing of its own: every row
-// of the database is as it stood once the raise had answered (databaseFingerprint). The extra
-// scenarios retain the per-role publication at /api/v1, reply in a comment's thread (reply_to)
-// beside the primary's reply on an ask (ask_id), send an acceptance PATCH at /api/v1, the
-// by-session publication and a message POST at /api/v2 under keys whose rows hold the 409 without a
-// commit mark, and upload a file, which leaves at most its object in the file store, which no row
-// names. The marked status write at /api/v2 also runs under a key, with a fresh write_id and the
-// issue's current sequence, as the daemon sends it. The outage join and the handoff write also run
-// under an Idempotency-Key, and their key rows hold the 409 without a commit mark. The delivery
-// rank's
-// POST, which the daemon's client sends and which writes nothing, answers 200 once released and
-// stores nothing, its read-only transaction counted nowhere. Each other
-// write moves the request counter's passed and the transaction counter's stale_epoch by one: its
-// one transaction that wrote was refused at its step.
+// TestARaiseRefusesEachDaemonRouteBeforeItCommits: for each route the Legion daemon's client calls
+// (daemonClientWriteRoutes, which the table here is held to), a write of FENCEA's daemon at
+// FENCEA/2 that would store something passes the first check under fence 2 and is held there
+// (afterFenceCheck), before its first transaction asks for the gate; FENCEA's fence is raised to 3;
+// released, the write answers 409 STALE_EPOCH and stores nothing of its own: every row of the
+// database is as it stood once the raise had answered (databaseFingerprint). The extra scenarios
+// retain the per-role publication at /api/v1, reply in a comment's thread (reply_to) beside the
+// primary's reply on an ask (ask_id), send an acceptance PATCH at /api/v1, the by-session
+// publication and a message POST at /api/v2 under keys whose rows hold the 409 without a commit
+// mark, and upload a file, which leaves at most its object in the file store, which no row names.
+// The marked status write at /api/v2 also runs under a key, with a fresh write_id and the issue's
+// current sequence, as the daemon sends it. The outage join and the handoff write also run under an
+// Idempotency-Key, and their key rows hold the 409 without a commit mark. The delivery rank's POST,
+// which the daemon's client sends and which writes nothing, answers 200 once released and stores
+// nothing, its read-only transaction counted nowhere. Each other write moves the request counter's
+// passed and the transaction counter's stale_epoch by one: its one transaction that wrote was
+// refused at its step.
 func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 	t.Parallel()
 	memory := filestest.NewMemory()

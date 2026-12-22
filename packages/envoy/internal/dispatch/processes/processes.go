@@ -769,12 +769,11 @@ func (r *Registration) heartbeat(ctx context.Context, clk clock.Clock) {
 // live, and must stop serving, since each of the two would refuse the cookies the other mints.
 func (r *Registration) Lost() <-chan error { return r.lost }
 
-// beat is one heartbeat, bounded by heartbeatTimeout unless Instance.HeartbeatTimeout replaced
-// it at registration. It returns the refusal renew reports, and nil otherwise. A failure is
-// logged and the next tick tries again; a process whose heartbeats
-// keep failing for LiveWindow drops out of Live while it still serves, which is the cost of a
-// registry measured on the database's clock, and renew checks its keys again before it counts as
-// live once more.
+// beat is one heartbeat, bounded by heartbeatTimeout unless Instance.HeartbeatTimeout replaced it
+// at registration. It returns the refusal renew reports, and nil otherwise. A failure is logged and
+// the next tick tries again; a process whose heartbeats keep failing for LiveWindow drops out of
+// Live while it still serves, which is the cost of a registry measured on the database's clock, and
+// renew checks its keys again before it counts as live once more.
 func (r *Registration) beat(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, cmp.Or(r.instance.HeartbeatTimeout, heartbeatTimeout))
 	defer cancel()

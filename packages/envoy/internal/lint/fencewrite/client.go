@@ -123,12 +123,12 @@ func repositoryRoot(pass *analysis.Pass) (string, bool) {
 // function of the same directory's package (pathHelpers) that returns one such expression. A
 // transport call whose method is no http.Method* name or whose path it cannot read is a problem,
 // named by its file and line, and so is each of these shapes of a send that no transport call
-// shows: a request built or sent outside the bodies of the client's transports (sends, and an
-// http.Request literal), but a RoundTrip call in a method named RoundTrip, through which a
-// RoundTripper hands on a request; a method named like a transport on another type than clientType
-// or outside ClientDir's own package; a transport used other than as the function of a call; and a
-// dot import of net/http. It reads no route: a caller matches each call to the route whose Shape is
-// the call's method and pattern.
+// shows: a request built or sent outside the bodies of the client's transports (sends, called or
+// used as a value, and an http.Request literal), but a RoundTrip in a method named RoundTrip,
+// through which a RoundTripper hands on a request; a method named like a transport on another type
+// than clientType or outside ClientDir's own package; a transport used other than as the function
+// of a call; and a dot import of net/http. It reads no route: a caller matches each call to the
+// route whose Shape is the call's method and pattern.
 func ReadClient(root string) ([]ClientCall, []string, error) {
 	dir := filepath.Join(root, filepath.FromSlash(ClientDir))
 	// WalkDir takes a directory given through a symbolic link for a file, so the walk starts where
@@ -221,14 +221,21 @@ func readClientFile(fset *token.FileSet, read clientFile, helpers map[string]ast
 	at := func(node ast.Node) string {
 		return fmt.Sprintf("%s:%d", source, fset.Position(node.Pos()).Line)
 	}
-	httpName := "http"
+	// httpNames are the names file imports net/http under. A name it does not import there is no
+	// package of net/http in file, though another file of its package may declare a variable of
+	// that name: http.Do there is a method, which sends reads by its name alone.
+	httpNames := map[string]bool{}
 	for _, spec := range file.Imports {
-		if path, _ := strconv.Unquote(spec.Path.Value); path != "net/http" || spec.Name == nil {
+		if path, _ := strconv.Unquote(spec.Path.Value); path != "net/http" {
 			continue
 		}
-		httpName = spec.Name.Name
-		if httpName == "." {
+		switch {
+		case spec.Name == nil:
+			httpNames["http"] = true
+		case spec.Name.Name == ".":
 			problems = append(problems, fmt.Sprintf("%s: a dot import of net/http, whose sends the rule cannot tell from other calls", at(spec)))
+		case spec.Name.Name != "_":
+			httpNames[spec.Name.Name] = true
 		}
 	}
 	called := map[*ast.SelectorExpr]bool{}
@@ -259,19 +266,24 @@ func readClientFile(fset *token.FileSet, read clientFile, helpers map[string]ast
 		ast.Inspect(declaration, func(node ast.Node) bool {
 			switch node := node.(type) {
 			case *ast.SelectorExpr:
-				if _, named := clientTransports[node.Sel.Name]; named && !called[node] {
-					problems = append(problems, fmt.Sprintf("%s: the transport %s is used other than as the function of a call, so the rule cannot read the method and path it sends", at(node), types.ExprString(node)))
+				if _, named := clientTransports[node.Sel.Name]; named {
+					if !called[node] {
+						problems = append(problems, fmt.Sprintf("%s: the transport %s is used other than as the function of a call, so the rule cannot read the method and path it sends", at(node), types.ExprString(node)))
+					}
+				} else if send, ok := sends(node, httpNames); ok && !transport && (!roundTrip || send != "RoundTrip") {
+					if called[node] {
+						problems = append(problems, fmt.Sprintf("%s: %s builds or sends a request outside the bodies of the client's transports (clientTransports), so the rule cannot read its method and path", at(node), types.ExprString(node)))
+					} else {
+						problems = append(problems, fmt.Sprintf("%s: the send %s is used other than as the function of a call, so the rule cannot read the method and path it sends", at(node), types.ExprString(node)))
+					}
 				}
 			case *ast.CompositeLit:
-				if name, ok := httpFunction(node.Type, httpName); ok && name == "Request" && !transport {
+				if name, ok := packageFunction(node.Type, httpNames); ok && name == "Request" && !transport {
 					problems = append(problems, fmt.Sprintf("%s: an http.Request built outside the bodies of the client's transports, so the rule cannot read its method and path", at(node)))
 				}
 			case *ast.CallExpr:
-				if send, ok := sends(node, httpName); ok && !transport && (!roundTrip || send != "RoundTrip") {
-					problems = append(problems, fmt.Sprintf("%s: %s builds or sends a request outside the bodies of the client's transports (clientTransports), so the rule cannot read its method and path", at(node), types.ExprString(node.Fun)))
-				}
 				if !transport {
-					calls, problems = readTransportCall(fset, file, source, helpers, node, calls, problems)
+					calls, problems = readTransportCall(fset, file, source, helpers, httpNames, node, calls, problems)
 				}
 			}
 			return true
@@ -290,37 +302,39 @@ func receiverName(function *ast.FuncDecl) string {
 	return types.ExprString(receiver)
 }
 
-// httpFunction is the name expression selects from net/http, imported as httpName, and false for
-// any other expression.
-func httpFunction(expression ast.Expr, httpName string) (string, bool) {
+// packageFunction is the name expression selects through an identifier named one of pkgNames that
+// the parser resolved to no declaration of its file, as it leaves a package's name, and false for
+// any other expression, a selector of a local variable of such a name among them.
+func packageFunction(expression ast.Expr, pkgNames map[string]bool) (string, bool) {
 	selector, ok := expression.(*ast.SelectorExpr)
 	if !ok {
 		return "", false
 	}
 	pkg, ok := selector.X.(*ast.Ident)
-	if !ok || pkg.Name != httpName || pkg.Obj != nil {
+	if !ok || !pkgNames[pkg.Name] || pkg.Obj != nil {
 		return "", false
 	}
 	return selector.Sel.Name, true
 }
 
-// sends is the name of what call builds or sends a request with: a function of net/http that builds
-// or sends one (NewRequest, NewRequestWithContext, Get, Head, Post, PostForm), or a method that
+// sends is the name of the send that function names, where function is a call's function or a value
+// and httpNames the names its file imports net/http under: a function of net/http that builds or
+// sends a request (NewRequest, NewRequestWithContext, Get, Head, Post, PostForm), or a method that
 // sends one, on whatever receiver (Do, Post and PostForm of *http.Client, RoundTrip of an
 // http.RoundTripper). The rule reads no types, so a method of another type of one of those names,
 // sync.Once's Do among them, is taken for a send too: a false report fails the vet where a missed
 // send would pass it. The methods Get and Head of *http.Client are left out: they send no write,
 // and a method named Get is as often a read of a header or a query, which the rule could not tell
 // from them.
-func sends(call *ast.CallExpr, httpName string) (string, bool) {
-	if name, ok := httpFunction(call.Fun, httpName); ok {
+func sends(function ast.Expr, httpNames map[string]bool) (string, bool) {
+	if name, ok := packageFunction(function, httpNames); ok {
 		switch name {
 		case "NewRequest", "NewRequestWithContext", "Get", "Head", "Post", "PostForm":
 			return name, true
 		}
 		return "", false
 	}
-	selector, ok := call.Fun.(*ast.SelectorExpr)
+	selector, ok := function.(*ast.SelectorExpr)
 	if !ok {
 		return "", false
 	}
@@ -332,8 +346,9 @@ func sends(call *ast.CallExpr, httpName string) (string, bool) {
 }
 
 // readTransportCall reads call where it is a call of a transport of the client, appending the write
-// it makes or the problem that keeps it from being read.
-func readTransportCall(fset *token.FileSet, file *ast.File, source string, helpers map[string]ast.Expr, call *ast.CallExpr, calls []ClientCall, problems []string) ([]ClientCall, []string) {
+// it makes or the problem that keeps it from being read; httpNames are the names file imports
+// net/http under.
+func readTransportCall(fset *token.FileSet, file *ast.File, source string, helpers map[string]ast.Expr, httpNames map[string]bool, call *ast.CallExpr, calls []ClientCall, problems []string) ([]ClientCall, []string) {
 	selector, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok {
 		return calls, problems
@@ -347,7 +362,7 @@ func readTransportCall(fset *token.FileSet, file *ast.File, source string, helpe
 	if len(call.Args) < at+2 {
 		return calls, append(problems, fmt.Sprintf("%s with %d arguments, want its method as argument %d and its path after it", where, len(call.Args), at+1))
 	}
-	method, ok := methodName(call.Args[at])
+	method, ok := methodName(call.Args[at], httpNames)
 	if !ok {
 		return calls, append(problems, where+"'s method is no http.Method* name")
 	}
@@ -365,22 +380,19 @@ func readTransportCall(fset *token.FileSet, file *ast.File, source string, helpe
 	}
 	pattern, ok := pathPattern(expression)
 	if !ok {
-		return calls, append(problems, fmt.Sprintf("%s's %s path is no concatenation of string literals and operands, starting with a literal, nor a fmt.Sprintf of a literal format with one verb for each argument, that builds a path starting with /", where, method))
+		return calls, append(problems, fmt.Sprintf("%s's %s path is no concatenation of string literals and operands, starting with a literal, nor a fmt.Sprintf of a literal format whose every %% starts a verb the rule reads, one for each argument, that builds a path starting with /", where, method))
 	}
 	return append(calls, ClientCall{File: source, Line: line, Transport: selector.Sel.Name, Method: method, Pattern: pattern}), problems
 }
 
-// methodName is the method an http.Method<X> selector names, upper-cased as net/http spells it,
-// and false for any other expression.
-func methodName(expression ast.Expr) (string, bool) {
-	selector, ok := ast.Unparen(expression).(*ast.SelectorExpr)
-	if !ok || !strings.HasPrefix(selector.Sel.Name, "Method") {
+// methodName is the method an http.Method<X> selector names, net/http imported under one of
+// httpNames, upper-cased as net/http spells it, and false for any other expression.
+func methodName(expression ast.Expr, httpNames map[string]bool) (string, bool) {
+	name, ok := packageFunction(ast.Unparen(expression), httpNames)
+	if !ok || !strings.HasPrefix(name, "Method") {
 		return "", false
 	}
-	if pkg, ok := selector.X.(*ast.Ident); !ok || pkg.Name != "http" {
-		return "", false
-	}
-	return strings.ToUpper(strings.TrimPrefix(selector.Sel.Name, "Method")), true
+	return strings.ToUpper(strings.TrimPrefix(name, "Method")), true
 }
 
 // pathExpression is the expression a path argument stands for: the argument itself, or, for a
@@ -421,17 +433,21 @@ func pathExpression(file *ast.File, argument ast.Expr) (ast.Expr, bool) {
 	return value, value != nil && !reassigned
 }
 
-// pathPattern is the pattern a path expression of the client builds: for a + chain, its string
-// literals as written and each other operand as one wildcard ({}); for a fmt.Sprintf call of a
-// literal format, the format with each verb as one wildcard and %% as %; up to a query's ?. It is
-// false for any other path, and for a chain whose first operand is no string literal, a fmt.Sprintf
-// with no format or whose arguments are spread (args...), a format whose verbs are not one for each
-// argument, or a pattern that does not start with /.
+// pathPattern is the pattern a path expression of the client builds: for a fmt.Sprintf call, its
+// sprintfPattern, and for any other expression its concatenationPattern; up to a query's ?. It is
+// false where either is, or for a pattern that does not start with /.
 func pathPattern(expression ast.Expr) (string, bool) {
-	if built, ok, sprintf := sprintfPattern(expression); sprintf {
-		built, _, _ = strings.Cut(built, "?")
-		return built, ok && strings.HasPrefix(built, "/")
+	built, ok, sprintf := sprintfPattern(expression)
+	if !sprintf {
+		built, ok = concatenationPattern(expression)
 	}
+	built, _, _ = strings.Cut(built, "?")
+	return built, ok && strings.HasPrefix(built, "/")
+}
+
+// concatenationPattern is the pattern of a + chain: its string literals as written and each other
+// operand as one wildcard ({}). It is false for a chain whose first operand is no string literal.
+func concatenationPattern(expression ast.Expr) (string, bool) {
 	var operands []ast.Expr
 	var flatten func(ast.Expr)
 	flatten = func(expression ast.Expr) {
@@ -459,29 +475,28 @@ func pathPattern(expression ast.Expr) (string, bool) {
 		}
 		pattern.WriteString(text)
 	}
-	built, _, _ := strings.Cut(pattern.String(), "?")
-	return built, strings.HasPrefix(built, "/")
+	return pattern.String(), true
 }
 
 // formatVerb is one verb of a fmt format, with flags and a width and precision written as numbers,
-// or the escaped %%. A verb with a * width or an [n] index matches nothing here, so its format
-// counts fewer verbs than arguments and its path is refused.
+// or the escaped %%. A % it does not match, as one that starts a * width or an [n] index, is left
+// in the format, and sprintfPattern refuses a format that keeps one.
 var formatVerb = regexp.MustCompile(`%%|%[-+# 0]*[0-9]*(?:\.[0-9]+)?[a-zA-Z]`)
+
+// fmtName is the one name sprintfPattern takes fmt under: a call of Sprintf through another name is
+// no fmt.Sprintf to it, so its path is refused.
+var fmtName = map[string]bool{"fmt": true}
 
 // sprintfPattern reads expression where it is a call of fmt.Sprintf (sprintf true): its literal
 // format with each verb written {} and %% written %, and ok false where the call has no format or
-// spreads its arguments (args...), the format is no string literal, or its verbs are not one for
-// each argument after it.
+// spreads its arguments (args...), the format is no string literal or holds a % that starts no
+// formatVerb, or its verbs are not one for each argument after it.
 func sprintfPattern(expression ast.Expr) (pattern string, ok, sprintf bool) {
 	call, isCall := ast.Unparen(expression).(*ast.CallExpr)
 	if !isCall {
 		return "", false, false
 	}
-	selector, isSelector := call.Fun.(*ast.SelectorExpr)
-	if !isSelector || selector.Sel.Name != "Sprintf" {
-		return "", false, false
-	}
-	if pkg, isIdent := selector.X.(*ast.Ident); !isIdent || pkg.Name != "fmt" || pkg.Obj != nil {
+	if name, ok := packageFunction(call.Fun, fmtName); !ok || name != "Sprintf" {
 		return "", false, false
 	}
 	if len(call.Args) == 0 || call.Ellipsis.IsValid() {
@@ -492,7 +507,7 @@ func sprintfPattern(expression ast.Expr) (pattern string, ok, sprintf bool) {
 		return "", false, true
 	}
 	format, err := strconv.Unquote(literal.Value)
-	if err != nil {
+	if err != nil || strings.Contains(formatVerb.ReplaceAllLiteralString(format, ""), "%") {
 		return "", false, true
 	}
 	verbs := 0

@@ -591,10 +591,9 @@ with_tools_test(
     ],
 )
 
-# The code-rule vet's tree: go_vet_command's, and the go_tree of the Legion daemon's client: every
-# non-test Go file of each package under its directory, which the analyzer fencewrite reads from
-# disk, relative to the repository root, for the write routes it calls and the sends no call of its
-# transports shows, and the sources of the packages those import, which it does not read.
+# The code-rule vet's tree: go_vet_command's, and the files of the Legion daemon's client that the
+# analyzer fencewrite reads from disk, relative to the repository root, for the write routes it
+# calls and the sends no call of its transports shows.
 # keep
 sh_binary(
     name = "code_rules_vet_command",
@@ -603,7 +602,7 @@ sh_binary(
         ":tree",
         "//:bazel_pins",
         "//:go_work",
-        "//packages/daemon/internal/dispatch:go_tree",
+        "//packages/daemon/internal/dispatch:client_go_files",
     ],
 )
 

@@ -151,19 +151,29 @@ func TestAClientWriteRouteTheWalkDoesNotReachIsReported(t *testing.T) {
 	linttest.Expect(t, got, want...)
 }
 
-// Each of these shapes of a send of the daemon's client that no transport call shows is reported at
-// api's package clause, naming its file and line: a method named like a transport on another type
-// than HTTPClient (retry's call), and the request it builds and sends; a transport used as a value;
-// a method of HTTPClient that builds and sends its own request; a send through a method of
-// *http.Client other than Do (Post); a request a RoundTripper builds as a literal, which its
-// RoundTrip hands on (poster's); and a send in a file of a subdirectory of the client's package.
+// Each write of the daemon's client the rule cannot read is reported at api's package clause,
+// naming its file and line. So is each of these shapes of a send that no transport call shows: a
+// method named like a transport on another type than HTTPClient (retry's call), and the request it
+// builds and sends; a transport used as a value; a method of HTTPClient that builds and sends its
+// own request; a send through a method of *http.Client other than Do (Post); a send of *http.Client
+// or of net/http used as a value (client.Post and http.Post stored and called); a request a
+// RoundTripper builds as a literal, which its RoundTrip hands on (poster's); a send in a file of a
+// subdirectory of the client's package; a method value of a variable named http in a file that
+// imports no net/http, the variable declared in another file of its package (names/send.go); and a
+// request built through the first of two names a file imports net/http under (names/twice.go). A
+// transport call whose fmt.Sprintf path holds a % the rule cannot read as a verb (an [n] index) is
+// one it cannot read.
 // The sends in a transport's own body (callThrough's), a RoundTrip call in a RoundTrip method
 // (bearer's), a call in a transport's body, and a file under testdata, which the go command
 // ignores, are not.
-func TestASendNoTransportCallShowsIsReported(t *testing.T) {
+func TestAWriteOfTheClientTheRuleCannotReadIsReported(t *testing.T) {
 	t.Parallel()
 	got := reported(t, analysistest.TestData(), unreadClient)
 	want := []string{
+		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/client.go:89: c.request's POST path is no concatenation of string literals and operands, starting with a literal, nor a fmt.Sprintf of a literal format whose every % starts a verb the rule reads, one for each argument, that builds a path starting with /",
+		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/names/send.go:4: the send http.Do is used other than as the function of a call, so the rule cannot read the method and path it sends",
+		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/names/twice.go:10: g.NewRequestWithContext builds or sends a request outside the bodies of the client's transports (clientTransports), so the rule cannot read its method and path",
+		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/names/twice.go:14: client.Do builds or sends a request outside the bodies of the client's transports (clientTransports), so the rule cannot read its method and path",
 		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/sender/sender.go:13: client.Do builds or sends a request outside the bodies of the client's transports (clientTransports), so the rule cannot read its method and path",
 		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/sender/sender.go:9: http.NewRequestWithContext builds or sends a request outside the bodies of the client's transports (clientTransports), so the rule cannot read its method and path",
 		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/sends.go:13: the method call of retry is named like a transport of the client, which only HTTPClient of packages/daemon/internal/dispatch declares: the rule reads a call of that name as a call of the client's transport, and this method's body as no transport's",
@@ -174,6 +184,8 @@ func TestASendNoTransportCallShowsIsReported(t *testing.T) {
 		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/sends.go:32: client.Do builds or sends a request outside the bodies of the client's transports (clientTransports), so the rule cannot read its method and path",
 		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/sends.go:41: client.Post builds or sends a request outside the bodies of the client's transports (clientTransports), so the rule cannot read its method and path",
 		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/sends.go:58: an http.Request built outside the bodies of the client's transports, so the rule cannot read its method and path",
+		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/sends.go:62: the send client.Post is used other than as the function of a call, so the rule cannot read the method and path it sends",
+		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/sends.go:68: the send http.Post is used other than as the function of a call, so the rule cannot read the method and path it sends",
 	}
 	linttest.Expect(t, got, want...)
 }
