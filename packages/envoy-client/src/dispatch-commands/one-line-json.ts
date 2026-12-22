@@ -11,3 +11,29 @@ import { printableJson } from "../runner-log";
 export function oneLineJson(text: string): string {
   return printableJson(JSON.stringify(text));
 }
+
+/** A typed block's attribute value on one line: a number as written; a string list as one-line
+ *  JSON, read back from its text so a line feed between its elements never reaches the line (a
+ *  list that does not read prints as one JSON string); and any other value as written unless it
+ *  holds a quote, a backslash, a `##[` or a character `oneLineJson` escapes, when it prints as one
+ *  JSON string. A value printed bare therefore never starts with a quote. */
+export function attributeValueText(kind: string, value: string | number): string {
+  if (typeof value === "number") return String(value);
+  if (kind === "string[]") {
+    const list = stringList(value);
+    return list === undefined ? oneLineJson(value) : printableJson(JSON.stringify(list));
+  }
+  const quoted = oneLineJson(value);
+  return quoted === `"${value}"` ? value : quoted;
+}
+
+function stringList(text: string): string[] | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return Array.isArray(parsed) && parsed.every((item) => typeof item === "string")
+      ? parsed
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -79,7 +80,7 @@ func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *test
 	running, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() { w.wakeAtLingerDeadlines(pg.Worker(running, pg.ClassSupervise)); close(stopped) }()
-	t.Cleanup(func() { stop(); <-stopped })
+	t.Cleanup(func() { stop(); testwait.Receive(t, "the linger wake loop to end", stopped) })
 
 	// A tree a person parked while it ran: its root left the workflow at backlog, its linger armed
 	// (the workflow's beginLinger puts the root at done), and its member waits in it.
@@ -88,6 +89,9 @@ func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *test
 		parked := r.root(root, "A", "backlog")
 		parked.LingerUntil = &until
 		if _, err := seedIssueAt(ctx, tx, records, parked, phase.Done); err != nil {
+			return err
+		}
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		if _, err := records.OpenTreeLifecycle(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
