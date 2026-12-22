@@ -29,7 +29,7 @@ var depsFields = map[string]string{
 // (Dial).
 var mainHashes = map[string]string{
 	"agentloop.Endpoint.Token":          "44f52ba613be4d5a",
-	"api.Deps.ResolveWriteDestinations": "5173760a577642be",
+	"api.Deps.ResolveWriteDestinations": "04f7d450a67553e9",
 	"ciphertoken.Options.Address":       "eecc7d8556da72d2",
 	"outbox.Deps.Listen":                "e9ff925d5168a2d0",
 	"pglisten.Hub.Dial":                 "f6b5273237104eb4",
@@ -214,7 +214,7 @@ var undeletedTables = map[string][]string{
 	"issues": {"route PATCH /api/v2/issues/{key} docs.Service.ClosedIssueVersions", "route POST /api/v2/issues/{key}/lenses api.lockIssueOwner",
 		"route PUT /api/v2/asks/{id}/state docs.Service.SettleCopiesOf",
 		"state POST /api/v2/issues/{key}/comments the function literal #1 in api.pooledOwnerRead",
-		"state api.createParentStatusConflict", "state api.readStatusChange", "state api.scanIssueRow"},
+		"state api.readStatusChange", "state api.scanIssueRow"},
 	"messages": {"state api.scanMessage"},
 }
 
@@ -321,12 +321,12 @@ var builtReads = map[SiteKey]BuiltRead{
 		Reason: openedEventIDsRead, Leaves: []string{sqlListLeaf, cutLiteralLeaf}},
 	{Function: "events.QueueOpenedEventIDs", Form: "Queue", Ordinal: 1}: {Code: "09a596e2130056b4",
 		Reason: openedEventIDsRead, Leaves: []string{sqlListLeaf, cutLiteralLeaf}},
-	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 2}: {Code: "d53fae590d401863",
+	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 2}: {Code: "a121921271dd5234",
 		Reason: "at a cut, it reads the open approval requests of the documents: the select openApprovalAsksAtCutFor writes (reviews.go), or " +
 			"gateOpenAsksAtCutStatement (approval_gate.go). asof.sqlList quotes the event types of a slice of constants, and documentRolePredicate " +
 			"adds a dot to its alias, a constant each caller hands it, so the text is a select whatever those leaves hold",
 		Leaves: []string{sqlListLeaf, documentRoleAliasLeaf}},
-	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 3}: {Code: "cb0ea995c199de8e",
+	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 3}: {Code: "821982494d63f12b",
 		Reason: "it reads the open approval requests of the documents: the select openApprovalAsksFor writes (reviews.go), or " +
 			"gateOpenAsksStatement (approval_gate.go). documentRolePredicate adds a dot to its alias, a constant each caller hands it, so the text " +
 			"is a select whatever that leaf holds",
@@ -369,9 +369,8 @@ const (
 		"text is a select whatever the cut"
 )
 
-// parentStatusRuleRead is why a judge's read of ParentStatusRule writes nothing.
-const parentStatusRuleRead = "ParentStatusRule is a struct of package api whose On answers its field on (parent_status_rule.go), " +
-	"which main sets at boot from DISPATCH_PARENT_STATUS_RULE (cmd/dispatch/startup_application.go), and runs nothing"
+// parentStatusRuleMethod is why the walk follows a call of a method of ParentStatusRule into it.
+const parentStatusRuleMethod = "ParentStatusRule is a struct of package api (parent_status_rule.go), so the call runs its own method"
 
 // depsCalls are the calls of a Deps field the walk of the capability route's writes passes, each
 // a read or followed into the implementations main wires in (Census.Calls).
@@ -402,10 +401,24 @@ var depsCalls = map[SiteKey]Call{
 		Followed: []string{"api.SpecForm.approvalDocuments"},
 		Reason:   "SpecForm is a struct of package api (spec_form.go), so the call runs its own method",
 	},
-	{Function: "api.server.judgeIssueWrite", Form: "On", Ordinal: 1}:        {Read: true, Reason: parentStatusRuleRead},
-	{Function: "api.server.judgeIssueWrite", Form: "On", Ordinal: 2}:        {Read: true, Reason: parentStatusRuleRead},
-	{Function: "api.server.judgeIssueStatusChange", Form: "On", Ordinal: 1}: {Read: true, Reason: parentStatusRuleRead},
-	{Function: "api.server.judgeIssueCreateWrite", Form: "On", Ordinal: 1}:  {Read: true, Reason: parentStatusRuleRead},
+	{Function: "api.server.judgeIssueWrite", Form: "On", Ordinal: 1}: {
+		Followed: []string{"api.ParentStatusRule.On"}, Reason: parentStatusRuleMethod,
+	},
+	{Function: "api.server.judgeIssueWrite", Form: "decidePatchReopen", Ordinal: 1}: {
+		Followed: []string{"api.ParentStatusRule.decidePatchReopen"}, Reason: parentStatusRuleMethod,
+	},
+	{Function: "api.server.judgeIssueStatusChange", Form: "checks", Ordinal: 1}: {
+		Followed: []string{"api.ParentStatusRule.checks"}, Reason: parentStatusRuleMethod,
+	},
+	{Function: "api.server.judgeIssueStatusChange", Form: "On", Ordinal: 1}: {
+		Followed: []string{"api.ParentStatusRule.On"}, Reason: parentStatusRuleMethod,
+	},
+	{Function: "api.server.authorizeChildStatus", Form: "holds", Ordinal: 1}: {
+		Followed: []string{"api.ParentStatusRule.holds"}, Reason: parentStatusRuleMethod,
+	},
+	{Function: "api.server.patchStatusRights", Form: "holds", Ordinal: 1}: {
+		Followed: []string{"api.ParentStatusRule.holds"}, Reason: parentStatusRuleMethod,
+	},
 }
 
 // atCalls are the rules each ruleAtCallOf call of package api names at-call (Census.AtCalls).
@@ -458,9 +471,10 @@ var atCalls = map[SiteKey][]string{
 		"api.specFormResult.refusal"},
 	{Function: "api.server.judgeIssueStatusChange", Form: atCallForm, Ordinal: 1}: {"api.parentStatusConflictOf"},
 	{Function: "api.server.judgeIssueCreate", Form: atCallForm, Ordinal: 1}:       {"api.nearCopyRefusal"},
-	// The spec's seed, its commit, its references' index and its block index.
-	{Function: "api.server.judgeIssueCreateWrite", Form: atCallForm, Ordinal: 1}: {"docs.Service.SeedText", "docs.Ledger.Commit",
-		"docs.Service.IndexDocumentReferences", "graphstore.QueueCaused"},
+	// The spec's whole-text write (its seed, version, task count and references), its commit, its
+	// block index and the form of The Spec the write's carry judges its version by (specFormCarry).
+	{Function: "api.server.judgeIssueCreateWrite", Form: atCallForm, Ordinal: 1}: append([]string{"docs.WriteDocumentText", "docs.Ledger.Commit",
+		"graphstore.QueueCaused"}, specFormCarry...),
 	{Function: "api.server.judgeIssueCreateWrite", Form: atCallForm, Ordinal: 2}: {"api.assertNoWaitPath"},
 	{Function: "api.claimAtCall", Form: atCallForm, Ordinal: 1}:                  {"api.claimBlockedBy"},
 	{Function: "api.server.judgeMessageReply", Form: atCallForm, Ordinal: 1}:     {"api.replierRefusal"},
@@ -499,7 +513,7 @@ var atCalls = map[SiteKey][]string{
 // its root (whose read answers one row, issueDescendantsRow) and each document's row (readSpecForm's
 // artifactMetadata). No read before the write holds that version, so only the write decides them,
 // at-call.
-var specFormCarry = []string{"api.SpecForm.approvedSpecTexts", "api.specFormMarkdown", "api.specFormResult.refusal", "specform.ExtractDocument",
+var specFormCarry = []string{"api.SpecForm.approvedSpecTexts", "api.specFormMarkdown", "api.specFormResult.refusal", "specform.ExtractStoredDocument",
 	"refs.IssueDescendants", "docs.ScanArtifact"}
 
 // afterUploadText are a document's work, which an upload reaches only after docs.WriteDocumentText:

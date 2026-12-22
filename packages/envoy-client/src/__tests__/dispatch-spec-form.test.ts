@@ -454,35 +454,6 @@ describe("dispatch spec-form", () => {
     ]);
   });
 
-  test("a covered document with findings prints the lines Dispatch writes for them, the line of each finding as its refusal writes it", async () => {
-    forms["ACME-2-spec"] = formRead(
-      "ACME-2-spec",
-      "spec.md",
-      2,
-      "covered",
-      { statement: 2 },
-      [
-        finding("ACME-2-spec", "spec.md", 2, "ship-at-head", "statement", THREE_SENTENCES),
-        finding("ACME-2-spec", "spec.md", 2, "one-write", "statement", LONG_SENTENCE),
-      ],
-      [
-        "Dispatch refuses an approval request of spec.md version 2, because 2 texts break the form of The Spec.",
-        `- statement ship-at-head in spec.md version 2: ${THREE_SENTENCES}.`,
-        `- statement one-write in spec.md version 2: ${LONG_SENTENCE}.`,
-      ]
-    );
-
-    const { code, stdout } = await run(["spec-form", "ACME-2", "--artifact", "spec.md"]);
-
-    expect(code).toBe(0);
-    expect(stdout.split("\n")).toEqual([
-      "Dispatch refuses an approval request of spec.md version 2, because 2 texts break the form of The Spec.",
-      `- statement ship-at-head in spec.md version 2: ${THREE_SENTENCES}.`,
-      `- statement one-write in spec.md version 2: ${LONG_SENTENCE}.`,
-      "",
-    ]);
-  });
-
   test("the lines of the findings are the server's words alone: a change of its wording is what the command prints", async () => {
     // Words no release of the server writes: the command composes no line of a finding itself,
     // so it prints these as they are, in scope and out of it, the count line among them.
