@@ -316,7 +316,13 @@ func (r *rigDaemon) enterMomentChild(file rigWorldFile, person func(method, path
 			return r.dispatchIssue(r.key).Status == "retro"
 		})
 		first := stepPhase(r.t, file.Steps[0])
-		r.moveMomentIssue(file.Child.Issue, "todo", "in_progress", first)
+		child := file.Child.Issue
+		r.moveMomentIssue(child, "todo", "todo", phase.Admitted)
+		reportOwnerDesign(r.t, r.d, r.workerOf(child, claim.RoleArchitect).grant())
+		testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, child+" starting its first phase after the design report", func() bool {
+			row := r.issueRow(child)
+			return row.Status == "in_progress" && row.Phase == first
+		})
 		r.childStarted = true
 		if file.Child.Comment != "" {
 			person(http.MethodPost, "/api/v1/issues/"+file.Child.Issue+"/comments", map[string]string{"body": file.Child.Comment}, http.StatusCreated, nil)

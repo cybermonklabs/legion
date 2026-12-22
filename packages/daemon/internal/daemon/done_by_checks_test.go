@@ -1118,6 +1118,7 @@ func TestAReadyChildStartsAndPassesItsFirstStepAfterItsRootSignsOff(t *testing.T
 	})
 
 	r.person(http.MethodPatch, "/api/v1/issues/"+blocker, map[string]string{"status": "done"}, http.StatusOK, nil)
+	reportOwnerDesign(t, r.d, r.workerOf(child, claim.RoleArchitect).grant())
 	r.awaitIssue(child, "its prerequisite closed while its root awaits merge", func(issue api.Issue) error {
 		if issue.Phase != phase.Planning || issue.Tree != root {
 			return fmt.Errorf("%s in %s in tree %s, want planning in %s", child, issue.Phase, issue.Tree, root)
