@@ -116,9 +116,8 @@ const RESULT_PLACEHOLDER_PREFIX = "agent-secrets-placeholder-result-";
 const CALL_LINE = "airlock proxy: a call to a bound host";
 /** The line every refusal of either port of a broker is logged as (answer.RefusalMessage). */
 const REFUSAL_LINE = "broker: answer refused";
-/** The proxy password's user name, the airlock's (cipheraddr.AirlockProxyUser) naming no caller:
- *  the proxy authenticates by the password alone, and reads the user for the session, machine and
- *  invocation its call lines name, which this one leaves to the grant's. */
+/** The default proxy user authenticates with the password and supplies no caller fields.
+ *  Refusal lines can still record the grant's session. */
 const PROXY_USER = "agent-secrets";
 
 /** `argv` run with `env` and nothing of this process's own but PATH, with the CLI's state in a

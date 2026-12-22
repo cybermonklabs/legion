@@ -41,12 +41,10 @@ func NamesAirlockProxy(value string) bool {
 // "+" that separates the parts or a character a URL's user must escape.
 var callerPart = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
-// AirlockProxyUserFor is the proxy URL's user `agent-secrets gh` writes for one gh call: the
-// session it runs for, the machine it runs on and the invocation, a word of its own per call, each
-// after AirlockProxyUser and a "+", so the airlock's line for each call names its caller. The proxy
-// takes the password alone and never refuses a call on its user, so the caller is self-asserted,
-// and is a count, not a credential. A part outside [A-Za-z0-9._-]{1,128} is written empty; with
-// all three empty the user is AirlockProxyUser alone.
+// AirlockProxyUserFor formats the optional proxy user for one call: the session, machine
+// and invocation follow AirlockProxyUser, separated by "+". The proxy uses this
+// self-asserted caller only in logs; it authenticates with the password alone.
+// Invalid parts are written empty. With all inputs empty the user is AirlockProxyUser.
 func AirlockProxyUserFor(session, machine, invocation string) string {
 	parts := []string{session, machine, invocation}
 	if session == "" && machine == "" && invocation == "" {

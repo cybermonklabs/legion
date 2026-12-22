@@ -64,11 +64,10 @@ func TestCallLineNamesCallerAccountRouteAndRateHeaders(t *testing.T) {
 	}
 }
 
-// TestOldUserStillWorks: a client that names the plain user agent-secrets, as every agent-secrets
-// before the caller's user did, or any other user, is carried as it always was, and its line names
-// no session, machine or invocation, rather than an empty one or the grant's. Its route is named
-// all the same, with a run's number made a placeholder and the query left out, and of GitHub's
-// rate headers the line names those the answer carried, here the resource alone.
+// TestOldUserStillWorks: a client using the default agent-secrets user or any other
+// unattributed user is carried as before. Its call line omits the session, machine and
+// invocation. The route still templates the run number and omits the query, and GitHub's
+// answer supplies the rate resource.
 func TestOldUserStillWorks(t *testing.T) {
 	r := newRuledRig(t, callLineRules(), Options{GitHubAPIHost: boundHost})
 	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"X-Ratelimit-Resource": {"core"}}, `{}`))
@@ -92,21 +91,35 @@ func TestOldUserStillWorks(t *testing.T) {
 	}
 }
 
-// A stored token's GraphQL call streams without account binding and is named by its operation
-// and field after the body reaches GitHub byte for byte.
+// The stored-token call line names the operation both when the policy reads the body and
+// when the proxy observes it in flight. The body reaches GitHub unchanged in both cases.
 func TestAGraphQLCallWithoutAppBindingNamesItsRoute(t *testing.T) {
-	r := newRuledRig(t, callLineRules(), Options{GitHubAPIHost: boundHost})
-	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"X-Ratelimit-Resource": {"graphql"}}, `{"data":{}}`))
-	const document = `{"query":"query { viewer { login } }"}`
-	answer, body := r.do(r.client(workerPlaceholder), http.MethodPost, "https://"+boundHost+"/graphql", document, "Authorization", "Bearer "+workerPlaceholder)
-	if answer.StatusCode != http.StatusOK {
-		t.Fatalf("the call answered %d %q; want 200", answer.StatusCode, body)
-	}
-	if sent := r.requests(); len(sent) != 1 || sent[0].Body != document {
-		t.Fatalf("the service was sent %+v; want the one body as written", sent)
-	}
-	if got := r.logs.callsAtLeast(t, 1)[0].fields["route"]; got != "graphql query viewer" {
-		t.Errorf("the call line's route = %#v; want graphql query viewer", got)
+	for _, row := range []struct {
+		name  string
+		allow []proxyrules.Allow
+	}{
+		{name: "streamed"},
+		{name: "read by policy", allow: []proxyrules.Allow{
+			{Method: http.MethodPost, PathPrefix: "/graphql", Operation: proxyrules.OperationQuery},
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rules := callLineRules()
+			rules.Kinds[0].Allow = row.allow
+			r := newRuledRig(t, rules, Options{GitHubAPIHost: boundHost})
+			r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"X-Ratelimit-Resource": {"graphql"}}, `{"data":{}}`))
+			const document = `{"query":"query { viewer { login } }"}`
+			answer, body := r.do(r.client(workerPlaceholder), http.MethodPost, "https://"+boundHost+"/graphql", document, "Authorization", "Bearer "+workerPlaceholder)
+			if answer.StatusCode != http.StatusOK {
+				t.Fatalf("the call answered %d %q; want 200", answer.StatusCode, body)
+			}
+			if sent := r.requests(); len(sent) != 1 || sent[0].Body != document {
+				t.Fatalf("the service was sent %+v; want the one body as written", sent)
+			}
+			if got := r.logs.callsAtLeast(t, 1)[0].fields["route"]; got != "graphql query viewer" {
+				t.Errorf("the call line's route = %#v; want graphql query viewer", got)
+			}
+		})
 	}
 }
 

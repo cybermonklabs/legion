@@ -52,6 +52,17 @@ func TestRESTRouteNamesItsTemplate(t *testing.T) {
 	}
 }
 
+func TestRESTRouteReusesSegments(t *testing.T) {
+	// One allocation splits the input, one joins the result, and one prefixes it.
+	var route string
+	allocs := testing.AllocsPerRun(100, func() {
+		route = restRoute("/repos/acme/a/actions/runs/9/jobs")
+	})
+	if route != "/repos/{owner}/{repo}/actions/runs/{id}/jobs" || allocs > 3 {
+		t.Fatalf("route = %q, allocations = %g; want normalized route with at most 3 allocations", route, allocs)
+	}
+}
+
 // TestGraphQLRouteNamesOperationAndField: a POST to /graphql is named by its document: the type
 // of the operation GitHub runs (query when it is a bare selection), and the first field it
 // selects. That operation is the one the body's operationName names, and the document's one

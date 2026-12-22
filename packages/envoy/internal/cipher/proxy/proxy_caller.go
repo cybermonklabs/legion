@@ -5,12 +5,9 @@ package proxy
 
 import "github.com/sjawhar/envoy/cipheraddr"
 
-// proxyCaller is the caller a proxy credential's user names, as `agent-secrets gh` writes it for
-// each gh call (cipheraddr.AirlockProxyUserFor): the session it runs for, the machine it runs on
-// and the invocation, a word of its own per call. Each is "" where the user names none, which is
-// every user but that form. It is self-asserted and decides nothing: it is what the call's line
-// names, so an hour of calls is counted by session, machine and invocation, which the grant cannot
-// name, since every session of a box spends its enrollment's grant.
+// proxyCaller holds the optional session, machine and invocation from the proxy user
+// (cipheraddr.AirlockProxyCaller). These self-asserted fields are only for logs: a
+// grant can cover several sessions and cannot identify the individual caller.
 type proxyCaller struct {
 	session, machine, invocation string
 }

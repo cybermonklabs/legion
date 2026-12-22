@@ -937,8 +937,7 @@ func (r *rig) clientAt(addr, password string) *http.Client {
 	return r.clientAs(addr, "agent", password)
 }
 
-// clientAs is clientAt with user as the proxy credential's user name, which agent-secrets fills
-// with the caller it runs for (cipheraddr.AirlockProxyUserFor) and the proxy reads for its lines.
+// clientAs lets a test send an explicit proxy user to exercise caller attribution.
 func (r *rig) clientAs(addr, user, password string) *http.Client {
 	r.t.Helper()
 	proxyURL, err := url.Parse("http://" + user + ":" + password + "@" + addr)

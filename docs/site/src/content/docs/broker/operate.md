@@ -3683,12 +3683,12 @@ and `account_source`, where the account came from: `header`, `path`, `graphql`, 
 `node-id`, `resource_url`, `subscription` or `only-installation`. When the release identifies
 the token's installation, the line also has `installation`.
 
-The line also names who the call was made for, where the proxy credential's user says:
-`agent-secrets gh` writes the user `agent-secrets+<session>+<machine>+<invocation>`
-(`cipheraddr.AirlockProxyUserFor`), and the line names `session`, `machine` and `invocation`
-from it. A grant cannot say this, since every session of a box spends its enrollment's grant. The
-user is the caller's own claim and decides nothing; a user of any other form names none of the
-three. A refusal line names that `session` in place of the enrollment's, the refusal of a
+When the proxy credential’s user has the form
+`agent-secrets+<session>+<machine>+<invocation>` (`cipheraddr.AirlockProxyUserFor`), the call log
+records those three fields. These fields are optional: the default user `agent-secrets` does
+not supply them. A grant’s enrollment can cover several sessions of a box, so it cannot
+identify an individual caller. The proxy user is the caller’s own claim and grants no access.
+A refusal line uses a supplied caller `session` in place of the enrollment’s. This includes a refusal of
 `CONNECT` or of a plain request as well as one on a decrypted connection. A call to the GitHub API
 host also names its `route`: the path with the owner and the repository, each number, each
 40-hex commit, and what follows `contents`, `compare`, `branches`, `git/refs`, `git/ref`,

@@ -784,7 +784,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 
 	// Observe unchecked GraphQL as it streams, without delaying the upstream request.
 	var streamed *graphQLCapture
-	if !graphql.attempted && info.host == s.gitHubAPIHost && r.Method == http.MethodPost &&
+	if !graphql.attempted && !graphql.read && info.host == s.gitHubAPIHost && r.Method == http.MethodPost &&
 		r.URL.Path == githubGraphQLPath && r.Body != nil && r.Body != http.NoBody {
 		streamed = &graphQLCapture{ReadCloser: r.Body}
 		r.Body = streamed

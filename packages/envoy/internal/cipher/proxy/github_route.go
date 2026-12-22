@@ -78,26 +78,22 @@ func githubRoute(method, path string, graphql githubGraphQL) string {
 // slash stays too, since GitHub answers such a path 404 and it is another call.
 func restRoute(path string) string {
 	segments := strings.Split(strings.TrimPrefix(path, "/"), "/")
-	out := make([]string, 0, len(segments))
-	for i := 0; i < len(segments); i++ {
-		segment := segments[i]
+	for i, segment := range segments {
 		switch {
 		case i == 1 && (segments[0] == "repos" || segments[0] == "orgs" || segments[0] == "users"):
-			out = append(out, "{owner}")
+			segments[i] = "{owner}"
 		case i == 2 && segments[0] == "repos":
-			out = append(out, "{repo}")
-		case i > 0 && rest(out):
-			out = append(out, "{path}")
-			i = len(segments)
+			segments[i] = "{repo}"
+		case i > 0 && rest(segments[:i]):
+			segments[i] = "{path}"
+			return "/" + strings.Join(segments[:i+1], "/")
 		case segment != "" && allDigits(segment):
-			out = append(out, "{id}")
+			segments[i] = "{id}"
 		case isCommitSHA(segment):
-			out = append(out, "{sha}")
-		default:
-			out = append(out, segment)
+			segments[i] = "{sha}"
 		}
 	}
-	return "/" + strings.Join(out, "/")
+	return "/" + strings.Join(segments, "/")
 }
 
 // rest reports whether the segment after route, the route so far, starts the part of a path that
