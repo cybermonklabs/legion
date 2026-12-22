@@ -45,7 +45,7 @@ It runs in the project `chromium`, which shares its configuration with `chromium
 - A checkout of this repository whose driver directory holds no uncommitted change, since the driver it runs is the one that commit holds.
   Each commit named must be one this checkout holds or can fetch from `origin` by its full id.
 
-- `git`, `jq`, `kubectl`, `curl`, `tar`, `sha256sum`, `node` and `python3`, which reads the `alone` job's image through `.github/scripts/ci_images.py`, the one normalization of the package's name.
+- `git`, `jq`, `kubectl`, `curl`, `tar`, `sha256sum`, `node` and `python3`.
 
 - `KUBECONFIG` naming the cluster where the Jobs are created.
   Under MultiKueue that is the manager: the driver reads each Job's status there and each pod's output from the bucket, never a pod's log.

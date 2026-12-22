@@ -26,7 +26,6 @@ the script starts none.
 The DSN's host must be loopback: `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.
 The broker is the run's own: the `nats-server` `LEGION_E2E_NATS_BIN` names, or the `v2.15.4` that `packages/envoy` pins, which the script builds into a directory of its own, started with JetStream on a port the kernel picks for it (`-p -1`, read back from its log) and stopped on any exit.
 Two whole runs in a Legion worker pod took 316 s and 377 s, 23 s and 98 s of them building the driver (a warm Go build cache, and one with the driver's own package changed) and 292 s and 279 s the proof's six steps, 59 s and 57 s of those `upgrade`'s nine part runs; a later run, with parts 9 and 10 of `upgrade` added, took 346 s, 26 s of it building the driver (a warm Go build cache) and 319 s the six steps, 89 s of those `upgrade`'s eleven part runs.
-GitHub-hosted CI runs its row in `.github/e2e-scripts.json` by manual dispatch and each night, with a limit of 25 minutes, the proportion the neighbouring rows keep to their measured runs.
 The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s.
 
 | check | what it holds |

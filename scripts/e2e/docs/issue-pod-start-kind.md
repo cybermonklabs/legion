@@ -8,15 +8,12 @@
 ```sh
 bash scripts/e2e/issue-pod-start-kind.sh     # → "issue pod start kind e2e: PASS in <n>s", exit 0
 bash scripts/e2e/issue-pod-start-small-kind.sh     # → "issue pod start small kind e2e: PASS in <n>s", exit 0
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=issue-pod-start-kind     # the first, on a GitHub-hosted runner, at the branch's head
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=issue-pod-start-small-kind     # the second, the same way, only once the first e2e run's head-worker-image job has printed its build run, which this run then finds and waits on
 ```
 
 Where an issue pod of a large repository spends its start, and whether the head is no slower than the base.
 Runs on an amd64 (x86_64) Linux host only, with `docker`, `go`, `git`, `kubectl`, `curl`, `jq`, `zstd` and a tar that supports `--zstd`, from a checkout whose `HEAD` is pushed to `cybermonklabs/legion`;
 it installs kind and takes its node image as `shared-clone-kind.sh` does.
-`.github/e2e-scripts.json` lists both scripts as hosted proofs, `dispatch_only`, for `shared-clone-kind.sh`'s reason:
-each arm runs the worker image of its own commit; e2e.yaml's `head-worker-image` job builds the head's image for a dispatch at a branch's head, and the nightly's `main` may have none yet.
+Before running either proof, make the worker image for each arm's commit available.
 
 The run has two arms, `base` and then `head`, on the one host, so the ratio compares one machine with itself.
 Each arm is a cluster of [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s of its own, `legion-issue-pod-start-<pid>-<arm>`, made and deleted in turn, and deleted on any exit.

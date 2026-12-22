@@ -24,8 +24,7 @@
 # DISPATCH_BIN is optional and names a prebuilt envoy-dispatch; unset, the script builds
 # ./cmd/dispatch from this checkout's packages/envoy. TYPED_BLOCK_PARITY_EVIDENCE_DIR is optional
 # and names the directory that keeps the driver's record of every row (record.json) and the
-# server's log (logs/dispatch.log), as .github/workflows/e2e.yaml sets it for its upload; unset,
-# the run's work directory keeps them.
+# server's log (logs/dispatch.log). If unset, the run keeps them in its work directory.
 #
 # The negative control is DISPATCH_BIN built from the commit this change starts from
 # (8d2eb38266121b187acf5710b430b5fb2e18a838), against this checkout's strict reader. All 135

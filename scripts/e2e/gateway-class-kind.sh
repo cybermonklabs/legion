@@ -48,10 +48,9 @@
 # that kind's own default. The pods run the worker image of the checkout's own commit:
 # LEGION_E2E_IMAGE names it by digest, and where it is unset the run reads the digest of
 # `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`, which a dispatch of
-# `.github/workflows/worker-image.yaml` on the branch publishes (e2e.yaml's head-worker-image job
-# makes it before the proof starts), and fails naming the tag when the registry has none; so
-# .github/e2e-scripts.json marks the proof dispatch_only, with head_worker_image. The cluster, the
-# Postgres and the NATS servers are the run's own, every kubectl call names the cluster's
+# `.github/workflows/worker-image.yaml` on the branch publishes. If the tag is absent, the
+# proof fails and names it.
+# The cluster, PostgreSQL, and NATS are private to the run. Each kubectl call names the cluster's
 # kubeconfig and context, and all of them go on any exit.
 # GATEWAY_CLASS_EVIDENCE_DIR (default a fresh /tmp directory, kept and printed) keeps the
 # transcript, the drivers' build log and each driver's output, legion.yaml, daemon log, pod and

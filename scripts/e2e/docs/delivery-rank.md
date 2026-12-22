@@ -192,7 +192,7 @@ The reader release's steps, on the one order:
 `c-scope-refused`, `c-scope-hidden` and `c-scope-expiry` (a credential of another project is refused; a private issue blocked by an issue of the credential's project lends it no rank, sets no `hidden_inputs` and leaks nothing; and the branch's daemon reads again, 55 to 75 s after it, a decision of the earlier Dispatch release (above) that sets `hidden_inputs`, as that release still does, and never reads again a decision without it);
 and `c-release-read-mixed`, `c-release-read-omitted`, `c-release-read-stale`, `c-release-read-clear` and `c-release-read-no-list` (`legion rank-readers`).
 
-The driver's deadline is 45 minutes, and the CI job's limit is 60 minutes (`.github/e2e-scripts.json`).
+The driver's deadline is 45 minutes.
 The deadline includes the selected release builds and the two-build test.
 A cold Go cache adds compilation work, and the earlier Dispatch build also installs dependencies and builds its web app and command.
 The `c-rank-source-stack` and `c-rank-source-hidden-stack-lending` steps each wait for the next five-minute reconcile period.

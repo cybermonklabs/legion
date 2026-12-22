@@ -17,8 +17,7 @@
 # refusal of the fetch or of the extract.
 #
 # The tools and their readers:
-#   bazelisk, bazel-remote     tools/bazelci/cmd/bazel-capture, where --bazel or --bazel-remote
-#                              names no binary
+#   bazelisk, bazel-remote      standalone Bazel and cache setup
 #   changie                    README.md's changelog command
 #   helm                       packages/envoy/loadtest/cluster/render-nats.sh, where no helm on PATH
 #                              answers its HELM version, and the natslive tests of
@@ -30,11 +29,6 @@
 #   natscli                    packages/daemon/internal/notify/testdata/publish/capture.sh
 #   prometheus-nats-exporter   the natslive tests of packages/envoy/infra/gcp
 #   shfmt                      scripts/e2e/lib/source-scan.ts, the source scan's parser
-# .github/scripts/tool-fallback-row-call-sites.sh reads this file's `row=` lines as the reader of
-# each row they name.
-#
-# The seams of ci-tools.sh (CI_TOOLS_MANIFEST, CI_TOOLS_GITHUB_BASE and the rest) reach the fetch,
-# so .github/scripts/fetch-ci-tool.test.sh serves it from a directory of its own.
 #
 # Run from anywhere: scripts/fetch-ci-tool.sh shfmt "$TMPDIR/bin/shfmt"
 set -euo pipefail

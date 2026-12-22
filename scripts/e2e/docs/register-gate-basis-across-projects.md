@@ -14,5 +14,5 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 
 [`register-gate-basis.sh`](./register-gate-basis.md#register-gate-basissh) with `REGISTER_GATE_BASIS_ACROSS_PROJECTS=1` and `REGISTER_GATE_BASIS_LINK=route`, set whatever the caller's environment holds, and nothing else:
 the steps, the checks, the evidence and the negative control are that section's.
-It proves the cross-project gate end to end on the Dispatch this checkout builds, which takes a parent of another project through its own route, so `e2e.yaml` runs it on a hosted runner, from its row of `.github/e2e-scripts.json`.
+It proves cross-project gating against the Dispatch this checkout builds and takes another project's parent through its own route.
 On a Dispatch from before that change the run fails at `world`.

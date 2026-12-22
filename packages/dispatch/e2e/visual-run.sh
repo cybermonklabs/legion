@@ -54,8 +54,7 @@
 # 1.64.1 the host does. The one command below is therefore Playwright's own CLI entry point
 # under node, not `bunx playwright`.
 #
-# The image is the pinned CI copy, named once below as a digest, which
-# .github/scripts/check-ci-images.sh reads out of this file (its REACH list names it).
+# The command pins the rendering image by digest.
 set -eu
 
 # CDPATH is emptied for each `cd` so a value in the caller's environment cannot land this

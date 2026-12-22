@@ -31,7 +31,6 @@
 # character. Exit 2: the script could not run (no BASE, no repository, or git could not list the
 # change).
 #
-# .github/scripts/squawk-migrations.test.sh is its test.
 set -uo pipefail
 
 if [[ -z ${BASE:-} ]]; then

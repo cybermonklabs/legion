@@ -12,8 +12,8 @@ bash scripts/e2e/dispatch-github-verified.sh --dispatch-commit <commit> --listen
 # → a table of every step, then "dispatch github verified e2e: PASS in <n>s (evidence: <dir>)", exit 0
 ```
 
-Run it in a container of the CI browser image, the image `.github/workflows/dispatch-browser.yaml` pins for its `shard` job (`ghcr.io/cybermonklabs/legion/ci@sha256:<digest>`, built from `.github/docker/browser.Dockerfile`).
-That image holds Node, PostgreSQL 18 in `/usr/lib/postgresql/18/bin`, Playwright's Chromium under `PLAYWRIGHT_BROWSERS_PATH`, `weed`, `jq` and `wget`, and no Go and no Bun.
+Run the proof in a browser environment pinned by digest.
+It needs Node, PostgreSQL 18 in `/usr/lib/postgresql/18/bin`, Playwright's Chromium under `PLAYWRIGHT_BROWSERS_PATH`, `weed`, `jq` and `wget`.
 Run it from a clone of this repository whose `origin` is `https://github.com/cybermonklabs/legion`, at a commit of `main` that holds the driver; a clone made with `--filter=blob:none` is enough.
 
 Needs:
@@ -255,6 +255,4 @@ The control's exit is 1 and not 3, since its driver is at a merged commit; a run
 
 ## In CI
 
-No CI job runs it.
-Its inputs are the commits production serves, which only the after-merge check that reads production gives it, and [`.github/e2e-scripts.json`](../../../.github/e2e-scripts.json) lists it among the scripts no GitHub-hosted runner runs, with what it needs.
-CI builds the same binaries and runs the browser suite in `.github/workflows/dispatch-browser.yaml`, and Dispatch's Go tests in its Go jobs, on every change that reaches them.
+Run this proof separately from CI with the commits that production serves.

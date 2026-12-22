@@ -31,14 +31,9 @@
 # busybox is the copy that file makes too. The pods run the worker image of the checkout's own
 # commit: LEGION_E2E_IMAGE names it by digest, and where it is unset the run reads the digest of
 # `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`, which a dispatch of
-# `.github/workflows/worker-image.yaml` on the branch publishes (e2e.yaml's head-worker-image job
-# makes it before the proof starts), and fails naming the tag when the registry has none. The
-# image's own `legion` runs the pods' workspace-init, so the image must be built from the commit
-# under proof. That is why
-# .github/e2e-scripts.json marks this proof dispatch_only: e2e.yaml runs it on
-# `gh workflow run e2e.yaml --ref <branch> -f script=shared-clone-kind`, whose checkout is the
-# branch's head, and never on the nightly's main, whose image release.yaml builds only for a push
-# whose paths call it, so the nightly cannot rely on its tag existing yet. The cluster is
+# `.github/workflows/worker-image.yaml` on the branch publishes.
+# The image's own `legion` runs the pods' workspace-init, so build it from the commit under proof.
+# The cluster is
 # lib/kind-sandbox.sh's, the run's own, and every kubectl call
 # names its kubeconfig and context, so the caller's kubeconfig is never read. The cluster is
 # deleted on any exit; SHARED_CLONE_EVIDENCE_DIR (default a fresh /tmp directory, kept and

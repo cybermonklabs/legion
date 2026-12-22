@@ -102,7 +102,6 @@ the run's work directory, the driver binary among it, is under `TMPDIR` too.
 The default invocation keeps the same-tree, in-process daemon and local runtime used by the hosted runner.
 An explicit `--server-ref REF` or `--plugins-ref OLD` selects the real-host Job route instead.
 These modes need a real `tmux` executable and use an isolated tmux socket, HOME, state directory and workspace under the run's `TMPDIR`.
-They do not change the hosted entry in `.github/e2e-scripts.json`.
 
 Explicit-tree runs require a clean committed client/driver checkout and independently supplied expected commits/trees before any build.
 Set `TWO_TREE_EXPECT_CLIENT_COMMIT` and `TWO_TREE_EXPECT_CLIENT_TREE` from the pushed H record.

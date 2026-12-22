@@ -51,7 +51,7 @@
 # and the repository's node_modules. It needs no kube context, no Claude Code, no tmux and no model
 # route — the panes are child process groups of the driver, each answered by its stand-in, and the
 # operator's controller runs at a pseudo-terminal the driver opens (/dev/ptmx) — so it runs in a
-# Legion pod, on a devbox and on a GitHub-hosted runner (.github/workflows/e2e.yaml).
+# Legion pod or on a host with the prerequisites below.
 # The run around the driver is lib/live-daemon-proof.sh's, which provider-error-retry.sh and
 # claim-compaction.sh make too.
 set -euo pipefail
