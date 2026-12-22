@@ -147,6 +147,19 @@ func (l *PG) Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.
 	return nil, fmt.Errorf("sessionlog: range %s [%d, %d]: %w", sid, from, to, err)
 }
 
+func (l *PG) CallPlanned(ctx context.Context, sid uuid.UUID, callID string, at int64) (bool, error) {
+	var planned bool
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select exists (select 1 from events
+			where session_id = $1 and call_id = $2 and kind = 'tool_planned' and seq <= $3)`,
+			sid, callID, at)).Scan(&planned)
+	})
+	if err != nil {
+		return false, fmt.Errorf("sessionlog: planned call %s in %s through seq %d: %w", callID, sid, at, err)
+	}
+	return planned, nil
+}
+
 // Chunks reads call's output chunks from <= n < to that the log holds, concatenated in order. A
 // chunk the executor has not appended yet is not there: a reader of a running call's output reads
 // what has arrived.

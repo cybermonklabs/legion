@@ -13,13 +13,22 @@ import (
 
 type taskArgs struct {
 	Agent    string   `json:"agent"`
+	Fork     bool     `json:"fork"`
 	Task     string   `json:"task"`
 	Tools    []string `json:"tools"`
 	Detached bool     `json:"detached"`
 }
 
 func (a taskArgs) missing() string {
-	return firstOf(when(a.Agent == "", "agent"), when(a.Task == "", "task"))
+	return firstOf(when(!a.Fork && a.Agent == "", "agent"), when(a.Task == "", "task"))
+}
+
+func checkTask(args json.RawMessage) (taskArgs, error) {
+	a, err := decode[taskArgs](args)
+	if a.Fork && a.Agent != "" {
+		return a, fmt.Errorf("a forked subagent runs this session's agent; leave agent empty")
+	}
+	return a, err
 }
 
 type notesArgs struct {
@@ -49,19 +58,22 @@ type Session interface {
 	StartChild(ctx context.Context, c Child) (uuid.UUID, error)
 	// SaveNotes writes a revision of the session's notes document, fenced by the driver's lease.
 	SaveNotes(ctx context.Context, text string) error
-	// Range reads the session's events from <= seq <= to, in order.
+	// Range reads this session's events and inherited events from <= seq <= to, in order.
 	Range(ctx context.Context, from, to int64) ([]event.Event, error)
+	// Abandoned returns the seqs of events off the session's current line, in order, excluding checkpoints.
+	Abandoned(ctx context.Context, from, to int64) ([]int64, error)
 	// Chunks reads the exact bytes of call's output chunks from <= n < to.
 	Chunks(ctx context.Context, callID string, from, to int) ([]byte, error)
 }
 
 // Child is a child session a task call starts: its key (the task call's id, so a driver that runs
-// the call again after a crash finds the child it created), its agent and task, its tools, already
-// narrowed to the parent's, its recursion limit, one less than the parent's, and whether it
-// outlives its parent's close.
+// the call again after a crash finds the child it created), its agent (empty for a fork, which runs
+// the parent's agent) and task, its tools, already narrowed to the parent's, its recursion limit,
+// one less than the parent's, and whether it outlives its parent's close.
 type Child struct {
 	Key      string
 	Agent    string
+	Fork     bool
 	Task     string
 	Tools    []string
 	Depth    int
@@ -95,7 +107,7 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 	}
 	switch name {
 	case Task:
-		a, err := decode[taskArgs](args)
+		a, err := checkTask(args)
 		if err != nil {
 			return refuse(err)
 		}
@@ -106,11 +118,15 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 		if err != nil {
 			return refuse(err)
 		}
-		id, err := s.StartChild(ctx, Child{Key: callID, Agent: a.Agent, Task: a.Task, Tools: granted, Depth: env.Depth - 1, Detached: a.Detached})
+		id, err := s.StartChild(ctx, Child{Key: callID, Agent: a.Agent, Fork: a.Fork, Task: a.Task, Tools: granted, Depth: env.Depth - 1, Detached: a.Detached})
 		if err != nil {
 			return event.CallToolResult{}, err
 		}
-		return event.TextResult(fmt.Sprintf("Started the subagent %s (agent %s). Its final message wakes this session when it ends.", id, a.Agent), false), nil
+		agent := "this session's agent"
+		if !a.Fork {
+			agent = "agent " + a.Agent
+		}
+		return event.TextResult(fmt.Sprintf("Started the subagent %s (%s). Its final message wakes this session when it ends.", id, agent), false), nil
 	case Notes:
 		a, err := decode[notesArgs](args)
 		if err != nil {
@@ -137,25 +153,49 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 			}
 			return event.TextResult(text, false), nil
 		}
-		to := min(a.ToSeq, a.FromSeq+historyEvents-1)
+		to := a.FromSeq + min(a.ToSeq-a.FromSeq, historyEvents-1)
 		events, err := s.Range(ctx, a.FromSeq, to)
 		if err != nil {
 			return event.CallToolResult{}, err
 		}
-		return event.TextResult(renderHistory(events, a.ToSeq), false), nil
+		var abandoned []int64
+		if len(events) != 0 {
+			abandoned, err = s.Abandoned(ctx, events[0].Seq, events[len(events)-1].Seq)
+			if err != nil {
+				return event.CallToolResult{}, err
+			}
+		}
+		return event.TextResult(renderHistory(events, abandoned, a.ToSeq), false), nil
 	}
 	return refuse(fmt.Errorf("no driver tool %q", name))
 }
 
+const abandonedNote = "Events marked [abandoned] are on a branch this session was rewound away from.\n"
+
 // renderHistory is events as text the model reads, cut where it would pass historyBytes, with a
 // line that says where to read on.
-func renderHistory(events []event.Event, wanted int64) string {
+func renderHistory(events []event.Event, abandoned []int64, wanted int64) string {
 	var b strings.Builder
 	last := int64(0)
+	explained := false
 	for _, ev := range events {
-		entry := fmt.Sprintf("seq %d %s by %s at %s\n%s\n\n", ev.Seq, ev.Kind, ev.Author, ev.At.UTC().Format("2006-01-02T15:04:05Z"), clip(describe(ev)))
-		if b.Len()+len(entry) > historyBytes && b.Len() > 0 {
+		for len(abandoned) != 0 && abandoned[0] < ev.Seq {
+			abandoned = abandoned[1:]
+		}
+		mark, header := "", ""
+		if len(abandoned) != 0 && abandoned[0] == ev.Seq {
+			mark = " [abandoned]"
+			if !explained {
+				header = abandonedNote + "\n"
+			}
+		}
+		entry := fmt.Sprintf("seq %d %s by %s at %s%s\n%s\n\n", ev.Seq, ev.Kind, ev.Author, ev.At.UTC().Format("2006-01-02T15:04:05Z"), mark, clip(describe(ev)))
+		if b.Len()+len(header)+len(entry) > historyBytes && b.Len() > 0 {
 			break
+		}
+		if header != "" {
+			b.WriteString(header)
+			explained = true
 		}
 		b.WriteString(entry)
 		last = ev.Seq

@@ -111,6 +111,7 @@ type fakeSession struct {
 	chunks     []byte
 	chunkReads [][2]int
 	saveErr    error
+	abandoned  []int64
 }
 
 func (s *fakeSession) StartChild(_ context.Context, c Child) (uuid.UUID, error) {
@@ -134,6 +135,16 @@ func (s *fakeSession) Range(_ context.Context, from, to int64) ([]event.Event, e
 		}
 	}
 	return out, nil
+}
+
+func (s *fakeSession) Abandoned(_ context.Context, from, to int64) ([]int64, error) {
+	var seqs []int64
+	for _, seq := range s.abandoned {
+		if from <= seq && seq <= to {
+			seqs = append(seqs, seq)
+		}
+	}
+	return seqs, nil
 }
 
 func (s *fakeSession) Chunks(_ context.Context, _ string, from, to int) ([]byte, error) {
@@ -195,6 +206,90 @@ func TestTheDriverToolsActThroughTheSession(t *testing.T) {
 	res, err = reg.RunDriver(ctx, s, parent, "call-7", History, args(t, map[string]any{"call_id": "c", "from_chunk": 0, "to_chunk": 3}))
 	if err != nil || res.Content[0].Text != "exact\uFFFDbytes\uFFFD\n[read on from chunk 1]\n" || !slices.Equal(s.chunkReads, [][2]int{{0, 1}}) {
 		t.Errorf("history of a call's chunks: %+v, %v, reads %v; want chunk 0 alone as valid text", res, err, s.chunkReads)
+	}
+}
+
+func TestTaskFork(t *testing.T) {
+	t.Parallel()
+	reg := builtins(t)
+	tool, _ := reg.Lookup(Task)
+	var schema struct {
+		Properties map[string]struct{ Type string }
+		Required   []string
+	}
+	if err := json.Unmarshal(tool.Schema, &schema); err != nil {
+		t.Fatal(err)
+	}
+	if schema.Properties["fork"].Type != "boolean" || !slices.Equal(schema.Required, []string{"task"}) {
+		t.Fatalf("model-facing task schema does not admit fork without agent: %s", tool.Schema)
+	}
+	env := Env{Depth: 1, Tools: []string{Task}}
+	for _, tc := range []struct {
+		name, input, refusal string
+	}{
+		{"fork", `{"fork":true,"task":"x"}`, ""},
+		{"fork and agent", `{"fork":true,"agent":"a"}`, "a forked subagent runs this session's agent; leave agent empty"},
+		{"fork without task", `{"fork":true}`, "the arguments miss task"},
+		{"fresh without agent", `{"task":"x"}`, "the arguments miss agent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &fakeSession{}
+			planned, planErr := reg.Plan("task-call", Task, json.RawMessage(tc.input), env.Tools)
+			res, err := reg.RunDriver(t.Context(), s, env, planned.CallID, Task, planned.Args)
+			if err != nil || len(res.Content) != 1 {
+				t.Fatalf("task: %+v, %v", res, err)
+			}
+			if tc.refusal != "" {
+				if planErr == nil || !strings.Contains(planErr.Error(), tc.refusal) ||
+					!res.IsError || !strings.Contains(res.Content[0].Text, tc.refusal) || len(s.children) != 0 {
+					t.Fatalf("task did not refuse before starting a child: plan=%v result=%+v children=%+v", planErr, res, s.children)
+				}
+				return
+			}
+			if planErr != nil || res.IsError || len(s.children) != 1 {
+				t.Fatalf("task did not start a fork: plan=%v result=%+v children=%+v", planErr, res, s.children)
+			}
+			if child := s.children[0]; !child.Fork || child.Agent != "" || child.Task != "x" || child.Key != "task-call" {
+				t.Fatalf("child = %+v; want the fork request without an agent override", child)
+			}
+		})
+	}
+}
+
+func TestHistoryMarksAbandoned(t *testing.T) {
+	t.Parallel()
+	s := &fakeSession{
+		events: []event.Event{
+			{Seq: 4, Kind: event.KindInput},
+			{Seq: 5, Kind: event.KindInput},
+			{Seq: 6, Kind: event.KindInput},
+			{Seq: 7, Kind: event.KindInput},
+		},
+		abandoned: []int64{5, 6},
+	}
+	reg := builtins(t)
+	read := func(from, to int64) string {
+		t.Helper()
+		res, err := reg.RunDriver(t.Context(), s, Env{}, "history-call", History, args(t, historyArgs{FromSeq: from, ToSeq: to}))
+		if err != nil || res.IsError || len(res.Content) != 1 {
+			t.Fatalf("history: %+v, %v", res, err)
+		}
+		return res.Content[0].Text
+	}
+	mixed := read(4, 7)
+	var marked []string
+	for _, line := range strings.Split(mixed, "\n") {
+		if row, ok := strings.CutPrefix(line, "seq "); ok && strings.HasSuffix(row, " [abandoned]") {
+			seq, _, _ := strings.Cut(row, " ")
+			marked = append(marked, seq)
+		}
+	}
+	if strings.Count(mixed, abandonedNote) != 1 || !slices.Equal(marked, []string{"5", "6"}) {
+		t.Fatalf("want one explanation and marks on seqs 5 and 6 alone; got:\n%s", mixed)
+	}
+	active := read(4, 4)
+	if !strings.Contains(active, "seq 4 ") || strings.Contains(active, "[abandoned]") {
+		t.Errorf("active-only history = %q; want seq 4 without a mark or explanation", active)
 	}
 }
 

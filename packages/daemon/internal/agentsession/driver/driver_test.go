@@ -31,10 +31,191 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestHistoryThroughFork(t *testing.T) {
+	r := newRig(t, rigOptions{lease: time.Minute})
+	ctx := testwait.Context(t)
+	source := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	doc := mustEvent(t, event.KindDocRevision, event.AuthorDriver, event.DocRevision{Doc: event.DocNotes, Text: "history"})
+	leased := func(sid uuid.UUID, do func(epoch int64) error) {
+		t.Helper()
+		epoch, err := r.log.Acquire(ctx, sid, "history-fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := do(epoch); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.log.Release(ctx, sid, epoch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(sid uuid.UUID, events ...event.Event) {
+		t.Helper()
+		leased(sid, func(epoch int64) error {
+			_, err := r.log.Write(ctx, sid, epoch, events...)
+			return err
+		})
+	}
+	call := func(sid uuid.UUID, id, output string) (event.Event, event.Event) {
+		t.Helper()
+		leased(sid, func(epoch int64) error {
+			return r.log.WriteChunks(ctx, sid, epoch, id, 0, [][]byte{[]byte(output)})
+		})
+		return mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{CallID: id, Turn: 1, Name: "bash", Placement: event.PlacementDriver}),
+			mustEvent(t, event.KindToolResult, event.AuthorDriver, event.ToolResult{
+				CallID: id, Status: event.StatusOK, OutputRef: &event.OutputRef{From: 0, To: 1},
+			})
+	}
+	rewind := func(sid uuid.UUID, head, to int64, tail ...event.Event) {
+		t.Helper()
+		req := mustEvent(t, event.KindRewindRequested, event.AuthorGateway, event.RewindRequested{HeadSeq: head, ToSeq: to})
+		seq, dup, err := r.log.AppendInput(ctx, sid, testOwner, req, sessionlog.AppendOpts{})
+		if err != nil || dup || seq != head+1 {
+			t.Fatalf("request rewind: seq=%d dup=%t err=%v", seq, dup, err)
+		}
+		checkpoint := mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+			Method: event.MethodRewind, CoversToSeq: seq, Rewind: &event.RewindRef{ToSeq: to, RequestSeq: seq},
+		})
+		write(sid, append([]event.Event{checkpoint}, tail...)...)
+	}
+	forkAt := func(parent uuid.UUID, point int64) uuid.UUID {
+		t.Helper()
+		id := uuid.New()
+		ref := &event.ForkRef{Session: parent, Seq: point}
+		checkpoint := mustEvent(t, event.KindCheckpoint, event.AuthorGateway, event.Checkpoint{
+			Method: event.MethodFork, CoversToSeq: point, Fork: ref,
+		})
+		if _, err := r.log.CreateFork(ctx, id, testOwner, sessionlog.SessionSpec{Fork: &sessionlog.ForkPoint{
+			Session: parent, Seq: point,
+		}}, checkpoint); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	planned, result := call(source, "same-call", "inherited output")
+	write(source, doc, planned, result, doc, doc) // inherited result at 3
+	rewind(source, 5, 3, doc)                     // request 6, checkpoint 7, new line resumes at 8
+	fork := forkAt(source, 8)                     // checkpoint 9
+	planned, result = call(fork, "fork-call", "fork output")
+	write(fork, planned, result, doc) // fork's own result at 11
+	nested := forkAt(fork, 11)        // its own checkpoint at 12
+	rewind(source, 8, 5)              // restore 4 and 5 in the source, not in either fork
+	planned, result = call(source, "late-call", "output beyond fork point")
+	write(source, planned, result) // late result at 12
+
+	reg, err := tools.NewRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks := func(t *testing.T, s *session, input, want string) {
+		t.Helper()
+		res, err := reg.RunDriver(ctx, s, tools.Env{}, "chunk-call", tools.History, json.RawMessage(input))
+		if want == "" {
+			var refused *refusal
+			if !errors.As(err, &refused) && (err != nil || !res.IsError) {
+				t.Errorf("history chunks %s = %+v, %v; want a refusal", input, res, err)
+			}
+		} else if err != nil || res.IsError || len(res.Content) != 1 || res.Content[0].Text != want {
+			t.Errorf("history chunks %s = %+v, %v; want %q", input, res, err, want)
+		}
+	}
+	root := &session{d: &Driver{cfg: Config{Log: r.log}}, id: source}
+	chunks(t, root, `{"call_id":"late-call","from_chunk":0,"to_chunk":1}`, "output beyond fork point")
+	chunks(t, root, `{"call_id":"no-such-call","from_chunk":0,"to_chunk":1}`, "")
+	chunks(t, root, `{"call_id":"late-call","from_chunk":1,"to_chunk":2}`, "")
+
+	read := func(t *testing.T, sid uuid.UUID, owners []uuid.UUID, abandoned []int64) *session {
+		t.Helper()
+		head, err := r.log.Head(ctx, sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &session{d: &Driver{cfg: Config{Log: r.log}}, id: sid, head: head}
+		events, err := s.Range(ctx, 1, int64(len(owners)))
+		if err != nil || len(events) != len(owners) {
+			t.Fatalf("history: got %d events, %v; want %d", len(events), err, len(owners))
+		}
+		for i, ev := range events {
+			if ev.Seq != int64(i+1) || ev.Session != owners[i] {
+				t.Fatalf("event %d = seq %d from %s; want seq %d from %s", i, ev.Seq, ev.Session, i+1, owners[i])
+			}
+		}
+		got, err := s.Abandoned(ctx, 1, int64(len(owners))+2)
+		if err != nil || !slices.Equal(got, abandoned) {
+			t.Errorf("abandoned events = %v, %v; want %v", got, err, abandoned)
+		}
+		chunks(t, s, `{"call_id":"same-call","from_chunk":0,"to_chunk":1}`, "inherited output")
+		chunks(t, s, `{"call_id":"fork-call","from_chunk":0,"to_chunk":1}`, "fork output")
+		chunks(t, s, `{"call_id":"late-call","from_chunk":0,"to_chunk":1}`, "")
+		return s
+	}
+	owners := []uuid.UUID{source, source, source, source, source, source, source, source, fork, fork, fork, fork}
+	t.Run("fork", func(t *testing.T) {
+		s := read(t, fork, owners, []int64{4, 5, 6})
+		events, err := s.Range(ctx, 8, 9)
+		if err != nil || len(events) != 2 || events[0].Seq != 8 || events[0].Session != source || events[1].Seq != 9 || events[1].Session != fork {
+			t.Errorf("history from the fork point: %d events, %v; want seq 8 from the source, then seq 9 from the fork", len(events), err)
+		}
+	})
+	t.Run("nested", func(t *testing.T) {
+		prefix := append(slices.Clone(owners[:11]), nested)
+		s := read(t, nested, prefix, []int64{4, 5, 6})
+		res, err := reg.RunDriver(ctx, s, tools.Env{}, "history-call", tools.History, json.RawMessage(`{"from_seq":6,"to_seq":11}`))
+		if err != nil || res.IsError || len(res.Content) != 1 {
+			t.Fatalf("history tool: %+v, %v", res, err)
+		}
+		text := res.Content[0].Text
+		abandonedLine := regexp.MustCompile(`(?m)^seq 6 rewind_requested [^\n]* \[abandoned\]$`)
+		marked := regexp.MustCompile(`(?m)^seq .* \[abandoned\]$`)
+		if len(marked.FindAllString(text, -1)) != 1 || !abandonedLine.MatchString(text) ||
+			!strings.Contains(text, "seq 10 tool_planned") || !strings.Contains(text, "seq 11 tool_result") ||
+			strings.Contains(text, "seq 5 ") || strings.Contains(text, "seq 12 ") {
+			t.Errorf("history tool from 6 to 11 = %q; want one abandoned event and the bounded inherited range", text)
+		}
+	})
+	t.Run("reused call", func(t *testing.T) {
+		reused := forkAt(fork, 12)
+		plan := mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
+			CallID: "same-call", Turn: 1, Name: "bash", Placement: event.PlacementDriver,
+		})
+		write(reused, plan)
+		head, err := r.log.Head(ctx, reused)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &session{d: &Driver{cfg: Config{Log: r.log}}, id: reused, head: head}
+		chunks(t, s, `{"call_id":"same-call","from_chunk":0,"to_chunk":1}`, "")
+	})
+	t.Run("forks below and at an inherited plan", func(t *testing.T) {
+		for _, tc := range []struct {
+			point int64
+			want  string
+		}{{1, ""}, {2, "inherited output"}} {
+			t.Run(fmt.Sprintf("seq_%d", tc.point), func(t *testing.T) {
+				id := forkAt(fork, tc.point)
+				head, err := r.log.Head(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s := &session{d: &Driver{cfg: Config{Log: r.log}}, id: id, head: head}
+				chunks(t, s, `{"call_id":"same-call","from_chunk":0,"to_chunk":1}`, tc.want)
+			})
+		}
+	})
+	t.Run("rewound fork", func(t *testing.T) {
+		rewind(fork, 12, 2) // cut inherited events too; checkpoint 14 is not abandoned
+		s := read(t, fork, append(owners, fork, fork), []int64{3, 4, 5, 6, 8, 10, 11, 12, 13})
+		if got, err := s.Abandoned(ctx, 1, 12); err != nil || !slices.Equal(got, []int64{3, 4, 5, 6, 8, 10, 11, 12}) {
+			t.Errorf("abandoned events in a page that ends before the rewind = %v, %v; want [3 4 5 6 8 10 11 12]", got, err)
+		}
+	})
+}
 
 type wakeTestLog struct {
 	sessionlog.Log

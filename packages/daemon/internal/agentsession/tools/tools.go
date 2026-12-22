@@ -76,16 +76,17 @@ var builtin = []Tool{
 	{Name: Task, Placement: event.PlacementDriver,
 		Description: "Starts a subagent: a session of its own that works on the task and ends with a final message, which wakes this session. " +
 			"It returns the child's session id at once. Its tools are a subset of this session's.",
-		Schema: schema(`{"agent":{"type":"string","description":"The agent definition the child runs."},`+
+		Schema: schema(`{"agent":{"type":"string","description":"The agent definition the child runs. Required for a fresh subagent; omit when fork is true."},`+
 			`"task":{"type":"string","description":"Everything the child needs to know to do its work."},`+
 			`"tools":{"type":"array","items":{"type":"string"},"description":"The tools the child may call, each one this session holds; this session's when omitted."},`+
-			`"detached":{"type":"boolean","description":"Keep the child running when this session closes."}}`, "agent", "task")},
+			`"fork":{"type":"boolean","description":"Start the subagent from this conversation, with this session's agent, prompt and window, instead of a fresh one. It shares this session's prompt cache."},`+
+			`"detached":{"type":"boolean","description":"Keep the child running when this session closes."}}`, "task")},
 	{Name: Notes, Placement: event.PlacementDriver,
 		Description: "Saves the whole new text of your notes document, your working memory. It survives compaction: after one, its latest text opens the next context window.",
 		Schema:      schema(`{"text":{"type":"string","description":"The document's whole new text."}}`, "text")},
 	{Name: History, Placement: event.PlacementDriver,
-		Description: "Reads this session's log by range: the events from from_seq to to_seq, or a call's exact output by chunk " +
-			"(call_id with from_chunk and to_chunk, 64 KiB a chunk). Compaction removes nothing from the log.",
+		Description: "Reads this session's log by range, including inherited events and events on abandoned branches, " +
+			"or a call's exact output by chunk (call_id with from_chunk and to_chunk, 64 KiB a chunk). Compaction removes nothing from the log.",
 		Schema: schema(`{"from_seq":{"type":"integer","minimum":1},"to_seq":{"type":"integer","minimum":1},` +
 			`"call_id":{"type":"string"},"from_chunk":{"type":"integer","minimum":0},"to_chunk":{"type":"integer","minimum":1}}`)},
 }
@@ -251,7 +252,7 @@ func check(t Tool, args json.RawMessage) (time.Duration, error) {
 	case Read, Write, Edit, ApplyPatch:
 		return t.Deadline, filetool.Check(t.Name, args)
 	case Task:
-		_, err := decode[taskArgs](args)
+		_, err := checkTask(args)
 		return 0, err
 	case Notes:
 		_, err := decode[notesArgs](args)
