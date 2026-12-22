@@ -1,5 +1,31 @@
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
+import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
+import type { SubscribeResult } from "@legion/envoy-client/transport";
+
+export interface SubagentTopicTarget {
+  readonly topics: Map<string, number>;
+  readonly open: () => boolean;
+  readonly deliver: (frame: ConsumerFrame) => void | Promise<void>;
+}
+
+export interface SubagentTopicRelay {
+  subscribe(
+    target: SubagentTopicTarget,
+    topics: readonly string[]
+  ): Promise<{
+    readonly answer: SubscribeResult;
+    readonly added: string[];
+    readonly already: string[];
+    readonly refused: string[];
+  }>;
+  unsubscribe(target: SubagentTopicTarget, topics: readonly string[]): Promise<string[]>;
+}
+
+interface EnvoySessionRecord {
+  readonly sessionID: string;
+  readonly topicRelay?: SubagentTopicRelay;
+}
 
 /**
  * The Envoy session each top-level session of this process registered, keyed by its transcript
@@ -88,17 +114,17 @@ interface MainThreadResolver {
 }
 
 interface GlobalEnvoySessionStore {
-  [ENVOY_SESSIONS]?: Map<string, string>;
+  [ENVOY_SESSIONS]?: Map<string, EnvoySessionRecord>;
   [RECORD_OWNERS]?: RecordOwners;
   [MAIN_THREAD_RESOLVER]?: MainThreadResolver;
 }
 
 const store = globalThis as unknown as GlobalEnvoySessionStore;
 
-function recordedSessions(): Map<string, string> {
+function recordedSessions(): Map<string, EnvoySessionRecord> {
   const existing = store[ENVOY_SESSIONS];
   if (existing !== undefined) return existing;
-  const created = new Map<string, string>();
+  const created = new Map<string, EnvoySessionRecord>();
   store[ENVOY_SESSIONS] = created;
   return created;
 }
@@ -174,8 +200,8 @@ function mainThreadResolver(hostRoster: () => Iterable<HostAgentRef>): MainThrea
     // own would.
     let answer: Answer;
     try {
-      const session = resolveOnMainThread(ask.sessionFile ?? undefined, ask.sessionID);
-      answer = { kind: "answer", id: ask.id, session };
+      const record = resolveOnMainThread(ask.sessionFile ?? undefined, ask.sessionID);
+      answer = { kind: "answer", id: ask.id, session: record ? record.sessionID : "" };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       answer = { kind: "answer", id: ask.id, error: message };
@@ -217,6 +243,7 @@ export function recordEnvoySession(entry: {
   readonly previousKey: string | undefined;
   readonly sessionFile: string | undefined;
   readonly sessionID: string;
+  readonly topicRelay?: SubagentTopicRelay;
   readonly hostRoster: () => Iterable<HostAgentRef>;
   readonly owner: object;
 }): string | undefined {
@@ -241,7 +268,7 @@ export function recordEnvoySession(entry: {
     heldKeys.delete(entry.owner);
     return undefined;
   }
-  sessions.set(key, entry.sessionID);
+  sessions.set(key, { sessionID: entry.sessionID, topicRelay: entry.topicRelay });
   owners.set(key, entry.owner);
   const held = heldIDs.get(entry.owner) ?? [];
   if (entry.sessionID !== "" && !held.includes(entry.sessionID)) {
@@ -264,8 +291,20 @@ export async function resolveEnvoySession(
   sessionFile: string | undefined,
   sessionID: string
 ): Promise<string> {
-  if (isMainThread) return resolveOnMainThread(sessionFile, sessionID);
+  if (isMainThread) {
+    const record = resolveOnMainThread(sessionFile, sessionID);
+    return record ? record.sessionID : "";
+  }
   return askMainThread(sessionFile, sessionID);
+}
+
+export function resolveSubagentTopicRelay(
+  sessionFile: string | undefined,
+  sessionID: string
+): SubagentTopicRelay | undefined {
+  if (!isMainThread) return undefined;
+  const record = resolveOnMainThread(sessionFile, sessionID, true);
+  return record ? record.topicRelay : undefined;
 }
 
 /**
@@ -290,13 +329,17 @@ export async function resolveEnvoySession(
  * live session that never spawned it sends its peers to the wrong session, which is worse than a
  * subagent that admits it has no reply address.
  */
-function resolveOnMainThread(sessionFile: string | undefined, sessionID: string): string {
+function resolveOnMainThread(
+  sessionFile: string | undefined,
+  sessionID: string,
+  useLiveParent = false
+): EnvoySessionRecord | "" | undefined {
   const sessions = recordedSessions();
   const hostRoster = store[MAIN_THREAD_RESOLVER]?.hostRoster;
   const topLevel =
     hostRoster === undefined
       ? undefined
-      : rosterTopLevel([...hostRoster()], sessionFile, sessionID);
+      : rosterTopLevel([...hostRoster()], sessionFile, sessionID, useLiveParent);
   if (topLevel !== undefined) return topLevel;
   for (let candidate = sessionFile; candidate !== undefined; ) {
     const directory = path.dirname(candidate);
@@ -308,20 +351,20 @@ function resolveOnMainThread(sessionFile: string | undefined, sessionID: string)
     if (path.dirname(directory) === directory) break;
     candidate = parent;
   }
-  return "";
+  return undefined;
 }
 
 /**
- * The id the recorded session that was recorded under `key` before a switch holds now, if one
- * was: a subagent spawned there still belongs to it, as when a session that `--restore` resumed
+ * The session that was recorded under `key` before a switch, if one was:
+ * a subagent spawned there still belongs to it, as when a session that `--restore` resumed
  * from a subagent's transcript forks, and the host has recorded its restored subagents' root as
  * the tree that transcript came from. When two sessions have been recorded under it (one forked
  * away and another resumed it and moved on too), nothing says which spawned the subagent, and the
  * answer is `""`.
  */
-function formerlyAt(key: string): string | undefined {
+function formerlyAt(key: string): EnvoySessionRecord | "" | undefined {
   const { owners, heldKeys } = recordOwners();
-  const holders: string[] = [];
+  const holders: EnvoySessionRecord[] = [];
   for (const [now, owner] of owners) {
     const recorded = recordedSessions().get(now);
     if (recorded !== undefined && heldKeys.get(owner)?.includes(key)) holders.push(recorded);
@@ -331,7 +374,7 @@ function formerlyAt(key: string): string | undefined {
 }
 
 /**
- * The id the recorded top-level session that has held the subagent's root id holds now, `""` when
+ * The recorded top-level session that has held the subagent's root id, `""` when
  * two have held it and the roster does not say which spawned the subagent, and `undefined` when
  * the host's record cannot say: the roster lists no such subagent, or no root for it, or no
  * recorded session has held that root.
@@ -345,8 +388,9 @@ function formerlyAt(key: string): string | undefined {
 function rosterTopLevel(
   roster: readonly HostAgentRef[],
   sessionFile: string | undefined,
-  sessionID: string
-): string | undefined {
+  sessionID: string,
+  useLiveParent: boolean
+): EnvoySessionRecord | "" | undefined {
   const own = roster.find(
     (ref) =>
       ref.kind !== "main" &&
@@ -354,16 +398,23 @@ function rosterTopLevel(
         ? sessionFile !== undefined && ref.sessionFile === sessionFile
         : sessionID !== "" && ref.session.sessionManager.getSessionId() === sessionID)
   );
-  const root = own?.history?.rootSessionId;
-  if (own === undefined || root === undefined || root === "") return undefined;
+  if (own === undefined) return undefined;
+  const root = own.history?.rootSessionId;
+  // A live roster link can select the relay even when the host has no saved root id.
+  const liveParent =
+    !root &&
+    useLiveParent &&
+    own.session !== null &&
+    (own.parentId !== undefined || (own.ancestors?.length ?? 0) > 0);
+  if (!root && !liveParent) return undefined;
   const sessions = recordedSessions();
   const { owners, heldIDs } = recordOwners();
-  const holders: string[] = [];
+  const holders: EnvoySessionRecord[] = [];
   for (const [key, owner] of owners) {
     const now = sessions.get(key);
-    if (now !== undefined && heldIDs.get(owner)?.includes(root)) holders.push(now);
+    if (now !== undefined && root && heldIDs.get(owner)?.includes(root)) holders.push(now);
   }
-  if (holders.length === 0) return undefined;
+  if (holders.length === 0 && !liveParent) return undefined;
   if (holders.length === 1) return holders[0];
   const byID = new Map(roster.map((ref) => [ref.id, ref]));
   const above = [...(own.ancestors ?? [])];
@@ -375,7 +426,12 @@ function rosterTopLevel(
   }
   const top = above.map((id) => byID.get(id)).find((ref) => ref?.kind === "main");
   const live = top?.session?.sessionManager.getSessionId();
-  return live !== undefined && holders.includes(live) ? live : "";
+  if (liveParent) {
+    if (!live) return "";
+    const record = sessions.get(top?.sessionFile ?? `session:${live}`);
+    return record?.sessionID === live ? record : "";
+  }
+  return live === undefined ? "" : (holders.find((record) => record.sessionID === live) ?? "");
 }
 
 /**

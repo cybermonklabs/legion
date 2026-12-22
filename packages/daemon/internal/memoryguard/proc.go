@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"golang.org/x/sys/unix"
@@ -26,11 +27,11 @@ import (
 // runs before its next reading after a kill, costs no more than the scan of any other.
 const classifierArgsBytes = 4096
 
-// Process is one process as the guard's scan read it: its parent, start time and resident pages
-// from `/proc/<pid>/stat`, its executable from the `exe` link, its arguments from `cmdline` and its
-// PID namespace from the `ns/pid` link. A classifier knows a process by these alone: its place in
-// the tree first, then its executable and its arguments, so a program that copies a name is not
-// taken for the process it copies.
+// Process is one process as the guard's scan read it: its parent, start time, resident pages and
+// CPU time from `/proc/<pid>/stat`, its executable from the `exe` link, its arguments from
+// `cmdline` and its PID namespace from the `ns/pid` link. A classifier knows a process by these
+// alone: its place in the tree first, then its executable and its arguments, so a program that
+// copies a name is not taken for the process it copies.
 type Process struct {
 	PID  int
 	PPID int
@@ -41,6 +42,11 @@ type Process struct {
 	// them; 0 where the stat holds no rss that parses. The guest watch sizes a process by it, and
 	// the guard by its smaps instead.
 	Resident uint64
+	// cpuTicks is the process's CPU time over all its threads, user and system, its stat's utime
+	// plus stime (fields 14 and 15), in clock ticks (clockTick). cpuRead is whether both parsed, so
+	// a CPU time the stat does not give is unknown and never 0.
+	cpuTicks uint64
+	cpuRead  bool
 	// Name is the command name between the parentheses of stat, which can hold spaces and `)`: the
 	// name a line gives a process whose `exe` link the scan could not read (processName).
 	Name string
@@ -257,18 +263,27 @@ func threadsLeft(dir string) bool {
 }
 
 // statStartField is the index of starttime (stat's field 22) among the fields after the command
-// name's closing parenthesis, which begin at field 3 (state), and statResidentField the index of
-// rss (field 24), the resident pages.
+// name's closing parenthesis, which begin at field 3 (state), statResidentField the index of
+// rss (field 24), the resident pages, and statUserField and statSystemField those of utime and
+// stime (fields 14 and 15), the CPU time in user and in kernel mode.
 const (
+	statUserField     = 14 - 3
+	statSystemField   = 15 - 3
 	statStartField    = 22 - 3
 	statResidentField = 24 - 3
 )
 
+// clockTick is the unit of stat's CPU times: USER_HZ, which sysconf(_SC_CLK_TCK) answers, a
+// hundredth of a second on Linux and under gVisor alike. The kernel fixes it for user space
+// whatever its own HZ, and neither Go's standard library nor golang.org/x/sys reads it.
+const clockTick = 10 * time.Millisecond
+
 // parseStat reads a `/proc/<pid>/stat` line: the command name between the first `(` and the last
-// `)`, and the state, the parent, the start time and the resident pages among the fields after that
-// last `)`, the resident pages 0 where the stat holds none that parses. The name is the one field a
-// process chooses, and it can hold spaces and parentheses of its own (`(omp daemon brok)`), so
-// nothing after the first `(` is split until the last `)`.
+// `)`, and the state, the parent, the CPU time, the start time and the resident pages among the
+// fields after that last `)`, the resident pages 0 where the stat holds none that parses and the
+// CPU time unread where either of its fields does not parse. The name is the one field a process
+// chooses, and it can hold spaces and parentheses of its own (`(omp daemon brok)`), so nothing
+// after the first `(` is split until the last `)`.
 func parseStat(stat []byte) (*Process, error) {
 	open, end := bytes.IndexByte(stat, '('), bytes.LastIndexByte(stat, ')')
 	if open < 0 || end < open {
@@ -291,6 +306,11 @@ func parseStat(stat []byte) (*Process, error) {
 		if resident, err := strconv.ParseUint(fields[statResidentField], 10, 64); err == nil {
 			p.Resident = resident
 		}
+	}
+	utime, userErr := strconv.ParseUint(fields[statUserField], 10, 64)
+	stime, systemErr := strconv.ParseUint(fields[statSystemField], 10, 64)
+	if userErr == nil && systemErr == nil {
+		p.cpuTicks, p.cpuRead = utime+stime, true
 	}
 	return p, nil
 }

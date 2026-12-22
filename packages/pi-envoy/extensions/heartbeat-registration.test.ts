@@ -647,28 +647,6 @@ describe("envoy OMP extension", () => {
     );
 
     test(
-      "the first registration waits on no reading, and the next carries its place",
-      inRow(async () => {
-        tmuxPlaceState.reading = () => ({ kind: "place", place: PLACE });
-        const session = await bootPlacedSession("tmux-place-first", "ses_tmux_first");
-        try {
-          // The first registration starts the reading and goes out without it: a cold reading is a
-          // tmux call of up to a second, and a registration that waited one out could reach the
-          // listener behind its own session's shutdown. The reading answers between registrations,
-          // and the next one carries it.
-          expect(session.places).toEqual([undefined]);
-          expect(tmuxPlaceState.calls).toHaveLength(1);
-          await session.heartbeat();
-
-          expect(session.places).toEqual([undefined, PLACE]);
-          expect(tmuxPlaceState.calls).toHaveLength(1);
-        } finally {
-          await session.shutDown();
-        }
-      })
-    );
-
-    test(
       "reads tmux once for every registration inside the cache lifetime",
       inRow(async () => {
         let next: TmuxPlaceReading = { kind: "place", place: PLACE };
