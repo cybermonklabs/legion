@@ -62,7 +62,7 @@ func (s *sentStatements) opened() (begins, readOnly, ids, locks int) {
 		if strings.Contains(lower, "pg_current_xact_id") {
 			ids++
 		}
-		if strings.Contains(lower, "pg_advisory_xact_lock") {
+		if strings.Contains(lower, "legion_take_exclusive") {
 			locks++
 		}
 	}
@@ -72,7 +72,7 @@ func (s *sentStatements) opened() (begins, readOnly, ids, locks int) {
 // A read the store opens a transaction of its own for, which writes nothing and takes no row lock,
 // opens it read-only (TransactWith, pgx.ReadOnly): PostgreSQL then refuses a write the read would
 // make, and the commit costs no read of the transaction's id, which only a transaction that may
-// write needs. A read that serializes with writes takes its advisory lock inside that read-only
+// write needs. A read that serializes with writes takes the project barrier inside that read-only
 // transaction (locks). Each method runs the store on a pool whose connections record what they
 // send.
 func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
@@ -156,8 +156,8 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, err := s.DuePodBackstops(ctx, "legion", time.Now())
 			return err
 		}},
-		// IssueSuspension, PodReleaseConfirmationNow and IssueRelease serialize with the tree's
-		// writes: each takes the tree-lifecycle lock inside its read-only transaction (locks: 1).
+		// IssueSuspension, PodReleaseConfirmationNow and IssueRelease take the project barrier
+		// inside their read-only transactions.
 		{name: "PodKeepOf", run: func(ctx context.Context, s *Store) error {
 			_, err := s.PodKeepOf(ctx, "legion", "LEGION-1")
 			return err
@@ -189,7 +189,9 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 				t.Fatalf("open the recording pool: %v", err)
 			}
 			t.Cleanup(traced.Close)
-			if err := read.run(ctx, &Store{pool: NewPool(traced)}); err != nil {
+			pool := NewPool(traced)
+			pool.UseProject("LEGION")
+			if err := read.run(ctx, &Store{pool: pool}); err != nil {
 				t.Fatalf("%s: %v", read.name, err)
 			}
 			statements := sent.statements()

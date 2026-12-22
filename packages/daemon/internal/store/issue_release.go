@@ -10,9 +10,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -513,7 +512,7 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 }
 
 // IssueRelease decides whether an idle release may now stop its issue's Sandbox, in one short
-// transaction under the shared serializer. It is ReleaseOver for a row the release's mark does
+// transaction under the project barrier. It is ReleaseOver for a row the release's mark does
 // not hold, which is a teardown of a release that is over: one a role stop cancelled, having
 // already resumed what it suspended, and one that finished, whose pod is gone.
 //
@@ -575,15 +574,12 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		return ReleaseDecision{}, errors.New("issue release requires issue, tree, both generations and its outbox row")
 	}
 	var decision ReleaseDecision
-	opts := pgx.TxOptions{}
-	if !commit {
-		opts = readOnlyUnlessJoined(ctx)
+	run := ReadScoped
+	if commit {
+		run = TransactScoped
 	}
-	err := TransactWith(pg.InClass(ctx, pg.ClassFacts), s.pool, opts, func(ctx context.Context, tx pgx.Tx) error {
+	err := run(ctx, s.pool, "issue release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		decision = ReleaseDecision{}
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
 		mark, held, err := readReleaseMark(ctx, tx, project, release.Issue, release.Row)
 		if err != nil || !held {
 			return err
@@ -729,11 +725,3 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 	return decision, nil
 }
 
-// readOnlyUnlessJoined opens a standalone read read-only; a read inside a caller's write asks for
-// the write's mode, since a join refuses another (pg.ErrJoinOfOtherOptions).
-func readOnlyUnlessJoined(ctx context.Context) pgx.TxOptions {
-	if pg.CommitScoped(ctx) {
-		return pgx.TxOptions{}
-	}
-	return pgx.TxOptions{AccessMode: pgx.ReadOnly}
-}

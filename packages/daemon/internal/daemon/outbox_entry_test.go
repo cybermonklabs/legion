@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -123,11 +124,11 @@ func entryEngine(t *testing.T) *workflow.Engine {
 }
 
 // startPromoted raises role's entry on issue as the promotion of a re-admitted tree does
-// (workflow.Engine.StartPromotedWorker), in a transaction of its own that settles the runs its
-// start ends, as a fact's does (workflow.Engine.OpenFact).
+// (workflow.Engine.StartPromotedWorker), in a transaction of its own opened as a fact's is
+// (store.TransactScoped) that settles the runs its start ends, as a fact's does
+// (workflow.Engine.OpenFact).
 func startPromoted(ctx context.Context, db store.TxPool, engine *workflow.Engine, issue record.Issue, role claim.Role) error {
-	ctx = engine.OpenFact(pg.InClass(ctx, pg.ClassFacts))
-	return store.Transact(ctx, db, func(ctx context.Context, tx pgx.Tx) error {
+	return store.TransactScoped(engine.OpenFact(ctx), db, "the promotion's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		s, err := engine.PromotedScope(ctx, tx, issue, role)
 		if err != nil {
 			return err

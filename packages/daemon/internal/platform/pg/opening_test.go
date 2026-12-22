@@ -112,7 +112,7 @@ func TestADeclaredFirstStatementIsSentInTheOpeningBatch(t *testing.T) {
 	}
 	defer pool.Close()
 
-	declared := WithFirst(InClass(ctx, ClassFacts), Write("insert into statement_probe values (7)"), Lock(KeyApplyFact))
+	declared := WithFirst(InClass(ctx, ClassFacts), Write("insert into statement_probe values (7)"), Lock(KeyMigrate))
 	err = pool.Write(declared, func(ctx context.Context, tx Tx) error {
 		opened := Opened(ctx)
 		if len(opened) != 2 || opened[0].RowsAffected() != 1 {

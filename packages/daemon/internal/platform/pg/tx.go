@@ -158,15 +158,13 @@ type typedTx struct {
 
 // admit is the one rule a statement, a batch and a copy pass before anything of them is sent. A
 // Write or a Copy it admits, a Batch that holds a Write among them, is recorded as sent.
-func (t *typedTx) admit(kind Kind, fact bool, refused error, what string) error {
+func (t *typedTx) admit(kind Kind, refused error, what string) error {
 	writes := kind == KindWrite || kind == KindCopy
 	switch {
 	case t.unrecognized:
 		return ErrUnrecognizedRawTx
 	case refused != nil:
 		return refused
-	case fact && !factCounted(t.raw):
-		return errFactLockClass
 	case t.readOnly && writes:
 		return fmt.Errorf("%w: %s", ErrStatementClass, what)
 	}
@@ -177,7 +175,7 @@ func (t *typedTx) admit(kind Kind, fact bool, refused error, what string) error 
 }
 
 func (t *typedTx) admitStatement(s Statement) error {
-	return t.admit(s.kind, s.fact, s.refusal(), s.kind.String())
+	return t.admit(s.kind, s.refusal(), s.kind.String())
 }
 
 func (t *typedTx) Exec(ctx context.Context, s Statement) (CommandTag, error) {
@@ -203,14 +201,14 @@ func (t *typedTx) QueryRow(ctx context.Context, s Statement) Row {
 }
 
 func (t *typedTx) SendBatch(ctx context.Context, b *Batch) BatchResults {
-	if err := t.admit(b.Kind(), b.fact, b.err, "a batch that holds a write"); err != nil {
+	if err := t.admit(b.Kind(), b.err, "a batch that holds a write"); err != nil {
 		return errBatch{err: err}
 	}
 	return typedResults{t.raw.SendBatch(ctx, &b.queued)}
 }
 
 func (t *typedTx) CopyFrom(ctx context.Context, table Identifier, columns []string, src CopyFromSource) (int64, error) {
-	if err := t.admit(KindCopy, false, nil, KindCopy.String()); err != nil {
+	if err := t.admit(KindCopy, nil, KindCopy.String()); err != nil {
 		return 0, err
 	}
 	return t.raw.CopyFrom(ctx, table, columns, src)
