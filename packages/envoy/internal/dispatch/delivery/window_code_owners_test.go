@@ -225,9 +225,7 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 			page = max(page, 1)
 			lo, hi := min((page-1)*perPage, len(all)), min(page*perPage, len(all))
 			if hi < len(all) {
-				q := req.URL.Query()
-				q.Set("page", strconv.Itoa(page+1))
-				w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, req.Host, req.URL.Path, q.Encode()))
+				githubtest.LinkNextPage(w, req, page+1)
 			}
 			mustEncode(t, w, all[lo:hi])
 			return
