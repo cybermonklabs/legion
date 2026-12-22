@@ -1990,6 +1990,7 @@ pod_field() {
       block = -1
     }
     BEGIN { block = -1 }
+    FNR == 1 { flush() }
     /^---$/ { flush(); next }
     /^[[:space:]]*(#.*)?$/ { next }
     {
@@ -2018,12 +2019,13 @@ pod_field() {
       else if (path == (kind == "Pod" ? "" : "spec/template/") want) value = v
       if (v ~ /^[|>][-+0-9]*$/) block = indent
     }
-    END { flush() }'
+    END { flush() }' "$@"
 }
 
-# pod_sessions [FILE...]: pod_field's lines for the theorem.dev/omp-session label.
+# pod_sessions: pod_field's lines for the theorem.dev/omp-session label of the manifests on the
+# standard input.
 pod_sessions() {
-  pod_field metadata/labels/theorem.dev/omp-session "$@"
+  pod_field metadata/labels/theorem.dev/omp-session
 }
 
 # pods_with VALUE: pod_sessions' lines, sorted, for the seven pods of the copy, each with VALUE.
@@ -3721,7 +3723,7 @@ monitor_dir=$LOADTEST_CLUSTER_ROOT/$monitor_run
 mkdir -p "$monitor_dir/logs"
 jq -n --arg ns "$ns" '{namespace: $ns}' >"$monitor_dir/state.json"
 (
-  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091 # followed under shellcheck -x
   source "$cluster"
   NS=$ns
   set_run "$monitor_run"
@@ -5906,6 +5908,7 @@ part_layout_samples() {
   source "$cluster"
   NS=$ns
   LOADTEST_CLUSTER_ROOT=$tmp/root-layout-samples
+  # shellcheck disable=SC2034 # set_run, which cluster.sh defines, reads it
   CLUSTER_ROOT=$LOADTEST_CLUSTER_ROOT
   set_run lt-20261028t120000-abcd
   mkdir -p "$RUN_DIR/tmp"
@@ -6806,6 +6809,7 @@ mkdir -p "$hub_df"
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091 # followed under shellcheck -x
   source "$cluster"
   NS=$ns
+  # shellcheck disable=SC2034 # set_run, which cluster.sh defines, reads it
   CLUSTER_ROOT=$LOADTEST_CLUSTER_ROOT
   set_run "$hub_run"
   # The run's own sampler reads these volumes too; each case below watches them alone.

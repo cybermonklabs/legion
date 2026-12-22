@@ -604,7 +604,7 @@ func declaredRollbackSettlement(t *testing.T, v backgroundVariant) {
 	named := latestVersionNumber(t, issue.service, decisions)
 	request := openStoredApprovalAsk(t, issue.database, decisions, named)
 	if err := pgx.BeginFunc(ctx, issue.database.Pool, func(tx pgx.Tx) error {
-		_, err := RetireDocument(ctx, tx, decisions, DecisionStepActor, "The test retires it.")
+		_, err := RetireDocument(ctx, tx, testRetirements, decisions, DecisionStepActor, "The test retires it.")
 		return err
 	}); err != nil {
 		t.Fatalf("retire the decisions document: %v", err)
