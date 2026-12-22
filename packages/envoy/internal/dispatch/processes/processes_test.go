@@ -236,8 +236,8 @@ func TestRegisterRecordsTheProcessAsLive(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it writes the package variable HeartbeatInterval (setInterval), which every registration's heartbeat reads.
 func TestRegistrationWritesNothingWhileItsPreconditionFails(t *testing.T) {
-	// Not parallel: a key refusal would wait on the package's heartbeat cadence.
 	setInterval(t, &HeartbeatInterval, time.Hour)
 	db := storetest.Open(t)
 	peer := mustRegister(t, db, "peer", "K1")

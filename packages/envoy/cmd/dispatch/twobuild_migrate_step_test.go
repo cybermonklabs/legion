@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
+//nolint:paralleltest // it starts a second process of the earlier build while its first runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
 func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T) {
 	b := unmigratedPair(t, openPreviousBuild(t))
 	binary := candidateWithLaneMigration(t, "blocked", `alter table projects add column twobuild_pending int;`)
@@ -115,6 +116,7 @@ func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T
 }
 
 func TestAnOlderBuildGivenTheStepSettingBootsAsItDidBefore(t *testing.T) {
+	t.Parallel()
 	build := openPreviousBuild(t)
 	if hasLaneMigrate(t, build.path("envoy-dispatch")) {
 		// CI also pairs the candidate with itself; use the pinned historical binary if present.
@@ -146,6 +148,8 @@ const candidateTickApplication = "twobuild-candidate-tick"
 // and the first candidate DecisionStep.Run tick that reads the asks owed after the write marks that
 // row and states the ask's facts, in its asks pass since the floor wrote the ask's node, within one
 // tick interval of the write. requireAskTick joins per-ask SQL witnesses to that source path.
+//
+//nolint:paralleltest // it starts the candidate while the earlier build's process runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone; and it holds the stating tick's start to one docs.BlockIndexReconcileInterval after the earlier build's 201 (requireStatedWithinInterval), a wall-clock bound load could break.
 func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t *testing.T) {
 	b, old, issue := mixedDecisionPair(t)
 	b.b = b.launchCurrent(t, releaseDSN(t, b.databaseURL(t), "application_name", candidateTickApplication), nil)
@@ -167,6 +171,8 @@ func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t 
 // sets no tick-start bound. It passes the floor's 201, so a read after the 201, by a tick before
 // the stating one, that missed the ask in a pass that can find it fails the test
 // (requireFirstAskTick).
+//
+//nolint:paralleltest // it starts the candidate while the earlier build's process runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
 func TestTheFirstCandidateIsReadyThoughAnOlderBuildWroteAnAskAfterTheStep(t *testing.T) {
 	b, old, issue := mixedDecisionPair(t)
 	reads := startLaneReadStream(t, old, laneReadProjects, 25*time.Millisecond)

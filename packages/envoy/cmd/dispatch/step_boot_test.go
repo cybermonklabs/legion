@@ -368,9 +368,8 @@ func assertReleaseWritesUnchanged(t *testing.T, before, after releaseWrites) {
 	}
 }
 
+//nolint:paralleltest // it holds a ten-second quiet window in which the waiting process must write nothing, then holds /readyz to requireReadyz's one second; load could slow its readiness polls so fewer of them fall inside the window, or break that bound.
 func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) {
-	// Not parallel: it holds a ten-second quiet window in which the waiting process must write
-	// nothing; load could slow its readiness polls so fewer of them fall inside the window.
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	listRepairProject(t, db, env)
@@ -392,9 +391,8 @@ func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) 
 	}
 }
 
+//nolint:paralleltest // it orders its counter read behind a ten-second sleep for the Dispatch backends' idle statistics flush (waitForPostgresStats), which load could delay past the read, and holds /readyz to requireReadyz's one second.
 func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
-	// Not parallel: it orders its counter read behind a ten-second sleep for the Dispatch backends'
-	// idle statistics flush, which load could delay past the read.
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	listRepairProject(t, db, env)
@@ -455,9 +453,8 @@ func TestAStepOnServerWritesNoAssetBytes(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // its migrate wait --timeout releaseTestTimeout must exit 0 within those 1500 ms, and /readyz must answer within requireReadyz's one second: wall-clock bounds load could make a correct product miss.
 func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
-	// Not parallel: its migrate wait --timeout releaseTestTimeout must exit 0 within 1500 ms, a
-	// wall-clock bound load could make a correct product miss.
 	for _, mode := range []string{"unset", "off"} {
 		t.Run(mode, func(t *testing.T) {
 			db := storetest.Open(t)
@@ -531,10 +528,8 @@ func requireDecisionsReceipts(t *testing.T, db *store.Store, builds ...string) {
 	}
 }
 
+//nolint:paralleltest // build B's migrate wait --timeout 45s must outlast B's wait for a process slot (dispatchSlots.take), which other tests' processes would lengthen, B's boot and B's migrate step: a wall-clock bound load could make a correct product miss.
 func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
-	// Not parallel: build B's migrate wait --timeout 45s must outlast the wait for a process slot
-	// (dispatchSlots), B's boot and B's migrate step, a wall-clock bound load could make a correct
-	// product miss.
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	a := cmdtest.Build(t, "envoy-dispatch", serverTag)

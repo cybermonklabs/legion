@@ -19,6 +19,7 @@ import (
 // nothing left pending. The drain's notification wakes every hub
 // (TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains holds a hub to the wake).
 func TestDispatchBootMovesTheChangesACrashLeftPendingBeforeItServes(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"off", "on"} {
 		t.Run(mode, func(t *testing.T) {
 			checkChangeOutboxBootDrain(t, mode)

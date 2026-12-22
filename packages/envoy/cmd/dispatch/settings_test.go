@@ -1157,6 +1157,7 @@ func TestACredentialPageWithAnUnreadableAccountTokenDoesNotBlameTheBroker(t *tes
 }
 
 func TestTheMigrateStepSettingTakesOnlyOnOrOff(t *testing.T) {
+	t.Parallel()
 	requireConfigCheck(t, nil, 0, "OK")
 	for _, value := range []string{"on", "off"} {
 		t.Run(value, func(t *testing.T) {

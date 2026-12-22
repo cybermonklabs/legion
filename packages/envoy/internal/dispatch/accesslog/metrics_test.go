@@ -435,6 +435,7 @@ func TestFirstObservationsAtOnceKeepEverySeriesAndItsCount(t *testing.T) {
 // or under its own method, and one observed after Mount returns is under its own method. Under
 // -race, a Mount that mutates a published set is reported.
 func TestMountWhileRequestsAreObservedCountsEveryRequest(t *testing.T) {
+	t.Parallel()
 	registry := metrics.New()
 	observer := NewObserver(registry, nil)
 	const workers, each = 8, 200

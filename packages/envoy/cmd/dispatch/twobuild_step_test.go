@@ -60,6 +60,7 @@ func unmigratedPair(t *testing.T, earlier previousBuild) *twoBuilds {
 
 const laneReadProjects = "/api/v1/projects"
 
+//nolint:paralleltest // it starts this tree's process while the earlier build's runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
 func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.T) {
 	forEachEarlierBuild(t, func(t *testing.T, earlier previousBuild) {
 		b := unmigratedPair(t, earlier)
@@ -95,6 +96,7 @@ func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.
 	})
 }
 
+//nolint:paralleltest // it restarts the earlier build's process while this tree's runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
 func TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated(t *testing.T) {
 	forEachEarlierBuild(t, func(t *testing.T, earlier previousBuild) {
 		b := unmigratedPair(t, earlier)
@@ -140,6 +142,7 @@ func readLaneProjects(p *dispatchProcess, want string) (int, error) {
 }
 
 func TestTheHarnessSendsMigrateOnlyToABuildThatHasIt(t *testing.T) {
+	t.Parallel()
 	dsn := storetest.Empty(t)
 	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	dir := t.TempDir()
@@ -173,6 +176,7 @@ exec %s "$@"
 }
 
 func TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair(t *testing.T) {
+	t.Parallel()
 	b := unmigratedPair(t, openPreviousBuild(t))
 	old := b.startPrevious(t, nil)
 	if _, err := readLaneProjects(old, "[]"); err != nil {
@@ -186,6 +190,7 @@ func TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair(t *testing.T) {
 }
 
 func TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep(t *testing.T) {
+	t.Parallel()
 	// The exact same binary, including its migrations and commit, stands on both sides.
 	_, commit := twoBuildCurrentSource(t)
 	binary := cmdtest.BuildStamped(t, "envoy-dispatch", commit, serverTag)
