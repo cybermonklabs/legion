@@ -32,9 +32,9 @@
 //     content_filter` with no HTTP status at all. The role's chain names one model, so no
 //     fallback is left, and an error that carries no status is one the daemon sends the task
 //     again for.
-//   - malformed: every request 400 with an `invalid_request_error` body, which Oh My Pi reports
-//     with status 400 — a client error that is none of 401, 403, 408 and 429 — so the claim fails and the
-//     workflow holds the issue for its architect.
+//   - malformed: once armed, requests return 400 with an `invalid_request_error` body. The
+//     tester's claim fails without holding the issue. The proof sets launch_failure_limit to 1,
+//     so the first loss of the entered testing step stops automatic restarts for that entry.
 //
 // Each pane's Oh My Pi overlay sets `retry.enabled: false` (PI_CONFIG_FILES, the key an operator's
 // `runtime.tmux.pi_config_files` carries), so the host walks no fallback chain of its own and
@@ -93,6 +93,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -103,6 +104,12 @@ const (
 	overloadedProvider = "overloaded"
 	filteredProvider   = "filtered"
 	malformedProvider  = "malformed"
+)
+
+const (
+	testerEntry          = 1
+	testerPlace          = 3
+	providerRestartLimit = 1
 )
 
 // ladderSends is how many times the daemon sends the ladder's task: the first send and five
@@ -165,7 +172,7 @@ func TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive(t *test
 	r.step("step1-a-529-keeps-the-task-and-walks-the-30-60-120-ladder", r.ladderWalks)
 	r.step("step2-the-sixth-turn-in-a-row-tells-the-controller", r.controllerIsTold)
 	r.step("step3-a-content-filter-carries-no-status-and-the-task-goes-again", r.refusalGoesAgain)
-	r.step("step4-an-error-that-cannot-clear-fails-the-claim-and-holds-the-issue", r.cannotClearFails)
+	r.step("step4-a-400-fails-the-claim-without-holding-the-issue", r.cannotClearFails)
 	r.step("step5-the-operator-stops-retries-and-reads-the-claims", r.operatorDrivesTheClaims)
 }
 
@@ -180,6 +187,7 @@ func newProviderErrorLive(t *testing.T) *providerErrorLive {
 		t.Skipf("%s is unset, so there is no Oh My Pi for a pane to run; scripts/e2e/provider-error-retry.sh requires it", liveOmpPathEnv)
 	}
 	proof := newLiveProof(t, "scripts/e2e/provider-error-retry.sh")
+	proof.cfg.LaunchFailureLimit = providerRestartLimit
 	r := &providerErrorLive{
 		liveAgentProof: liveAgentProof{liveProof: proof, omp: omp},
 		clock:          &ladderClock{},
@@ -295,6 +303,15 @@ func (r *providerErrorLive) seed() {
 			}, seeded.phase); err != nil {
 				return err
 			}
+			if seeded.key == r.failing {
+				// A synthetic run from SeedAt has no entry. Worker loss counts only an entered
+				// run, and the operator's retry sends that run's stored task.
+				if _, err := recordtest.SeedEntry(ctx, tx, r.records, seeded.key, seeded.role, record.RunEntry{
+					Entry: testerEntry, Task: seeded.task, Given: seeded.task, From: phase.Implementing,
+				}, time.Time{}); err != nil {
+					return err
+				}
+			}
 		}
 		return r.admit(ctx, tx, r.ladder, r.refused, r.failing)
 	}); err != nil {
@@ -305,10 +322,14 @@ func (r *providerErrorLive) seed() {
 			t.Fatalf("open the lifecycle of %s: %v", seeded.key, err)
 		}
 		token := r.token(seeded.key, seeded.role)
+		var entry int64
+		if seeded.key == r.failing {
+			entry = testerEntry
+		}
 		if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
 			Token: token, Project: r.project, Tree: seeded.key, Issue: seeded.key, Role: seeded.role,
 			Generation: 1, State: supervise.StateLaunching,
-			BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), ServingGeneration: 1,
+			BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), ServingGeneration: 1, GivenEntry: entry,
 		}); err != nil {
 			t.Fatalf("record the unfinished launch of %s: %v", token, err)
 		}
@@ -316,7 +337,7 @@ func (r *providerErrorLive) seed() {
 		// an agent, so the relaunched pane is sent it once it reports ready.
 		if err := r.st.PutDelivery(ctx, token, supervise.Delivery{
 			ID: "seeded-start-" + randomSuffix(t), Task: seeded.task, Generation: 1,
-			Phase: seeded.phase, QueuedAt: time.Now(),
+			Phase: seeded.phase, Entry: entry, QueuedAt: time.Now(),
 		}); err != nil {
 			t.Fatalf("record the task %s's start left pending: %v", token, err)
 		}
@@ -578,16 +599,16 @@ func (r *providerErrorLive) refusalGoesAgain() {
 		gap.Round(time.Second), token, r.refused, issue.Phase)
 }
 
-// cannotClearFails drives the last of R2: an HTTP 400, a client error that is none of 401, 403,
-// 408 and 429, fails the claim, and the workflow holds the issue for its architect.
-//
-// As in step 3, the claim answers the warm-up task its seed left pending before the stand-in is
-// armed, so the malformed request this step reads is the one its own task ran into.
+// cannotClearFails drives an HTTP 400 on the entered testing step. The claim fails without a
+// restart or an issue hold, and the architect gets worker-died and worker-restarts-stopped.
+// The issue stays in testing and the task keeps the same entry.
 func (r *providerErrorLive) cannotClearFails() {
 	t := r.t
 	token := r.token(r.failing, claim.RoleTester)
 	r.awaitReady(token)
 	r.awaitWarmedUp(r.failing)
+	r.requireTesterEntry(token)
+	launches := len(r.rt.LaunchesOf(token))
 	r.stands[malformedProvider].arm()
 	marker := "MALFORMED-" + randomSuffix(t)
 	task := "Say the word " + marker + " and nothing else."
@@ -610,14 +631,68 @@ func (r *providerErrorLive) cannotClearFails() {
 		failed = r.claim(token)
 		return failed.State == string(supervise.StateFailed)
 	})
-	r.note("the turn ended in HTTP 400 and %s is %s", token, failed.State)
-	var issue api.Issue
-	r.await(r.failing+" to be held for its architect", 2*time.Minute, func() bool {
-		issue = r.issue(r.failing)
-		return issue.Phase == phase.Held
+	if failed.Failure == nil || failed.Failure.Cause != supervise.CauseProviderError ||
+		failed.Pending == nil || failed.Pending.ID != errored.Attrs["delivery"] || failed.Pending.Task != task {
+		t.Fatalf("%s failed with %+v and pending %+v, want the provider failure and its same delivery %v", token,
+			failed.Failure, failed.Pending, errored.Attrs["delivery"])
+	}
+	r.note("the turn ended in HTTP 400 and %s is %s, keeping delivery %s", token, failed.State, failed.Pending.ID)
+
+	topic := notify.RoleTopicPrefix + string(r.token(r.failing, claim.RoleArchitect))
+	var died, stopped []record.Notice
+	r.await("the architect's worker-died and worker-restarts-stopped notices", 2*time.Minute, func() bool {
+		died, stopped = nil, nil
+		for _, published := range r.notices.acceptedOn(topic) {
+			var notice record.Notice
+			if err := json.Unmarshal([]byte(published.Payload), &notice); err != nil {
+				t.Fatalf("decode the architect's notice %q: %v", published.Payload, err)
+			}
+			switch notice.Kind {
+			case "held":
+				t.Fatalf("the tester's failure sent a held notice: %+v", notice)
+			case "worker-died":
+				died = append(died, notice)
+			case "worker-restarts-stopped":
+				stopped = append(stopped, notice)
+			}
+		}
+		return len(died) > 0 && len(stopped) > 0
 	})
-	notices := r.waitArchitectNotices(r.failing, "held", 1)
-	r.note("%s is %s and its architect was told once: %q", r.failing, issue.Phase, notices[0].Message)
+	if len(died) != 1 || died[0].Role != claim.RoleTester || died[0].Phase != phase.Testing ||
+		died[0].Failure == nil || died[0].Failure.Cause != string(supervise.CauseProviderError) ||
+		died[0].Failure.Detail != failed.Failure.Detail {
+		t.Fatalf("the architect got worker-died %+v, want one for the tester in testing with failure %+v", died, failed.Failure)
+	}
+	wantStop := fmt.Sprintf("task default of %s, the claim %s at run %d of the step at place %d, ended at least %d times",
+		r.failing, token, testerEntry, testerPlace, providerRestartLimit)
+	if len(stopped) != 1 || stopped[0].Role != claim.RoleTester || stopped[0].Phase != phase.Testing ||
+		!strings.Contains(stopped[0].Reason, wantStop) {
+		t.Fatalf("the architect got worker-restarts-stopped %+v, want one for testing naming %q", stopped, wantStop)
+	}
+	if got := len(r.rt.LaunchesOf(token)); got != launches || r.claim(token).State != string(supervise.StateFailed) {
+		t.Fatalf("%s did not stay failed without another launch: had %d launches, now %d", token, launches, got)
+	}
+	r.requireTesterEntry(token)
+	r.note("%s stayed in testing with no hold; its architect received worker-died (%s) and worker-restarts-stopped: %s",
+		r.failing, died[0].Failure.Cause, stopped[0].Reason)
+}
+
+func (r *providerErrorLive) requireTesterEntry(token claim.Token) {
+	r.t.Helper()
+	issue := r.issue(r.failing)
+	if issue.Phase != phase.Testing || issue.Generation != 1 || issue.HeldFrom != "" || issue.HoldReason != "" {
+		r.t.Fatalf("%s: phase %s, generation %d, held from %q for %q; want testing at generation 1 without a hold",
+			r.failing, issue.Phase, issue.Generation, issue.HeldFrom, issue.HoldReason)
+	}
+	if len(issue.Tasks) != 1 {
+		r.t.Fatalf("%s has %d tasks, want one", r.failing, len(issue.Tasks))
+	}
+	if task := issue.Tasks[0]; task.ID != "default" || task.State != string(record.TaskRunning) ||
+		task.Phase != string(phase.Testing) || task.Position != testerPlace || task.PhaseEntry != testerEntry ||
+		task.Claim != token {
+		r.t.Fatalf("%s has task %+v, want default running at testing place %d, entry %d, on %s",
+			r.failing, task, testerPlace, testerEntry, token)
+	}
 }
 
 // operatorDrivesTheClaims drives R3 with the `legion` binary this checkout built: the stop of a
@@ -639,26 +714,43 @@ func (r *providerErrorLive) operatorDrivesTheClaims() {
 	// task, and the restart's own phase task waits in the outbox behind it ("a delivery is already
 	// pending") until the kept one is retired. That is R2 and R3 together: a provider error takes
 	// the task away from nobody, and neither does a stop and a retry.
-	sent := r.awaitFreshSession(planner, before.Session)
+	r.awaitFreshSession(planner, before.Session)
+	var sent string
+	r.await("the task "+string(planner)+"'s new session was sent", 2*time.Minute, func() bool {
+		if pending := r.claim(planner).Pending; pending != nil {
+			sent = pending.Task
+		}
+		return sent != ""
+	})
 	if sent != r.ladderTask {
 		t.Fatalf("the planner's fresh session was sent %q, want the task its ladder kept, %q", sent, r.ladderTask)
 	}
+	r.note("the planner's fresh session was sent the task its ladder kept: %q", sent)
 
 	failing := r.token(r.failing, claim.RoleTester)
 	stale := r.claim(failing)
+	if stale.State != string(supervise.StateFailed) {
+		t.Fatalf("%s was %s before the retry, want it still failed at the restart limit", failing, stale.State)
+	}
+	stand := r.stands[malformedProvider]
+	entryTask := r.seededFor(r.failing).task
+	sends := stand.requestsHolding(entryTask)
+	stand.disarm()
 	r.note("`legion claims retry --fresh-session` on %s, which is %s in session %s", failing, stale.State, stale.Session)
 	r.note("%s", r.legionClaims("retry", "--claim", string(failing), "--fresh-session"))
 	r.awaitFreshSession(failing, stale.Session)
-	if issue := r.issue(r.failing); issue.Phase != phase.Testing {
-		t.Fatalf("%s is %s after its worker's retry, want it back in testing", r.failing, issue.Phase)
-	}
-	r.note("%s left its hold and is %s again", r.failing, r.issue(r.failing).Phase)
+	r.await("the tester's new session to take the stored testing task", 2*time.Minute, func() bool {
+		return stand.requestsHolding(entryTask) > sends
+	})
+	r.requireTesterEntry(failing)
+	r.note("%s stayed in testing and the tester's fresh session received entry %d's stored task: %q",
+		r.failing, testerEntry, entryTask)
 	r.note("`legion claims list` at the end reads:\n%s", indentOutput(r.legionClaims("list")))
 }
 
 // awaitFreshSession waits until token runs in a session other than old, having been relaunched
-// with no recorded session to resume, and answers the task that new session was sent.
-func (r *providerErrorLive) awaitFreshSession(token claim.Token, old string) string {
+// with no recorded session to resume.
+func (r *providerErrorLive) awaitFreshSession(token claim.Token, old string) {
 	t := r.t
 	t.Helper()
 	var now api.OperatorClaim
@@ -673,18 +765,7 @@ func (r *providerErrorLive) awaitFreshSession(token claim.Token, old string) str
 	if last.ResumeSessionFile != "" {
 		t.Fatalf("the retry of %s resumed %s, and --fresh-session asked for a new session", token, last.ResumeSessionFile)
 	}
-	var sent string
-	r.await("the task "+string(token)+"'s new session was sent", 2*time.Minute, func() bool {
-		held := r.claim(token)
-		if held.Pending == nil {
-			return false
-		}
-		sent = held.Pending.Task
-		return sent != ""
-	})
-	r.note("%s was relaunched with no session to resume, registered %s (was %s), and that session was sent: %q",
-		token, now.Session, old, sent)
-	return sent
+	r.note("%s was relaunched with no session to resume and registered %s (was %s)", token, now.Session, old)
 }
 
 // awaitFirstSend waits until the claim's pending task is task and the daemon has put it in front
@@ -811,6 +892,13 @@ func (s *providerStandin) arm() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.armed = true
+}
+
+// disarm makes the provider accept requests again before the operator retries the failed claim.
+func (s *providerStandin) disarm() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.armed = false
 }
 
 func (s *providerStandin) refusing() bool {
