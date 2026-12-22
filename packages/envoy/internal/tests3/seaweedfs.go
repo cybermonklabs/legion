@@ -243,10 +243,10 @@ var portFlags = [...]string{
 	masterGRPC: "-master.port.grpc",
 	volumeHTTP: "-volume.port",
 	volumeGRPC: "-volume.port.grpc",
-	filerHTTP: "-filer.port",
-	filerGRPC: "-filer.port.grpc",
-	s3HTTP: "-s3.port",
-	s3GRPC: "-s3.port.grpc",
+	filerHTTP:  "-filer.port",
+	filerGRPC:  "-filer.port.grpc",
+	s3HTTP:     "-s3.port",
+	s3GRPC:     "-s3.port.grpc",
 }
 
 // startWeedServer starts a server of t's own from weedPath, with its own data directory and log,
