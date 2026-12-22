@@ -73,6 +73,7 @@ go_library(
         "//packages/daemon/internal/workspace",
         "//packages/envoy/natsurl",
         "@com_github_google_uuid//:uuid",
+        "@in_gopkg_evanphx_json_patch_v4//:json-patch_v4",
         "@io_k8s_api//core/v1:core",
         "@io_k8s_apimachinery//pkg/api/equality",
         "@io_k8s_apimachinery//pkg/api/errors",

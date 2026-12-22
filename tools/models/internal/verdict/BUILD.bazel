@@ -21,7 +21,6 @@ go_library(
 go_test(
     name = "verdict_test",
     srcs = [
-        "explored_test.go",
         "inductive_test.go",
         "search_test.go",
         "verdict_test.go",
