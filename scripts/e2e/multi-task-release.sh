@@ -497,7 +497,7 @@ A proof of a parent and its children: this issue's own work is one file, and its
 
 EOF
   plan_fence <<'EOF'
-:::plan_task{#own steps="implementer reviewer acceptance:owner"}
+:::plan_task{#own steps="implementer tester acceptance:owner"}
 Add `multi-task/<this issue's key>/own.txt` holding the one line `own <this issue's key>`. Commit it on this task's branch, push the branch, and open its pull request to `main`. Change no other file.
 :::
 EOF
@@ -518,7 +518,7 @@ A child of a parent proof: one file of its own.
 
 EOF
   plan_fence <<'EOF'
-:::plan_task{#child steps="implementer reviewer acceptance:owner"}
+:::plan_task{#child steps="implementer tester acceptance:owner"}
 Add `multi-task/<this issue's key>/child.txt` holding the one line `child <this issue's key>`. Commit it on this task's branch, push the branch, and open its pull request to `main`. Change no other file.
 :::
 EOF
