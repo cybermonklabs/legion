@@ -15,7 +15,7 @@ import { holdFirstRequest } from "./editor";
 import { nextFrames } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane, paneScroller, selectedRow, selectRow } from "./inbox-pane";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -31,7 +31,7 @@ import { asUser } from "./users";
  * or project. The seed is built from `e2e/api.ts`, `e2e/reset.ts` and `e2e/users.ts` alone, so this
  * file runs against the commit before the block and fails there.
  *
- * No row is tagged `@phone`: the column is drawn from `READING_PANE_WIDTH`, which the `chromium`
+ * No row is tagged `@phone`: the column is drawn from `SPLIT_WIDTH`, which the `chromium`
  * project's own 1280 px meets and the `iphone` project's 390 px never does.
  */
 
@@ -444,7 +444,7 @@ test("a reply typed in the approval pane and not sent is not read as a reply to 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await page.goto(inboxAt(seed.askId));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.askId);
     const thread = paneScroller(page).getByTestId(`thread-${seed.askId}`);
@@ -461,15 +461,15 @@ test("a reply typed in the approval pane and not sent is not read as a reply to 
       await expect(page.getByText(/opened again before you sent your reply/)).toHaveCount(0);
     };
 
-    // Below the column, the reading view draws the same pane: its box holds the draft.
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH - 1 });
+    // Below the split width, the reading view draws the same pane: its box holds the draft.
+    await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await selectRow(page, seed.askId);
     await expect(box, "the reading view's reply box holds the draft").toHaveValue(draft);
     await unsent();
 
     // The drawer draws the request as its card, over another page: the card reads the draft
     // and says nothing of a reply that was not sent.
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await navigateInApp(page, `/issues/${seed.issueKey}`);
     await peekTrigger(page).click();
     const card = drawer(page).getByTestId(`ask-${seed.askId}`);

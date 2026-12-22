@@ -6,8 +6,8 @@ import { KeptEditsLine } from "./features/kept-edits/KeptEdits";
 import { useDocumentTitle } from "./features/shell/useDocumentTitle";
 
 /**
- * The Inbox page: the header line, control bar, list and the row the reader is reading (`Inbox`).
- * From the reading column's width, and below it while the reader has a row open, it fills the
+ * The Inbox page: its head, list and the row the reader is reading (`Inbox`). From the split
+ * width, and below it while the reader has a row open, it fills the
  * viewport (`useInboxFillsViewport`); otherwise the page scrolls as one document. While this
  * browser keeps edits of a document that it cannot send, a line above it opens their list
  * (`KeptEditsLine`).
