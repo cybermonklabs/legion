@@ -308,7 +308,7 @@ func (rig *releaseOneRig) drainSearchItems(t *testing.T) {
 func (rig *releaseOneRig) baseEditOfAMovedPost(t *testing.T, id, body string) {
 	t.Helper()
 	if _, err := rig.database.Pool.Exec(context.Background(),
-		`update messages set body = $2, edited_at = now() where id = $1::uuid`, id, body); err != nil {
+		`update `+baseWriteMarker+` messages set body = $2, edited_at = now() where id = $1::uuid`, id, body); err != nil {
 		t.Fatalf("edit the moved post %s as a base process does: %v", id, err)
 	}
 }

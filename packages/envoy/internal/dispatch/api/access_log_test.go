@@ -1773,7 +1773,10 @@ func awaitTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 // statement at the cut, meaning-as-of for the meaning statement a search at a cut runs while the
 // embeddings project_key fill is not done, whatever project or filter it names, meaning-as-of-scoped
 // for the one a search of one project runs once the fill is recorded done, whatever filter it
-// names (meaningStatementAtACut), and none for a query of stop words alone. The line holds no
+// names (meaningStatementAtACut), and none for a query of stop words alone. A set of documents alone
+// runs its keyword statement and embeds nothing, so the query the embedder refuses gives keyword; a
+// set that holds comments runs the moved posts' arm (searchAsOfMovedCommentArm), so it embeds the
+// query, and the refusal gives keyword-degraded. The line holds no
 // query text and no hash of it a reader could make without the key, the cut among the request's
 // members (unkeyedHashes). Each search is answered at the cut (sendSearch reads Dispatch-As-Of).
 //
@@ -1810,11 +1813,11 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 		{"keywords because no embedder answered, at a cut", "/api/v1/search",
 			at(url.Values{"q": {degradedQuery}}), false, "keyword-degraded"},
 		{"comments alone at a cut", "/api/v1/search/results",
-			at(url.Values{"q": {degradedQuery}, "kind": {"comment"}}), false, "keyword"},
+			at(url.Values{"q": {degradedQuery}, "kind": {"comment"}}), false, "keyword-degraded"},
 		{"documents alone at a cut", "/api/v1/search",
 			at(url.Values{"q": {degradedQuery}, "kind": {"document"}}), false, "keyword"},
 		{"documents and comments alone at a cut", "/api/v1/search/results",
-			at(url.Values{"q": {degradedQuery}, "kind": {"document", "comment"}}), true, "keyword"},
+			at(url.Values{"q": {degradedQuery}, "kind": {"document", "comment"}}), true, "keyword-degraded"},
 		{"meaning at a cut", "/api/v1/search",
 			at(url.Values{"q": {"lighthouse"}}), false, "meaning-as-of"},
 		{"meaning at a cut over one project", "/api/v1/search",

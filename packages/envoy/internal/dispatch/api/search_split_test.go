@@ -312,20 +312,42 @@ const (
 
 // searchSplitHeadClauses are the clauses by which the head's keyword legs differ from main's
 // frozen legs, each as main wrote it and as the head writes it, with the number of arms that
-// carry it: the document arm's where clause, and each arm's project scope (searchProjectScope.of),
-// beside which the head tests whether the caller may read the row's project - ofReadable in the
-// two issue arms, the document arm and the message arm, and ofOwnedReadable in the comment and
-// ask arms, whose rows can belong to no project. Those tests read q.viewer, which main's
-// statements do not bind.
+// carry it: the document arm's where clause; the comment arm's test that a comment belongs to an
+// issue or a document (searchCommentOwned), since no search finds a direct post; and each arm's
+// project scope (searchProjectScope.of), beside which the head tests whether the caller may read
+// the row's project - ofReadable in the two issue arms and the document arm, and ofOwnedReadable
+// in the comment and ask arms, whose rows can belong to no project. Those tests read q.viewer,
+// which main's statements do not bind.
 var searchSplitHeadClauses = []struct {
 	main, head string
 	arms       int
 }{
 	{searchSplitMainDocumentWhere, searchSplitHeadDocumentWhere, 1},
-	{searchOneProject.of("i.project_key"), searchOneProject.ofReadable("i.project_key"), 3},
+	{searchSplitMainCommentWhere, searchSplitMainCommentWhere + searchCommentOwned("c") + " and ", 1},
+	{searchOneProject.of("i.project_key"), searchOneProject.ofReadable("i.project_key"), 2},
 	{searchOneProject.of("p.key"), searchOneProject.ofReadable("p.key"), 1},
 	{searchOneProject.of("coalesce(i.project_key, p.key)"),
 		searchOneProject.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id"), 2},
+}
+
+// searchSplitMainCommentWhere opens the comment arm's where clause as main wrote it, which the head
+// follows with searchCommentOwned.
+const searchSplitMainCommentWhere = "where c.search @@ q.tsq and "
+
+// searchSplitMainMessageArm opens main's message arm, the last of its frozen keyword legs.
+const searchSplitMainMessageArm = "\n  union all\n  select 'message' as kind, 'keyword'"
+
+// searchSplitMainLegs is main's frozen keyword legs (mainAt4975SearchKeywordLegs) less its message
+// arm: release 1 writes every post as a comment and reads a moved post as the comment of its id,
+// which the comment arm finds, so the head has no message arm, and main's would find each moved
+// post a second time.
+func searchSplitMainLegs(t *testing.T) string {
+	t.Helper()
+	at := strings.Index(mainAt4975SearchKeywordLegs, searchSplitMainMessageArm)
+	if at < 0 || strings.Count(mainAt4975SearchKeywordLegs, searchSplitMainMessageArm) != 1 {
+		t.Fatalf("main's keyword legs hold their message arm %d times, want once, last", strings.Count(mainAt4975SearchKeywordLegs, searchSplitMainMessageArm))
+	}
+	return mainAt4975SearchKeywordLegs[:at]
 }
 
 // searchSplitHeadLegsOfMain is legs, main's, with each of the head's clauses
@@ -363,30 +385,31 @@ func searchSplitSwapClause(t *testing.T, whose, legs, clause, by string, arms in
 // searchSplitStatements is every statement the split can run, by side and then by shape. The
 // head's are the weighted statements built from searchQueryBody and searchQueryMeaningBody (the top
 // of this file says what runs them), and its rank-free statements are built from the same builders
-// over the rank-free legs. Main's are main's frozen texts with their keyword legs replaced by those
-// same rank-free legs with main's clauses back in place of the head's (searchSplitMainLegsOfHead),
-// which are main's own legs built rank-free, binding no q.viewer, once the head's ranked legs are
-// main's but for those clauses: that is held first, against main's frozen legs
-// (mainAt4975SearchKeywordLegs, search_oracle_test.go) with the head's clauses in place of main's
-// (searchSplitHeadLegsOfMain), byte for byte, so any other change of the head's legs fails here
-// instead of measuring main with the head's text.
+// over the rank-free legs. Main's are main's frozen texts with their keyword legs less their message
+// arm (searchSplitMainLegs) for the ranked statement, and with those legs replaced by the head's
+// rank-free legs with main's clauses back in place of the head's (searchSplitMainLegsOfHead) for
+// the rank-free one, which are main's own legs built rank-free, binding no q.viewer, once the head's
+// ranked legs are main's but for those clauses: that is held first, against main's frozen legs
+// (mainAt4975SearchKeywordLegs, search_oracle_test.go) less the message arm with the head's clauses
+// in place of main's (searchSplitLegsDifference), byte for byte, so any other change of the head's
+// legs fails here instead of measuring main with the head's text.
 func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
 	t.Helper()
-	if headOfMain := searchSplitHeadLegsOfMain(t, mainAt4975SearchKeywordLegs); searchKeywordLegsSQL != headOfMain {
-		at := 0
-		for at < min(len(searchKeywordLegsSQL), len(headOfMain)) && searchKeywordLegsSQL[at] == headOfMain[at] {
-			at++
-		}
+	if at, headOfMain, differ := searchSplitLegsDifference(t, searchKeywordLegsSQL); differ {
 		excerpt := func(legs string) string { return legs[max(0, at-40):min(len(legs), at+80)] }
-		t.Fatalf("the head's keyword legs (searchKeywordLegsSQL) are not main's frozen legs (mainAt4975SearchKeywordLegs) with the head's clauses (searchSplitHeadClauses), so they are not main's own legs: they first differ at byte %d, the head's legs reading %q there and main's %q",
+		t.Fatalf("the head's keyword legs (searchKeywordLegsSQL) are not main's frozen legs (mainAt4975SearchKeywordLegs) less their message arm with the head's clauses (searchSplitHeadClauses), so they are not main's own legs: they first differ at byte %d, the head's legs reading %q there and main's %q",
 			at, excerpt(searchKeywordLegsSQL), excerpt(headOfMain))
 	}
+	mainLegs := searchSplitMainLegs(t)
 	mainRankFreeLegs := searchSplitMainLegsOfHead(t, searchSplitRankFreeLegs)
-	mainRankFree := func(statement string) string {
+	mainWith := func(statement, legs string) string {
 		if count := strings.Count(statement, mainAt4975SearchKeywordLegs); count != 1 {
 			t.Fatalf("main's statement holds its keyword legs %d times; want once", count)
 		}
-		return strings.Replace(statement, mainAt4975SearchKeywordLegs, mainRankFreeLegs, 1)
+		return strings.Replace(statement, mainAt4975SearchKeywordLegs, legs, 1)
+	}
+	mainSplit := func(statement string) searchSplitSQL {
+		return searchSplitSQL{mainWith(statement, mainLegs), mainWith(statement, mainRankFreeLegs)}
 	}
 	headMeaning := func(legs string, scope meaningProjectScope) string {
 		return searchQOpener(12, true) + searchQueryMeaningBody(legs, searchFusedSQL, "", searchMeaningSeenParam, scope)
@@ -396,10 +419,10 @@ func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
 	}
 	return map[string]map[string]searchSplitSQL{
 		searchSplitMain: {
-			searchShapeKeyword:       {mainAt4975SearchQuery, mainRankFree(mainAt4975SearchQuery)},
-			searchShapeMeaningEvery:  {mainAt4975SearchQueryMeaning, mainRankFree(mainAt4975SearchQueryMeaning)},
-			searchShapeMeaningScoped: {mainAt4975SearchQueryMeaningScoped, mainRankFree(mainAt4975SearchQueryMeaningScoped)},
-			searchShapeMeaningJoined: {mainAt4975SearchQueryMeaningJoined, mainRankFree(mainAt4975SearchQueryMeaningJoined)},
+			searchShapeKeyword:       mainSplit(mainAt4975SearchQuery),
+			searchShapeMeaningEvery:  mainSplit(mainAt4975SearchQueryMeaning),
+			searchShapeMeaningScoped: mainSplit(mainAt4975SearchQueryMeaningScoped),
+			searchShapeMeaningJoined: mainSplit(mainAt4975SearchQueryMeaningJoined),
 		},
 		searchSplitHead: {
 			searchShapeKeyword: {headKeyword(searchKeywordLegsSQL), headKeyword(searchSplitRankFreeLegs)},
@@ -413,12 +436,29 @@ func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
 	}
 }
 
+// searchSplitLegsDifference holds legs, a head's ranked keyword legs, to main's frozen legs less
+// their message arm (searchSplitMainLegs) with the head's clauses in place of main's
+// (searchSplitHeadLegsOfMain): it answers that text, and the first byte at which legs differs from
+// it and whether it differs at all.
+func searchSplitLegsDifference(t *testing.T, legs string) (at int, headOfMain string, differ bool) {
+	t.Helper()
+	headOfMain = searchSplitHeadLegsOfMain(t, searchSplitMainLegs(t))
+	if legs == headOfMain {
+		return 0, headOfMain, false
+	}
+	for at < min(len(legs), len(headOfMain)) && legs[at] == headOfMain[at] {
+		at++
+	}
+	return at, headOfMain, true
+}
+
 // TestTheSplitHoldsTheHeadsKeywordLegsToMains runs searchSplitStatements' hold of the head's
-// keyword legs to main's frozen legs, which allows the head's clauses alone
-// (searchSplitHeadClauses): the deleted-document clause, and the test of the caller's access to
-// the row's project beside each arm's project scope. It needs no database and no script
-// directory, so a change of the legs is caught in every run and not only where the split's
-// scripts are written (TestSearchReadSplitScript).
+// keyword legs to main's frozen legs less their message arm, which allows the head's clauses alone
+// (searchSplitHeadClauses): the deleted-document clause, the comment arm's test that a comment
+// belongs to an issue or a document, and the test of the caller's access to the row's project
+// beside each arm's project scope. It needs no database and no script directory, so a change of the
+// legs is caught in every run and not only where the split's scripts are written
+// (TestSearchReadSplitScript).
 func TestTheSplitHoldsTheHeadsKeywordLegsToMains(t *testing.T) {
 	t.Parallel()
 	searchSplitStatements(t)

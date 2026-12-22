@@ -395,14 +395,16 @@ func phraseKeywordStatement(t *testing.T, statements *statementCounter, handler 
 // leg is its kind, but for the second issue arm, the issues the query names by key; at a cut, the
 // document arm that reads artifact_versions, the leg of the documents whose present version is
 // after the cut (searchAsOfDocumentLegs); and, at a cut, the rows of the posts below their kind's
-// boundary, which carry no kind as a literal (searchAsOfBoundedTail).
+// boundary, which carry no kind as a literal (searchAsOfBoundedTail). There is no message leg:
+// release 1 writes every post as a comment and finds a moved post as the comment of its id, so the
+// comment leg reads it.
 const (
 	phraseLegIssueNamed    = "issue named by key"
 	phraseLegDocumentAfter = "document after the cut"
 	phraseLegBelow         = "posts below their kind's boundary"
 )
 
-var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLegDocumentAfter, "comment", "ask", "message", phraseLegBelow}
+var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLegDocumentAfter, "comment", "ask", phraseLegBelow}
 
 // phraseLegBlocks runs statement as EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) under the
 // keyword scan's settings, once to warm the buffers and then countedRuns times to count them

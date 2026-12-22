@@ -811,8 +811,9 @@ func TestTheMeaningDocumentArmAnswersMainsRowsAndDates(t *testing.T) {
 			wantAnswer := readStatementAnswer(t, ctx, fixture.database, statement.main, statement.mainArguments, settings)
 			gotAnswer := readStatementAnswer(t, ctx, fixture.database, statement.live, statement.arguments, settings)
 			if !slices.Equal(gotAnswer.uncapped, wantAnswer.rows) {
-				// This build's page carries total_capped last (searchPageAndTailReading), which
-				// main's text predates, so the rows are compared without it.
+				// This build's page carries the hit's covers and query (searchPageAddedColumns)
+				// and total_capped last (searchPageAndTailReading), which main's text predates,
+				// so the rows are compared without them (statementAnswer.uncapped).
 				t.Errorf("this build's statement answered\n%s\nwant main's\n%s", strings.Join(gotAnswer.uncapped, "\n"), strings.Join(wantAnswer.rows, "\n"))
 			}
 			answer := strings.Join(wantAnswer.rows, "\n")

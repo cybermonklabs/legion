@@ -2783,10 +2783,10 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 // statementAnswer is one statement's answer as R3 reads it: every row as text, in the order the
 // statement answers them, and the total, the reachable and the items of the page, each written
 // "kind/id". It is not search_as_of_test.go's searchAnswer, which is a route's decoded answer.
-// uncapped is each row as text without its last column, total_capped, which every page of this
-// build carries (searchPageAndTailReading) and main's frozen texts do not. asMain is each row as
-// text without the columns this build's page names and main's frozen page has no column of
-// (searchPageAddedColumns), so a row of either reads as main's would.
+// asMain is each row as text without the columns this build's page names and main's frozen page
+// has no column of (searchPageAddedColumns), so a row of either reads as main's would. uncapped is
+// asMain's row without its last column too, total_capped, which every page of this build carries
+// (searchPageAndTailReading) and main's texts at 497581c7 do not.
 type statementAnswer struct {
 	rows, uncapped, asMain []string
 	total, reachable       int64
@@ -2815,7 +2815,6 @@ func (a *statementAnswer) read(row pgx.CollectableRow) error {
 		return err
 	}
 	a.rows = append(a.rows, fmt.Sprint(values...))
-	a.uncapped = append(a.uncapped, fmt.Sprint(values[:len(values)-1]...))
 	var asMain []any
 	for at, field := range row.FieldDescriptions() {
 		if !slices.Contains(searchPageAddedColumns, field.Name) {
@@ -2823,6 +2822,7 @@ func (a *statementAnswer) read(row pgx.CollectableRow) error {
 		}
 	}
 	a.asMain = append(a.asMain, fmt.Sprint(asMain...))
+	a.uncapped = append(a.uncapped, fmt.Sprint(asMain[:len(asMain)-1]...))
 	// The columns scanSearchRows reads: the totals first, the kind third and the id fifteenth.
 	// The kind and the id are null on a page past the last row.
 	var kind, id *string

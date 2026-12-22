@@ -1571,7 +1571,9 @@ func TestBM25ReadTimeLeavesTheStatementStep(t *testing.T) {
 // search's embedding is a step, and its time is the record's embed_us; a keyword-only search has
 // no embedding; a search at a cut reads what it leaves out of its asks; and a query of no lexeme
 // runs the key and numnode reads alone, and nothing for display. In each, the steps take no more
-// than total_us.
+// than total_us. At a cut a set of documents alone runs its keyword statement, and a set that holds
+// comments runs the moved posts' arm (searchAsOfMovedCommentArm), so it embeds its query and
+// records the meaning-as-of shape.
 func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
@@ -1585,22 +1587,27 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		name, agent string
 		query       url.Values
 		steps       []string
+		// shape is the shape a search at a cut naming kinds records, empty for every other row.
+		shape string
 	}{
 		{"a full search", "dispatch/1.4.0 (steps-full)", url.Values{"q": {"lighthouse"}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, "bm25_read", searchStepEmbedWait, searchStepStatement, searchStepPostMarks, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, "bm25_read", searchStepEmbedWait, searchStepStatement, searchStepPostMarks, searchStepDisplay}, ""},
 		{"a keyword-only search", "pi-envoy/1.4.0 (steps-keywords-only)", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}},
-			[]string{searchStepKeys, searchStepNumnode, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}, ""},
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, asOfParameter: {cut.String()}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay}, ""},
 		{"comments alone at a cut", "dispatch/1.4.0 (steps-comments-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"comment"}, asOfParameter: {cut.String()}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay},
+			searchShapeMeaningAsOf},
 		{"documents alone at a cut", "dispatch/1.4.0 (steps-documents-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"document"}, asOfParameter: {cut.String()}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay},
+			searchShapeKeyword},
 		{"documents and comments alone at a cut", "dispatch/1.4.0 (steps-documents-comments-at-a-cut)",
 			url.Values{"q": {"keeper"}, "kind": {"document", "comment"}, asOfParameter: {cut.String()}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay},
+			searchShapeMeaningAsOf},
 		{"a query of no lexeme", "Bun/1.3.0", url.Values{"q": {"the of"}},
-			[]string{searchStepKeys, searchStepNumnode}},
+			[]string{searchStepKeys, searchStepNumnode}, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			target := "/api/v1/search?" + row.query.Encode()
@@ -1618,8 +1625,8 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 			want.Filters.Kinds = row.query["kind"]
 			want.ResultKinds, want.ResultIDs = answeredResults(t, target, response)
 			requireSearchRecordFields(t, row.name, record, want, before, after)
-			if row.query.Has(asOfParameter) && row.query.Has("kind") && record.Shape != searchShapeKeyword {
-				t.Errorf("the document/comment-only search at a cut records shape %q, want %q", record.Shape, searchShapeKeyword)
+			if row.shape != "" && record.Shape != row.shape {
+				t.Errorf("the search at a cut naming %v records shape %q, want %q", row.query["kind"], record.Shape, row.shape)
 			}
 			if names := searchStepNames(record.Steps); !slices.Equal(names, row.steps) {
 				t.Errorf("the steps are %v, want %v", names, row.steps)

@@ -2053,9 +2053,10 @@ func cutControlBeforeFill(t *testing.T, database *store.Store, search cutSearch,
 // document, which main drops. It fails the test unless the rules (cutWalkRules) or rule 5 on the
 // arm's representative windows (cutStageProblems) find a problem on the copy, label naming the
 // case. On a second copy it replaces the moved posts' arm's test of the issue at the cut
-// (asof.IssueAtCut in searchAsOfMovedCommentTest) by true, and fails the test unless that arm then
-// keeps row's moved post (cutMovedArmIDs), so cutKeepsEventlessIssuePosts' finding no row of it
-// comes from that test and not from a walk that never reached the post.
+// (asof.IssueAtCut in searchAsOfMovedCommentTest, once in the walk of the projects read through
+// their indexes and once in the exact read) by true, and fails the test unless that arm then keeps
+// row's moved post (cutMovedArmIDs), so cutKeepsEventlessIssuePosts' finding no row of it comes
+// from that test and not from a walk that never reached the post.
 func cutControlEventlessIssue(t *testing.T, database *store.Store, search cutSearch, arms map[string]cutWalkArm, row cutEventlessIssue, cut asof.Cut, label string) {
 	t.Helper()
 	test := searchAsOfEntryIssueAtCut(cut.Literal())
@@ -2069,12 +2070,12 @@ func cutControlEventlessIssue(t *testing.T, database *store.Store, search cutSea
 		return "made the " + kind + " arm's test that a post's issue exists at the cut true"
 	})
 	moved := asof.IssueAtCut("c.issue_key", cut.Literal())
-	if count := strings.Count(search.live.SQL, moved); count != 1 {
-		t.Fatalf("%s: the head's statement holds %d of the moved posts' arm's test that the issue exists at the cut, want 1: the control has nothing to plant on",
+	if count := strings.Count(search.live.SQL, moved); count != 2 {
+		t.Fatalf("%s: the head's statement holds %d of the moved posts' arm's test that the issue exists at the cut, want 2, one in each of its two walks: the control has nothing to plant on",
 			label, count)
 	}
 	planted = search.live
-	planted.SQL = strings.Replace(planted.SQL, moved, "true", 1)
+	planted.SQL = strings.ReplaceAll(planted.SQL, moved, "true")
 	if ids := cutMovedArmIDs(t, database, planted, search.main)[0]; !slices.Contains(ids, row.message) {
 		t.Errorf("%s: the control made the moved posts' arm's test that a post's issue exists at the cut true, and the arm keeps no row of the moved post %s on the issue %s: %q",
 			label, row.message, row.issue, ids)
