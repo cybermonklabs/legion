@@ -85,12 +85,8 @@ func TestAWriteTransactionSpendsTwoRoundTripsBeyondItsBody(t *testing.T) {
 		t.Fatalf("the second run made %d round trips, want 3 (the opening batch, the body, COMMIT): %q", len(got), got)
 	}
 	opening, body, commit := got[0], got[1], got[2]
-	for _, want := range []string{"begin", takeLeaderShared, readEpoch, currentXid} {
-		if !strings.Contains(strings.ToLower(opening), strings.ToLower(want)) {
-			t.Errorf("the opening batch %q holds no %q", opening, want)
-		}
-	}
-	if !strings.HasPrefix(opening, "batch: ") || !strings.Contains(body, "insert into statement_probe") || !strings.EqualFold(commit, "commit") {
+	wantOpening := "batch: begin isolation level read committed ; " + takeLeaderShared + " ; " + readEpoch + " ; " + currentXid
+	if opening != wantOpening || !strings.Contains(body, "insert into statement_probe") || !strings.EqualFold(commit, "commit") {
 		t.Errorf("round trips = %q, want the opening batch, the body's insert and COMMIT", got)
 	}
 	if slices.ContainsFunc(got[1:], func(trip string) bool { return strings.Contains(trip, "xact_id") }) {
@@ -106,13 +102,18 @@ func TestADeclaredFirstStatementIsSentInTheOpeningBatch(t *testing.T) {
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	dsn := leaderDatabase(t, "legion_pg_first")
 	trips := &roundTrips{}
-	pool, err := Open(ctx, dsn, WithTracer(trips))
+	pool, err := Open(ctx, dsn, WithTracer(trips), WithGate(Gate{Project: "LEGION"}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer pool.Close()
+	if _, err := pool.TakeEpoch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	trips.take()
 
-	declared := WithFirst(InClass(ctx, ClassFacts), Write("insert into statement_probe values (7)"), Lock(KeyMigrate))
+	const insert = "insert into statement_probe values (7)"
+	declared := WithFirst(InClass(ctx, ClassFacts), Write(insert), Lock(KeyMigrate))
 	err = pool.Write(declared, func(ctx context.Context, tx Tx) error {
 		opened := Opened(ctx)
 		if len(opened) != 2 || opened[0].RowsAffected() != 1 {
@@ -135,8 +136,22 @@ func TestADeclaredFirstStatementIsSentInTheOpeningBatch(t *testing.T) {
 		t.Fatalf("the declared insert committed %d rows, want 1", n)
 	}
 	got := trips.take()
-	if len(got) == 0 || !strings.Contains(got[0], "insert into statement_probe values (7)") || !strings.Contains(got[0], takeMigrate) {
-		t.Fatalf("round trips = %q, want the declared statements in the opening batch", got)
+	wantOpening := "batch: begin isolation level read committed ; " + takeLeaderShared + " ; " + readEpoch + " ; " + insert + " ; " + takeMigrate + " ; " + currentXid
+	if len(got) == 0 || got[0] != wantOpening {
+		t.Fatalf("round trips = %q, want opening batch %q first", got, wantOpening)
+	}
+
+	for _, key := range []Key{KeyTree, KeyBarrier} {
+		err := pool.Write(WithFirst(ctx, Lock(key, "LEGION")), func(context.Context, Tx) error {
+			t.Error("the callback ran after declaring a barrier or tree lock")
+			return nil
+		})
+		if err == nil {
+			t.Errorf("the opening batch accepted the %q key", key.Name())
+		}
+		if got := trips.take(); len(got) != 0 {
+			t.Errorf("declaring the %q key sent %q, want nothing", key.Name(), got)
+		}
 	}
 
 	refusals := map[string]func() error{
