@@ -172,6 +172,11 @@ func (g Gap) words() string {
 		return "the CI lane is suspended, so Dispatch's CI record is not known to hold every delivery"
 	case GapHeadBeforeActivation:
 		return "the head held a fact made before the CI lane's latest activation, so a delivery of it may have been lost, and no backfill read since has covered it"
+	case GapCICopyNotApplied:
+		if g.Name != "" {
+			return fmt.Sprintf("the listener received a GitHub delivery of %q whose copy Dispatch has not applied, and no usable read of GitHub has answered it yet", g.Name)
+		}
+		return "the listener received a GitHub delivery of this head whose copy Dispatch has not applied, and no usable read of GitHub has answered it yet"
 	}
 	if g.SuiteID == 0 && g.Name != "" {
 		switch g.Reason {

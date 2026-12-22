@@ -351,6 +351,7 @@ func TestEachGapReasonIsWorded(t *testing.T) {
 		{Reason: GapLaneNotActive}, {Reason: GapLaneSuspended}, {Reason: GapHeadBeforeActivation},
 		{SuiteID: 9001, Reason: GapBeforeActivation}, {SuiteID: 9001, Name: "lint", Reason: GapBeforeActivation},
 		{Name: "ci/lint", Reason: GapBeforeActivation},
+		{Name: "ci/lint", Reason: GapCICopyNotApplied}, {Reason: GapCICopyNotApplied},
 	} {
 		words := gap.words()
 		if strings.Contains(words, gap.Reason) || strings.Contains(words, "the record lacks a fact of") {
