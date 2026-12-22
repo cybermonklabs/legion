@@ -248,10 +248,11 @@ func TestAnUnknownCommitOutcomeHandsTheKeyOnAtOnce(t *testing.T) {
 func TestALostCommitReplyIsSettledByTheTransactionsID(t *testing.T) {
 	t.Parallel()
 	direct, faulted, fault := faultRig(t)
-	e := newEngine(t, engine.Config{Pool: direct})
+	const kind engine.Kind = "test.lost"
+	e := newEngine(t, engine.Config{Pool: direct, Owners: finalFactOwners(t, kind)})
 	deliver := func(pool *pg.Pool, event string) (engine.Done, error) {
 		return e.Submit(context.Background(), engine.Task{Name: "fact " + event, Keys: []engine.Key{engine.Tree("K")}, Root: engine.TreeRoot("K"),
-			Fact: &engine.FactMark{Kind: "test.lost", Repeat: engine.Final, Source: "test", EventID: event},
+			Fact: &engine.FactMark{Kind: kind, Repeat: engine.Final, Source: "test", EventID: event},
 			Open: engine.Write(pool, func(ctx context.Context, tx pg.Tx, turn engine.Turn) (engine.Outcome, error) {
 				if !turn.Applies {
 					return engine.Outcome{}, nil
@@ -332,9 +333,11 @@ func TestAloneRunsTheOpeningStatementsInTheBody(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, "")
 	var locks int
-	done, err := engine.Alone().Submit(context.Background(), engine.Task{
+	const kind engine.Kind = "test.alone"
+	alone := engine.Alone(finalFactOwners(t, kind))
+	done, err := alone.Submit(context.Background(), engine.Task{
 		Name: "alone", Keys: []engine.Key{engine.Tree("A")}, Root: engine.TreeRoot("A"),
-		Fact: &engine.FactMark{Kind: "test.alone", Repeat: engine.Final, Source: "test", EventID: "a1"},
+		Fact: &engine.FactMark{Kind: kind, Repeat: engine.Final, Source: "test", EventID: "a1"},
 		Open: engine.Write(st.PG(), func(ctx context.Context, tx pg.Tx, _ engine.Turn) (engine.Outcome, error) {
 			return engine.Outcome{}, tx.QueryRow(ctx, pg.Observe(`select count(*) from pg_locks
 				where locktype = 'advisory' and pid = pg_backend_pid() and granted`)).Scan(&locks)
@@ -351,9 +354,9 @@ func TestAloneRunsTheOpeningStatementsInTheBody(t *testing.T) {
 	}
 
 	raw := testpg.ClonePool(t, "legion_engine_test")
-	_, err = engine.Alone().Submit(context.Background(), engine.Task{
+	_, err = alone.Submit(context.Background(), engine.Task{
 		Name: "raw", Keys: []engine.Key{engine.Tree("A")}, Root: engine.TreeRoot("A"),
-		Fact: &engine.FactMark{Kind: "test.alone", Repeat: engine.Final, Source: "test", EventID: "a2"},
+		Fact: &engine.FactMark{Kind: kind, Repeat: engine.Final, Source: "test", EventID: "a2"},
 		Open: func(ctx context.Context) error {
 			return pgx.BeginFunc(ctx, raw, func(raw pgx.Tx) error {
 				return engine.Body(ctx, pg.FromRaw(raw, pg.ClassFacts), func(context.Context, engine.Turn) (engine.Outcome, error) {

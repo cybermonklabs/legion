@@ -15,7 +15,7 @@ func TestCanceledSubmitNeverOpensTask(t *testing.T) {
 	e := newEngine(t, engine.Config{Workers: 1, QueueBound: 1})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	for name, submitter := range map[string]engine.Submitter{"engine": e, "alone": engine.Alone()} {
+	for name, submitter := range map[string]engine.Submitter{"engine": e, "alone": engine.Alone(nil)} {
 		for i := range 128 {
 			opened := false
 			_, err := submitter.Submit(ctx, task("canceled", func(context.Context) error { opened = true; return nil }, engine.Tree("A")))

@@ -12,7 +12,7 @@ func TestAloneRetriesAMovedRoute(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, "")
 	var routes, bodies int
-	done, err := engine.Alone().Submit(context.Background(), engine.Task{
+	done, err := engine.Alone(nil).Submit(context.Background(), engine.Task{
 		Name: "reroute", Keys: []engine.Key{engine.Tree("A")}, Root: engine.NoTree(),
 		Route: func(context.Context, pg.Tx) ([]engine.Key, error) {
 			routes++
@@ -33,9 +33,10 @@ func TestAloneUsesTheFactsConnectionClass(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, "")
 	var inFacts int64
-	_, err := engine.Alone().Submit(context.Background(), engine.Task{
+	const kind engine.Kind = "test.alone"
+	_, err := engine.Alone(finalFactOwners(t, kind)).Submit(context.Background(), engine.Task{
 		Name: "alone", Keys: []engine.Key{engine.Global()}, Root: engine.AllTrees(),
-		Fact: &engine.FactMark{Kind: "test.alone", Repeat: engine.Final, Source: "test", EventID: "class"},
+		Fact: &engine.FactMark{Kind: kind, Repeat: engine.Final, Source: "test", EventID: "class"},
 		Open: engine.Write(st.PG(), func(context.Context, pg.Tx, engine.Turn) (engine.Outcome, error) {
 			inFacts = st.PG().ClassCounts()[pg.ClassFacts].InUse
 			return engine.Outcome{}, nil

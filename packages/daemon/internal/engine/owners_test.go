@@ -16,8 +16,7 @@ type (
 	factK struct{}
 )
 
-// A vocabulary kind no row owns is refused at boot, naming it; an engine with an owner table
-// refuses, before it opens anything, a fact whose kind the table does not list.
+// An unowned fact is refused without opening a transaction or writing its processed mark.
 func TestAnUnownedFactIsRefusedAtBootAndAtRunTime(t *testing.T) {
 	t.Parallel()
 	x := engine.KindOf(factX{})
@@ -29,39 +28,52 @@ func TestAnUnownedFactIsRefusedAtBootAndAtRunTime(t *testing.T) {
 		t.Fatalf("NewOwners: %v", err)
 	}
 	st := storeRig(t, "")
-	e := newEngine(t, engine.Config{Owners: owners, Pool: st.PG()})
 	y := engine.KindOf(factY{})
-	opened := false
-	if marked(t, st, "1") {
-		t.Fatal("the fresh database already has the mark")
-	}
-	_, err = e.Submit(context.Background(), engine.Task{
-		Name: "unowned", Keys: []engine.Key{engine.Global()}, Root: engine.AllTrees(),
-		Fact: &engine.FactMark{Kind: y, Repeat: engine.Final, Source: "test", EventID: "1"},
-		Open: engine.Write(st.PG(), func(context.Context, pg.Tx, engine.Turn) (engine.Outcome, error) {
-			opened = true
-			return engine.Outcome{}, nil
-		}),
-	})
-	if !errors.Is(err, engine.ErrUnownedFact) || !strings.Contains(err.Error(), string(y)) {
-		t.Fatalf("Submit of an unowned fact returned %v, want ErrUnownedFact naming %s", err, y)
-	}
-	if opened {
-		t.Fatal("the unowned fact's task was opened")
-	}
-	if marked(t, st, "1") {
-		t.Fatal("the refused unowned fact wrote a processed_events row")
-	}
-	if s := e.Series(); s.QueuedTasks != 0 || s.Tasks != 0 {
-		t.Fatalf("the unowned fact took a place or ran: %+v", s)
-	}
-	_, err = e.Submit(context.Background(), engine.Task{
-		Name: "owned, other policy", Keys: []engine.Key{engine.Global()}, Root: engine.AllTrees(),
-		Fact: &engine.FactMark{Kind: x, Repeat: engine.Judge, Source: "test", EventID: "1"},
-		Open: func(context.Context) error { opened = true; return nil },
-	})
-	if !errors.Is(err, engine.ErrInvalidTask) || opened {
-		t.Fatalf("Submit of a fact marked with a policy its owner row does not say returned %v (opened %t), want ErrInvalidTask", err, opened)
+	queued := newEngine(t, engine.Config{Owners: owners, Pool: st.PG()})
+	noOwners := newEngine(t, engine.Config{Pool: st.PG()})
+	alone := engine.Alone(owners)
+	for _, row := range []struct {
+		name   string
+		submit engine.Submitter
+		kind   engine.Kind
+		repeat engine.Repeat
+		want   error
+	}{
+		{"queued unknown kind", queued, y, engine.Final, engine.ErrUnownedFact},
+		{"queued wrong policy", queued, x, engine.Judge, engine.ErrInvalidTask},
+		{"queued missing table", noOwners, x, engine.Final, engine.ErrUnownedFact},
+		{"alone missing table", engine.Alone(nil), x, engine.Final, engine.ErrUnownedFact},
+		{"alone unknown kind", alone, y, engine.Final, engine.ErrUnownedFact},
+		{"alone wrong policy", alone, x, engine.Judge, engine.ErrInvalidTask},
+		{"queued registered kind", queued, x, engine.Final, nil},
+		{"alone registered kind", alone, x, engine.Final, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			opened := false
+			_, err := row.submit.Submit(context.Background(), engine.Task{
+				Name: row.name, Keys: []engine.Key{engine.Global()}, Root: engine.AllTrees(),
+				Fact: &engine.FactMark{Kind: row.kind, Repeat: row.repeat, Source: "test", EventID: row.name},
+				Open: func(ctx context.Context) error {
+					opened = true
+					return engine.Write(st.PG(), func(context.Context, pg.Tx, engine.Turn) (engine.Outcome, error) {
+						return engine.Outcome{}, nil
+					})(ctx)
+				},
+			})
+			if !errors.Is(err, row.want) || err != nil && !strings.Contains(err.Error(), string(row.kind)) {
+				t.Errorf("Submit returned %v, want %v naming %s on refusal", err, row.want, row.kind)
+			}
+			applied := row.want == nil
+			if got := marked(t, st, row.name); opened != applied || got != applied {
+				t.Errorf("opened %t, marked %t; want both %t", opened, got, applied)
+			}
+			if e, ok := row.submit.(*engine.Engine); ok {
+				s := e.Series()
+				if s.QueuedTasks != 0 || !applied && s.Tasks != 0 {
+					t.Errorf("the refused fact took a place or ran: %+v", s)
+				}
+			}
+		})
 	}
 }
 

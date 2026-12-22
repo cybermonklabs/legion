@@ -31,7 +31,7 @@ type Config struct {
 	Pool *pg.Pool
 	// Project is the project whose messages the engine sends and pumps; "" sends and pumps none.
 	Project string
-	// Owners is the owner table Submit checks each fact against; nil checks none.
+	// Owners is the owner table Submit checks each fact against. Nil permits only tasks without facts.
 	Owners *Owners
 	// Messages are the handlers of the message kinds the pump delivers, at most MaxMessageHandlers.
 	Messages []MessageHandler
@@ -165,7 +165,7 @@ func (e *Engine) submit(ctx context.Context, t Task) (Done, error) {
 	if err := checkTask(&t); err != nil {
 		return Done{}, err
 	}
-	if err := e.checkOwner(t.Fact); err != nil {
+	if err := checkFactOwner(e.owners, t.Fact); err != nil {
 		return Done{}, err
 	}
 	keys := lockOrder(t.Keys)
@@ -200,20 +200,6 @@ func (e *Engine) submit(ctx context.Context, t Task) (Done, error) {
 	openCtx := pg.WithFirst(pg.InClass(ctx, pg.ClassFacts), scope.opening()...)
 	err := t.Open(withScope(openCtx, scope))
 	return scope.result(err)
-}
-
-func (e *Engine) checkOwner(f *FactMark) error {
-	if f == nil || e.owners == nil {
-		return nil
-	}
-	row, err := e.owners.Check(f.Kind)
-	if err != nil {
-		return err
-	}
-	if row.Repeat != f.Repeat {
-		return fmt.Errorf("%w: fact %s is marked %s, and its owner table says %s", ErrInvalidTask, f.Kind, f.Repeat, row.Repeat)
-	}
-	return nil
 }
 
 func (e *Engine) enqueue(keys []Key, root Root) *run {

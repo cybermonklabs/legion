@@ -144,7 +144,7 @@ func NewOwners(vocabulary []Kind, owned []Owned) (*Owners, error) {
 	return &Owners{byKind: byKind}, nil
 }
 
-// ErrUnownedFact is Submit's refusal of a fact whose kind the engine's owner table does not list.
+// ErrUnownedFact is Submit's refusal of a fact whose kind has no row in the owner table.
 var ErrUnownedFact = errors.New("engine: no owner answers for this fact type")
 
 // Check is kind's row, or ErrUnownedFact naming kind.
@@ -154,4 +154,21 @@ func (o *Owners) Check(kind Kind) (Owned, error) {
 		return Owned{}, fmt.Errorf("%w: %s", ErrUnownedFact, kind)
 	}
 	return row, nil
+}
+
+func checkFactOwner(owners *Owners, fact *FactMark) error {
+	if fact == nil {
+		return nil
+	}
+	if owners == nil {
+		return fmt.Errorf("%w: %s", ErrUnownedFact, fact.Kind)
+	}
+	row, err := owners.Check(fact.Kind)
+	if err != nil {
+		return err
+	}
+	if row.Repeat != fact.Repeat {
+		return fmt.Errorf("%w: fact %s is marked %s, and its owner table says %s", ErrInvalidTask, fact.Kind, fact.Repeat, row.Repeat)
+	}
+	return nil
 }

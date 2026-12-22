@@ -22,6 +22,15 @@ func storeRig(t *testing.T, tables string) *store.Store {
 	return st
 }
 
+func finalFactOwners(t *testing.T, kind engine.Kind) *engine.Owners {
+	t.Helper()
+	owners, err := engine.NewOwners([]engine.Kind{kind}, []engine.Owned{{Kind: kind, Owner: "test", Repeat: engine.Final}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return owners
+}
+
 // count is the one number sql answers on st.
 func count(t *testing.T, st *store.Store, sql string, args ...any) int {
 	t.Helper()

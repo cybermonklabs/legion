@@ -406,7 +406,7 @@ func TestSubmitRefusesAnInvalidTaskBeforeOpeningIt(t *testing.T) {
 		"mark with no policy": {Keys: []engine.Key{engine.Global()}, Root: engine.AllTrees(), Open: open,
 			Fact: &engine.FactMark{Kind: "intake.X", Source: "dispatch", EventID: "1"}},
 	} {
-		for submitter, s := range map[string]engine.Submitter{"engine": e, "alone": engine.Alone()} {
+		for submitter, s := range map[string]engine.Submitter{"engine": e, "alone": engine.Alone(nil)} {
 			if _, err := s.Submit(context.Background(), task); !errors.Is(err, engine.ErrInvalidTask) {
 				t.Errorf("%s: Submit of a task with %s returned %v, want ErrInvalidTask", submitter, name, err)
 			}
@@ -428,7 +428,7 @@ func TestAloneRunsTasksAtOnceWithNoQueue(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := engine.Alone().Submit(context.Background(), task(fmt.Sprint(i), func(context.Context) error {
+			_, err := engine.Alone(nil).Submit(context.Background(), task(fmt.Sprint(i), func(context.Context) error {
 				if entered.Add(1) == 2 {
 					close(both)
 				}
