@@ -160,10 +160,12 @@ func reviseAfterNoticeAttemptEnds(t *testing.T, pool *pgxpool.Pool, engine *Engi
 	if wait {
 		needs, mergeNeeds = []string{sibling}, []string{task}
 	}
+	// c, the task that merges, has a tester to attest its implementer's work, as every task's line
+	// must (plan.Unattested).
 	applyRefusingNothing(t, pool, engine, laterVersion(t, key, 1, 2,
 		keyed(t, task, "", []string{"reviewer"}, needs...),
 		keyed(t, sibling, "", []string{"implementer", "tester", "reviewer"}),
-		keyed(t, "c", "", []string{"implementer"}, mergeNeeds...)))
+		keyed(t, "c", "", []string{"implementer", "tester"}, mergeNeeds...)))
 	stored := planStandingOf(t, pool, engine, key, 1).plan
 	if stored.Version.Version != 2 || len(stored.Steps[task]) != 1 || stored.Steps[task][0].Role != "reviewer" {
 		t.Fatalf("task %s's plan is version %d with steps %+v, want version 2 with only its reviewer", task, stored.Version.Version, stored.Steps[task])

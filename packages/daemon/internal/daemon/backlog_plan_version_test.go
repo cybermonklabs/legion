@@ -27,15 +27,16 @@ import (
 )
 
 // backlogVersionOne is version 1 of the plan of the issue the person moves to backlog: task a runs
-// `implementer`, and z, the task that merges, needs a and runs `reviewer`.
+// `implementer`, and z, the task that merges, needs a and runs `reviewer`, which attests a.
 var backlogVersionOne = tasksPlan{order: []string{"a", "z"}, needs: map[string][]string{"z": {"a"}},
 	steps: map[string]string{"a": "implementer", "z": "reviewer"}}
 
 // backlogVersionTwo is version 2 of that plan. It adds b, which needs no task and so is ready, with
-// an agent of its own (`implementer:b`). It makes z need b too, and it appends a reviewer step to a,
-// after the step a runs.
+// an agent of its own (`implementer:b`), and makes z need b too, so z's reviewer attests b. It
+// keeps a's block as it is: a runs, and a started task takes a later version of its text alone
+// (plan.RunningChange).
 var backlogVersionTwo = tasksPlan{order: []string{"a", "b", "z"}, needs: map[string][]string{"z": {"a", "b"}},
-	steps: map[string]string{"a": "implementer reviewer", "b": "implementer:b", "z": "reviewer"}}
+	steps: map[string]string{"a": "implementer", "b": "implementer:b", "z": "reviewer"}}
 
 // The primary case. A root's gate opens and its task r starts. Its architect, the owner of the
 // tree, gives a child version 1 of its plan and releases it; the root then waits on its open child
@@ -82,7 +83,8 @@ func testABacklogVersionStartsOnceAtTodo(t *testing.T, ofChild bool) {
 	key := r.key
 	var artifact string
 	if ofChild {
-		r.giveTasksPlan(tasksPlan{order: []string{"r"}, steps: map[string]string{"r": "implementer"}})
+		// The root's task r has a tester to attest its implementer's work (plan.Unattested).
+		r.giveTasksPlan(tasksPlan{order: []string{"r"}, steps: map[string]string{"r": "implementer tester"}})
 		r.openGate(phase.Implementing)
 		r.takeStarts("r")
 		key = r.childInBacklog()
@@ -234,9 +236,9 @@ func (r *tasksRig) standsInBacklog(key, artifact string, since int, aStands back
 		t.Fatalf("%s holds no plan %s, want version 2 of %s", key, when, artifact)
 	}
 	z, _ := stored.TaskOf("z")
-	if stored.Version.ArtifactID != artifact || stored.Version.Version != 2 || stepRoles(stored.Steps["a"]) != "implementer reviewer" ||
+	if stored.Version.ArtifactID != artifact || stored.Version.Version != 2 || stepRoles(stored.Steps["a"]) != "implementer" ||
 		!slices.Equal(slices.Sorted(slices.Values(z.Needs)), []string{"a", "b"}) {
-		t.Fatalf("%s holds version %d of %s %s, with a's steps %q and z's needs %v; want version 2 of %s, a's steps implementer reviewer, z needing a and b",
+		t.Fatalf("%s holds version %d of %s %s, with a's steps %q and z's needs %v; want version 2 of %s, a's steps implementer as a started them, z needing a and b",
 			key, stored.Version.Version, stored.Version.ArtifactID, when, stepRoles(stored.Steps["a"]), z.Needs, artifact)
 	}
 	if a, starts := r.backlogTaskOf(key, "a"), r.taskStartsOf(key, "a"); a != aStands || !slices.Equal(starts, aStarts) {
@@ -276,12 +278,12 @@ func (r *tasksRig) personWrites(key string, fields map[string]any) createdIssue 
 }
 
 // backlogTask is where one task of an issue's plan stands in the daemon's store: its state, the
-// kind and position of its place, its counts and what its step waits for.
+// kind and position of its place, its pass count and what its step waits for.
 type backlogTask struct {
-	state                  record.TaskState
-	kind                   string
-	position, pass, rounds int
-	wait                   string
+	state          record.TaskState
+	kind           string
+	position, pass int
+	wait           string
 }
 
 // backlogTaskOf is task of key's plan at the newest generation the store holds a plan of.
@@ -289,9 +291,9 @@ func (r *tasksRig) backlogTaskOf(key, task string) backlogTask {
 	r.t.Helper()
 	var got backlogTask
 	var state string
-	if err := r.st.Pool().QueryRow(context.Background(), `select state, running_kind, position, pass, rounds, step_wait from plan_tasks
+	if err := r.st.Pool().QueryRow(context.Background(), `select state, running_kind, position, pass, step_wait from plan_tasks
 		where issue = $1 and task = $2 and generation = (select max(generation) from plan_tasks where issue = $1)`, key, task).
-		Scan(&state, &got.kind, &got.position, &got.pass, &got.rounds, &got.wait); err != nil {
+		Scan(&state, &got.kind, &got.position, &got.pass, &got.wait); err != nil {
 		r.t.Fatalf("read task %s of %s: %v", task, key, err)
 	}
 	got.state = record.TaskState(state)

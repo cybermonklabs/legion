@@ -42,8 +42,9 @@ const heldLaunchReturnBound = time.Minute
 // A move to Dispatch backlog that lands while the first launch of an issue's implementer is under
 // way starts nothing, keeps that start where it stands, and an authorized todo then delivers the
 // same entry once, on the real scratch Dispatch with the whole daemon and the fake runtime. A
-// labelled root is admitted, its architect is ready, and its architect's register_plan of one
-// implementer step and the person's approval of its spec queue the implementer's start.
+// labelled root is admitted, its architect is ready, and its architect's register_plan of an
+// implementer step and the tester that attests it and the person's approval of its spec queue the
+// implementer's start.
 //
 // "held at its provision" holds that start once the outbox has read the issue and passed its
 // backlog fence, before it creates the claim (overrides.beforeStartProvision). The person moves the
@@ -96,7 +97,9 @@ func backlogOverAHeldLaunch(t *testing.T, atProvision bool) {
 	r.ready(root.Key)
 	architect, implementer := r.architectToken(root.Key), r.roleToken(root.Key, claim.RoleImplementer)
 	hold.watch(root.Key, implementer)
-	plan := r.uploadDocument(root.Key, "plan.md", deploymentPlanOf("implementer"))
+	// The tester attests the implementer's work, as every task's line must (plan.Unattested); it
+	// never starts here.
+	plan := r.uploadDocument(root.Key, "plan.md", deploymentPlanOf("implementer", "tester"))
 	if answer := r.givePlan(root.Key, plan, grant); answer.status != http.StatusOK {
 		t.Fatalf("register_plan of %s = %+v, want 200", root.Key, answer)
 	}

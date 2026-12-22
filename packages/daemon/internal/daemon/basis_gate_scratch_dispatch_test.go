@@ -2153,7 +2153,8 @@ func testDispatchStopsTheLinkedTree(t *testing.T, removeLabel bool) {
 	}); err != nil {
 		t.Fatalf("record the queued PR before stopping its issue: %v", err)
 	}
-	plan := rootProject.writeDocument(root, "plan.md", deploymentPlanOf("implementer"))
+	// The tester attests the implementer's work, as every task's line must (plan.Unattested).
+	plan := rootProject.writeDocument(root, "plan.md", deploymentPlanOf("implementer", "tester"))
 	architect := rootProject.architects[root]
 	grant := sessionGrants(t, rootProject.d, architect.session, architect.secret, root)
 	if code, body := rootProject.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
@@ -2282,7 +2283,7 @@ func testDispatchStopsTheLinkedTree(t *testing.T, removeLabel bool) {
 		pause(func() { rootProject.setStatus(root, "backlog") })
 	}
 	planToken := rootProject.documentToken(root, "plan.md")
-	if updated := rootProject.writeDocument(root, "plan.md", deploymentPlanOf("implementer", "tester")); updated != plan ||
+	if updated := rootProject.writeDocument(root, "plan.md", deploymentPlanOf("implementer", "reviewer")); updated != plan ||
 		rootProject.documentToken(root, "plan.md") == planToken {
 		t.Fatalf("the plan edit did not record a new document version for %s", root)
 	}
