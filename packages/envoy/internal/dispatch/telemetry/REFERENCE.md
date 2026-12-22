@@ -48,6 +48,7 @@ Every view of the store runs as its definer, the login the migrations ran as (`D
 
 - `legion_bus_writer`, the reader's role, may insert into `events.bus_in` and select from it, and nothing else.
 - `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, and every lane only through its view: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public`, `events.ci_markers_public`, and `events.bus_freshness`; the views of GitHub API use, `events.github_use_hourly`, `events.github_refused_hourly`, `events.github_quota` and `events.github_holds`, which leave out the messages of a project not marked public; `events.github_rate_malformed`, which counts the malformed `github_rate` messages of no project and of a project marked public, and names no project; each issue's timeline only through the `_public` view of each timeline view (see "Each issue's timeline"); and the document versions, prompts, sessions' releases and blockers' waits only through the `_public` view of each (see "Document versions, prompts, releases and blockers"). It reads neither `events.bus`, `events.bus_in`, the tables behind those views, `events.dispatch_events_history`, `events.github_rate`, the timeline's tables (`events.issue_facts`, `events.pull_request_credit_events`, `events.pull_request_credits`, `events.project_default_assignees`, `events.pull_request_facts`, `events.pull_request_deliveries`, `events.timeline_changes`, `events.issue_timeline_rows`), the timeline views themselves, the views those `_public` views read, `events.project_visibility`, `events.project_visibility_ranked`, `events.public_projects` nor `events.private_repositories`.
+- `legion_reader` also reads the step and repository CI views of "Repository CI" below, only through their `_public` views, which keep a repository out as `events.ci_jobs_public` does. Its role sets no read limit; `legion_dispatch_reader`'s 200 MB and 5 s are less than a week of a large repository's jobs reads.
 - `legion_dispatch_reader` reads every table and view below with Dispatch's read limits: 5 s, 2 threads, 2 GB of memory, 200 MB read and 100,000 result rows a query, and a query past one of them fails. A query of that role may lower a limit; it can neither raise one nor take it away by setting it to 0, which ClickHouse reads as no limit. Dispatch filters each of its reads by the viewer's projects.
 
 Both reader roles read with ClickHouse's query condition cache off (`use_query_condition_cache = 0`, migration `20261222131609_reader_query_condition_cache`). On 26.8.34.13 the cache can keep a block as matching no row of an outer `WHERE` above a subquery's `PREWHERE` and `LIMIT`, and the same query then skips a row of that block that a later `INSERT` made match (fixed by ClickHouse#121946 in 26.12.3.7, not in 26.8). A readonly user cannot set it per query, so the roles carry it beside their limits; the schema and admin logins keep ClickHouse's default.
@@ -255,6 +256,10 @@ GitHub Actions jobs, from the CI stream alone, one row for each job: each `workf
 | `received_at` | `DateTime64(3, 'UTC')` | When Envoy's ingress took that delivery. |
 | `project_key` | `String` | Always empty: GitHub's own payload names no project of Legion's. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
+| `runner_group_name` | `String` | The runner group of the runner that took it, such as `GitHub Actions`; empty until one does, and in a row of `steps_read` 0. |
+| `default_branch` | `String` | The repository's default branch as the delivery named it; empty in a row of `steps_read` 0. |
+| `steps` | `Array(Tuple(number UInt32, name String, status String, conclusion String, started_at Nullable(DateTime64(3, 'UTC')), completed_at Nullable(DateTime64(3, 'UTC'))))` | The job's steps as the latest action gave them, each with its number, name, status, conclusion and times; a step that did not run has null times. Empty until the job runs, and in a row of `steps_read` 0. |
+| `steps_read` | `UInt8` | 1 where the row's delivery was read for its steps, runner group and default branch (migration `20261222110830_repository_ci` on); 0 for a row written before, whose steps and runner group read not collected. |
 
 ### events.ci_runs
 
@@ -284,6 +289,28 @@ GitHub Actions workflow runs, from the CI stream alone, one row for each run att
 | `received_at` | `DateTime64(3, 'UTC')` | When Envoy's ingress took that delivery. |
 | `project_key` | `String` | Always empty: GitHub's own payload names no project of Legion's. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
+
+### events.ci_run_requests
+
+GitHub's time of each run attempt's request, kept through every merge. `events.ci_runs` keeps one row for each run attempt, its newest action's, so once a merge folds the `requested` row into a later one, the request's own fields are gone from it. This table's view reads each row inserted into `events.ci_runs` whose action is `requested`, before any merge, and its engine, an AggregatingMergeTree, keeps the earliest time of each attempt when it merges rows. An attempt requested before migration `20261222110830_repository_ci` has no row. `legion_reader` reads it through `events.ci_run_requests_public`.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | As `events.ci_runs`. |
+| `run_id` | `UInt64` | As `events.ci_runs`. |
+| `run_attempt` | `UInt32` | As `events.ci_runs`. |
+| `requested_at` | `SimpleAggregateFunction(min, DateTime64(3, 'UTC'))` | The `updated_at` of the attempt's `requested` delivery, which GitHub sets when the attempt is requested (its receipt where GitHub gave none); the earliest where the store held several. |
+
+### events.ci_run_requests_public
+
+`events.ci_run_requests`' rows of a repository that no project not marked public names, one row for each run attempt with its earliest request time; no row before Dispatch's first snapshot. `legion_reader` reads run requests here.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | As `events.ci_run_requests`. |
+| `run_id` | `UInt64` | As `events.ci_run_requests`. |
+| `run_attempt` | `UInt32` | As `events.ci_run_requests`. |
+| `requested_at` | `SimpleAggregateFunction(min, DateTime64(3, 'UTC'))` | The attempt's earliest request time, as `events.ci_run_requests` gives it. |
 
 ### events.ci_markers
 
@@ -687,6 +714,10 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 | `received_at` | `DateTime64(3, 'UTC')` | As `events.ci_jobs`. |
 | `project_key` | `String` | As `events.ci_jobs`. |
 | `written_at` | `DateTime64(3, 'UTC')` | As `events.ci_jobs`. |
+| `runner_group_name` | `String` | As `events.ci_jobs`. |
+| `default_branch` | `String` | As `events.ci_jobs`. |
+| `steps` | `Array(Tuple(number UInt32, name String, status String, conclusion String, started_at Nullable(DateTime64(3, 'UTC')), completed_at Nullable(DateTime64(3, 'UTC'))))` | As `events.ci_jobs`. |
+| `steps_read` | `UInt8` | As `events.ci_jobs`. |
 
 ### events.ci_runs_public
 
@@ -872,6 +903,702 @@ The holds: one row for each program and `hold_id` of the messages' `holds_set`, 
 | `detail` | `String` | The detail the program recorded with the latest `until`. |
 | `first_reported_at` | `DateTime64(9, 'UTC')` | The `read_at` of the first message that carried it. |
 | `processes` | `UInt64` | How many processes, by process and start time, reported it. |
+
+### events.ci_job_steps
+
+Each step of each job of `events.ci_jobs` whose delivery was read for its steps (`steps_read` 1), one row per step, from the job's latest action. A job written before migration `20261222110830_repository_ci` has no row here: its steps read not collected.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | As `events.ci_jobs`. |
+| `run_id` | `UInt64` | As `events.ci_jobs`. |
+| `run_attempt` | `UInt32` | As `events.ci_jobs`. |
+| `job_id` | `UInt64` | As `events.ci_jobs`. |
+| `job` | `String` | The job's name. |
+| `workflow_name` | `String` | As `events.ci_jobs`. |
+| `head_sha` | `String` | As `events.ci_jobs`. |
+| `number` | `UInt32` | The step's number in its job. |
+| `step` | `String` | The step's name. |
+| `status` | `String` | The step's status. |
+| `conclusion` | `String` | The step's conclusion, such as `success` or `skipped`. |
+| `started_at` | `Nullable(DateTime64(3, 'UTC'))` | When it started; null where it did not run. |
+| `completed_at` | `Nullable(DateTime64(3, 'UTC'))` | When it ended; null where it did not run. |
+| `seconds` | `Nullable(Float64)` | Its start to its end; null where either is missing or the end is before the start. |
+
+### events.ci_job_steps_public
+
+`events.ci_job_steps`' rows of a repository that no project not marked public names; no row before Dispatch's first snapshot. `legion_reader` reads job steps here.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | As `events.ci_job_steps`. |
+| `run_id` | `UInt64` | As `events.ci_job_steps`. |
+| `run_attempt` | `UInt32` | As `events.ci_job_steps`. |
+| `job_id` | `UInt64` | As `events.ci_job_steps`. |
+| `job` | `String` | As `events.ci_job_steps`. |
+| `workflow_name` | `String` | As `events.ci_job_steps`. |
+| `head_sha` | `String` | As `events.ci_job_steps`. |
+| `number` | `UInt32` | As `events.ci_job_steps`. |
+| `step` | `String` | As `events.ci_job_steps`. |
+| `status` | `String` | As `events.ci_job_steps`. |
+| `conclusion` | `String` | As `events.ci_job_steps`. |
+| `started_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.ci_job_steps`. |
+| `completed_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.ci_job_steps`. |
+| `seconds` | `Nullable(Float64)` | As `events.ci_job_steps`. |
+
+## Repository CI
+
+The views of R17 (CI time in every repository) for one repository over one window, each read as `events.<view>(repository = 'owner/name', since = '…', until = '…')`: `repository` in any case, `since` and `until` `DateTime64(3, 'UTC')`, the window `[since, until)`, so a day or the 7 days before it is one read. The wait views also take `required`, an `Array(String)` of the check names the default branch requires, as the repository's ruleset lists them (`GET /repos/{owner}/{repo}/rules/branches/{branch}`, its `required_status_checks`): no source in the store holds a ruleset yet. Each median and 90th percentile is by nearest rank: the value at place ⌈p·n⌉ of the n values in order.
+
+Each view `X` has `X_public`, which takes the same parameters and gives `X`'s rows only where Dispatch's first snapshot is stored and no project not marked public names the repository, as `events.ci_jobs_public` keeps a row; `legion_reader` reads only the `_public` views, and `legion_dispatch_reader` reads both. `events.repository_ci_heads`, `events.repository_ci_double_runs` and `events.repository_ci_queue_moves` are the other views' inputs and have no `_public` view. Each view's columns are those `DESCRIBE TABLE` gives with the reference check's sample arguments.
+
+A job is read from its newest action in `events.ci_jobs`, a run attempt from `events.ci_runs`, and the merge queue's moves from `events.github_deliveries`. A run's `kind` is `pull_request` for event `pull_request` or `pull_request_target`, `merge_group` for a merge-queue run, and its event otherwise. A run's `pull_request` is the first its payload lists, 0 where it lists none (a fork's run), and a merge group's is the one its branch names, `gh-readonly-queue/<base>/pr-<N>-<sha>`.
+
+Each of R17's figures reads from the store, in the views below, but for these parts of them, each named with the record the store would need and does not hold:
+
+- A build-cluster Job's parts on a critical path (create-to-pod, image pull, the command and the rest): ci-route's timing record of each Job, keyed by repository, run, attempt and job, which R17 puts on the CI lane and no producer publishes yet. A step that submits such a Job is one `step` part of `events.repository_ci_wait_parts`.
+- The ceiling each job runs under, its `timeout-minutes`, and the merge queue's status check timeout: the workflow files and ruleset of the daily repository read. So R7's comparison of a ceiling with the one R7 allows, and with the day before's, is not given, though the ceiling R7 allows is (`events.repository_ci_ceilings`, `r7_ceiling_minutes` of `events.repository_ci_wait_summary`), and a cancelled job is judged timed out at GitHub's default of 360 minutes.
+- R3's exception for new proofs: `cilists.py`'s `PROOF_LIST` and each run's changed files, of the daily repository read.
+- Which repositories R5's label count applies to (`cilists.py`'s `LABEL_REPOS`) and which push jobs it leaves out (`DEPLOY_LIST`): `events.repository_ci_r5_counts` gives the count of every repository and every push job.
+- Completeness against GitHub: the deliveries GitHub's delivery log lists, which the redelivery sweep does not publish. `events.repository_ci_completeness` gives what the store's records alone show.
+- The dollars theorem-labs paid for its GitHub-hosted minutes: GitHub's bill. `events.repository_ci_runner_minutes` prices every minute by the price list.
+- The merge queue's other time, a push to a trusted verdict: no check marks a verdict as trusted, so no record exists.
+
+### events.repository_ci_runs
+
+Each run attempt whose time is in the window: a first attempt's `created_at`, a later attempt's `run_started_at`, since GitHub gives every attempt of a run the first one's `created_at`.
+
+A run with no job is a run of this view that no row of `events.repository_ci_jobs` names; `events.repository_ci_rework` counts its jobs.
+
+A pull-request run's `trigger` is the action of the pull request's delivery that started it. GitHub's run names its event and not the event's action, so the store reads it from the pull request's deliveries in `events.github_deliveries` received at most 120 s before the run's creation and 0.5 s after it: the one received last, unless a delivery that moved the head to the run's commit (`opened`, `synchronize` or `reopened`) was received within 5 s before it, which then wins, since a push and an edit sent together start runs that cannot be told apart by time. `trigger` is empty where no delivery is held, and for every other run. `edit_triggered` marks an edit of the pull request's title or body, which leaves the head's code as it was. On cybermonklabs/legion's runs of 2026-12-20 and 2026-12-21 the rule typed 4,467 of the 4,692 runs of `pr-title.yaml`, which runs on `edited` alone, as edit-triggered, and 13 of the 6,264 runs of `ci.yaml`, which never runs on it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | The repository, `owner/name` in lower case. |
+| `run_id` | `UInt64` | The workflow run's id. |
+| `run_attempt` | `UInt32` | The run's attempt. |
+| `workflow` | `String` | The run's name, which a workflow's `run-name` can make differ from run to run. |
+| `path` | `String` | The workflow file, which the views group by. |
+| `event` | `LowCardinality(String)` | GitHub's event of the run. |
+| `kind` | `String` | `pull_request` (event `pull_request` or `pull_request_target`), `merge_group`, or the event. |
+| `pull_request` | `UInt64` | The pull request: the first the run lists, 0 where it lists none (a fork's run), or the one a merge group's branch names. |
+| `head_branch` | `String` | The branch the run ran on. |
+| `head_sha` | `String` | The commit the run ran on. |
+| `status` | `LowCardinality(String)` | As GitHub gave it last. |
+| `conclusion` | `LowCardinality(String)` | As GitHub gave it last; empty until it completes. |
+| `created_at` | `Nullable(DateTime64(3, 'UTC'))` | The run's creation; every attempt carries the first's. |
+| `attempt_at` | `Nullable(DateTime64(3, 'UTC'))` | The attempt's time that places it in the window: a first attempt's `created_at`, a later attempt's `run_started_at`. |
+| `completed_at` | `Nullable(DateTime64(3, 'UTC'))` | Its end once it completed; null before. |
+| `trigger` | `String` | For a pull-request run, the action of the pull request's delivery that started it, as above; empty otherwise. |
+| `edit_triggered` | `UInt8` | 1 where `trigger` is `edited`. |
+
+### events.repository_ci_runs_public
+
+`events.repository_ci_runs`'s rows where Dispatch's first snapshot is stored and no project not marked public names the repository; `legion_reader` reads them here, with the same parameters.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | As `events.repository_ci_runs`. |
+| `run_id` | `UInt64` | As `events.repository_ci_runs`. |
+| `run_attempt` | `UInt32` | As `events.repository_ci_runs`. |
+| `workflow` | `String` | As `events.repository_ci_runs`. |
+| `path` | `String` | As `events.repository_ci_runs`. |
+| `event` | `LowCardinality(String)` | As `events.repository_ci_runs`. |
+| `kind` | `String` | As `events.repository_ci_runs`. |
+| `pull_request` | `UInt64` | As `events.repository_ci_runs`. |
+| `head_branch` | `String` | As `events.repository_ci_runs`. |
+| `head_sha` | `String` | As `events.repository_ci_runs`. |
+| `status` | `LowCardinality(String)` | As `events.repository_ci_runs`. |
+| `conclusion` | `LowCardinality(String)` | As `events.repository_ci_runs`. |
+| `created_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.repository_ci_runs`. |
+| `attempt_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.repository_ci_runs`. |
+| `completed_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.repository_ci_runs`. |
+| `trigger` | `String` | As `events.repository_ci_runs`. |
+| `edit_triggered` | `UInt8` | As `events.repository_ci_runs`. |
+
+### events.repository_ci_jobs
+
+Each job of the attempts of `events.repository_ci_runs`, with its `labels`, its run's `workflow`, `path`, `event`, `kind`, `pull_request`, creation (`run_created_at`), status (`run_status`), end (`run_completed_at`) and `edit_triggered`, and INFRA-4858's R3 time.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | The repository, `owner/name` in lower case. |
+| `run_id` | `UInt64` | The workflow run's id. |
+| `run_attempt` | `UInt32` | The run's attempt. |
+| `job_id` | `UInt64` | The job's id. |
+| `workflow` | `String` | Its run's name. |
+| `path` | `String` | Its run's workflow file. |
+| `name` | `String` | The job's name. |
+| `event` | `LowCardinality(String)` | Its run's event. |
+| `kind` | `String` | Its run's kind. |
+| `pull_request` | `UInt64` | Its run's pull request. |
+| `head_sha` | `String` | The commit it ran on. |
+| `run_created_at` | `Nullable(DateTime64(3, 'UTC'))` | Its run's creation. |
+| `run_status` | `LowCardinality(String)` | Its run's status. |
+| `run_completed_at` | `Nullable(DateTime64(3, 'UTC'))` | Its run's end; null before. |
+| `edit_triggered` | `UInt8` | Its run's `edit_triggered`. |
+| `status` | `LowCardinality(String)` | The job's status as GitHub gave it last. |
+| `conclusion` | `LowCardinality(String)` | The job's conclusion; empty until it completes. |
+| `queued_at` | `Nullable(DateTime64(3, 'UTC'))` | Its creation, when GitHub queued it. |
+| `started_at` | `Nullable(DateTime64(3, 'UTC'))` | Its start. |
+| `completed_at` | `Nullable(DateTime64(3, 'UTC'))` | The job's end; null until it ends. |
+| `labels` | `Array(String)` | The runner labels it asked for. |
+| `runner_name` | `String` | The runner that took it; empty where none did. |
+| `runner_group_name` | `String` | That runner's group. |
+| `runner_kind` | `String` | `GitHub-hosted standard` (group `GitHub Actions`), `GitHub-hosted larger` (group `proofs`), `self-hosted` (any other group), `none` (no runner took it) or `not collected` (a row of `steps_read` 0). |
+| `ran` | `UInt8` | 1 where a runner took it and it completed with an end at or after its start. |
+| `runner_wait_seconds` | `Nullable(Float64)` | Its creation to its start, or to its end where it did not run. |
+| `job_seconds` | `Nullable(Float64)` | Its start to its end where it ran (R3's time). |
+| `runner_minutes` | `Nullable(UInt64)` | The runner-minutes, each job's time rounded up to a whole minute; 0 for a job that did not run. |
+| `timed_out` | `Nullable(UInt8)` | 1 where a job ran, ended `cancelled` and ran 360 minutes, GitHub's default ceiling. |
+| `counted` | `Nullable(UInt8)` | R3's rule: 1 where it ran and did not end `cancelled`, or timed out. |
+| `steps_read` | `UInt8` | As `events.ci_jobs`. |
+| `steps` | `Array(Tuple(UInt32, String, String, String, Nullable(DateTime64(3, 'UTC')), Nullable(DateTime64(3, 'UTC'))))` | Its steps as `events.ci_jobs` holds them, each as (number, name, status, conclusion, start, end). |
+
+### events.repository_ci_jobs_public
+
+`events.repository_ci_jobs`'s rows where Dispatch's first snapshot is stored and no project not marked public names the repository; `legion_reader` reads them here, with the same parameters.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | As `events.repository_ci_jobs`. |
+| `run_id` | `UInt64` | As `events.repository_ci_jobs`. |
+| `run_attempt` | `UInt32` | As `events.repository_ci_jobs`. |
+| `job_id` | `UInt64` | As `events.repository_ci_jobs`. |
+| `workflow` | `String` | As `events.repository_ci_jobs`. |
+| `path` | `String` | As `events.repository_ci_jobs`. |
+| `name` | `String` | As `events.repository_ci_jobs`. |
+| `event` | `LowCardinality(String)` | As `events.repository_ci_jobs`. |
+| `kind` | `String` | As `events.repository_ci_jobs`. |
+| `pull_request` | `UInt64` | As `events.repository_ci_jobs`. |
+| `head_sha` | `String` | As `events.repository_ci_jobs`. |
+| `run_created_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.repository_ci_jobs`. |
+| `run_status` | `LowCardinality(String)` | As `events.repository_ci_jobs`. |
+| `run_completed_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.repository_ci_jobs`. |
+| `edit_triggered` | `UInt8` | As `events.repository_ci_jobs`. |
+| `status` | `LowCardinality(String)` | As `events.repository_ci_jobs`. |
+| `conclusion` | `LowCardinality(String)` | As `events.repository_ci_jobs`. |
+| `queued_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.repository_ci_jobs`. |
+| `started_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.repository_ci_jobs`. |
+| `completed_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.repository_ci_jobs`. |
+| `labels` | `Array(String)` | As `events.repository_ci_jobs`. |
+| `runner_name` | `String` | As `events.repository_ci_jobs`. |
+| `runner_group_name` | `String` | As `events.repository_ci_jobs`. |
+| `runner_kind` | `String` | As `events.repository_ci_jobs`. |
+| `ran` | `UInt8` | As `events.repository_ci_jobs`. |
+| `runner_wait_seconds` | `Nullable(Float64)` | As `events.repository_ci_jobs`. |
+| `job_seconds` | `Nullable(Float64)` | As `events.repository_ci_jobs`. |
+| `runner_minutes` | `Nullable(UInt64)` | As `events.repository_ci_jobs`. |
+| `timed_out` | `Nullable(UInt8)` | As `events.repository_ci_jobs`. |
+| `counted` | `Nullable(UInt8)` | As `events.repository_ci_jobs`. |
+| `steps_read` | `UInt8` | As `events.repository_ci_jobs`. |
+| `steps` | `Array(Tuple(UInt32, String, String, String, Nullable(DateTime64(3, 'UTC')), Nullable(DateTime64(3, 'UTC'))))` | As `events.repository_ci_jobs`. |
+
+### events.repository_ci_job_times
+
+INFRA-4858's R3 job times: for each workflow file (`path`), `name` and `kind`, the counted jobs' count (`jobs`), `median_seconds`, `p90_seconds` and `max_seconds`, and `reaches_bar`, 1 where the 90th percentile is 45 minutes or more.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | The repository, `owner/name` in lower case. |
+| `path` | `String` | The workflow file, which the views group by. |
+| `name` | `String` | The job's name. |
+| `kind` | `String` | The runs' kind. |
+| `jobs` | `UInt64` | The counted jobs. |
+| `median_seconds` | `Float64` | The median by nearest rank. |
+| `p90_seconds` | `Float64` | The 90th percentile by nearest rank. |
+| `max_seconds` | `Float64` | The longest. |
+| `reaches_bar` | `UInt8` | 1 where the 90th percentile is 45 minutes or more. |
+
+### events.repository_ci_job_times_public
+
+`events.repository_ci_job_times`'s rows where Dispatch's first snapshot is stored and no project not marked public names the repository; `legion_reader` reads them here, with the same parameters.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | As `events.repository_ci_job_times`. |
+| `path` | `String` | As `events.repository_ci_job_times`. |
+| `name` | `String` | As `events.repository_ci_job_times`. |
+| `kind` | `String` | As `events.repository_ci_job_times`. |
+| `jobs` | `UInt64` | As `events.repository_ci_job_times`. |
+| `median_seconds` | `Float64` | As `events.repository_ci_job_times`. |
+| `p90_seconds` | `Float64` | As `events.repository_ci_job_times`. |
+| `max_seconds` | `Float64` | As `events.repository_ci_job_times`. |
+| `reaches_bar` | `UInt8` | As `events.repository_ci_job_times`. |
+
+### events.repository_ci_heads
+
+Each pull-request head and merge group whose first run of a required workflow was made in the window. A required workflow's run is a first attempt on the head with a job named one of `required`. A run an edit of the pull request started (`edit_triggered`) leaves the head's code as it was, so it is no part of the wait: `edit_runs` counts such runs of a required workflow on the head, and `edit_run_seconds` adds their times, each from its creation to its end. The heads are those with a first attempt made in the window, and each head's runs and jobs are read from its first run to its last, whenever they were made, so a head's start, its wait and whether it is in the window are the same in a query of a day and of a week. A head is open while one of its other runs or their jobs has not completed. `jobs` holds each completed job of those runs as (`run_id`, `job_id`, `path`, `name`, `queued_at`, `started_at`, `completed_at`, `ran`, `steps_read`, `steps`), and `run_times` each run's (`run_id`, `created_at`).
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | The repository, `owner/name` in lower case. |
+| `kind` | `String` | `pull_request` or `merge_group`. |
+| `head_sha` | `String` | The head's commit. |
+| `pull_request` | `UInt64` | Its pull request. |
+| `first_run_at` | `DateTime64(3, 'UTC')` | The creation of the head's first required run: the wait's start. |
+| `runs` | `UInt64` | Its required runs that no edit started. |
+| `job_count` | `UInt64` | Their completed jobs. |
+| `is_open` | `UInt8` | 1 while one of those runs or their jobs has not completed. |
+| `last_job_at` | `Nullable(DateTime64(3, 'UTC'))` | The end of the last job of those runs; null while open. |
+| `wait_seconds` | `Nullable(Float64)` | The wait; null while open. |
+| `edit_runs` | `UInt64` | Its runs of a required workflow that an edit of the pull request started. |
+| `edit_run_seconds` | `Float64` | Their times added, each from its creation to its end. |
+| `run_times` | `Array(Tuple(UInt64, DateTime64(3, 'UTC')))` | Each required run's (`run_id`, `created_at`). |
+| `jobs` | `Array(Tuple(UInt64, UInt64, String, String, DateTime64(3, 'UTC'), DateTime64(3, 'UTC'), DateTime64(3, 'UTC'), UInt8, UInt8, Array(Tuple(UInt32, String, String, String, Nullable(DateTime64(3, 'UTC')), Nullable(DateTime64(3, 'UTC'))))))` | Each completed job of those runs: (`run_id`, `job_id`, `path`, `name`, `queued_at`, `started_at`, `completed_at`, `ran`, `steps_read`, `steps`). |
+
+### events.repository_ci_waits
+
+The wait of each pull-request head and merge group, as INFRA-4858's R3 holds it: from the creation of the head's first run of a required workflow to the end of the last job of those runs, first attempts only, leaving out each run an edit of the pull request started, which the head's edit-run figures give apart.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | The repository, `owner/name` in lower case. |
+| `kind` | `String` | `pull_request` or `merge_group`. |
+| `head_sha` | `String` | The head's commit. |
+| `pull_request` | `UInt64` | Its pull request. |
+| `first_run_at` | `DateTime64(3, 'UTC')` | The creation of the head's first required run: the wait's start. |
+| `last_job_at` | `Nullable(DateTime64(3, 'UTC'))` | The end of the last job of those runs; null while open. |
+| `wait_seconds` | `Nullable(Float64)` | The wait; null while open. |
+| `is_open` | `UInt8` | 1 while one of those runs or their jobs has not completed. |
+| `runs` | `UInt64` | Its required runs that no edit started. |
+| `job_count` | `UInt64` | Their completed jobs. |
+| `edit_runs` | `UInt64` | Its runs of a required workflow that an edit of the pull request started. |
+| `edit_run_seconds` | `Float64` | Their times added, each from its creation to its end. |
+
+### events.repository_ci_waits_public
+
+`events.repository_ci_waits`'s rows where Dispatch's first snapshot is stored and no project not marked public names the repository; `legion_reader` reads them here, with the same parameters.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | As `events.repository_ci_waits`. |
+| `kind` | `String` | As `events.repository_ci_waits`. |
+| `head_sha` | `String` | As `events.repository_ci_waits`. |
+| `pull_request` | `UInt64` | As `events.repository_ci_waits`. |
+| `first_run_at` | `DateTime64(3, 'UTC')` | As `events.repository_ci_waits`. |
+| `last_job_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.repository_ci_waits`. |
+| `wait_seconds` | `Nullable(Float64)` | As `events.repository_ci_waits`. |
+| `is_open` | `UInt8` | As `events.repository_ci_waits`. |
+| `runs` | `UInt64` | As `events.repository_ci_waits`. |
+| `job_count` | `UInt64` | As `events.repository_ci_waits`. |
+| `edit_runs` | `UInt64` | As `events.repository_ci_waits`. |
+| `edit_run_seconds` | `Float64` | As `events.repository_ci_waits`. |
+
+### events.repository_ci_wait_summary
+
+For `pull_request` and for `merge_group`: `waits` (the ended waits), `open`, `median_seconds`, `p90_seconds`, `max_seconds`, and `reaches_bar`, 1 where the 90th percentile is 45 minutes or more. For merge groups, `r7_ceiling_minutes` is the highest status check timeout INFRA-4858's R7 allows the merge queue: the larger of 45 minutes and the longest ended wait, rounded up to the next 5 minutes. `state` is `measured`, or `no required check` where `required` is empty, and then every figure is null.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | The repository, `owner/name` in lower case. |
+| `kind` | `String` | `pull_request` or `merge_group`. |
+| `state` | `String` | `measured`, or `no required check` where `required` is empty. |
+| `waits` | `Nullable(UInt64)` | The ended waits; null with no required check. |
+| `open` | `Nullable(UInt64)` | The open waits; null with no required check. |
+| `median_seconds` | `Nullable(Float64)` | The ended waits' median by nearest rank. |
+| `p90_seconds` | `Nullable(Float64)` | Their 90th percentile by nearest rank. |
+| `max_seconds` | `Nullable(Float64)` | The longest of them. |
+| `reaches_bar` | `Nullable(UInt8)` | 1 where the 90th percentile is 45 minutes or more. |
+| `r7_ceiling_minutes` | `Nullable(UInt32)` | For merge groups, the highest status check timeout R7 allows the merge queue: the larger of 45 minutes and the longest wait, rounded up to the next 5 minutes; null for pull requests. |
+
+### events.repository_ci_wait_summary_public
+
+`events.repository_ci_wait_summary`'s rows where Dispatch's first snapshot is stored and no project not marked public names the repository; `legion_reader` reads them here, with the same parameters.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | As `events.repository_ci_wait_summary`. |
+| `kind` | `String` | As `events.repository_ci_wait_summary`. |
+| `state` | `String` | As `events.repository_ci_wait_summary`. |
+| `waits` | `Nullable(UInt64)` | As `events.repository_ci_wait_summary`. |
+| `open` | `Nullable(UInt64)` | As `events.repository_ci_wait_summary`. |
+| `median_seconds` | `Nullable(Float64)` | As `events.repository_ci_wait_summary`. |
+| `p90_seconds` | `Nullable(Float64)` | As `events.repository_ci_wait_summary`. |
+| `max_seconds` | `Nullable(Float64)` | As `events.repository_ci_wait_summary`. |
+| `reaches_bar` | `Nullable(UInt8)` | As `events.repository_ci_wait_summary`. |
+| `r7_ceiling_minutes` | `Nullable(UInt32)` | As `events.repository_ci_wait_summary`. |
+
+### events.repository_ci_wait_parts
+
+The critical path of each ended wait, split into parts that add up to it (`wait_seconds`). The path ends with the job that ended last; the job before each job on it is the job of the same run that ended last at or before that job's queued time, since GitHub queues a job once the jobs it needs have ended and no delivery carries a job's `needs`. Each row is a part, in order (`part_index`), with the workflow file (`path`), `job` and `step` where they apply, and its `seconds`:
+
+- `later run`: the head's first run's creation to the creation of the run on the path, where that run was made later;
+- `run queue`: that run's creation to the queued time of its first job on the path;
+- `runner wait`: a job's queued time to its start, or to its end where it did not run;
+- `step`: a step's start to its end, for each step of the job that has both;
+- `outside steps`: the rest of the job's time;
+- `job`: the job's whole time, where its steps were not collected;
+- `between jobs`: one job's end to the next job's queued time, named for the next job.
+
+A part is the difference of GitHub's own times as they stand, so the parts add up to the wait. Where GitHub's times put a part's end before its start, as for a skipped job completed a second before it was queued, the part is negative and `inconsistent` is 1; the parts are not clamped at 0, and `events.repository_ci_wait_part_ranks` counts them. On a copy of cybermonklabs/legion's rows of 2026-12-21, 2,607 of 36,064 parts were negative, the lowest -10 s. A step that submits a build-cluster Job is one part: the store holds no ci-route record of that Job's parts.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | The repository, `owner/name` in lower case. |
+| `kind` | `String` | `pull_request` or `merge_group`. |
+| `head_sha` | `String` | The head's commit. |
+| `pull_request` | `UInt64` | Its pull request. |
+| `wait_seconds` | `Nullable(Float64)` | The head's wait. |
+| `part_index` | `UInt32` | The part's place on the path. |
+| `part` | `String` | `later run`, `run queue`, `runner wait`, `step`, `outside steps`, `job` or `between jobs`. |
+| `path` | `String` | The workflow file of the run on the path; empty for `later run`. |
+| `job` | `String` | The job the part is of; empty for `later run` and `run queue`. |
+| `step` | `String` | The step, for a `step` part. |
+| `seconds` | `Float64` | The part's time, from GitHub's own times as they stand. |
+| `inconsistent` | `UInt8` | 1 where GitHub's times put the part's end before its start. |
+
+### events.repository_ci_wait_parts_public
+
+`events.repository_ci_wait_parts`'s rows where Dispatch's first snapshot is stored and no project not marked public names the repository; `legion_reader` reads them here, with the same parameters.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | As `events.repository_ci_wait_parts`. |
+| `kind` | `String` | As `events.repository_ci_wait_parts`. |
+| `head_sha` | `String` | As `events.repository_ci_wait_parts`. |
+| `pull_request` | `UInt64` | As `events.repository_ci_wait_parts`. |
+| `wait_seconds` | `Nullable(Float64)` | As `events.repository_ci_wait_parts`. |
+| `part_index` | `UInt32` | As `events.repository_ci_wait_parts`. |
+| `part` | `String` | As `events.repository_ci_wait_parts`. |
+| `path` | `String` | As `events.repository_ci_wait_parts`. |
+| `job` | `String` | As `events.repository_ci_wait_parts`. |
+| `step` | `String` | As `events.repository_ci_wait_parts`. |
+| `seconds` | `Float64` | As `events.repository_ci_wait_parts`. |
+| `inconsistent` | `UInt8` | As `events.repository_ci_wait_parts`. |
+
+### events.repository_ci_wait_part_ranks
+
+The parts ranked (`rank`), for `pull_request` and `merge_group` apart, by `mean_minutes`: the part's minutes, by `part`, `path`, `job` and `step`, summed over the heads whose wait is at or above the 90th percentile and divided by how many such heads there are (`heads`), a head without the part counting 0; `heads_with_part` is how many of them hold it, and `inconsistent_parts` how many of its parts are negative.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | The repository, `owner/name` in lower case. |
+| `kind` | `String` | `pull_request` or `merge_group`. |
+| `rank` | `UInt64` | The part's rank by `mean_minutes` within its kind. |
+| `part` | `String` | As `events.repository_ci_wait_parts`. |
+| `path` | `String` | As `events.repository_ci_wait_parts`. |
+| `job` | `String` | As `events.repository_ci_wait_parts`. |
+| `step` | `String` | As `events.repository_ci_wait_parts`. |
+| `mean_minutes` | `Float64` | Its minutes over the heads at or above the 90th percentile, divided by their number. |
+| `heads` | `UInt32` | The heads at or above the 90th percentile. |
+| `heads_with_part` | `UInt64` | How many of them hold the part. |
+| `inconsistent_parts` | `UInt64` | How many of its parts are negative. |
+
+### events.repository_ci_wait_part_ranks_public
+
+`events.repository_ci_wait_part_ranks`'s rows where Dispatch's first snapshot is stored and no project not marked public names the repository; `legion_reader` reads them here, with the same parameters.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | As `events.repository_ci_wait_part_ranks`. |
+| `kind` | `String` | As `events.repository_ci_wait_part_ranks`. |
+| `rank` | `UInt64` | As `events.repository_ci_wait_part_ranks`. |
+| `part` | `String` | As `events.repository_ci_wait_part_ranks`. |
+| `path` | `String` | As `events.repository_ci_wait_part_ranks`. |
+| `job` | `String` | As `events.repository_ci_wait_part_ranks`. |
+| `step` | `String` | As `events.repository_ci_wait_part_ranks`. |
+| `mean_minutes` | `Float64` | As `events.repository_ci_wait_part_ranks`. |
+| `heads` | `UInt32` | As `events.repository_ci_wait_part_ranks`. |
+| `heads_with_part` | `UInt64` | As `events.repository_ci_wait_part_ranks`. |
+| `inconsistent_parts` | `UInt64` | As `events.repository_ci_wait_part_ranks`. |
+
+### events.repository_ci_queue_moves
+
+Each move of the repository's pull requests in the merge queue, of every time: `pull_request`, `action` (`enqueued` or `dequeued`), `at`, `reason` (GitHub's reason of a removal) and the pull request's `merged_at`, null where it did not merge. `at` is when Envoy's ingress received the delivery (`received_at`): the pull request's `updated_at`, which the delivery also carries, does not move when the queue takes or drops it (pull request 11108 of cybermonklabs/legion: queued at 06:07:11Z and dropped at 07:56:57Z in its timeline, both deliveries received within 2 s of those times, both with `updated_at` 05:56:56Z). The store keeps the last copy of a delivery GitHub sent again, so such a move reads the time of its last copy. `is_merge` is 1 for a removal of reason `MERGE`, or one the pull request's merge follows within 1 s, since GitHub records the removal 0 to 1 s before the merge.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `pull_request` | `UInt64` | The pull request. |
+| `action` | `LowCardinality(String)` | `enqueued` or `dequeued`. |
+| `at` | `DateTime64(3, 'UTC')` | When Envoy's ingress received the delivery. |
+| `reason` | `String` | GitHub's reason of a removal. |
+| `merged_at` | `Nullable(DateTime64(3, 'UTC'))` | The pull request's merge; null where it did not merge. |
+| `is_merge` | `UInt8` | 1 for a removal that is the merge. |
+
+### events.repository_ci_queue_times
+
+For each pull request merged in the window after an entry into the merge queue: `first_entered_at`, `merged_at`, `queue_seconds` between them, and `entries` and `removals` (removals that are no merge) before the merge.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | The repository, `owner/name` in lower case. |
+| `pull_request` | `UInt64` | The pull request. |
+| `first_entered_at` | `DateTime64(3, 'UTC')` | Its first entry into the merge queue. |
+| `merged_at` | `DateTime64(3, 'UTC')` | Its merge. |
+| `queue_seconds` | `Float64` | Its first entry to its merge. |
+| `entries` | `UInt64` | Its entries before the merge. |
+| `removals` | `UInt64` | Its removals before the merge that are no merge. |
+
+### events.repository_ci_queue_times_public
+
+`events.repository_ci_queue_times`'s rows where Dispatch's first snapshot is stored and no project not marked public names the repository; `legion_reader` reads them here, with the same parameters.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | As `events.repository_ci_queue_times`. |
+| `pull_request` | `UInt64` | As `events.repository_ci_queue_times`. |
+| `first_entered_at` | `DateTime64(3, 'UTC')` | As `events.repository_ci_queue_times`. |
+| `merged_at` | `DateTime64(3, 'UTC')` | As `events.repository_ci_queue_times`. |
+| `queue_seconds` | `Float64` | As `events.repository_ci_queue_times`. |
+| `entries` | `UInt64` | As `events.repository_ci_queue_times`. |
+| `removals` | `UInt64` | As `events.repository_ci_queue_times`. |
+
+### events.repository_ci_queue_removals
+
+Each removal from the merge queue in the window that is no merge: `pull_request`, `removed_at`, `reason`, and `merged_later`, 1 where the pull request merged since.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | The repository, `owner/name` in lower case. |
+| `pull_request` | `UInt64` | The pull request. |
+| `removed_at` | `DateTime64(3, 'UTC')` | When Envoy's ingress received the removal. |
+| `reason` | `String` | GitHub's reason of a removal. |
+| `merged_later` | `UInt8` | 1 where the pull request merged since. |
+
+### events.repository_ci_queue_removals_public
+
+`events.repository_ci_queue_removals`'s rows where Dispatch's first snapshot is stored and no project not marked public names the repository; `legion_reader` reads them here, with the same parameters.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | As `events.repository_ci_queue_removals`. |
+| `pull_request` | `UInt64` | As `events.repository_ci_queue_removals`. |
+| `removed_at` | `DateTime64(3, 'UTC')` | As `events.repository_ci_queue_removals`. |
+| `reason` | `String` | As `events.repository_ci_queue_removals`. |
+| `merged_later` | `UInt8` | As `events.repository_ci_queue_removals`. |
+
+### events.repository_ci_double_runs
+
+Each job that ran in a pull request's merge group after a job of the same workflow file and name ran on that pull request: the double runs of `events.repository_ci_rework`, which it and `events.repository_ci_r5_counts` read. It has no `_public` view.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `run_id` | `UInt64` | The merge group's run. |
+| `run_attempt` | `UInt32` | Its attempt. |
+| `job_id` | `UInt64` | The job in the merge group. |
+| `workflow` | `String` | The run's name. |
+| `path` | `String` | The workflow file. |
+| `name` | `String` | The job's name. |
+| `head_sha` | `String` | The merge group's commit. |
+| `pull_request` | `UInt64` | The pull request the merge group is of. |
+| `runner_minutes` | `Nullable(UInt64)` | The job's runner-minutes in the merge group. |
+| `over_ten` | `UInt8` | 1 where the job's 90th percentile on pull requests in the window is over 10 minutes. |
+
+### events.repository_ci_rework
+
+The work done again, one row per `item`, with its run, job, `workflow`, `path`, `name`, head and pull request, its `runner_minutes` (the runner-minutes of its jobs) and its `jobs`:
+
+- `re-run`: a run attempt after the first at the same head;
+- `cancelled run`: a run attempt that ended `cancelled`, one with no job included (`jobs` 0);
+- `double run`: a job that ran in a pull request's merge group after a job of the same workflow file and name ran on that pull request; `over_ten` is 1 where that job's 90th percentile on pull requests in the window is over 10 minutes, which INFRA-4858's R5 forbids;
+- `cancelled job`: a job that ran and ended `cancelled`, with `timed_out` as `events.repository_ci_jobs` gives it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | The repository, `owner/name` in lower case. |
+| `item` | `String` | `re-run`, `cancelled run`, `double run` or `cancelled job`. |
+| `run_id` | `UInt64` | The workflow run's id. |
+| `run_attempt` | `UInt32` | The run's attempt. |
+| `job_id` | `UInt64` | The job, 0 for a run's item. |
+| `workflow` | `String` | The run's name. |
+| `path` | `String` | The workflow file, which the views group by. |
+| `name` | `String` | The job's name, empty for a run's item. |
+| `head_sha` | `String` | The commit the run ran on. |
+| `pull_request` | `UInt64` | The pull request: the first the run lists, 0 where it lists none (a fork's run), or the one a merge group's branch names. |
+| `jobs` | `UInt64` | The jobs of the item: an attempt's jobs held, or 1 for a job. |
+| `runner_minutes` | `Nullable(UInt64)` | The runner-minutes of the item's jobs. |
+| `timed_out` | `Nullable(UInt8)` | For a cancelled job, as `events.repository_ci_jobs`; 0 otherwise. |
+| `over_ten` | `UInt8` | 1 for a double run of a job whose 90th percentile on pull requests is over 10 minutes. |
+
+### events.repository_ci_rework_public
+
+`events.repository_ci_rework`'s rows where Dispatch's first snapshot is stored and no project not marked public names the repository; `legion_reader` reads them here, with the same parameters.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | As `events.repository_ci_rework`. |
+| `item` | `String` | As `events.repository_ci_rework`. |
+| `run_id` | `UInt64` | As `events.repository_ci_rework`. |
+| `run_attempt` | `UInt32` | As `events.repository_ci_rework`. |
+| `job_id` | `UInt64` | As `events.repository_ci_rework`. |
+| `workflow` | `String` | As `events.repository_ci_rework`. |
+| `path` | `String` | As `events.repository_ci_rework`. |
+| `name` | `String` | As `events.repository_ci_rework`. |
+| `head_sha` | `String` | As `events.repository_ci_rework`. |
+| `pull_request` | `UInt64` | As `events.repository_ci_rework`. |
+| `jobs` | `UInt64` | As `events.repository_ci_rework`. |
+| `runner_minutes` | `Nullable(UInt64)` | As `events.repository_ci_rework`. |
+| `timed_out` | `Nullable(UInt8)` | As `events.repository_ci_rework`. |
+| `over_ten` | `UInt8` | As `events.repository_ci_rework`. |
+
+### events.repository_ci_rework_summary
+
+By `item`: `items`, `runner_minutes`, `jobless` (the re-runs and cancelled runs with no job), `timed_out` and `over_ten`.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | The repository, `owner/name` in lower case. |
+| `item` | `String` | `re-run`, `cancelled run`, `double run` or `cancelled job`. |
+| `items` | `UInt64` | How many items. |
+| `runner_minutes` | `Nullable(UInt64)` | Their runner-minutes. |
+| `jobless` | `UInt64` | The re-runs and cancelled runs with no job. |
+| `timed_out` | `Nullable(UInt64)` | The cancelled jobs that timed out. |
+| `over_ten` | `UInt64` | The double runs R5 forbids. |
+
+### events.repository_ci_rework_summary_public
+
+`events.repository_ci_rework_summary`'s rows where Dispatch's first snapshot is stored and no project not marked public names the repository; `legion_reader` reads them here, with the same parameters.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | As `events.repository_ci_rework_summary`. |
+| `item` | `String` | As `events.repository_ci_rework_summary`. |
+| `items` | `UInt64` | As `events.repository_ci_rework_summary`. |
+| `runner_minutes` | `Nullable(UInt64)` | As `events.repository_ci_rework_summary`. |
+| `jobless` | `UInt64` | As `events.repository_ci_rework_summary`. |
+| `timed_out` | `Nullable(UInt64)` | As `events.repository_ci_rework_summary`. |
+| `over_ten` | `UInt64` | As `events.repository_ci_rework_summary`. |
+
+### events.repository_ci_runner_minutes
+
+By `runner_kind` and `price_class`: the `jobs` that ran, their `runner_minutes`, each job's time rounded up to a whole minute, `dollars_per_minute` and `dollars`. The class is read from the job's first label as theorem-labs/agent-infra's `spend/github-actions/load.sh` (`price_jq`, at `9c136260ae77`) reads it: a label that names its cores (`ubuntu-24.04-4core`) is that larger runner, `ubuntu-slim` the 1-core runner and another `ubuntu` label the standard 2-core runner, with arm, Windows, GPU and macOS apart. A self-hosted pool's minute costs as a GitHub-hosted Linux runner with as many cores as the pool declares, or the next larger size (INFRA-4858's R3); the pool's cores are read from its label's `<N>cpu` (`linux-16cpu-ephemeral`), and a label that names none is the class `unpriced:<label>`, with null dollars: its pool's cores are in agent-infra's `cluster-grants`, which the store does not hold. The prices are `spend/github-actions/runner_prices.json` at the same commit, which GitHub's runner pricing page gave on 2026-10-28.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | The repository, `owner/name` in lower case. |
+| `runner_kind` | `String` | As `events.repository_ci_jobs`. |
+| `price_class` | `String` | The price class read from the job's first label, or `unpriced:<label>`. |
+| `jobs` | `UInt64` | The jobs that ran. |
+| `runner_minutes` | `Nullable(UInt64)` | The runner-minutes, each job's time rounded up to a whole minute; 0 for a job that did not run. |
+| `dollars_per_minute` | `Nullable(Float64)` | The class's price a minute; null where unpriced. |
+| `dollars` | `Nullable(Float64)` | The minutes at that price; null where unpriced. |
+
+### events.repository_ci_runner_minutes_public
+
+`events.repository_ci_runner_minutes`'s rows where Dispatch's first snapshot is stored and no project not marked public names the repository; `legion_reader` reads them here, with the same parameters.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | As `events.repository_ci_runner_minutes`. |
+| `runner_kind` | `String` | As `events.repository_ci_runner_minutes`. |
+| `price_class` | `String` | As `events.repository_ci_runner_minutes`. |
+| `jobs` | `UInt64` | As `events.repository_ci_runner_minutes`. |
+| `runner_minutes` | `Nullable(UInt64)` | As `events.repository_ci_runner_minutes`. |
+| `dollars_per_minute` | `Nullable(Float64)` | As `events.repository_ci_runner_minutes`. |
+| `dollars` | `Nullable(Float64)` | As `events.repository_ci_runner_minutes`. |
+
+### events.repository_ci_r5_counts
+
+INFRA-4858's R5 counts, by `figure`, each with its `items` and their `runner_minutes`: `double run over 10 minutes`, the double runs of `events.repository_ci_rework` with `over_ten`; `run by hand of a pull-request workflow`, each `workflow_dispatch` run in the window of a workflow file that the store holds a pull-request run of, whenever that run was made (a file that only a pull-request workflow calls counts only when it ran on a pull request itself); `run a label started`, each pull-request run whose `trigger` is `labeled` or `unlabeled`; and `job on a push to the default branch`, each job of a run on a push to the default branch of `events.repository_ci_merges`. R5 holds the label count only in the repositories of `LABEL_REPOS` and the push count only off `DEPLOY_LIST`, lists the store does not hold.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | The repository, `owner/name` in lower case. |
+| `figure` | `String` | The R5 count. |
+| `items` | `UInt64` | How many items. |
+| `runner_minutes` | `UInt64` | Their runner-minutes. |
+
+### events.repository_ci_r5_counts_public
+
+`events.repository_ci_r5_counts`'s rows where Dispatch's first snapshot is stored and no project not marked public names the repository; `legion_reader` reads them here, with the same parameters.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | As `events.repository_ci_r5_counts`. |
+| `figure` | `String` | As `events.repository_ci_r5_counts`. |
+| `items` | `UInt64` | As `events.repository_ci_r5_counts`. |
+| `runner_minutes` | `UInt64` | As `events.repository_ci_r5_counts`. |
+
+### events.repository_ci_ceilings
+
+INFRA-4858's R7 ceilings that the store's records give: for each workflow file (`path`) and job `name` of the jobs R3 holds (runs on a pull request, a merge group or a push), the `jobs` that ran, the longest time among its runs that reached their end (ran and did not end `cancelled`, `longest_seconds`), the `run_id`, `run_attempt` and `job_id` that set it, and `r7_ceiling_minutes`, the highest `timeout-minutes` R7 allows the job: the larger of 45 minutes and that time rounded up to the next 5 minutes.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | The repository, `owner/name` in lower case. |
+| `path` | `String` | The workflow file, which the views group by. |
+| `name` | `String` | The job's name. |
+| `jobs` | `UInt64` | The jobs that ran. |
+| `longest_seconds` | `Float64` | The longest time among its runs that reached their end. |
+| `run_id` | `UInt64` | The run that set the longest time. |
+| `run_attempt` | `UInt32` | Its attempt. |
+| `job_id` | `UInt64` | The job that set it. |
+| `r7_ceiling_minutes` | `UInt32` | The highest `timeout-minutes` R7 allows the job: the larger of 45 minutes and the longest time, rounded up to the next 5 minutes. |
+
+### events.repository_ci_ceilings_public
+
+`events.repository_ci_ceilings`'s rows where Dispatch's first snapshot is stored and no project not marked public names the repository; `legion_reader` reads them here, with the same parameters.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | As `events.repository_ci_ceilings`. |
+| `path` | `String` | As `events.repository_ci_ceilings`. |
+| `name` | `String` | As `events.repository_ci_ceilings`. |
+| `jobs` | `UInt64` | As `events.repository_ci_ceilings`. |
+| `longest_seconds` | `Float64` | As `events.repository_ci_ceilings`. |
+| `run_id` | `UInt64` | As `events.repository_ci_ceilings`. |
+| `run_attempt` | `UInt32` | As `events.repository_ci_ceilings`. |
+| `job_id` | `UInt64` | As `events.repository_ci_ceilings`. |
+| `r7_ceiling_minutes` | `UInt32` | As `events.repository_ci_ceilings`. |
+
+### events.repository_ci_completeness
+
+For each `hour` that holds a run attempt, a job that no held run attempt names, or a marker: the `runs` held, the `completed_runs` GitHub's delivery says completed, those with no job held (`jobless_runs`), those whose every held job completed (`runs_all_jobs_ended`) and their `share_all_jobs_ended` of the completed runs that hold a job, the `orphan_jobs` held, by their queued hour, that no held run attempt names, and the CI lane's `markers` received in the hour, deliveries too large to store whole. An hour with no run attempt reads 0 runs and a null share. A completed run whose held job never completed lost that job's last delivery.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | The repository, `owner/name` in lower case. |
+| `hour` | `Nullable(DateTime('UTC'))` | The hour. |
+| `runs` | `UInt64` | The run attempts held. |
+| `completed_runs` | `UInt64` | The run attempts GitHub's delivery says completed. |
+| `jobless_runs` | `UInt64` | Those with no job held. |
+| `runs_all_jobs_ended` | `UInt64` | Those whose every held job completed. |
+| `share_all_jobs_ended` | `Nullable(Float64)` | That share of the completed runs that hold a job; null where none does. |
+| `orphan_jobs` | `UInt64` | The jobs held, by their queued hour, that no held run attempt names. |
+| `markers` | `UInt64` | The CI lane's markers received in the hour. |
+
+### events.repository_ci_completeness_public
+
+`events.repository_ci_completeness`'s rows where Dispatch's first snapshot is stored and no project not marked public names the repository; `legion_reader` reads them here, with the same parameters.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | As `events.repository_ci_completeness`. |
+| `hour` | `Nullable(DateTime('UTC'))` | As `events.repository_ci_completeness`. |
+| `runs` | `UInt64` | As `events.repository_ci_completeness`. |
+| `completed_runs` | `UInt64` | As `events.repository_ci_completeness`. |
+| `jobless_runs` | `UInt64` | As `events.repository_ci_completeness`. |
+| `runs_all_jobs_ended` | `UInt64` | As `events.repository_ci_completeness`. |
+| `share_all_jobs_ended` | `Nullable(Float64)` | As `events.repository_ci_completeness`. |
+| `orphan_jobs` | `UInt64` | As `events.repository_ci_completeness`. |
+| `markers` | `UInt64` | As `events.repository_ci_completeness`. |
+
+### events.repository_ci_merges
+
+The pull requests merged in the window (`merged`, by their `merged_at`), those of them into the default branch (`merged_into_default`), the run attempts of the window (`runs`) and `runs_per_merged`, runs for each pull request merged into the default branch. `default_branch` is the newest the repository's `workflow_job` deliveries named; where the store read none, it is empty and the default branch's figures are null.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | The repository, `owner/name` in lower case. |
+| `default_branch` | `Nullable(String)` | The default branch the repository's newest `workflow_job` delivery named; empty where none was read. |
+| `merged` | `UInt64` | The pull requests merged in the window. |
+| `merged_into_default` | `Nullable(UInt64)` | Those into the default branch; null where it is unknown. |
+| `runs` | `Nullable(UInt64)` | The run attempts of the window. |
+| `runs_per_merged` | `Nullable(Float64)` | `runs` for each pull request merged into the default branch. |
+
+### events.repository_ci_merges_public
+
+`events.repository_ci_merges`'s rows where Dispatch's first snapshot is stored and no project not marked public names the repository; `legion_reader` reads them here, with the same parameters.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repository` | `String` | As `events.repository_ci_merges`. |
+| `default_branch` | `Nullable(String)` | As `events.repository_ci_merges`. |
+| `merged` | `UInt64` | As `events.repository_ci_merges`. |
+| `merged_into_default` | `Nullable(UInt64)` | As `events.repository_ci_merges`. |
+| `runs` | `Nullable(UInt64)` | As `events.repository_ci_merges`. |
+| `runs_per_merged` | `Nullable(Float64)` | As `events.repository_ci_merges`. |
 
 ## Each issue's timeline
 
