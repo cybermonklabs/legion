@@ -1012,7 +1012,7 @@ test("the record check reads a format 6 report and the format 7 R1 record, each 
   checkRecord(r1);
   expect(() =>
     checkRecord(plain.replace("Timing report format: 6.", "Timing report format: 7."))
-  ).toThrow();
+  ).toThrow(`Inbox open row: missing Server GET ${ROUTES.issueMessage} row.`);
   expect(() =>
     checkRecord(
       r1.replace(
@@ -1020,7 +1020,58 @@ test("the record check reads a format 6 report and the format 7 R1 record, each 
         "Timing report format: 6."
       )
     )
-  ).toThrow();
+  ).toThrow("Inbox open R1 evidence belongs to format 7, not format 6.");
+});
+
+// Format 6 holds no R1 server row, so taking them out leaves rows it reads; the evidence still
+// belongs to format 7.
+//
+// Control: checkRecord reading Inbox open R1 evidence whatever the format line says passes the
+// relabelled record.
+test("the record check refuses the R1 record's evidence under format 6, even with its R1 server rows taken out", () => {
+  const r1 = renderReport(
+    makeReport(input([...fast(), frameEstimate("held-1", { ...missedPaint, ...heldPastTarget })])),
+    [],
+    []
+  );
+  const r1Parts = [ROUTES.issueMessage, ROUTES.readiness].map((route) => `| Server GET ${route} |`);
+  const r1Rows = r1.split("\n").filter((line) => r1Parts.some((part) => line.includes(part)));
+  expect(r1Rows).toHaveLength(4);
+  const relabelled = r1
+    .replace(
+      "Timing report format: 7.\n\nInbox open R1 production record.",
+      "Timing report format: 6."
+    )
+    .split("\n")
+    .filter((line) => !r1Rows.includes(line))
+    .join("\n");
+  expect(() => checkRecord(relabelled)).toThrow(
+    "Inbox open R1 evidence belongs to format 7, not format 6."
+  );
+});
+
+// Only a read with the repair manifest writes the Inbox open's diagnostic rows, and it writes
+// format 7.
+//
+// Control: partAllowed allowing those parts on the Inbox open of any format passes the format 6
+// report.
+test("the record check reads the Inbox open's diagnostic rows only under format 7", () => {
+  const marks = fast().map((mark) => open(mark.id, { request_start_ms: 250, estimate_ms: 500 }));
+  const r1 = renderReport(makeReport(input(marks)), [], []);
+  expect(r1).toContain("| Inbox open row | Press to request start | Configured login |");
+  checkRecord(r1);
+  const plain = renderReport(makeReport(allSteps()), [], []);
+  const whole = required(
+    plain
+      .split("\n")
+      .find((line) => line.startsWith("| Inbox open row | Whole step | Configured login |"))
+  );
+  const cells = whole.split(" | ");
+  cells[1] = "Press to request start";
+  cells[9] = "RUM dispatch.inbox.open: diagnostic only";
+  expect(() => checkRecord(plain.replace(whole, `${whole}\n${cells.join(" | ")}`))).toThrow(
+    "Inbox open row: invalid timing part."
+  );
 });
 
 test("a missing observation keeps an act its page marked as made before the out-of-view paint, says it is no cause, and a mark other than true is out of shape", () => {

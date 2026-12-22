@@ -197,6 +197,7 @@ interface StepRule {
   kind: StepKind;
   serverParts: readonly string[];
   requestParts: readonly string[];
+  diagnosticParts: readonly string[];
 }
 
 /** The steps a record of one format holds, and whether it splits delivery by its request log. */
@@ -218,17 +219,20 @@ function currentRule(step: Step): StepRule {
     requestParts: Object.values(REQUEST_PARTS).flatMap(([first, label]) =>
       first === step ? [label] : []
     ),
+    diagnosticParts: step === "inbox-open" ? Object.keys(INBOX_DIAGNOSTICS) : [],
   };
 }
 
 /** The Inbox open as a record of an earlier format holds it: without the server parts of
- *  `routes`, reads its Inbox did not time yet. */
+ *  `routes`, reads its Inbox did not time yet, and without diagnostics, which only a read with
+ *  the repair manifest writes, in format 7. */
 function inboxOpenWithout(routes: readonly string[]): StepRule {
   return {
     ...currentRule("inbox-open"),
     serverParts: Object.entries(PRESS_SERVER_PARTS["inbox-open"])
       .filter(([route]) => !routes.includes(route))
       .map(([, part]) => part),
+    diagnosticParts: [],
   };
 }
 
@@ -261,6 +265,7 @@ function earlierPress(title: string, serverParts: readonly string[] = []): StepR
     kind: "press",
     serverParts,
     requestParts: [],
+    diagnosticParts: [],
   };
 }
 
@@ -320,14 +325,17 @@ function formatForRows(rows: readonly CheckedRow[]): RecordFormat {
     : CURRENT;
 }
 
-function partAllowed({ title, kind, serverParts, requestParts }: StepRule, part: string): boolean {
+function partAllowed(
+  { kind, serverParts, requestParts, diagnosticParts }: StepRule,
+  part: string
+): boolean {
   if (part === PRIMARY) return true;
   switch (kind) {
     case "press":
       return (
         part === DRAW_BOUND_PART ||
         part === PRESS_REQUEST_PART ||
-        (title === STEPS["inbox-open"].title && Object.hasOwn(INBOX_DIAGNOSTICS, part)) ||
+        diagnosticParts.includes(part) ||
         Object.hasOwn(PRESS_TIMING_FIELDS, part) ||
         serverParts.includes(part)
       );
@@ -728,6 +736,10 @@ export function checkRecord(markdown: string): void {
   const format = FORMATS.get(version);
   if (markers.length > 1 || (markers.length === 1 && version === undefined) || !format) {
     throw new TimingError("Unsupported timing report format.");
+  }
+  if (inbox !== undefined && version !== "7") {
+    const named = version === undefined ? "a record with no format line" : `format ${version}`;
+    throw new TimingError(`Inbox open R1 evidence belongs to format 7, not ${named}.`);
   }
   const listed = prelude.flatMap((line) => {
     const deployment = DEPLOYMENT_LINE.exec(line.trim());
