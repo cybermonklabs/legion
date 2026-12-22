@@ -12,9 +12,7 @@
 # run of both parts it hands each part's run the driver its plan check built (DRIVER).
 # busy-relaunch-delivery.sh's negative control also calls it in a subshell of its own, whose root
 # is a `git archive` of the base commit, so this run's EXIT trap is that subshell's and the script
-# goes on to read the run's proof.log. proven-sessions.sh calls it in a subshell for its control's
-# run, then reads that subshell's status and the run's proof.log to judge the control, and then in
-# a subshell for its proof's run, handing both the driver its driver check built (DRIVER).
+# goes on to read the run's proof.log.
 #
 # live_daemon_proof LABEL SLUG TEST EVIDENCE [TIMEOUT [DRIVER [STAMP]]] runs four checks, each
 # printing `== <check>`, what it observed and `ok <check> (<s>s)`; the first that fails prints

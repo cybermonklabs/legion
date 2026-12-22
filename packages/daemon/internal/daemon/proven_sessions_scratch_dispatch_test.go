@@ -1,14 +1,12 @@
 package daemon
 
 import (
-	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -37,8 +35,9 @@ type provenSessionsRun struct {
 // provenSessionsCheck is one check of the proof, named as scripts/e2e/proven-sessions.sh and its
 // page name it. run answers why the check fails, or nil.
 type provenSessionsCheck struct {
-	name string
-	run  func() error
+	name           string
+	run            func() error
+	takenInControl bool
 }
 
 // errTaken is a check's failure where Dispatch took the forged write it must refuse: the one
@@ -70,13 +69,29 @@ func newProvenSessionsRun(t *testing.T, proof liveProof, scratch *scratchDispatc
 // checks is the proof's checks in the order they run. Each runs whatever the one before answered.
 func (p *provenSessionsRun) checks() []provenSessionsCheck {
 	return []provenSessionsCheck{
-		{"proven-sessions-setting", p.setting},
-		{"daemon-role-holders-carry-the-proof", p.daemonPublication},
-		{"managing-architect-todo-taken", p.architectTodo},
-		{"forged-role-holders-refused", p.forgedRoleHolders},
-		{"forged-architect-todo-refused", p.forgedArchitectTodo},
-		{"named-architect-without-proof-refused", p.namedArchitectTodo},
+		{"proven-sessions-setting", p.setting, false},
+		{"daemon-role-holders-carry-the-proof", p.daemonPublication, false},
+		{"managing-architect-todo-taken", p.architectTodo, false},
+		{"forged-role-holders-refused", p.forgedRoleHolders, true},
+		{"forged-architect-todo-refused", p.forgedArchitectTodo, true},
+		{"named-architect-without-proof-refused", p.namedArchitectTodo, false},
 	}
+}
+
+// judge lets each caller log its own observations without deciding which failures belong to the control.
+func (p *provenSessionsRun) judge(observe func(provenSessionsCheck) error) error {
+	var unexpected []error
+	for _, check := range p.checks() {
+		err := observe(check)
+		if !p.on && check.takenInControl {
+			if !errors.Is(err, errTaken) {
+				unexpected = append(unexpected, fmt.Errorf("%s: control wants Dispatch to take the forged write, got %v", check.name, err))
+			}
+		} else if err != nil {
+			unexpected = append(unexpected, fmt.Errorf("%s: %w", check.name, err))
+		}
+	}
+	return errors.Join(unexpected...)
 }
 
 // provenSessionsEvent is one event of an issue's Dispatch event log, its actor with the proven mark
@@ -310,26 +325,10 @@ func (p *provenSessionsRun) provenAs(session, method, path string, body any) (in
 		t.Fatal(err)
 	}
 	token := sharedScratchBroker().mint(session, p.cfg.Project, false, keyThumbprint(t, key))
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request, err := http.NewRequestWithContext(t.Context(), method, p.dispatch.base+path, bytes.NewReader(encoded))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "DPoP "+token)
-	response, err := (&http.Client{Timeout: 10 * time.Second, Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}).Do(request)
-	if err != nil {
-		t.Fatalf("%s %s as %s: %v", method, path, session, err)
-	}
-	defer response.Body.Close()
-	answer, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatalf("read %s %s as %s: %v", method, path, session, err)
-	}
-	return response.StatusCode, answer
+	client := &http.Client{Timeout: 10 * time.Second, Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
+	return dispatchAnswerWithClient(t, client, p.dispatch.base, method, path, body, func(request *http.Request) {
+		request.Header.Set("Authorization", "DPoP "+token)
+	})
 }
 
 // refusalCode is the code of a Dispatch refusal's body, "" for a body that names none.
@@ -356,30 +355,24 @@ func answerNote(answer []byte) string {
 func TestDispatchJudgesAManagingArchitectFromTheDaemonsProof(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
-		name  string
-		on    bool
-		taken []string
+		name string
+		on   bool
 	}{
-		{"proven sessions on", true, nil},
-		{"proven sessions off", false, []string{"forged-role-holders-refused", "forged-architect-todo-refused"}},
+		{"proven sessions on", true},
+		{"proven sessions off", false},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			t.Parallel()
 			p := newProvenSessionsRun(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), run.on, t.Logf)
-			var failing, taken []string
-			for _, check := range p.checks() {
+			err := p.judge(func(check provenSessionsCheck) error {
 				err := check.run()
-				if err == nil {
-					continue
+				if err != nil {
+					t.Logf("%s fails: %v", check.name, err)
 				}
-				t.Logf("%s fails: %v", check.name, err)
-				failing = append(failing, check.name)
-				if errors.Is(err, errTaken) {
-					taken = append(taken, check.name)
-				}
-			}
-			if !slices.Equal(failing, run.taken) || !slices.Equal(taken, run.taken) {
-				t.Errorf("the failing checks are %v, and Dispatch took the forged write in %v; want it taken in exactly %v and no other check failing", failing, taken, run.taken)
+				return err
+			})
+			if err != nil {
+				t.Error(err)
 			}
 		})
 	}

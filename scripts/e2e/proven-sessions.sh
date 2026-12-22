@@ -62,21 +62,11 @@ export LEGION_E2E_REPO_ROOT="$root"
 # The library keeps its own `evidence`, which sourcing it resets, so the run's root is another name.
 evidence_root=${PROVEN_SESSIONS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-proven-sessions-evidence.XXXXXXXX")}
 
-# control_failed_at_the_forged_writes fails unless the control's run, which ended with status, ended
-# 1 with the two forged writes failed on Dispatch taking them, no other check failed, and every
-# other check held, as its proof.log says.
 control_failed_at_the_forged_writes() {
-  local status=$1 log=$evidence_root/control/proof.log name failed
-  [ "$status" -eq 1 ] || fail "the control's run ended with status $status, want 1 (its checks failed); see $log"
-  for name in proven-sessions-setting daemon-role-holders-carry-the-proof managing-architect-todo-taken named-architect-without-proof-refused; do
-    grep -q "^ok $name (" "$log" || fail "$name did not hold in the control's run, so it did not fail at the forged writes alone; see $log"
-  done
-  for name in forged-role-holders-refused forged-architect-todo-refused; do
-    grep -q "^FAIL $name: Dispatch took the forged write: " "$log" ||
-      fail "$name did not fail on Dispatch taking the forged write with the project's proven sessions off, so the proof's refusal is not shown to be the setting's; see $log"
-  done
-  failed=$(grep -c '^FAIL ' "$log") || true
-  [ "$failed" -eq 2 ] || fail "the control's run printed $failed FAIL lines, want the two forged writes' alone; see $log"
+  local status=$1 log=$evidence_root/control/proof.log
+  [ "$status" -eq 1 ] || fail "the control's run ended with status $status, want 1; see $log"
+  grep -Fxq 'PROVEN_SESSIONS_CONTROL_MATCHED' "$log" ||
+    fail "the driver did not confirm the two expected failures and no others; see $log"
 }
 
 proven_sessions_started=$SECONDS

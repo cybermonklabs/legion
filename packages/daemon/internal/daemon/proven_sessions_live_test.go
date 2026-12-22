@@ -21,11 +21,22 @@ import (
 // for the proof, off for its control, which fails at the forged writes.
 const provenSessionsSettingEnv = "LEGION_E2E_PROVEN_SESSIONS"
 
+const provenSessionsControlMatched = "PROVEN_SESSIONS_CONTROL_MATCHED"
+
 // TestProvenSessionsLive runs each check of the proof, printing `== <name>`, what it drove and
-// read, and `ok <name> (<s>s)` or `FAIL <name>: <why>`. A check that fails fails the test, and the
-// next check still runs, so the control's run shows each forged write Dispatch took.
+// read, and `ok <name> (<s>s)` or `FAIL <name>: <why>`. The control's expected failures are
+// still printed as failures, and the control exits 1 even when it behaves as expected.
 func TestProvenSessionsLive(t *testing.T) {
 	// Not parallel: fixtureenv.Live gives the process back the operator's own environment.
+	var controlMatched bool
+	// Report the control verdict after fixture cleanup so a cleanup failure cannot count as
+	// the control's deliberate exit 1.
+	t.Cleanup(func() {
+		if controlMatched && !t.Failed() {
+			fmt.Println(provenSessionsControlMatched)
+			t.Fail()
+		}
+	})
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, "scripts/e2e/proven-sessions.sh")
 	var on bool
@@ -39,14 +50,19 @@ func TestProvenSessionsLive(t *testing.T) {
 	p := newProvenSessionsRun(t, proof, startHandoffDispatch(t, liveCheckout(t)).scratchDispatch, on, proof.note)
 	p.note("Dispatch %s (database of its own, NATS off), project %s with proven sessions %t, root %s; the daemon on dispatch_token_broker at dispatch_url %s; its architect %s",
 		p.dispatch.base, p.cfg.Project, on, p.key, p.cfg.DispatchURL, p.architect.session)
-	for _, check := range p.checks() {
+	err := p.judge(func(check provenSessionsCheck) error {
 		started := time.Now()
 		fmt.Printf("== %s\n", check.name)
-		if err := check.run(); err != nil {
+		err := check.run()
+		if err != nil {
 			fmt.Printf("FAIL %s: %v\n", check.name, err)
-			t.Errorf("%s: %v", check.name, err)
-			continue
+		} else {
+			fmt.Printf("ok %s (%ds)\n", check.name, int(time.Since(started).Seconds()))
 		}
-		fmt.Printf("ok %s (%ds)\n", check.name, int(time.Since(started).Seconds()))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
+	controlMatched = !on
 }

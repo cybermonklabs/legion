@@ -23,7 +23,8 @@ The script's own checks come first: `prerequisites`, as for [`handoff-records.sh
 Both runs take that binary and that `nats-server`.
 Then `control` makes the control's run in a subshell, so its exit trap and end mark are the subshell's ([`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh)).
 Before that run it removes any `proof.log` an earlier run left in `control/`, so the judgment below reads this run's alone.
-That run must end with status 1, its `proof.log` must hold `FAIL forged-role-holders-refused: Dispatch took the forged write: ` and `FAIL forged-architect-todo-refused: Dispatch took the forged write: `, no other `FAIL` line, and the `ok` line of every other step.
+The driver prints `PROVEN_SESSIONS_CONTROL_MATCHED` only when Dispatch took both forged writes and all other checks passed.
+The script requires that exact line in the fresh `proof.log` and status 1 from the run.
 A control that ends any other way fails the script at `control`, before the proof's run starts.
 Then `proof` makes the proof's run.
 Each run's checks are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s:

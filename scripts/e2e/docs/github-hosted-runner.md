@@ -209,8 +209,6 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR`
 
-- `PROVEN_SESSIONS_EVIDENCE_DIR`
-
 - `PROVIDER_ERROR_RETRY_EVIDENCE_DIR`
 
 - `REGISTER_GATE_BASIS_EVIDENCE_DIR`
