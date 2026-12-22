@@ -211,9 +211,11 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 
 // StuckReason is why the review round of task stands stuck in s at time at, the reason its
 // review-stuck notice told the owner (the round's reason, reviewRound), and "" where the task has no
-// round that stands stuck. It decides nothing: the engine's retry of a stuck round (S6's
-// RetryOrEscalate, no event of the core) tells the restarted reviewer why, so it submits the
-// decision rather than reviewing afresh, as the deleted engine's retry did.
+// round that stands stuck. It decides nothing: each restart of the reviewer tells it why, so it
+// submits the decision rather than reviewing afresh, as the deleted engine's retry did: the engine's
+// retry of a held stuck round (S6's RetryOrEscalate, no event of the core) through
+// workflowcore's Events.StuckReason, and the core's own restarts, a retry and the re-owe after a
+// lost worker, through restartWhy.
 func StuckReason(s State, task string, at core.Time) string {
 	ti, ok := taskIndex(s.Tasks, task)
 	if !ok {
