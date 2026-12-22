@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -25,26 +24,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// countLateFinal's transaction takes the lock every fact holds (intake.SerializeFacts) until it
-// commits. It takes the pool's fact turn before it begins that transaction, so a count that waits
-// for the lock holds no pool connection while it waits (store.Pool.FactTurn): at most one count,
-// the one the turn let begin, holds a connection and waits on the lock. Here a long fact, a
-// transaction of the store's own pool, holds the fact lock, and several counts of launches that
-// ended at once run against it. While the lock is held, exactly one of them holds a connection
-// waiting on it; the rest wait for the turn, holding none, so the number of pool connections
-// queued on the fact lock stays one.
+// countLateFinal's transaction holds the project barrier exclusive, as every fact does, until it
+// commits. It runs through the runner (store.TransactScoped), which takes the pool's fact gate
+// before it begins that transaction, so a count that waits for the barrier holds no pool connection
+// while it waits (store.Pool.FactGate): at most one count, the one the gate let begin, holds a
+// connection and waits on the barrier. Here a long fact, a transaction of the store's own pool,
+// holds the barrier, and several counts of launches that ended at once run against it. While the
+// barrier is held, exactly one of them holds a connection waiting on it; the rest wait for the
+// gate, holding none, so the number of pool connections queued on the barrier stays one.
 //
-// The mutation that makes it fail: drop the FactTurn call from countLateFinal (begin the
-// transaction straight away, as before the fix). Then every count begins its transaction, takes a
-// connection and waits on the held lock, so this many connections queue on the lock at once and
-// the peak below is the number of counts, not one — which is the pool exhaustion this guards
-// against: a burst of ended launches holds every connection behind one long fact.
-func TestCountingLateFinalsWaitsForTheFactTurnWithoutHoldingAPoolConnection(t *testing.T) {
+// The mutation that makes it fail: let the runner ask the pool for no fact gate (scopedAttempt
+// begins its transaction straight away). Then every count begins its transaction, takes a
+// connection and waits on the held barrier, so this many connections queue on it at once and the
+// peak below is the number of counts, not one — which is the pool exhaustion this guards against:
+// a burst of ended launches holds every connection behind one long fact.
+func TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	// A pool large enough that, without the turn, every count can take a connection and wait on the
-	// lock — so the mutation's peak is the count, not the pool size — while the turn keeps it to one.
+	// A pool large enough that, without the gate, every count can take a connection and wait on the
+	// barrier — so the mutation's peak is the count, not the pool size — while the gate keeps it to
+	// one.
 	const counts = 4
 	const poolConns = 8
 
@@ -57,36 +57,36 @@ func TestCountingLateFinalsWaitsForTheFactTurnWithoutHoldingAPoolConnection(t *t
 	parsed.RawQuery = query.Encode()
 	dsn := parsed.String()
 
-	st, err := store.Open(ctx, dsn)
+	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
 
 	// observer reads the database's lock waits from a session of its own, so it answers even when
-	// every connection of the count pool is held. A count waiting on the fact lock is a backend with
-	// an ungranted advisory lock; the long fact's lock is granted, so it is not counted.
+	// every connection of the count pool is held. A count waiting on the barrier is a backend with
+	// an ungranted advisory lock; the long fact's barrier is granted, so it is not counted.
 	observer := databaseSession(t, dsn, "legion late-count test observer")
-	factLockWaiters := func() int {
+	barrierWaiters := func() int {
 		var n int
 		if err := observer.QueryRow(ctx, `select count(*) from pg_locks
 			where locktype = 'advisory' and not granted
 			  and database = (select oid from pg_database where datname = current_database())`).Scan(&n); err != nil {
-			t.Fatalf("read the fact-lock waiters: %v", err)
+			t.Fatalf("read the barrier's waiters: %v", err)
 		}
 		return n
 	}
 
-	// A long fact holds the fact lock, so every count queues behind it. It is a transaction of the
-	// store's own pool, counted in facts as every fact's is (the fact lock refuses any other); the
-	// pool keeps poolConns-1 connections for the counts, more than counts.
+	// A long fact holds the barrier exclusive, so every count queues behind it. It is a transaction
+	// of the store's own pool, counted in facts as every fact's is (the barrier refuses any other);
+	// the pool keeps poolConns-1 connections for the counts, more than counts.
 	lockTx, err := st.Pool().BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
-		t.Fatalf("begin the fact lock holder's transaction: %v", err)
+		t.Fatalf("begin the barrier holder's transaction: %v", err)
 	}
 	defer func() { _ = lockTx.Rollback(ctx) }()
-	if err := intake.SerializeFacts(ctx, lockTx); err != nil {
-		t.Fatalf("take the fact lock: %v", err)
+	if err := testpg.TakeExclusive(ctx, lockTx); err != nil {
+		t.Fatalf("take the project barrier: %v", err)
 	}
 
 	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
@@ -112,34 +112,35 @@ func TestCountingLateFinalsWaitsForTheFactTurnWithoutHoldingAPoolConnection(t *t
 		}()
 	}
 
-	// The mechanism is engaged once a count reaches the held lock.
-	testwait.Eventually(t, "a late count to wait on the held fact lock", func() bool {
-		return factLockWaiters() >= 1
+	// The mechanism is engaged once a count reaches the held barrier.
+	testwait.Eventually(t, "a late count to wait on the held barrier", func() bool {
+		return barrierWaiters() >= 1
 	})
 
-	// Over a window, the turn keeps exactly one count holding a connection and waiting on the lock.
-	// Without the turn the other counts take connections and join the wait, so the peak is the count.
+	// Over a window, the gate keeps exactly one count holding a connection and waiting on the
+	// barrier. Without the gate the other counts take connections and join the wait, so the peak is
+	// the count.
 	peak := 0
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		if w := factLockWaiters(); w > peak {
+		if w := barrierWaiters(); w > peak {
 			peak = w
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	if peak != 1 {
-		t.Fatalf("with %d late counts behind a held fact lock, %d pool connections were queued on the lock at once, want exactly 1: the turn keeps only its holder on a connection and the rest wait for the turn holding none", counts, peak)
+		t.Fatalf("with %d late counts behind a held barrier, %d pool connections were queued on the barrier at once, want exactly 1: the gate keeps only its holder on a connection and the rest wait for the gate holding none", counts, peak)
 	}
 
-	// Freed, the counts take the lock in turn and finish; none is left holding a connection.
+	// Freed, the counts take the barrier in turn and finish; none is left holding a connection.
 	if err := lockTx.Rollback(ctx); err != nil {
-		t.Fatalf("release the fact lock: %v", err)
+		t.Fatalf("release the barrier: %v", err)
 	}
 	finished := make(chan struct{})
 	go func() { done.Wait(); close(finished) }()
-	testwait.Receive(t, "the late counts to finish once the fact lock is free", finished)
-	if w := factLockWaiters(); w != 0 {
-		t.Fatalf("%d pool connections still wait on the fact lock after the counts finished, want none", w)
+	testwait.Receive(t, "the late counts to finish once the barrier is free", finished)
+	if w := barrierWaiters(); w != 0 {
+		t.Fatalf("%d pool connections still wait on the barrier after the counts finished, want none", w)
 	}
 }
 
@@ -179,12 +180,12 @@ func TestABootCountsStoredLateFinals(t *testing.T) {
 }
 
 // A final may commit before the step end that awaits it commits its count. The production count
-// waits for the fact lock so it sees that count after the end commits.
+// waits for the project barrier so it sees that count after the end commits.
 func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	dsn := testpg.Clone(t, "legion_late_count_order_test")
-	st, err := store.Open(ctx, dsn)
+	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +211,7 @@ func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fact.Rollback(ctx)
-	if err := intake.SerializeFacts(ctx, fact); err != nil {
+	if err := testpg.TakeExclusive(ctx, fact); err != nil {
 		t.Fatal(err)
 	}
 	var factPID int32
@@ -232,13 +233,13 @@ func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 		close(done)
 	}()
 	if !testwait.Holds(5*time.Second, 10*time.Millisecond, func() bool {
-		// The production count's backend queues on the advisory fact lock the ending transaction
-		// holds, so pg_blocking_pids names factPID for it (never a database-wide waiter count).
+		// The production count's backend queues on the barrier the ending transaction holds, so
+		// pg_blocking_pids names factPID for it (never a database-wide waiter count).
 		var waiting bool
 		err := observer.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))`, factPID).Scan(&waiting)
 		return err == nil && waiting
 	}) {
-		t.Fatal("the production late count did not wait on the fact lock the ending transaction holds")
+		t.Fatal("the production late count did not wait on the barrier the ending transaction holds")
 	}
 	if err := fact.Commit(ctx); err != nil {
 		t.Fatal(err)

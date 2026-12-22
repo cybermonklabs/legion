@@ -62,6 +62,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // liveCheck is one check of the harness: the name it prints, what it runs, and — when non-nil —
@@ -756,8 +757,8 @@ type liveRig struct {
 	sessionStore ompsessions.Store
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process (fixtureenv.Live).
 func TestStage4aSandboxRuntimeLive(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (fixtureenv.Live).
 	fixtureenv.Live(t)
 	env := readLiveEnv(t)
 	r := newLiveRig(t, env)
@@ -1085,7 +1086,7 @@ func (r *liveRig) stopRuntime() {
 		return
 	}
 	r.stop()
-	r.stopped.Wait()
+	testwait.Returns(r.t, "the runtime's readers to end", r.stopped.Wait)
 	r.rt, r.ln, r.stop = nil, nil, nil
 }
 

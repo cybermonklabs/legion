@@ -16,12 +16,17 @@ import (
 	"unicode/utf8"
 )
 
+// GithubEnvelopeInput is one GitHub delivery: its event (X-GitHub-Event), its delivery GUID, its
+// body decoded, and the ids its envelopes take. Raw is the body as GitHub sent it, given where the
+// listener publishes GitHub's body (ENVOY_GITHUB_BODIES): GithubEnvelopes then carries it whole on
+// each envelope of a non-CI kind (githubBodyEvent). Nil, no envelope carries a body.
 type GithubEnvelopeInput struct {
 	Event    string
 	Delivery string
 	Body     map[string]any
 	EventID  string
 	TraceID  string
+	Raw      []byte
 }
 
 func GithubEnvelope(input GithubEnvelopeInput) Envelope {
@@ -81,6 +86,16 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 		// omitempty, and every Legion daemon that hears the repository terminates such an envelope
 		// as poison.
 		return nil
+	}
+	if input.Raw != nil && githubBodyEvent(input.Event) {
+		// Every envelope of the delivery carries the body, each mention copy among them, since each
+		// is a copy of this one: a reader of any of its topics reads the same body. A body that holds
+		// another repository's object goes as its marker on each.
+		if reason := githubBodyOtherRepository(input.Event, input.Body); reason != "" {
+			item = GithubBodyMarker(item, input, len(input.Raw), reason)
+		} else {
+			item.GithubEvent, item.GithubBody = input.Event, string(input.Raw)
+		}
 	}
 	if copied, ok := githubDefaultBranchWorkflowCopy(input, item); ok {
 		// The copy goes first and keeps the envelope's dedupe key, as a mention copy does below: a
@@ -830,23 +845,19 @@ func githubTopicKinds() []string {
 // GithubFiltersWithoutCI keeps normal GitHub events, including Event Streams, without the raw CI
 // copies. prefix ends at the repository token, without a trailing dot.
 func GithubFiltersWithoutCI(prefix string) []string {
-	return githubFiltersWithoutCI(prefix, true)
+	return githubFiltersWithout(prefix, []string{GithubCIKind})
 }
 
-// GithubWebhookFiltersWithoutCI is for consumers that read only the listener's webhook events
-// and settlement topics, not cipher's Event Streams.
-func GithubWebhookFiltersWithoutCI(prefix string) []string {
-	return githubFiltersWithoutCI(prefix, false)
+// GithubFiltersWithoutNamedOnly keeps webhook and settlement topics without the CI copies
+// or Event Streams kinds that sessions must name explicitly.
+func GithubFiltersWithoutNamedOnly(prefix string) []string {
+	return githubFiltersWithout(prefix, githubKindsNamedOnly)
 }
 
-func githubFiltersWithoutCI(prefix string, streams bool) []string {
-	count := len(GithubTopicKinds) - 1
-	if !streams {
-		count--
-	}
-	filters := make([]string, 0, 2*count)
+func githubFiltersWithout(prefix string, excluded []string) []string {
+	filters := make([]string, 0, 2*(len(GithubTopicKinds)-len(excluded)))
 	for _, kind := range GithubTopicKinds {
-		if kind != GithubCIKind && (streams || kind != GithubEventStreamsKind) {
+		if !slices.Contains(excluded, kind) {
 			filter := prefix + "." + kind
 			filters = append(filters, filter, filter+".>")
 		}
@@ -1158,7 +1169,9 @@ func githubSummary(event string, body map[string]any) string {
 // githubPayload encodes, as one JSON object, the fields a consumer reads of an event the listener
 // normalizes. Every event githubEventKinds names has a case here but check_suite, and a check run
 // has one only as a finished Actions job: a pull request's CI folds into the CI store instead. An
-// authority event has one only for the actions it is published for (githubAuthorityPayload).
+// authority event has one only for the actions it is published for (githubAuthorityPayload). Each
+// payload of a delivery that names its repository carries the repository's ids beside its name
+// (repository_id and repository_node_id).
 func githubPayload(event string, body map[string]any) string {
 	repo := nestedString(body, "repository", "full_name")
 	if repo == "" {
@@ -1188,7 +1201,7 @@ func githubPayload(event string, body map[string]any) string {
 		if action == "edited" {
 			data["body_changed"] = "true"
 		} else {
-			addCappedBody(data, commentBody)
+			addCappedBody(data, commentBody, maxEnvelopeBodyRunes)
 		}
 	case "pull_request_review_comment":
 		commentBody := nestedString(body, "comment", "body")
@@ -1213,7 +1226,7 @@ func githubPayload(event string, body map[string]any) string {
 		if action == "edited" {
 			data["body_changed"] = "true"
 		} else {
-			addCappedBody(data, commentBody)
+			addCappedBody(data, commentBody, maxEnvelopeBodyRunes)
 		}
 	case "pull_request_review":
 		reviewBody := nestedString(body, "review", "body")
@@ -1236,7 +1249,7 @@ func githubPayload(event string, body map[string]any) string {
 			"head_sha":     nestedString(body, "pull_request", "head", "sha"),
 		}
 		markLegionFooter(data, reviewBody)
-		addCappedBody(data, reviewBody)
+		addCappedBody(data, reviewBody, maxEnvelopeBodyRunes)
 	case "pull_request":
 		data = map[string]string{
 			"kind":     "pr",
@@ -1285,7 +1298,7 @@ func githubPayload(event string, body map[string]any) string {
 			// auto-merge actions; payloadJSON drops it where GitHub sent none.
 			"reason": stringValue(body["reason"]),
 		}
-		addCappedBody(data, nestedString(body, "pull_request", "body"))
+		addCappedBody(data, nestedString(body, "pull_request", "body"), maxEnvelopeTextRunes)
 		// GitHub puts a stack object in the event of a pull request in a stack; with none, the pull
 		// request is in no stack, which stack_read above lets a reader tell from an older listener.
 		if _, ok := nested(body, "pull_request", "stack").(map[string]any); ok {
@@ -1323,7 +1336,7 @@ func githubPayload(event string, body map[string]any) string {
 			"author": nestedString(body, "issue", "user", "login"),
 			"url":    nestedString(body, "issue", "html_url"),
 		}
-		addCappedBody(data, issueBody)
+		addCappedBody(data, issueBody, maxEnvelopeTextRunes)
 	case "sub_issues":
 		// The event is published on the topic of the issue in the webhook's own repository
 		// (githubNumber), so number is that issue's. The two issues can be in two repositories:
@@ -1407,7 +1420,21 @@ func githubPayload(event string, body map[string]any) string {
 	default:
 		return ""
 	}
+	// payloadJSON drops each id that GitHub did not send, as in an installation's event, which names
+	// no single repository.
+	data["repository_id"], data["repository_node_id"] = githubRepositoryIDs(body)
 	return payloadJSON(data)
+}
+
+// githubRepositoryIDs is GitHub's numeric id of the repository a delivery names, in decimal, and
+// its GraphQL node id, each "" where GitHub sent none. A delivery's owner/name names a repository
+// only at the time of the delivery: a renamed repository's deliveries carry its new name, and a
+// repository made later under the old name, after the rename or a delete, carries that name too.
+// The two ids stay with the one repository, so a reader tells the two apart by them (INFRA-979 row
+// 76). Every payload the listener builds of a delivery carries them: githubPayload's and a CI
+// marker's (githubCIMarkerEnvelope); a CI copy carries GitHub's body whole, and so its repository.
+func githubRepositoryIDs(body map[string]any) (id, nodeID string) {
+	return githubAuthorityID(nested(body, "repository", "id")), nestedString(body, "repository", "node_id")
 }
 
 func githubWorkflowPullRequestNumbers(body map[string]any) string {
@@ -1421,16 +1448,18 @@ func githubWorkflowPullRequestNumbers(body map[string]any) string {
 	return strings.Join(numbers, ",")
 }
 
-func addCappedBody(data map[string]string, body string) {
-	capped, truncated := capBody(body)
+// addCappedBody stores body in data["body"], cut to its first maxRunes runes with no ellipsis, and
+// says so in body_truncated where it cut.
+func addCappedBody(data map[string]string, body string, maxRunes int) {
+	capped, truncated := capBody(body, maxRunes)
 	data["body"] = capped
 	if truncated {
 		data["body_truncated"] = "true"
 	}
 }
 
-// markLegionFooter checks the uncapped body, not the capped one stored in "body": the 2048-rune
-// cap can cut off a trailing footer on a long body, and this flag must still reflect its presence.
+// markLegionFooter checks the uncapped body, not the capped one stored in "body": the body's cap
+// can cut off a trailing footer on a long body, and this flag must still reflect its presence.
 func markLegionFooter(data map[string]string, body string) {
 	if strings.Contains(body, "<!-- legion:") {
 		data["legion_footer"] = "true"
@@ -1563,7 +1592,7 @@ func slackPayload(body map[string]any, text string) string {
 		data["root_ts"] = nestedString(event, "root", "ts")
 	}
 	if text != "" {
-		capped, truncated := capBody(text)
+		capped, truncated := capBody(text, maxEnvelopeTextRunes)
 		data["text"] = capped
 		if truncated {
 			data["body_truncated"] = "true"
@@ -1904,14 +1933,18 @@ func slackFilesSuffix(files []any) string {
 
 // payloadJSON encodes a webhook payload without its empty fields. Every value is copied from the
 // webhook and the listener publishes the envelope whole, so each is capped at maxEnvelopeTextRunes
-// (a body, which says it was cut, caps itself first).
+// and a body at maxEnvelopeBodyRunes (a body, which says it was cut, caps itself first).
 func payloadJSON(data map[string]string) string {
 	for key, value := range data {
 		if value == "" {
 			delete(data, key)
 			continue
 		}
-		data[key] = truncateWithEllipsis(value, maxEnvelopeTextRunes)
+		limit := maxEnvelopeTextRunes
+		if key == "body" {
+			limit = maxEnvelopeBodyRunes
+		}
+		data[key] = truncateWithEllipsis(value, limit)
 	}
 	out, _ := json.Marshal(data)
 	return string(out)
@@ -2008,16 +2041,26 @@ func truncateWithEllipsis(s string, maxRunes int) string {
 // by default) fails, so no field may grow with the webhook it came from. The listener checks a
 // delivery's signature, not its fields' lengths, so a field GitHub itself bounds (its interface
 // stops a title at 256 characters) is capped as well as one it does not (a ref, a path, a workflow
-// name, a commit message). A comment or review body, which GitHub allows up to 65,536 characters,
-// is cut without an ellipsis and says so in body_truncated.
+// name, a commit message). A body is cut without an ellipsis and says so in body_truncated: a
+// review's or a comment's at maxEnvelopeBodyRunes, a pull request's or an issue's at this cap.
 const maxEnvelopeTextRunes = 2048
 
-func capBody(s string) (string, bool) {
+// maxEnvelopeBodyRunes caps a review's or a comment's body, which the facts of a pull request's
+// review rounds read whole from the bus. A rune takes at most 7 bytes there: payloadJSON writes
+// "<" as \u003c, and the envelope's own encoding escapes that backslash again. So a body at the cap
+// is at most 344,064 bytes, and a review's envelope holding it with every other text at
+// maxEnvelopeTextRunes stays under half the hub's 1 MiB max payload, the bound
+// TestAGithubEnvelopeStaysUnderNATSMaxPayloadWhateverItsFieldsHold holds every envelope to; 48 Ki
+// is the largest such round size. A pull request's or an issue's body keeps maxEnvelopeTextRunes:
+// every event of the pull request carries it again (each push, label and edit).
+const maxEnvelopeBodyRunes = 48 << 10
+
+func capBody(s string, maxRunes int) (string, bool) {
 	runes := []rune(s)
-	if len(runes) <= maxEnvelopeTextRunes {
+	if len(runes) <= maxRunes {
 		return s, false
 	}
-	return string(runes[:maxEnvelopeTextRunes]), true
+	return string(runes[:maxRunes]), true
 }
 
 func shortSHA(sha string) string {

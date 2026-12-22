@@ -33,9 +33,11 @@ import (
 // and outside every other layer, so the approve-only gate's read and the project check see the mark
 // too. It reads the caller's viewer first (requestViewer, once for the request), and nothing more
 // for a viewer that sees every row (viewerSeesEveryRow). A credential that does not resolve, a name
-// no row holds and a row the caller sees pass unmarked, to be answered as they were. The row is
-// read as it stands now (asof.WithoutCut), whatever cut the request reads at, since nothing moves
-// an ask or an issue between projects, and a failed read is a 500.
+// no row holds and a row the caller sees pass unmarked, to be answered as they were. A caller whose
+// viewer read fails is refused as the sight gate refuses it (viewerReadRefusal): one that carries
+// no credential 401 NO_IDENTITY, any other failure as it is. The row is read as it stands now
+// (asof.WithoutCut), whatever cut the request reads at, since nothing moves an ask or an issue
+// between projects, and a failed read of it is a 500.
 func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	seen, hidden := s.seenTargetOf(route, handler)
 	if seen == nil {
@@ -51,7 +53,7 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 		r = requestWithViewer(r, caller)
 		viewer, err := s.requestViewer(r.Context())
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.writeAuthenticationError(w, r, viewerReadRefusal(err))
 			return
 		}
 		if viewerSeesEveryRow(viewer) {
@@ -141,7 +143,9 @@ func scanSeen(row pgx.Row, what string) (bool, bool, error) {
 // whose {id} is a thread's root and so an ask's where it names an ask - is marked by its id
 // (markedByID). An issue the {key} of a comment's create names is marked by its key
 // (markPathKeyHidden), and the comment write's reads of the issue answer it as a key no issue has
-// (issueStatus, requireIssueV2).
+// (issueStatus, requireIssueV2). It is the one check of that row for every caller: on a sightPath
+// route the sight gate reads no second one (holdToSightClass), and the project check refuses a
+// project-scoped token's write to a row this marked (hidesPathTarget).
 func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenResolver, http.HandlerFunc) {
 	switch {
 	case route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/comments"):
@@ -152,6 +156,13 @@ func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenRes
 		return seenMarkedAsk, markedByID(handler, missingAskAnswer(route))
 	}
 	return nil, nil
+}
+
+// heldByTheHiddenTargetCheck reports whether withinSeenTarget holds route (seenTargetOf), the one
+// check of the row its path names, which the sight gate then reads no second check of.
+func (s *server) heldByTheHiddenTargetCheck(route apiRoute) bool {
+	seen, _ := s.seenTargetOf(route, nil)
+	return seen != nil
 }
 
 // markedByID is handler handed a request marked with the id its path's {id} names (markPathIDHidden),

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The Legion reviewer's Important 1 on #5285 at 7da847c0: two acts on one target (what the act
@@ -249,7 +250,7 @@ func TestTwoFinishesOfOneIssueAtOnceBothCommit(t *testing.T) {
 	if err := other.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := <-finished; got.err != nil || !got.finish.Found {
+	if got := testwait.Receive(t, "the finish of round-b", finished); got.err != nil || !got.finish.Found {
 		t.Fatalf("the finish of round-b = %+v, %v; want its record finished", got.finish, got.err)
 	}
 	if standing := operationsStanding(t, st); !slices.Equal(standing, []string{"round-a"}) {

@@ -121,7 +121,11 @@ func runReviewRunner(t *testing.T, shape func(state string, plan *reviewRunnerPl
 	if err != nil {
 		t.Fatal(err)
 	}
-	helper := exec.Command(self, "-test.run=^TestReviewRunnerHelper$")
+	// The helper's own -test.timeout ends it (reentry), and once it has exited its output is read
+	// for a second more at most: it is in no PID namespace of its own, so a git it left that still
+	// held the pipe would otherwise hold this wait.
+	helper := exec.Command(self, reentry(t, "TestReviewRunnerHelper")...)
+	helper.WaitDelay = time.Second
 	helper.Env = append(os.Environ(), reviewRunnerEnv+"="+string(encoded))
 	helper.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
@@ -200,8 +204,9 @@ func TestAReviewerFirstOnANewVolumeReachesItsLaunchCommitGitWithNoScratch(t *tes
 // user and mount namespaces where it is uid 0: roleWorkspace for a role told a recorded head, whose
 // first git is the probe, then, where the plan asks for it, the probe under a runner with no
 // namespace. It reports roleWorkspace's error and exits.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestReviewRunnerHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(reviewRunnerEnv)
 	if encoded == "" {
 		return
