@@ -1845,33 +1845,45 @@ func TestABoundRereadCommitsAndPublishesOnlyWhatMoved(t *testing.T) {
 }
 
 // storeActivation is a policy.Activation on the store's policy_replicas, as the broker's is: it
-// announces row, and each Wait sends the error it waits on to waits and answers what release sends.
+// announces its process at its address, and each Wait marks entered and answers what release sends,
+// or its context's end.
 type storeActivation struct {
 	st      *store.Store
 	row     store.PolicyReplica
-	waits   chan error
+	entered chan struct{}
 	release chan error
 }
 
-func (a *storeActivation) Announce(ctx context.Context) error {
-	return a.st.BeatPolicyReplica(ctx, a.row)
+func (a *storeActivation) Announce(ctx context.Context, generation int64, profileFile, configuration string) error {
+	row := a.row
+	row.ProfileGeneration, row.ProfileFileDigest, row.ConfigurationDigest = generation, profileFile, configuration
+	return a.st.BeatPolicyReplica(ctx, row)
 }
 
-func (a *storeActivation) Wait(_ context.Context, waiting error) error {
-	a.waits <- waiting
-	return <-a.release
+func (a *storeActivation) Wait(ctx context.Context) error {
+	select {
+	case a.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case err := <-a.release:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
-// TestAFirstLoadWaitsToActivateItsGenerationAtEveryAddress: a process at address b serves profile
-// generation 1, and a process at address a starts at generation 2. Its first load announces it at
-// a and then waits, its commit answering policyrev.ErrActivationWaiting, with the head left at
-// generation 1. Once b's own process of generation 2 is in policy_replicas the wait answers, the
-// load runs again, and the process publishes the head it committed at generation 2 (released). A
-// Loader with no Activation fails NewCurrent with the error the commit answered (no_activation),
-// and a Wait that refuses fails it with its own error (refused).
+// TestAFirstLoadWaitsToActivateItsGenerationAtEveryAddress: a process at address a and one at
+// address b serve profile generation 1, and a's replacement starts at generation 2. Its first load
+// announces it at a before its commit, which answers policyrev.ErrActivationWaiting, and waits,
+// with the head left at generation 1 and only b waited at. Once b's own process of generation 2 is
+// in policy_replicas the wait answers, the load runs again, and the replacement publishes the head
+// it committed at generation 2 (released). A Wait that refuses fails NewCurrent with its own error
+// (refused). A Loader with no Activation announces nothing, so its commit waits at a as well as
+// at b, and NewCurrent fails with that error (no_activation).
 func TestAFirstLoadWaitsToActivateItsGenerationAtEveryAddress(t *testing.T) {
 	t.Parallel()
-	for _, row := range []string{"released", "no_activation", "refused"} {
+	for _, row := range []string{"released", "refused", "no_activation"} {
 		t.Run(row, func(t *testing.T) {
 			t.Parallel()
 			r := newRevisionRig(t)
@@ -1879,29 +1891,29 @@ func TestAFirstLoadWaitsToActivateItsGenerationAtEveryAddress(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			at := func(process, serves string, profiles policy.Profiles) *storeActivation {
-				return &storeActivation{st: r.st, waits: make(chan error, 1), release: make(chan error, 1), row: store.PolicyReplica{
-					Process: process, Serves: serves, ProfileGeneration: profiles.Generation(), ProfileFileDigest: profiles.FileDigest(),
-					ConfigurationDigest: configuration, LiveFor: time.Hour,
-				}}
+			at := func(process, serves string) *storeActivation {
+				return &storeActivation{st: r.st, entered: make(chan struct{}, 1), release: make(chan error, 1),
+					row: store.PolicyReplica{Process: process, Serves: serves, LiveFor: time.Hour}}
 			}
 			one, two := generation(t, 1, ""), generation(t, 2, "")
-			old := r.loader
-			old.Profiles, old.Activation = one, at("b-old", "https://b", one)
-			if _, err := r.start(old); err != nil {
-				t.Fatal(err)
+			for _, process := range []*storeActivation{at("a-old", "https://a"), at("b-old", "https://b")} {
+				old := r.loader
+				old.Profiles, old.Activation = one, process
+				if _, err := r.start(old); err != nil {
+					t.Fatal(err)
+				}
 			}
 			booted := r.head()
 
-			replacement := at("a-new", "https://a", two)
+			replacement := at("a-new", "https://a")
 			loader := r.loader
 			loader.Profiles, loader.Activation = two, replacement
 			refused := errors.New("signalled while waiting")
 			switch row {
-			case "no_activation":
-				loader.Activation = nil
 			case "refused":
 				replacement.release <- refused
+			case "no_activation":
+				loader.Activation = nil
 			}
 			type started struct {
 				current *policy.Current
@@ -1913,28 +1925,32 @@ func TestAFirstLoadWaitsToActivateItsGenerationAtEveryAddress(t *testing.T) {
 				done <- started{current, err}
 			}()
 			if row == "no_activation" {
-				if got := (<-done).err; !errors.Is(got, policyrev.ErrActivationWaiting) {
-					t.Fatalf("NewCurrent with no Activation = %v; want %v", got, policyrev.ErrActivationWaiting)
+				got := testwait.Receive(t, "NewCurrent's answer with no Activation", done).err
+				if !errors.Is(got, policyrev.ErrActivationWaiting) || !strings.Contains(got.Error(), "https://a") || !strings.Contains(got.Error(), "https://b") {
+					t.Fatalf("NewCurrent with no Activation = %v; want %v naming a and b", got, policyrev.ErrActivationWaiting)
 				}
 				return
 			}
-			if waiting := <-replacement.waits; !errors.Is(waiting, policyrev.ErrActivationWaiting) || !strings.Contains(waiting.Error(), "https://b") {
-				t.Fatalf("the replacement waits on %v; want %v naming b", waiting, policyrev.ErrActivationWaiting)
+			testwait.UntilBeforeAnswer(t, "the replacement's first load to wait", "NewCurrent", done, func() (struct{}, bool) {
+				return struct{}{}, len(replacement.entered) > 0
+			})
+			if waiting, err := r.st.ActivationWaiting(t.Context(), 2, two.FileDigest(), configuration); err != nil || !slices.Equal(waiting, []string{"https://b"}) {
+				t.Fatalf("the replacement waits at %v, %v; want b alone, a having its announced replacement", waiting, err)
 			}
 			if head := r.head(); head.Revision != booted.Revision || head.ProfileGeneration != 1 {
 				t.Fatalf("the head is revision %d at generation %d while the replacement waits; want revision %d at generation 1", head.Revision, head.ProfileGeneration, booted.Revision)
 			}
 			if row == "refused" {
-				if got := (<-done).err; !errors.Is(got, refused) {
+				if got := testwait.Receive(t, "NewCurrent's answer", done).err; !errors.Is(got, refused) {
 					t.Fatalf("NewCurrent whose wait refused = %v; want %v", got, refused)
 				}
 				return
 			}
-			if err := r.st.BeatPolicyReplica(t.Context(), at("b-new", "https://b", two).row); err != nil {
+			if err := at("b-new", "https://b").Announce(t.Context(), 2, two.FileDigest(), configuration); err != nil {
 				t.Fatal(err)
 			}
 			replacement.release <- nil
-			got := <-done
+			got := testwait.Receive(t, "NewCurrent's answer once b runs generation 2", done)
 			if got.err != nil {
 				t.Fatalf("NewCurrent once b runs generation 2 = %v", got.err)
 			}

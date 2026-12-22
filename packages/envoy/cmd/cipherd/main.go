@@ -458,11 +458,9 @@ func main() {
 	retry := secrets.NewRetry(registry)
 	kms := newKMS()
 	loader := policyLoader(cfg, st, secretStore, profiles, registry, groupReader, newGitHubApp(cfg, retry, kms))
-	// This process at its address in policy_replicas, from its first complete load on, so a
-	// process of a higher profile generation activates it only once every address has one; and,
-	// for a process of such a generation, the wait before its first load commits.
-	replica, err := newPolicyReplica(ctx, st, cfg, profiles)
-	fatal(err)
+	// This process's row of policy_replicas at the address its callers reach, and the wait of a
+	// first load whose commit of a higher profile generation waits (policyReplica).
+	replica := newPolicyReplica(ctx, st, cfg.PublicURL)
 	loader.Activation = replica
 	if persons != nil {
 		// The token exchange of a person's pod asks this same decision (identity.Shared.PersonPods),
@@ -542,6 +540,13 @@ func main() {
 		Catchup:       func(serving context.Context, current *policy.Current) error { return current.Refresh(serving) },
 		Log:           slog.Default(),
 	})
+	// A boot that refused, or that a signal reached before it bound anything, has ended its
+	// serving context, which ends this process's policy_replicas beat: the process waits for the
+	// beat to delete the row before it exits, so a new process that leaves its address with no
+	// process of its generation stops counting there now rather than when its row ages out.
+	if err != nil || started.Serving == nil {
+		replica.Ended()
+	}
 	fatal(err)
 	// A boot signalled before it had bound anything answers no serving context, having logged the
 	// stage it had reached: nothing is bound, nothing is serving and no caller is waiting, so
@@ -1040,7 +1045,8 @@ func main() {
 	stop(context.Background(), brokerStop{
 		Drain: drain, DrainNow: drainNow, Draining: draining.Store,
 		Shutdown: srv.Shutdown, WaitDetached: detached.Wait, ShutdownAirlock: airlockShutdown, ShutdownEdge: edgeShutdown, ShutdownMetrics: metricsServer.Shutdown,
-		EndServing: started.EndServing, CloseStore: st.Close,
+		// The row is deleted before the store behind it closes (policyReplica.Ended).
+		EndServing: func() { started.EndServing(); replica.Ended() }, CloseStore: st.Close,
 		Log: slog.Default(),
 	})
 }

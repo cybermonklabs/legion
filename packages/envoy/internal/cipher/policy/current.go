@@ -158,7 +158,7 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 			break
 		}
 		if errors.Is(err, policyrev.ErrActivationWaiting) && loader.Activation != nil {
-			if err := loader.Activation.Wait(ctx, err); err != nil {
+			if err := loader.Activation.Wait(ctx); err != nil {
 				return nil, err
 			}
 			continue
@@ -345,7 +345,7 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 	}
 	if c.loader.Revisions != nil {
 		if c.base == nil && c.loader.Activation != nil {
-			if err := c.loader.Activation.Announce(ctx); err != nil {
+			if err := c.loader.Activation.Announce(ctx, c.loader.Profiles.Generation(), c.loader.Profiles.FileDigest(), c.configurationDigest); err != nil {
 				return nil, false, err
 			}
 		}

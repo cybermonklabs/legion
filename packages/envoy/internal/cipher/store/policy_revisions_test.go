@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -147,7 +148,10 @@ func TestPolicyRevisionTransactionHoldsItsInvariants(t *testing.T) {
 //   - b_other_file: a process at b of generation 2 and another profile file beats, which no head
 //     of the candidate's admits, and the commit still waits at b.
 //
-// A beat also deletes a row aged an hour past its live_for, which a process that died leaves.
+// Once the head is at generation 2, ActivationWaiting answers no address for a commit of
+// generation 2 even beside a live process of generation 1 at a third address, c, and still names c
+// for one of generation 3. A beat deletes another row aged an hour past its live_for, which a
+// process that died leaves, and writes its own process's row again however long it aged.
 func TestAHigherGenerationWaitsForAProcessOfItAtEveryAddress(t *testing.T) {
 	t.Parallel()
 	replica := func(process, serves string, generation int64, file string) store.PolicyReplica {
@@ -213,16 +217,26 @@ func TestAHigherGenerationWaitsForAProcessOfItAtEveryAddress(t *testing.T) {
 			if err != nil || committed.ProfileGeneration != 2 || committed.Revision == first.Revision {
 				t.Fatalf("commit once b has no process behind without one of generation 2 = %+v, %v; want generation 2 committed", committed, err)
 			}
+			if err := st.BeatPolicyReplica(ctx, replica("c-old", "https://c", 1, "one")); err != nil {
+				t.Fatal(err)
+			}
+			if waiting, err := st.ActivationWaiting(ctx, 2, "two", "configuration"); err != nil || len(waiting) != 0 {
+				t.Fatalf("ActivationWaiting for generation 2 with the head at it = %v, %v; want no address", waiting, err)
+			}
+			if waiting, err := st.ActivationWaiting(ctx, 3, "three", "configuration"); err != nil || !slices.Contains(waiting, "https://c") {
+				t.Fatalf("ActivationWaiting for generation 3 with c at generation 1 alone = %v, %v; want it naming c", waiting, err)
+			}
 
-			if _, err := st.Pool.Exec(ctx, `update policy_replicas set seen_at = seen_at - live_for - interval '61 minutes' where process = 'a-old'`); err != nil {
+			if _, err := st.Pool.Exec(ctx, `update policy_replicas set seen_at = seen_at - live_for - interval '61 minutes' where process in ('a-old', 'a-new')`); err != nil {
 				t.Fatal(err)
 			}
 			if err := st.BeatPolicyReplica(ctx, replica("a-new", "https://a", 2, "two")); err != nil {
 				t.Fatal(err)
 			}
-			var left int
-			if err := st.Pool.QueryRow(ctx, `select count(*) from policy_replicas where process = 'a-old'`).Scan(&left); err != nil || left != 0 {
-				t.Fatalf("a row aged an hour past its live_for is still there after a beat: %d, %v", left, err)
+			var pruned, own int
+			if err := st.Pool.QueryRow(ctx, `select (select count(*) from policy_replicas where process = 'a-old'),
+				(select count(*) from policy_replicas where process = 'a-new' and seen_at + live_for >= clock_timestamp())`).Scan(&pruned, &own); err != nil || pruned != 0 || own != 1 {
+				t.Fatalf("after a beat of a-new, with a-old and a-new aged an hour past their live_for: %d a-old rows and %d live a-new rows, %v; want 0 and 1", pruned, own, err)
 			}
 		})
 	}

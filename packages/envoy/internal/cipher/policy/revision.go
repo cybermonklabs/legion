@@ -35,18 +35,18 @@ type Revisions interface {
 // Activation is how a process takes part in activating a profile generation higher than the
 // head's. Two deployments of the broker can serve one database at two addresses and roll on their
 // own schedules, and a process behind a head of a higher generation refuses every decision
-// (requests' fence), so the store commits such a generation only once every address still served
-// at a lower one also has a process of it (policyrev.ErrActivationWaiting): until then the old
+// (requests' fence), so the store commits such a generation only while no address has live
+// processes of a lower generation alone (policyrev.ErrActivationWaiting): until then the old
 // processes go on deciding under the head they reach.
 type Activation interface {
-	// Announce records that this process can serve its own generation, profile file and
-	// configuration: its first complete load has built a set of them and is about to commit it.
-	// It runs before each commit of the first load, and its error fails that load.
-	Announce(ctx context.Context) error
-	// Wait answers nil once the first load, whose commit answered waiting, the
-	// policyrev.ErrActivationWaiting error, may run again, and an error that refuses the start
-	// otherwise.
-	Wait(ctx context.Context, waiting error) error
+	// Announce records that this process can serve generation, the profile file of digest
+	// profileFile and the configuration of digest configuration, its own: its first complete load
+	// has built a set of them and is about to commit it. It runs before each commit of the first
+	// load, and its error fails that load.
+	Announce(ctx context.Context, generation int64, profileFile, configuration string) error
+	// Wait answers nil once the first load, whose commit answered policyrev.ErrActivationWaiting,
+	// may run again, and an error that refuses the start otherwise.
+	Wait(ctx context.Context) error
 }
 
 // ErrPolicyStale is a process that cannot use the committed head: a partial reread that cannot

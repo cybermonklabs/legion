@@ -3155,20 +3155,22 @@ hold its List, and refuse only if the head is still unvalidated or moved again a
 request's creation, a reuse and a denial take no part in that bound and keep every other check.
 
 A pod of an older profile generation stays healthy on `GET /healthz` but answers `POLICY_STALE`
-to every operation the fence covers once the head is at a greater generation. So a greater
-generation activates only once every address that serves the database, envoy-broker's and
-cipherd's, has a pod of it. Each pod records in `policy_replicas` its `BROKER_PUBLIC_URL` and its
-generation, profile-file digest and configuration digest once its first complete load has built a
-set, and beats that row every five seconds; the row counts for fifteen seconds after its last beat.
-A new pod whose commit would leave an address with older pods alone waits in its first load: it
-logs `broker: the first policy load waits to activate this process's profile generation` naming
-those addresses, binds nothing, serves nobody and asks again every five seconds. The older pods go
-on serving until the last address has a new pod, and refuse once the head moves, while the new
-pods serve. A Deployment rolled alone completes only once the other rolls too, and a new pod that
-waits longer than its startup probe allows is restarted and waits again. This needs every serving
-pod on a release that records its row: roll such a release with the profiles file and the
-configuration unchanged before a change that takes a greater generation, since a pod of an earlier
-release counts at no address. Roll the fence out in two steps: first the build that carries it,
+to every operation the fence covers once the head is at a greater generation. Each pod records in
+`policy_replicas` its `BROKER_PUBLIC_URL` and its generation, profile-file digest and configuration
+digest once its first complete load has built a set, and beats that row every five seconds; the
+row is live for fifteen seconds after its last beat. A commit of a greater generation waits while an
+address, envoy-broker's or cipherd's, has a live row of a lower generation and no live row of the
+candidate's generation and both digests: the new pod's first load logs
+`broker: the first policy load waits to activate this process's profile generation` naming those
+addresses, binds nothing, serves nobody and asks again every five seconds. The older pods go on
+serving until then. The row that opens an address is a new pod's announcement, not its readiness,
+so once the head moves an older pod still serving there answers `POLICY_STALE` until the new pods
+pass their readiness, typically seconds, which the clients' retry covers. A Deployment rolled alone
+completes only once the other rolls too, and a new pod that waits longer than its startup probe
+allows is restarted and waits again. This needs every serving pod on a release that records its
+row: roll such a release with the profiles file and the configuration unchanged before a change
+that takes a greater generation, since a pod of an earlier release, or one whose row has aged out,
+counts at no address. Roll the fence out in two steps: first the build that carries it,
 with the profiles file unchanged at generation 0, on every pod; only once no older image runs, a
 profiles file at generation 1. A new pod checks its generation and its first complete load against
 the head before it serves, and an equal generation with other bytes fails its start; recover by
