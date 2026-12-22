@@ -983,7 +983,7 @@ test("models the pull request close, its reason and its GitHub comment", () => {
   }
 });
 
-test("models a handoff record and its event, which never carries the body", () => {
+test("models a handoff record and its event, which carries its waits and never the body", () => {
   const summary = {
     author: { id: "implementer-session", kind: "session" },
     created_at: "2026-10-26T12:00:00Z",
@@ -997,6 +997,8 @@ test("models a handoff record and its event, which never carries the body", () =
 
   const payload = { handoff_id: summary.id, phase: "implement", version: 2 };
   expect(HandoffRecordedPayloadSchema.parse(payload)).toEqual(payload);
+  const waiting = { ...payload, waits_for: ["b/requests/DSP-2.md", "a/requests/DSP-1.md"] };
+  expect(HandoffRecordedPayloadSchema.parse(waiting)).toEqual(waiting);
   const event: DispatchEvent = {
     actor: summary.author,
     created_at: summary.created_at,
@@ -1008,9 +1010,15 @@ test("models a handoff record and its event, which never carries the body", () =
     type: "handoff.recorded",
   };
   expect(event.type).toBe("handoff.recorded");
-  // Strict: a body (or any field the Go writer does not emit) is refused, as is a version below 1.
+  // Strict: a body (or any field the Go writer does not emit) is refused, as are a version below 1
+  // and a waits_for the writer leaves out (an empty list) or never writes (a text, a list of numbers).
   expect(HandoffRecordedPayloadSchema.safeParse({ ...payload, body: "{}" }).success).toBe(false);
   expect(HandoffRecordedPayloadSchema.safeParse({ ...payload, version: 0 }).success).toBe(false);
+  for (const waits of [[], "DSP-2", [2], null]) {
+    expect(HandoffRecordedPayloadSchema.safeParse({ ...payload, waits_for: waits }).success).toBe(
+      false
+    );
+  }
   expect(
     HandoffRecordedPayloadSchema.safeParse({ ...payload, handoff_id: undefined }).success
   ).toBe(false);
