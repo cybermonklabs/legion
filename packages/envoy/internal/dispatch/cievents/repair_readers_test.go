@@ -80,7 +80,7 @@ func (rig *readerRig) read(t *testing.T, o lanerepair.Object) ([]lanerepair.Answ
 // Readers holds one reader for each kind the repair reads, the check run's being lanerepair's.
 func TestReadersHoldOneReaderOfEachRepairKind(t *testing.T) {
 	readers := Readers()
-	want := []string{contracts.GithubCheckRun, contracts.GithubCheckSuite, contracts.GithubStatusKind, contracts.GithubWorkflowRun, lanerepair.SuiteRuns}
+	want := []string{contracts.GithubCheckRun, contracts.GithubCheckSuite, contracts.GithubStatusKind, contracts.GithubWorkflowJob, contracts.GithubWorkflowRun, lanerepair.SuiteRuns}
 	if got := slices.Sorted(maps.Keys(readers)); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
 		t.Fatalf("Readers holds %v, want %v", got, want)
 	}
@@ -104,6 +104,7 @@ func TestEachRepairReaderReadsItsOneObject(t *testing.T) {
 		{"check suite", lanerepair.Object{Kind: contracts.GithubCheckSuite, ID: 9001}, http.MethodGet, "/repos/octo-org/octo-repo/check-suites/9001", contracts.GithubCheckSuite, 9001},
 		{"workflow run", lanerepair.Object{Kind: contracts.GithubWorkflowRun, ID: 50405667600}, http.MethodGet, "/repos/octo-org/octo-repo/actions/runs/50405667600", contracts.GithubWorkflowRun, 50405667600},
 		{"workflow run attempt", lanerepair.Object{Kind: contracts.GithubWorkflowRun, ID: 50405667600, Attempt: 2}, http.MethodGet, "/repos/octo-org/octo-repo/actions/runs/50405667600/attempts/2", contracts.GithubWorkflowRun, 50405667600},
+		{"workflow job", lanerepair.Object{Kind: contracts.GithubWorkflowJob, ID: 50405667601}, http.MethodGet, "/repos/octo-org/octo-repo/actions/jobs/50405667601", contracts.GithubWorkflowJob, 50405667601},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			answer := fmt.Sprintf(`{ "id" : %d,  "read": %q }`, row.id, row.name)
