@@ -125,8 +125,8 @@ function sourceTokenNames(css: string): SchemeTokenNames {
   return { dark, light };
 }
 
-function main(): void {
-  const indexHtml = join(DIST_DIR, "index.html");
+function main(distDir = DIST_DIR): void {
+  const indexHtml = join(distDir, "index.html");
   if (!existsSync(indexHtml)) {
     throw new Error(
       `No built page found at ${indexHtml}. Run "bun run build:web" before "bun run check:classes".`
@@ -140,9 +140,20 @@ function main(): void {
         !/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href),
         `${indexHtml} links the stylesheet ${href}, which is no file of this build.`
       );
-      return readFileSync(join(DIST_DIR, href), "utf8");
+      return readFileSync(join(distDir, href), "utf8");
     })
     .join("\n");
+
+  // An attribute selector for this class invalidates the editor subtree on unrelated class
+  // changes, including the focus class ProseMirror removes when the comment box takes focus.
+  assert.ok(
+    !/\[class~=["']?not-prose["']?\]/.test(css),
+    "Typography must not invalidate descendants on unrelated class changes."
+  );
+  assert.ok(
+    /\.prose :where\(p\):not\(:where\(\.not-prose,\s*\.not-prose \*\)\)/.test(css),
+    "Typography must still exclude content inside not-prose."
+  );
 
   const tokens = [...collectClassTokens()].sort();
   assert.ok(
@@ -178,5 +189,5 @@ function main(): void {
 }
 
 if (import.meta.main) {
-  main();
+  main(process.argv[2]);
 }
