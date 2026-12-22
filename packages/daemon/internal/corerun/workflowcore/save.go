@@ -248,18 +248,24 @@ func recordRowOf(phases []record.PhaseRow, issue string, l line, at int64, role 
 // running or held) is the take's carrier's alone (take_merge, deferTake). A rise of the task's
 // TakenMerge, its witness that its work is on main, is marked first, in the apply that writes the
 // step, so a failed apply keeps no mark and the next Load reads it back (record.KeepTakenMerge,
-// which fails a task's second witness on the generation). Any other release of a
-// task held before its retro for its children (the settle's releaseHeldRetro: held for them, then
-// running or verifying at the same place) writes the task free of its hold here, and leaves the rest
-// of the release, the issue's status and write among it, to the carrier of its start (deferRelease,
-// Engine.ReleaseHeldStep). A move past the task's last step is kept for the apply's settle, which
-// starts each task it made ready (queueReady). A move into the wait on open children is the
-// await_children carrier's to stand the issue in, so it puts the issue nowhere here. The task of a
-// run with no plan rows has no row, and the step moves it nowhere.
+// which fails a task's second witness on the generation); the mark is the generation's, keyed by
+// the task's id, so the one task of a run with no plan rows keeps its witness too. Any other
+// release of a task held before its retro for its children (the settle's releaseHeldRetro: held for
+// them, then running or verifying at the same place) writes the task free of its hold here, and
+// leaves the rest of the release, the issue's status and write among it, to the carrier of its start
+// (deferRelease, Engine.ReleaseHeldStep). A move past the task's last step is kept for the apply's
+// settle, which starts each task it made ready (queueReady). A move into the wait on open children
+// is the await_children carrier's to stand the issue in, so it puts the issue nowhere here. The task
+// of a run with no plan rows has no row, and the step moves it nowhere.
 func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (string, error) {
 	standing, awaiting := "", false
 	for _, task := range next.Tasks {
 		before, _ := taskIn(was, task.ID)
+		if task.TakenMerge != before.TakenMerge && task.TakenMerge != (workflow.PullRequestKey{}) {
+			if err := record.KeepTakenMerge(ctx, c.store, tx, issue.Key, issue.Generation, task.ID, record.TakenMerge(task.TakenMerge)); err != nil {
+				return "", err
+			}
+		}
 		l, ok := lineOf(lines, task.ID)
 		if !ok || !l.planned {
 			continue
@@ -286,11 +292,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		// at its place, waiting for its join or not, writes it running there first.
 		starts := l.task.State == record.TaskWaiting && task.State == workflow.TaskRunning && (task.Wait != before.Wait || task.At != before.At)
 		waitEnded := false
-		if task.TakenMerge != before.TakenMerge && task.TakenMerge != (workflow.PullRequestKey{}) {
-			if err := record.KeepTakenMerge(ctx, c.store, tx, issue.Key, issue.Generation, task.ID, record.TakenMerge(task.TakenMerge)); err != nil {
-				return "", err
-			}
-		}
 		take := tookMerge(before, task)
 		if task.At != before.At || task.State != before.State || starts {
 			var err error
