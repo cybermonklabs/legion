@@ -46,11 +46,11 @@ const (
 // own run (its step_starts run of kind retro, of task a, under the implementer's claim) and on no
 // run of the merger's.
 //
-// In the first case the retro's agent ends its turn with the retro open, GitHub's merge of the
-// pull request moves the issue on, and the issue closes, each within the walk's bound while the
-// wait stands. At the wait's time on the test clock the retro's agent is sent the task that says
-// its wait's time came, and the wait ends with the cause "its time came", the retro's run still
-// open.
+// In the first case the retro's agent ends its turn with the retro open; the merger, another
+// session, registers and takes its task of the merging phase, GitHub's merge of the pull request
+// moves the issue on, and the issue closes, each within the walk's bound while the wait stands. At
+// the wait's time on the test clock the retro's agent is sent the task that says its wait's time
+// came, and the wait ends with the cause "its time came", the retro's run still open.
 //
 // In the second case the retro reports before the wait's time: the report ends the retro's run,
 // and the wait ends with it ("run ended"). At the wait's time the timer finds no standing wait:
@@ -63,7 +63,12 @@ func TestAParallelRetroWaitsOnItsOwnRun(t *testing.T) {
 		wait := w.declare()
 		w.agent.endTurn()
 
+		merger := w.r.worker(claim.RoleMerger)
+		if task := merger.take().Message; !strings.Contains(task, "Phase: merging.") {
+			t.Fatalf("the merger's task while the retro's wait stands = %q, want its task of the merging phase", task)
+		}
 		w.r.merge()
+		merger.endTurn()
 		w.r.waitPhaseOf(w.r.key, phase.Done)
 		after := w.storedWait(wait.ID)
 		if after.ended || after.mark != string(record.RunOpen) {
@@ -208,17 +213,18 @@ func (w *retroWaitWalk) declare() api.WaitView {
 }
 
 // timeComes moves the test clock past the wait's time and makes its wait_due row due on the wall
-// clock, which the outbox lists rows by (retroWaitOutboxSweep). The row must still be queued.
+// clock, which the outbox lists rows by (retroWaitOutboxSweep). The row must still be queued, due
+// at the wait's time, as doneByChecksRig.wakeComesDue reads its wake's row.
 func (w *retroWaitWalk) timeComes(wait api.WaitView) {
 	t := w.r.t
 	t.Helper()
 	if ahead := wait.WakeAt.Sub(w.clock.Now()); ahead >= 0 {
 		w.clock.pass(ahead + time.Second)
 	}
-	tag, err := w.r.st.Pool().Exec(context.Background(), `update outbox set next_at = now() where issue = $1 and kind = $2 and payload->>'id' = $3`,
-		w.r.key, string(record.OutboxKindWaitDue), wait.ID)
+	tag, err := w.r.st.Pool().Exec(context.Background(), `update outbox set next_at = now() where issue = $1 and kind = $2 and payload->>'id' = $3 and next_at = $4`,
+		w.r.key, string(record.OutboxKindWaitDue), wait.ID, wait.WakeAt)
 	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("bring the wait_due row of wait %s due now: %d rows, %v", wait.ID, tag.RowsAffected(), err)
+		t.Fatalf("bring the wait_due row of wait %s, due at its time %s, due now: %d rows, %v", wait.ID, wait.WakeAt.Format(time.RFC3339), tag.RowsAffected(), err)
 	}
 }
 
