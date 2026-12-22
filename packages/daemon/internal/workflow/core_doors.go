@@ -365,15 +365,16 @@ func (e *Engine) FactOpen(ctx context.Context) bool {
 }
 
 // PutTaskStanding writes issue where its tasks put it once the core moved task, or held it for a
-// verifying or released it (putScope): the copy of its phase and hold, and, where that phase is
-// another than the copy names, the phase's Dispatch status, its write queued, and the run's mark, as
-// a move's write of the issue does.
-func (e *Engine) PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
+// verifying or released it (putScopeWithFinish): the copy of its phase and hold, and, where that
+// phase is another than the copy names, the phase's Dispatch status, its write queued, and the
+// run's mark, as a move's write of the issue does. The adapter gives taskFinished on a new pass of
+// the task's steps, not on the write that attests them.
+func (e *Engine) PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, taskFinished bool) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return err
 	}
-	_, err = e.putScope(ctx, tx, &s)
+	_, err = e.putScopeWithFinish(ctx, tx, &s, taskFinished)
 	return err
 }
 

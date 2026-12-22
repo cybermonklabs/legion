@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // keptWorkerStart is the id of key's one start of role's phase worker — the supervise start that
@@ -243,7 +244,7 @@ func TestSignOffStillRefusesAnAlreadyAcceptingParentWithAReleasedChild(t *testin
 	seedMirrorChild(t, pool, child, "todo", parent)
 
 	by, generation, entry := rootArchitectsRead(t, pool, parent)
-	signOff, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "sign-off",
+	signOff, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "sign-off",
 		intake.SignOff{Issue: parent, By: by, Generation: generation, Entry: entry}, admission.engine)
 	if err != nil {
 		t.Fatalf("apply the sign-off of %s: %v", parent, err)

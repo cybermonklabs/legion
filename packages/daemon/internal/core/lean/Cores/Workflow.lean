@@ -110,6 +110,8 @@ import Cores.Workflow.Witnesses.MergedGate
 import Cores.Workflow.MergedGate
 import Cores.Workflow.Faults.MergedGateWaits
 import Cores.Workflow.Witnesses.MergedGateUnloaded
+import Cores.Workflow.MergesOfMain
+import Cores.Workflow.Faults.MergeOfMainWaits
 import Cores.Workflow.Witnesses.UnreadReturn
 import Cores.Workflow.UnreadRules
 import Cores.Workflow.Faults.UnreadWaits
@@ -125,6 +127,7 @@ import Cores.Workflow.Faults.LackingNamesNothing
 import Cores.Workflow.Faults.MergedGateReads
 import Cores.Workflow.Faults.MergedInputTold
 import Cores.Workflow.GateUnreadRules
+import Cores.Workflow.Witnesses.VerifyingForward
 import Cores.Workflow.Witnesses.GateUnreadable
 import Cores.Workflow.Faults.GateUnreadableWaits
 import Cores.Workflow.EntryZeroRuns
@@ -134,9 +137,13 @@ import Cores.Workflow.Faults.RoundStuckOpened
 import Cores.Workflow.Witnesses.DraftLinked
 import Cores.Workflow.Faults.DraftJudged
 import Cores.Workflow.Faults.AttestNamesOnly
+import Cores.Workflow.Faults.StaleReadOtherStep
+import Cores.Workflow.Faults.StaleReadRunZero
 import Cores.Workflow.CaseRules
 import Cores.Workflow.PullRequestRules
 import Cores.Workflow.Faults.PullRequestIgnored
+import Cores.Workflow.PullRequestOwn
+import Cores.Workflow.Faults.PullRequestTrustsOwn
 import Cores.Workflow.Faults.PullRequestOwnRow
 import Cores.Workflow.Faults.LateReviewAnyTask
 import Cores.Workflow.GateRules
@@ -209,6 +216,10 @@ import Cores.Workflow.Faults.S6RetryStartsHeld
 import Cores.Workflow.Faults.S6FreshDropped
 import Cores.Workflow.Faults.S6LostWorkerSilent
 import Cores.Workflow.Faults.S6CountedTwice
+import Cores.Workflow.OwnPullChange
+import Cores.Workflow.Faults.LateCloseCleared
+import Cores.Workflow.Faults.LateMergeCleared
+import Cores.Workflow.Faults.LateOwnMergeDropped
 import Cores.Workflow.LoadedPlan
 import Cores.Workflow.SignOffJoined
 import Cores.Workflow.Faults.SignOffRefused
@@ -223,6 +234,9 @@ import Cores.Workflow.Faults.AttestationReleasable
 import Cores.Workflow.LackingOnce
 import Cores.Workflow.Faults.SignOffStaleVisit
 import Cores.Workflow.Faults.AcceptanceReport
+import Cores.Workflow.Witnesses.SiblingTesters
+import Cores.Workflow.AttestHeadScope
+import Cores.Workflow.Faults.SiblingHeadsWait
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

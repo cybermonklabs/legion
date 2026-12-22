@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -506,14 +507,14 @@ func (r *leftRig) must(token claim.Token, ev supervise.Event) {
 	if err := machine.Handle(r.ctx, ev); err != nil {
 		r.t.Fatalf("handle %T for %s: %v", ev, token, err)
 	}
-	machine.Wait()
+	testwait.Returns(r.t, string(token)+"'s machine's decisions in flight to end", machine.Wait)
 }
 
 // settle waits for every send a machine of the rig started to have had its outcome handled.
 func (r *leftRig) settle() {
 	for token := range r.conns {
 		if machine, found := r.sup.Machine(token); found {
-			machine.Wait()
+			testwait.Returns(r.t, string(token)+"'s machine's decisions in flight to end", machine.Wait)
 		}
 	}
 }
@@ -547,7 +548,7 @@ func (r *leftRig) bringUp(token claim.Token, session string) {
 			r.t.Fatalf("handle %T for %s on %s: %v", ev, token, session, err)
 		}
 	}
-	machine.Wait()
+	testwait.Returns(r.t, string(token)+"'s machine's decisions in flight to end", machine.Wait)
 	if got := machine.Claim(); !supervise.SaidReady(got.State) || got.Session != session {
 		r.t.Fatalf("%s after its ready is %s on %q, want a claim that can be prompted on %s", token, got.State, got.Session, session)
 	}
@@ -575,7 +576,7 @@ func (r *leftRig) takeTask(token claim.Token) {
 			r.t.Fatalf("handle %T for %s: %v", ev, token, err)
 		}
 	}
-	machine.Wait()
+	testwait.Returns(r.t, string(token)+"'s machine's decisions in flight to end", machine.Wait)
 }
 
 // failTask is the provider refusing the task token's claim was given with an error that cannot
@@ -584,7 +585,7 @@ func (r *leftRig) takeTask(token claim.Token) {
 func (r *leftRig) failTask(token claim.Token) {
 	r.t.Helper()
 	machine := r.machine(token)
-	machine.Wait()
+	testwait.Returns(r.t, string(token)+"'s machine's decisions in flight to end", machine.Wait)
 	pending := machine.Claim().Pending
 	if pending == nil {
 		r.t.Fatalf("%s holds no task for its provider to refuse", token)
@@ -598,7 +599,7 @@ func (r *leftRig) failTask(token claim.Token) {
 			r.t.Fatalf("handle %T for %s: %v", ev, token, err)
 		}
 	}
-	machine.Wait()
+	testwait.Returns(r.t, string(token)+"'s machine's decisions in flight to end", machine.Wait)
 	if got := machine.Claim(); got.State != supervise.StateFailed {
 		r.t.Fatalf("%s after its provider's refusal is %s, want it failed", token, got.State)
 	}

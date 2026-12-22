@@ -13,10 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The sign-off mark follows the owner's latest sign-off across later steps and a terminal
@@ -265,9 +266,9 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 		pool, engine, clock := signedOffIntoRetro(t)
 		errRolledBack := errors.New("a later write of the move failed")
 		var marked bool
-		// The move runs in a transaction with the commit scope a fact's has (store.Transact), and
+		// The move runs in a transaction opened as a fact's is (store.TransactScoped), and
 		// the sentinel rolls it back after the merger's start is written.
-		err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+		err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 			ctx = engine.OpenFact(ctx)
 			issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
 			if err != nil {

@@ -48,7 +48,7 @@
 //     leaves it after the way back, written with the daemon stopped, and the daemon booted on it.
 //     What the way back does is the guide's section "Rolling back the release whose look report
 //     gives its look id" (docs/rollbacks/20261127171352_production_check_look_id.md), and which open looks the boot gives a new look id
-//     and a new task is workflow.Engine.RepairOpenChecks's, with its lookTaskGivesAnotherID. Each
+//     and a new task is workflow.Engine.RepairOpenChecks's, with its lookTaskRepairReason. Each
 //     part seeds one look: an open look with no look id (part 1), the last look (part 2), a look
 //     whose tester the operator holds (part 3), a look whose check holds the id made for the
 //     previous look (part 4), a look that ended at the operator's hold (part 5), a look beside a
@@ -211,9 +211,9 @@ type lookIDLive struct {
 // TestProductionCheckLookIDLive drives the proof's steps, each on a daemon of its own, in the
 // order of the Verification document. `id hidden` stays last, since it searches every look id the
 // steps before it saw.
+//
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names, which writes the file LEGION_E2E_DAEMON_LOG names, and whose steps watch spans for what must not happen.
 func TestProductionCheckLookIDLive(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names, which writes the
-	// file LEGION_E2E_DAEMON_LOG names, and whose steps watch spans for what must not happen.
 	if os.Getenv(liveNATSURLEnv) == "" {
 		t.Skipf("%s is unset, so there is no broker to drive the daemon's intake through; %s starts a nats-server and sets it", liveNATSURLEnv, lookIDScript)
 	}
@@ -2939,7 +2939,7 @@ func (f *lookIDFixture) loggedIndex(from int, want func(loggedRecord) bool) int 
 //
 // What the way back does is the guide's section "Rolling back the release whose look report gives
 // its look id" (docs/rollbacks/20261127171352_production_check_look_id.md), and which open looks the boot gives a new look id and a new
-// task is workflow.Engine.RepairOpenChecks's, with its lookTaskGivesAnotherID. After the way back,
+// task is workflow.Engine.RepairOpenChecks's, with its lookTaskRepairReason. After the way back,
 // the seed of parts 1, 2, 3, 5, 6 and 8 leaves the check with no look id (seedOlder says where
 // such a check comes from), so where those parts leave a look open the boot finds it with no look
 // id of its own. Part 7's seed leaves the check with the look id of the check a later merge
@@ -3542,7 +3542,7 @@ func (r *lookIDLive) upgradeRolledBackLook() {
 // then, and the tester does not answer it; with the daemon stopped the way back runs and keeps
 // look 1's id (seedOlder, wayBackKept), and the seed keeps that id (keepsID) and writes the
 // claim's delivery as the release before writes it, with no look id. The boot gives look 1 a new
-// look id and a new start (lookTaskGivesAnotherID, whose reason its log line gives), and the
+// look id and a new start (lookTaskRepairReason, whose reason its log line gives), and the
 // look's task with the new id reaches the tester relaunched on this change's contract; from its
 // turn a pass with the kept id is answered 409 CHECK_LOOK_NOT_OPEN and records nothing, and a
 // pending with the new id is answered 200 and recorded against look 1.

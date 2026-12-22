@@ -21,7 +21,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -64,7 +66,7 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -172,11 +174,17 @@ func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
 	r.apply(id, fact)
 }
 
-// drain runs the outbox as the lanes would until no row is due: each pass runs every row due when
-// it starts (outbox.RunOnce), so a start held behind its issue's branch row runs on the pass after
-// that row's. A row that waits or fails is retried on its backoff, which is due after the drain.
+// drain runs the outbox until no row it may run is due: each pass runs the rows due when it starts,
+// as outbox.RunOnce does, so a start held behind its issue's branch row runs on the pass after that
+// row's. Unlike a lane, it runs a row with an attempt behind it only if that row was due when the
+// drain began, so the drain's outcome does not depend on how long a loaded test binary takes over
+// its passes: a retry or a wait that comes due during the drain waits for a later drain, and so
+// does a backed-off row that a write during the drain makes due (ExpediteOutbox, an upsert's
+// least(next_at)). A row the store frees after an enqueue queued it again while it ran keeps no
+// attempt and runs at once.
 func (r *childArchitectRig) drain() {
 	r.t.Helper()
+	began := time.Now().UTC()
 	for range 8 {
 		settleOwedPasses(r.t, r.pool, r.handlers...)
 		testrank.Drain(r.t, r.pool, r.handlers...)
@@ -184,14 +192,23 @@ func (r *childArchitectRig) drain() {
 		if err != nil {
 			r.t.Fatalf("list the due outbox rows: %v", err)
 		}
+		due = slices.DeleteFunc(due, func(row record.OutboxRow) bool {
+			if row.Attempts > 0 && row.NextAt.After(began) {
+				return true
+			}
+			// The rows RunOnce leaves.
+			return (row.Kind == record.OutboxKindProjectControllerPublish && r.runner.putProjectController == nil) ||
+				!r.runner.runsLane(record.LaneOf(row.Kind))
+		})
 		if len(due) == 0 {
 			break
 		}
-		if err := r.runner.RunOnce(r.ctx); err != nil {
-			r.t.Fatalf("run the outbox: %v", err)
+		for _, row := range due {
+			// A row whose claim fails is logged by runRow and left for the next pass, as RunOnce leaves it.
+			_ = r.runner.runRow(r.ctx, row)
 		}
 		for _, m := range r.sup.supervised() {
-			m.Wait()
+			testwait.Returns(r.t, "the decisions in flight of "+string(m.Published().Token)+"'s machine to end", m.Wait)
 		}
 	}
 }

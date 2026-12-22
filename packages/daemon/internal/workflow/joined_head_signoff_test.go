@@ -118,7 +118,7 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 					before.State, before.Place, before.StepWait, stepPlace(2))
 			}
 			by, generation, entry := treeArchitectsRead(t, f.pool, f.engine, f.issue.Key)
-			result, err := factAnswered(t, f, "sign-off-b", intake.SignOff{Issue: f.issue.Key, By: by, Generation: generation, Entry: entry, Task: "b"})
+			result, err := factAnswered(t, f.pool, f.engine, "sign-off-b", intake.SignOff{Issue: f.issue.Key, By: by, Generation: generation, Entry: entry, Task: "b"})
 			after := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]
 			t.Logf("the sign-off: error %v, refusal %+v; B before = passed head %q, joined head %q, inputs %v; after = state %s, place %+v, wait %q, passed head %q, joined head %q, inputs %v",
 				err, result.Refusal, before.PassedHead, before.JoinedHead, before.JoinedInputs,

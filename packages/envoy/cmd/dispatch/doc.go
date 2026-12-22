@@ -285,14 +285,37 @@
 // its owner, the earlier event and its publish_error. Each failed attempt to publish that earlier
 // event logs dispatch outbox: publish event at ERROR.
 //
-// envoy_dispatch_document_replacements_unguarded_total counts full-document replacements made
-// without a version guard. Dispatch accepts them until every deployed dispatch client sends a
-// version token. Each logs the artifact and document at INFO, not the caller.
-// Use the upload path and time to match the access log, which carries the caller and User-Agent.
+// envoy_dispatch_document_replacements_unguarded_total counts full-document replacements of
+// readable documents made without a version guard. Dispatch accepts them until every deployed
+// dispatch client sends a version token. Each logs kind=replacement, the artifact and document
+// at INFO, not the caller. Use the upload path and time to match the access log, which carries
+// the caller and User-Agent.
 //
 // envoy_dispatch_file_replacements_unguarded_total counts the same unguarded replacements of files
 // and pictures, including dashboard uploads. It logs the artifact and file at INFO without the
 // caller.
+//
+// envoy_dispatch_document_repairs_total separately counts full-document uploads that repair a
+// document outside the Proof schema. Such a document has no version token to supply. Each repair
+// logs kind=repair, the artifact and document at INFO, not the caller. Repairs do not increase
+// envoy_dispatch_document_replacements_unguarded_total.
+//
+// Both document counters start at zero when the process starts. A scrape window that includes a
+// restart therefore counts each process's first replacement and first repair.
+//
+// envoy_dispatch_auth_duration_seconds{credential} is a histogram of the time each request, and
+// each socket upgrade, spent deciding who it comes from: every resolution of its credential (a
+// broker-issued token's introspection and its DPoP proof's spend among them) and the limited-token
+// and scope gates, never its handler's work between them. It is observed once per request on the
+// API route table, on the /auth routes that resolve a caller (GET /auth/whoami, POST
+// /auth/logout), on the RUM forward (POST /api/v2/rum/forward) and on the GitHub proxy
+// (/api/github/rest/) as its access-log line is written, and once per socket upgrade as the
+// upgrade's resolution returns. It observes no socket's check of its caller each second, and no
+// request whose route resolves no caller and runs no access gate (/healthz, /livez, /metrics,
+// /auth/start, /auth/callback, /auth/_dev/signin, POST /api/csp-reports, GET /api/v1)
+// (api/auth_series.go). credential is cookie, iap, header, personal_token, broker_token,
+// shared_token, service_token or none (a request that presented no credential its route reads),
+// and the buckets are 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5 and 1 second.
 //
 // envoy_dispatch_search_record_failures_total counts failed search record writes without changing
 // the search response. A warning names the record ID and source, not the search text, caller or
@@ -355,9 +378,11 @@
 // resource, source and class (primary or secondary), independent of the window slots. The
 // installation label is omitted when unknown, and an unknown resource is labelled unknown.
 // Each refusal also writes a github_quota_refusal record without request or response contents.
-// A GraphQL HTTP 200 needs rate-limit wording or a typed error in the already-read GitHub
-// error envelope; a successful last point is not a refusal. A client that supplies no such
-// body does not observe those HTTP 200 refusals. A local hold does not produce an observation.
+// A GraphQL HTTP 200 needs a typed error or affirmative wording in the complete error
+// envelope. A GraphQL HTTP 403 or 429 can carry that envelope or a REST error message.
+// A successful reply or an existing hold is not a refusal.
+// github_quota_inspection_gap records response identity and time when the body cannot be
+// classified. The observation still retains independently valid header evidence.
 // A new process has no refusal timestamp until it sees one, not a zero series.
 //
 // envoy_dispatch_http_request_duration_seconds{method, route, code} is the server's time for each

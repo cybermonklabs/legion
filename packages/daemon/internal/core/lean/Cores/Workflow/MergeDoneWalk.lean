@@ -256,7 +256,7 @@ theorem mem_of_stepAt_attests {X : Task} {p : Int64} (ha : (stepAt X p).1.attest
 /-- A place `attestedInputs` reads at is a step of the line that attests. -/
 theorem attests_of_attestedInputs {s : State} {X : Task} {p : Int64} (h : attestedInputs s X p ≠ []) :
     (stepAt X p).1.attests = true := by
-  unfold attestedInputs at h
+  simp only [attestedInputs_eq] at h
   split at h
   · exact absurd rfl h
   · generalize hst : stepAt X p = st at h ⊢
@@ -865,6 +865,10 @@ theorem KeepsMain.queueAttestationRead {a x : Stepping} {s' : State} {t : Task} 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' kmn_step
 
+theorem KeepsMain.readForward {a x : Stepping} {t : Task} {head : String} (h : KeepsMain a x) :
+    KeepsMain a (readForward x t head) :=
+  readForward_of (P := KeepsMain a) h (fun _ _ => KeepsMain.emit h) t head
+
 /-- A wait for attestation, set at a place that is no merge. -/
 theorem KeepsMain.waitAttestation {a x : Stepping} {ti : Nat} (h : KeepsMain a x)
     (hph : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).1.phase ≠ Merging) :
@@ -1316,7 +1320,9 @@ theorem KeepsMain.returnLacking {a x : Stepping} (h : KeepsMain a x) : KeepsMain
         · exact KeepsMain.returnMoved hp
       · split
         · exact KeepsMain.rejoinAttester hp
-        · exact hp
+        · split
+          · exact KeepsMain.readForward hp
+          · exact hp
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`): the task waits
 for its attestation at an attesting step, which is no merge. -/

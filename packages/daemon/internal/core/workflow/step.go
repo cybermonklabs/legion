@@ -126,8 +126,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 		word, _ := handoffOf(stands)
 		if clause := behindClause(word != "", r.Commit, s.PullRequest.Head, entry.MovedBack); clause != "" {
-			if runsFreeAt(s.Tasks, entry.Task, entry.Place) {
-				step, _ := stepAt(t, entry.Place)
+			if i, ok := freeTaskAt(s.Tasks, entry.Task, entry.Place); ok {
+				step, _ := stepAt(s.Tasks[i], entry.Place)
 				owe := Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place, Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack}
 				if owes(s.Owed, r.Claim, entry) {
 					owe.Resent = true
@@ -190,12 +190,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuse(400, "HANDOFF_REPORT_UNEXPECTED", reportUnexpectedWords(r.Role, reported, s.Issue))
 	}
 	endsRetro := current && stands == Retro
-	if endsRetro && r.Rating == 0 && r.MustRate {
-		return st.refuse(400, "PLAN_RATING_REQUIRED", ratingRequiredWords(completionOfWords(reported, s.Issue)))
-	}
-	if !endsRetro && r.Rating != 0 {
-		return st.refuse(400, "PLAN_RATING_UNEXPECTED", ratingUnexpectedWords(completionOfWords(reported, s.Issue)))
-	}
 
 	before := reviewRound(s, t, row, at)
 	row.Reviews = reviewHistory(s, t, row, r.Role)
@@ -234,7 +228,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		word = ""
 	}
 	carried := Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}
+		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}
 	if lateReview {
 		run, _ := reportedRun(s, r)
 		st.tellLateReview(ti, run.Entry, carried, row)
@@ -1062,12 +1056,12 @@ func scopeTask(s State, r Report) string {
 	return ""
 }
 
-// runsFreeAt reports whether the task id runs at place and waits for nothing: the one case where a
+// freeTaskAt finds the task that runs at place and waits for nothing: the one case where a
 // report behind its role's entry sends that entry again (rule 8c). A task in any wait gets the
 // refusal alone, and the release of its wait owes a fresh entry.
-func runsFreeAt(tasks []Task, id string, place int64) bool {
+func freeTaskAt(tasks []Task, id string, place int64) (int, bool) {
 	i, ok := taskIndex(tasks, id)
-	return ok && tasks[i].State == TaskRunning && tasks[i].Wait == "" && tasks[i].At == place
+	return i, ok && tasks[i].State == TaskRunning && tasks[i].Wait == "" && tasks[i].At == place
 }
 
 func taskIndex(tasks []Task, id string) (int, bool) {

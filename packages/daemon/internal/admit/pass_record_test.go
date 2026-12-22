@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -103,7 +104,7 @@ func tickRolledBack(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	seedFixtureRank(t, pool, admission)
 	chain := append(Handlers(record.NewStore(), acmeProject, admission.engine, admission), failingHandler{})
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "controller", "the pass", intake.ControllerTick{}, chain...); err == nil {
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "controller", "the pass", intake.ControllerTick{}, chain...); err == nil {
 		t.Fatalf("the fact applied, want it to fail and roll back after the pass")
 	}
 }
@@ -176,19 +177,23 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				// The tree-lifecycle opens and the reservation take the project barrier, which only a
+				// transaction the runner marked takes: the fixture's transaction stands for the runner's
+				// (testpg.Held).
+				held := testpg.Held(t, context.Background())
 				inTx(t, pool, func(tx pgx.Tx) {
 					records := record.NewStore()
-					if _, err := records.OpenTreeLifecycle(context.Background(), tx, token, "ACME-12", treelifecycle.AuthorityOperator); err != nil {
+					if _, err := records.OpenTreeLifecycle(held, tx, token, "ACME-12", treelifecycle.AuthorityOperator); err != nil {
 						t.Fatalf("open the operator's tree under ACME-12: %v", err)
 					}
 					for _, opened := range []struct {
 						key       string
 						authority treelifecycle.Authority
 					}{{"ACME-13", treelifecycle.AuthorityWorkflow}, {"ACME-15", treelifecycle.AuthorityOperator}} {
-						if _, err := records.OpenTreeLifecycle(context.Background(), tx, token, opened.key, opened.authority); err != nil {
+						if _, err := records.OpenTreeLifecycle(held, tx, token, opened.key, opened.authority); err != nil {
 							t.Fatalf("open the %s tree of %s: %v", opened.authority, opened.key, err)
 						}
-						if _, err := treelifecycle.ReserveCleanup(context.Background(), tx, token, opened.key, opened.authority); err != nil {
+						if _, err := treelifecycle.ReserveCleanup(held, tx, token, opened.key, opened.authority); err != nil {
 							t.Fatalf("reserve the cleanup of %s's tree: %v", opened.key, err)
 						}
 					}
@@ -333,7 +338,7 @@ func applyThroughCompletion(t *testing.T, pool *pgxpool.Pool, admission *Admissi
 	t.Helper()
 	seedFixtureRank(t, pool, admission)
 	ctx := t.Context()
-	counted := countedFixturePool(pool)
+	counted := testpg.ForProject(pool)
 	routed, handlers := asTheDaemon(t, ctx, counted, id, fact, Handlers(record.NewStore(), acmeProject, admission.engine, admission))
 	result, err := intake.ApplyFact(ctx, counted, "api", id, routed, handlers...)
 	if err != nil || result.Refusal != nil {

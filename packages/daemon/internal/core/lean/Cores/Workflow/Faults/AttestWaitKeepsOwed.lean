@@ -70,7 +70,9 @@ def prState : State := { (default : State) with
   runningAgents := [{ occA with place := 1, claimAgent := "i" }, occZ],
   lastEffect := 1 }
 
-def prEvent : PullRequestEvent := { (default : PullRequestEvent) with task := "a", pullRequest := prOpen, own := true }
+/-- The implementation's own pull request: `prState` holds it (`prOpen`'s Repo and Number), so the core derives Own
+(`State.ownsPullRequest`, INFRA-6532's slice S1). -/
+def prEvent : PullRequestEvent := { (default : PullRequestEvent) with task := "a", pullRequest := prOpen }
 
 /-! ## The copy after the decision keeps the invariant on the same runs -/
 
@@ -176,7 +178,7 @@ def moveOnOld (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (w
 
 /-- The copy's `pullRequestEvent` with `moveOnOld`. -/
 def pullRequestOld (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
-  if !p.own then
+  if !s.ownsPullRequest p.pullRequest then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }
@@ -196,7 +198,7 @@ def pullRequestOld (s : State) («at» : Core.Time) (p : PullRequestEvent) : Sta
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOnOld st ti { word, version := row.version, role := row.role, session := row.session,
                                head := row.commit, verdict := row.verdict, summary := row.summary,
-                               body := row.report } ended worked
+                               body := row.report, record := row.record } ended worked
   else if p.tells && pr.state == PullRequestOpen then
     st := tellPullRequestAtAnotherHead st t row.commit pr
   return (st.s, st.effects)

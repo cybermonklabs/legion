@@ -439,6 +439,10 @@ theorem Fields.returnMoved {st : Stepping} {id : String} {why : FailedInput} (h 
   fields_unfold [Workflow.returnMoved]
   repeat' fields_step
 
+theorem Fields.readForward {st : Stepping} {t : Task} {head : String} (h : Fields a st) :
+    Fields a (readForward st t head) :=
+  readForward_of (P := Fields a) h (fun _ _ => fields_emit h) t head
+
 theorem Fields.lackingStep {s0 : State} {t : Task} {p : Stepping} (h : Fields a p) :
     Fields a (lackingStep s0 t p) := by
   fields_unfold [Workflow.lackingStep]
