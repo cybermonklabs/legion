@@ -293,10 +293,17 @@ func TestSearchDocumentSnippetWindowsAroundADeepMatch(t *testing.T) {
 //
 //nolint:paralleltest // createStaged's hook is process-wide.
 func TestSearchFindsALateWordOfANestedListInATypedBlock(t *testing.T) {
-	const query = "late-requirement-3"
+	const query = "zymurgynested"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
-	markdown, _ := contentVersionsShape(t, "content-versions-requirement-nested-list.md")
+	shape, _ := contentVersionsShape(t, "content-versions-requirement-nested-list.md")
+	// The shape's last nested word, late-requirement-3, shares the stem requir with its first
+	// item's words, so a keyword read that lost the nested items would still find the document by
+	// it: the row's copy puts there a word whose stem no other word of the document holds.
+	markdown := strings.Replace(shape, "late-requirement-3", query, 1)
+	if !strings.HasSuffix(markdown, " "+query+".\n:::\n") {
+		t.Fatalf("the corpus shape is %q, want its last nested item to end with late-requirement-3", shape)
+	}
 	restore := createStaged(t)
 	issue := createInteractionIssue(t, handler, "SRCL", "A listed requirement",
 		"# Lists\n\nAn opening paragraph that names no item of the list.\n\n"+markdown)

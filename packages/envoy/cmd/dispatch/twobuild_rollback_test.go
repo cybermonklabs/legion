@@ -38,6 +38,10 @@ func rollbackEnv(settle time.Duration) map[string]string {
 // rollbackWord is a word only the widened document's list holds, which coverage and search find.
 const rollbackWord = "zymurgyrollback"
 
+// previousReleaseWord is a word only the never-widened document the previous release uploads
+// holds, which its search worker indexes.
+const previousReleaseWord = "quillwortprevious"
+
 // documentFingerprint is what a floored document holds that the previous release must not change:
 // its decoded stored state, and the bytes of its stored rows and the guarded columns of its derived
 // rows. An owed mark, a version or an excerpt version set to null, is no guarded column, and the
@@ -91,6 +95,37 @@ func ageForCompaction(t *testing.T, database *store.Store, documents ...string) 
 	}
 }
 
+// queueSearchItems leaves each document a search-item queue row, as a write of the head leaves one
+// that its worker has not taken yet, so the next process to serve takes those rows before any of
+// its own writes' rows.
+func queueSearchItems(t *testing.T, database *store.Store, documents ...string) {
+	t.Helper()
+	for _, id := range documents {
+		if _, err := database.Pool.Exec(context.Background(), `insert into search_items_queue (kind, item_id) values ('document', $1)`, id); err != nil {
+			t.Fatalf("queue the search row of %s: %v", id, err)
+		}
+	}
+}
+
+// searchQueueRead is what a search worker has left: the rows search_items_queue holds, and
+// whether a document's search row holds a word.
+type searchQueueRead struct {
+	queued  int
+	indexed bool
+}
+
+func readSearchQueue(t *testing.T, database *store.Store, artifactID, word string) searchQueueRead {
+	t.Helper()
+	var read searchQueueRead
+	if err := database.Pool.QueryRow(context.Background(), `
+		select (select count(*) from search_items_queue),
+		       exists (select 1 from search_items where kind = 'document' and id = $1 and strpos(text, $2) > 0)`,
+		artifactID, word).Scan(&read.queued, &read.indexed); err != nil {
+		t.Fatalf("read the search queue and the search row of %s: %v", artifactID, err)
+	}
+	return read
+}
+
 // repairUpload sends content as the document name of issue key through p as a page's repair
 // upload is sent: the person's login, the page's Dispatch-Login, and the precondition naming the
 // document's token where withBase is set, none otherwise. idempotency is the attempt's key, "" for
@@ -117,8 +152,10 @@ func repairUpload(t *testing.T, p *dispatchProcess, key, name, content string, w
 // back. With a process of each build live, the head's process answers each page repair upload of a
 // floored document, with and without a precondition, with the conflict naming the roll. The
 // previous release then boots alone: its compaction folds the never-widened document's aged rows,
-// which two later edits wrote, and its older client's writes, its edits route, an accepted
-// suggestion and its repair upload change no floored document; the guarded part stays stored.
+// which two later edits wrote; its search worker takes the queue row each document was left with
+// and indexes a never-widened document it uploads; and its older client's writes, its edits route,
+// an accepted suggestion and its repair upload change no floored document; the guarded part stays
+// stored.
 // This tree boots again: the widened spec is editable and coverage, references and search include
 // its list; the predecessor lands the part; once the owed settlements are committed its compaction
 // folds the floored documents with no guard refusal; and with no previous release live a page's
@@ -198,6 +235,7 @@ func TestTheRollback(t *testing.T) {
 	if aged := agedRows(t, d.database, neverID); aged < 2 {
 		t.Fatalf("the never-widened document holds %d aged rows, want more than one, so its compaction has rows to fold", aged)
 	}
+	queueSearchItems(t, d.database, neverID, widenedID, uploadedID, removedID, partID)
 	previous = d.twoBuilds.startPrevious(t, rollbackEnv(time.Hour))
 	const repairKey = "the-previous-release-repair"
 
@@ -213,6 +251,24 @@ func TestTheRollback(t *testing.T) {
 		})
 		if aged > 1 {
 			t.Fatalf("the previous release left %d aged rows of the never-widened document unfolded after 5m", aged)
+		}
+	})
+
+	t.Run("the previous release's search worker", func(t *testing.T) {
+		made, notesID := uploadWrite(t, previous, neverKey, "never-notes", "# Never widened\n\nUploaded by the previous release: "+previousReleaseWord+".\n")
+		if made.status != http.StatusCreated {
+			t.Fatalf("the previous release's upload of a never-widened document: %s", made)
+		}
+		// A bound, not the test's own give-up: a queue row the storage guard keeps the worker from
+		// taking stays at the head of the queue, and every batch that takes it fails.
+		deadline := time.Now().Add(2 * time.Minute)
+		read := testwait.Until(t, "the previous release's search worker to take every queue row", func() (searchQueueRead, bool) {
+			read := readSearchQueue(t, d.database, notesID, previousReleaseWord)
+			return read, (read.queued == 0 && read.indexed) || time.Now().After(deadline)
+		})
+		if read.queued != 0 || !read.indexed {
+			t.Fatalf("after 2m the search-item queue holds %d rows, and the search row of the previous release's upload holds %s: %t; want no row left and the word held",
+				read.queued, previousReleaseWord, read.indexed)
 		}
 	})
 
