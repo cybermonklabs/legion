@@ -453,11 +453,14 @@ func TestAPageUpdateCannotIntroduceAQualifiedNeedWhileStaged(t *testing.T) {
 		name      string
 		stage     bool
 		trusted   bool
-		duplicate bool
+		duplicate string
 	}{
 		{name: "off", stage: true},
 		{name: "first qualified need arrives in a trusted commit", stage: true, trusted: true},
-		{name: "a surviving duplicate cannot borrow a deleted task's need", stage: true, duplicate: true},
+		{name: "a surviving duplicate cannot borrow a deleted task's need", stage: true, duplicate: "keep"},
+		{name: "renaming the duplicate permits a later paste", stage: true, duplicate: "rename"},
+		{name: "renaming the duplicate permits a paste in the same edit", stage: true, duplicate: "rename and paste"},
+		{name: "a renamed live owner cannot donate its need", stage: true, duplicate: "rename owner"},
 		{name: "on"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -497,45 +500,68 @@ func TestAPageUpdateCannotIntroduceAQualifiedNeedWhileStaged(t *testing.T) {
 				t.Fatalf("the kept qualified need and a new local need got status %d, want accepted", got)
 			}
 			fragment := writer.GetXmlFragment(fragmentName)
-			if tc.duplicate {
+			insertTask := func(tx *crdt.Transaction, index int, needs []any) *crdt.YXmlElement {
+				task := crdt.NewYXmlElement("plan_task")
+				fragment.InsertElement(tx, index, task)
+				task.SetAttribute(tx, pmdoc.BlockIDAttr, "build")
+				if len(needs) != 0 {
+					task.SetAttributeValue(tx, "needs", needs)
+				}
+				body := crdt.NewYXmlElement("paragraph")
+				task.InsertElement(tx, 0, body)
+				text := crdt.NewYXmlText()
+				body.InsertText(tx, 0, text)
+				text.Insert(tx, 0, "Body.", nil)
+				return task
+			}
+			if tc.duplicate == "rename owner" {
+				owner := elementOfType(t, fragment, "plan_task")
+				rename := docspeer.Transact(writer, func(tx *crdt.Transaction) {
+					owner.SetAttribute(tx, pmdoc.BlockIDAttr, "other")
+					insertTask(tx, 0, []any{kept, local})
+				})
+				if got := sendFrame(rename); got != 0 {
+					t.Fatalf("the renamed live task donated a qualified need: status %d, want refused", got)
+				}
+				return
+			}
+			var duplicate *crdt.YXmlElement
+			if tc.duplicate != "" {
 				insert := docspeer.Transact(writer, func(tx *crdt.Transaction) {
-					task := crdt.NewYXmlElement("plan_task")
-					fragment.InsertElement(tx, 1, task)
-					task.SetAttribute(tx, pmdoc.BlockIDAttr, "build")
-					task.InsertElement(tx, 0, crdt.NewYXmlElement("paragraph"))
+					duplicate = insertTask(tx, 1, nil)
 				})
 				if got := sendFrame(insert); got != 1 {
 					t.Fatalf("inserting the second task without a qualified need got status %d, want accepted", got)
 				}
 			}
 			// An outliner move sends the cut and paste as separate updates.
-			cut := docspeer.Transact(writer, func(tx *crdt.Transaction) { fragment.Delete(tx, 0, 1) })
+			cut := docspeer.Transact(writer, func(tx *crdt.Transaction) {
+				fragment.Delete(tx, 0, 1)
+				if duplicate != nil && tc.duplicate != "keep" {
+					duplicate.SetAttribute(tx, pmdoc.BlockIDAttr, "other")
+				}
+				if tc.duplicate == "rename and paste" {
+					insertTask(tx, 0, []any{kept, local})
+				}
+			})
 			if got := sendFrame(cut); got != 1 {
-				t.Fatalf("cut got status %d, want accepted", got)
+				t.Fatalf("cut edit got status %d, want accepted", got)
 			}
 			waitForLandedAppends(t, s, room)
-			if tc.duplicate {
+			if tc.duplicate == "keep" {
 				if got := send(kept); got != 0 {
 					t.Fatalf("the surviving task borrowed a deleted task's qualified need: status %d, want refused", got)
 				}
 				return
 			}
-			if findElement(s.srv.GetDoc(room).GetXmlFragment(fragmentName), "plan_task") != nil {
+			if tc.duplicate == "" && findElement(s.srv.GetDoc(room).GetXmlFragment(fragmentName), "plan_task") != nil {
 				t.Fatal("the task was still in the room after its cut was stored")
 			}
-			paste := docspeer.Transact(writer, func(tx *crdt.Transaction) {
-				task := crdt.NewYXmlElement("plan_task")
-				fragment.InsertElement(tx, 0, task)
-				task.SetAttribute(tx, pmdoc.BlockIDAttr, "build")
-				task.SetAttributeValue(tx, "needs", []any{kept, local})
-				body := crdt.NewYXmlElement("paragraph")
-				task.InsertElement(tx, 0, body)
-				text := crdt.NewYXmlText()
-				body.InsertText(tx, 0, text)
-				text.Insert(tx, 0, "Body.", nil)
-			})
-			if got := sendFrame(paste); got != 1 {
-				t.Fatalf("the paste after the cut got status %d, want accepted", got)
+			if tc.duplicate != "rename and paste" {
+				paste := docspeer.Transact(writer, func(tx *crdt.Transaction) { insertTask(tx, 0, []any{kept, local}) })
+				if got := sendFrame(paste); got != 1 {
+					t.Fatalf("the paste after the cut got status %d, want accepted", got)
+				}
 			}
 			waitForLandedAppends(t, s, room)
 			before := crdt.EncodeStateAsUpdateV1(s.srv.GetDoc(room), nil)

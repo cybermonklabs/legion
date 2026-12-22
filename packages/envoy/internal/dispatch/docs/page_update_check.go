@@ -118,9 +118,16 @@ func (r *issueTreeHolds) forget(block heldBlock, element weak.Pointer[crdt.YXmlE
 	r.byBlock[block] = group
 }
 
-func (o issueTreeOwner) live(view *crdt.ApplyView) bool {
+func (o issueTreeOwner) livesAt(view *crdt.ApplyView, id string) bool {
 	element := o.element.Value()
-	return element != nil && !view.Deleted(element)
+	return element != nil && !view.Deleted(element) && blockIDOf(view, element) == id
+}
+
+func (o issueTreeOwner) departedValues(view *crdt.ApplyView) map[string][]string {
+	if element := o.element.Value(); element != nil && !view.Deleted(element) {
+		return nil // A rename is not a cut.
+	}
+	return o.values
 }
 
 // retire keeps a cut block's values only when its whole typed ID is absent. A surviving duplicate
@@ -132,16 +139,18 @@ func (r *issueTreeHolds) retire(view *crdt.ApplyView, element *crdt.YXmlElement)
 		return
 	}
 	group := r.byBlock[block]
-	if group.first.live(view) || slices.ContainsFunc(group.more, func(owner issueTreeOwner) bool { return owner.live(view) }) {
+	if group.first.livesAt(view, block.id) || slices.ContainsFunc(group.more, func(owner issueTreeOwner) bool {
+		return owner.livesAt(view, block.id)
+	}) {
 		r.forget(block, key)
 		return
 	}
-	kept := group.first.values
+	kept := group.first.departedValues(view)
 	delete(r.byElement, group.first.element)
 	for _, owner := range group.more {
 		delete(r.byElement, owner.element)
 		if len(kept) == 0 {
-			kept = owner.values
+			kept = owner.departedValues(view)
 		}
 	}
 	if len(kept) == 0 {
@@ -196,7 +205,7 @@ func (h *heldSizes) rememberIssueTree(view *crdt.ApplyView, element *crdt.YXmlEl
 
 // references lets each live element keep only its own values. A new element may use the
 // departed block's values if no old element of that ID survives in this update.
-func (g issueTreeOwners) references(view *crdt.ApplyView, node *crdt.YXmlElement, attribute string) []string {
+func (g issueTreeOwners) references(view *crdt.ApplyView, node *crdt.YXmlElement, id, attribute string) []string {
 	if len(g.first.values) == 0 && len(g.more) == 0 {
 		return nil
 	}
@@ -204,14 +213,21 @@ func (g issueTreeOwners) references(view *crdt.ApplyView, node *crdt.YXmlElement
 	if first == node {
 		return g.first.values[attribute]
 	}
-	held, live := g.first.values[attribute], first != nil && !view.Deleted(first)
+	var held []string
+	live := first != nil && !view.Deleted(first)
+	if live {
+		live = blockIDOf(view, first) == id
+	} else {
+		held = g.first.values[attribute]
+	}
 	for _, owner := range g.more {
 		element := owner.element.Value()
 		if element == node {
 			return owner.values[attribute]
 		}
-		live = live || element != nil && !view.Deleted(element)
-		if len(held) == 0 {
+		if element != nil && !view.Deleted(element) {
+			live = live || blockIDOf(view, element) == id
+		} else if len(held) == 0 {
 			held = owner.values[attribute]
 		}
 	}
@@ -226,7 +242,7 @@ func (h *heldSizes) checkIssueTree(view *crdt.ApplyView, node *crdt.YXmlElement,
 		return nil
 	}
 	group := h.refs.byBlock[heldBlock{id: id, typ: node.NodeName}]
-	return pmdoc.CheckIssueTreeCreation(node.NodeName, attribute, id, h.issue, value, group.references(view, node, attribute))
+	return pmdoc.CheckIssueTreeCreation(node.NodeName, attribute, id, h.issue, value, group.references(view, node, id, attribute))
 }
 
 // heldSizesOf reads fragment, doc's, once for its heldSizes.
