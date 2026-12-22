@@ -1007,8 +1007,8 @@ func (p *consumerProgress) lastHandled() time.Time {
 // that order (ConsumerLag), read fresh from JetStream: per consumer one CONSUMER.INFO and, while
 // messages wait, one STREAM.MSG.GET per filter subject for the first message at or after the
 // sequence above its ack floor on that subject, the smallest sequence's time being the oldest; a
-// message at that sequence ends the reads, since no filter can give an older one. The consumers
-// the same time, each within consumerLagBound of its own, and each consumer's gets within
+// message at that sequence ends the reads, since no filter can give an older one. The consumers are
+// read at the same time, each within consumerLagBound of its own, and each consumer's gets within
 // consumerOldestBound of their own, so a read that does not answer costs only its own consumer
 // its answer: never another consumer's info, nor its own consumer's waiting count.
 // Each consumer's info is read through a handle of its own, as DispatchPosition reads, so nothing
