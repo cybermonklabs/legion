@@ -864,7 +864,8 @@ func idleRigSendDuringTheStop(t *testing.T, rig *idleWakeRig, issue idleRigIssue
 // allowance, which the rig cannot shorten. The row keeps the registration's directory and time.
 func (r *idleWakeRig) stopTopicInterest(t *testing.T, issue idleRigIssue) {
 	t.Helper()
-	ctx := r.listener.ctx
+	ctx, cancel := replyContext(t)
+	defer cancel()
 	session := r.session(issue)
 	bucket, err := r.js.KeyValue(ctx, "envoy_interests")
 	if err != nil {
@@ -892,7 +893,9 @@ func (r *idleWakeRig) stopTopicInterest(t *testing.T, issue idleRigIssue) {
 	// A listener of the release before this one refuses the stopped row (500, "is unreadable"),
 	// so that answer also lets the negative control reach the wake assertion.
 	idleRigEventually(t, "the listener reading the stopped interest row of "+session, func() bool {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.listener.url+"/v1/interests/"+session, nil)
+		replies, cancelReplies := replyContext(t)
+		defer cancelReplies()
+		req, err := http.NewRequestWithContext(replies, http.MethodGet, r.listener.url+"/v1/interests/"+session, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

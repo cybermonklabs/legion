@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    Issue experiments can set `mode: hash` with `unit: issue`. The experiment name,
+    issue key, and ordered weights determine the arm, so another client can agree
+    with the daemon without reading its records. Legion keeps the recorded arm for
+    existing issues.
+time: 2026-12-21T06:49:42Z
+custom:
+    Issue: pr11503

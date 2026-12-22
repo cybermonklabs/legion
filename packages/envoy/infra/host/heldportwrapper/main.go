@@ -8,7 +8,7 @@
 // a host descriptor into a container, so the wrapper fetches it.
 //
 // It reads PORT and connects to the abstract unix socket @legion-envoy-held-port-<PORT>, which the
-// test serves (pulumitest.HoldPort). A container on the host's network shares the host's network
+// test serves (heldport.HoldPort). A container on the host's network shares the host's network
 // namespace, and with it the abstract socket names. It receives one descriptor by SCM_RIGHTS,
 // checks that it is a listening TCP socket (listenfd.Inspect), makes it descriptor 3 without
 // close-on-exec, closes the copy it received, and executes the real listener in its own place with
@@ -33,7 +33,7 @@ import (
 
 const (
 	// socketPrefix and the container's PORT name the abstract unix socket the test hands the held
-	// socket out on; pulumitest.HeldPortSocket spells the same name.
+	// socket out on; heldport.HeldPortSocket spells the same name.
 	socketPrefix = "@legion-envoy-held-port-"
 	// listenFD is the descriptor the listener inherits the socket as, which ENVOY_LISTEN_FD names.
 	listenFD = 3
