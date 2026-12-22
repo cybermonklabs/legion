@@ -89,6 +89,7 @@ func TestBashRefusalsGiveSupportedAdvice(t *testing.T) {
 }
 
 func TestUnsafeRegexDialectIsRefused(t *testing.T) {
+	t.Cleanup(func() { Configure(nil) })
 	for _, rule := range []Rule{
 		{Pattern: `^*cat `},
 		{Pattern: `\b{2}cat`},
@@ -124,7 +125,6 @@ func TestUnsafeRegexDialectIsRefused(t *testing.T) {
 	if err := Configure([]Rule{deep}); err == nil || !strings.Contains(err.Error(), `rule 1 for "read": regex group nesting exceeds 1000`) {
 		t.Fatalf("deep rule: want a rule-specific depth error, got %v", err)
 	}
-	t.Cleanup(func() { Configure(nil) })
 }
 
 func TestRuleTimeoutRefuses(t *testing.T) {
