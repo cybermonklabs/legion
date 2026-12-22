@@ -29,9 +29,9 @@ const legacyWaitConversionStamp = 20261218200127
 
 // seedReadColumns are the migrations after legacyWaitConversionStamp that add a column this
 // release's reads of a plan name (record's planTaskColumns and planTaskAttestations):
-// 20261222053317_ended_unmerged, 20261222053318_verifying_over and
-// 20261222053319_carried_task_attestations.
-var seedReadColumns = map[int]bool{20261222053317: true, 20261222053318: true, 20261222053319: true}
+// 20261222205043_ended_unmerged, 20261222205052_verifying_over and
+// 20261222205125_carried_task_attestations.
+var seedReadColumns = map[int]bool{20261222205043: true, 20261222205052: true, 20261222205125: true}
 
 // missingHeldStarts names each task of s, the state the workflow core's loader gave for key, that
 // runs and waits for its agent with no held start of its own: a waiter of that task at s's

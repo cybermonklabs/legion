@@ -1,4 +1,4 @@
--- 20261222053319_carried_task_attestations.up.sql — the attestation rules a carried plan brings.
+-- 20261222205125_carried_task_attestations.up.sql — the attestation rules a carried plan brings.
 --
 -- issue_plans.carried_task_attestations holds, for a generation whose plan a next change carried
 -- with its run state (workflow's carryVersion, record's CarryRunRules), the completion rules of the
@@ -18,5 +18,5 @@
 -- the change's gate.
 --
 -- alter table if exists issue_plans drop column if exists carried_task_attestations;
--- delete from schema_version where version = 20261222053319;
+-- delete from schema_version where version = 20261222205125;
 alter table issue_plans add column carried_task_attestations boolean;
