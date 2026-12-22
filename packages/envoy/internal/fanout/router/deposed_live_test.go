@@ -89,6 +89,16 @@ func (w *world) requireOwnerKeyBesideCheckpoint(t *testing.T, partition uint32, 
 	}
 }
 
+// shortLivenessAge is the liveness bucket's age in a test whose replica takes a slot once a crashed
+// or stopped owner's key ages out. Its owners renew each half of it
+// (fanouttest.Options.LivenessEvery), as the fixed 10 s age holds two 5 s renewals, so a renewal
+// may land up to 2 s late, twice fanouttest.RenewalSlack, and the key still holds.
+const shortLivenessAge = 4 * time.Second
+
+// shortCheckpointEvery is the checkpoint interval of a replica whose commits a test waits for, or
+// whose router's pull a crash waits out: a router's pull waits until its next commit is due.
+const shortCheckpointEvery = 250 * time.Millisecond
+
 // (dl1) At its takeover the router rewrites its checkpoint unchanged under the sequence it read,
 // so the acknowledgement witnesses the read, and reads the context states until an answer returns
 // that witnessed message, as a partition's owner does: a checkpoint read a deposed leader answers
@@ -114,7 +124,7 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 		{name: "the checkpoint read fails", failedCheckpoint: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			w := startWorld(t, 1, fanouttest.Options{})
+			w := startWorld(t, 1, fanouttest.Options{LivenessAge: shortLivenessAge})
 			sid := w.sessionIn(t, "ses_witness", 0)
 			contexts := map[string]*fanouttest.HeadContext{}
 			for _, n := range []string{ctxN(1), ctxN(2), ctxN(3)} {
@@ -123,6 +133,7 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 			bConn, bProxy := w.rig.ConnectFanout(t, 1)
 			aCfg := w.config("replica-a")
 			aCfg.Authority.PassEvery = time.Hour
+			aCfg.CheckpointEvery = shortCheckpointEvery
 			armA, a := w.startArm(t, 0, aCfg)
 			w.awaitAll(t, armA, "replica A to run the router and the partition")
 			w.awaitCheckpoint(t, store.RouterSlot, contexts[ctxN(1)].Register(alpha))
@@ -286,7 +297,9 @@ func TestAFirstOwnerCrashedAroundItsOwnerKeysCreationIsTakenOver(t *testing.T) {
 				a.crash(t)
 				by := time.Now().Add(fanouttest.RetryBound)
 
-				armB, _ := w.startArm(t, 1, w.config("replica-b"))
+				bCfg := w.config("replica-b")
+				bCfg.CheckpointEvery = shortCheckpointEvery
+				armB, _ := w.startArm(t, 1, bCfg)
 				awaitBy(t, by, "replica B to take the router and the partition over", func() bool {
 					return armB.Routing() && slices.Equal(armB.Owned(), []uint32{0})
 				})
@@ -658,7 +671,9 @@ const (
 	fAgesOut
 )
 
-func startRouterGapRig(t *testing.T, end gapEnd) *routerGapRig {
+// startRouterGapRig starts the gap rig made for end on stores of options, whose
+// NotificationsAllowDeletes end sets.
+func startRouterGapRig(t *testing.T, end gapEnd, options fanouttest.Options) *routerGapRig {
 	t.Helper()
 	// While the stream allows deletes no validation record's claim can be checked
 	// (store.ErrClaimUnavailable), so no owner of partition 0 activates until deleteF denies them
@@ -668,7 +683,8 @@ func startRouterGapRig(t *testing.T, end gapEnd) *routerGapRig {
 	if end == fDeleted {
 		partitions, partition = 2, 1
 	}
-	w := startWorld(t, partitions, fanouttest.Options{NotificationsAllowDeletes: end == fDeleted})
+	options.NotificationsAllowDeletes = end == fDeleted
+	w := startWorld(t, partitions, options)
 	r := &routerGapRig{world: w, sid: w.sessionIn(t, "ses_gap", partition), end: end}
 	r.bConn, r.bProxy = w.rig.ConnectFanout(t, 2)
 	owners := w.config("owners")
@@ -730,7 +746,7 @@ const deletedDetails = `"deleted_details"`
 var streamInfo = "$JS.API.STREAM.INFO." + bus.Stream
 
 func TestASkippedRangeReadThatAnswersNoMessageTakesNoLaterSource(t *testing.T) {
-	r := startRouterGapRig(t, fStays)
+	r := startRouterGapRig(t, fStays, fanouttest.Options{})
 	m2 := r.directMail(t, r.sid)
 	at := r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.SeqRead(r.f), testnats.UntilReleased)
 	var logs logtest.Recorder
@@ -757,7 +773,7 @@ func TestASkippedRangeReadThatAnswersNoMessageTakesNoLaterSource(t *testing.T) {
 }
 
 func TestARouterStopsWhereTwoReadsThirtySecondsApartMissASkippedSequenceAndIsNotTakenAgain(t *testing.T) {
-	r := startRouterGapRig(t, fStays)
+	r := startRouterGapRig(t, fStays, fanouttest.Options{})
 	arm, _, _ := r.damageB(t)
 	fanouttest.RequireNotTakenAgain(t, r.ops, store.RouterSlot, arm.Routing)
 	r.requireCopies(t, "after router B's stop", r.sid, ctxN(1), r.m1)
@@ -824,7 +840,7 @@ func TestADamagedRouterIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves(t *t
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r := startRouterGapRig(t, row.gap)
+			r := startRouterGapRig(t, row.gap, fanouttest.Options{LivenessAge: shortLivenessAge})
 			arm, advance, at := r.damageB(t)
 			fanouttest.RequireNotTakenAgain(t, r.ops, store.RouterSlot, arm.Routing)
 			fanouttest.RequireDamageRelease(t, r.ops, store.RouterSlot, advance, at, func() { row.end(t, r, at) })

@@ -67,6 +67,21 @@ type Options struct {
 	// ControlAge is ENVOY_CONTROL's age, which a test of a pass copy that ages out sets short; 0 for
 	// its fixed settings' own.
 	ControlAge time.Duration
+	// LivenessAge is the liveness bucket's age, how long it keeps a key after its last write, which a
+	// test that waits for a crashed or stopped owner's key to age out sets short; 0 for its fixed
+	// settings' own. A test that sets it runs its owners at LivenessEvery.
+	LivenessAge time.Duration
+}
+
+// LivenessEvery is the renewal interval (store.Config.LivenessEvery) of an owner whose liveness
+// bucket Stores made with o: store.LivenessEvery in the proportion o's LivenessAge holds to the fixed
+// age, so a renewal keeps the same share of the key's age; 0, the store's own, for the fixed age.
+func (o Options) LivenessEvery() time.Duration {
+	if o.LivenessAge == 0 {
+		return 0
+	}
+	fixed := topology.FanoutLivenessFixedSettings().Bucket.TTL
+	return time.Duration(float64(o.LivenessAge) * float64(store.LivenessEvery) / float64(fixed))
 }
 
 // declared are the stores Stores makes, in the order it makes them, with options applied:
@@ -79,7 +94,7 @@ type Options struct {
 //     duplicate window no longer than an age the options shorten.
 //   - ENVOY_MAILBOXES, as topology.MailboxFixedSettings declares it, with a stream identity.
 //   - envoy_fanout and its liveness bucket, as topology.FanoutStateFixedSettings and
-//     topology.FanoutLivenessFixedSettings declare them.
+//     topology.FanoutLivenessFixedSettings declare them, with a liveness age the options shorten.
 //   - envoy_presence and envoy_session_positions, as their owners' fixed settings declare them
 //     (topology.PresenceFixedSettings and SessionPositionsFixedSettings), each made as the stream
 //     its bucket row declares with a stream identity of its own, under which an owner reads it,
@@ -124,12 +139,14 @@ func declared(options Options) []topology.Store {
 		config.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
 		row.Stream, row.Bucket = &config, nil
 	}
+	liveness := topology.FanoutLivenessFixedSettings()
+	liveness.Bucket.TTL = cmp.Or(options.LivenessAge, liveness.Bucket.TTL)
 	return []topology.Store{
 		notifications,
 		control,
 		mailboxes,
 		state,
-		topology.FanoutLivenessFixedSettings(),
+		liveness,
 		presence,
 		positions,
 		topology.TransfersFixedSettings(),
