@@ -119,6 +119,7 @@ go_test(
         "roles_test.go",
         "sandbox_test.go",
         "service_token_file_test.go",
+        "session_evidence_test.go",
         "spendattrs_test.go",
         "staged_join_test.go",
         "stallbackstop_test.go",
