@@ -25,6 +25,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/contracts",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/checknames",
         "//packages/envoy/internal/id",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
@@ -72,6 +73,7 @@ go_test(
     ],
     embed = [":contracts"],
     deps = [
+        "//packages/envoy/checknames",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/logtest",
