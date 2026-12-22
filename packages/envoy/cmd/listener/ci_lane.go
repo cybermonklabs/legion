@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -31,8 +32,8 @@ const ciLaneStartPause = time.Second
 //
 // With operatorMade, the start's ENVOY_STREAMS_OPERATOR_MADE (bus.StreamsOperatorMadeEnvVar), it
 // makes no stream: it reads the stream the topology Job made, and a stream the hub lacks ends the
-// start at once with the stream's *bus.StoreNotMadeError, which names that Job
-// (operatorMadeStreams).
+// start at once with the stream's *bus.StoreNotMadeError, which names that Job and carries the
+// hub's answer to the read that found the stream missing (operatorMadeStreams).
 //
 // A failure that is no refusal (ciLaneStartRefused) is tried again until guard, the hang guard the
 // bucket opens take too: the hub answers so while the stream has no leader, as during a hub
@@ -46,7 +47,7 @@ const ciLaneStartPause = time.Second
 // are logged before the attempt's own, so the stream's line comes before its consumers'.
 func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, operatorMade bool, guard time.Duration, logger *logging.Logger) error {
 	if operatorMade {
-		conn = operatorMadeStreams{conn}
+		conn = &operatorMadeStreams{Requester: conn, readAnswers: map[string]error{}}
 	}
 	var row topology.Store
 	for _, store := range topology.Declared() {
@@ -83,6 +84,12 @@ func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, operato
 			for _, difference := range differences {
 				logger.Warn("github ci lane: "+difference.String()+"; the listener uses it as the hub holds it", stream)
 			}
+			// CreateOnly reports the refusal as a create it sent and the hub failed (an
+			// UnansweredCreate of "make stream ..."), though the requester refused it unsent.
+			var notMade *bus.StoreNotMadeError
+			if errors.As(err, &notMade) {
+				return notMade
+			}
 			return err
 		}
 		var lost *reconcile.UnansweredCreate
@@ -99,19 +106,38 @@ func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, operato
 	}
 }
 
-const streamCreatePrefix = "$JS.API.STREAM.CREATE."
+const (
+	streamCreatePrefix = "$JS.API.STREAM.CREATE."
+	streamInfoPrefix   = "$JS.API.STREAM.INFO."
+)
 
 // operatorMadeStreams is the requester of a start that makes no stream
 // (bus.StreamsOperatorMadeEnvVar): it sends every request but a stream create, which it refuses
 // before sending it with the stream's *bus.StoreNotMadeError, a store this start makes with the
 // variable unset. Its consumer creates still go out.
-type operatorMadeStreams struct{ reconcile.Requester }
+//
+// readAnswers holds, by stream, the hub's last error answer to a read of the stream: CreateOnly
+// sends a stream's create only right after a read whose answer found the stream missing, so the
+// refusal carries that answer.
+type operatorMadeStreams struct {
+	reconcile.Requester
+	readAnswers map[string]error
+}
 
-func (o operatorMadeStreams) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+func (o *operatorMadeStreams) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 	if stream, ok := strings.CutPrefix(subject, streamCreatePrefix); ok {
-		return nil, bus.StoreNotMade(stream, true, nil)
+		return nil, bus.StoreNotMade(stream, true, o.readAnswers[stream])
 	}
-	return o.Requester.RequestWithContext(ctx, subject, data)
+	msg, err := o.Requester.RequestWithContext(ctx, subject, data)
+	if stream, ok := strings.CutPrefix(subject, streamInfoPrefix); ok && err == nil {
+		var answer struct {
+			Error *reconcile.APIError `json:"error"`
+		}
+		if json.Unmarshal(msg.Data, &answer) == nil && answer.Error != nil {
+			o.readAnswers[stream] = answer.Error
+		}
+	}
+	return msg, err
 }
 
 // ciLaneStartRefused reports whether err, a failure of ensureCIEventsStream's CreateOnly, is a

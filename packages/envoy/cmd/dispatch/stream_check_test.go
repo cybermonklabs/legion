@@ -72,12 +72,15 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 			}
 			p.WaitExit(t, "the stream check")
 			out := p.Output.String()
-			if p.Cmd.ProcessState.ExitCode() != 1 || !p.logged("level=ERROR", "dispatch: the NATS stream does not exist; a provisioning step makes it, and Dispatch makes none", "stream="+bus.Stream) {
-				t.Errorf("exit code %d, want exit 1 naming the missing stream:\n%s", p.Cmd.ProcessState.ExitCode(), out)
+			want := bus.StoreNotMade(bus.Stream, false, natsgo.ErrStreamNotFound).Error()
+			naming := p.logLines("level=ERROR", bus.Stream)
+			if p.Cmd.ProcessState.ExitCode() != 1 || len(naming) != 1 {
+				t.Errorf("exit code %d and %d ERROR lines naming %s, want exit 1 and one line, the refused start:\n%s", p.Cmd.ProcessState.ExitCode(), len(naming), bus.Stream, out)
 			}
-			want := bus.StoreNotMade(bus.Stream, false, nil).Error()
-			if !p.logged("level=ERROR", "stream="+bus.Stream, want) {
-				t.Errorf("Dispatch's refused start did not name %s and its maker's repair, want a line holding %q:\n%s", bus.Stream, want, out)
+			for _, line := range naming {
+				if refusal := logAttributes(line); refusal["msg"] != "dispatch: refusing the start" || refusal["stream"] != bus.Stream || refusal["error"] != want {
+					t.Errorf("Dispatch logged the ERROR line\n%s\nwant only its refused start, with msg %q, stream %s and the error\n%s", line, "dispatch: refusing the start", bus.Stream, want)
+				}
 			}
 			for _, forbidden := range []string{"address already in use", "dispatch: listening", "dispatch: pprof listening"} {
 				if strings.Contains(out, forbidden) {
